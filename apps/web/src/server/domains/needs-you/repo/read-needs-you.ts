@@ -9,7 +9,17 @@ import {
   type NeedsYouQuestionWire,
   type NeedsYouSummaryGroup,
 } from "@cubby/schemas/needs-you";
-import { and, asc, desc, eq, isNull, or, sql, type SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNull,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -127,6 +137,7 @@ export async function readNeedsYouQuestions(
   db: Database,
   options?: {
     memberPartyId?: string | null;
+    questionId?: string;
     clusterKey?: string | null;
     urgency?: NeedsYouQuestionUrgency | null;
     limit?: number;
@@ -185,12 +196,20 @@ export async function readNeedsYouQuestions(
   const limit = Math.max(1, Math.min(options?.limit ?? 50, 100));
   const offset = Math.max(0, options?.offset ?? 0);
 
-  if (options?.clusterKey) {
+  if (options?.clusterKey || options?.questionId) {
     const rows = await q
       .select()
       .from(needsYouQuestion)
       .where(
-        and(baseWhere, eq(needsYouQuestion.clusterKey, options.clusterKey)),
+        and(
+          baseWhere,
+          options.clusterKey
+            ? eq(needsYouQuestion.clusterKey, options.clusterKey)
+            : undefined,
+          options.questionId
+            ? eq(needsYouQuestion.id, options.questionId)
+            : undefined,
+        ),
       )
       .orderBy(
         desc(isAlert),
@@ -200,7 +219,7 @@ export async function readNeedsYouQuestions(
       .limit(limit)
       .offset(offset);
 
-    const cluster = clusterByKey.get(options.clusterKey);
+    const cluster = rows[0] && clusterByKey.get(rows[0].clusterKey);
     const clusterCount = cluster?.count ?? rows.length;
     const items = rows
       .map((row) => toWireQuestion(row, clusterCount))
@@ -208,7 +227,7 @@ export async function readNeedsYouQuestions(
     const groups: NeedsYouSummaryGroup[] = items[0]
       ? [
           {
-            clusterKey: options.clusterKey,
+            clusterKey: items[0].clusterKey,
             kind: items[0].kind,
             urgency: cluster?.urgency ?? items[0].urgency,
             count: clusterCount,
@@ -221,26 +240,34 @@ export async function readNeedsYouQuestions(
   }
 
   // One representative per cluster: its oldest row in the cluster's band.
-  const allOpenRows = await q
+  const page = clusterRows.slice(offset, offset + limit);
+  const pageRows = await q
     .select()
     .from(needsYouQuestion)
-    .where(baseWhere)
+    .where(
+      and(
+        baseWhere,
+        inArray(
+          needsYouQuestion.clusterKey,
+          page.map((row) => row.clusterKey),
+        ),
+      ),
+    )
     .orderBy(asc(needsYouQuestion.createdAt), asc(needsYouQuestion.id));
 
   const representativeByCluster = new Map<string, NeedsYouQuestionWire>();
-  for (const row of allOpenRows) {
+  for (const row of pageRows) {
     if (representativeByCluster.has(row.clusterKey)) continue;
     const cluster = clusterByKey.get(row.clusterKey);
     if (cluster && row.urgency !== cluster.urgency) continue;
     const wire = toWireQuestion(row, cluster?.count ?? 1);
     if (wire) representativeByCluster.set(row.clusterKey, wire);
   }
-  const clusterRepresentatives = clusterRows.flatMap((cluster) => {
+  const pagedItems = page.flatMap((cluster) => {
     const wire = representativeByCluster.get(cluster.clusterKey);
     return wire ? [wire] : [];
   });
 
-  const pagedItems = clusterRepresentatives.slice(offset, offset + limit);
   const groups: NeedsYouSummaryGroup[] = pagedItems.map((sample) => ({
     clusterKey: sample.clusterKey,
     kind: sample.kind,

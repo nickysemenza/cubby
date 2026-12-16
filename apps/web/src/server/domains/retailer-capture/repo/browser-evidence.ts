@@ -4,6 +4,7 @@ import {
   BROWSER_EVIDENCE_MAX_PAGE,
   BROWSER_EVIDENCE_VERSION,
   browserEvidenceDestination,
+  browserEvidenceOrderRetailer,
   browserEvidenceRunInput,
   browserEvidenceUrlMatches,
   type BrowserEvidenceApproval,
@@ -22,8 +23,11 @@ import { browserCompanionGrant } from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { run } from "~/server/db/schema";
-import { readBrowserCarrierTarget } from "~/server/domains/shipment/repo/browser-carrier-target";
+import { purchase, run } from "~/server/db/schema";
+import {
+  carrierCandidates,
+  readBrowserCarrierTarget,
+} from "~/server/domains/shipment/repo/browser-carrier-target";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
 
@@ -31,6 +35,8 @@ import type { ActiveGrant } from "../operations/capture-endpoint";
 import { isAllowedBrowserHost } from "../policy/browser-policy";
 import { memberAccounts, withGrantFence, type CaptureMember } from "./grants";
 import { findMemberPurchasesByOrder, observedOrderKeys } from "./order-memory";
+import { memberOwnsPurchase } from "./purchase-scope";
+import { orderStatusOf, readPurchaseStates } from "./purchase-state";
 import { lockMemberSettings } from "./settings";
 
 const RETRY_MS = 5 * 60_000;
@@ -76,6 +82,9 @@ async function resolveTarget(
     shortcodes: [approval.vendorAccount],
   });
   if (!account) return null;
+  const retailer = browserEvidenceOrderRetailer(approval.orderNumber);
+  if (!retailer || (retailer === "amazon" && nextPage !== 1)) return null;
+  const domain = `${retailer}.com`;
   const hosts = [
     ...account.browserDomains,
     URL.parse(account.website ?? "")?.hostname.replace(/^www\./u, ""),
@@ -84,16 +93,29 @@ async function resolveTarget(
     !hosts.some(
       (host) =>
         host &&
-        browserHostMatchesDomain("www.ebay.com", host) &&
-        browserHostMatchesDomain(host, "ebay.com"),
+        browserHostMatchesDomain(`www.${domain}`, host) &&
+        browserHostMatchesDomain(host, domain),
     )
   )
     return null;
   const vendorId = parseEntityId("vendor", account.vendorId);
   const [purchases, observations] = await Promise.all([
     findMemberPurchasesByOrder(db, member, [vendorId], [approval.orderNumber]),
-    observedOrderKeys(db, member, [vendorId], [approval.orderNumber]),
+    retailer === "ebay"
+      ? observedOrderKeys(db, member, [vendorId], [approval.orderNumber])
+      : null,
   ]);
+  // A retained receipt establishes existence for an eBay history search.
+  // An Amazon detail read can still be useful when the record is incomplete.
+  const covered = observations
+    ? purchases.size > 0 || observations.size > 0
+    : [...purchases.values()].some(
+        (matches) =>
+          matches.length !== 1 ||
+          matches.some(({ state }) =>
+            ["held", "complete"].includes(orderStatusOf(state)),
+          ),
+      );
   return {
     target: {
       kind: "missing_order",
@@ -108,7 +130,7 @@ async function resolveTarget(
         approval.accountIdentityDigest,
       ]),
     ),
-    covered: purchases.size > 0 || observations.size > 0,
+    covered,
   };
 }
 
@@ -163,6 +185,7 @@ async function approveBrowserEvidence(
   grant: ActiveGrant,
   approval: BrowserEvidenceApproval,
   now: Date,
+  automatic = false,
 ): Promise<Extract<BrowserEvidenceResponse, { action: "approve" }>> {
   const action = "approve";
   const version = BROWSER_EVIDENCE_VERSION;
@@ -201,6 +224,8 @@ async function approveBrowserEvidence(
     .limit(1);
   if (prior) {
     const input = browserEvidenceRunInput.safeParse(prior.input);
+    if (automatic && input.success && input.data.binding === target.binding)
+      return { action, version, run: null, state: "already_covered" };
     const active = ["running", "paused", "paused_offline"].includes(
       prior.status,
     );
@@ -250,6 +275,7 @@ async function approveBrowserEvidence(
         : "Browser carrier evidence",
     input: {
       kind: KIND,
+      ...(automatic && { automatic: true }),
       version,
       grantId: grant.grantId,
       approval,
@@ -326,6 +352,7 @@ async function claimBrowserEvidence(
       action,
       version,
       claim: {
+        ...(input.automatic && { automatic: true as const }),
         run: parseShortcodeFor("run", row.shortcode),
         lease,
         expiresAt,
@@ -336,6 +363,121 @@ async function claimBrowserEvidence(
   return { action, version, claim: null };
 }
 
+async function discoverAmazon(
+  tx: Database,
+  grant: ActiveGrant,
+  digest: string,
+  now: Date,
+) {
+  const accounts = (await memberAccounts(tx, grant.member)).filter((account) =>
+    [
+      ...account.browserDomains,
+      URL.parse(account.website ?? "")?.hostname,
+    ].some((host) => host === "www.amazon.com" || host === "amazon.com"),
+  );
+  const [account] = accounts;
+  if (!account || accounts.length !== 1) return false;
+  const candidates = await repositoryQueries(tx)
+    .select({ id: purchase.id, orderNumber: purchase.orderId })
+    .from(purchase)
+    .where(
+      and(
+        memberOwnsPurchase(grant.member),
+        notDeleted(purchase),
+        eq(
+          purchase.vendorAccountId,
+          parseEntityId("vendorAccount", account.vendorAccountId),
+        ),
+        sql`${purchase.date} >= current_date - 30`,
+        sql`${purchase.orderId} ~ '^[0-9]{3}-[0-9]{7}-[0-9]{7}$'`,
+        sql`not exists (select 1 from ${run} where ${run.actorUserId}=${grant.member.userId}
+        and ${run.ledgerPartyId}=${grant.member.ledgerPartyId}
+        and ${run.input}->>'kind'='browser_evidence'
+        and ${run.input}->'approval'->>'vendorAccount'=${account.vendorAccountShortcode}
+        and ${run.input}->'approval'->>'orderNumber'=${purchase.orderId})`,
+      ),
+    )
+    .orderBy(sql`${purchase.date} desc`, asc(purchase.id));
+  const states = await readPurchaseStates(
+    tx,
+    candidates.map((row) => row.id),
+  );
+  for (const { id, orderNumber } of candidates) {
+    const state = states.get(id);
+    if (!orderNumber || !state || orderStatusOf(state) !== "unitemized")
+      continue;
+    const approved = await approveBrowserEvidence(
+      tx,
+      grant,
+      {
+        kind: "missing_order",
+        orderNumber,
+        accountIdentityDigest: digest,
+        vendorAccount: parseShortcodeFor(
+          "vendorAccount",
+          account.vendorAccountShortcode,
+        ),
+      },
+      now,
+      true,
+    );
+    if (approved.state === "waiting") return true;
+  }
+  return false;
+}
+
+async function discoverEvidence(
+  tx: Database,
+  grant: ActiveGrant,
+  request: Extract<BrowserEvidenceRequest, { action: "claim" }>,
+  now: Date,
+  owner: SQL | undefined,
+  grantScope: SQL,
+  quiet: boolean,
+): Promise<BrowserEvidenceResponse> {
+  const { action, version } = request;
+  if (quiet) return { action, version, claim: null };
+  const carriers = request.carriers ?? [];
+  const scope = and(
+    owner,
+    grantScope,
+    sql`(${run.input}->>'automatic' is null or ${run.input}->'approval'->>'accountIdentityDigest' = ${request.amazonProfile ?? ""} or ${run.input}->'approval'->>'carrier' in (select jsonb_array_elements_text(${JSON.stringify(carriers)}::jsonb)))`,
+  );
+  const pending = await claimBrowserEvidence(tx, grant, scope, now);
+  if (pending.claim) return pending;
+  if (
+    request.amazonProfile &&
+    (await discoverAmazon(tx, grant, request.amazonProfile, now))
+  )
+    return claimBrowserEvidence(tx, grant, scope, now);
+  if (!carriers.length) return pending;
+  for (const candidate of await carrierCandidates(tx, grant.member)) {
+    const carrier = carriers.find((value) => value === candidate.carrier);
+    if (!carrier) continue;
+    const approved = await approveBrowserEvidence(
+      tx,
+      grant,
+      {
+        kind: "carrier_tracking",
+        carrier,
+        shipment: parseShortcodeFor("shipment", candidate.code),
+      },
+      now,
+      true,
+    );
+    if (approved.state === "waiting")
+      return claimBrowserEvidence(tx, grant, scope, now);
+  }
+  return pending;
+}
+function evidenceState(row: RunRow, input: BrowserEvidenceRunInput, now: Date) {
+  if (row.status === "cancelled") return "cancelled";
+  if (input.result?.kind === "refused" || row.status === "failed")
+    return "refused";
+  if (input.result) return "finished";
+  if (elapsed(input.approvedUntil, now)) return "expired";
+  return row.status === "paused" ? "paused" : "waiting";
+}
 /** Direct member authorization or the exact capability advertised by this worker.
  * All state transitions serialize with revocation and with rival tabs/profiles.
  */
@@ -365,10 +507,15 @@ export async function handleBrowserEvidence(
     const grantScope = sql`${run.input}->>'grantId' = ${grant.grantId}`;
     const quiet = quietHoursEndAt(now.getTime()) !== null;
     if (action === "claim")
-      return quiet
-        ? { action, version, claim: null }
-        : claimBrowserEvidence(tx, grant, and(owner, grantScope), now);
-
+      return discoverEvidence(
+        tx,
+        grant,
+        request,
+        now,
+        owner,
+        grantScope,
+        quiet,
+      );
     const [row] = await q
       .select()
       .from(run)
@@ -386,20 +533,7 @@ export async function handleBrowserEvidence(
     if (action === "preview") {
       if (!row || !parsed.success) return { action, version, preview: null };
       const input = parsed.data;
-      const state =
-        row.status === "cancelled"
-          ? "cancelled"
-          : input.result?.kind === "refused"
-            ? "refused"
-            : input.result
-              ? "finished"
-              : elapsed(input.approvedUntil, now)
-                ? "expired"
-                : row.status === "failed"
-                  ? "refused"
-                  : row.status === "paused"
-                    ? "paused"
-                    : "waiting";
+      const state = evidenceState(row, input, now);
       return {
         action,
         version,
@@ -504,6 +638,8 @@ export async function handleBrowserEvidence(
     if (
       result.kind === "missing_order" &&
       target.kind === "missing_order" &&
+      (!result.hasNextPage ||
+        browserEvidenceOrderRetailer(target.orderNumber) === "ebay") &&
       result.accountIdentityDigest === target.accountIdentityDigest
     ) {
       if (

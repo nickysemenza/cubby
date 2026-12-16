@@ -284,6 +284,27 @@
       <details id="settings" hidden>
         <summary>Capture settings</summary>
         <ul id="permission-settings">
+          <li id="amazon-profile" hidden>
+            <strong>Amazon orders</strong>
+            <p class="muted">
+              Check incomplete purchases in inactive tabs using the signed-in
+              account on www.amazon.com.
+            </p>
+            <button id="amazon-toggle" type="button" class="secondary">
+              Use this account
+            </button>
+            <span id="amazon-message" role="status"></span>
+          </li>
+          <li id="tracking-sites" hidden>
+            <strong>Check incoming packages</strong>
+            <p class="muted">
+              Open tracking pages in inactive tabs on this browser. Stop at
+              sign-in or a challenge.
+            </p>
+            <label><input type="checkbox" value="ups" /> UPS</label>
+            <label><input type="checkbox" value="usps" /> USPS</label>
+            <label><input type="checkbox" value="fedex" /> FedEx</label>
+          </li>
           <li id="updater-check-row" class="updater-row" hidden>
             <div class="updater-check-controls">
               <button id="updater-check" class="secondary" type="button">

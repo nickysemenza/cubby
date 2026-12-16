@@ -74,6 +74,7 @@ import {
   MemberApprovalSignal,
   MemberInterventionSignal,
   projectBrowserLiveState,
+  publicProductResearchExtension,
 } from "./browser-tools";
 import { createContextRecorder } from "./context-breakdown";
 import { projectConversation } from "./conversation";
@@ -221,6 +222,7 @@ const MAX_REQUESTS_PER_MAIL_SOURCE = 16;
 /** Mutable per-run facts kept in this object's SQLite, beside pi's tables. */
 const STATE_KEYS = {
   identity: "identity",
+  publicProductResearch: "public_product_research",
   latestSubmission: "latest_submission",
   receivedEvents: "received_events",
   progressSequence: "progress_sequence",
@@ -1142,17 +1144,20 @@ export class PurchaseImportRunAgent
       }),
     );
     if (purpose === "purchase_repair") {
+      const options = {
+        services: () => this.services(),
+        generationFor: (api: ToolExecutionApi, context: Context) =>
+          this.toolGeneration(api, context),
+      };
       this.registry.install(
-        browserRepairExtension({
-          services: () => this.services(),
-          generationFor: (api, context) => this.toolGeneration(api, context),
-          ...(this.services().productResearch && {
-            askPublicResearch: (prompt, question, generation) =>
-              this.askWebResearch(prompt, question, generation),
-          }),
-        }),
+        this.readState(STATE_KEYS.publicProductResearch) === "1"
+          ? publicProductResearchExtension({
+              ...options,
+              ask: (prompt, question, generation) =>
+                this.askWebResearch(prompt, question, generation),
+            })
+          : browserRepairExtension(options),
       );
-      checkpoint("tools.ready", { tools: 7 });
       this.installed = runId;
       return;
     }
@@ -1297,6 +1302,11 @@ export class PurchaseImportRunAgent
       // A new coordinator starts only for a member who still authorizes the
       // agent; the host pauses the Run for authorization otherwise.
       await this.services().authorize();
+      if (identity.purpose === "purchase_repair") {
+        const scope = await this.services().loadScope();
+        if (scope.publicProductResearch)
+          this.writeState(STATE_KEYS.publicProductResearch, "1");
+      }
       this.writeState(STATE_KEYS.identity, JSON.stringify(identity));
     }
     await this.ensureRunReady(identity);
@@ -1357,6 +1367,8 @@ export class PurchaseImportRunAgent
         thinkingLevel: manifest.effort,
         instructions: workflowForRun(identity.purpose, identity.runId, {
           escalation: escalation.active,
+          publicProductResearch:
+            this.readState(STATE_KEYS.publicProductResearch) === "1",
         }).instructions,
       },
       context,

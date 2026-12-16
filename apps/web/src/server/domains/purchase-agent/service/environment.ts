@@ -130,6 +130,7 @@ export interface RunServices {
     coordinatorModel?: SupportedChatModel;
     agentId: string;
     generation: string | null;
+    publicProductResearch?: boolean;
   }>;
   canDispatchCoordinator(eventId: string): Promise<boolean>;
   acknowledgeCoordinator(eventId: string): Promise<boolean>;

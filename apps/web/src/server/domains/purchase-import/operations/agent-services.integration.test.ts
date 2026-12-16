@@ -1,3 +1,5 @@
+import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { cubbyPiProviders, piTokenUsage } from "@cubby/shared/ai/pi-providers";
 import { createModels } from "@earendil-works/pi-ai";
 import { fromPartial } from "@total-typescript/shoehorn";
@@ -14,10 +16,22 @@ import {
 } from "vite-plus/test";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { setCfEnv } from "~/server/cf-env";
+import { setCfEnv, withCfEnv } from "~/server/cf-env";
+import { oauthRefreshToken } from "~/server/db/auth.schema";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers/core";
-import { run, aiUsage } from "~/server/db/schema";
+import {
+  aiUsage,
+  browserAgentCommand,
+  browserRepairProposal,
+  entityExternalId,
+  externalSource,
+  product,
+  run,
+  runOperation,
+} from "~/server/db/schema";
+import { researchPublicProduct } from "~/server/domains/purchase-agent/service/product-research";
+import { startPurchaseRepairRun } from "~/server/domains/retailer-capture/operations/browser-repair";
 
 import { authorizePurchaseAgent } from "../repo/purchase-agent-workerd.fixtures";
 import { startAgentRunFixture } from "../service/import-run.fixtures";
@@ -119,6 +133,213 @@ describe("non-agent host service authority", () => {
       .from(run)
       .where(eq(run.id, owned.id));
     expect(current).toEqual({ status: "running", endedAt: null });
+  }, 60_000);
+
+  it("starts a browser-free public Product Run and shares its preview ledger across Runs", async () => {
+    const { party, env, host: otherPurpose } = await services();
+    const gtin = "00036000291452";
+    const title = "Synthetic Kettle 2 L";
+    const citation = "https://example.com/products/synthetic-kettle";
+    const excerpt = `${title} — GTIN ${gtin}`;
+    const target = await insertWithShortcode(ctx.db, "product", {
+      name: "Private fixture text",
+      notes: "PRIVATE_RECEIPT_TEXT",
+    });
+    const db = getDb(ctx.db);
+    await db
+      .insert(externalSource)
+      .values({ slug: GTIN_SOURCE, label: "GTIN" })
+      .onConflictDoNothing();
+    await db.insert(entityExternalId).values({
+      entityKind: "product",
+      entityId: target.id,
+      source: GTIN_SOURCE,
+      kind: GTIN_KIND,
+      externalId: gtin,
+      isPrimary: true,
+    });
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const queue = vi.fn(async () => {});
+    const bindings = {
+      ...env,
+      BACKGROUND_QUEUE: fromPartial<Env["BACKGROUND_QUEUE"]>({ send: queue }),
+    };
+    const start = async (publicResearch: boolean) => {
+      const started = await withCfEnv(bindings, () =>
+        startPurchaseRepairRun(
+          ctx.db,
+          { userId: ctx.actor.userId, name: party.name, email: null },
+          {
+            ...party,
+            shortcode: parseShortcodeFor("ledgerParty", party.shortcode),
+          },
+          {
+            mode: "investigate",
+            productShortcode: parseShortcodeFor("product", target.shortcode),
+            ...(publicResearch && { publicResearch: true as const }),
+          },
+        ),
+      );
+      const host = runServicesFor(bindings, testExecutionCtx, started.runId);
+      const scope = await host.loadScope();
+      if (!scope.generation || !host.productResearch)
+        throw new Error("Expected a live research host");
+      return {
+        ...started,
+        host,
+        scope,
+        research: host.productResearch,
+        generation: scope.generation,
+      };
+    };
+    const owner = await start(true);
+    const peer = await start(true);
+    const noConsent = await start(false);
+    expect(queue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "run_step",
+        runId: owner.runId,
+        purpose: "purchase_repair",
+      }),
+      undefined,
+    );
+    expect(owner.scope.publicProductResearch).toBe(true);
+    expect(noConsent.scope.publicProductResearch).toBeUndefined();
+    await expect(owner.host.loadPurchaseRepairContext()).rejects.toThrow(
+      /scoped to public/,
+    );
+    const call = {
+      callId: "listing",
+      focus: "listing" as const,
+      generation: owner.generation,
+    };
+    const stale = {
+      kind: "settled",
+      result: { status: "unverified", reason: "stale_target" },
+    };
+    await expect(otherPurpose.productResearch?.reserve(call)).resolves.toEqual(
+      stale,
+    );
+    await expect(
+      noConsent.research.reserve({ ...call, generation: noConsent.generation }),
+    ).resolves.toEqual(stale);
+    await expect(
+      owner.research.reserve({ ...call, generation: crypto.randomUUID() }),
+    ).resolves.toEqual(stale);
+
+    const fetchPage = vi.fn(
+      async () =>
+        new Response(
+          `<html><head><script type="application/ld+json">${JSON.stringify({
+            "@type": "Product",
+            name: title,
+            gtin14: gtin,
+          })}</script></head><body><main><h1>${excerpt}</h1><p>Synthetic manufacturer specifications for the exact product shown on this public listing.</p></main></body></html>`,
+          { headers: { "content-type": "text/html" } },
+        ),
+    );
+    vi.stubGlobal("fetch", fetchPage);
+    const ask = vi.fn(async () => ({
+      text: JSON.stringify({
+        answer: "Public listing",
+        sources: [{ url: citation, title, quote: excerpt }],
+      }),
+    }));
+    const result = await researchPublicProduct(owner.research, call, ask);
+    expect(result).toMatchObject({
+      status: "verified",
+      sourceUrl: citation,
+      gtin,
+      excerpt,
+    });
+    const outbound = JSON.stringify(ask.mock.calls);
+    expect(outbound).toContain(gtin);
+    expect(outbound).not.toMatch(
+      /PRIVATE_RECEIPT_TEXT|Private fixture text|example\.com/,
+    );
+    await expect(
+      researchPublicProduct(
+        peer.research,
+        { ...call, generation: peer.generation },
+        ask,
+      ),
+    ).resolves.toEqual(result);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(fetchPage).toHaveBeenCalledTimes(1);
+
+    const [reservation, duplicate] = await Promise.all([
+      owner.research.reserve({
+        ...call,
+        callId: "specifications-1",
+        focus: "specifications",
+      }),
+      peer.research.reserve({
+        ...call,
+        callId: "specifications-2",
+        focus: "specifications",
+        generation: peer.generation,
+      }),
+    ]);
+    const winner = reservation.kind === "reserved" ? owner : peer;
+    const reserved = reservation.kind === "reserved" ? reservation : duplicate;
+    expect([reservation.kind, duplicate.kind].sort()).toEqual([
+      "reserved",
+      "settled",
+    ]);
+    if (reserved.kind !== "reserved")
+      throw new Error("Expected one reservation");
+
+    await db
+      .update(oauthRefreshToken)
+      .set({ revoked: new Date() })
+      .where(eq(oauthRefreshToken.userId, ctx.actor.userId));
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    await expect(
+      winner.research.verify({
+        callId: winner === owner ? "specifications-1" : "specifications-2",
+        focus: "specifications",
+        generation: winner.generation,
+        revision: reserved.revision,
+        sources: [{ url: citation, title, quote: excerpt }],
+      }),
+    ).resolves.toEqual(stale.result);
+    expect(fetchPage).toHaveBeenCalledTimes(1);
+
+    const receipts = await db
+      .select()
+      .from(runOperation)
+      .where(eq(runOperation.kind, "public_product_research"));
+    expect(receipts).toHaveLength(2);
+    expect(receipts).toContainEqual(
+      expect.objectContaining({
+        state: "completed",
+        result: expect.objectContaining({ productId: target.id, result }),
+      }),
+    );
+    expect(
+      await db
+        .select()
+        .from(browserAgentCommand)
+        .where(
+          eq(browserAgentCommand.runId, parseEntityId("run", owner.runId)),
+        ),
+    ).toEqual([]);
+    expect(
+      await db
+        .select()
+        .from(browserRepairProposal)
+        .where(
+          eq(browserRepairProposal.runId, parseEntityId("run", owner.runId)),
+        ),
+    ).toEqual([]);
+    const [currentProduct] = await db
+      .select()
+      .from(product)
+      .where(eq(product.id, target.id));
+    expect(currentProduct).toMatchObject({
+      name: target.name,
+      notes: target.notes,
+    });
   }, 60_000);
   // The RPC input parser must retain the SDK comparison snapshot before plan normalization.
   it("keeps a plan turn's SDK comparison price and snapshot through host ingestion", async () => {

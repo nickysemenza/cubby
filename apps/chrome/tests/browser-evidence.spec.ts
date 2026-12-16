@@ -9,7 +9,7 @@ import {
 import { sha256Hex } from "@cubby/shared/sha256";
 import { expect, test } from "@playwright/test";
 
-import { launch, openOptions } from "./harness.ts";
+import { connect, launch } from "./harness.ts";
 
 const orderNumber = "12-34567-89012";
 
@@ -69,22 +69,7 @@ async function setup(
     results,
     requests,
     async start() {
-      await harness.context.addCookies([
-        {
-          name: harness.mock.sessionCookieName,
-          value: harness.mock.sessionCookieValue,
-          url: harness.mock.origin,
-          httpOnly: true,
-          sameSite: "Lax",
-        },
-      ]);
-      const page = await openOptions(harness);
-      const connected = await page.evaluate(
-        (origin) =>
-          chrome.runtime.sendMessage({ type: "set-dev-origin", origin }),
-        harness.mock.origin,
-      );
-      expect(connected).toBe(true);
+      const page = await connect(harness);
       await page.close();
     },
   };
@@ -237,6 +222,37 @@ test("missing Chrome permission returns a manual fallback without opening the tr
       .poll(() => fixture.results)
       .toEqual([{ kind: "refused", reason: "permission" }]);
     expect(fixture.visits()).toBe(0);
+  } finally {
+    await fixture.harness.cleanup();
+  }
+});
+
+test("checks a single Amazon order with an exact signed-in profile", async () => {
+  const profile = "amzn1.account.SYNTHETIC1234";
+  const target = {
+    kind: "missing_order",
+    accountIdentityDigest: await sha256Hex("amazon:" + profile),
+    orderNumber: "123-1234567-1234567",
+    page: 1,
+  } as const;
+  const fixture = await setup(
+    target,
+    `<nav id="nav-al-your-account"><a href="/gp/profile/${profile}">Profile</a></nav><main><h1>Order details</h1><span>Order # ${target.orderNumber}</span></main>`,
+  );
+  try {
+    await fixture.start();
+    await expect
+      .poll(() => fixture.results)
+      .toEqual([
+        {
+          kind: "missing_order",
+          orderFound: true,
+          accountIdentityDigest: target.accountIdentityDigest,
+          finalUrl: browserEvidenceDestination(target)!.href,
+          hasNextPage: false,
+        },
+      ]);
+    expect(fixture.harness.mock.clips).toEqual([]);
   } finally {
     await fixture.harness.cleanup();
   }

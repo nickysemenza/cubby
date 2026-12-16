@@ -40,16 +40,20 @@ function renderWork({
   status = health,
   work = background,
   providerAvailable = true,
+  questions,
 }: {
   status?: WorkStatus | Error;
   work?: BackgroundWork | Error;
   providerAvailable?: boolean;
+  questions?: (input: OperationWireValue) => OperationWireValue;
 }) {
   let extractionError = false;
   const operations: string[] = [];
   harness = createBrowserTestHarness();
-  restore = overrideOperationDispatch(async (operation) => {
+  restore = overrideOperationDispatch(async (operation, input) => {
     operations.push(operation);
+    if (operation === "machinery.needsYou" && questions)
+      return { ok: true, data: questions(input) };
     const results: Record<string, OperationWireValue | Error> = {
       "workQueue.status": status,
       "machinery.backgroundWork": work,
@@ -89,7 +93,7 @@ function renderWork({
   render(
     <WorkPage
       fromRetiredJobs={false}
-      tab="engineering"
+      tab={questions ? "decide" : "engineering"}
       setTab={() => {}}
       onStarted={() => {}}
     />,
@@ -151,5 +155,71 @@ describe("Work health", () => {
       panel.getByText("No order captures need extraction review."),
     ).toBeVisible();
     expect(await screen.findByText("Nothing is stuck.")).toBeVisible();
+  });
+});
+
+describe("Work inbox", () => {
+  it("shows priority and group 51 together without answering the first page", async () => {
+    const offsets: number[] = [];
+    const items = Array.from({ length: 51 }, (_, index) => ({
+      id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+      kind: "duplicate_or_conflict",
+      createdAt: now,
+      clusterKey: `synthetic-${index}`,
+      clusterCount: 1,
+      prompt: `Question ${index + 1}?`,
+      urgency: index === 0 ? "alert" : "missing_fact",
+      primaryRef: { entity: "financialTransaction", id: "FTX-AAA2" },
+      secondaryRef: {
+        entity: "financialTransaction",
+        id: "FTX-AAA3",
+        fact: "Compared amount",
+      },
+      actions: [
+        {
+          id: "distinct",
+          kind: "keep_distinct",
+          standing: false,
+          label: "Keep separate",
+        },
+      ],
+    }));
+    const { operations } = renderWork({
+      questions: (input) => {
+        const { offset, limit, urgency } = input as {
+          offset: number;
+          limit: number;
+          urgency?: string;
+        };
+        const filtered = urgency
+          ? items.filter((item) => item.urgency === urgency)
+          : items;
+        offsets.push(offset);
+        return {
+          items: filtered.slice(offset, offset + limit),
+          groups: [],
+          clusterCount: filtered.length,
+          totalCount: filtered.length,
+          alertCount: 1,
+          missingFactCount: 50,
+        };
+      },
+    });
+    const queue = within(
+      await screen.findByRole("list", { name: "Needs you queue" }),
+    );
+    expect(await queue.findByText("Question 51?")).toBeVisible();
+    expect(queue.getByText("Priority")).toBeVisible();
+    expect(queue.getByText("Optional questions")).toBeVisible();
+    expect(offsets).toEqual([0, 50]);
+    fireEvent.click(queue.getByText("Question 51?"));
+    expect(screen.getByRole("heading", { name: "Question 51?" })).toBeVisible();
+    expect(screen.getByText("Compared amount")).toBeVisible();
+    expect(screen.getByText("Copy for MCP")).toBeVisible();
+    fireEvent.click(screen.getByText("Alerts"));
+    expect(await screen.findByText("1 question in 1 group")).toBeVisible();
+    expect(screen.queryByText("Question 51?")).toBeNull();
+    expect(offsets).toEqual([0, 50, 0]);
+    expect(operations).not.toContain("machinery.decide");
   });
 });

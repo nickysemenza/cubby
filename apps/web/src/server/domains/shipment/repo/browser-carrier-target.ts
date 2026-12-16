@@ -2,12 +2,12 @@ import {
   browserEvidenceDestination,
   type BrowserEvidenceCarrier,
 } from "@cubby/schemas/browser-repair";
-import { eq, and } from "drizzle-orm";
+import { eq, and, desc, isNotNull, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { purchase, shipment, vendor } from "~/server/db/schema";
+import { purchase, shipment, vendor, run } from "~/server/db/schema";
 import type { CaptureMember } from "~/server/domains/retailer-capture/repo/grants";
 import { memberOwnsPurchase } from "~/server/domains/retailer-capture/repo/purchase-scope";
 
@@ -61,4 +61,35 @@ export async function readBrowserCarrierTarget(
     row.shipmentId,
   );
   return { row, target, covered: state?.lifecycle === "closed" };
+}
+
+/** Skip already attempted parcels, including refusals, until the tracking binding changes. */
+export async function carrierCandidates(db: Database, member: CaptureMember) {
+  const rows = await repositoryQueries(db)
+    .select({ code: shipment.shortcode, name: vendor.name })
+    .from(shipment)
+    .innerJoin(purchase, eq(shipment.purchaseId, purchase.id))
+    .innerJoin(vendor, eq(shipment.carrierId, vendor.id))
+    .where(
+      and(
+        memberOwnsPurchase(member),
+        notDeleted(shipment),
+        notDeleted(purchase),
+        notDeleted(vendor),
+        eq(shipment.purpose, "incoming"),
+        isNotNull(shipment.trackingNumber),
+        sql`${shipment.createdAt} > now() - interval '30 days'`,
+        sql`not exists (select 1 from ${run} where ${run.actorUserId} = ${member.userId}
+        and ${run.ledgerPartyId} = ${member.ledgerPartyId}
+        and ${run.input}->>'kind' = 'browser_evidence'
+        and ${run.input}->'approval'->>'shipment' = ${shipment.shortcode}
+        and ${run.createdAt} >= ${shipment.updatedAt})`,
+      ),
+    )
+    .orderBy(desc(shipment.createdAt), desc(shipment.id))
+    .limit(24);
+  return rows.map((row) => ({
+    code: row.code,
+    carrier: carrierFamilyName(row.name)?.toLowerCase(),
+  }));
 }

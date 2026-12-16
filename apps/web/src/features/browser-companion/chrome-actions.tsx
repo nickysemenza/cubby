@@ -62,7 +62,7 @@ function reportChromeFailure(
  * pages: starts a Pi-durable `purchase_repair` Run, wakes Chrome, and navigates
  * straight to the live Run view.
  */
-function InvestigateInChromeButton({
+function StartInvestigationButton({
   payload,
 }: {
   payload: StartPurchaseRepairInput;
@@ -70,7 +70,15 @@ function InvestigateInChromeButton({
   const { status } = useChromeBridgeStatus();
   const [starting, setStarting] = useState(false);
   const navigate = useNavigate();
-  if (!status?.connected || status.paused) return null;
+  const publicResearch =
+    "publicResearch" in payload && payload.publicResearch === true;
+  if (!publicResearch && (!status?.connected || status.paused)) return null;
+  const label = publicResearch
+    ? "Search public web by barcode"
+    : "Investigate in Chrome";
+  const errorMessage = publicResearch
+    ? "Could not start public product research."
+    : "Could not start Chrome investigation.";
 
   const handleInvestigate = async () => {
     setStarting(true);
@@ -85,22 +93,22 @@ function InvestigateInChromeButton({
         const body = (await response.json().catch(() => null)) as {
           error?: string;
         } | null;
-        toast.error(body?.error ?? "Could not start Chrome investigation.");
+        toast.error(body?.error ?? errorMessage);
         return;
       }
       const data = (await response.json()) as {
         runId: string;
         runShortcode: string;
       };
-      void wakeChromeAgentCommands();
-      toast.success("Started Chrome investigation.");
+      if (!publicResearch) void wakeChromeAgentCommands();
+      toast.success(
+        publicResearch
+          ? "Started public product research."
+          : "Started Chrome investigation.",
+      );
       void navigate({ to: runHref(data.runShortcode) });
     } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : "Could not start Chrome investigation.",
-      );
+      toast.error(error instanceof Error ? error.message : errorMessage);
     } finally {
       setStarting(false);
     }
@@ -115,7 +123,7 @@ function InvestigateInChromeButton({
       onClick={() => void handleInvestigate()}
     >
       {starting ? <Spinner className="mr-1.5" aria-hidden="true" /> : null}
-      {starting ? "Starting…" : "Investigate in Chrome"}
+      {starting ? "Starting…" : label}
     </Button>
   );
 }
@@ -128,7 +136,7 @@ export function VendorAccountHeaderActions({
 }) {
   return (
     <Row gap="xs" wrap>
-      <InvestigateInChromeButton
+      <StartInvestigationButton
         payload={{ vendorAccountShortcode: record.id, mode: "repair" }}
       />
       <VendorAccountMailHistory record={record} />
@@ -145,7 +153,7 @@ export function PurchaseHeaderActions({
   const orderUrl = isHttps(record.orderUrl) ? record.orderUrl : null;
   return (
     <>
-      <InvestigateInChromeButton
+      <StartInvestigationButton
         payload={{
           purchaseShortcode: record.id,
           mode: "repair",
@@ -166,13 +174,22 @@ export function ProductChromeRefreshAction({
   const listingUrl =
     record.externalIds.find((entry) => isHttps(entry.url))?.url ?? null;
   return (
-    <InvestigateInChromeButton
-      payload={{
-        productShortcode: record.id,
-        mode: "repair",
-        ...(listingUrl ? { url: listingUrl } : {}),
-      }}
-    />
+    <Row gap="xs" wrap>
+      <StartInvestigationButton
+        payload={{
+          productShortcode: record.id,
+          mode: "investigate",
+          publicResearch: true,
+        }}
+      />
+      <StartInvestigationButton
+        payload={{
+          productShortcode: record.id,
+          mode: "repair",
+          ...(listingUrl ? { url: listingUrl } : {}),
+        }}
+      />
+    </Row>
   );
 }
 

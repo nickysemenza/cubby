@@ -491,6 +491,21 @@ async function resolveVendorAccountFocusTargets(
   };
 }
 
+function validateResearch(
+  input: { publicResearch?: boolean; mode: string; url?: string | null },
+  targetGrantId?: string,
+) {
+  const publicResearch = input.publicResearch === true;
+  if (
+    publicResearch &&
+    (input.mode !== "investigate" || targetGrantId || input.url)
+  )
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "Public product research requires a preview-only Run without a browser target.",
+    );
+  return publicResearch;
+}
 export async function startPurchaseRepairRun(
   db: Database,
   actor: {
@@ -637,33 +652,36 @@ export async function startPurchaseRepairRun(
     if (!productRow) {
       throw createAppError("PRODUCT_NOT_FOUND", "Product was not found.");
     }
-    const [extRows, evRows] = await Promise.all([
-      q
-        .select({ url: entityExternalId.url })
-        .from(entityExternalId)
-        .where(
-          and(
-            eq(entityExternalId.entityId, productRow.id),
-            eq(entityExternalId.entityKind, "product"),
-            notDeleted(entityExternalId),
-          ),
-        )
-        .limit(10),
-      q
-        .select({
-          url: browserProductEvidence.url,
-          vendorId: browserProductEvidence.vendorId,
-        })
-        .from(browserProductEvidence)
-        .where(
-          and(
-            eq(browserProductEvidence.ledgerPartyId, party.id),
-            eq(browserProductEvidence.productId, productRow.id),
-          ),
-        )
-        .orderBy(desc(browserProductEvidence.observedAt))
-        .limit(10),
-    ]);
+    const publicResearch = validateResearch(input, options?.targetGrantId);
+    const [extRows, evRows] = publicResearch
+      ? [[], []]
+      : await Promise.all([
+          q
+            .select({ url: entityExternalId.url })
+            .from(entityExternalId)
+            .where(
+              and(
+                eq(entityExternalId.entityId, productRow.id),
+                eq(entityExternalId.entityKind, "product"),
+                notDeleted(entityExternalId),
+              ),
+            )
+            .limit(10),
+          q
+            .select({
+              url: browserProductEvidence.url,
+              vendorId: browserProductEvidence.vendorId,
+            })
+            .from(browserProductEvidence)
+            .where(
+              and(
+                eq(browserProductEvidence.ledgerPartyId, party.id),
+                eq(browserProductEvidence.productId, productRow.id),
+              ),
+            )
+            .orderBy(desc(browserProductEvidence.observedAt))
+            .limit(10),
+        ]);
     const initialParsed =
       parseVerifiedBrowserUrl(input.url) ??
       extRows
@@ -679,7 +697,9 @@ export async function startPurchaseRepairRun(
       ...evRows.map((r) => parseVerifiedBrowserUrl(r.url)?.hostname),
     ]);
     runVendorId = evRows[0]?.vendorId ?? productRow.brandId ?? null;
-    runNotes = `${input.mode === "repair" ? "Investigate & enrich" : "Investigate"} ${productRow.shortcode} (${productRow.name.slice(0, 80)})`;
+    runNotes = publicResearch
+      ? "Research public product evidence"
+      : `${input.mode === "repair" ? "Investigate & enrich" : "Investigate"} ${productRow.shortcode} (${productRow.name.slice(0, 80)})`;
     runInput = {
       kind: "purchase_repair",
       targetKind: "product",
@@ -687,6 +707,7 @@ export async function startPurchaseRepairRun(
       productId: productRow.id,
       productShortcode: parseShortcodeFor("product", productRow.shortcode),
       productName: productRow.name,
+      ...(publicResearch && { publicResearch: true as const }),
       vendorId: runVendorId,
       initialUrl: initialParsed?.toString() ?? null,
       allowedOrigins,

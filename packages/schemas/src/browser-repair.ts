@@ -482,6 +482,7 @@ export const purchaseRepairRunInput = z.union([
     productId: z.uuid(),
     productShortcode: productShortcode,
     productName: z.string().trim().min(1).max(300),
+    publicResearch: z.literal(true).optional(),
     vendorId: z.uuid().nullable(),
     initialUrl: z.string().url().max(2_048).nullable(),
     allowedOrigins: z.array(z.string().min(1).max(255)).max(12),
@@ -601,6 +602,7 @@ export const startPurchaseRepairInput = z.union([
     productShortcode: productShortcode,
     mode: purchaseRepairMode.default("repair"),
     url: z.string().url().max(2_048).optional(),
+    publicResearch: z.literal(true).optional(),
   }),
 ]);
 export type StartPurchaseRepairInput = z.infer<typeof startPurchaseRepairInput>;

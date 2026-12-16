@@ -54,7 +54,7 @@ import {
   type BrowserStatementDiffOut,
 } from "@cubby/schemas/browser-companion";
 import {
-  BROWSER_EVIDENCE_VERSION,
+  evidenceClaimRequest,
   browserAgentCommandClaimOut,
   browserEvidenceRequest,
   browserEvidenceResponse,
@@ -767,10 +767,6 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
       },
     };
 
-  const evidenceClaimRequest = z.strictObject({
-    action: z.literal("claim"),
-    version: z.literal(BROWSER_EVIDENCE_VERSION),
-  });
   const commandsNext = tokenPost(
     z.object({ evidence: evidenceClaimRequest.optional() }).optional(),
     browserAgentCommandClaimOut.extend({

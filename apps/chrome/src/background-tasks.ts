@@ -54,6 +54,8 @@ import { inspectBundle, showsOrder } from "./inspect.ts";
 import { stageEachImage } from "./media-upload.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
+  amazonProfile,
+  enabledCarriers,
   appendActivity,
   readSession,
   readState,
@@ -1897,6 +1899,12 @@ async function executeEvidenceClaim(
   const localGrant = async () => {
     const state = await readState();
     return (
+      (!claim.automatic ||
+        (claim.target.kind === "missing_order" &&
+          claim.target.accountIdentityDigest ===
+            (await amazonProfile(grantId))) ||
+        (claim.target.kind === "carrier_tracking" &&
+          (await enabledCarriers(grantId)).includes(claim.target.carrier))) &&
       Date.parse(claim.expiresAt) > Date.now() &&
       !isQuietHoursNow(state.config?.config.quietHours) &&
       resolveActiveAgentGrantId(connection, state) === grantId
@@ -1995,6 +2003,7 @@ async function executeEvidenceClaim(
         !(await localAccess())
       )
         return;
+      if (observation.kind === "profile") return;
       if (observation.kind === "tracking") {
         await report({
           kind: "carrier_tracking",
@@ -2047,6 +2056,14 @@ export async function runAgentCommands(maxCommands = 5): Promise<number> {
       if (!connection) return;
       const initiatingGrantId = resolveActiveAgentGrantId(connection, state);
       if (!initiatingGrantId) return;
+      const profile = await amazonProfile(initiatingGrantId);
+      const carriers = await enabledCarriers(initiatingGrantId);
+      const lastKey = "lastTracking:" + initiatingGrantId;
+      const last = Number(
+        (await chrome.storage.local.get(lastKey))[lastKey] ?? 0,
+      );
+      const discover =
+        (carriers.length > 0 || !!profile) && Date.now() - last >= 15 * 60_000;
       for (let i = 0; i < maxCommands; i += 1) {
         if (
           resolveActiveAgentGrantId(connection, await readState()) !==
@@ -2065,6 +2082,7 @@ export async function runAgentCommands(maxCommands = 5): Promise<number> {
                   evidence: {
                     version: BROWSER_EVIDENCE_VERSION,
                     action: "claim",
+                    ...(discover && { carriers, amazonProfile: profile }),
                   },
                 },
             expectedGrantId: initiatingGrantId,
@@ -2072,6 +2090,8 @@ export async function runAgentCommands(maxCommands = 5): Promise<number> {
         ).catch(() => null);
         const command = res?.ok ? res.body.command : null;
         if (!command) {
+          if (discover && res?.ok && res.body.evidence)
+            await chrome.storage.local.set({ [lastKey]: Date.now() });
           const evidence = browserEvidenceResponse.safeParse(
             res?.ok ? res.body.evidence : null,
           );

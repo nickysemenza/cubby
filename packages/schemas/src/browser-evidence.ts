@@ -12,7 +12,20 @@ export const BROWSER_EVIDENCE_LEASE_MS = 90_000;
 export const BROWSER_EVIDENCE_APPROVAL_MS = 14 * 86_400_000;
 
 const identityDigest = z.string().regex(/^[a-f0-9]{64}$/u);
-const ebayOrderNumber = z.string().regex(/^\d{2}-\d{5}-\d{5}$/u);
+const ebayOrderNumber = /^\d{2}-\d{5}-\d{5}$/u;
+const amazonOrderNumber = /^\d{3}-\d{7}-\d{7}$/u;
+
+export function browserEvidenceOrderRetailer(
+  orderNumber: string,
+): "ebay" | "amazon" | null {
+  if (ebayOrderNumber.test(orderNumber)) return "ebay";
+  if (amazonOrderNumber.test(orderNumber)) return "amazon";
+  return null;
+}
+
+const orderNumber = z
+  .string()
+  .refine((value) => browserEvidenceOrderRetailer(value) !== null);
 const page = z.int().min(1).max(BROWSER_EVIDENCE_MAX_PAGE);
 const trackingNumber = z
   .string()
@@ -27,7 +40,7 @@ const browserEvidenceApproval = z.discriminatedUnion("kind", [
     kind: z.literal("missing_order"),
     vendorAccount: vendorAccountShortcode,
     accountIdentityDigest: identityDigest,
-    orderNumber: ebayOrderNumber,
+    orderNumber,
   }),
   z.strictObject({
     kind: z.literal("carrier_tracking"),
@@ -41,7 +54,7 @@ const browserEvidenceTarget = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("missing_order"),
     accountIdentityDigest: identityDigest,
-    orderNumber: ebayOrderNumber,
+    orderNumber,
     page,
   }),
   z.strictObject({
@@ -53,6 +66,7 @@ const browserEvidenceTarget = z.discriminatedUnion("kind", [
 export type BrowserEvidenceTarget = z.infer<typeof browserEvidenceTarget>;
 
 const browserEvidenceClaim = z.strictObject({
+  automatic: z.literal(true).optional(),
   run: runShortcode,
   lease: z.uuid(),
   expiresAt: z.iso.datetime(),
@@ -98,8 +112,14 @@ const browserEvidenceResult = z.discriminatedUnion("kind", [
 export type BrowserEvidenceResult = z.infer<typeof browserEvidenceResult>;
 
 const protocol = z.literal(BROWSER_EVIDENCE_VERSION);
+export const evidenceClaimRequest = z.strictObject({
+  action: z.literal("claim"),
+  version: protocol,
+  amazonProfile: identityDigest.optional(),
+  carriers: z.array(browserEvidenceCarrier).max(3).optional(),
+});
 export const browserEvidenceRequest = z.discriminatedUnion("action", [
-  z.strictObject({ action: z.literal("claim"), version: protocol }),
+  evidenceClaimRequest,
   z.strictObject({
     action: z.literal("check"),
     version: protocol,
@@ -208,6 +228,7 @@ export const browserEvidenceRunInput = z.strictObject({
   kind: z.literal("browser_evidence"),
   version: protocol,
   grantId: z.uuid(),
+  automatic: z.literal(true).optional(),
   approval: browserEvidenceApproval,
   /** Fingerprint of the current source binding (record and tracking identity or retailer account). */
   binding: identityDigest,
@@ -225,6 +246,14 @@ export function browserEvidenceDestination(
 ): URL | null {
   if (target.kind === "missing_order") {
     if (!page.safeParse(target.page).success) return null;
+    const retailer = browserEvidenceOrderRetailer(target.orderNumber);
+    if (retailer === "amazon") {
+      if (target.page !== 1) return null;
+      const url = new URL("https://www.amazon.com/your-orders/order-details");
+      url.searchParams.set("orderID", target.orderNumber);
+      return url;
+    }
+    if (retailer !== "ebay") return null;
     const url = new URL("https://www.ebay.com/mye/myebay/purchase");
     url.search = new URLSearchParams({
       filter: "year_filter:ALL_YEARS",

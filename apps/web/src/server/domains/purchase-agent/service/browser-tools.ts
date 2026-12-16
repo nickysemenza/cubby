@@ -12,6 +12,8 @@ import {
   type BrowserRepairProposalStatus,
   type PurchaseRepairMode,
 } from "@cubby/schemas/browser-repair";
+import { productResearchResult } from "@cubby/schemas/purchase-agent-services";
+import { productResearchFocus } from "@cubby/schemas/purchase-agent-services";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import {
@@ -27,11 +29,7 @@ import {
 import { z } from "zod";
 
 import type { RunServices } from "./environment";
-import {
-  productResearchFocus,
-  productResearchResult,
-  researchPublicProduct,
-} from "./product-research";
+import { researchPublicProduct } from "./product-research";
 
 // ---- Durable Pi Signals --------------------------------------------------
 
@@ -675,7 +673,7 @@ function productResearchTool(
   return defineTool({
     name: "research_public_product",
     description:
-      "For a Product target, look for the exact registered barcode on the public web before asking for Chrome. Choose listing or specifications. Returns verified preview evidence or the remaining gap. This result does not authorize a browser origin, repair action, or product update.",
+      "Look for the target Product's exact registered barcode on the public web. Choose listing or specifications. Returns verified preview evidence or the remaining gap.",
     parameters: z.toJSONSchema(researchProductInput),
     replay: "safe",
     execute: async (args, api, context) => {
@@ -697,27 +695,33 @@ function productResearchTool(
   });
 }
 
-export function browserRepairExtension(input: {
+export function publicProductResearchExtension(input: {
   services: () => RunServices;
-  askPublicResearch?: Parameters<typeof researchPublicProduct>[2];
+  ask: Parameters<typeof researchPublicProduct>[2];
   generationFor: (
     api: ToolExecutionApi,
     context: Context,
   ) => Promise<string | undefined>;
 }): Extension {
-  const { services, generationFor, askPublicResearch } = input;
+  return defineExtension({
+    name: "cubby.public_product_research",
+    tools: [
+      productResearchTool(input.services, input.generationFor, input.ask),
+    ],
+  });
+}
+
+export function browserRepairExtension(input: {
+  services: () => RunServices;
+  generationFor: (
+    api: ToolExecutionApi,
+    context: Context,
+  ) => Promise<string | undefined>;
+}): Extension {
+  const { services, generationFor } = input;
 
   return defineExtension({
     name: "cubby.browser_repair",
-    sections: askPublicResearch
-      ? [
-          {
-            key: "public_product_research",
-            render: () =>
-              "After inspecting a Product target, use existing exact catalog or listing evidence when sufficient. For a missing public listing or specification, try research_public_product before parking for Chrome. Keep its returned evidence in the preview. It grants no authority to open the source in Chrome or write a repair.",
-          },
-        ]
-      : undefined,
     tools: [
       defineTool({
         name: "inspect_target_purchase",
@@ -763,10 +767,6 @@ export function browserRepairExtension(input: {
           return jsonResult(z.json().parse(data));
         },
       }),
-
-      ...(askPublicResearch
-        ? [productResearchTool(services, generationFor, askPublicResearch)]
-        : []),
 
       defineTool({
         name: "browser_read",

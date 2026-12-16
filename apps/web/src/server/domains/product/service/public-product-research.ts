@@ -26,11 +26,13 @@ type ResearchTarget = {
 export type PublicProductResearchAttempt = ProductResearchCall & {
   revision: string;
   ownerRunId: string;
+  grantId: string;
   result: ProductResearchResult | null;
 };
 
 type ResearchTransaction = {
   ownerRunId: string;
+  grantId: string;
   target: ResearchTarget;
   /** Find an earlier reservation for this Product and call, even after revision. */
   findCall(callId: string): Promise<PublicProductResearchAttempt | undefined>;
@@ -185,7 +187,13 @@ export function publicProductResearchService(
               result: unverified("no_exact_identifier"),
             } as const;
           const replay = await tx.findCall(call.callId);
-          if (replay && replay.revision !== exact.revision)
+          if (
+            replay &&
+            (replay.revision !== exact.revision ||
+              (replay.ownerRunId === tx.ownerRunId &&
+                (replay.generation !== call.generation ||
+                  replay.grantId !== tx.grantId)))
+          )
             return {
               kind: "settled",
               result: unverified("stale_target"),
@@ -207,6 +215,7 @@ export function publicProductResearchService(
             ...call,
             revision: exact.revision,
             ownerRunId: tx.ownerRunId,
+            grantId: tx.grantId,
             result: null,
           });
           return {
@@ -254,7 +263,8 @@ async function findAttempt(
       entry.callId === call.callId &&
       entry.focus === call.focus &&
       entry.generation === call.generation &&
-      entry.ownerRunId === tx.ownerRunId,
+      entry.ownerRunId === tx.ownerRunId &&
+      entry.grantId === tx.grantId,
   );
   return attempt ? { exact, attempt } : null;
 }

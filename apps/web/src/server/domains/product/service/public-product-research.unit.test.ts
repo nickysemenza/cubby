@@ -46,7 +46,11 @@ function fixture(fetcher = vi.fn(async () => page())) {
     brand: "Synthetic Brand",
     model: "MODEL-4",
   };
-  const state = { ownerRunId: "run-1", generation: "generation-1" };
+  const state = {
+    ownerRunId: "run-1",
+    generation: "generation-1",
+    grantId: "grant-1",
+  };
   const attempts: PublicProductResearchAttempt[] = [];
   let tail: Promise<unknown> = Promise.resolve();
   const host: PublicProductResearchHost = {
@@ -55,6 +59,7 @@ function fixture(fetcher = vi.fn(async () => page())) {
         if (generation !== state.generation) return null;
         return operation({
           ownerRunId: state.ownerRunId,
+          grantId: state.grantId,
           target: { ...target },
           findCall: async (callId) =>
             attempts.find((attempt) => attempt.callId === callId),

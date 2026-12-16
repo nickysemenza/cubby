@@ -5,6 +5,7 @@ import type {
 } from "@cubby/schemas/browser-repair";
 
 type DomRead =
+  | { kind: "profile"; identity: string }
   | {
       kind: "order";
       identity: string;
@@ -18,7 +19,7 @@ type DomRead =
  * before reading it, then read only the explicitly approved evidence. */
 export async function readEvidenceDocument(
   expectedUrl: string,
-  target: BrowserEvidenceTarget,
+  target: BrowserEvidenceTarget | { kind: "enroll_amazon" },
 ): Promise<DomRead> {
   const documentUrl = location.href;
   const actual = new URL(documentUrl);
@@ -28,58 +29,102 @@ export async function readEvidenceDocument(
   if (actual.href !== expected.href)
     return { kind: "refused", reason: "redirect" };
 
-  if (
+  const amazon = expected.origin === "https://www.amazon.com";
+  const hasChallenge = () =>
     /\b(?:access denied|robot check|verify you are human|sign in)\b/iu.test(
       document.title,
     ) ||
-    document.querySelector(
+    !!document.querySelector(
       "form[action*='signin'] input[type='password'], iframe[src*='captcha']",
-    )
-  )
-    return { kind: "refused", reason: "challenge" };
+    ) ||
+    (amazon &&
+      !!document.querySelector(
+        "form[action*='/errors/validateCaptcha'], #captchacharacters, #auth-captcha-image, #auth-mfa-otpcode, #ap_password",
+      ));
+  if (hasChallenge()) return { kind: "refused", reason: "challenge" };
 
   const show = (element: Element) =>
     element.getClientRects().length > 0 &&
     getComputedStyle(element).visibility === "visible";
 
-  if (target.kind === "missing_order") {
-    // The signed-in account menu owns this profile link. Ordinary seller or
-    // buyer links elsewhere on the page cannot prove the active identity.
-    const readHandles = () =>
+  if (target.kind === "missing_order" || target.kind === "enroll_amazon") {
+    // The signed-in account menu owns the stable profile link. Names and
+    // customer links elsewhere in the document never establish identity.
+    const readAccountIds = () =>
       new Set(
         [
           ...document.querySelectorAll<HTMLAnchorElement>(
-            "#gh-eb-My a[href], #gh-ug a[href], #gh-ug-flex a[href]",
+            amazon
+              ? "#nav-al-your-account a[href], a#nav-link-accountList[href]"
+              : "#gh-eb-My a[href], #gh-ug a[href], #gh-ug-flex a[href]",
           ),
         ].flatMap((anchor) => {
           const url = URL.parse(anchor.href);
-          const match =
-            url?.origin === expected.origin
-              ? /^\/usr\/([a-z0-9_.-]{3,64})\/?$/iu.exec(url.pathname)
-              : null;
-          return match?.[1] ? [match[1].toLowerCase()] : [];
+          if (url?.origin !== expected.origin || url.username || url.password)
+            return [];
+          const id = amazon
+            ? /^\/gp\/profile\/(amzn1\.account\.[A-Z0-9]{10,64})\/?$/u.exec(
+                url.pathname,
+              )?.[1]
+            : /^\/usr\/([a-z0-9_.-]{3,64})\/?$/iu
+                .exec(url.pathname)?.[1]
+                ?.toLowerCase();
+          return id ? [id] : [];
         }),
       );
-    const handles = readHandles();
-    if (handles.size !== 1) return { kind: "refused", reason: "identity" };
-    const [handle] = handles;
+    const accounts = readAccountIds();
+    const [account] = accounts;
+    if (!account || accounts.size !== 1)
+      return { kind: "refused", reason: "identity" };
     const digest = await crypto.subtle.digest(
       "SHA-256",
-      new TextEncoder().encode(`ebay:${handle}`),
+      new TextEncoder().encode(`${amazon ? "amazon" : "ebay"}:${account}`),
     );
     const identity = [...new Uint8Array(digest)]
       .map((byte) => byte.toString(16).padStart(2, "0"))
       .join("");
-    const current = readHandles();
-    if (
-      identity !== target.accountIdentityDigest ||
-      current.size !== 1 ||
-      !handle ||
-      !current.has(handle)
-    )
-      return { kind: "refused", reason: "identity" };
     if (location.href !== documentUrl)
       return { kind: "refused", reason: "redirect" };
+    if (hasChallenge()) return { kind: "refused", reason: "challenge" };
+    const current = readAccountIds();
+    if (
+      (target.kind === "missing_order" &&
+        identity !== target.accountIdentityDigest) ||
+      current.size !== 1 ||
+      !current.has(account)
+    )
+      return { kind: "refused", reason: "identity" };
+
+    if (target.kind === "enroll_amazon")
+      return amazon
+        ? { kind: "profile", identity }
+        : { kind: "refused", reason: "identity" };
+    if (amazon) {
+      const details = document.querySelector(
+        "#orderDetails, #order-details, #od-page-wrapper, main, [role='main']",
+      );
+      const orderHeading =
+        details &&
+        [...details.querySelectorAll("h1, h2")].some(
+          (heading) =>
+            show(heading) &&
+            /^order details$/iu.test(heading.textContent?.trim() ?? ""),
+        );
+      if (!details || !orderHeading)
+        return { kind: "refused", reason: "unavailable" };
+      const orders = new Set<string>();
+      for (const field of details.querySelectorAll("span, p, dt, dd, div")) {
+        if (!show(field)) continue;
+        const order =
+          /^order\s*(?:#|number\s*:?)\s*(\d{3}-\d{7}-\d{7})$/iu.exec(
+            field.textContent?.trim() ?? "",
+          )?.[1];
+        if (order) orders.add(order);
+      }
+      return orders.size === 1 && orders.has(target.orderNumber)
+        ? { kind: "order", identity, orderFound: true, nextPageUrl: null }
+        : { kind: "refused", reason: "unavailable" };
+    }
 
     const main = document.querySelector("main, [role='main']");
     if (

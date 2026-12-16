@@ -371,7 +371,7 @@ export function NeedsYouBandFilter({
   className?: string;
 }) {
   const count: Record<NeedsYouBand, number | undefined> = {
-    all: counts?.totalCount,
+    all: counts ? counts.alertCount + counts.missingFactCount : undefined,
     alert: counts?.alertCount,
     missing_fact: counts?.missingFactCount,
   };

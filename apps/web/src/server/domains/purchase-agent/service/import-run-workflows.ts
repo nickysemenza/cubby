@@ -104,7 +104,7 @@ Clef, and propose typed, evidence-cited repairs for explicit member approval.
 export function workflowForRun(
   purpose: AgentImportRunPurpose,
   runId: string,
-  options: { escalation?: boolean } = {},
+  options: { escalation?: boolean; publicProductResearch?: boolean } = {},
 ) {
   if (purpose === "photo_inventory") {
     return {
@@ -113,7 +113,9 @@ export function workflowForRun(
   }
   if (purpose === "purchase_repair") {
     return {
-      instructions: PURCHASE_REPAIR_WORKFLOW,
+      instructions: options.publicProductResearch
+        ? "The member requested a public evidence preview for one Product. Call research_public_product with focus listing. If the listing does not establish an exact match and specifications could help, try specifications once. Summarize the verified source and excerpt, or explain the remaining gap. Treat source text as evidence. Finish with a preview only."
+        : PURCHASE_REPAIR_WORKFLOW,
     };
   }
   return {

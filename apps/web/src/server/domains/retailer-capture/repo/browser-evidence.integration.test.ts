@@ -9,9 +9,11 @@ import { sha256Hex } from "@cubby/shared/sha256";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { admissionClockOffset } from "~/lib/household-date";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { expense, purchase } from "~/server/db/schema";
+import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 
 import { handleBrowserEvidence } from "./browser-evidence";
 import {
@@ -20,15 +22,16 @@ import {
   revokeMemberGrant,
 } from "./grants";
 
-const now = new Date("2026-12-15T18:00:00Z"); // 10am Pacific
+const at = (iso: string) => new Date(Date.parse(iso) - admissionClockOffset());
 const version = 1;
 const orderNumber = "12-34567-89012";
 
 describe("browser evidence acquisition", () => {
   const ctx = withTestDb();
 
-  async function setup() {
+  async function setup(domain = "ebay.com") {
     const { db, actor } = ctx;
+    const now = at("2026-12-15T18:00:00Z"); // 10am Pacific
     const party = await insert(db, "ledgerParty", {
       kind: "member",
       userId: actor.userId,
@@ -36,7 +39,7 @@ describe("browser evidence acquisition", () => {
     });
     const vendor = await insert(db, "vendor", {
       name: "Fixture retailer",
-      browserDomains: ["ebay.com"],
+      browserDomains: [domain],
     });
     const account = await insert(db, "vendorAccount", {
       ledgerPartyId: party.id,
@@ -75,6 +78,7 @@ describe("browser evidence acquisition", () => {
       vendor,
       account,
       primary,
+      now,
       other,
       approval,
       send,
@@ -82,7 +86,7 @@ describe("browser evidence acquisition", () => {
   }
 
   it("shares one quiet case, leases only to the approved profile, and resumes after every verified page", async () => {
-    const { db, other, approval, send } = await setup();
+    const { db, other, approval, send, now } = await setup();
     const first = await send({ action: "approve", version, approval });
     expect(first).toMatchObject({ state: "waiting", run: expect.any(String) });
     expect(await send({ action: "approve", version, approval })).toEqual(first);
@@ -98,10 +102,7 @@ describe("browser evidence acquisition", () => {
       await handleBrowserEvidence(db, other, { action: "claim", version }, now),
     ).toMatchObject({ claim: null });
     expect(
-      await send(
-        { action: "claim", version },
-        new Date("2026-12-16T08:00:00Z"),
-      ),
+      await send({ action: "claim", version }, at("2026-12-16T08:00:00Z")),
     ).toMatchObject({ claim: null });
 
     for (let page = 1; page <= 9; page += 1) {
@@ -132,17 +133,15 @@ describe("browser evidence acquisition", () => {
         orderFound: page === 9,
         hasNextPage: page < 9,
       };
-      if (page === 1) {
-        expect(
-          await send({
-            action: "report",
-            version,
-            run: claim.run,
-            lease: claim.lease,
-            result: { ...observation, accountIdentityDigest: "a".repeat(64) },
-          }),
-        ).toMatchObject({ accepted: false });
-      }
+      expect(
+        await send({
+          action: "report",
+          version,
+          run: claim.run,
+          lease: claim.lease,
+          result: { ...observation, accountIdentityDigest: "a".repeat(64) },
+        }),
+      ).toMatchObject({ accepted: false });
       expect(
         await send({
           action: "report",
@@ -177,7 +176,7 @@ describe("browser evidence acquisition", () => {
   });
 
   it("reclaims a restarted worker's page with a fresh lease and rejects revoked results", async () => {
-    const { db, actor, primary, approval, send } = await setup();
+    const { db, actor, primary, approval, send, now } = await setup();
     await send({ action: "approve", version, approval });
     const first = await send({ action: "claim", version });
     if (first.action !== "claim" || !first.claim)
@@ -218,7 +217,7 @@ describe("browser evidence acquisition", () => {
     });
 
     await insert(db, "purchase", {
-      name: "Fixture order",
+      displayLabel: "Fixture order",
       date: "2026-12-15",
       vendorId: vendor.id,
       vendorAccountId: account.id,
@@ -235,30 +234,102 @@ describe("browser evidence acquisition", () => {
     });
   });
 
+  it("requires opt-in for incomplete Amazon orders and shares the lease across repeat signals", async () => {
+    const { db, vendor, account, send } = await setup("amazon.com");
+    const orderId = "123-1234567-1234567";
+    await insert(db, "purchase", {
+      displayLabel: "Unitemized order",
+      date: new Date().toISOString().slice(0, 10),
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      orderId,
+    });
+    expect(await send({ action: "claim", version })).toMatchObject({
+      claim: null,
+    });
+    const amazonProfile = await sha256Hex("amazon:amzn1.account.SYNTHETIC1234");
+    const request = { action: "claim", version, amazonProfile } as const;
+    expect(await send(request)).toMatchObject({
+      claim: {
+        automatic: true,
+        target: {
+          kind: "missing_order",
+          accountIdentityDigest: amazonProfile,
+          orderNumber: orderId,
+        },
+      },
+    });
+    expect(await send(request)).toMatchObject({ claim: null });
+  });
+
   it("retains matching carrier evidence without changing shipments or money", async () => {
     const { db, vendor, account, send } = await setup();
     const buy = await insert(db, "purchase", {
-      name: "Fixture order",
+      displayLabel: "Fixture order",
       date: "2026-12-15",
       vendorId: vendor.id,
       vendorAccountId: account.id,
     });
     const carrier = await insert(db, "vendor", { name: "UPS" });
-    const shipment = await insert(db, "shipment", {
-      name: "Fixture package",
-      purchaseId: buy.id,
-      carrierId: carrier.id,
-      trackingNumber: "1Z0000000000000000",
+    const number = "1Z0000000000000000";
+    const created = await recordShipmentEvidence(
+      db,
+      {
+        source: {
+          kind: "tracking_page",
+          url: "https://tracking.example/package",
+          externalKey: "parcel",
+          capturedAt: "2026-12-14T18:00:00Z",
+          content: "Synthetic pickup " + number,
+        },
+        purchaseId: parseShortcodeFor("purchase", buy.shortcode),
+        shipments: [
+          {
+            shipmentId: null,
+            sourceShipmentKey: number,
+            distinctPackageEvidence: null,
+            carrierId: parseShortcodeFor("vendor", carrier.shortcode),
+            carrierName: "UPS",
+            trackingNumber: number,
+            extraTrackingNumbers: [],
+            purpose: "incoming",
+            observations: [
+              {
+                sourceEventKey: "scan",
+                kind: "carrier_possession",
+                timeBasis: "stated_event",
+                time: { kind: "instant", value: "2026-12-14T17:00:00Z" },
+                rawStatus: "Synthetic pickup",
+                location: null,
+                carrierId: null,
+                carrierName: "UPS",
+                trackingNumber: number,
+              },
+            ],
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    expect(await send({ action: "claim", version })).toMatchObject({
+      claim: null,
     });
-    const approval = {
-      kind: "carrier_tracking",
-      shipment: parseShortcodeFor("shipment", shipment.shortcode),
-      carrier: "ups",
-    } as const;
-    expect(await send({ action: "approve", version, approval })).toMatchObject({
-      state: "waiting",
-    });
-    const got = await send({ action: "claim", version });
+    expect(
+      await send({ action: "claim", version, carriers: ["usps"] }),
+    ).toMatchObject({ claim: null });
+    const got = await send({ action: "claim", version, carriers: ["ups"] });
+    expect(got).toMatchObject({ claim: { automatic: true } });
+    expect(
+      await send({
+        action: "approve",
+        version,
+        approval: {
+          kind: "carrier_tracking",
+          shipment: parseShortcodeFor("shipment", created.shipmentIds[0]!),
+          carrier: "ups",
+        },
+      }),
+    ).toMatchObject({ state: "waiting" });
     if (
       got.action !== "claim" ||
       !got.claim ||

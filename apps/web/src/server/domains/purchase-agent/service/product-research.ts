@@ -1,34 +1,13 @@
 import { normalizeGtin } from "@cubby/schemas/external-id";
 import type { WebResearchAnswer } from "@cubby/schemas/purchase-agent-services";
+import {
+  productResearchFocus,
+  productResearchResult,
+} from "@cubby/schemas/purchase-agent-services";
 import { z } from "zod";
 
 import { parseWebResearchAnswer } from "./web-research";
-
-export const productResearchFocus = z.enum(["listing", "specifications"]);
 type ProductResearchFocus = z.infer<typeof productResearchFocus>;
-
-export const productResearchResult = z.discriminatedUnion("status", [
-  z.object({
-    status: z.literal("verified"),
-    sourceUrl: z.string(),
-    observedAt: z.iso.datetime(),
-    excerpt: z.string(),
-    publisherHost: z.string(),
-    productName: z.string(),
-    gtin: z.string(),
-  }),
-  z.object({
-    status: z.literal("unverified"),
-    reason: z.enum([
-      "no_exact_identifier",
-      "already_attempted",
-      "call_conflict",
-      "no_cited_source",
-      "source_unverified",
-      "stale_target",
-    ]),
-  }),
-]);
 export type ProductResearchResult = z.infer<typeof productResearchResult>;
 
 export type ProductResearchCall = {

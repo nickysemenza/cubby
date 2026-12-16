@@ -1,4 +1,5 @@
 /** The toolbar popup, persistent side panel, and options page. */
+import { readEvidenceDocument } from "./background-evidence.ts";
 import type {
   ClipDestination,
   ClipIntent,
@@ -43,6 +44,8 @@ import {
   type ActivityRecord,
   type ExtensionState,
   type SessionState,
+  amazonProfile,
+  enabledCarriers,
 } from "./state.ts";
 import type { UpdaterStatus } from "./updater.ts";
 
@@ -822,6 +825,92 @@ function connectionStatusText(options: {
   return options.offline ? "Cubby unavailable" : "Connected";
 }
 
+let evidenceControls = new AbortController();
+async function renderEvidenceControls(
+  state: ExtensionState,
+  currentGrantId: string | null,
+  liveReady: boolean,
+  version: number,
+  signal: AbortSignal,
+) {
+  const amazon = byId("amazon-profile");
+  amazon.hidden = !currentGrantId;
+  if (currentGrantId) {
+    const enrolled = await amazonProfile(currentGrantId);
+    if (version !== revision) return;
+    const toggle = byId<HTMLButtonElement>("amazon-toggle");
+    toggle.disabled = !enrolled && !liveReady;
+    toggle.textContent = enrolled ? "Stop checking Amazon" : "Use this account";
+    toggle.addEventListener(
+      "click",
+      () => {
+        void (async () => {
+          const message = byId("amazon-message");
+          message.textContent = "";
+          const key = "amazon:" + currentGrantId;
+          if (enrolled) {
+            await chrome.storage.local.remove(key);
+            await render();
+            return;
+          }
+          const [tab] = await chrome.tabs.query({
+            active: true,
+            currentWindow: true,
+          });
+          if (
+            !tab?.id ||
+            !tab.url ||
+            URL.parse(tab.url)?.origin !== "https://www.amazon.com" ||
+            isDenied(tab.url, state)
+          ) {
+            message.textContent =
+              "Open your signed-in Amazon account in this tab first.";
+            return;
+          }
+          const [read] = await chrome.scripting
+            .executeScript({
+              target: { tabId: tab.id },
+              func: readEvidenceDocument,
+              args: [tab.url, { kind: "enroll_amazon" }],
+            })
+            .catch(() => []);
+          if (read?.result?.kind !== "profile") {
+            message.textContent =
+              "Couldn’t verify the signed-in profile. No checks enabled.";
+            return;
+          }
+          await chrome.storage.local.set({ [key]: read.result.identity });
+          await render();
+        })().catch(() => {
+          byId("amazon-message").textContent =
+            "Couldn’t update this account. Try again.";
+        });
+      },
+      { signal },
+    );
+  }
+  const tracking = byId("tracking-sites");
+  tracking.hidden = !currentGrantId;
+  if (currentGrantId) {
+    const enabled = await enabledCarriers(currentGrantId);
+    if (version !== revision) return;
+    const boxes = Array.from(tracking.querySelectorAll("input"));
+    for (const box of boxes) {
+      box.checked = enabled.some((site) => site === box.value);
+      box.addEventListener(
+        "change",
+        () => {
+          void chrome.storage.local.set({
+            ["tracking:" + currentGrantId]: boxes
+              .filter((item) => item.checked)
+              .map((item) => item.value),
+          });
+        },
+        { signal },
+      );
+    }
+  }
+}
 let revision = 0;
 async function render() {
   const version = ++revision;
@@ -869,6 +958,16 @@ async function render() {
   connectionDot.classList.toggle("warn", usable && state.paused);
   const usableConn = usable && config ? connection : null;
   const currentGrantId = usableConn ? (config?.grant.id ?? null) : null;
+  evidenceControls.abort();
+  evidenceControls = new AbortController();
+  await renderEvidenceControls(
+    state,
+    currentGrantId,
+    liveReady,
+    version,
+    evidenceControls.signal,
+  );
+  if (version !== revision) return;
   const currentConnKey = connectionKeyOf(usableConn, currentGrantId);
   activeSearchConnection = usableConn;
   activeSearchGrantId = currentGrantId;

@@ -41,6 +41,7 @@ import {
   photoRunImage,
 } from "~/server/db/schema";
 import { advancePhotoRunQuietly } from "~/server/domains/photo-import/repo/run/lifecycle";
+import { publicResearchProductId } from "~/server/domains/product/repo/public-product-research";
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
 import { releaseUnsettledMailRunSources } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import {
@@ -194,6 +195,7 @@ async function reconcileSettledRunOnce(
         .select({
           status: runTable.status,
           generation: runTable.dispatchEventId,
+          input: runTable.input,
         })
         .from(runTable)
         .where(eq(runTable.id, scope.public.runId))
@@ -209,14 +211,16 @@ async function reconcileSettledRunOnce(
       )
         return null;
       const txDb = databaseForTransaction(tx);
+      const publicResearch = publicResearchProductId(locked.input) !== null;
       const terminal =
         input.staleBefore === undefined &&
         input.generation !== null &&
-        (await hasTerminalRepairProposal(
-          txDb,
-          scope.public.runId,
-          input.generation,
-        ));
+        (publicResearch ||
+          (await hasTerminalRepairProposal(
+            txDb,
+            scope.public.runId,
+            input.generation,
+          )));
       await closeOpenRepairWork(tx, scope.public.runId);
       if (terminal) {
         const now = new Date();
@@ -237,7 +241,9 @@ async function reconcileSettledRunOnce(
         detail:
           input.detail ??
           (input.staleBefore !== undefined
-            ? "Browser investigation timed out without completing"
+            ? publicResearch
+              ? "Public product research timed out"
+              : "Browser investigation timed out without completing"
             : "Browser investigation ended without a terminal proposal"),
       });
       return failed ? ("failed" as const) : null;
@@ -324,6 +330,7 @@ async function reconcileSettledRunOnce(
         .select({
           status: runTable.status,
           generation: runTable.dispatchEventId,
+          input: runTable.input,
         })
         .from(runTable)
         .where(eq(runTable.id, scope.public.runId))

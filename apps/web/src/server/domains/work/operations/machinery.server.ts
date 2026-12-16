@@ -61,6 +61,7 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
     const memberPartyId = (await context.currentParty())?.id ?? null;
     return readNeedsYouQuestions(context.db, {
       memberPartyId,
+      questionId: input.questionId,
       clusterKey: input.clusterKey ?? null,
       urgency: input.urgency ?? null,
       limit: input.limit ?? (input.summary ? SUMMARY_LIMIT : undefined),
