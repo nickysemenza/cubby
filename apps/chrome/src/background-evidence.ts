@@ -426,6 +426,7 @@ export async function readEvidenceDocument(
       NodeFilter.SHOW_TEXT,
     );
     let block: HTMLElement | null = null;
+    let excerpt = "";
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (!exact.test(node.textContent ?? "")) continue;
       const el = node.parentElement;
@@ -442,12 +443,39 @@ export async function readEvidenceDocument(
         if (
           text.length > 6000 ||
           candidate.querySelector(
-            "input[type=password],textarea,[contenteditable]",
+            "input[type=password],textarea,[contenteditable],header,footer,nav,form,article,[role=article],[role=navigation],[role=contentinfo]",
           )
         )
           break;
+        // Copy and subscription controls next to the identifier aren't
+        // evidence. Look for the first enclosing result with body text.
+        const content = document.createTreeWalker(
+          candidate,
+          NodeFilter.SHOW_TEXT,
+        );
+        let body = "";
+        const visible: string[] = [];
+        for (let part = content.nextNode(); part; part = content.nextNode()) {
+          const parent = part.parentElement;
+          const value = part.textContent?.trim();
+          if (!value || !parent || !show(parent)) continue;
+          // Inline controls can touch the identifier in innerText. Preserve
+          // text-node boundaries so a Copy button cannot change the number.
+          visible.push(value);
+          const control = parent.closest<HTMLElement>(
+            'a,button,[role="button"]',
+          );
+          if (
+            control &&
+            /^(?:copy|add to|subscribe|remove)\b/iu.test(
+              control.innerText.trim(),
+            )
+          )
+            continue;
+          body += " " + value;
+        }
         if (
-          text.replace(exact, "").replace(/tracking (number|id)|[\s:#-]/giu, "")
+          body.replace(exact, "").replace(/tracking (number|id)|[\s:#-]/giu, "")
             .length >= 6 &&
           candidate.children.length >= 2
         ) {
@@ -458,14 +486,15 @@ export async function readEvidenceDocument(
               parcelIssue: "multiple",
             };
           block = candidate;
+          excerpt = visible.join(" ");
           break;
         }
+        if (candidate.matches("article,li,main,[role=article]")) break;
         candidate = candidate.parentElement;
       }
     }
-    if (!block)
+    if (!block || excerpt.length > 6000)
       return { kind: "refused", reason: "unavailable", parcelIssue: "missing" };
-    const excerpt = block.innerText.trim();
     return { kind: "parcel_page", trackingNumber: id, excerpt };
   };
   const readLegacyTracking = (): DomRead => {
