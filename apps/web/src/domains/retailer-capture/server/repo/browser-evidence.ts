@@ -12,7 +12,8 @@ import {
   type BrowserEvidenceApproval,
   type BrowserEvidenceRequest,
   type BrowserEvidenceResult,
-  type BrowserTrackingStatus,
+  type ParcelReviewAnswer,
+  verifiedParcelStatus,
   type BrowserEvidenceResponse,
   type BrowserEvidenceRunInput,
   type BrowserEvidenceTarget,
@@ -878,11 +879,7 @@ export async function handleBrowserEvidence(
     id: string,
     number: string,
     excerpt: string,
-  ) => Promise<{
-    numberQuote: string;
-    statusQuote: string;
-    status: BrowserTrackingStatus | null;
-  }>,
+  ) => Promise<ParcelReviewAnswer>,
 ): Promise<BrowserEvidenceResponse> {
   if (request.action !== "report" || request.result.kind !== "parcel_page")
     return transition(
@@ -909,21 +906,7 @@ export async function handleBrowserEvidence(
     result.trackingNumber,
     result.excerpt,
   ).catch(() => null);
-  const status =
-    answer?.numberQuote.trim() &&
-    answer.statusQuote.trim() &&
-    answer.numberQuote.replace(/[\s-]/gu, "").toUpperCase() ===
-      result.trackingNumber &&
-    result.excerpt.includes(answer.numberQuote) &&
-    result.excerpt.includes(answer.statusQuote) &&
-    // Only a positive delivery statement can end tracking. An unrelated
-    // quote, prediction, or negated status must leave the parcel open.
-    (answer.status !== "delivered" ||
-      /^(?:delivered|package delivered|shipment delivered|has been delivered)\b/iu.test(
-        answer.statusQuote.trim(),
-      ))
-      ? answer.status
-      : null;
+  const status = verifiedParcelStatus(result, answer);
   const saved = await transition(
     db,
     grant,

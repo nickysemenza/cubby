@@ -1,3 +1,4 @@
+import { parcelSummary, parcelDetails } from "./parcel-layout.ts";
 import {
   browserEvidenceDestination,
   browserEvidenceUrlMatches,
@@ -819,9 +820,36 @@ test("a repeated tracking number cannot widen a parcel result", async () => {
       .toEqual([
         expect.objectContaining({
           kind: "parcel_page",
-          excerpt: trackingNumber + " On the way",
+          excerpt: trackingNumber + "\nOn the way",
         }),
       ]);
+  } finally {
+    await fixture.harness.cleanup();
+  }
+});
+
+test("parcel disclosure binds the title and facts before sending history", async () => {
+  const trackingNumber = "999000000001";
+  const fixture = await setup(
+    { kind: "carrier_tracking", carrier: "fedex", trackingNumber },
+    parcelSummary(trackingNumber) +
+      "<template>" +
+      parcelDetails(trackingNumber) +
+      "</template>",
+    { parcelReview: true },
+  );
+  try {
+    await fixture.start();
+    await expect
+      .poll(() => fixture.results)
+      .toEqual([
+        expect.objectContaining({
+          kind: "parcel_page",
+          trackingNumber,
+          excerpt: expect.stringContaining("On the way"),
+        }),
+      ]);
+    expect(JSON.stringify(fixture.results)).not.toMatch(/Private|Weight/);
   } finally {
     await fixture.harness.cleanup();
   }

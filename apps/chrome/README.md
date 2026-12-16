@@ -237,8 +237,7 @@ listing, submission copy and update flow are in
 [Chrome Web Store release](../../docs/guide/chrome-web-store-release.md).
 
 For a parcel reader change, reproduce the layout with synthetic HTML in
-`tests/parcel-reader.spec.ts`. Run the injected function directly while
-iterating, then check the built extension once for navigation and reporting.
+`tests/parcel-reader.spec.ts`. Replay the injected reader, report schema and quote checks with synthetic model answers while iterating. Check the built extension once for navigation and reporting.
 
 ```sh
 pnpm --dir apps/chrome exec playwright test tests/parcel-reader.spec.ts
