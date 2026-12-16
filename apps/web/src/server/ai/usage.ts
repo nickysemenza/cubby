@@ -17,7 +17,6 @@ import {
   WORKERS_AI_DAILY_INCLUDED_NEURONS,
   WORKERS_AI_USD_PER_NEURON,
 } from "@cubby/shared/ai/pricing";
-import { createLogger } from "@cubby/worker-tracing";
 import type { z } from "zod";
 
 import type { DirectAnswerOwner } from "~/server/ai/direct-answer";
@@ -33,6 +32,7 @@ import {
 import type { Database } from "~/server/db";
 import { recordAskCallMetric } from "~/server/observability/analytics-engine";
 import { usageModelTier } from "~/server/observability/execution-tier";
+import { createLogger } from "~/server/observability/log";
 import { emitTelemetry } from "~/server/observability/telemetry";
 import { persistTelemetryMessages } from "~/server/observability/telemetry-repo";
 

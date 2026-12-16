@@ -7,7 +7,6 @@ import type {
   RetryMessageIntakeOut,
 } from "@cubby/schemas/message-intake";
 import { getErrorMessage } from "@cubby/shared";
-import { createLogger } from "@cubby/worker-tracing";
 
 import {
   importToastReceipt,
@@ -34,6 +33,7 @@ import {
 } from "~/domains/message-intake/server/service/shipment-handler";
 import type { Database } from "~/server/db";
 import { createAppError } from "~/server/errors/app-error";
+import { createLogger } from "~/server/observability/log";
 import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
 
 const log = createLogger("message-intake");

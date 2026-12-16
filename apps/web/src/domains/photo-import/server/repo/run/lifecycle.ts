@@ -8,7 +8,6 @@ import {
   type PhotoRunProcessor,
 } from "@cubby/schemas/photo-import-run";
 import type { runStatus } from "@cubby/schemas/purchase-import";
-import { createLogger } from "@cubby/worker-tracing";
 import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 
@@ -27,6 +26,7 @@ import {
   runPushRegistration,
 } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { createLogger } from "~/server/observability/log";
 
 import {
   AGENT_CONNECTION_REQUIRED,

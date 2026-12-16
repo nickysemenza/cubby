@@ -1177,13 +1177,12 @@ function createUrlLiteralRule({
   });
 }
 
-/** Sentry DSN is defined once in `packages/worker-tracing/src/sentry-dsn.ts`. */
+/** Sentry DSN is defined once in `apps/web/src/lib/sentry-dsn.ts`. */
 export const noHardcodedSentryDsnRule = createUrlLiteralRule({
-  description:
-    "Keep the Sentry DSN single-sourced in worker-tracing/sentry-dsn.",
+  description: "Keep the Sentry DSN single-sourced in lib/sentry-dsn.",
   messageId: "hardcodedDsn",
   message:
-    "Import the Sentry DSN from `@cubby/worker-tracing/sentry-dsn` instead of hardcoding it.",
+    "Import the Sentry DSN from `~/lib/sentry-dsn` instead of hardcoding it.",
   pattern: /ingest\.[^/\s"']*\.sentry\.io/iu,
 });
 

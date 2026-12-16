@@ -1,4 +1,3 @@
-import { createLogger } from "@cubby/worker-tracing";
 import pg from "pg";
 
 import { databaseStatementForTrace } from "~/server/db/db-query-telemetry";
@@ -12,6 +11,7 @@ import {
   isTransientConnectionError,
   observeDatabaseWriteStatement,
 } from "~/server/errors/db-errors";
+import { createLogger } from "~/server/observability/log";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,

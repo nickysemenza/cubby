@@ -7,6 +7,7 @@ declare module "cloudflare:workers" {
     DurableObjectState,
     ExecutionContext,
     Rpc,
+    Tracing,
     WorkflowEvent,
     WorkflowStep,
   } from "@cloudflare/workers-types";
@@ -40,6 +41,7 @@ declare module "cloudflare:workers" {
   }
 
   export const env: Env;
+  export const tracing: Tracing;
 }
 
 interface Env {

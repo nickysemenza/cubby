@@ -381,3 +381,27 @@ test("hygiene rules reject skipped/retried tests, worker-splitting test.use, and
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("the purchase agent may import only its two observability adapters", () => {
+  const root = join(repoRoot, "apps/web/src/domains/purchase-agent/server");
+  const directory = mkdtempSync(join(root, ".lint-fixture-"));
+  try {
+    const fixture = join(directory, "fixture.ts");
+    writeFileSync(
+      fixture,
+      [
+        'export { createLogger } from "~/server/observability/log";',
+        'export { piTelemetry } from "~/server/observability/pi";',
+        'export * from "~/server/observability/native-tracing";',
+        'export * from "~/server/observability/worker-sentry";',
+      ].join("\n"),
+    );
+    const lines = runOxlint(fixture)
+      .filter(({ code }) => code === "cubby(purchase-agent-boundary)")
+      .map(({ labels }) => labels[0]?.span.line ?? 0)
+      .sort((left, right) => left - right);
+    assert.deepEqual(lines, [3, 4]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

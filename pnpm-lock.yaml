@@ -354,9 +354,6 @@ importers:
       '@cubby/usda':
         specifier: workspace:*
         version: link:../../packages/usda
-      '@cubby/worker-tracing':
-        specifier: workspace:*
-        version: link:../../packages/worker-tracing
       '@date-fns/tz':
         specifier: ^1.5.0
         version: 1.5.0
@@ -598,6 +595,9 @@ importers:
       '@devoxa/integresql-client':
         specifier: ^2.1.2
         version: 2.1.2
+      '@earendil-works/pi-telemetry':
+        specifier: 1.8.0
+        version: 1.8.0
       '@faker-js/faker':
         specifier: ^10.6.0
         version: 10.6.0
@@ -800,15 +800,6 @@ importers:
         version: 1.10.0(@opentelemetry/api@1.9.1)(@types/jsdom@30.0.0)(@types/node@26.6.5)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2)(esbuild@0.28.2)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(typescript@5.9.3)(yaml@2.9.1)
 
   packages/wasm: {}
-
-  packages/worker-tracing:
-    devDependencies:
-      '@earendil-works/pi-telemetry':
-        specifier: 1.8.0
-        version: 1.8.0
-      vite-plus:
-        specifier: 'catalog:'
-        version: 1.10.0(@opentelemetry/api@1.9.1)(@types/jsdom@30.0.0)(@types/node@26.6.5)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2)(esbuild@0.28.2)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(typescript@5.9.3)(yaml@2.9.1)
 
 packages:
 

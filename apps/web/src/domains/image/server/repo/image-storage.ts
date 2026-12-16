@@ -36,7 +36,6 @@ import {
   validateExternalHttpUrl,
 } from "@cubby/shared/external-fetch";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { createLogger } from "@cubby/worker-tracing";
 import { eq } from "drizzle-orm";
 
 import { scheduleAutomaticSubjectLiftIfEligible } from "~/domains/image-processing/server/repo/image-processing-submission";
@@ -85,6 +84,7 @@ import {
 } from "~/server/errors/app-error";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { orderedPublication } from "~/server/lib/ordered-publication";
+import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("image-storage");
 

@@ -11,7 +11,6 @@ import {
   readResponseWithLimit,
   validateExternalHttpUrl,
 } from "@cubby/shared/external-fetch";
-import { createLogger } from "@cubby/worker-tracing";
 
 import {
   filenameForContentType,
@@ -32,6 +31,7 @@ import { deleteStoredObjects } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
 import { createAppError } from "~/server/errors/app-error";
 import { fetchWebResource } from "~/server/generic/web-fetch/service/gateway";
+import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("vendor-logo");
 

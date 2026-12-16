@@ -3,9 +3,9 @@ import type {
   MarkdownDocument,
 } from "@cloudflare/workers-types";
 import { getErrorMessage } from "@cubby/shared";
-import { createLogger } from "@cubby/worker-tracing";
 
 import { getAi } from "~/server/cf-env";
+import { createLogger } from "~/server/observability/log";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 const log = createLogger("markdown-conversion");

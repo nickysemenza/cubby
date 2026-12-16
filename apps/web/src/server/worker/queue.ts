@@ -4,7 +4,6 @@ import {
 } from "@cubby/schemas/queue-messages";
 import { getErrorMessage } from "@cubby/shared";
 import backgroundQueueConsumer from "@cubby/shared/background-queue-consumer";
-import { createLogger, withLogContext } from "@cubby/worker-tracing";
 import * as Sentry from "@sentry/cloudflare";
 
 import { quietHoursEnd } from "~/lib/household-date";
@@ -14,6 +13,7 @@ import {
   reportsWhenExhausted,
   unreportedReason,
 } from "~/server/errors/unreported-error";
+import { createLogger, withLogContext } from "~/server/observability/log";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { QUEUE_NAMES } from "~/server/worker-identity";
 import {

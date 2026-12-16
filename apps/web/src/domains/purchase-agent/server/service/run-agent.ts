@@ -39,8 +39,6 @@ import {
 import { piTokenUsage } from "@cubby/shared/ai/pi-providers";
 import { sleep } from "@cubby/shared/retry";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { createLogger } from "@cubby/worker-tracing";
-import { piTelemetry } from "@cubby/worker-tracing/pi";
 import {
   BACKGROUND_CONTEXT,
   type Context,
@@ -66,6 +64,9 @@ import * as Sentry from "@sentry/cloudflare";
 import { Agent } from "agents";
 import { PiHarness, type PiHarnessContext } from "agents/harness/pi";
 import { z } from "zod";
+
+import { createLogger } from "~/server/observability/log";
+import { piTelemetry } from "~/server/observability/pi";
 
 import {
   BrowserCommandSignal,

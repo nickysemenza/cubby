@@ -14,7 +14,7 @@ import { originalLoggedError, serializeLogFields } from "./log-diagnostics";
 
 export { originalLoggedError } from "./log-diagnostics";
 
-export type LogLevel = "debug" | "info" | "warn" | "error";
+type LogLevel = "debug" | "info" | "warn" | "error";
 
 // Free-form diagnostic fields are consumed only by the serialization sink.
 export type LogFields = Record<string, unknown>;
@@ -148,7 +148,7 @@ const emit = (
         rawError: findRawError(merged),
       });
     } catch {
-      // Telemetry observers must never interrupt application logging.
+      // SILENT: Telemetry observers must never interrupt application logging.
     } finally {
       notifyingObserver = false;
     }

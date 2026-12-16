@@ -14,7 +14,6 @@ import { defineRule, type ESTree } from "vite-plus/lint/plugins";
 const ALLOWED_PACKAGES = [
   /^@cubby\/schemas(\/|$)/u,
   /^@cubby\/shared(\/|$)/u,
-  /^@cubby\/worker-tracing(\/|$)/u,
   /^@earendil-works\//u,
   /^agents(\/|$)/u,
   /^@modelcontextprotocol\/client$/u,
@@ -29,6 +28,11 @@ const SKILL_MARKDOWN = /^cubby\/agent-skills\/[^?]+\.md\?raw$/u;
 function allowedSource(source: string): boolean {
   if (SKILL_MARKDOWN.test(source)) return !source.includes("/../");
   if (source.startsWith("./")) return !source.includes("/../");
+  if (
+    source === "~/server/observability/log" ||
+    source === "~/server/observability/pi"
+  )
+    return true;
   return ALLOWED_PACKAGES.some((pattern) => pattern.test(source));
 }
 

@@ -1,5 +1,4 @@
 import type { ProductId } from "@cubby/schemas/identifiers";
-import { createLogger } from "@cubby/worker-tracing";
 
 import type { AttachableImageRef } from "~/domains/image/server/repo/image";
 import {
@@ -13,6 +12,7 @@ import {
 } from "~/domains/image/server/repo/image-integrity";
 import { getS3Object } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
+import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("image-verification");
 

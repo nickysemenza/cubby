@@ -14,7 +14,6 @@ import {
   type CommitAcceptedSourceOrderReconciliationInput,
   type preparedProductResolution,
 } from "@cubby/schemas/purchase-import";
-import { createLogger } from "@cubby/worker-tracing";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -43,6 +42,7 @@ import { requestedRows } from "~/server/db/helpers/requested";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { inventoryEntry, product, vendor } from "~/server/db/schema";
+import { createLogger } from "~/server/observability/log";
 
 import { loadSellerVendors, orderLineProvenQuery } from "./order-line-proof";
 

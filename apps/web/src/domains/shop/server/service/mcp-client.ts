@@ -3,7 +3,6 @@ import type {
   WebFetchAttemptInput,
   WebFetchOutcome,
 } from "@cubby/schemas/web-fetch";
-import { createLogger } from "@cubby/worker-tracing";
 import {
   Client,
   StreamableHTTPClientTransport,
@@ -19,6 +18,7 @@ import {
   redactCredentialText,
   redactWebUrl,
 } from "~/server/generic/web-fetch/service/redact";
+import { createLogger } from "~/server/observability/log";
 
 import { retryAfterMs, SHOP_RESOURCE } from "../policy/oauth";
 import type { ShopOrderSearch } from "../policy/read";

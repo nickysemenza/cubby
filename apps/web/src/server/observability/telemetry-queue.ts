@@ -1,7 +1,7 @@
 import { telemetryMessageV1Schema } from "@cubby/schemas/telemetry";
-import { createLogger } from "@cubby/worker-tracing";
 
 import type { Database } from "~/server/db";
+import { createLogger } from "~/server/observability/log";
 import { persistTelemetryMessages } from "~/server/observability/telemetry-repo";
 
 import type { TelemetryQueueBatch } from "./telemetry-queue-types";

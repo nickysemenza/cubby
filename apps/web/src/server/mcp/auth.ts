@@ -1,11 +1,11 @@
 import { userId } from "@cubby/schemas/identifiers";
-import { createLogger } from "@cubby/worker-tracing";
 import { verifyJwsAccessToken } from "better-auth/oauth2";
 
 import { MCP_RESOURCE, OAUTH_ISSUER } from "~/lib/auth-constants";
 import { loadMcpAuthHooks } from "~/server/entity-kernel/plugins";
 import { getAuth } from "~/server/http/auth";
 import { getAuthSecret } from "~/server/lib/auth-configuration";
+import { createLogger } from "~/server/observability/log";
 
 import {
   createMcpTokenVerifier,

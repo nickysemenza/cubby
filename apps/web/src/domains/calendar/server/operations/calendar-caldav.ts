@@ -13,7 +13,6 @@ import {
 import { MEAL_TYPE_LABELS } from "@cubby/schemas/meal-classification";
 import { hasKnownEstimate } from "@cubby/schemas/nutrition";
 import { tradeSchema, type Trade } from "@cubby/schemas/task-fields";
-import { createLogger } from "@cubby/worker-tracing";
 import { and, asc, eq, gte, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
@@ -72,6 +71,7 @@ import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";
 import { buildCrudServices } from "~/server/http/request-context";
+import { createLogger } from "~/server/observability/log";
 
 const PAGE_SIZE = 500;
 const log = createLogger("caldav");

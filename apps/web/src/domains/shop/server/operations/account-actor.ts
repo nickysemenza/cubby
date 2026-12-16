@@ -1,8 +1,8 @@
 import type { WebFetchAttemptInput } from "@cubby/schemas/web-fetch";
-import { createLogger } from "@cubby/worker-tracing";
 
 import type { ExternalAccountStore } from "~/server/generic/external-account/repo/store";
 import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
+import { createLogger } from "~/server/observability/log";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   type BackgroundJobMessage,

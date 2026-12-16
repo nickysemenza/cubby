@@ -1,5 +1,3 @@
-import { SENTRY_DATA_COLLECTION } from "@cubby/worker-tracing/sentry-data-collection";
-import { CUBBY_SENTRY_DSN } from "@cubby/worker-tracing/sentry-dsn";
 import * as Sentry from "@sentry/tanstackstart-react";
 import { createRouter } from "@tanstack/react-router";
 import { setupRouterSsrQueryIntegration } from "@tanstack/react-router-ssr-query";
@@ -16,6 +14,8 @@ import {
 import { isSupersededViewTransitionError } from "~/lib/error-utils";
 import { installJsProfiler } from "~/lib/perf/js-self-profile";
 import { installNavigationTracker } from "~/lib/perf/navigation-tracker";
+import { SENTRY_DATA_COLLECTION } from "~/lib/sentry-data-collection";
+import { CUBBY_SENTRY_DSN } from "~/lib/sentry-dsn";
 import { sentryEnvironment } from "~/lib/sentry-environment";
 import { normalizeSentryFrames } from "~/lib/sentry-frames";
 import { SENTRY_IGNORED_ERRORS } from "~/lib/sentry-noise";

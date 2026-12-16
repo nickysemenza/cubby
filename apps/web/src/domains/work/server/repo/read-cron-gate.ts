@@ -1,10 +1,9 @@
-import { createLogger } from "@cubby/worker-tracing";
-
 import {
   getCronGateStub,
   readCronGateStatus,
 } from "~/server/machinery/cron-gate/client";
 import type { CronGateStatus } from "~/server/machinery/cron-gate/rpc";
+import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("work-status");
 const DO_TIMEOUT_MS = 2_500;

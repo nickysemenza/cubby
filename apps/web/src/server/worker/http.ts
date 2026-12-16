@@ -1,10 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import {
-  createLogger,
-  originalLoggedError,
-  withLogContext,
-} from "@cubby/worker-tracing";
 import * as Sentry from "@sentry/cloudflare";
 
 import { isBrowserOperationPath } from "~/lib/browser-operation-path";
@@ -43,6 +38,11 @@ import {
 } from "~/server/http/maintenance";
 import { withRequestMemo } from "~/server/http/request-memo";
 import { classifyHttpWorkload } from "~/server/http/workload";
+import {
+  createLogger,
+  originalLoggedError,
+  withLogContext,
+} from "~/server/observability/log";
 import {
   type AppSpan,
   getRequestId,

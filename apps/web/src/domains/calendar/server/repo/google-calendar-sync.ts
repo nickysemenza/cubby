@@ -8,7 +8,6 @@ import type {
   UpdateGoogleCalendarInput,
 } from "@cubby/schemas/calendar";
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
-import { createLogger } from "@cubby/worker-tracing";
 import {
   and,
   eq,
@@ -37,6 +36,7 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
+import { createLogger } from "~/server/observability/log";
 
 import {
   GoogleCalendarAuthError,

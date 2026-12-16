@@ -1,9 +1,9 @@
 import { getErrorMessage } from "@cubby/shared";
-import { createLogger } from "@cubby/worker-tracing";
 import { z } from "zod";
 
 import { getBackgroundQueue } from "~/server/cf-env";
 import type { CronGateJobKey } from "~/server/machinery/cron-gate/rpc";
+import { createLogger } from "~/server/observability/log";
 
 export const BACKGROUND_JOB_MESSAGE_VERSION = 4 as const;
 

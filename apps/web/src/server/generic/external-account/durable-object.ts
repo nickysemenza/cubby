@@ -1,6 +1,5 @@
 import type { DurableObjectState } from "@cloudflare/workers-types";
 import type { ProviderGateState } from "@cubby/schemas/provider-gate";
-import { createLogger } from "@cubby/worker-tracing";
 import { z } from "zod";
 
 import { SqlDurableObject } from "~/server/durable-sql-object";
@@ -12,6 +11,7 @@ import {
   gateStatus,
   quietHoursEndAt,
 } from "~/server/machinery/cron-gate/policy";
+import { createLogger } from "~/server/observability/log";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   type BackgroundJobMessage,

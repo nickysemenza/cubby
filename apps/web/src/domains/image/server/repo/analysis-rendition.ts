@@ -2,10 +2,10 @@ import {
   readResponseWithLimit,
   fetchExternalResponse,
 } from "@cubby/shared/external-fetch";
-import { createLogger } from "@cubby/worker-tracing";
 
 import { getImages } from "~/server/cf-env";
 import { getMediaObject, getS3Object } from "~/server/clients/s3";
+import { createLogger } from "~/server/observability/log";
 import { mediaWasm } from "~/server/wasm-media";
 
 const log = createLogger("image-analysis-rendition");

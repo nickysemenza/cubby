@@ -1,4 +1,3 @@
-import { withLogContext } from "@cubby/worker-tracing";
 import { type JSONType, z } from "zod";
 
 import type {
@@ -12,6 +11,7 @@ import {
 import { isExpectedAppError } from "~/server/errors/app-error";
 import { reportServerError } from "~/server/errors/report-error";
 import type { RequestOrigin, Workload } from "~/server/http/workload";
+import { withLogContext } from "~/server/observability/log";
 import { type AppSpan, withTrace } from "~/server/observability/tracing";
 
 export type ObservedFailure = Error | JSONType;

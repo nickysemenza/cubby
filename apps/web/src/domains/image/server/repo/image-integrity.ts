@@ -1,8 +1,8 @@
 import { PDF_CONTENT_TYPE } from "@cubby/schemas/image";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { createLogger } from "@cubby/worker-tracing";
 
 import { createAppError } from "~/server/errors/app-error";
+import { createLogger } from "~/server/observability/log";
 import { mediaWasm } from "~/server/wasm-media";
 
 const log = createLogger("image-integrity");

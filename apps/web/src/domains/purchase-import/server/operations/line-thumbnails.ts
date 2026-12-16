@@ -1,5 +1,4 @@
 import type { PurchaseId } from "@cubby/schemas/identifiers";
-import { createLogger } from "@cubby/worker-tracing";
 import { and, eq, isNotNull } from "drizzle-orm";
 
 import { importImageFromUrl } from "~/domains/image/server/repo/image-storage";
@@ -10,6 +9,7 @@ import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { entityAttachment, expense, image } from "~/server/db/schema";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { createLogger } from "~/server/observability/log";
 
 import { retainLiteralLineLinks } from "./agents/extract";
 

@@ -1,6 +1,11 @@
 /** Cloudflare-native custom spans; non-Worker callers run without tracing. */
 import * as asyncHooks from "node:async_hooks";
 
+import * as Sentry from "@sentry/tanstackstart-react";
+import { z } from "zod";
+
+import { mapConcurrently } from "~/lib/concurrency-limiter";
+import { withWasmMetrics } from "~/lib/wasm-metrics";
 import {
   type CfTracing,
   enterInvocationSpan,
@@ -11,12 +16,7 @@ import {
   type SpanAttr,
   type TraceSpan,
   wrapCfSpan,
-} from "@cubby/worker-tracing";
-import * as Sentry from "@sentry/tanstackstart-react";
-import { z } from "zod";
-
-import { mapConcurrently } from "~/lib/concurrency-limiter";
-import { withWasmMetrics } from "~/lib/wasm-metrics";
+} from "~/server/observability/span";
 
 type WasmMemorySnapshotProvider = () => Record<string, number>;
 let wasmMemorySnapshotProvider: WasmMemorySnapshotProvider | undefined;
@@ -81,8 +81,7 @@ export const TraceNames = {
 /**
  * Minimal span surface our call sites use. Thrown errors are marked by
  * {@link withTrace}; callers only need `setError` for non-throwing failures
- * (for example, a rejected Start result). The implementation lives in
- * `@cubby/worker-tracing`, shared with the downstream Workers.
+ * (for example, a rejected Start result).
  */
 export type AppSpan = TraceSpan;
 

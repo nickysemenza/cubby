@@ -2,7 +2,6 @@ import { systemActor } from "@cubby/schemas/context";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { shortcodeEntitySchema } from "@cubby/schemas/needs-you";
 import { getErrorMessage } from "@cubby/shared";
-import { createLogger } from "@cubby/worker-tracing";
 import * as Sentry from "@sentry/cloudflare";
 
 import { householdLocalDate, quietHoursEnd } from "~/lib/household-date";
@@ -24,6 +23,7 @@ import {
   recordDerivedDrainMetric,
   recordPassPageMetric,
 } from "~/server/observability/analytics-engine";
+import { createLogger } from "~/server/observability/log";
 import {
   enqueueBackgroundJob,
   type BackgroundJobMessage,

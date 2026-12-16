@@ -70,6 +70,7 @@ export function serializeLogFields<T extends object>(
           // Error subclasses can carry diagnostic fields outside the Error interface.
           entries.push([key, visit(Reflect.get(entry, key), depth + 1)]);
         } catch {
+          // SILENT: A throwing field getter should leave a placeholder in the log.
           remaining--;
           entries.push([key, "[Unreadable]"]);
         }

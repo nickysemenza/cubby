@@ -6,7 +6,6 @@ import {
   type GatewayResponseInfo,
 } from "@cubby/shared/ai/gateway-request";
 import { DEFAULT_RERANKER_MODEL } from "@cubby/shared/ai/models";
-import { createLogger } from "@cubby/worker-tracing";
 import { z } from "zod";
 
 import {
@@ -19,6 +18,7 @@ import { SEARCH_RERANK_FEATURE } from "~/server/ai/policy/features";
 import { recordFeatureUsage } from "~/server/ai/usage";
 import { afterResponse } from "~/server/cf-env";
 import type { Database } from "~/server/db";
+import { createLogger } from "~/server/observability/log";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 const log = createLogger("search-rerank");

@@ -1,6 +1,5 @@
 import type { AgentConversation } from "@cubby/schemas/agent-conversation";
 import { aiGatewayId } from "@cubby/shared/ai/gateway-metadata";
-import { createLogger } from "@cubby/worker-tracing";
 /**
  * The purchase agent's host: the exported Durable Object and the narrowed
  * environment that is the agent's only view of this Worker.
@@ -35,6 +34,7 @@ import {
   isMaintenanceMode,
   maintenanceResponse,
 } from "~/server/http/maintenance";
+import { createLogger } from "~/server/observability/log";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { workerSentryOptions } from "~/server/observability/worker-sentry";
 import { testDurationOverrideMs } from "~/server/testing/test-duration-override";

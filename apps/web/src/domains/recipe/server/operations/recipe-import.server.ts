@@ -30,7 +30,6 @@ import type {
 } from "@cubby/schemas/import-recipe";
 import { getErrorMessage } from "@cubby/shared";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { createLogger } from "@cubby/worker-tracing";
 import type { z } from "zod";
 
 import {
@@ -113,6 +112,7 @@ import {
   resolveLiveShortcode,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { streamBulk } from "~/server/lib/bulk-stream";
+import { createLogger } from "~/server/observability/log";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
 const log = createLogger("cookbook.upsert");

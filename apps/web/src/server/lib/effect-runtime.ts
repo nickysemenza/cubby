@@ -6,14 +6,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import {
-  type CfTracing,
-  enterSynchronousManualSpan,
-  loadWorkerTracing,
-  NOOP_TRACE_SPAN,
-  type SpanAttr,
-  type TraceSpan,
-} from "@cubby/worker-tracing";
-import {
   Cause,
   Context,
   Duration,
@@ -27,6 +19,14 @@ import {
 } from "effect";
 
 import type { UnparsedError } from "~/lib/error-utils";
+import { loadWorkerTracing } from "~/server/observability/native-tracing";
+import {
+  type CfTracing,
+  enterSynchronousManualSpan,
+  NOOP_TRACE_SPAN,
+  type SpanAttr,
+  type TraceSpan,
+} from "~/server/observability/span";
 
 /**
  * What a program fails with. `thrown` is the value its promise boundary

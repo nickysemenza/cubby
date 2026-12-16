@@ -1,10 +1,9 @@
-import { createLogger } from "@cubby/worker-tracing";
-
 import { getWebFetchEgressNamespace } from "~/server/cf-env";
 import {
   WEB_FETCH_EGRESS_NAME,
   type WebFetchEgressRpc,
 } from "~/server/generic/web-fetch/rpc";
+import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("web-fetch-egress");
 

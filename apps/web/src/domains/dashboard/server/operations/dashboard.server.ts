@@ -2,7 +2,6 @@ import {
   dashboardLocalCounts,
   type DashboardCountsOut,
 } from "@cubby/schemas/dashboard";
-import { createLogger } from "@cubby/worker-tracing";
 
 import { dashboardContract } from "~/domains/dashboard/dashboard.contract";
 import { entityInspectorHealthContract } from "~/domains/dashboard/entity-inspector-health.contract";
@@ -11,6 +10,7 @@ import type { USDAClient } from "~/server/clients/usda";
 import type { Database } from "~/server/db";
 import { DASHBOARD_COUNTS_SNAPSHOT_KEY } from "~/server/db/freshness/snapshot-keys";
 import { countSearchCoverage } from "~/server/generic/search/repo/search-document";
+import { createLogger } from "~/server/observability/log";
 import { readWithNightSnapshot } from "~/server/observability/snapshot-cache";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import { throwIfOperationAborted } from "~/server/operation-runtime/operation.server";

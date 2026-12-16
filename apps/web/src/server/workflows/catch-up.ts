@@ -1,6 +1,5 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { runStatus } from "@cubby/schemas/run-fields";
-import { createLogger } from "@cubby/worker-tracing";
 import { and, asc, eq, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
 
@@ -33,6 +32,7 @@ import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run as runTable } from "~/server/db/retained-tables";
+import { createLogger } from "~/server/observability/log";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,

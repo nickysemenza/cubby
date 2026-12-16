@@ -7,7 +7,6 @@ import {
   type GatewayResponseInfo,
 } from "@cubby/shared/ai/gateway-request";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { createLogger } from "@cubby/worker-tracing";
 import { LRUCache } from "lru-cache";
 import { z } from "zod";
 
@@ -40,6 +39,7 @@ import { afterResponse } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { findPgError } from "~/server/errors/db-errors";
 import { formatQueryEmbeddingText } from "~/server/generic/embedding/repo/semantic/hash";
+import { createLogger } from "~/server/observability/log";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 import { getSemanticEmbeddingConfig } from "./config";

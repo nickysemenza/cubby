@@ -1,21 +1,18 @@
 /**
  * The one implementation of "run work inside a Cloudflare span": attribute
- * handling, error marking and the lifecycle variants. `withSpan` (this
- * package's lazy, Node-tolerant entry) and the web app's `withTrace` (which
- * owns its own runtime-loading policy and trace naming) both delegate here, so
- * how a span records a failure is decided in exactly one place.
+ * handling, error marking and lifecycle management for app, Effect and Pi spans.
  */
 
 export type SpanAttr = string | number | boolean | undefined;
 
-/** The subset of the `cloudflare:workers` `Span` this package depends on. */
+/** The subset of the `cloudflare:workers` `Span` used by Cubby. */
 export interface CfSpan {
   setAttribute(key: string, value?: SpanAttr): void;
   readonly isTraced: boolean;
   end(): void;
 }
 
-/** The subset of the `cloudflare:workers` `tracing` API this package depends on. */
+/** The subset of the `cloudflare:workers` `tracing` API used by Cubby. */
 export interface CfTracing {
   enterSpan<T>(name: string, cb: (span: CfSpan) => T): T;
   startActiveSpan<T>(name: string, cb: (span: CfSpan) => T): T;

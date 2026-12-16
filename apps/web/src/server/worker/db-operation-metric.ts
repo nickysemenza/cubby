@@ -1,5 +1,3 @@
-import { createLogger } from "@cubby/worker-tracing";
-
 import { getSourceRelease, getTelemetryDataset } from "~/server/cf-env";
 import {
   withDatabaseOperationMetrics,
@@ -9,6 +7,7 @@ import type {
   AnalyticsEngineWriter,
   DbOpMetricInput,
 } from "~/server/observability/analytics-engine";
+import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("analytics-engine");
 

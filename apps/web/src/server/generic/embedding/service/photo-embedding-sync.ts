@@ -6,7 +6,6 @@ import type {
 } from "@cubby/schemas/identifiers";
 import { getErrorMessage } from "@cubby/shared";
 import { encodeBase64 } from "@cubby/shared/base64";
-import { createLogger } from "@cubby/worker-tracing";
 import { chunk } from "es-toolkit";
 
 import { analysisImageUrl } from "~/lib/image-url";
@@ -38,6 +37,7 @@ import {
   productionVectorStore,
   type VectorStorePort,
 } from "~/server/generic/embedding/service/semantic/vector-store";
+import { createLogger } from "~/server/observability/log";
 import type {
   DirectPageClaim,
   DirectPageResult,

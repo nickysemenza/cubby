@@ -1,9 +1,9 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-import { createLogger } from "@cubby/worker-tracing";
 import * as Sentry from "@sentry/cloudflare";
 import { z } from "zod";
 
+import { createLogger } from "~/server/observability/log";
 import { annotateActiveSpan } from "~/server/observability/tracing";
 
 const forwardLog = createLogger("placed-forward");

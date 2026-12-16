@@ -385,7 +385,7 @@ export default defineConfig({
         files: [...WEB_SERVER_TS, "packages/*/src/**/*.ts"],
         excludeFiles: [
           ...TEST_FILES,
-          "packages/worker-tracing/src/log.ts",
+          "apps/web/src/server/observability/log.ts",
           "packages/schemas/src/pagination.ts",
         ],
         rules: {
@@ -652,7 +652,7 @@ export default defineConfig({
         excludeFiles: [
           "**/*.test.ts",
           "**/*.test.tsx",
-          "packages/worker-tracing/src/sentry-dsn.ts",
+          "apps/web/src/lib/sentry-dsn.ts",
         ],
         rules: {
           "cubby/no-hardcoded-sentry-dsn": "error",

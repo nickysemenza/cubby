@@ -1,4 +1,3 @@
-import { createLogger } from "@cubby/worker-tracing";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
@@ -27,6 +26,7 @@ import {
   writtenInputs,
   type DerivedWrite,
 } from "~/server/generic/derived/repo/write-targets";
+import { createLogger } from "~/server/observability/log";
 import type {
   DirectPageResult,
   PageJson,

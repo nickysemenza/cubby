@@ -1,8 +1,8 @@
-import { createLogger } from "@cubby/worker-tracing";
 import * as Sentry from "@sentry/tanstackstart-react";
 
 import { roundTo } from "~/lib/round-to";
 import { setWasmTrapReporter } from "~/lib/wasm-execution";
+import { createLogger } from "~/server/observability/log";
 import { setWasmMemorySnapshotProvider } from "~/server/observability/tracing";
 
 const log = createLogger("wasm-memory");

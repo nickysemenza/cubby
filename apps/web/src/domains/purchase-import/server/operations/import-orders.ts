@@ -34,7 +34,6 @@ import {
   type PurchaseImportRunExecution,
 } from "@cubby/schemas/purchase-import";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { createLogger } from "@cubby/worker-tracing";
 import { and, asc, count, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -176,6 +175,7 @@ import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
+import { createLogger } from "~/server/observability/log";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 
 import {

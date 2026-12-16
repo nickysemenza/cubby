@@ -1,9 +1,9 @@
-import { createLogger } from "@cubby/worker-tracing";
 import type { z } from "zod";
 
 import { quietHoursEnd } from "~/lib/household-date";
 import { afterResponse } from "~/server/cf-env";
 import { getDatabaseFreshnessPort } from "~/server/db/freshness/client";
+import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("observability-snapshot");
 

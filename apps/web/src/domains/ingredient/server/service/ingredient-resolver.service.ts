@@ -16,7 +16,6 @@ import {
 } from "@cubby/schemas/recipe-shared";
 import { getErrorMessage } from "@cubby/shared";
 import { type SupportedDecisionModel } from "@cubby/shared/ai/models";
-import { createLogger } from "@cubby/worker-tracing";
 
 import {
   areIncompatibleIngredientForms,
@@ -54,6 +53,7 @@ import {
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { semanticEntityCandidates } from "~/server/generic/embedding/service/semantic-search.service";
 import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { createLogger } from "~/server/observability/log";
 import { wasm } from "~/server/wasm";
 
 const log = createLogger("ingredient-resolver");

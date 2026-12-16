@@ -128,9 +128,6 @@
       "includeEntryExports": true,
       "entry": ["scripts/*.ts!"],
       "project": ["{src,scripts}/**/*.ts!"]
-    },
-    "packages/worker-tracing": {
-      "project": ["src/**/*.ts!"]
     }
   },
   // Generated per-entity schema wrappers, contracts, and named shortcodes

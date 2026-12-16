@@ -2,7 +2,6 @@ import type {
   DerivedDrainStats,
   DerivedRecomputeStatus,
 } from "@cubby/schemas/ai";
-import { createLogger } from "@cubby/worker-tracing";
 
 import type { Database } from "~/server/db/database";
 import {
@@ -18,6 +17,7 @@ import {
   readDerivedQueue,
 } from "~/server/generic/derived/repo/write-capture";
 import { getCronGateStub } from "~/server/machinery/cron-gate/client";
+import { createLogger } from "~/server/observability/log";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,

@@ -9,7 +9,6 @@ import type { ChatGptPlanAvailability } from "@cubby/schemas/mail-import-setting
 import { classifyFundingRefusal } from "@cubby/shared/ai/funding-refusal";
 import type { GatewayQuery } from "@cubby/shared/ai/gateway-request";
 import { retryWithBackoff } from "@cubby/shared/retry";
-import { createLogger } from "@cubby/worker-tracing";
 import { z } from "zod";
 
 import { AI_BUDGET_WINDOW_MS, aiBudgetWindow } from "~/server/ai/budget-window";
@@ -17,6 +16,7 @@ import {
   ExternalOAuthSession,
   oauthErrorCode,
 } from "~/server/lib/external-oauth-session";
+import { createLogger } from "~/server/observability/log";
 
 import { createOidcJwksVerifier } from "./oidc-id-token";
 import { chatGptPlanOutcome, type ChatGptPlanOutcome } from "./rpc";

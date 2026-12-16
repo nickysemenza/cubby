@@ -1,5 +1,6 @@
-import { createLogger } from "@cubby/worker-tracing";
 import { WorkerEntrypoint } from "cloudflare:workers";
+
+import { createLogger } from "~/server/observability/log";
 
 import {
   durableSqlTarget,

@@ -4,9 +4,9 @@ import {
   estimateAiUsageCost,
   priceAiUsage,
 } from "@cubby/shared/ai/pricing";
-import { createLogger } from "@cubby/worker-tracing";
 
 import { getTestAiGateway } from "~/server/cf-env";
+import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("ai/models");
 

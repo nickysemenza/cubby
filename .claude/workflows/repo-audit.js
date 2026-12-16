@@ -237,7 +237,7 @@ Look for: README claims that contradict the actual code (commands that no longer
     codexEffort: "high",
     prompt: `${COMMON}
 LANE: Cloudflare Workers apps & config.
-Scope: apps/web wrangler config + cf-server.ts + cf-env.ts, packages/worker-tracing, packages/wasm.
+Scope: apps/web wrangler config + cf-server.ts + cf-env.ts, apps/web/src/server/observability, packages/wasm.
 Look for: floating promises (unawaited async without ctx.waitUntil — silently dropped on workerd); global mutable state shared across requests in a reused isolate (caches without bounds, per-request data leaking); missing error handling on D1/R2/KV calls; wrangler.toml/jsonc drift (bindings declared but unused, or code reading env keys not declared); compatibility-date issues; response streams not consumed/cancelled (connection leak); secrets read at module scope. The USDA release Durable Object loads its SQLite tables from R2 shards — check the load is resumable and idempotent.`,
   },
 ];

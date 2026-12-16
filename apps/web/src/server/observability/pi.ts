@@ -5,8 +5,13 @@ import type {
   TelemetrySpan,
 } from "@earendil-works/pi-telemetry";
 
-import { loadWorkerTracing, type SpanAttr, type WorkerSpan } from "./index";
-import { enterSpan, NOOP_TRACE_SPAN } from "./span";
+import { loadWorkerTracing } from "./native-tracing";
+import {
+  enterSpan,
+  NOOP_TRACE_SPAN,
+  type SpanAttr,
+  type TraceSpan,
+} from "./span";
 
 // Pi telemetry is content-free, but an adapter must not export a new payload
 // attribute or provider error message merely because an SDK starts supplying it.
@@ -47,7 +52,7 @@ const metadataKeys = new Set([
   "extension",
 ]);
 
-export interface PiAgentIdentity {
+interface PiAgentIdentity {
   agentName?: string;
   agentId?: string;
   conversationId?: string;
@@ -162,7 +167,7 @@ const usageKeys = [
 ] as const;
 type Usage = Partial<Record<(typeof usageKeys)[number], number>>;
 
-function recordChat(span: WorkerSpan, attrs: SpanAttributes, usage: Usage) {
+function recordChat(span: TraceSpan, attrs: SpanAttributes, usage: Usage) {
   const provider = readString(attrs.provider);
   const stop = readString(attrs.stop);
   span.setAttributes({
@@ -202,7 +207,7 @@ function recordChat(span: WorkerSpan, attrs: SpanAttributes, usage: Usage) {
 }
 
 function recordMetadata(
-  span: WorkerSpan,
+  span: TraceSpan,
   attributes: SpanAttributes | undefined,
   prefix = "",
 ) {
@@ -235,7 +240,7 @@ export async function piTelemetry(
         ? formatGenAiSpanName(operation, targets[operation])
         : start.name;
       let errorType: string | undefined;
-      const run = async (native: WorkerSpan) => {
+      const run = async (native: TraceSpan) => {
         if (operation)
           native.setAttributes({
             "gen_ai.operation.name": operation,

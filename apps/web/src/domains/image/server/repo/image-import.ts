@@ -3,7 +3,6 @@ import type {
   RecipeId,
   ImageShortcode,
 } from "@cubby/schemas/identifiers";
-import { createLogger } from "@cubby/worker-tracing";
 
 import {
   associateImagesWithProduct,
@@ -13,6 +12,7 @@ import {
 import { importImageFromUrl } from "~/domains/image/server/repo/image-storage";
 import type { UpcLookupPort } from "~/domains/product/server/service/upc-lookup";
 import type { Database } from "~/server/db";
+import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("importRecipeImageFromUrl");
 

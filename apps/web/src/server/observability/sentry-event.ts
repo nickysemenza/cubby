@@ -2,8 +2,6 @@
 // Sentry and how it groups, for `reportServerError` and direct
 // `Sentry.captureException` calls (queue consumers, Durable Objects) alike.
 
-import { getLogContext } from "@cubby/worker-tracing";
-
 import { normalizeSentryFrames } from "~/lib/sentry-frames";
 import { databaseFailureClass } from "~/server/errors/db-errors";
 import {
@@ -11,6 +9,7 @@ import {
   reportsWhenExhausted,
   unreportedReason,
 } from "~/server/errors/unreported-error";
+import { getLogContext } from "~/server/observability/log";
 import { databaseTraceCaller } from "~/server/observability/tracing";
 
 type WorkerSentryEvent = Parameters<typeof normalizeSentryFrames>[0] & {

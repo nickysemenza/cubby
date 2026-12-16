@@ -8,7 +8,6 @@ import {
   readResponseWithLimit,
   sanitizeExternalUrl,
 } from "@cubby/shared/external-fetch";
-import { createLogger } from "@cubby/worker-tracing";
 
 import { env } from "~/env";
 import { getMediaBucket } from "~/server/cf-env";
@@ -19,6 +18,7 @@ import {
   signR2DownloadGrant,
   signR2UploadGrant,
 } from "~/server/http/r2-grants";
+import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("fetchAndStoreImage");
 

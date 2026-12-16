@@ -3,7 +3,6 @@ import {
   aiAvoidedUsageSchema,
 } from "@cubby/shared/ai/pricing";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { createLogger } from "@cubby/worker-tracing";
 import { Effect, Schedule } from "effect";
 import { z } from "zod";
 
@@ -19,6 +18,7 @@ import {
   Thrown,
   Wave,
 } from "~/server/lib/effect-runtime";
+import { createLogger } from "~/server/observability/log";
 
 import {
   AI_RESPONSE_CACHE_BATCH_SIZE,

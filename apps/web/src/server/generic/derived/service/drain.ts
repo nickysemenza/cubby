@@ -1,5 +1,3 @@
-import { createLogger } from "@cubby/worker-tracing";
-
 import type { Database } from "~/server/db/database";
 import type { DerivedComputes } from "~/server/generic/derived/repo/compute";
 import { rebuildDeclarations } from "~/server/generic/derived/repo/rebuild";
@@ -22,6 +20,7 @@ import {
   refreshDerivedForWrite,
   type DerivedReconcilers,
 } from "~/server/generic/derived/service/refresh";
+import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("derived-drain");
 

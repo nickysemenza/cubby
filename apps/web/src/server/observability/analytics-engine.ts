@@ -3,11 +3,11 @@ import {
   type McpToolCallEvent,
 } from "@cubby/schemas/telemetry";
 import { CF_ACCOUNT_ID } from "@cubby/shared/ai/gateway-metadata";
-import { createLogger } from "@cubby/worker-tracing";
 import { z } from "zod";
 
 import { getCloudflareApiToken, getTelemetryDataset } from "~/server/cf-env";
 import type { DatabaseOperationMetrics } from "~/server/db/db-observability";
+import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("analytics-engine");
 
