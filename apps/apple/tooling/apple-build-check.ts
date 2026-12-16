@@ -22,6 +22,8 @@ export const appleBuildArguments = (
     ? join(apple, "DerivedData/CompilationCache.noindex")
     : join(homedir(), "Library/Caches/cubby/xcode"),
 ) => [
+  // Leave CPU headroom for interactive work on a developer Mac.
+  ...(ci ? [] : ["-jobs", "2"]),
   "-derivedDataPath",
   derived,
   "-clonedSourcePackagesDirPath",
