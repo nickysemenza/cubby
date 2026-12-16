@@ -6,14 +6,23 @@ import {
 } from "@cubby/schemas/browser-repair";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
+import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { settleMail } from "~/domains/purchase-import/server/operations/mail-tool";
+import { retainedMailFixture } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { admitMailImport } from "~/domains/purchase-import/server/repo/mail-import-run";
+import { setMailImport } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { admissionClockOffset } from "~/lib/household-date";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { expense, purchase } from "~/server/db/schema";
+import { account as connectedAccount } from "~/server/db/auth.schema";
+import {
+  repositoryQueries,
+  repositoryTransactionDatabase,
+} from "~/server/db/repository-access.boundary";
+import { email, expense, purchase, run } from "~/server/db/schema";
 
 import { handleBrowserEvidence } from "./browser-evidence";
 import {
@@ -40,6 +49,7 @@ describe("browser evidence acquisition", () => {
     const vendor = await insert(db, "vendor", {
       name: "Fixture retailer",
       browserDomains: [domain],
+      orderEmailSenders: ["orders@shop.example"],
     });
     const account = await insert(db, "vendorAccount", {
       ledgerPartyId: party.id,
@@ -242,6 +252,183 @@ describe("browser evidence acquisition", () => {
     expect(await send({ action: "claim", version })).toMatchObject({
       claim: null,
     });
+  });
+
+  async function missingOrder() {
+    const { db, party, actor, send, account } = await setup("amazon.com");
+    const q = repositoryQueries(db);
+    const orderId = "123-1234567-1234567";
+    const mail = await retainedMailFixture(db, {
+      ledgerPartyId: party.id,
+      messageId: "missing-order",
+      checksum: "a".repeat(64),
+      receivedAt: new Date(),
+      subject: "Order " + orderId,
+      bodyText: "Order " + orderId + " shipped.",
+    });
+    if (!mail) throw new Error("Fixture mail missing");
+    await q.insert(connectedAccount).values({
+      id: crypto.randomUUID(),
+      accountId: mail.mailboxId,
+      providerId: "google",
+      userId: actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(db, { mailboxId: mail.mailboxId, enabled: true });
+    await q
+      .update(email)
+      .set({
+        executionPolicy: "import",
+        searchOrigin: "discovery",
+        mailKeysChecksum: mail.rawChecksum,
+        orderKeys: [orderId],
+      })
+      .where(eq(email.orderMailId, mail.id));
+    const [holder] = await admitMailImport(db, {
+      ledgerPartyId: party.id,
+      userId: actor.userId,
+      mailboxId: mail.mailboxId,
+      messageIds: [mail.id],
+      automatic: true,
+    });
+    if (!holder) throw new Error("Fixture import missing");
+    const request = {
+      action: "claim",
+      version,
+      amazonProfile: await sha256Hex("amazon:amzn1.account.SYNTHETIC1234"),
+    } as const;
+    expect(await send(request)).toMatchObject({ claim: null });
+    await settleMail(db, {
+      mail,
+      importRunId: holder.row.id,
+      status: "unsettled",
+      detail: "Waiting for the original order.",
+      judgment: {
+        kind: "unresolved",
+        reason: "Waiting for the original order.",
+        category: "source_held",
+      },
+    });
+    await q
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(eq(run.id, holder.row.id));
+    expect(await send({ action: "claim", version })).toMatchObject({
+      claim: null,
+    });
+    const approval: BrowserEvidenceApproval = {
+      kind: "missing_order",
+      orderNumber: orderId,
+      accountIdentityDigest: request.amazonProfile,
+      vendorAccount: parseShortcodeFor("vendorAccount", account.shortcode),
+    };
+    return { db, q, mail, send, orderId, request, approval };
+  }
+
+  it("uses verified sender attribution for inferred waits and rejects late results after mailbox withdrawal", async () => {
+    const { db, q, mail, send, orderId, request } = await missingOrder();
+    const response = await send(request);
+    expect(response).toMatchObject({
+      claim: {
+        automatic: true,
+        target: { kind: "missing_order", orderNumber: orderId },
+      },
+    });
+    if (response.action !== "claim" || !response.claim)
+      throw new Error("Missing claim");
+    const { run: code, lease, target } = response.claim;
+    expect(await send(request)).toMatchObject({ claim: null });
+    const { report } = await repositoryTransactionDatabase(db, async (tx) => {
+      await setMailImport(tx, { mailboxId: mail.mailboxId, enabled: false });
+      const [holder] = await repositoryQueries(tx)
+        .select({ pid: sql<number>`pg_backend_pid()` })
+        .from(email)
+        .limit(1);
+      if (!holder) throw new Error("No synthetic mailbox");
+      const report = send({
+        action: "report",
+        version,
+        run: code,
+        lease,
+        result: {
+          kind: "missing_order",
+          orderFound: true,
+          hasNextPage: false,
+          accountIdentityDigest: request.amazonProfile,
+          finalUrl: browserEvidenceDestination(target)!.href,
+        },
+      });
+      // Prove the report waits for revocation to commit, without sleeping.
+      await expect
+        .poll(async () => {
+          const [row] = await q
+            .select({
+              waiting: sql<boolean>`EXISTS(SELECT 1 FROM pg_stat_activity WHERE ${holder.pid}::int = ANY(pg_blocking_pids(pid)))`,
+            })
+            .from(email)
+            .limit(1);
+          return row?.waiting;
+        })
+        .toBe(true);
+      return { report };
+    });
+    expect(await report).toMatchObject({ accepted: false });
+    expect(await q.select().from(purchase)).toEqual([]);
+  });
+
+  it("shares an active lookup with its owner and permits a manual retry after a miss", async () => {
+    const { send, request, approval } = await missingOrder();
+    const response = await send(request);
+    if (response.action !== "claim" || !response.claim)
+      throw new Error("Missing lookup");
+    const { run: code, lease, target } = response.claim;
+    const approve = { action: "approve", version, approval } as const;
+    expect(await send(approve)).toMatchObject({ state: "waiting", run: code });
+    expect(
+      await send({
+        action: "report",
+        version,
+        run: code,
+        lease,
+        result: {
+          kind: "missing_order",
+          orderFound: false,
+          hasNextPage: false,
+          accountIdentityDigest: request.amazonProfile,
+          finalUrl: browserEvidenceDestination(target)!.href,
+        },
+      }),
+    ).toMatchObject({ accepted: true });
+    const retry = await send(approve);
+    expect(retry).toMatchObject({ state: "waiting", run: expect.any(String) });
+    if (retry.action !== "approve" || !retry.run)
+      throw new Error("Missing manual retry");
+    expect(retry.run).not.toBe(code);
+    expect(
+      await send({ action: "cancel", version, run: retry.run }),
+    ).toMatchObject({ accepted: true });
+    expect(await send(request)).toMatchObject({ claim: null });
+  });
+
+  it("does not retry a refused mail lookup by alternating enrolled profiles", async () => {
+    const { send, request } = await missingOrder();
+    const response = await send(request);
+    if (response.action !== "claim" || !response.claim)
+      throw new Error("Missing lookup");
+    const { run: code, lease } = response.claim;
+    expect(
+      await send({
+        action: "report",
+        version,
+        run: code,
+        lease,
+        result: { kind: "refused", reason: "identity" },
+      }),
+    ).toMatchObject({ accepted: true });
+    expect(
+      await send({ ...request, amazonProfile: "a".repeat(64) }),
+    ).toMatchObject({ claim: null });
+    expect(await send(request)).toMatchObject({ claim: null });
   });
 
   it("requires opt-in for incomplete Amazon orders and shares the lease across repeat signals", async () => {

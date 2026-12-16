@@ -1,9 +1,10 @@
 import type { BackgroundWork } from "@cubby/schemas/background-work";
 import type { WorkStatus } from "@cubby/schemas/work-status";
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
+import * as clipboard from "~/lib/clipboard";
 import type { OperationWireValue } from "~/lib/operation-result";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
@@ -215,7 +216,18 @@ describe("Work inbox", () => {
     fireEvent.click(queue.getByText("Question 51?"));
     expect(screen.getByRole("heading", { name: "Question 51?" })).toBeVisible();
     expect(screen.getByText("Compared amount")).toBeVisible();
-    expect(screen.getByText("Copy for MCP")).toBeVisible();
+    const copy = vi
+      .spyOn(clipboard, "copyTextWithToast")
+      .mockResolvedValue(true);
+    try {
+      fireEvent.click(screen.getByText("Copy for MCP"));
+      const text = copy.mock.calls[0]?.[0];
+      expect(text).toContain("/work?question=" + items[50]!.id);
+      expect(text).toContain(JSON.stringify({ questionId: items[50]!.id }));
+      expect(text).not.toMatch(/FTX-|Compared amount|Question 51/);
+    } finally {
+      copy.mockRestore();
+    }
     fireEvent.click(screen.getByText("Alerts"));
     expect(await screen.findByText("1 question in 1 group")).toBeVisible();
     expect(screen.queryByText("Question 51?")).toBeNull();
