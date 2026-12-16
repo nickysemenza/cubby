@@ -113,13 +113,14 @@ export const rustFingerprint = (
   extra: string[],
   features: string[] = [],
   ignoredEnv: string[] = [],
+  defaultFeatures = false,
 ): string => {
   const metadataArgs = [
     "metadata",
     "--format-version=1",
     "--manifest-path",
     manifestPath,
-    "--no-default-features",
+    ...(defaultFeatures ? [] : ["--no-default-features"]),
     ...(features.length ? ["--features", features.join(",")] : []),
   ];
   let metadata: string;

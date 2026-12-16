@@ -74,7 +74,7 @@ function isPluginLoadHook(load: Plugin["load"]): load is PluginLoadHook {
   return typeof load === "function";
 }
 
-/** Keep IntegreSQL opt-in while supporting both direct and full-suite commands. */
+/** Keep PostgreSQL opt-in while supporting both direct and full-suite commands. */
 function workersTestPluginOptions(): Parameters<typeof cloudflareTest>[0] {
   const durableObjects = Object.fromEntries(
     Object.entries(testWorker.env).flatMap(([name, binding]) =>
@@ -201,8 +201,8 @@ const serviceRetry = process.env.CI ? 1 : 0;
 const integrationProject = {
   retry: serviceRetry,
   globalSetup: ["./tooling/test/test-setup.ts"],
-  // File-scoped `afterAll` that returns this file's database to
-  // IntegreSQL. Must be a setupFile, not something `withTestDb()`
+  // File-scoped `afterAll` that drops this file's database.
+  // Must be a setupFile, not something `withTestDb()`
   // registers — see `closeTestDb` in tooling/test/test-setup.ts.
   setupFiles: ["./tooling/test/integration-teardown.ts"],
   pool: "forks" as const,
@@ -441,7 +441,7 @@ export default defineConfig({
             ...integrationProject,
             name: "integration",
             include: integrationTests,
-            // Larger IntegreSQL pools do not reduce CREATE latency; sequencing
+            // Sequencing
             // stays a distinct serial group so its shared-worker singletons
             // above never interleave with the unit/UI/mcp-contract group.
             sequence: { groupOrder: 4 },

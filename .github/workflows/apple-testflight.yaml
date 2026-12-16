@@ -84,7 +84,6 @@ jobs:
               - "!crates/cubby-capture/**"
               - "!crates/cookbook-wasm/**"
               - "!Cargo.{toml,lock}"
-              - "!docker-compose*"
             native:
               - "apps/apple/**"
               - "apps/chrome/**"

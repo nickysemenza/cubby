@@ -17,7 +17,7 @@
   "scripts": {
     "agent:setup": "pnpm install --frozen-lockfile",
     "cubby": "node tools/cubby.ts",
-    "dev": "pnpm --dir apps/web exec vpx tooling/dev/index.ts",
+    "dev": "vpx --tsconfig apps/web/tsconfig.json apps/web/tooling/dev/index.ts",
     "build": "NX_DAEMON=false nx run @cubby/web:build-cf --outputStyle=stream",
     "check": "NX_DAEMON=false nx run-many --projects=cubby-checks --outputStyle=stream --targets=generate,design-tokens,types,lint,format,knip",
     "typecheck": "NX_DAEMON=false nx run cubby-checks:types --outputStyle=stream",
@@ -42,13 +42,9 @@
     "wasm": "NX_DAEMON=false nx run-many --projects=cubby-checks --targets=wasm,capture-web",
     "deploy:prod": "pnpm --filter @cubby/web run deploy:prod",
     "prepare": "[ ! -e .git ] || vp config --no-agent",
-    "test:services:down": "node apps/web/tooling/dev-services/test-services.ts --down",
     "do-sql": "pnpm --dir apps/web exec vpx tooling/workerd/do-sql.ts",
     "db:generate": "pnpm --filter @cubby/web db:generate",
-    "db:check": "pnpm --filter @cubby/web db:check",
-    "db:dev:up": "node apps/web/tooling/dev-services/dev-db.ts up",
-    "db:dev:migrate": "node apps/web/tooling/dev-services/dev-db.ts migrate",
-    "db:dev:down": "node apps/web/tooling/dev-services/dev-db.ts down"
+    "db:check": "pnpm --filter @cubby/web db:check"
   },
   "dependencies": {
     "@neon/config": "^1.9.2",

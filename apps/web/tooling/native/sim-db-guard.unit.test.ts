@@ -7,11 +7,11 @@ import {
 
 describe("simulator database guard", () => {
   it.each([
-    "postgresql://postgres:password@db.example.com:55432/postgres",
+    "postgresql://postgres:password@db.example.com:15432/postgres",
     "postgresql://postgres:password@localhost:5432/postgres",
-    "postgresql://postgres:password@localhost:55432/cubby_dev",
-    "postgresql://other:password@localhost:55432/postgres",
-    "postgresql://postgres:password@localhost:55432/postgres?sslmode=require",
+    "postgresql://postgres:password@localhost:15432/cubby_dev",
+    "postgresql://other:password@localhost:15432/postgres",
+    "postgresql://postgres:password@localhost:15432/postgres?sslmode=require",
   ])(
     "rejects a database admin URL outside the disposable local server: %s",
     (value) => {
@@ -24,7 +24,7 @@ describe("simulator database guard", () => {
   it("accepts the fixed loopback PostgreSQL admin URL", () => {
     expect(
       assertSimulatorAdminUrl(
-        "postgresql://postgres:password@localhost:55432/postgres",
+        "postgresql://postgres:password@localhost:15432/postgres",
       ).hostname,
     ).toBe("localhost");
   });

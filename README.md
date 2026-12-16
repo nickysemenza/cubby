@@ -218,6 +218,17 @@ pnpm build      # restore or build the same Worker and sourcemaps used by deploy
 Build, test and development commands prepare their generated inputs. Run
 `pnpm generate` to refresh the editor after a fresh install or a schema edit.
 
+`pnpm dev` starts PostgreSQL 17 alongside the Worker. The workspace install
+provides the native binaries on macOS and Linux (arm64 and x64). On first
+start Cubby applies migrations and seeds synthetic data. Later starts reuse
+the files under `.cubby-dev/`. No Docker, Homebrew service or database setup
+is required.
+
+Use `pnpm dev doctor` to check readiness. Ctrl-C or `pnpm dev down` stops
+both processes. `pnpm dev reset` discards this instance's database and
+Worker state. Set the same `CUBBY_DEV_INSTANCE` for each command if you use
+a named instance. Database tests use separate, disposable databases.
+
 For a stored, editable field, see the local `editableFields` pattern in the
 [Plant declaration](packages/schemas/src/entity-definitions/26-plant.entity.ts).
 That list supplies the columns and detail order. The `"all-updates"` form

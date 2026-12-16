@@ -1,10 +1,14 @@
+export const DEV_DB_PORT = "15432";
+export const DEV_DB_ADDRESS = `127.0.0.1:${DEV_DB_PORT}`;
+export const LOCAL_ADMIN_URL = `postgresql://postgres:password@${DEV_DB_ADDRESS}/postgres`;
+
 /** Simulator E2E may create and drop databases only on Cubby's local PostgreSQL port. */
 export function assertSimulatorAdminUrl(value: string): URL {
   const url = new URL(value);
   if (
     url.protocol !== "postgresql:" ||
     !["localhost", "127.0.0.1"].includes(url.hostname) ||
-    url.port !== "55432" ||
+    url.port !== DEV_DB_PORT ||
     url.username !== "postgres" ||
     url.password !== "password" ||
     url.pathname !== "/postgres" ||
@@ -12,7 +16,7 @@ export function assertSimulatorAdminUrl(value: string): URL {
     url.hash !== ""
   )
     throw new Error(
-      "Simulator E2E requires the exact local PostgreSQL admin target on port 55432",
+      `Simulator E2E requires the exact local PostgreSQL admin target on port ${DEV_DB_PORT}`,
     );
   return url;
 }

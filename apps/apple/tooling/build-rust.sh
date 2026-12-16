@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Builds cubby-ffi for iOS device, iOS simulator, and macOS (Apple Silicon),
 # generates the UniFFI Swift bindings from the host (macOS) build, and stages
-# both into apps/apple/CubbyKit: the xcframework (gitignored build artifact,
-# but required on disk for SPM's `binaryTarget(path:)`) and the committed
-# `cubby_ffi.swift` shim.
+# both into apps/apple/CubbyKit: the xcframework (required on disk for SPM's
+# `binaryTarget(path:)`) and the `cubby_ffi.swift` shim. Both are gitignored.
 #
 # This script is the builder only. `tools/ensure.ts apple-ffi` is the entry
 # point: it keys an Nx-cached target (project.json `apple-ffi`) on the Rust
@@ -15,7 +14,8 @@
 # at the compile step (bindgen + -create-xcframework cost seconds).
 #
 # Flags:
-#   --profile release|dist   Default `release` (plain, fast inner-loop build).
+#   --profile ci|release|dist   Default `release` (plain, fast inner-loop build).
+#                         `ci` is unoptimized for compile and test checks.
 #                         `dist` is the size-tuned profile (LTO, one codegen
 #                         unit) meant for a framework that actually ships —
 #                         use it before a device install, not every rebuild.
@@ -82,9 +82,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$PROFILE" in
-  release | dist) ;;
+  ci | release | dist) ;;
   *)
-    echo "error: --profile must be 'release' or 'dist', got '$PROFILE'" >&2
+    echo "error: --profile must be 'ci', 'release', or 'dist', got '$PROFILE'" >&2
     exit 1
     ;;
 esac
@@ -214,8 +214,7 @@ if [[ -z "$GENERATED_SWIFT" || -z "$GENERATED_HEADER" || -z "$GENERATED_MODULEMA
   exit 1
 fi
 
-# Written unconditionally; the `apple` Nx targets (apps/apple/tooling/apple-check.sh)
-# detects a stale committed shim as a dirty working tree after this runs.
+# Stage the Swift shim and headers from the same bindgen invocation.
 mkdir -p "$(dirname "$SWIFT_SHIM_DEST")"
 cp "$GENERATED_SWIFT" "$SWIFT_SHIM_DEST"
 echo "==> cubby-ffi: wrote $SWIFT_SHIM_DEST"

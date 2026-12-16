@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { ROOT } from "./rust-fingerprint.ts";
 
 const usage =
-  "Usage: ensure.ts web | generate [--force] | wasm|capture-web [--build|--fingerprint] | apple-ffi [--build|--fingerprint|--bindgen-fingerprint] | safari-extension";
+  "Usage: ensure.ts web | generate [--force] | wasm [--build|--fingerprint [artifact]] | capture-web [--build|--fingerprint] | apple-ffi [--build|--fingerprint|--bindgen-fingerprint] | safari-extension";
 function runNx(...args: string[]) {
   // Enclosing Nx tasks declare their prerequisites; nested Nx is refused.
   if (process.env.NX_TASK_TARGET_PROJECT !== undefined) return false;
@@ -38,7 +38,7 @@ export function prepareWebArtifacts(
 }
 
 if (import.meta.main) {
-  const [target, mode, ...extra] = process.argv.slice(2);
+  const [target, mode, artifact, ...extra] = process.argv.slice(2);
   const validMode =
     target === "generate"
       ? mode === undefined || mode === "--force"
@@ -49,7 +49,12 @@ if (import.meta.main) {
           target === "apple-ffi") &&
           [undefined, "--build", "--fingerprint"].includes(mode)) ||
         (target === "apple-ffi" && mode === "--bindgen-fingerprint");
-  if (!validMode || extra.length > 0) throw new Error(usage);
+  if (
+    !validMode ||
+    extra.length > 0 ||
+    (artifact !== undefined && (target !== "wasm" || mode === undefined))
+  )
+    throw new Error(usage);
 
   if (target === "web") {
     prepareWebArtifacts();
@@ -63,7 +68,7 @@ if (import.meta.main) {
     if (mode === undefined) runNx("run", `cubby-checks:${target}`);
     else {
       const { prepareWasm } = await import("./wasm.ts");
-      prepareWasm(mode, target);
+      prepareWasm(mode, artifact ?? target);
     }
   } else if (target === "safari-extension") {
     runNx("run", "cubby-checks:safari-extension");

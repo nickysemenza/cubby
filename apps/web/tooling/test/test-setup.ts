@@ -140,7 +140,7 @@ export const TEST_ACTOR: ActorContext = buildActorContext(
  */
 export async function setup(project: TestProject) {
   await prepareTemplate("vitest");
-  const run = await setupFixtureRun(project);
+  const run = setupFixtureRun(project);
   return () => teardownFixtureRun(run);
 }
 
@@ -207,7 +207,7 @@ async function readResetSql(pool: Pool): Promise<string> {
   );
   if (!rows.length) {
     throw new Error(
-      "test-setup: found no public tables to reset — is the IntegreSQL template migrated?",
+      "test-setup: found no public tables to reset — is the PostgreSQL template migrated?",
     );
   }
   const tables = rows.map(({ name }) => name);
@@ -327,7 +327,7 @@ type FixtureJson =
 /** Holder returned by {@link withTestDb}; fields are live before each test. */
 export interface TestDbContext {
   db: Database;
-  /** Isolated IntegreSQL URL for a workerd Worker/Hyperdrive test binding. */
+  /** Isolated PostgreSQL URL for a workerd Worker/Hyperdrive test binding. */
   databaseUrl: string;
   actor: ActorContext;
   /**
@@ -335,7 +335,7 @@ export interface TestDbContext {
    * the seed's result. The first call in the run seeds a template through
    * `seed` (on top of the baseline user and Home); every later call, in any
    * worker, clones it. Use it only when `seed` costs more than a clone
-   * (~250 ms under parallel load); see `tooling/test/test-fixture-template.ts`.
+   * under parallel load. See `tooling/test/test-fixture-template.ts`.
    * `seed` must be deterministic for its key and close over nothing per-test.
    */
   fixture<T extends FixtureJson>(
@@ -380,7 +380,7 @@ async function closeFixtureDb(fixtureDb: FixtureDb | null) {
   }
 }
 
-/** The seeded template's IntegreSQL hash, seeding it on first use. */
+/** The seeded PostgreSQL template, created on first use. */
 function fixtureTemplate<T extends FixtureJson>(
   key: string,
   actor: ActorContext,
@@ -420,9 +420,9 @@ async function leaseFixtureDb<T extends FixtureJson>(
   actor: ActorContext,
   seed: (db: Database, actor: ActorContext) => Promise<T>,
 ): Promise<{ fixtureDb: FixtureDb; value: T }> {
-  const hash = await fixtureTemplate(key, actor, seed);
+  const template = await fixtureTemplate(key, actor, seed);
   const { lease, prepared } = await leaseTemplateDatabase(
-    hash,
+    template,
     async ({ databaseUrl }) => {
       const pool = openTestPool(databaseUrl);
       try {
@@ -492,7 +492,7 @@ export async function closeTestDb() {
  *
  * Every test starts from the same two baseline rows (the test user and Home), so
  * domain tables other than Location remain empty and uniqueness behavior stays
- * deterministic. What changed is *how* that is achieved: the file provisions ONE IntegreSQL database
+ * deterministic. What changed is *how* that is achieved: the file provisions one PostgreSQL database
  * and empties every table between tests, instead of paying a `CREATE DATABASE ...
  * TEMPLATE` per test. See {@link resetTestDb}.
  *
@@ -659,7 +659,7 @@ export async function raceUniqueInsert<TWinner, TLoser>(
     return { winner: winnerResult, loser: loserResult };
   } finally {
     // If either assertion above fails, unblock the live transaction before the
-    // file teardown returns its database to IntegreSQL.
+    // file teardown drops its database.
     release();
     await Promise.allSettled(
       loserPromise ? [winnerPromise, loserPromise] : [winnerPromise],

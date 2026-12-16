@@ -13,6 +13,7 @@ import { StrictMode, useMemo } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { z } from "zod";
 
+import { ensureEntityMetadata } from "~/entity/metadata";
 import { entities } from "~/entity/entities";
 import { listOverrides } from "~/entity/list-columns/list-overrides.fixtures";
 import { listPage } from "~/entity/routing/list-page";
@@ -89,6 +90,10 @@ const previewRoute = createRoute({
   path: "/__dev/preview",
   // The list writes its own search keys (sort, filters, view) beside these.
   validateSearch: previewSearchSchema,
+  loaderDeps: ({ search }) => ({ entity: search.entity }),
+  loader: async ({ deps }) => {
+    await ensureEntityMetadata(queryClient, deps.entity);
+  },
   component: PreviewPage,
 });
 

@@ -1,4 +1,13 @@
-import { spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import {
+  assertSimulatorAdminUrl,
+  assertSimulatorDatabaseName,
+  DEV_DB_PORT,
+  LOCAL_ADMIN_URL,
+} from "./sim-db-guard.ts";
+import { startPostgres } from "../dev-services/postgres.ts";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
@@ -7,14 +16,12 @@ import { runOrThrow, signalStatus } from "cubby/tooling/run";
 import { z } from "zod";
 import { buildWebWorker } from "../workerd/build-cf";
 import { localTestEnvironment } from "../e2e/e2e-process-env";
-import { leaseNamedDatabase } from "../test/test-database-lease";
+import { migrateLocal } from "../db/local-database";
 import { openWorkerdRuntime } from "../workerd/workerd-runtime";
 import { sharedDeviceCommand } from "./shared-device-command";
 
 export const webRoot = path.resolve(import.meta.dirname, "../..");
 export const repoRoot = path.resolve(webRoot, "../..");
-
-const adminURL = "postgresql://postgres:password@localhost:55432/postgres";
 
 export function createNativeE2ERun(
   lane: string,
@@ -23,12 +30,10 @@ export function createNativeE2ERun(
   const simulator = profile === "offline";
   const nonce = randomBytes(8).toString("hex");
   const databaseName = `cubby_sim_${nonce}`;
-  const databaseURL = new URL(databaseName, adminURL).href;
+  const databaseURL = new URL(databaseName, LOCAL_ADMIN_URL).href;
   const artifacts = path.join(repoRoot, "artifacts", lane, databaseName);
   mkdirSync(artifacts, { recursive: true });
 
-  // Local Postgres bootstrap checks the caller's environment.
-  const bootstrapEnvironment = { ...process.env };
   process.env.DATABASE_URL = databaseURL;
   if (simulator) {
     for (const [key, value] of Object.entries(
@@ -43,7 +48,7 @@ export function createNativeE2ERun(
   }
 
   const interruption = new AbortController();
-  const activeChildren = new Set<ReturnType<typeof spawn>>();
+  const activeChildren = new Set<ChildProcess>();
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => {
       // A second signal can break a hung cleanup.
@@ -105,43 +110,33 @@ export function createNativeE2ERun(
     await buildWebWorker();
     interruption.signal.throwIfAborted();
     options.phase("database");
-    if (process.env.CUBBY_SIM_DB_EXTERNAL !== "1")
-      await run("node", ["apps/web/tooling/dev-services/dev-db.ts", "up"], {
-        env: bootstrapEnvironment,
-      });
     return openWorkerdRuntime(
       {
         profile,
         database: {
           lease: async () => {
-            const { lease } = await leaseNamedDatabase(
-              {
-                adminUrl: adminURL,
-                name: databaseName,
-                retention: "drop",
-                onCreated: () => {
-                  const watchdog = spawn(
-                    process.execPath,
-                    [
-                      path.join(webRoot, "tooling/e2e/e2e-db-watchdog.ts"),
-                      adminURL,
-                      databaseName,
-                      String(process.pid),
-                      path.join(artifacts, "watchdog.log"),
-                    ],
-                    { cwd: webRoot, detached: true, stdio: "ignore" },
-                  );
-                  if (!watchdog.pid)
-                    throw new Error(
-                      "Could not start disposable database watchdog",
-                    );
-                  watchdog.unref();
-                },
-              },
-              async ({ databaseUrl }) => options.seedDatabase?.(databaseUrl),
+            await using cleanup = new AsyncDisposableStack();
+            const directory = await mkdtemp(
+              path.join(tmpdir(), "cubby-native-"),
             );
+            cleanup.defer(() =>
+              rm(directory, { recursive: true, force: true }),
+            );
+            const pg = await startPostgres(directory, Number(DEV_DB_PORT));
+            cleanup.defer(pg.stop);
+            assertSimulatorDatabaseName(databaseName);
+            await migrateLocal(
+              assertSimulatorAdminUrl(pg.url).href,
+              databaseName,
+            );
+            await options.seedDatabase?.(databaseURL);
             options.phase("worker-startup");
-            return lease;
+            const owned = cleanup.move();
+            return {
+              name: databaseName,
+              databaseUrl: databaseURL,
+              close: () => owned.disposeAsync(),
+            };
           },
         },
         objectStorage: {},

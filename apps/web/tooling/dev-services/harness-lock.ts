@@ -1,12 +1,4 @@
-import { realpathSync } from "node:fs";
-import path from "node:path";
-
 import lockfile from "proper-lockfile";
-
-/** This checkout's root; worktrees of one repository differ here. */
-export const worktreeRoot = realpathSync(
-  path.resolve(import.meta.dirname, "../../../.."),
-);
 
 interface HarnessLock {
   /** `proper-lockfile` target; the held lock is the `<path>.lock` directory. */

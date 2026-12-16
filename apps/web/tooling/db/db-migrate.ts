@@ -15,7 +15,6 @@ import { retryWithBackoff } from "../../src/lib/retry.ts";
 import { z } from "zod";
 
 import { ensureDbExtensions } from "./db-extensions";
-import { assertDevDatabaseUrl } from "../dev/state";
 
 /** The committed, ordered migration series (`apps/web/drizzle`). */
 export const MIGRATIONS_FOLDER = fileURLToPath(
@@ -332,6 +331,7 @@ export async function migrateDatabase(
   options: {
     migrationsFolder?: string;
     through?: string;
+    target?: "production" | "local";
     /** The pause between whole-transaction attempts after lock contention. */
     lockRetryDelayMs?: number;
   } = {},
@@ -405,6 +405,14 @@ export async function migrateDatabase(
         for (const migration of pending) {
           for (const source of migration.sql) {
             if (lateIndexDrops.includes(source)) continue;
+            // Local clusters use PostgreSQL's default pglz. The bundled Linux
+            // server lacks LZ4. Keep the vector drop and original receipt hash.
+            if (
+              options.target !== "production" &&
+              migration.name === "20261215235952_lz4_toast_and_drop_vector" &&
+              source.includes("SET default_toast_compression")
+            )
+              continue;
             const statement = source.replace(/\bCONCURRENTLY\b/gi, "");
             if (source.includes("-- cubby:outside-transaction")) {
               const { rows } = await tx.execute<{ name: string }>(sql`
@@ -444,18 +452,9 @@ export async function migrateDatabase(
 
 const PRODUCTION_URL_ENV = "PRODUCTION_DIRECT_DATABASE_URL";
 
-/**
- * `--target=dev` (via `pnpm db:dev:migrate`): only the guarded local
- * container. `--target=production`: only an explicit direct (non-pooled) URL
- * in PRODUCTION_DIRECT_DATABASE_URL — never the ambient DATABASE_URL, which
- * can still point at production in legacy environments.
- */
-export function resolveTargetUrl(target: string | undefined): string {
-  if (target === "dev") {
-    const url = process.env.DATABASE_URL ?? "";
-    assertDevDatabaseUrl(url);
-    return url;
-  }
+// Dev migrates its owned server directly. The deployment CLI accepts only
+// the explicit direct URL, never a developer's ambient DATABASE_URL.
+function resolveTargetUrl(target: string | undefined): string {
   if (target === "production") {
     const url = process.env[PRODUCTION_URL_ENV];
     if (!url)
@@ -469,7 +468,7 @@ export function resolveTargetUrl(target: string | undefined): string {
     return url;
   }
   throw new Error(
-    "Usage: db-migrate.ts --target=dev|production [--through=exact-migration-folder] (production also needs PRODUCTION_DIRECT_DATABASE_URL)",
+    "Usage: db-migrate.ts --target=production [--through=exact-migration-folder] (production also needs PRODUCTION_DIRECT_DATABASE_URL)",
   );
 }
 
@@ -489,6 +488,7 @@ async function main(): Promise<void> {
   );
   try {
     await migrateDatabase(drizzle({ client: pool, paramsInErrors: true }), {
+      target: "production",
       through: values.through,
     });
     console.log(

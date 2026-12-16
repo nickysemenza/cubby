@@ -1,12 +1,3 @@
-import { backgroundTaskMessageSchema } from "@cubby/schemas/queue-messages";
-import { getBackgroundQueue } from "../../src/server/cf-env";
-import {
-  enqueueBackgroundJob,
-  parseBackgroundJobMessage,
-} from "../../src/server/worker/background-jobs";
-import { createPostgresPool } from "../db/postgres-pool";
-import { buildScenarioDatabase } from "../scenarios/context";
-import { createSystemUserFixture } from "../../src/server/testing/repo.fixtures";
 import { Buffer } from "node:buffer";
 import { seedUpcLookupFixture } from "./upc-fixture";
 import { assertDevDatabaseUrl } from "./state";
@@ -25,7 +16,7 @@ const readBundledImage: FixtureImageReader = async (name) => {
   return Buffer.from(dataUrl.slice(dataUrl.indexOf(",") + 1), "base64");
 };
 
-/** Seed absent core fixtures; cloned rows only need their checkout's R2 bytes. */
+/** Seed directly into the local Worker and repair missing R2 bytes on restart. */
 export async function seedCoreFixtures(options: {
   databaseUrl: string;
   origin: string;
@@ -34,46 +25,7 @@ export async function seedCoreFixtures(options: {
   post: AuthPost;
 }): Promise<void> {
   assertDevDatabaseUrl(options.databaseUrl);
-  // The pre-Worker template accepts publications into a local outbox. Delete
-  // only after queue acceptance; a crash may redeliver, and handlers are idempotent.
-  const pool = createPostgresPool({ connectionString: options.databaseUrl });
-  try {
-    await createSystemUserFixture(buildScenarioDatabase(pool));
-    if (
-      (
-        await pool.query(
-          "SELECT to_regclass('cubby_dev_background_task') AS name",
-        )
-      ).rows[0]?.name
-    ) {
-      const queue = getBackgroundQueue();
-      if (!queue)
-        throw new Error("Core fixture handoff requires BACKGROUND_QUEUE");
-      for (;;) {
-        const rows = await pool.query<{ id: string; body: unknown }>(
-          "SELECT id, body FROM cubby_dev_background_task ORDER BY id LIMIT 100",
-        );
-        if (rows.rows.length === 0) break;
-        // The template captured both transports: v3 kernel permits and v4
-        // direct jobs (derived refreshes). Replay each through its own sender.
-        const permits = [];
-        for (const row of rows.rows) {
-          const job = parseBackgroundJobMessage(row.body);
-          if (job) await enqueueBackgroundJob(job);
-          else
-            permits.push({ body: backgroundTaskMessageSchema.parse(row.body) });
-        }
-        if (permits.length > 0) await queue.sendBatch(permits);
-        await pool.query(
-          "DELETE FROM cubby_dev_background_task WHERE id = ANY($1::bigint[])",
-          [rows.rows.map((row) => row.id)],
-        );
-      }
-    }
-  } finally {
-    await pool.end();
-  }
-  // A database clone contains Image rows, while R2 belongs to this checkout.
+  // R2 can be cleared independently of PostgreSQL.
   for (const name of ["shirt", "boots", "label"] as const) {
     const url = `${options.origin}/__local-storage/s3/${options.bucket}/${options.keyPrefix}/household/${name}.png`;
     const present = await fetch(url, { method: "HEAD" });

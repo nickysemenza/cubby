@@ -7,27 +7,11 @@ export const LOCAL_FIXTURE_VERSION = 5;
 
 // This guard also runs in workerd; keep it free of Node-only profile tooling.
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1"]);
-// The shared Apple container, reached directly rather than through its
-// published loopback port.
-const CONTAINER_HOST = /^192\.168\.\d{1,3}\.\d{1,3}$/u;
-// `cubby_dev`, or a branch's own `cubby_dev_<name>` (CUBBY_DEV_DB_NAME) in the
-// same container, so a branch with newer migrations never migrates the
-// database other worktrees share.
 const DEV_DB_NAME = /^cubby_dev(?:_[a-z0-9_]+)?$/u;
-const DEV_DB_PORT = "55432";
-
-/**
- * Refuse to run a destructive dev-database operation (migration, corpus
- * seed) against anything but the local `cubby-dev-pg` container. Both
- * `db-migrate.ts --target=dev` and `dev/fixtures.ts` call this before touching the
- * database — a mistyped or inherited `DATABASE_URL` must never point either
- * of them at the shared household database.
- */
+/** Restrict Worker fixtures to the local development port range and namespace. */
 export function assertDevDatabaseUrl(databaseUrl: string | undefined): URL {
   if (!databaseUrl) {
-    throw new Error(
-      "DATABASE_URL is not set. Use `pnpm db:dev:migrate` or `pnpm dev seed`.",
-    );
+    throw new Error("DATABASE_URL is not set. Start `pnpm dev` first.");
   }
   let url: URL;
   try {
@@ -38,10 +22,9 @@ export function assertDevDatabaseUrl(databaseUrl: string | undefined): URL {
   const database = url.pathname.replace(/^\//, "");
   if (
     url.protocol !== "postgresql:" ||
-    !(
-      (LOOPBACK_HOSTS.has(url.hostname) && url.port === DEV_DB_PORT) ||
-      (CONTAINER_HOST.test(url.hostname) && url.port === "5432")
-    ) ||
+    !LOOPBACK_HOSTS.has(url.hostname) ||
+    Number(url.port) < 16000 ||
+    Number(url.port) >= 32000 ||
     url.username !== "postgres" ||
     url.password !== "password" ||
     !DEV_DB_NAME.test(database) ||
@@ -50,7 +33,7 @@ export function assertDevDatabaseUrl(databaseUrl: string | undefined): URL {
   ) {
     throw new Error(
       "Refusing DATABASE_URL: expected the exact local dev PostgreSQL " +
-        `connection (postgres@localhost/127.0.0.1:${DEV_DB_PORT} or the container's 192.168.x.x:5432, database cubby_dev[_<name>]).`,
+        `connection (postgres@loopback port 16000–31999, database cubby_dev[_<name>]).`,
     );
   }
   return url;
