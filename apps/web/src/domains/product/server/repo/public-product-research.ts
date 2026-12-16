@@ -2,9 +2,10 @@ import { purchaseRepairRunInput } from "@cubby/schemas/browser-repair";
 import { parseEntityId, type RunId } from "@cubby/schemas/identifiers";
 import {
   productResearchFocus,
+  productResearchRefusal,
   productResearchResult,
 } from "@cubby/schemas/purchase-agent-services";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
@@ -33,6 +34,7 @@ import type {
 import { loadAllGtins } from "./gtin";
 
 const operationKind = "public_product_research";
+const reuseKind = "public_product_research_reuse";
 const storedAttempt = z.object({
   callId: z.string(),
   focus: productResearchFocus,
@@ -43,7 +45,7 @@ const storedAttempt = z.object({
   result: productResearchResult.nullable(),
 });
 
-export function publicResearchProductId(input: unknown) {
+export function publicResearchScope(input: unknown) {
   const scope = purchaseRepairRunInput.safeParse(input).data;
   return scope?.targetKind === "product" &&
     scope.mode === "investigate" &&
@@ -51,8 +53,15 @@ export function publicResearchProductId(input: unknown) {
     !scope.targetGrantId &&
     !scope.initialUrl &&
     scope.allowedOrigins.length === 0
-    ? parseEntityId("product", scope.productId)
+    ? {
+        productId: parseEntityId("product", scope.productId),
+        includedOnly: scope.kind === "included_product_research",
+      }
     : null;
+}
+
+export function publicResearchProductId(input: unknown) {
+  return publicResearchScope(input)?.productId ?? null;
 }
 
 export async function hasPublicResearchResult(
@@ -66,7 +75,7 @@ export async function hasPublicResearchResult(
     .where(
       and(
         eq(runOperation.runId, runId),
-        eq(runOperation.kind, operationKind),
+        inArray(runOperation.kind, [operationKind, reuseKind]),
         sql`${runOperation.result}->>'generation'=${generation}`,
         sql`${runOperation.result}->>'result' is not null`,
       ),
@@ -88,6 +97,9 @@ function attemptLedger(
         and(
           eq(runOperation.kind, operationKind),
           sql`${runOperation.result}->>'productId' = ${productId}`,
+          // A refusal spends no search. Keep it idempotent for the current Run
+          // but allow another Run to try when funding becomes available.
+          sql`(${runOperation.runId} = ${runId} or ${runOperation.result} #>> '{result,reason}' is distinct from ${productResearchRefusal.enum.funding_unavailable})`,
           condition,
         ),
       )
@@ -114,6 +126,20 @@ function attemptLedger(
       return productAttempts(
         sql`${runOperation.result}->>'revision' = ${revision}`,
         2,
+      );
+    },
+    async recordReuse(attempt: PublicProductResearchAttempt) {
+      await insertOperation(
+        tx,
+        {
+          runId,
+          operationId: `${reuseKind}:${attempt.generation}:${attempt.focus}`,
+          kind: reuseKind,
+          state: "completed",
+          inputFingerprint: attempt.revision,
+          result: storedAttempt.parse({ ...attempt, productId }),
+        },
+        { ifAbsent: true },
       );
     },
     async insert(attempt: PublicProductResearchAttempt) {

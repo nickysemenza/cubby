@@ -485,7 +485,7 @@ test("Pi receives the visible parcel result without a carrier layout or surround
   const trackingNumber = "9400000000000000000000";
   const fixture = await setup(
     { kind: "carrier_tracking", carrier: "usps", trackingNumber },
-    `<nav>Another shipment</nav><main><section><div><b>${trackingNumber}</b></div><aside><strong>Arriving tomorrow</strong>Moving through the network</aside></section><footer>Account settings</footer></main>`,
+    `<nav>Another shipment</nav><main><section><div>Tracking Number: <b>${trackingNumber}</b><button>Copy</button><a href="#">Add to updates</a></div><aside><a href="#events">Moving through the network</a></aside></section><footer>Account settings</footer></main>`,
     { parcelReview: true },
   );
   try {
@@ -513,6 +513,51 @@ test("a second formatted parcel number stops the excerpt before transmission", a
   const fixture = await setup(
     { kind: "carrier_tracking", carrier: "usps", trackingNumber },
     `<main><p>${trackingNumber}</p><section>1234 5678 9012 Delivered</section></main>`,
+    { parcelReview: true },
+  );
+  try {
+    await fixture.start();
+    await expect
+      .poll(() => fixture.results)
+      .toEqual([{ kind: "refused", reason: "unavailable" }]);
+  } finally {
+    await fixture.harness.cleanup();
+  }
+});
+
+test("a committed parcel remains readable while an image is pending", async () => {
+  test.setTimeout(45000);
+  const trackingNumber = "9400000000000000000000";
+  const fixture = await setup(
+    { kind: "carrier_tracking", carrier: "usps", trackingNumber },
+    `<article><p>${trackingNumber}</p><p>Moving through the network</p><img src="/pending.png"></article>`,
+    { parcelReview: true },
+  );
+  try {
+    let requested = false;
+    await fixture.harness.context.route("**/pending.png", () => {
+      requested = true;
+    });
+    await fixture.start();
+    await expect
+      .poll(() => fixture.results, { timeout: 25000 })
+      .toEqual([
+        expect.objectContaining({
+          kind: "parcel_page",
+          excerpt: expect.stringContaining("Moving through the network"),
+        }),
+      ]);
+    expect(requested).toBe(true);
+  } finally {
+    await fixture.harness.cleanup();
+  }
+});
+
+test("tracking controls cannot pull in a private footer", async () => {
+  const trackingNumber = "9400000000000000000000";
+  const fixture = await setup(
+    { kind: "carrier_tracking", carrier: "usps", trackingNumber },
+    `<main><div>Tracking Number: <b>${trackingNumber}</b><button>Copy</button><a href="#">Add to updates</a></div><footer>Private account details</footer></main>`,
     { parcelReview: true },
   );
   try {

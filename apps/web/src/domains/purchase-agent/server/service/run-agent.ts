@@ -64,7 +64,7 @@ import {
   paidFundingRefusal,
 } from "~/server/ai/funding-refusal";
 import type { GatewayResponseInfo } from "~/server/ai/gateway-request";
-import { piTokenUsage } from "~/server/ai/pi-providers";
+import { exhaustedFunding, piTokenUsage } from "~/server/ai/pi-providers";
 import { createLogger } from "~/server/observability/log";
 import { piTelemetry } from "~/server/observability/pi";
 
@@ -224,6 +224,7 @@ const MAX_REQUESTS_PER_MAIL_SOURCE = 16;
 const STATE_KEYS = {
   identity: "identity",
   publicProductResearch: "public_product_research",
+  includedOnly: "included_only",
   latestSubmission: "latest_submission",
   receivedEvents: "received_events",
   progressSequence: "progress_sequence",
@@ -518,6 +519,8 @@ export class PurchaseImportRunAgent
         );
       },
       fundingFallback: true,
+      // Providers can be installed before dispatch or restored after eviction.
+      allowPaid: () => this.readState(STATE_KEYS.includedOnly) !== "1",
       fixedModel: this.agentEnv.fixedModel,
       // A harness override measures its named models, never tier substitutes.
       pinnedModel: this.agentEnv.coordinatorModels !== undefined,
@@ -1305,6 +1308,7 @@ export class PurchaseImportRunAgent
       await this.services().authorize();
       if (identity.purpose === "purchase_repair") {
         const scope = await this.services().loadScope();
+        if (scope.includedOnly) this.writeState(STATE_KEYS.includedOnly, "1");
         if (scope.publicProductResearch)
           this.writeState(STATE_KEYS.publicProductResearch, "1");
       }
@@ -1434,7 +1438,7 @@ export class PurchaseImportRunAgent
     prompt: string,
     question: string,
     generation?: string,
-  ): Promise<{ text: string } | { refused: string }> {
+  ): Promise<{ text: string } | { refused: string; fundingRefused?: boolean }> {
     const target = cubbyAgentModel(STANDARD_MODEL, this.agentEnv.fixedModel);
     const resolved = this.piModels?.getModel(target.provider, target.modelId);
     if (!resolved)
@@ -1468,7 +1472,10 @@ export class PurchaseImportRunAgent
     this.recorder.take(CONTEXT_SCOPE);
     await this.recordUsage(message, "agent.web_research");
     if (message.stopReason === "error")
-      return { refused: message.errorMessage || "model error without text" };
+      return {
+        refused: message.errorMessage || "model error without text",
+        fundingRefused: exhaustedFunding(message),
+      };
     const text = message.content
       .flatMap((part) => (part.type === "text" ? [part.text] : []))
       .join("\n")

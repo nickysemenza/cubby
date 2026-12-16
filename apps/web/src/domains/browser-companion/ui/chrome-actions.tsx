@@ -12,6 +12,12 @@ import { runHref } from "~/entity/routing/purchase-import-links";
 import { rippleFor } from "~/integrations/tanstack-query/cache-tags";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { Button } from "~/ui/primitives/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "~/ui/primitives/dropdown-menu";
 import { Spinner } from "~/ui/primitives/spinner";
 import { Row } from "~/ui/surfaces/row";
 
@@ -80,7 +86,7 @@ function StartInvestigationButton({
     ? "Could not start public product research."
     : "Could not start Chrome investigation.";
 
-  const handleInvestigate = async () => {
+  const handleInvestigate = async (includedOnly = false) => {
     setStarting(true);
     try {
       const response = await fetch("/api/import/purchase-repair", {
@@ -92,6 +98,7 @@ function StartInvestigationButton({
             ? {
                 productShortcode: payload.productShortcode,
                 mode: "public_product_research",
+                ...(includedOnly && { includedOnly: true }),
               }
             : payload,
         ),
@@ -121,6 +128,25 @@ function StartInvestigationButton({
     }
   };
 
+  if (publicResearch)
+    return (
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          disabled={starting}
+          render={<Button type="button" variant="outline" size="sm" />}
+        >
+          {starting ? "Starting…" : label}
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem onClick={() => void handleInvestigate()}>
+            Use normal paid fallback
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={() => void handleInvestigate(true)}>
+            Use included credits and plan only
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
   return (
     <Button
       type="button"

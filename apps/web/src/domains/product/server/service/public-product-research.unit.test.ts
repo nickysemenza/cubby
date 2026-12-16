@@ -65,6 +65,7 @@ function fixture(fetcher = vi.fn(async () => page())) {
             attempts.find((attempt) => attempt.callId === callId),
           list: async (revision) =>
             attempts.filter((attempt) => attempt.revision === revision),
+          recordReuse: vi.fn(),
           insert: async (attempt) => {
             attempts.push(attempt);
           },

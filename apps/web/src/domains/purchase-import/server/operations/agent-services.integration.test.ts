@@ -1,3 +1,4 @@
+import { startPurchaseRepairInput } from "@cubby/schemas/browser-repair";
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { createModels } from "@earendil-works/pi-ai";
@@ -165,7 +166,7 @@ describe("non-agent host service authority", () => {
       ...env,
       BACKGROUND_QUEUE: fromPartial<Env["BACKGROUND_QUEUE"]>({ send: queue }),
     };
-    const start = async (publicResearch: boolean) => {
+    const start = async (publicResearch: boolean, includedOnly = false) => {
       const started = await withCfEnv(bindings, () =>
         startPurchaseRepairRun(
           ctx.db,
@@ -174,11 +175,20 @@ describe("non-agent host service authority", () => {
             ...party,
             shortcode: parseShortcodeFor("ledgerParty", party.shortcode),
           },
-          {
-            mode: "investigate",
-            productShortcode: parseShortcodeFor("product", target.shortcode),
-            ...(publicResearch && { publicResearch: true as const }),
-          },
+          includedOnly
+            ? startPurchaseRepairInput.parse({
+                mode: "public_product_research",
+                productShortcode: target.shortcode,
+                includedOnly: true,
+              })
+            : {
+                mode: "investigate",
+                productShortcode: parseShortcodeFor(
+                  "product",
+                  target.shortcode,
+                ),
+                ...(publicResearch && { publicResearch: true as const }),
+              },
         ),
       );
       const host = runServicesFor(bindings, testExecutionCtx, started.runId);
@@ -204,13 +214,20 @@ describe("non-agent host service authority", () => {
       }),
       undefined,
     );
-    const idle = await start(true);
+    const idle = await start(true, true);
     const id = parseEntityId("run", idle.runId);
     const [persisted] = await db
       .select({ input: run.input })
       .from(run)
       .where(eq(run.id, id));
-    expect(persisted?.input).toMatchObject({ kind: "public_product_research" });
+    expect(persisted?.input).toMatchObject({
+      kind: "included_product_research",
+    });
+    expect(idle.scope).toMatchObject({
+      publicProductResearch: true,
+      includedOnly: true,
+    });
+    expect(owner.scope.includedOnly).toBe(false);
     expect(
       await reconcileSettledRun(ctx.db, {
         runId: id,
@@ -262,6 +279,20 @@ describe("non-agent host service authority", () => {
         sources: [{ url: citation, title, quote: excerpt }],
       }),
     }));
+    const limited = await start(true, true);
+    const declined = vi.fn(async () => ({
+      refused: "Plan unavailable",
+      fundingRefused: true,
+    }));
+    const declinedCall = { ...call, generation: limited.generation };
+    for (let i = 0; i < 2; i++)
+      await expect(
+        researchPublicProduct(limited.research, declinedCall, declined),
+      ).resolves.toEqual({
+        status: "unverified",
+        reason: "funding_unavailable",
+      });
+    expect(declined).toHaveBeenCalledTimes(1);
     const result = await researchPublicProduct(owner.research, call, ask);
     expect(result).toMatchObject({
       status: "verified",
@@ -284,6 +315,24 @@ describe("non-agent host service authority", () => {
     expect(ask).toHaveBeenCalledTimes(1);
     expect(fetchPage).toHaveBeenCalledTimes(1);
 
+    const replay = await start(true, true);
+    await expect(
+      researchPublicProduct(
+        replay.research,
+        { ...call, generation: replay.generation },
+        ask,
+      ),
+    ).resolves.toEqual(result);
+    expect(ask).toHaveBeenCalledTimes(1);
+    await expect(
+      reconcileSettledRun(ctx.db, {
+        runId: parseEntityId("run", replay.runId),
+        operationId: "cached-preview",
+        sequence: 1,
+        generation: replay.generation,
+        receivedEventIds: new Set([replay.generation]),
+      }),
+    ).resolves.toMatchObject({ status: "completed" });
     const [reservation, duplicate] = await Promise.all([
       owner.research.reserve({
         ...call,
@@ -326,7 +375,7 @@ describe("non-agent host service authority", () => {
       .select()
       .from(runOperation)
       .where(eq(runOperation.kind, "public_product_research"));
-    expect(receipts).toHaveLength(2);
+    expect(receipts).toHaveLength(3);
     expect(receipts).toContainEqual(
       expect.objectContaining({
         state: "completed",

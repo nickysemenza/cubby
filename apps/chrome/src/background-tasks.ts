@@ -691,6 +691,7 @@ async function openGuardedBackgroundTab(options: {
   quietMs?: number;
   maxWaitMs?: number;
   exactUrl?: (url: string) => boolean;
+  allowLoadingParcel?: boolean;
   beforeNavigate?: () => Promise<boolean>;
   command?: ClaimedAgentCommand;
 }): Promise<GuardedTabOutcome> {
@@ -800,7 +801,14 @@ async function openGuardedBackgroundTab(options: {
     return { ok: false, tabId, kind: "open_failed" };
   tabId = opened.tabId;
 
-  const loaded = await opened.loaded;
+  let loaded = await opened.loaded;
+  // A slow subresource need not block a committed tracking document.
+  // Keep every URL, permission, document and parcel check below.
+  if (!loaded && options.allowLoadingParcel) {
+    const current = await chrome.tabs.get(tabId).catch(() => null);
+    if (current?.url?.startsWith("https://") && !current.pendingUrl)
+      loaded = current;
+  }
   if (!loaded?.url) return { ok: false, tabId, kind: "timeout" };
   const loadedCheck = await checkUrl(loaded.url, tabId);
   if (!loadedCheck.ok) return loadedCheck;
@@ -2320,6 +2328,8 @@ async function executeEvidenceClaim(
       claimToken: claim.lease,
       grantId,
       exactUrl,
+      allowLoadingParcel:
+        parcelReview && claim.target.kind === "carrier_tracking",
       allowRootRedirect: claim.target.kind === "carrier_tracking",
       beforeNavigate: check,
     });

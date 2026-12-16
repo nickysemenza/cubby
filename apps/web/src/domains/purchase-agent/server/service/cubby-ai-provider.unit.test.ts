@@ -2,6 +2,8 @@ import { AdmissionDatabaseFault } from "@cubby/schemas/purchase-agent-services";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { exhaustedFunding } from "~/server/ai/pi-providers";
+
 import { createContextRecorder } from "./context-breakdown";
 import {
   cubbyAgentModel,
@@ -9,6 +11,7 @@ import {
   cubbyAgentProviders,
 } from "./cubby-ai-provider";
 import type { AgentGateway } from "./environment";
+import { withHostedWebSearch } from "./web-research";
 
 const gateway = (run: AgentGateway["run"]): AgentGateway => ({
   id: "cubby",
@@ -132,6 +135,81 @@ describe("createCubbyGatewayFetch", () => {
       } finally {
         resume.resolve();
         vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "keeps included-only funding across coordinator and hosted search (included only %s)",
+    async (includedOnly) => {
+      const attempts: Array<string | null> = [];
+      let allowPaid = true;
+      const models = createModels();
+      for (const provider of cubbyAgentProviders({
+        fundingFallback: true,
+        allowPaid: () => allowPaid,
+        gateway: () =>
+          gateway(async () => {
+            throw new Error("Unexpected production gateway");
+          }),
+        recorder: createContextRecorder(),
+        testModel: {
+          fetch: async (request) => {
+            const source = request.headers.get("x-cubby-inference-funding");
+            attempts.push(source);
+            if (source === "openai_credit")
+              return Response.json(
+                { error: { code: "credit_balance_exhausted" } },
+                { status: 429 },
+              );
+            if (source === "subscriber_credit")
+              return Response.json(
+                {
+                  error: {
+                    type: "invalid_request_error",
+                    message: "Your credit balance is too low",
+                  },
+                },
+                { status: 400 },
+              );
+            if (source === "subscription")
+              return Response.json(
+                {
+                  error: {
+                    code: "usage_limit_reached",
+                    message: "Synthetic quota",
+                  },
+                },
+                { status: 429 },
+              );
+            return completedResponse();
+          },
+        },
+      }))
+        models.setProvider(provider);
+      allowPaid = !includedOnly;
+      const selected = cubbyAgentModel("gpt-6.1-sol");
+      const model = models.getModel(selected.provider, selected.modelId);
+      if (!model) throw new Error("Missing test model");
+      for (const search of [false, true]) {
+        attempts.length = 0;
+        const result = await models.completeSimple(
+          model,
+          { messages: [] },
+          {
+            maxRetries: 0,
+            onPayload: (payload, route) =>
+              search ? withHostedWebSearch(payload, route.api) : undefined,
+          },
+        );
+        expect(attempts).toEqual([
+          "openai_credit",
+          "subscriber_credit",
+          "subscription",
+          ...(includedOnly ? [] : ["paid"]),
+        ]);
+        expect(result.stopReason === "error").toBe(includedOnly);
+        expect(exhaustedFunding(result)).toBe(includedOnly);
       }
     },
   );

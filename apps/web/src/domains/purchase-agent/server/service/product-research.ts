@@ -27,6 +27,7 @@ export interface ProductResearchService {
     input: ProductResearchCall & {
       revision: string;
       sources: WebResearchAnswer["sources"];
+      fundingRefused?: true;
     },
   ): Promise<ProductResearchResult>;
 }
@@ -40,7 +41,9 @@ export async function researchPublicProduct(
     prompt: string,
     question: string,
     generation: string,
-  ) => Promise<{ text: string } | { refused: string }>,
+  ) => Promise<
+    { text: string } | { refused: string; fundingRefused?: boolean }
+  >,
 ): Promise<ProductResearchResult> {
   const reservation = await service.reserve(call);
   if (reservation.kind === "settled") return reservation.result;
@@ -63,5 +66,7 @@ export async function researchPublicProduct(
     ...call,
     revision: reservation.revision,
     sources: answer?.sources ?? [],
+    ...("refused" in reply &&
+      reply.fundingRefused && { fundingRefused: true as const }),
   });
 }
