@@ -904,16 +904,48 @@ describe("browser evidence acquisition", () => {
     expect(await review(at("2026-12-16T23:00:00Z"))).toMatchObject({
       claim: null,
     });
-    const reenabledAt = at("2026-12-17T16:00:00Z");
+    const reenabledAt = at("2026-12-16T23:01:00Z");
+    const resume = (
+      carriers: ("ups" | "usps")[],
+      resumeParcel: typeof runCode,
+      grant = primary,
+    ) =>
+      handleBrowserEvidence(
+        db,
+        grant,
+        { action: "claim", version, carriers, resumeParcel },
+        reenabledAt,
+        true,
+        true,
+      );
+    expect(await resume(["ups"], nextRetry.claim.run, secondary)).toMatchObject(
+      { claim: null },
+    );
+    expect(await resume(["usps"], nextRetry.claim.run)).toMatchObject({
+      claim: null,
+    });
+    expect(await resume(["ups"], firstRetry.claim.run)).toMatchObject({
+      claim: null,
+    });
     expect(await review(reenabledAt, false)).toMatchObject({ claim: null });
-    const fresh = await review(reenabledAt);
+    const fresh = await resume(["ups"], nextRetry.claim.run);
+    expect(await resume(["ups"], nextRetry.claim.run)).toMatchObject({
+      claim: null,
+    });
     if (fresh.action !== "claim" || !fresh.claim)
       throw new Error("Expected parcel review after carrier re-enable");
     expect(fresh.claim.target).toMatchObject({ trackingNumber: reviewNumber });
+    expect(await refuse(fresh.claim, reenabledAt, "challenge")).toMatchObject({
+      accepted: true,
+    });
+    const renewedAt = at("2026-12-18T18:00:00Z");
+    const renewed = await review(renewedAt);
+    if (renewed.action !== "claim" || !renewed.claim)
+      throw new Error("Expected normal recovery");
     expect(
-      await parcelPage(fresh.claim, reenabledAt, "delivered", "delivered"),
+      await parcelPage(renewed.claim, renewedAt, "delivered", "delivered"),
     ).toMatchObject({ accepted: true, verifiedStatus: "delivered" });
-    expect(await review(at("2026-12-18T18:00:00Z"))).toMatchObject({
+    expect(await review(at("2026-12-19T18:00:00Z"))).toMatchObject({
       claim: null,
     });
     expect(await repositoryQueries(db).select().from(purchase)).toHaveLength(1);

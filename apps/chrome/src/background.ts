@@ -1720,7 +1720,9 @@ async function handle(
       await selectActiveRun(request.runShortcode);
       return true;
     case "check-now":
-      return request.grantId ? runAgentCommands(1, request.grantId) : null;
+      return request.grantId
+        ? runAgentCommands(1, request.grantId, request.resumeParcel)
+        : null;
     case "sync-config":
       return refreshConfig();
     case "re-enable-browser": {

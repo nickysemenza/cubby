@@ -433,6 +433,59 @@ test("Check now uses the saved carriers once inside the discovery interval", asy
   }
 });
 
+test("retrying a paused parcel targets its Run without waking order discovery", async () => {
+  const harness = await launch("consented");
+  try {
+    const requests: BrowserEvidenceRequest[] = [];
+    harness.mock.setEvidence((request) => {
+      requests.push(request);
+      return { action: "claim", version: 1, claim: null };
+    });
+    const page = await connect(harness);
+    await page.evaluate(async () =>
+      chrome.storage.local.set({
+        "amazon:00000000-0000-4000-8000-000000000001": "a".repeat(64),
+        activity: [
+          {
+            key: "evidence:RUN-AAAA",
+            kind: "background",
+            at: new Date().toISOString(),
+            title: "Tracking paused",
+            entityShortcode: "RUN-AAAA",
+            outcome: "needs_human",
+            detail: "Tracking paused. Resume after verification.",
+            pausedCarrier: "ups",
+          },
+        ],
+      }),
+    );
+    await page.reload();
+    await page.locator("#history-heading").click();
+    await page.locator("#settings > summary").click();
+    const button = page.getByRole("button", { name: "Retry parcel" });
+    await button.click();
+    await expect(
+      page.getByText("Enable the carrier in settings after verification."),
+    ).toBeVisible();
+    await page.getByRole("checkbox", { name: "UPS", exact: true }).check();
+    await button.click();
+    await expect
+      .poll(() =>
+        requests.filter((r) => r.action === "claim" && r.resumeParcel),
+      )
+      .toEqual([
+        {
+          action: "claim",
+          version: 1,
+          carriers: ["ups"],
+          resumeParcel: "RUN-AAAA",
+        },
+      ]);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 for (const [issue, numbers] of [
   ["missing", []],
   ["different", ["9400000000000000000001"]],

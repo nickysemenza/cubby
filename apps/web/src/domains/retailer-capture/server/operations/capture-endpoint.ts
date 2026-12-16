@@ -820,7 +820,8 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
           "Sync the approved Browser Companion grant first.",
           headers,
         );
-      const pending = (await deps.claimAgentCommand?.(grant)) ?? {
+      const pending = (!evidence?.resumeParcel &&
+        (await deps.claimAgentCommand?.(grant))) || {
         command: null,
         pendingCount: 0,
       };

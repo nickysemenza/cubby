@@ -17,6 +17,7 @@ import {
   BROWSER_EVIDENCE_VERSION,
   BROWSER_EVIDENCE_MAX_PAGE,
   singleParcelExcerpt,
+  browserCarrierOrigins,
   browserEvidenceDestination,
   browserEvidenceOrderRetailer,
   browserEvidenceResponse,
@@ -2305,6 +2306,10 @@ async function executeEvidenceClaim(
       connection,
       {
         key: "evidence:" + claim.run,
+        ...(paused &&
+          claim.target.kind === "carrier_tracking" && {
+            pausedCarrier: claim.target.carrier,
+          }),
         kind: "background",
         at: new Date().toISOString(),
         title: displayDomain(url) + " · " + detail,
@@ -2603,6 +2608,7 @@ async function executeEvidenceClaim(
 export async function runAgentCommands(
   maxCommands = BROWSER_TARGET === "safari" ? 1 : 5,
   requestedGrant?: string,
+  resumeParcel?: string,
 ): Promise<number> {
   const limit =
     BROWSER_TARGET === "safari" ? Math.min(maxCommands, 1) : maxCommands;
@@ -2620,7 +2626,16 @@ export async function runAgentCommands(
       if (requestedGrant && requestedGrant !== initiatingGrantId) return;
       const profile = await orderProfile(initiatingGrantId, "amazon");
       const ebayProfile = await orderProfile(initiatingGrantId, "ebay");
-      const carriers = await enabledCarriers(initiatingGrantId);
+      const enabled = await enabledCarriers(initiatingGrantId);
+      const carriers = [];
+      for (const site of enabled) {
+        const origin = browserCarrierOrigins[site];
+        if (
+          !resumeParcel ||
+          (!isDenied(origin, state) && (await hasHostPermission(origin)))
+        )
+          carriers.push(site);
+      }
       const lastKey = "lastTracking:" + initiatingGrantId;
       const last = Number(
         (await chrome.storage.local.get(lastKey))[lastKey] ?? 0,
@@ -2632,6 +2647,7 @@ export async function runAgentCommands(
         // permission and retry checks, including the server's parcel history.
         (requestedGrant === initiatingGrantId ||
           Date.now() - last >= 15 * 60_000);
+      if (resumeParcel && (!discover || !carriers.length)) return;
       for (let i = 0; i < limit; i += 1) {
         if (
           resolveActiveAgentGrantId(connection, await readState()) !==
@@ -2655,8 +2671,9 @@ export async function runAgentCommands(
                     action: "claim",
                     ...(discover && {
                       carriers,
-                      amazonProfile: profile,
-                      ebayProfile,
+                      ...(resumeParcel
+                        ? { resumeParcel }
+                        : { amazonProfile: profile, ebayProfile }),
                     }),
                   },
                 },
@@ -2666,7 +2683,7 @@ export async function runAgentCommands(
         const command = res?.ok ? res.body.command : null;
         if (!command) {
           if (!supportsBrowserEvidence) break;
-          if (discover && res?.ok && res.body.evidence)
+          if (discover && !resumeParcel && res?.ok && res.body.evidence)
             await chrome.storage.local.set({ [lastKey]: Date.now() });
           const evidence = browserEvidenceResponse.safeParse(
             res?.ok ? res.body.evidence : null,

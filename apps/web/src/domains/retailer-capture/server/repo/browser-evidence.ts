@@ -20,7 +20,7 @@ import {
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { browserHostMatchesDomain } from "@cubby/schemas/values/browser-domains";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, asc, eq, isNull, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, sql, type SQL } from "drizzle-orm";
 
 import { missingOrderWaits } from "~/domains/purchase-import/server/repo/mail-import-run";
 import {
@@ -377,6 +377,19 @@ async function parcelReviewDue(
   return finished + hours * HOUR_MS <= now.getTime();
 }
 
+function sameOrderProfile(
+  approval: BrowserEvidenceApproval,
+  input: BrowserEvidenceRunInput,
+  grant: ActiveGrant,
+) {
+  return (
+    approval.kind === "missing_order" &&
+    input.approval.kind === "missing_order" &&
+    input.approval.accountIdentityDigest === approval.accountIdentityDigest &&
+    input.grantId === grant.grantId
+  );
+}
+
 async function approveBrowserEvidence(
   tx: Database,
   grant: ActiveGrant,
@@ -385,6 +398,7 @@ async function approveBrowserEvidence(
   automatic = false,
   canonicalTracking = false,
   parcelReview = false,
+  resumeParcel?: string,
 ): Promise<Extract<BrowserEvidenceResponse, { action: "approve" }>> {
   const action = "approve";
   const version = BROWSER_EVIDENCE_VERSION;
@@ -429,6 +443,8 @@ async function approveBrowserEvidence(
     .from(run)
     .where(and(eq(run.clientKey, clientKey), owner, evidenceRuns))
     .limit(1);
+  if (resumeParcel && prior?.shortcode !== resumeParcel)
+    return { action, version, run: null, state: "unavailable" };
   let predecessorRunId = null;
   if (prior) {
     const input = browserEvidenceRunInput.safeParse(prior.input);
@@ -441,7 +457,7 @@ async function approveBrowserEvidence(
         (canonicalTracking &&
           approval.kind === "carrier_tracking" &&
           recoverableRedirect(prior, input.data, grant, target.binding)));
-    const repeatReview = await shouldRevisit();
+    const repeatReview = !!resumeParcel || (await shouldRevisit());
     if (repeatReview) predecessorRunId = prior.id;
     // One automatic order search across all profiles, including after a
     // refusal or cancellation. Only a member may start another attempt.
@@ -454,13 +470,8 @@ async function approveBrowserEvidence(
       return { action, version, run: null, state: "already_covered" };
     const manualFollowup =
       !automatic &&
-      approval.kind === "missing_order" &&
       input.success &&
-      input.data.approval.kind === "missing_order" &&
-      input.data.approval.accountIdentityDigest ===
-        approval.accountIdentityDigest &&
-      input.data.grantId === grant.grantId;
-    // A legacy result proves presence only. Let the member explicitly ask for a preview.
+      sameOrderProfile(approval, input.data, grant);
     const retryWithoutReceipt =
       manualFollowup &&
       prior.status === "completed" &&
@@ -703,6 +714,71 @@ async function discoverEvidence(
   canonicalTracking: boolean,
   parcelReview: boolean,
 ): Promise<BrowserEvidenceResponse> {
+  if (request.resumeParcel) {
+    const none = {
+      action: request.action,
+      version: request.version,
+      claim: null,
+    };
+    if (!parcelReview || quiet) return none;
+    // An explicit retry is bound to the failed attempt, never the next item in
+    // discovery. Re-resolve the current parcel and require its original client key.
+    const [prior] = await repositoryQueries(tx)
+      .select({ input: run.input })
+      .from(run)
+      .where(
+        and(
+          owner,
+          grantScope,
+          evidenceRuns,
+          eq(run.shortcode, request.resumeParcel),
+          eq(run.status, "failed"),
+        ),
+      )
+      .limit(1);
+    const parsed = browserEvidenceRunInput.safeParse(prior?.input);
+    if (!parsed.success) return none;
+    const { approval, automatic, result } = parsed.data;
+    if (
+      !automatic ||
+      approval.kind !== "carrier_tracking" ||
+      !request.carriers?.includes(approval.carrier) ||
+      result?.kind !== "refused" ||
+      (result.reason !== "challenge" && result.reason !== "permission")
+    )
+      return none;
+    const [latest] = await repositoryQueries(tx)
+      .select({ code: run.shortcode })
+      .from(run)
+      .where(
+        and(
+          owner,
+          evidenceRuns,
+          sql`${run.input}->'approval'->>'shipment' = ${approval.shipment}`,
+        ),
+      )
+      .orderBy(desc(run.createdAt), desc(run.id))
+      .limit(1);
+    if (latest?.code !== request.resumeParcel) return none;
+    const resumed = await approveBrowserEvidence(
+      tx,
+      grant,
+      approval,
+      now,
+      true,
+      canonicalTracking,
+      true,
+      request.resumeParcel,
+    );
+    if (resumed.state !== "waiting" || !resumed.run) return none;
+    return claimBrowserEvidence(
+      tx,
+      grant,
+      and(owner, grantScope, eq(run.shortcode, resumed.run)),
+      now,
+      true,
+    );
+  }
   // Explicit wakes may continue an approved case overnight. Never discover
   // new work or lease an unattended case in that window.
   if (quiet)

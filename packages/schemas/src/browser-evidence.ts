@@ -163,6 +163,7 @@ export const evidenceClaimRequest = z.strictObject({
   amazonProfile: identityDigest.optional(),
   ebayProfile: identityDigest.optional(),
   carriers: z.array(browserEvidenceCarrier).max(3).optional(),
+  resumeParcel: runShortcode.optional(),
 });
 export const browserEvidenceRequest = z.discriminatedUnion("action", [
   evidenceClaimRequest,
@@ -290,6 +291,12 @@ export const browserEvidenceRunInput = z.strictObject({
 });
 export type BrowserEvidenceRunInput = z.infer<typeof browserEvidenceRunInput>;
 
+export const browserCarrierOrigins = {
+  ups: "https://www.ups.com",
+  usps: "https://tools.usps.com",
+  fedex: "https://www.fedex.com",
+} as const;
+
 export function browserEvidenceDestination(
   target: BrowserEvidenceTarget,
 ): URL | null {
@@ -314,21 +321,20 @@ export function browserEvidenceDestination(
     return url;
   }
 
+  const base = browserCarrierOrigins[target.carrier];
   const number = target.trackingNumber;
   switch (target.carrier) {
     case "ups":
       return /^1Z[A-Z0-9]{16}$/u.test(number)
-        ? new URL(`https://www.ups.com/track?tracknum=${number}`)
+        ? new URL(`${base}/track?tracknum=${number}`)
         : null;
     case "usps":
       return /^(?:9\d{19,21}|[A-Z]{2}\d{9}US)$/u.test(number)
-        ? new URL(
-            `https://tools.usps.com/go/TrackConfirmAction?tLabels=${number}`,
-          )
+        ? new URL(`${base}/go/TrackConfirmAction?tLabels=${number}`)
         : null;
     case "fedex":
       return /^(?:\d{12}|\d{15}|\d{20}|\d{22})$/u.test(number)
-        ? new URL(`https://www.fedex.com/fedextrack/?trknbr=${number}`)
+        ? new URL(`${base}/fedextrack/?trknbr=${number}`)
         : null;
   }
 }
