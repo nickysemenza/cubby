@@ -75,6 +75,18 @@ export interface McpBatchConfig<TItemInput extends z.ZodType, TItemOutput> {
   /** The operation an item runs as, for delegated write scope; defaults to `name`. */
   operation?: (item: z.output<TItemInput>) => string;
   telemetryEntity?: (items: Array<z.output<TItemInput>>) => string | undefined;
+  /**
+   * Runs a homogeneous batch as one set-based unit instead of item by item.
+   * It returns one outcome per item in request order, or `null` to fall back
+   * to per-item `run`. An `undefined` entry falls back to `run` for that index
+   * only. Outcomes are parsed exactly like `run` results, so each index keeps
+   * its own success, refusal, and error. Never offered to a trusted purchase
+   * agent, whose items each need their own stable operation id.
+   */
+  runMany?: (
+    items: Array<z.output<TItemInput>>,
+    context: BatchManyContext,
+  ) => Promise<ReadonlyArray<BatchManyOutcome | undefined> | null>;
   /** Its result is parsed by `itemOutput` before anything reads it. */
   run: (
     item: z.output<TItemInput>,
@@ -83,6 +95,17 @@ export interface McpBatchConfig<TItemInput extends z.ZodType, TItemOutput> {
     index: number,
   ) => Promise<z.output<z.ZodType>>;
 }
+
+export interface BatchManyContext {
+  principal: Principal;
+  /** The principal a per-item run would see, with its per-index idempotency key. */
+  itemPrincipal: (index: number) => Principal;
+  resultDetail: BatchResultDetail;
+}
+
+export type BatchManyOutcome =
+  | { ok: true; produced: z.output<z.ZodType> }
+  | { ok: false; error: unknown };
 
 export function batchOutputSchema<TItemOutput extends z.ZodType>(
   itemOutputSchema: TItemOutput,
@@ -288,9 +311,11 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
   const runItem = async (
     item: z.output<TItemInput>,
     index: number,
+    preset?: BatchManyOutcome,
   ): Promise<BatchResult<TItemOutput>> => {
     const elapsed = Date.now() - startedAt;
     if (
+      !preset &&
       index > 0 &&
       budgetMs - elapsed <
         Math.max(Math.min(BATCH_START_MARGIN_MS, budgetMs / 4), 2 * slowestMs)
@@ -300,40 +325,43 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
     return withDatabaseWriteOutcome(async () => {
       let stage: "run" | "output" = "run";
       try {
-        const produced = trusted
-          ? await executePurchaseAgentMutation({
-              principal,
-              delegation: trusted,
-              toolName: config.name,
-              args: { index, item },
-              execution: {
-                // SAFETY: `trusted` implies the envelope checks above passed.
-                runId: execution!.runId,
-                operationId: execution!.itemOperationIds![index]!,
-              },
-              run: async (transactional) => {
-                const raw = z.record(z.string(), z.unknown()).parse(item);
-                const action = config.operation?.(item) ?? config.name;
-                const { assertPiControl } = await loadMcpPiControlHooks();
-                assertPiControl(action, raw);
-                await checkPiWriteScope(transactional.context.db, {
-                  action,
-                  args: raw,
-                });
-                return config.run(
-                  item,
-                  transactional,
-                  input.resultDetail,
-                  index,
-                );
-              },
-            })
-          : await config.run(
-              item,
-              sessionItem(principal, index),
-              input.resultDetail,
-              index,
-            );
+        if (preset && !preset.ok) throw preset.error;
+        const produced = preset
+          ? preset.produced
+          : trusted
+            ? await executePurchaseAgentMutation({
+                principal,
+                delegation: trusted,
+                toolName: config.name,
+                args: { index, item },
+                execution: {
+                  // SAFETY: `trusted` implies the envelope checks above passed.
+                  runId: execution!.runId,
+                  operationId: execution!.itemOperationIds![index]!,
+                },
+                run: async (transactional) => {
+                  const raw = z.record(z.string(), z.unknown()).parse(item);
+                  const action = config.operation?.(item) ?? config.name;
+                  const { assertPiControl } = await loadMcpPiControlHooks();
+                  assertPiControl(action, raw);
+                  await checkPiWriteScope(transactional.context.db, {
+                    action,
+                    args: raw,
+                  });
+                  return config.run(
+                    item,
+                    transactional,
+                    input.resultDetail,
+                    index,
+                  );
+                },
+              })
+            : await config.run(
+                item,
+                sessionItem(principal, index),
+                input.resultDetail,
+                index,
+              );
         stage = "output";
         if (input.resultDetail === "summary" && config.summaryOutput)
           return {
@@ -402,21 +430,33 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
   let earlierAttachments = Promise.resolve();
   // Workers start in request order. A failed or replayed item can finish
   // early, so its own completion never bypasses earlier items' turns.
-  const results = await withAfterCommitScope(
-    () =>
-      mapConcurrently(input.items, concurrency, async (item, index) => {
-        if (!orderedAttachment) return runItem(item, index);
-        const turn = earlierAttachments;
-        const settled = Promise.withResolvers<void>();
-        earlierAttachments = turn.then(() => settled.promise);
-        try {
-          return await orderedPublication.run(turn, () => runItem(item, index));
-        } finally {
-          settled.resolve();
-        }
-      }),
-    afterResponse,
-  );
+  const results = await withAfterCommitScope(async () => {
+    const presets =
+      config.runMany && !trusted && input.items.length > 1
+        ? await withDatabaseWriteOutcome(
+            () =>
+              config.runMany!(input.items, {
+                principal,
+                itemPrincipal: (index) => sessionItem(principal, index),
+                resultDetail: input.resultDetail,
+              }),
+            true,
+          )
+        : null;
+    return mapConcurrently(input.items, concurrency, async (item, index) => {
+      const preset = presets?.[index];
+      if (preset) return runItem(item, index, preset);
+      if (!orderedAttachment) return runItem(item, index);
+      const turn = earlierAttachments;
+      const settled = Promise.withResolvers<void>();
+      earlierAttachments = turn.then(() => settled.promise);
+      try {
+        return await orderedPublication.run(turn, () => runItem(item, index));
+      } finally {
+        settled.resolve();
+      }
+    });
+  }, afterResponse);
   const count = (status: BatchResult<TItemOutput>["status"]) =>
     results.filter((result) => result.status === status).length;
   return {
