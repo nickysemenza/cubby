@@ -80,6 +80,24 @@ package actor PhotoLibraryIO {
         PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject
     }
 
+    /// Resolve only the Photos assets supplied by the caller. Missing mappings are expected for
+    /// assets without iCloud Photos identity or assets outside the currently allowed library.
+    @concurrent
+    package static func cloudIdentifiers(forLocalIdentifiers localIDs: [String]) async -> [String: String] {
+        var identifiers: [String: String] = [:]
+        for start in stride(from: 0, to: localIDs.count, by: 200) {
+            guard !Task.isCancelled else { return identifiers }
+            let batch = Array(localIDs[start..<min(start + 200, localIDs.count)])
+            let mappings = PHPhotoLibrary.shared().cloudIdentifierMappings(forLocalIdentifiers: batch)
+            for (id, mapping) in mappings {
+                if case .success(let cloudID) = mapping {
+                    identifiers[id] = cloudID.archivalStringValue
+                }
+            }
+        }
+        return identifiers
+    }
+
     // MARK: - Grid thumbnails (display only)
 
     /// The options every grid request and grid preheat share: PhotoKit only serves a preheated

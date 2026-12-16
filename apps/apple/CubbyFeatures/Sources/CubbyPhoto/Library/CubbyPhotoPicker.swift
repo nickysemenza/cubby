@@ -6,13 +6,14 @@ import CubbyPhotoServices
 import CubbyRecordUI
 import CubbyRecordWorkflows
 import Photos
+import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
 /// Cubby's own photo picker over the whole library, used everywhere a photo is chosen: the
 /// Photos tab (`.library`), attaching to one record (`.attach`) and handing photos back to a
-/// caller that writes nothing yet (`.selectOnly`). Badges show what is already in Cubby, so a
-/// photo is never added twice. Needs full Photos access; without it, Camera and Files remain.
+/// caller that writes nothing yet (`.selectOnly`). In attach mode the grid shows possible matches,
+/// and the selection check looks for exact evidence before staging anything.
 package struct CubbyPhotoPicker: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
@@ -31,6 +32,9 @@ package struct CubbyPhotoPicker: View {
     @State private var pendingRun: PhotoImportRunBatch?
     @State private var runBatch: PhotoImportRunBatch?
     @State private var decision: PhotoAttachDecision?
+    @State private var attachReview: PhotoAttachReview?
+    @State private var showsSystemPhotos = false
+    @State private var systemPhotos: [PhotosPickerItem] = []
     @State private var replacement: PhotoAttachReplacement?
     @State private var showsCamera = false
     @State private var showsCameraDenied = false
@@ -49,6 +53,17 @@ package struct CubbyPhotoPicker: View {
 
     package var body: some View {
         content
+            .overlay(alignment: .bottom) {
+                if model.mode.attachTarget != nil, let message = model.message,
+                    !library.hasFullAccess || model.mode.commitsOnTap
+                {
+                    Text(message)
+                        .font(.callout)
+                        .padding()
+                        .background(.regularMaterial, in: .rect(cornerRadius: 12))
+                        .padding()
+                }
+            }
             .navigationTitle(title)
             #if os(iOS)
                 .navigationBarTitleDisplayMode(model.mode.isLibrary ? .large : .inline)
@@ -81,6 +96,35 @@ package struct CubbyPhotoPicker: View {
             }
             .navigationDestination(item: $decision) { decision in decisionScreen(decision) }
             .modifier(presentations)
+            .photosPicker(
+                isPresented: $showsSystemPhotos, selection: $systemPhotos,
+                maxSelectionCount: model.mode.limit, selectionBehavior: .ordered,
+                matching: .images, preferredItemEncoding: .current, photoLibrary: .shared()
+            )
+            .onChange(of: systemPhotos) { _, chosen in
+                guard !chosen.isEmpty else { return }
+                systemPhotos = []
+                receiveSystemPhotos(chosen)
+            }
+            .alert(
+                "Check existing photos",
+                isPresented: Binding(get: { attachReview != nil }, set: { if !$0 { attachReview = nil } }),
+                presenting: attachReview
+            ) { review in
+                if !review.items.isEmpty {
+                    Button(review.skipsPhotos ? "Add Remaining Photos" : "Continue") {
+                        model.removeFromSelection(review.skippedIDs)
+                        model.run {
+                            await attach(review.items, target: review.target, title: review.title)
+                        }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } else {
+                    Button("OK", role: .cancel) { model.removeFromSelection(review.skippedIDs) }
+                }
+            } message: { review in
+                Text(review.message)
+            }
             .confirmationDialog(
                 "Replace the existing image?",
                 isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }),
@@ -114,7 +158,8 @@ package struct CubbyPhotoPicker: View {
         } else {
             PhotoAccessEmptyState(
                 onTakePhoto: PhotoCameraAccess.isAvailable ? { openCamera() } : nil,
-                onChooseFiles: { showsFiles = true })
+                onChooseFiles: { showsFiles = true },
+                onChoosePhotos: model.mode.attachTarget == nil ? nil : { showsSystemPhotos = true })
         }
     }
 
@@ -145,9 +190,7 @@ package struct CubbyPhotoPicker: View {
                 }
             }
             .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
-            .refreshControl {
-                await library.refresh(matches: matches, client: appModel.client, forceRematch: true)
-            }
+            .refreshControl { await refreshMatching() }
             .overlay { emptyGrid }
             .onAppear {
                 if let id = library.scrollID, model.mode.isLibrary { proxy.scrollTo(id, anchor: .center) }
@@ -252,8 +295,10 @@ package struct CubbyPhotoPicker: View {
 
     private var optionsMenu: some View {
         Menu {
-            Toggle("Dim photos in Cubby", isOn: $dimsInCubby)
-                .accessibilityIdentifier("photos.dimInCubby")
+            if model.mode.attachTarget == nil {
+                Toggle("Dim photos in Cubby", isOn: $dimsInCubby)
+                    .accessibilityIdentifier("photos.dimInCubby")
+            }
             Picker("Grid size", selection: $gridColumns) {
                 Text("Large").tag(3)
                 Text("Medium").tag(5)
@@ -271,12 +316,20 @@ package struct CubbyPhotoPicker: View {
             }
             Divider()
             Button("Check for matches again", systemImage: CubbyIcon.refresh.systemName) {
-                Task { await library.refresh(matches: matches, client: appModel.client, forceRematch: true) }
+                Task { await refreshMatching() }
             }
         } label: {
             Label("Options", icon: .more)
         }
         .accessibilityIdentifier("photos.options")
+    }
+
+    private func refreshMatching() async {
+        if model.mode.attachTarget != nil {
+            await matches.refresh(client: appModel.client, scheduleRepair: false)
+        } else {
+            await library.refresh(matches: matches, client: appModel.client, forceRematch: true)
+        }
     }
 
     private var categoryBinding: Binding<String?> {
@@ -322,10 +375,12 @@ package struct CubbyPhotoPicker: View {
             appModel.requestAutomaticPhotoMatching()
         } else if !ownsLibrarySession {
             ownsLibrarySession = true
-            // A select-only picker (Identify, a meal estimate, an editor's image) writes nothing:
-            // its session never repairs hashes or makes any other server write.
             let access: PhotoLibrarySessionAccess =
-                if case .selectOnly = model.mode { .readOnly } else { .readWrite }
+                switch model.mode {
+                case .library: .readWrite
+                case .attach: .attach
+                case .selectOnly: .readOnly
+                }
             await library.activate(session, matches: matches, client: appModel.client, access: access)
         }
         await library.loadAlbums()
@@ -348,6 +403,7 @@ package struct CubbyPhotoPicker: View {
         let actions = model.actions
         actions.library = library
         actions.matches = matches
+        actions.isAttach = model.mode.attachTarget != nil
         actions.onTap = { id in tap(id) }
         actions.onPreview = { id in preview = PhotoPreviewTarget(id: id) }
         actions.onOpenRecord = { shortcode in openRecord(shortcode) }
@@ -381,7 +437,19 @@ package struct CubbyPhotoPicker: View {
         case .library:
             assignBatch = PhotoSelectionBatch(items: items, appModel: appModel)
         case .attach(let target, let title, _, _, _):
-            await attach(items, target: target, title: title)
+            do {
+                let checked = try await PhotoAttachMatchCheck.check(
+                    items, target: target, client: appModel.client, matches: matches)
+                let review = PhotoAttachReview(selections: checked, target: target, title: title)
+                if review.message.isEmpty {
+                    await attach(review.items, target: target, title: title)
+                } else {
+                    attachReview = review
+                }
+            } catch is CancellationError {
+            } catch {
+                model.message = error.userMessage
+            }
         case .selectOnly(_, _, let onSelect):
             onSelect(items)
             dismiss()
@@ -475,6 +543,17 @@ package struct CubbyPhotoPicker: View {
         }
     }
 
+    private func receiveSystemPhotos(_ chosen: [PhotosPickerItem]) {
+        model.run {
+            do {
+                await deliver(try await PhotoSystemPickerImport.selections(from: chosen))
+            } catch is CancellationError {
+            } catch {
+                model.message = error.userMessage
+            }
+        }
+    }
+
     private func receiveFiles(_ urls: [URL]) {
         let urls = Array(urls.prefix(model.mode.limit))
         guard !urls.isEmpty else { return }
@@ -497,6 +576,65 @@ package struct CubbyPhotoPicker: View {
             pendingRun: $pendingRun, runBatch: $runBatch, showsCamera: $showsCamera,
             showsCameraDenied: $showsCameraDenied, showsFiles: $showsFiles,
             onCamera: receiveCamera, onFiles: receiveFiles, onOpenRecord: openRecord)
+    }
+}
+
+private struct PhotoAttachReview {
+    let items: [PhotoSelectionItem]
+    let target: EntityRef
+    let title: String
+    let skippedIDs: [String]
+    var skipsPhotos: Bool { !skippedIDs.isEmpty }
+    let message: String
+
+    init(selections: [PhotoAttachMatchCheck.Selection], target: EntityRef, title: String) {
+        self.target = target
+        self.title = title
+        let canRouteElsewhere = PhotoImportCatalog.ingressRoutes.contains {
+            $0.enabled && $0.source == target.entity && $0.storage != nil
+                && ($0.kind == .existingRelated || $0.kind == .createRelated)
+        }
+        let remaining = canRouteElsewhere ? selections : selections.filter { !$0.match.isAlreadyAttached }
+        items = remaining.map(\.item)
+        skippedIDs = canRouteElsewhere ? [] : selections.filter { $0.match.isAlreadyAttached }.map(\.item.id)
+        var notes: [String] = []
+        if !skippedIDs.isEmpty {
+            let count = skippedIDs.count
+            notes.append(
+                count == 1
+                    ? "One photo has identical bytes to an attachment on this record and will be skipped."
+                    : "\(count) photos have identical bytes to attachments on this record and will be skipped."
+            )
+        }
+        let matches = remaining.map(\.match)
+        if matches.contains(where: { $0.onTarget == .sameBytes }) {
+            notes.append("This record already has an attachment with identical bytes.")
+        }
+        if matches.contains(where: { $0.onTarget == .samePhotosAsset }) {
+            notes.append("The same Photos asset was used in an import for an attachment on this record.")
+        }
+        if matches.contains(where: { $0.onTarget == .possible || $0.onTarget == .likely }) {
+            notes.append("An attachment on this record looks similar to a selected photo.")
+        }
+        if matches.contains(where: { $0.elsewhere == .sameBytes }) {
+            notes.append("A photo with identical bytes is attached to another record.")
+        }
+        if matches.contains(where: { $0.elsewhere == .samePhotosAsset }) {
+            notes.append("A photo from the same Photos asset is attached to another record.")
+        }
+        if matches.contains(where: { $0.elsewhere == .possible || $0.elsewhere == .likely }) {
+            notes.append("A photo attached to another record looks similar to a selected photo.")
+        }
+        if matches.contains(where: { $0.withoutOwner == .sameBytes }) {
+            notes.append("An image in Cubby with identical bytes has no known record link.")
+        }
+        if matches.contains(where: { $0.withoutOwner == .samePhotosAsset }) {
+            notes.append("An image from the same Photos asset in Cubby has no known record link.")
+        }
+        if matches.contains(where: { $0.withoutOwner == .possible || $0.withoutOwner == .likely }) {
+            notes.append("An image in Cubby with no known record link looks similar to a selected photo.")
+        }
+        message = notes.joined(separator: "\n\n")
     }
 }
 

@@ -61,7 +61,6 @@ struct PhotoTile: View, Equatable {
         let categories = categoryLabels(state)
         let dimmed = dimsInCubby && badge.isImported
         Button {
-            guard badge != .alreadyOnTarget else { return }
             actions?.onTap(item.id)
         } label: {
             CubbyTokens.inset
@@ -77,7 +76,7 @@ struct PhotoTile: View, Equatable {
                 }
                 .clipped()
                 .overlay {
-                    if case .suggested = badge {
+                    if badge.isSuggestion {
                         Rectangle()
                             .strokeBorder(CubbyTokens.proposalBorder, lineWidth: 1)
                             .padding(1)
@@ -117,7 +116,7 @@ struct PhotoTile: View, Equatable {
         .contextMenu {
             PhotoTileMenu(
                 id: item.id, creationDate: item.creationDate, isSelected: selection != nil,
-                isSelectable: badge != .alreadyOnTarget)
+                isAttach: targetShortcode != nil)
         } preview: {
             PhotoTileContextPreview(id: item.id, library: library, placeholder: image)
         }
@@ -152,7 +151,11 @@ struct PhotoTile: View, Equatable {
         let date = item.creationDate.map { DatePresentation.absolute($0) } ?? "Undated photo"
         let description = ([date] + categories).joined(separator: ", ")
         switch badge {
-        case .alreadyOnTarget: return "\(description), already on this record"
+        case .possibleOnTarget: return "\(description), possible match on this record"
+        case .suggested where targetShortcode != nil:
+            let owners = state.strongOwnerShortcodes + state.possibleOwnerShortcodes
+            let match = owners.isEmpty ? "Possible Cubby match" : "Possible match on another record"
+            return "\(description), \(match)"
         case .uploading: return "\(description), uploading"
         default: return "\(description), \(state.accessibilityStatus)"
         }
@@ -160,6 +163,13 @@ struct PhotoTile: View, Equatable {
 }
 
 extension PhotoGridBadge {
+    fileprivate var isSuggestion: Bool {
+        switch self {
+        case .suggested, .possibleOnTarget: true
+        default: false
+        }
+    }
+
     fileprivate var isImported: Bool {
         if case .imported = self { return true }
         return false
@@ -187,7 +197,7 @@ struct PhotoSelectionNumber: View {
 /// The bottom-leading match mark. Each state reads differently at a glance: nothing for a
 /// checked photo with no match, a small dot while unchecked, a check for In Cubby (with the
 /// owner count only when there is more than one), `?` for a possible match, a ring while
-/// uploading, and a paperclip for a photo already on the attach target.
+/// uploading, and a paperclip with a question mark for a possible match on the attach target.
 struct PhotoTileBadge: View {
     let badge: PhotoGridBadge
 
@@ -219,8 +229,11 @@ struct PhotoTileBadge: View {
             }
             .controlSize(.mini)
             .tint(.white)
-        case .alreadyOnTarget:
-            capsule(fill: CubbyTokens.interaction) { Image(.attachment) }
+        case .possibleOnTarget:
+            capsule(fill: CubbyTokens.proposalBorder) {
+                Image(.attachment)
+                Image(.unknown)
+            }
         }
     }
 
@@ -244,26 +257,25 @@ private struct PhotoTileMenu: View {
     let id: String
     let creationDate: Date?
     let isSelected: Bool
-    let isSelectable: Bool
+    let isAttach: Bool
 
     var body: some View {
         let owners = appModel.photoMatches.owners(for: id)
         Section {
-            if isSelectable {
-                Button(
-                    isSelected ? "Deselect" : "Select",
-                    systemImage: (isSelected ? CubbyIcon.close : CubbyIcon.check).systemName
-                ) {
-                    actions?.onTap(id)
-                }
+            Button(
+                isSelected ? "Deselect" : "Select",
+                systemImage: (isSelected ? CubbyIcon.close : CubbyIcon.check).systemName
+            ) {
+                actions?.onTap(id)
             }
             Button("View", systemImage: CubbyIcon.show.systemName) { actions?.onPreview(id) }
         } header: {
             Text(creationDate.map { DatePresentation.absolute($0) } ?? "Undated photo")
         }
         if !owners.direct.isEmpty || !owners.possible.isEmpty {
-            Section(owners.direct.isEmpty ? "Possibly in Cubby" : "In Cubby") {
-                ForEach(owners.direct + owners.possible, id: \.shortcode) { owner in
+            let uniqueOwners = Set(owners.direct + owners.possible).sorted { $0.shortcode < $1.shortcode }
+            Section(isAttach || owners.direct.isEmpty ? "Possible Cubby matches" : "In Cubby") {
+                ForEach(uniqueOwners, id: \.shortcode) { owner in
                     let icon =
                         EntityCatalog.descriptor(forShortcode: owner.shortcode).map {
                             entitySymbol(for: $0.key)

@@ -1582,7 +1582,7 @@ package final class PhotoImportManifest {
         guard !libraryItems.isEmpty else { return [:] }
         let uncachedIDs = libraryItems.map { $0.item.id }.filter { cloudIdentifierCache[$0] == nil }
         if !uncachedIDs.isEmpty {
-            let resolved = await Self.cloudIdentifiers(forLocalIdentifiers: uncachedIDs)
+            let resolved = await PhotoLibraryIO.cloudIdentifiers(forLocalIdentifiers: uncachedIDs)
             for id in uncachedIDs { cloudIdentifierCache[id] = resolved[id] ?? "" }
         }
         let filesByID = Dictionary(uniqueKeysWithValues: zip(items.map(\.id), files))
@@ -1597,31 +1597,6 @@ package final class PhotoImportManifest {
                     captureTimeZoneOffsetMinutes: file?.captureTimeZoneOffsetMinutes)
                 return (item.id, merged)
             })
-    }
-
-    /// Batched in groups of ≤200 local identifiers, off the main actor. Failed/missing lookups are
-    /// simply absent from the result — the caller (`libraryMetadata(for:files:)`) treats a miss as
-    /// "no cloud identifier yet", which is exactly what `LibrarySightingBuilder` expects.
-    private static func cloudIdentifiers(forLocalIdentifiers localIdentifiers: [String]) async -> [String:
-        String]
-    {
-        await Task.detached(priority: .utility) {
-            var result: [String: String] = [:]
-            var start = 0
-            while start < localIdentifiers.count {
-                let end = min(start + 200, localIdentifiers.count)
-                let batch = Array(localIdentifiers[start..<end])
-                let mappings = PHPhotoLibrary.shared().cloudIdentifierMappings(
-                    forLocalIdentifiers: batch)
-                for (localID, mapping) in mappings {
-                    if case .success(let cloudID) = mapping {
-                        result[localID] = cloudID.archivalStringValue
-                    }
-                }
-                start = end
-            }
-            return result
-        }.value
     }
 
     private func beginUploadActivity() {

@@ -198,6 +198,7 @@ final class PhotoGridActions {
     var onVisibleMonths: ([Date]) -> Void = { _ in }
     weak var library: PhotoLibraryStore?
     weak var matches: PhotoMatchStore?
+    var isAttach = false
     var pixelSize = 256
 
     private var visible: Set<String> = []
@@ -254,7 +255,8 @@ final class PhotoGridActions {
         let upper = min(ordered.count - 1, high + span)
         library.updatePreheatWindow(ids: Array(ordered[lower...upper]), pixelSize: pixelSize)
         if let matches {
-            library.prioritizeMatchCheck(for: positions.map { ordered[$0] }, matches: matches)
+            library.prioritizeMatchCheck(
+                for: positions.map { ordered[$0] }, matches: matches, isAttach: isAttach)
         }
         let months = Array(Set(positions.compactMap { monthOf[ordered[$0]] })).sorted()
         if months != lastMonths {

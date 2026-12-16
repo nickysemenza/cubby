@@ -146,7 +146,7 @@ struct PhotoMatchStoreTests {
         #expect(gridState([possible]).badge == .suggested(hint: nil))
         let all: [PhotoGridBadge] = [
             .none, .unchecked, .imported(ownerCount: 1), .suggested(hint: nil),
-            .uploading(progress: nil), .alreadyOnTarget,
+            .uploading(progress: nil), .possibleOnTarget,
         ]
         #expect(Set(all.map { "\($0)" }).count == all.count)
     }
@@ -155,8 +155,11 @@ struct PhotoMatchStoreTests {
         let strong = DedupCandidate(
             id: ImageCode("IMG-2345"), basis: .content, confidence: .strong, distance: 1)
         let state = gridState([strong], strong: ["TSK-2"])
-        #expect(state.badge(targetShortcode: "TSK-2") == .alreadyOnTarget)
-        #expect(state.badge(targetShortcode: "MEL-9") == .imported(ownerCount: 1))
+        #expect(state.badge(targetShortcode: "TSK-2") == .possibleOnTarget)
+        let possible = DedupCandidate(id: strong.id, basis: .content, confidence: .possible, distance: 4)
+        #expect(
+            gridState([possible], possible: ["TSK-2"]).badge(targetShortcode: "TSK-2") == .possibleOnTarget)
+        #expect(state.badge(targetShortcode: "MEL-9") == .suggested(hint: nil))
         #expect(
             state.badge(targetShortcode: "TSK-2", isUploading: true, uploadProgress: 0.4)
                 == .uploading(progress: 0.4))

@@ -79,8 +79,8 @@ struct PhotoGridSnapshotTests {
 
     @Test func attachModeSuggestsTargetMatchesAndNearbyCapturesOnly() {
         let target = PhotoAttachTarget(shortcode: "TASK-2", referenceDate: Self.reference)
-        // `possible` matches the target; `near` is within a day; `on-target` is already linked.
-        #expect(ids(build(.suggested, target: target)) == ["possible", "near"])
+        // Both visual candidates remain selectable, including the strong match to the target.
+        #expect(ids(build(.suggested, target: target)) == ["possible", "near", "on-target"])
         let elsewhere = PhotoAttachTarget(shortcode: "MEAL-9", referenceDate: nil)
         #expect(ids(build(.suggested, target: elsewhere)).isEmpty)
     }
