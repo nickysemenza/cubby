@@ -21,6 +21,12 @@ import {
   buildWeightPresentation,
   resolveQuantityDisplay,
 } from "~/lib/quantity-presentation";
+import {
+  servingBasisUnit,
+  toWFoodInput,
+  unitMappingsFromFood,
+  usdaServing,
+} from "~/lib/unit-mapping-utils";
 import { wasm } from "~/lib/wasm";
 import { Picker } from "~/ui/forms/picker";
 import { Description } from "~/ui/primitives/description";
@@ -30,19 +36,50 @@ import { Label } from "~/ui/primitives/label";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { mealEstimateText } from "./meal-measurement";
+
 export type FoodAmountSourceKind =
   | "product"
   | "ingredient"
   | "recipe"
-  | "manual";
+  | "manual"
+  | "usda";
 
 const BASE_UNIT_SUGGESTIONS = {
   product: ["g", "serving", "oz", "kg", "lb"],
   ingredient: ["g", "serving", "oz", "kg", "lb", "cup", "tbsp", "tsp"],
   recipe: ["g", "serving", "batch", "oz", "kg", "lb"],
   manual: ["g", "oz", "kg", "lb"],
+  usda: [],
 } as const satisfies Record<FoodAmountSourceKind, readonly string[]>;
 const NO_SUGGESTED_UNITS: readonly string[] = [];
+
+export function foodAmountUnits(
+  mappings: ReadonlyArray<{ a: { unit: string }; b: { unit: string } }>,
+): string[] {
+  const nutrientUnit = /^(g|mg|ug|µg|mcg|iu|kj)\s+\S/i;
+  return [
+    ...new Set(
+      mappings
+        .flatMap((mapping) => [mapping.a.unit, mapping.b.unit])
+        .filter(
+          (unit) =>
+            unit !== "dollar" && unit !== "kcal" && !nutrientUnit.test(unit),
+        ),
+    ),
+  ];
+}
+
+export function productFoodDefault(
+  lastConfirmedAmount: MealFoodAmount | undefined,
+  mappings: Parameters<typeof usdaServing>[0],
+  food: Parameters<typeof servingBasisUnit>[0],
+): MealFoodAmount {
+  if (lastConfirmedAmount) return lastConfirmedAmount;
+  const serving = usdaServing(mappings);
+  if (serving && serving.value > 0) return { value: 1, unit: "serving" };
+  return { value: 100, unit: servingBasisUnit(food) };
+}
 
 export function formatFoodAmount(amount: {
   value: number;
@@ -71,7 +108,7 @@ function formatFoodAmountEstimate(
     );
   } else if (hasKnownEstimate(estimate.weight)) {
     parts.push(
-      `Estimated weight ${formatEstimate(estimate.weight, "macro", "g")}`,
+      `Estimated weight ${mealEstimateText(estimate.weight, "macro", "g").text}`,
     );
   }
   if (hasKnownEstimate(estimate.batchShare)) {
@@ -230,7 +267,9 @@ export function FoodAmountEditor({
   onChange,
   sourceKind,
   suggestedUnits = NO_SUGGESTED_UNITS,
+  food,
   estimate = null,
+  calories,
   onValidityChange,
   nutritionProvenance,
   nutritionUnavailable,
@@ -240,10 +279,12 @@ export function FoodAmountEditor({
   id,
 }: {
   amount: MealFoodAmount | null;
-  onChange: (amount: MealFoodAmount | null) => void;
+  onChange: (amount: MealFoodAmount | null, portion?: MealFoodAmount) => void;
   sourceKind: FoodAmountSourceKind;
   suggestedUnits?: readonly string[];
+  food?: Parameters<typeof toWFoodInput>[0] | null;
   estimate?: FoodAmountEstimate | null;
+  calories?: MeasureEstimate;
   onValidityChange?: (valid: boolean) => void;
   nutritionProvenance?: NutritionProvenance | null;
   nutritionUnavailable?: boolean;
@@ -260,6 +301,27 @@ export function FoodAmountEditor({
   const [unit, setUnit] = useState(amount?.unit ?? "g");
   const [focused, setFocused] = useState(false);
   const [invalid, setInvalid] = useState(false);
+  const directUsda = sourceKind === "usda";
+  const basis = directUsda ? servingBasisUnit(food) : null;
+  // The editor keeps the portion count while the draft stores its resolved amount.
+  const portions = useMemo(() => {
+    const options = food ? wasm.food_portion_options(toWFoodInput(food)) : [];
+    const resolved = new Map(
+      options.map(({ label, grams }) => [
+        `${label} · ${formatCount(grams, 2)} g`,
+        { label, value: grams, unit: "g" },
+      ]),
+    );
+    const serving = basis && food && usdaServing(unitMappingsFromFood(food));
+    if (serving && serving.unit === basis && serving.value > 0) {
+      resolved.set(`serving · ${formatCount(serving.value, 2)} ${basis}`, {
+        label: "serving",
+        value: serving.value,
+        unit: serving.unit,
+      });
+    }
+    return resolved;
+  }, [basis, food]);
   const units = useMemo(
     () =>
       [...new Set([...suggestedUnits, ...BASE_UNIT_SUGGESTIONS[sourceKind]])]
@@ -270,9 +332,10 @@ export function FoodAmountEditor({
 
   useEffect(() => {
     if (focused || invalid) return;
+    if (amount && portions.get(unit)?.unit === amount.unit) return;
     setValueText(amount ? wasm.format_quantity(amount.value) : "");
     if (amount) setUnit(amount.unit);
-  }, [amount, focused, invalid]);
+  }, [amount, focused, invalid, portions, unit]);
 
   const parse = (nextValue: string, nextUnit: string) => {
     const trimmedValue = nextValue.trim();
@@ -284,12 +347,24 @@ export function FoodAmountEditor({
       return;
     }
     try {
-      const value = wasm.parse_quantity(trimmedValue);
-      if (!Number.isFinite(value) || !(value > 0) || !trimmedUnit)
+      const count = wasm.parse_quantity(trimmedValue);
+      const portion = portions.get(trimmedUnit);
+      const value = portion ? count * portion.value : count;
+      if (
+        !Number.isFinite(value) ||
+        !(value > 0) ||
+        !trimmedUnit ||
+        (basis && (portion?.unit ?? trimmedUnit) !== basis)
+      )
         throw new Error("invalid amount");
       setInvalid(false);
       onValidityChange?.(true);
-      onChange({ value, unit: trimmedUnit });
+      const resolved = { value, unit: portion?.unit ?? trimmedUnit };
+      if (directUsda && portion) {
+        onChange(resolved, { value: count, unit: portion.label });
+      } else {
+        onChange(resolved);
+      }
     } catch {
       // SILENT: user is still typing an amount; invalid input is expected
       // mid-edit and is surfaced via the field's own invalid state, not a toast.
@@ -299,17 +374,18 @@ export function FoodAmountEditor({
     }
   };
 
-  const commit = () => {
-    parse(valueText, unit);
-    if (!invalid && valueText.trim()) {
-      try {
-        setValueText(wasm.format_quantity(wasm.parse_quantity(valueText)));
-      }
-      // SILENT: reformatting is cosmetic; keep the person's text in place
-      // so they can repair it (the invalid state above already flagged it).
-      catch {}
-    }
+  const changeUnit = (next: string) => {
+    let nextValue = valueText;
+    if (portions.has(next) && !portions.has(unit)) nextValue = "1";
+    if (basis === next && portions.has(unit) && amount)
+      nextValue = String(amount.value);
+    setUnit(next);
+    setValueText(nextValue);
+    parse(nextValue, next);
   };
+  const unitOptions = [...portions.keys(), ...(basis ? [basis] : units)].map(
+    (option) => ({ value: option, label: option }),
+  );
 
   return (
     <Stack gap="xs">
@@ -322,7 +398,7 @@ export function FoodAmountEditor({
           id={`${fieldId}-value`}
           type="text"
           inputMode="text"
-          className="h-11 min-w-0 flex-[2] text-right font-mono tabular-nums"
+          className="h-11 min-w-0 flex-1 text-right font-mono tabular-nums"
           value={valueText}
           required={required}
           aria-invalid={invalid || undefined}
@@ -333,35 +409,57 @@ export function FoodAmountEditor({
             setValueText(next);
             parse(next, unit);
           }}
-          onBlur={() => {
-            setFocused(false);
-            commit();
-          }}
+          onBlur={() => setFocused(false)}
         />
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-[2]">
           <Label htmlFor={`${fieldId}-unit`} className="sr-only">
             Unit
           </Label>
-          <Picker
-            mode="suggest"
-            inputId={`${fieldId}-unit`}
-            options={units.map((option) => ({ value: option, label: option }))}
-            className="h-11 font-mono"
-            value={unit}
-            required={required || amount != null}
-            aria-invalid={(amount != null && !unit.trim()) || undefined}
-            placeholder="unit"
-            onValueChange={(next) => {
-              setUnit(next);
-              parse(valueText, next);
-            }}
-            onBlur={() => parse(valueText, unit)}
-          />
+          {directUsda ? (
+            <Picker
+              mode="choose"
+              inputId={`${fieldId}-unit`}
+              label="Unit"
+              options={unitOptions}
+              value={unit}
+              onValueChange={(next) => {
+                if (next) changeUnit(next);
+              }}
+            />
+          ) : (
+            <Picker
+              mode="suggest"
+              inputId={`${fieldId}-unit`}
+              options={unitOptions}
+              className="h-11 font-mono"
+              value={unit}
+              required={required || amount != null}
+              aria-invalid={(amount != null && !unit.trim()) || undefined}
+              placeholder="unit"
+              onValueChange={changeUnit}
+            />
+          )}
         </div>
       </Row>
-      <Description size="xs">
-        Suggested: {units.join(", ")}. Other units are kept as entered.
-      </Description>
+      {directUsda ? (
+        amount &&
+        portions.has(unit) && (
+          <Description size="xs" aria-live="polite">
+            {formatFoodAmount(amount)}
+          </Description>
+        )
+      ) : (
+        <Description size="xs">
+          {portions.has(unit)
+            ? `USDA · ${unit}`
+            : `Suggested: ${units.join(", ")}. Other units are kept as entered.`}
+        </Description>
+      )}
+      {calories && hasKnownEstimate(calories) && (
+        <Description size="xs" aria-live="polite">
+          {mealEstimateText(calories, "kcal", "kcal").text}
+        </Description>
+      )}
       {nutritionProvenance && (
         <Description size="xs">
           Nutrition source ·{" "}

@@ -189,6 +189,9 @@ export function FoodEvidence({
   return (
     <span className="flex flex-wrap gap-x-3 gap-y-0.5 text-muted-foreground empty:hidden">
       <SourceProducts food={food} estimate={estimate} />
+      {food.sourceKind === "manual" && food.usda?.portionDescription && (
+        <span>{food.usda.portionDescription}</span>
+      )}
       {food.sourceKind === "recipe" && incomplete ? (
         <Link
           {...entityDetailLink("recipe", food.recipeId)}

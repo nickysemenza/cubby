@@ -6,16 +6,29 @@ import Foundation
 /// temperature or rest time), how an anchor resolves to a factor, and how a scaled count rounds
 /// are Rust's call.
 public enum RecipeScaling {
-    /// Resolve the USDA basis and serving from the raw record, including offline.
-    public static func foodBasis(size: Double?, unit: String?, portions: [(Double, String?, Double)]) -> (
-        unit: String, serving: Double?
-    ) {
+    public struct FoodPortionOption: Hashable, Sendable {
+        public let label: String
+        public let grams: Double
+    }
+
+    public struct FoodBasis: Sendable {
+        public let unit: String
+        public let serving: Double?
+        public let options: [FoodPortionOption]
+    }
+
+    /// Resolve the USDA basis, serving and named portions from the raw record, including offline.
+    public static func foodBasis(size: Double?, unit: String?, portions: [(Double, String?, Double)])
+        -> FoodBasis
+    {
         let result = CubbyFFI.foodBasis(
             size: size, unit: unit,
             portions: portions.map {
                 CubbyFFI.FoodPortion(amount: $0.0, modifier: $0.1, gramWeight: $0.2)
             })
-        return (result.unit, result.serving?.unit == result.unit ? result.serving?.value : nil)
+        return FoodBasis(
+            unit: result.unit, serving: result.serving?.unit == result.unit ? result.serving?.value : nil,
+            options: result.options.map { .init(label: $0.label, grams: $0.grams) })
     }
 
     public static func servingAmount(_ size: Double, unit: String, count: Double) -> Double {

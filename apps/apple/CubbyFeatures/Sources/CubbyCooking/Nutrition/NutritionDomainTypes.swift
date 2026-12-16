@@ -475,6 +475,7 @@ struct RecentFrequentFood: Identifiable, Hashable, Sendable {
     let name: String
     let source: Source
     var fdcID: Int? = nil
+    var portionDescription: String? = nil
     let lastAmount: (value: Double, unit: String)?
     let lastEaterID: String?
     let count: Int
@@ -490,7 +491,7 @@ struct RecentFrequentFood: Identifiable, Hashable, Sendable {
         }
         return DiaryLogDraft(
             id: id, name: name, source: source, personID: personID, amount: amount ?? fallback,
-            isEstimate: isEstimate, fdcID: fdcID)
+            isEstimate: isEstimate, fdcID: fdcID, portionDescription: portionDescription)
     }
 
     static func == (lhs: RecentFrequentFood, rhs: RecentFrequentFood) -> Bool {
@@ -671,6 +672,7 @@ enum MealHistoryExtractor {
             var name: String
             var source: RecentFrequentFood.Source
             var fdcID: Int?
+            var portionDescription: String?
             var lastAmount: (value: Double, unit: String)?
             var lastEaterID: String?
             var count: Int
@@ -695,9 +697,17 @@ enum MealHistoryExtractor {
                 }
 
                 let fdcID =
-                    (entry["usda"]?["fdcId"]?.doubleValue
-                    ?? entry["nutrients"]?["usda"]?["food"]?["fdcId"]?.doubleValue)
-                    .flatMap { Int(exactly: $0) }.flatMap { $0 > 0 ? $0 : nil }
+                    kind == "manual"
+                    ? (entry["usda"]?["food"]?["fdcId"]?.doubleValue
+                        ?? entry["usda"]?["fdcId"]?.doubleValue
+                        ?? entry["nutrients"]?["usda"]?["food"]?["fdcId"]?.doubleValue)
+                        .flatMap { Int(exactly: $0) }.flatMap { $0 > 0 ? $0 : nil }
+                    : nil
+                let portionDescription =
+                    fdcID != nil
+                    ? entry["usda"]?["portionDescription"]?.stringValue
+                        ?? entry["nutrients"]?["usda"]?["portionDescription"]?.stringValue
+                    : nil
                 let key: String
                 let source: RecentFrequentFood.Source
                 switch kind {
@@ -732,12 +742,14 @@ enum MealHistoryExtractor {
                         existing.lastEaterID = eaterID
                         existing.isEstimate = isEstimate
                         existing.fdcID = fdcID
+                        existing.portionDescription = portionDescription
                         if case .manual = source { existing.source = source }
                     }
                     buckets[key] = existing
                 } else {
                     buckets[key] = Accumulator(
-                        name: name, source: source, fdcID: fdcID, lastAmount: parsedAmount,
+                        name: name, source: source, fdcID: fdcID, portionDescription: portionDescription,
+                        lastAmount: parsedAmount,
                         lastEaterID: eaterID, count: 1, lastDate: mealDate, isEstimate: isEstimate)
                 }
             }
@@ -745,7 +757,8 @@ enum MealHistoryExtractor {
 
         return buckets.map { key, acc in
             RecentFrequentFood(
-                id: key, name: acc.name, source: acc.source, fdcID: acc.fdcID, lastAmount: acc.lastAmount,
+                id: key, name: acc.name, source: acc.source, fdcID: acc.fdcID,
+                portionDescription: acc.portionDescription, lastAmount: acc.lastAmount,
                 lastEaterID: acc.lastEaterID, count: acc.count, lastDate: acc.lastDate,
                 isEstimate: acc.isEstimate)
         }

@@ -82,11 +82,16 @@ import {
 import { listProductProjectUses } from "~/domains/project/server/repo/tools";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { lookupShopifyVariants } from "~/domains/shop/server/service/catalog";
+import { suggestUsdaFoodsForProduct } from "~/domains/usda-food/server/operations/usda.server";
 import {
   stageNutritionRepair,
   previewNutritionRepair,
   approveNutritionRepair,
 } from "~/domains/work/server/repo/nutrition-repair";
+import {
+  previewNutritionCatalogPage,
+  stageNutritionCatalogPage,
+} from "~/domains/work/server/repo/nutrition-repair-discovery";
 import { abortError } from "~/lib/concurrency-limiter";
 import { fetchPageMarkdownWithBrowserFallback } from "~/server/clients/scraper";
 import { getDb } from "~/server/db/helpers/core";
@@ -389,7 +394,21 @@ export async function* backfillProductUpcImagesWorkflow(
   });
 }
 
+function catalogLookup(
+  context: Pick<ProductWorkflowContext, "db" | "usdaClient" | "usdaService">,
+) {
+  return {
+    listFoods: context.usdaClient.listFoods.bind(context.usdaClient),
+    findFoodsBatch: context.usdaClient.findFoodsBatch.bind(context.usdaClient),
+    suggestForProduct: (code: string) =>
+      suggestUsdaFoodsForProduct(context, code),
+  };
+}
 export const productHandlers = implementOperationDomain(productContract, {
+  nutritionCatalogPreview: (context, input) =>
+    previewNutritionCatalogPage(context.db, catalogLookup(context), input),
+  stageNutritionCatalog: (context, input) =>
+    stageNutritionCatalogPage(context.db, catalogLookup(context), input),
   stageNutritionRepair: (context, input) =>
     stageNutritionRepair(context.db, input, context.usdaClient),
   nutritionRepairPreview: (context, input) =>

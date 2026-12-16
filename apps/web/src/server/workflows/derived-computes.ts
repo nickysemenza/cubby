@@ -198,7 +198,10 @@ export const derivedComputes: DerivedComputes = {
     }),
     { preparationBatchSize: 100 },
   ),
-  ...inventoryDerivedComputes,
+  ...inventoryDerivedComputes({
+    findFoodsBatch: (lookups) =>
+      new USDAClient(requestUsdaRelease()).findFoodsBatch(lookups),
+  }),
   ...expenseDerivedComputes,
   ...locationDerivedComputes,
   ...projectDerivedComputes,

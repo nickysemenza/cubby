@@ -9,7 +9,7 @@ import Testing
 struct NutritionTrendModelTests {
     @Test(.timeLimit(.minutes(1)))
     func recomputeFinishesAfterRefreshAndIgnoresAResponseFromThePreviousMember() async throws {
-        let (pending, responses) = AsyncStream<RecomputeStub>.makeStream()
+        let (pending, responses) = AsyncStream<@Sendable () -> Void>.makeStream()
         RecomputeStub.responses.withLock { $0 = responses }
         RecomputeStub.member.withLock { $0 = "LPT-0001" }
         defer {
@@ -30,36 +30,36 @@ struct NutritionTrendModelTests {
 
         var requests = pending.makeAsyncIterator()
         let first = Task { await model.recomputeHistory() }
-        let firstResponse = await requests.next()
-        try #require(firstResponse).answerRecompute()
+        let firstResponse = try #require(await requests.next())
+        firstResponse()
         await first.value
         try #require(!model.isRecomputing)
         #expect(model.recomputeNotice?.contains("Recomputed 2 days") == true)
 
         let previous = Task { await model.recomputeHistory() }
-        let previousResponse = await requests.next()
+        let previousResponse = try #require(await requests.next())
         RecomputeStub.member.withLock { $0 = "LPT-0002" }
         await model.selectMember("LPT-0002")
         #expect(model.loadedOverview?.member.id == "LPT-0002")
         try #require(!model.isRecomputing)
         let current = Task { await model.recomputeHistory() }
-        let currentResponse = await requests.next()
-        try #require(previousResponse).answerRecompute()
+        let currentResponse = try #require(await requests.next())
+        previousResponse()
         await previous.value
         #expect(model.isRecomputing)
         #expect(model.recomputeNotice == nil)
         #expect(model.recomputeError == nil)
 
-        try #require(currentResponse).answerRecompute()
+        currentResponse()
         await current.value
         #expect(!model.isRecomputing)
         #expect(model.recomputeNotice?.contains("Recomputed 2 days") == true)
     }
 }
 
-/// The continuation transfers each Foundation-owned request to the test for a single response.
+/// The continuation lets the test decide when to answer each Foundation-owned request.
 nonisolated private final class RecomputeStub: URLProtocol, @unchecked Sendable {
-    static let responses = Mutex<AsyncStream<RecomputeStub>.Continuation?>(nil)
+    static let responses = Mutex<AsyncStream<@Sendable () -> Void>.Continuation?>(nil)
     static let member = Mutex("LPT-0001")
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -72,7 +72,7 @@ nonisolated private final class RecomputeStub: URLProtocol, @unchecked Sendable 
             reply(Self.overview.replacingOccurrences(of: "LPT-0001", with: Self.member.withLock { $0 }))
         case "coaching.recompute":
             if let continuation = Self.responses.withLock({ $0 }) {
-                continuation.yield(self)
+                continuation.yield { self.answerRecompute() }
             } else {
                 client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
             }
@@ -81,7 +81,7 @@ nonisolated private final class RecomputeStub: URLProtocol, @unchecked Sendable 
         }
     }
 
-    func answerRecompute() {
+    private func answerRecompute() {
         reply(
             """
             {"memberId":"LPT-0001","algorithmVersion":"test","from":"2027-01-01","to":"2027-01-02",

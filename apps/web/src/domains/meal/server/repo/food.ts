@@ -30,6 +30,7 @@ import {
 import type { RawMealFoodEntryOut } from "@cubby/schemas/meal-raw-read";
 import type { MealIntakeIntent } from "@cubby/schemas/meal-shared";
 import {
+  dataTypeEnum,
   dataTypeLabel,
   getNutrientValueByKey,
   TIER1_NUTRIENT_KEYS,
@@ -141,8 +142,9 @@ export async function resolveUsdaSources(
 }
 
 /** The per-100 source record kept beside values derived from a USDA food. */
-const usdaSnapshot = (food: FoodSummary) =>
+const usdaSnapshot = (food: FoodSummary, portionDescription?: string) =>
   mealUsdaFoodSnapshot.parse({
+    portionDescription,
     food: {
       fdcId: food.fdc_id,
       dataType: food.foodInfo.data_type,
@@ -153,9 +155,51 @@ const usdaSnapshot = (food: FoodSummary) =>
     nutritionInfo: food.nutritionInfo,
   });
 
+/** Keep older manual edits even if a legacy client retained the source. */
+export function refreshedUsdaNutrients(
+  stored: StoredMealFoodNutrients,
+  food: FoodSummary,
+  value: number,
+) {
+  const saved = stored.usda;
+  if (!saved || servingBasisUnit(food) !== saved.basis.unit) return stored;
+  const dataType = dataTypeEnum.safeParse(saved.food.dataType);
+  if (!dataType.success) return stored;
+  const { nutrients } = productEvidence(null, {
+    fdc_id: saved.food.fdcId,
+    foodInfo: {
+      description: saved.food.description,
+      data_type: dataType.data,
+    },
+    nutritionInfo: saved.nutritionInfo,
+  });
+  for (const key of TIER1_NUTRIENT_KEYS) {
+    const previous = stored[key];
+    if (previous == null) continue;
+    const original = getNutrientValueByKey(nutrients, key);
+    if (
+      original == null ||
+      Math.abs(previous - original * (value / saved.basis.value)) > 1e-8
+    )
+      return stored;
+  }
+  try {
+    const next = usdaFoodNutrients(
+      food,
+      { value, unit: saved.basis.unit },
+      saved.portionDescription,
+    );
+    return TIER1_NUTRIENT_KEYS.some((key) => next[key] != null) ? next : stored;
+  } catch {
+    // SILENT: malformed current data must not make a saved day unreadable.
+    return stored;
+  }
+}
+
 function usdaFoodNutrients(
   food: FoodSummary,
   amount: Extract<SaveMealFoodInput, { sourceKind: "usda" }>["amount"],
+  portionDescription?: string,
 ): StoredMealFoodNutrients {
   const unit = servingBasisUnit(food);
   if (unit !== amount.unit)
@@ -163,7 +207,7 @@ function usdaFoodNutrients(
       "CONSTRAINT_VIOLATION",
       `This USDA food uses ${unit}. Enter an amount in ${unit}.`,
     );
-  const usda = usdaSnapshot(food);
+  const usda = usdaSnapshot(food, portionDescription);
   const { nutrients } = productEvidence(null, food);
   const portion = mealFoodNutrientValues.parse(
     Object.fromEntries(
@@ -228,7 +272,7 @@ function foodSourceValues(
       input.sourceKind === "manual"
         ? input.nutrients
         : input.sourceKind === "usda" && usdaFood
-          ? usdaFoodNutrients(usdaFood, input.amount)
+          ? usdaFoodNutrients(usdaFood, input.amount, input.portionDescription)
           : null,
     isEstimate: input.isEstimate ?? false,
   };

@@ -44,7 +44,7 @@ function point(value: CompactNutrientEstimate, unit: string) {
     if (value.partial) notes.push("Known subtotal");
     if (value.alternativesTotal != null)
       notes.push(
-        `${value.alternativesCovered} of ${value.alternativesTotal} brands`,
+        `${value.alternativesCovered} of ${value.alternativesTotal} alternatives`,
       );
     if (value.inferredZero) notes.push("Includes inferred zero");
   }

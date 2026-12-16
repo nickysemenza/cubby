@@ -19,6 +19,18 @@ export interface ServingObservation {
 const isNewer = (a: ServingObservation, b: ServingObservation) =>
   a.date === b.date ? a.createdAt > b.createdAt : a.date > b.date;
 
+export function lastConfirmedAmount(rows: readonly ServingObservation[]) {
+  let latest: ServingObservation | undefined;
+  for (const row of rows)
+    if (
+      row.intakeState === "logged" &&
+      row.amount &&
+      (!latest || isNewer(row, latest))
+    )
+      latest = row;
+  return latest?.amount ?? undefined;
+}
+
 /** The most frequent exact `(unit, value)`; ties go to the most recent entry. */
 function modalAmount(
   observations: readonly ServingObservation[],

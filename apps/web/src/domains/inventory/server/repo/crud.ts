@@ -11,7 +11,10 @@ import type {
   ProductId,
   ProductShortcode,
 } from "@cubby/schemas/identifiers";
-import { inventoryDisplayName } from "@cubby/schemas/inventory";
+import {
+  inventoryDisplayName,
+  inventoryValuationGapKind,
+} from "@cubby/schemas/inventory";
 import type { InventoryPlacement } from "@cubby/schemas/inventory";
 import { inventoryValuationStatus } from "@cubby/schemas/inventory-fields";
 import {
@@ -37,7 +40,6 @@ import {
   primaryGtinOf,
 } from "~/domains/product/server/repo/mappers";
 import {
-  effectiveProductPriceSql,
   loadProductPricing,
   storedEffectivePrice,
 } from "~/domains/product/server/repo/pricing";
@@ -48,6 +50,7 @@ import {
   placementCondition,
   stockOnly,
 } from "~/server/db/computed/inventory-placement";
+import { declaredStoredSourceSql } from "~/server/db/derived-source-sql";
 import { getDb, unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { updateLiveAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -212,7 +215,11 @@ export const inventoryScaffold = listScaffold<
     ],
     valuationStatus: sql`CASE
         WHEN ${storedValuation} IS NOT NULL THEN ${inventoryValuationStatus.enum.valued}::text
-        WHEN (SELECT ${sql.raw(effectiveProductPriceSql("vs_p"))} FROM "Product" vs_p WHERE vs_p."id" = ${inventoryEntry.productId}) IS NOT NULL THEN ${inventoryValuationStatus.enum.priceable}::text
+        WHEN (SELECT "decidedBy" #>> '{evidence,gap}' FROM (${declaredStoredSourceSql(
+          "inventory",
+          "valuation",
+          sql`${inventoryEntry.id}`,
+        )}) projected) = ${inventoryValuationGapKind.enum.conversion} THEN ${inventoryValuationStatus.enum.priceable}::text
         ELSE ${inventoryValuationStatus.enum.unpriceable}::text END`,
   },
   read: {

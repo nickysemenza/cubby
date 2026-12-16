@@ -131,6 +131,31 @@ describe("rollupLocationValuations", () => {
     expect(a.total).toEqual(a.direct);
   });
 
+  it("counts receipt and average basis across descendants, including free stock", () => {
+    const valuations = rollupLocationValuations(
+      [
+        { ...item("bin", 0), valuationBasis: "receipt", replacementValue: 0 },
+        { ...item("bin", 14), valuationBasis: "average_paid" },
+        { ...item("bin", 6), valuationBasis: "kit_share" },
+        {
+          ...fixture("room", 25),
+          valuationBasis: "receipt",
+          replacementValue: 30,
+        },
+      ],
+      [loc("room"), loc("bin", "room")],
+    );
+    expect(valuations.get(testEntityId("location", "room"))?.basis).toEqual({
+      direct: { receipt: 0, averagePaid: 0, kitShare: 0 },
+      total: {
+        receipt: 1,
+        averagePaid: 1,
+        kitShare: 1,
+        replacement: { value: 0, count: 1 },
+      },
+    });
+  });
+
   it("rolls children up into ancestors (total = direct + descendants)", () => {
     // house → kitchen → pantry, plus house → garage
     const result = rollupLocationValuations(

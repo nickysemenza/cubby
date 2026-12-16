@@ -49,6 +49,7 @@ import {
   countsAsProjectedIntake,
 } from "~/lib/meal-intake";
 import {
+  lastConfirmedAmount,
   learnUsualServing,
   type ServingObservation,
 } from "~/lib/usual-serving";
@@ -300,7 +301,16 @@ function draftOf(
       ? {
           ...common,
           sourceKind: "manual",
-          ...(row.fdcId ? { fdcId: row.fdcId } : {}),
+          ...(row.fdcId
+            ? {
+                fdcId: row.fdcId,
+                portionDescription:
+                  row.amount?.value === amount?.value &&
+                  row.amount?.unit === amount?.unit
+                    ? row.portionDescription
+                    : undefined,
+              }
+            : {}),
           name: row.name.trim(),
           nutrients: row.nutrients,
           amount,
@@ -625,6 +635,9 @@ export function usualAmounts(params: {
       return {
         subject,
         ledgerPartyId,
+        ...(subject.kind === "product"
+          ? { lastConfirmedAmount: lastConfirmedAmount(eaten) }
+          : {}),
         usualAmount:
           learnUsualServing(recent, params.mealType) ??
           learnUsualServing(eaten, params.mealType),

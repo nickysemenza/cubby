@@ -16,11 +16,20 @@ import { labelEvidence } from "./nutrition-label-evidence";
 import { stageNutritionRepair } from "./nutrition-repair";
 import {
   discoverNutritionRepairs,
+  previewNutritionCatalogPage,
   singlePackageAmount,
 } from "./nutrition-repair-discovery";
 
 vi.mock("./nutrition-usda", () => ({
+  BRANDED_REVIEW_PREFIX: "USDA branded match",
   discoverFoods: vi.fn(async () => new Map()),
+  reviewBrandedFood: vi.fn(async () => null),
+}));
+vi.mock("~/domains/product/server/repo/nutrition-facts", () => ({
+  loadStoredNutritionProducts: vi.fn(async () => []),
+}));
+vi.mock("./nutrition-impact", () => ({
+  nutritionImpact: vi.fn(async () => ({ recipes: [], portions: [] })),
 }));
 vi.mock("./nutrition-label-evidence", () => ({
   labelEvidence: vi.fn(async () => new Map()),
@@ -118,16 +127,19 @@ describe("single-container nutrition repair discovery", () => {
       {
         ingredientId,
         productId: testShortcode("product", "oats-a"),
+        rowId: "oats-a",
         name: "Oat granola pouch 11 oz",
       },
       {
         ingredientId,
         productId: testShortcode("product", "oats-b"),
+        rowId: "oats-b",
         name: "Oat granola bag 10 oz",
       },
       {
         ingredientId,
         productId: testShortcode("product", "oats-c"),
+        rowId: "oats-c",
         name: "Oat granola 12 oz box pack of 3",
       },
     ]);
@@ -156,6 +168,7 @@ describe("single-container nutrition repair discovery", () => {
       Array.from({ length: 6 }, (_, index) => ({
         ingredientId: testShortcode("ingredient", `group-${index}`),
         productId: testShortcode("product", `package-${index}`),
+        rowId: `package-${index}`,
         name: "Cereal box 400 g",
       })),
     );
@@ -166,4 +179,42 @@ describe("single-container nutrition repair discovery", () => {
     });
     expect(stageNutritionRepair).toHaveBeenCalledTimes(4);
   });
+});
+
+it("paginates inactive catalog proposals without staging them", async () => {
+  const ingredientId = testShortcode("ingredient", "catalog-oats");
+  const first = {
+    ingredientId,
+    productId: testShortcode("product", "catalog-oats-a"),
+    rowId: "first",
+    name: "Oat flakes pouch 400 g",
+    priority: 3,
+  };
+  const second = {
+    ...first,
+    productId: testShortcode("product", "catalog-oats-b"),
+    rowId: "second",
+  };
+  limit.mockResolvedValueOnce([first, second]).mockResolvedValueOnce([second]);
+  const catalog = { ...usda, suggestForProduct: vi.fn() };
+  const page = await previewNutritionCatalogPage(db, catalog, { batchSize: 1 });
+  expect(limit).toHaveBeenCalledWith(2);
+  expect(page.considered).toBe(1);
+  expect(page.ingredients[0]?.products).toMatchObject([
+    {
+      id: first.productId,
+      use: "inactive",
+      existingServing: null,
+      proposedServing: null,
+      change: { packageAmount: { value: 400, unit: "g" } },
+    },
+  ]);
+  expect(page.nextBatch).toMatchObject({ id: first.productId, priority: 3 });
+  const next = await previewNutritionCatalogPage(db, catalog, {
+    batchSize: 1,
+    after: page.nextBatch!,
+  });
+  expect(next.ingredients[0]?.products[0]?.id).toBe(second.productId);
+  expect(next.nextBatch).toBeNull();
+  expect(stageNutritionRepair).not.toHaveBeenCalled();
 });

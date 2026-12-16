@@ -280,6 +280,7 @@ describe("meal nutrition intake unification", () => {
         ],
       },
       {
+        directById: new Map(),
         mealsByInternalId: new Map([
           [breakfastId, breakfastMeal],
           [lunchId, lunchMeal],

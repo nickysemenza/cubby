@@ -1,5 +1,6 @@
 import type { ReportBlock } from "@cubby/schemas/entity-report";
 import type { LocationId } from "@cubby/schemas/identifiers";
+import { locationValuationBasisEvidence } from "@cubby/schemas/location";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { and, desc, eq, sql } from "drizzle-orm";
 
@@ -16,7 +17,10 @@ import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { inventoryEntry, product } from "~/server/db/schema";
-import { storedDerivedSql } from "~/server/generic/derived/repo/read";
+import {
+  loadStoredDerived,
+  storedDerivedSql,
+} from "~/server/generic/derived/repo/read";
 
 const TOP_MANUFACTURERS = 6;
 
@@ -61,14 +65,21 @@ export async function locationContentsValuationReport(
   db: Database,
   id: LocationId,
 ): Promise<ReportBlock[]> {
-  const [location, breakdown] = await Promise.all([
+  const [location, breakdown, published] = await Promise.all([
     readLocationById(db, id),
     directValueByManufacturer(db, id),
+    loadStoredDerived(db, "location", [id], ["valuationRollup"], {
+      includeEvidence: true,
+    }),
   ]);
   const valuation = location.valuation;
+  const basis = locationValuationBasisEvidence.safeParse(
+    published.get(id)?.get("valuationRollup")?.evidence,
+  );
   const totalItems = valuation?.totalItemCount ?? location.totalItemCount ?? 0;
   const children = location.children ?? [];
   const pricingNote = formatPricingCountsSummary(valuation?.total);
+  const replacement = basis.data?.total.replacement;
 
   return [
     {
@@ -91,12 +102,36 @@ export async function locationContentsValuationReport(
       kind: "note",
       text: `${countLabel(totalItems, "item")}${children.length > 0 ? ` across ${children.length} ${locationChildGroupLabel(children.map((child) => child.type)).toLowerCase()}` : ""}`,
     },
-    ...(pricingNote ? [{ kind: "note" as const, text: pricingNote }] : []),
-    ...(valuation?.total.priced
+    ...(replacement
       ? [
           {
             kind: "note" as const,
-            text: "Values use product price and unit mappings. A manually entered valuation price can record replacement cost. The expense-derived unit price reflects acquisition costs.",
+            text: `Replacement estimate: ${formatCurrency(replacement.value, 2, { fixedCents: true })} for ${replacement.count} of ${totalItems} items with a separate price.`,
+          },
+        ]
+      : []),
+    ...(pricingNote ? [{ kind: "note" as const, text: pricingNote }] : []),
+    ...(basis.success &&
+    (basis.data.total.receipt > 0 ||
+      basis.data.total.averagePaid > 0 ||
+      basis.data.total.kitShare > 0)
+      ? [
+          {
+            kind: "note" as const,
+            text:
+              [
+                basis.data.total.receipt > 0
+                  ? `${countLabel(basis.data.total.receipt, "item")} valued from acquisition receipts`
+                  : null,
+                basis.data.total.averagePaid > 0
+                  ? `${countLabel(basis.data.total.averagePaid, "item")} estimated from the average paid for the same product`
+                  : null,
+                basis.data.total.kitShare > 0
+                  ? `${countLabel(basis.data.total.kitShare, "item")} estimated from a share of the purchased kit’s cost`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(". ") + ".",
           },
         ]
       : []),
@@ -104,7 +139,7 @@ export async function locationContentsValuationReport(
       ? [
           {
             kind: "table" as const,
-            title: "Direct items by brandName",
+            title: "Direct items by manufacturer",
             columns: ["Manufacturer", "Value"],
             rows: breakdown.map((row) => ({
               id: row.brandName,

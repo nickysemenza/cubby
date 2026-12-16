@@ -31,6 +31,7 @@ final class NutritionDiaryModel {
         let subtitle: String?
         let kind: Kind
         var usdaServingAmount: Double? = nil
+        var usdaPortions: [RecipeScaling.FoodPortionOption] = []
 
         var badge: String {
             switch kind {
@@ -749,7 +750,8 @@ final class NutritionDiaryModel {
                         fdcID: fdcID, basisUnit: basis.unit,
                         kcalPer100: nutrients["kcal"], proteinPer100: nutrients["protein"],
                         carbsPer100: nutrients["carbs"], fatPer100: nutrients["fat"]),
-                    usdaServingAmount: basis.serving))
+                    usdaServingAmount: basis.serving,
+                    usdaPortions: basis.unit == "g" ? basis.options : []))
         }
         return results
     }

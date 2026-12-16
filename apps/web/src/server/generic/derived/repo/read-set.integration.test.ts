@@ -42,7 +42,10 @@ import { runSnapshotPage } from "~/server/generic/derived/snapshot.fixtures";
 import { prepareProductConversionCoverage } from "~/server/generic/problems/service/problems.service";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
+  createLocationFixture,
+  makeLocationInput,
   createProductFixture,
+  createInventoryFixture,
   makeProductInput,
   makeCookbookExtraction,
 } from "~/server/testing/repo.fixtures";
@@ -89,6 +92,38 @@ describe("deterministic cache rebuild", () => {
 
   /** Kinds the performance corpus does not create, with their relations. */
   async function seedCorpusGaps() {
+    const stock = await createProductFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic purchased stock" }),
+      ctx.actor,
+    );
+    await createRepoEntity(ctx, "expense", {
+      name: "Synthetic stock receipt",
+      trade: "other",
+      productId: stock.id,
+      cost: 10,
+      productQuantity: 2,
+      date: "2025-01-01",
+      future: false,
+    });
+    const shelf = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({
+        name: "Synthetic storage",
+        type: "shelf",
+        parentId: parseShortcodeFor("location", await firstCode("Location")),
+      }),
+      ctx.actor,
+    );
+    await createInventoryFixture(
+      ctx.db,
+      {
+        productId: stock.id,
+        locationId: shelf.id,
+        amount: { value: 1, unit: "each" },
+      },
+      ctx.actor,
+    );
     // Product Cost publishes a stored result only for service-category charges.
     const service = await createProductFixture(
       ctx.db,

@@ -9,6 +9,7 @@ const COMPONENTS = {
 const PRICE_COLUMNS = ["price", "categoryId", "deletedAt"];
 const EXPENSE_COLUMNS = [
   "cost",
+  "purchaseId",
   "productQuantity",
   "lineKind",
   "future",
@@ -19,6 +20,16 @@ const CATEGORY_COLUMNS = ["parentId", "feature", "deletedAt"];
 
 /** Authoritative pricing reads, rooted at Product ids rather than rounded cache values. */
 export const PRODUCT_PRICING_INPUTS: DerivedStoredInput[] = [
+  // A cancelled receipt stops funding the product and each kit component.
+  ...[[], [COMPONENTS]].map((suffix) => ({
+    table: "Purchase",
+    match: { id: "id" },
+    columns: ["lifecycleDisposition", "deletedAt"],
+    path: [
+      { table: "Expense", from: "purchaseId", to: "productId" },
+      ...suffix,
+    ],
+  })),
   { table: "Product", match: { id: "id" }, columns: PRICE_COLUMNS },
   { table: "Expense", match: { productId: "id" }, columns: EXPENSE_COLUMNS },
   {

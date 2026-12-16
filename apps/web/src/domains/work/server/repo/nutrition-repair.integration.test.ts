@@ -30,7 +30,10 @@ import {
   previewNutritionRepair,
   approveNutritionRepair,
 } from "./nutrition-repair";
-import { discoverNutritionRepairs } from "./nutrition-repair-discovery";
+import {
+  discoverNutritionRepairs,
+  previewNutritionCatalogPage,
+} from "./nutrition-repair-discovery";
 import { discoverFoods } from "./nutrition-usda";
 
 describe("nutrition repair review", () => {
@@ -39,6 +42,55 @@ describe("nutrition repair review", () => {
     listFoods: async () => ({ data: [], count: 0 }),
   };
   const ctx = withTestDb();
+  it("previews inactive products with a resumable catalog cursor without opening Work", async () => {
+    const ing = await createIngredientFixture(
+      ctx.db,
+      { name: "Example grain" },
+      ctx.actor,
+    );
+    for (const name of [
+      "Example grain pouch 400 g",
+      "Example grain box 300 g",
+    ]) {
+      const item = await createProductFixture(
+        ctx.db,
+        makeProductInput({
+          name: name.split(" ").slice(0, 3).join(" "),
+          ingredientId: ing.id,
+        }),
+        ctx.actor,
+      );
+      // Mimic an older record whose title predates automatic package mappings.
+      await renameFixtureRaw(ctx.db, "product", item.entityId, name);
+    }
+    const catalog = {
+      ...usda,
+      suggestForProduct: async () => ({ candidates: [] }),
+    };
+    const first = await previewNutritionCatalogPage(ctx.db, catalog, {
+      batchSize: 1,
+    });
+    expect(first.considered).toBe(1);
+    expect(first.ingredients[0]?.products[0]).toMatchObject({
+      use: "inactive",
+      change: { packageAmount: { unit: "g" } },
+    });
+    expect(first.nextBatch).not.toBeNull();
+    const second = await previewNutritionCatalogPage(ctx.db, catalog, {
+      batchSize: 1,
+      after: first.nextBatch!,
+    });
+    expect(second.considered).toBe(1);
+    expect(second.ingredients[0]?.products[0]?.id).not.toBe(
+      first.ingredients[0]?.products[0]?.id,
+    );
+    expect(second.nextBatch).toBeNull();
+    const questions = await readNeedsYouQuestions(ctx.db, {
+      clusterKey: "nutrition-repair:" + ing.id,
+    });
+    expect(questions).toMatchObject({ items: [] });
+  });
+
   it("keeps packages without meal history out of daily review", async () => {
     const ing = await createIngredientFixture(
       ctx.db,
@@ -110,6 +162,39 @@ describe("nutrition repair review", () => {
     expect(preview.recipes[0]?.amount).toContain("75");
     expect(preview.products[0]?.change.packageAmount?.value).toBe(500);
   });
+  it("keeps one ingredient review when a second batch exceeds twenty packages", async () => {
+    const ing = await insertFieldsFixture(ctx.db, "ingredient", {
+      name: "Dry pasta",
+    });
+    const products = [];
+    for (let i = 0; i < 21; i++) {
+      const row = await insertFieldsFixture(ctx.db, "product", {
+        name: "Pasta " + i,
+        ingredientId: ing.id,
+      });
+      products.push({
+        id: parseShortcodeFor("product", row.shortcode),
+        source: "Printed package size",
+        packageAmount: { value: 500, unit: "g" as const },
+      });
+    }
+    const ingredientId = parseShortcodeFor("ingredient", ing.shortcode);
+    for (const batch of [products.slice(0, 20), products.slice(20)]) {
+      expect(
+        (await stageNutritionRepair(ctx.db, { ingredientId, products: batch }))
+          .staged,
+      ).toBe(true);
+    }
+    const { items } = await readNeedsYouQuestions(ctx.db, {
+      clusterKey: "nutrition-repair:" + ingredientId,
+    });
+    expect(items).toHaveLength(1);
+    const preview = await previewNutritionRepair(ctx.db, {
+      questionId: items[0]!.id,
+    });
+    expect(preview.products).toHaveLength(21);
+    expect(preview.coverage.after.total).toBe(21);
+  });
   it("keeps a bag separate from a sibling with known nutrition", async () => {
     const ing = await createIngredientFixture(
       ctx.db,
@@ -149,6 +234,11 @@ describe("nutrition repair review", () => {
     });
     const preview = await previewNutritionRepair(ctx.db, {
       questionId: list.items[0]!.id,
+    });
+    expect(preview.coverage.after).toEqual({
+      calories: 1,
+      servings: 1,
+      total: 2,
     });
     expect(
       preview.comparisons.find((c) => c.basis === "1 package"),
@@ -206,7 +296,10 @@ describe("nutrition repair review", () => {
     expect(match.servingGrams).toBeUndefined();
     await stageNutritionRepair(
       ctx.db,
-      { ingredientId: ing.id, products: [{ id: fruit.id, ...match }] },
+      {
+        ingredientId: ing.id,
+        products: [{ id: fruit.id, fdcId: match.fdcId, source: match.source }],
+      },
       lookup,
     );
     const list = await readNeedsYouQuestions(ctx.db, {
@@ -218,6 +311,7 @@ describe("nutrition repair review", () => {
       { questionId },
       lookup,
     );
+    expect(preview.products[0]?.genericReference).toBe("Blackberries, raw");
     expect(preview.comparisons[0]?.after).toContain("43 kcal");
     expect(
       preview.comparisons.find((row) => row.basis === "1 serving")?.after,
@@ -238,6 +332,17 @@ describe("nutrition repair review", () => {
         lookup,
       ),
     ).toEqual({ applied: 1 });
+    const another = (name: string, fdc_id?: number) =>
+      createProductFixture(
+        ctx.db,
+        makeProductInput({ name, ingredientId: ing.id, fdc_id }),
+        ctx.actor,
+      );
+    expect((await another("Fresh Blackberries 12 oz")).fdc_id).toBe(
+      food.fdc_id,
+    );
+    expect((await another("Frozen Blackberries")).fdc_id).toBeNull();
+    expect((await another("Blackberries 6 oz", 654321)).fdc_id).toBe(654321);
   });
   it("uses a matching barcode serving and refuses a different code", async () => {
     const ing = await createIngredientFixture(
@@ -282,7 +387,7 @@ describe("nutrition repair review", () => {
     expect(match.source).toContain("30 g");
     const proposal = {
       ingredientId: ing.id,
-      products: [{ id: item.id, ...match }],
+      products: [{ id: item.id, fdcId: match.fdcId, source: match.source }],
     };
     await stageNutritionRepair(ctx.db, proposal, lookup);
     const list = await readNeedsYouQuestions(ctx.db, {

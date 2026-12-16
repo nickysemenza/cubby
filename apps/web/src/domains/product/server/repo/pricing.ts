@@ -1,6 +1,9 @@
 import type { FieldResolution } from "@cubby/schemas/field-resolution";
 import {
   type IngredientId,
+  expenseId,
+  expenseShortcode,
+  purchaseId,
   type ProductId,
   productId,
 } from "@cubby/schemas/identifiers";
@@ -172,12 +175,44 @@ const PRICING_OWN_MEASURES = `(sum(kpe."costMinor") FILTER (WHERE kpe."productQu
          count(*) FILTER (WHERE kpe."productQuantity" IS NOT NULL) AS "knownExpenseCount",
          count(*) FILTER (WHERE kpe."productQuantity" IS NULL) AS "unknownExpenseCount"`;
 
-const PRICING_OWN_PREDICATES = `NOT ${serviceProductSqlText('kpe."productId"')}
+const ACTUAL_PRINCIPAL_PRODUCT_LINES = `NOT ${serviceProductSqlText('kpe."productId"')}
      AND ${liveAliasSqlText("kpe")}
      AND ${actualExpenseSql("kpe")}
      AND kpe."lineKind" = 'principal'
-     AND kpe."costMinor" > 0
      AND NOT EXISTS (SELECT 1 FROM "Purchase" kpp WHERE kpp.id = kpe."purchaseId" AND ${liveAliasSqlText("kpp")} AND kpp."lifecycleDisposition" = 'cancelled')`;
+
+const PRICING_OWN_PREDICATES = `${ACTUAL_PRINCIPAL_PRODUCT_LINES}
+     AND kpe."costMinor" > 0`;
+
+const inventoryPaidLine = z.object({
+  id: expenseId,
+  shortcode: expenseShortcode,
+  purchaseId: purchaseId.nullable(),
+  productId,
+  cost: z.number().nullable(),
+  quantity: z.number().nullable(),
+});
+
+/** Same-Product actual principal lines only, with free acquisitions included. */
+export const loadInventoryPaidLines = async (
+  db: Database | DrizzleTransaction,
+  ids: readonly ProductId[],
+) => {
+  if (ids.length === 0) return [];
+  return projectionRows(
+    await unwrapDb(db).execute(sql`
+      SELECT kpe.id, kpe.shortcode, kpe."purchaseId", kpe."productId",
+             (kpe."costMinor" / 100.0)::double precision AS cost,
+             kpe."productQuantity" AS quantity
+        FROM "Expense" kpe
+       WHERE kpe."productId" = ANY(${uuidArrayParam(ids)})
+         AND ${sql.raw(ACTUAL_PRINCIPAL_PRODUCT_LINES)}
+         AND (kpe."costMinor" IS NULL OR kpe."costMinor" >= 0)
+         AND (kpe."productQuantity" IS NULL OR kpe."productQuantity" > 0)
+    `),
+    inventoryPaidLine,
+  );
+};
 
 const PRICING_OWN_AGGREGATE = `SELECT ${PRICING_OWN_MEASURES}
     FROM "Expense" kpe

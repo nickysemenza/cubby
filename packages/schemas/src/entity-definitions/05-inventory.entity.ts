@@ -590,7 +590,7 @@ export const { definition, readSchemas } = defineEntityModel(
           },
           validation: readOnly(
             inventoryValuation.describe(
-              "Published inventory valuation from the product's price and unit mappings; may be awaiting background recomputation",
+              "Published acquisition value from the linked receipt, average paid for this product or allocated kit cost. May be awaiting background recomputation",
             ),
           ),
         },
@@ -672,13 +672,25 @@ export const { definition, readSchemas } = defineEntityModel(
               ]),
               {
                 table: "InventoryEntry",
-                match: { id: "id" },
+                match: { productId: "productId" },
                 columns: [
                   "productId",
                   "amountValue",
                   "amountUnit",
+                  "sourceExpenseId",
+                  "sourcePurchaseId",
                   "deletedAt",
                 ],
+              },
+              {
+                table: "Product",
+                match: { id: "productId" },
+                columns: ["fdc_id", "labelNutrition"],
+              },
+              {
+                table: "EntityExternalId",
+                match: { entityId: "productId" },
+                where: { entityKind: "product" },
               },
               {
                 table: "ProductUnitMapping",

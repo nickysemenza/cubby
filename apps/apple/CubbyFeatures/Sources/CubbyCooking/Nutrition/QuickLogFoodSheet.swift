@@ -94,6 +94,7 @@ struct QuickLogFoodSheet: View {
     let focusSearch: Bool
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var searchFocused: Bool
 
     @State private var mode: Mode
@@ -112,15 +113,40 @@ struct QuickLogFoodSheet: View {
     @State private var loadedCatalogNutrition: (request: CatalogRequest, nutrition: CatalogFoodNutrition)?
     @State private var showingNutritionEditor = false
     @State private var catalogRevision = 0
-    private struct MemberAmountDraft: Equatable {
+    private enum PortionUnit: Hashable {
+        case custom(String)
+        case named(RecipeScaling.FoodPortionOption)
+
+        var label: String {
+            switch self {
+            case .custom(let unit): unit
+            case .named(let option):
+                "\(option.label) (\(ValueFormat.amount(unit: "g", value: option.grams)))"
+            }
+        }
+
+        func resolved(count: Double) -> (value: Double, unit: String)? {
+            switch self {
+            case .custom(let unit): return (count, unit)
+            case .named(let option):
+                let grams = RecipeScaling.servingAmount(option.grams, unit: "g", count: count)
+                return grams.isFinite && grams > 0 ? (grams, "g") : nil
+            }
+        }
+    }
+
+    private struct MemberAmountDraft {
         var valueText: String
-        var unit: String
-        var edited: Bool
+        var unit: PortionUnit
     }
 
     @State private var memberDrafts: [String: MemberAmountDraft] = [:]
+    @State private var usualAmounts: (request: UsualAmountRequest, defaults: [String: DiaryAmount])?
     @State private var amountValueText = "100"
     @State private var amountUnit = "g"
+    @State private var namedPortion: RecipeScaling.FoodPortionOption?
+    @State private var savedPortionDescription: String?
+    @State private var loadedUsdaBasis: (fdcID: Int, basis: RecipeScaling.FoodBasis)?
 
     // Quick macros / manual entry state
     @State private var manualName = ""
@@ -136,56 +162,72 @@ struct QuickLogFoodSheet: View {
 
     private static let commonUnits = ["g", "oz", "serving", "each", "cup", "tbsp", "ml", "slice"]
 
-    /// Common units plus a usual portion's own unit (a patty, a packet) so it stays selectable.
     private var usesMemberDrafts: Bool {
         editing == nil && mode == .search && catalogSubject != nil && !selectedPersonID.isEmpty
     }
 
-    private func draftValueText(for personID: String) -> String {
-        memberDrafts[personID]?.valueText ?? ""
-    }
-
-    private func draftUnit(for personID: String) -> String {
-        memberDrafts[personID]?.unit ?? amountUnit
-    }
-
-    private func setMemberDraft(personID: String, valueText: String? = nil, unit: String? = nil, edited: Bool)
-    {
-        let current =
-            memberDrafts[personID]
-            ?? MemberAmountDraft(
-                valueText: "", unit: amountUnit, edited: false
-            )
-        let next = MemberAmountDraft(
-            valueText: valueText ?? current.valueText,
-            unit: unit ?? current.unit,
-            edited: edited || current.edited
-        )
-        memberDrafts[personID] = next
-    }
-
-    private func parsedDraftAmount(for personID: String) -> (value: Double, unit: String)? {
-        guard let draft = memberDrafts[personID] else { return nil }
-        let text = draft.valueText.trimmingCharacters(in: .whitespaces)
-        guard let value = Double(text), value.isFinite, value > 0 else { return nil }
-        let unit = draft.unit.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !unit.isEmpty else { return nil }
-        return (value, unit)
-    }
-
-    private var unitOptions: [String] {
-        if let selectedUsdaUnit {
-            return selectedHit?.usdaServingAmount == nil ? [selectedUsdaUnit] : [selectedUsdaUnit, "serving"]
+    private func memberDraft(for personID: String) -> MemberAmountDraft {
+        if let draft = memberDrafts[personID] { return draft }
+        let history = usualAmounts.flatMap {
+            $0.request.subject == catalogSubject && $0.request.slot == selectedSlot
+                ? $0.defaults[personID] : nil
         }
-        let activeUnit = usesMemberDrafts ? draftUnit(for: selectedPersonID) : amountUnit
-        return Self.commonUnits.contains(activeUnit) || activeUnit.isEmpty
-            ? Self.commonUnits : [activeUnit] + Self.commonUnits
+        let fallback = selectedRecent.flatMap { recent -> DiaryAmount? in
+            guard !recent.source.usesConfirmedHistory, recent.lastEaterID == personID else { return nil }
+            return recent.lastAmount.map { DiaryAmount(value: $0.value, unit: $0.unit) }
+        }
+        let amount = history ?? Self.catalogDefault(catalogNutrition, fallback: fallback)
+        return MemberAmountDraft(valueText: Self.quantityText(amount.value), unit: .custom(amount.unit))
+    }
+
+    private static func catalogDefault(
+        _ nutrition: CatalogFoodNutrition?, fallback: DiaryAmount? = nil
+    ) -> DiaryAmount {
+        if nutrition?.supportedServing != nil {
+            return .init(value: 1, unit: "serving")
+        }
+        return fallback ?? .init(value: 100, unit: nutrition?.usdaUnit ?? "g")
+    }
+
+    private func unitOptions(for selection: PortionUnit) -> [PortionUnit] {
+        let units: [String]
+        if let selectedUsdaUnit {
+            units = usdaServingAmount == nil ? [selectedUsdaUnit] : [selectedUsdaUnit, "serving"]
+        } else {
+            units = Self.commonUnits
+        }
+        let options = units.map(PortionUnit.custom) + namedOptions.map(PortionUnit.named)
+        return options.contains(selection) ? options : [selection] + options
     }
 
     private var selectedUsdaUnit: String? {
         if case .usdaFood(_, let unit, _, _, _, _) = selectedHit?.kind { return unit }
         if selectedRecent?.fdcID != nil { return selectedRecent?.lastAmount?.unit ?? "g" }
         return nil
+    }
+
+    private var selectedFdcID: Int? {
+        if case .usdaFood(let id, _, _, _, _, _) = selectedHit?.kind { return id }
+        return selectedRecent?.fdcID
+    }
+
+    private var matchingUsdaBasis: RecipeScaling.FoodBasis? {
+        guard let loadedUsdaBasis, loadedUsdaBasis.fdcID == selectedFdcID,
+            loadedUsdaBasis.basis.unit == selectedUsdaUnit
+        else { return nil }
+        return loadedUsdaBasis.basis
+    }
+
+    private var usdaServingAmount: Double? {
+        selectedHit?.usdaServingAmount ?? matchingUsdaBasis?.serving
+    }
+
+    private var namedOptions: [RecipeScaling.FoodPortionOption] {
+        if let selectedUsdaUnit {
+            guard selectedUsdaUnit == "g" else { return [] }
+            return matchingUsdaBasis?.options ?? selectedHit?.usdaPortions ?? []
+        }
+        return catalogNutrition?.usdaPortions ?? []
     }
 
     init(
@@ -249,6 +291,8 @@ struct QuickLogFoodSheet: View {
                 _selectedHit = State(initialValue: hit)  // state-init-ok
             case .manual(let m):
                 if let fdcID = editingDraft?.fdcID {
+                    let description = editingDraft?.portionDescription
+                    _savedPortionDescription = State(initialValue: description)  // state-init-ok
                     let usda = (m.nutritionProvenance.valueIfPresent ?? nil)?.usda
                     let per100 = m.amount.flatMap { $0.value > 0 ? 100 / $0.value : nil }
                     let nutrients = per100.map { factor in m.nutrients.mapValues { $0 * factor } } ?? [:]
@@ -288,23 +332,30 @@ struct QuickLogFoodSheet: View {
 
     private var editingEntryID: String? { editing?.food.foodEntryID }
 
-    private var parsedAmount: (value: Double, unit: String)? {
-        if usesMemberDrafts {
-            return parsedDraftAmount(for: selectedPersonID)
-        }
-        guard let value = Double(amountValueText.trimmingCharacters(in: .whitespaces)), value.isFinite,
-            value > 0
-        else {
-            return nil
-        }
-        let unit = amountUnit.trimmingCharacters(in: .whitespacesAndNewlines)
+    private var primaryAmountDraft: MemberAmountDraft {
+        if usesMemberDrafts { return memberDraft(for: selectedPersonID) }
+        return .init(
+            valueText: amountValueText, unit: namedPortion.map(PortionUnit.named) ?? .custom(amountUnit))
+    }
+
+    private func parsedAmount(_ draft: MemberAmountDraft) -> (value: Double, unit: String)? {
+        guard let count = Double(draft.valueText.trimmingCharacters(in: .whitespaces)), count.isFinite,
+            count > 0, let amount = draft.unit.resolved(count: count)
+        else { return nil }
+        let unit = amount.unit.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !unit.isEmpty else { return nil }
-        // USDA snapshots store the resolved mass or volume. Preview and save use the same amount.
-        if unit == "serving", let basis = selectedUsdaUnit, let size = selectedHit?.usdaServingAmount {
-            let resolved = RecipeScaling.servingAmount(size, unit: basis, count: value)
+        // Direct USDA snapshots use the source's mass or volume basis.
+        if unit == "serving", let basis = selectedUsdaUnit, let size = usdaServingAmount {
+            let resolved = RecipeScaling.servingAmount(size, unit: basis, count: count)
             return resolved.isFinite && resolved > 0 ? (resolved, basis) : nil
         }
-        return (value, unit)
+        return (amount.value, unit)
+    }
+
+    private var parsedAmount: (value: Double, unit: String)? { parsedAmount(primaryAmountDraft) }
+
+    private var portionDescription: String? {
+        namedPortion?.label ?? savedPortionDescription
     }
 
     private var quickMacrosNutrients: [String: Double] {
@@ -447,6 +498,14 @@ struct QuickLogFoodSheet: View {
                 else { return }
                 loadedCatalogNutrition = (request, value)
             }
+            .task(id: selectedFdcID) {
+                guard let id = selectedFdcID,
+                    editing != nil || selectedRecent != nil,
+                    let row = try? await model.client.row(EntityCatalog[.usdaFood], id: String(id)),
+                    !Task.isCancelled, selectedFdcID == id
+                else { return }
+                loadedUsdaBasis = (id, FoodIdentityPresentation.usdaBasis(row.raw))
+            }
             .task(id: usualAmountRequest) {
                 await applyUsualAmounts()
             }
@@ -502,31 +561,10 @@ struct QuickLogFoodSheet: View {
             if editing == nil, let other = otherPerson {
                 Toggle("Also log for \(other.name)", isOn: $logForBoth)
                 if logForBoth, mode == .search, catalogSubject != nil {
-                    TextField(
-                        "\(other.name)'s amount",
-                        text: Binding(
-                            get: { memberDrafts[other.id]?.valueText ?? "" },
-                            set: { setMemberDraft(personID: other.id, valueText: $0, edited: true) }
-                        )
-                    )
-                    #if os(iOS)
-                        .keyboardType(.decimalPad)
-                    #endif
-                    let otherUnit = memberDrafts[other.id]?.unit ?? "g"
-                    Picker(
-                        "\(other.name)'s unit",
-                        selection: Binding(
-                            get: { otherUnit },
-                            set: { setMemberDraft(personID: other.id, unit: $0, edited: true) }
-                        )
-                    ) {
-                        let units = Self.commonUnits
-                        ForEach(
-                            units.contains(otherUnit) ? units : [otherUnit] + units, id: \.self
-                        ) {
-                            Text($0).tag($0)
-                        }
-                    }
+                    portionControls(
+                        amountLabel: "\(other.name)'s amount", unitLabel: "\(other.name)'s unit",
+                        draft: { memberDraft(for: other.id) },
+                        setDraft: { memberDrafts[other.id] = $0 })
                 } else if logForBoth {
                     Picker("\(other.name)'s portion", selection: $secondPersonScale) {
                         Text("Same (1×)").tag(1.0)
@@ -631,6 +669,8 @@ struct QuickLogFoodSheet: View {
                                         let amount =
                                             if case .manual = item.source {
                                                 "\(item.sourceLabel) · \(item.amountLabel)"
+                                            } else if item.source.usesConfirmedHistory {
+                                                item.sourceLabel
                                             } else {
                                                 item.amountLabel
                                             }
@@ -683,50 +723,14 @@ struct QuickLogFoodSheet: View {
                 }
             }
 
-            HStack(spacing: CubbyTokens.Space.sm) {
-                TextField(
-                    "Amount",
-                    text: Binding(
-                        get: { usesMemberDrafts ? draftValueText(for: selectedPersonID) : amountValueText },
-                        set: {
-                            if usesMemberDrafts {
-                                setMemberDraft(personID: selectedPersonID, valueText: $0, edited: true)
-                            } else {
-                                amountValueText = $0
-                            }
-                        }
-                    )
-                )
-                #if os(iOS)
-                    .keyboardType(.decimalPad)
-                #endif
-                Picker(
-                    "Unit",
-                    selection: Binding(
-                        get: { usesMemberDrafts ? draftUnit(for: selectedPersonID) : amountUnit },
-                        set: {
-                            if usesMemberDrafts {
-                                setMemberDraft(personID: selectedPersonID, unit: $0, edited: true)
-                            } else {
-                                if selectedHit?.usdaServingAmount != nil, $0 != amountUnit {
-                                    amountValueText = $0 == "serving" ? "1" : "100"
-                                }
-                                amountUnit = $0
-                            }
-                        }
-                    )
-                ) {
-                    ForEach(unitOptions, id: \.self) { unit in
-                        Text(unit).tag(unit)
-                    }
-                }
-                .labelsHidden()
-            }
+            portionControls(
+                amountLabel: "Amount", unitLabel: "Unit",
+                draft: { primaryAmountDraft }, setDraft: setPrimaryAmount)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: CubbyTokens.Space.xs) {
                     ForEach(
-                        selectedUsdaUnit == nil || selectedHit?.usdaServingAmount != nil
+                        selectedUsdaUnit == nil || usdaServingAmount != nil
                             ? ["50", "100", "150", "200", "1", "2"] : ["50", "100", "150", "200"], id: \.self
                     ) { preset in
                         CubbyButton(
@@ -736,14 +740,9 @@ struct QuickLogFoodSheet: View {
                             let unit =
                                 (preset == "1" || preset == "2")
                                 ? "serving"
-                                : selectedUsdaUnit ?? catalogNutrition?.ingredientComparison?.unit ?? "g"
-                            if usesMemberDrafts {
-                                setMemberDraft(
-                                    personID: selectedPersonID, valueText: preset, unit: unit, edited: true)
-                            } else {
-                                amountValueText = preset
-                                amountUnit = unit
-                            }
+                                : selectedUsdaUnit ?? catalogNutrition?.ingredientComparison?.unit
+                                    ?? catalogNutrition?.usdaUnit ?? "g"
+                            setPrimaryAmount(.init(valueText: preset, unit: .custom(unit)))
                         }
                     }
                 }
@@ -760,8 +759,12 @@ struct QuickLogFoodSheet: View {
                 Text(nutrition.facts.joined(separator: " · "))
                     .font(.footnote).foregroundStyle(.secondary)
             }
-            if let value = selectedHit?.usdaServingAmount, let unit = selectedUsdaUnit {
+            if let value = usdaServingAmount, let unit = selectedUsdaUnit {
                 LabeledContent("1 USDA serving", value: ValueFormat.amount(unit: unit, value: value))
+            }
+            if let description = savedPortionDescription, let amount = parsedAmount {
+                LabeledContent(
+                    description, value: ValueFormat.amount(unit: amount.unit, value: amount.value))
             }
             nutritionMappingNotice
             Toggle("Rough estimate", isOn: $isEstimate)
@@ -778,6 +781,98 @@ struct QuickLogFoodSheet: View {
                         "Nutrition preview is available in \(comparison.unitLabel) or a verified package serving."
                     )
                     .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func setPrimaryAmount(_ draft: MemberAmountDraft) {
+        if usesMemberDrafts {
+            memberDrafts[selectedPersonID] = draft
+        } else {
+            amountValueText = draft.valueText
+            savedPortionDescription = nil
+            switch draft.unit {
+            case .custom(let unit):
+                amountUnit = unit
+                namedPortion = nil
+            case .named(let option):
+                namedPortion = option
+            }
+        }
+    }
+
+    private func portionControls(
+        amountLabel: String, unitLabel: String, draft: @escaping () -> MemberAmountDraft,
+        setDraft: @escaping (MemberAmountDraft) -> Void
+    ) -> some View {
+        let layout =
+            dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.xs))
+            : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.sm))
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            layout {
+                TextField(
+                    amountLabel,
+                    text: Binding(
+                        get: { draft().valueText },
+                        set: { value in
+                            var current = draft()
+                            current.valueText = value
+                            setDraft(current)
+                        })
+                )
+                .monospacedDigit()
+                #if os(iOS)
+                    .keyboardType(.decimalPad)
+                    .frame(minHeight: 44)
+                #endif
+                Picker(
+                    unitLabel,
+                    selection: Binding(
+                        get: { draft().unit },
+                        set: { unit in
+                            var current = draft()
+                            guard current.unit != unit else { return }
+                            switch unit {
+                            case .named, .custom("serving"):
+                                current.valueText = "1"
+                            case .custom(let basis) where basis == selectedUsdaUnit:
+                                current.valueText = "100"
+                            case .custom:
+                                break
+                            }
+                            current.unit = unit
+                            setDraft(current)
+                        })
+                ) {
+                    ForEach(unitOptions(for: draft().unit), id: \.self) { option in
+                        Text(option.label).tag(option)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                #if os(iOS)
+                    .frame(minHeight: 44)
+                #endif
+            }
+            if let amount = parsedAmount(draft()) {
+                switch draft().unit {
+                case .named:
+                    Text("USDA · \(ValueFormat.amount(unit: amount.unit, value: amount.value))")
+                        .font(.footnote).foregroundStyle(.secondary)
+                case .custom("serving") where selectedUsdaUnit != nil:
+                    Text(ValueFormat.amount(unit: amount.unit, value: amount.value))
+                        .font(.footnote).foregroundStyle(.secondary)
+                case .custom("serving"):
+                    if let serving = catalogNutrition?.supportedServing {
+                        let value = RecipeScaling.servingAmount(
+                            serving.value, unit: serving.unit, count: amount.value)
+                        Text(ValueFormat.amount(unit: serving.unit, value: value))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                case .custom:
+                    EmptyView()
                 }
             }
         }
@@ -812,7 +907,7 @@ struct QuickLogFoodSheet: View {
                 Button("Review nutrition and serving mapping") { showingNutritionEditor = true }
             } else if let comparison = nutrition.ingredientComparison,
                 ["serving", "servings"].contains(
-                    (usesMemberDrafts ? draftUnit(for: selectedPersonID) : amountUnit).lowercased()),
+                    (parsedAmount?.unit ?? "").lowercased()),
                 comparison.comparison(for: "serving") == nil
             {
                 NutritionWarningLine(
@@ -820,7 +915,7 @@ struct QuickLogFoodSheet: View {
                         "Package serving sizes are unavailable. Log a weight or review the serving mappings.")
                 Button("Review serving mappings") { showingNutritionEditor = true }
             } else if nutrition.ingredientComparison == nil, nutrition.servingWeight == nil,
-                (usesMemberDrafts ? draftUnit(for: selectedPersonID) : amountUnit) == "serving",
+                parsedAmount?.unit == "serving",
                 nutrition.basis?.localizedCaseInsensitiveContains("100 g") == true
             {
                 NutritionWarningLine(message: "This serving may need a weight mapping to calculate calories.")
@@ -1030,14 +1125,18 @@ struct QuickLogFoodSheet: View {
             .buttonStyle(.plain)
             .disabled(isSaving)
             .accessibilityLabel(
-                item.usualAmount.map { "Log \(item.name), \($0.label)" } ?? "Log \(item.name)")
+                recent.source.usesConfirmedHistory
+                    ? "Log \(item.name)"
+                    : item.usualAmount.map { "Log \(item.name), \($0.label)" } ?? "Log \(item.name)")
         }
     }
 
     private func recentFood(from item: DiaryFoodSuggestionItem) -> RecentFrequentFood {
-        let amount = item.usualAmount ?? item.draft.amount
+        let amount = item.draft.fdcID == nil ? item.usualAmount ?? item.draft.amount : item.draft.amount
+        let description = item.draft.portionDescription
         return RecentFrequentFood(
             id: item.key, name: item.name, source: item.draft.source, fdcID: item.draft.fdcID,
+            portionDescription: description,
             lastAmount: amount.map { ($0.value, $0.unit) }, lastEaterID: item.draft.personID,
             count: item.timesLogged, lastDate: item.lastLoggedOn, isEstimate: item.draft.isEstimate)
     }
@@ -1143,7 +1242,9 @@ struct QuickLogFoodSheet: View {
         selectedRecent = nil
         amountValueText = "100"
         amountUnit = selectedUsdaUnit ?? "g"
+        savedPortionDescription = nil
         memberDrafts = [:]
+        namedPortion = nil
     }
 
     private func pickRecentFood(_ item: RecentFrequentFood) {
@@ -1159,6 +1260,8 @@ struct QuickLogFoodSheet: View {
             amountUnit = selectedUsdaUnit ?? "serving"
         }
         memberDrafts = [:]
+        namedPortion = nil
+        savedPortionDescription = item.portionDescription
         isEstimate = item.isEstimate
     }
 
@@ -1168,11 +1271,22 @@ struct QuickLogFoodSheet: View {
         isSaving = true
         defer { isSaving = false }
         do {
-            let draft = item.draft(for: selectedPersonID)
+            let personID = selectedPersonID
+            let slot = selectedSlot
+            var draft = item.draft(for: personID)
+            if item.source.usesConfirmedHistory, let subject = item.source.historySubject {
+                let request = UsualAmountRequest(subject: subject, personIDs: [personID], slot: slot)
+                let defaults = await fetchUsualAmounts(request)
+                if let confirmed = defaults[personID] {
+                    draft.amount = confirmed
+                } else {
+                    draft.amount = Self.catalogDefault(await model.catalogNutrition(for: subject))
+                }
+            }
             let amount = draft.amount.map { (value: $0.value, unit: $0.unit) }
             try await model.saveFoodDraft(
-                draft, slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
-                assignments: buildAssignments(baseAmount: amount))
+                draft, slot: slot, existingMealID: slot == initialSlot ? initialMealID : nil,
+                assignments: [(personID, amount, 1)])
             dismiss()
         } catch {
             errorMessage = error.userMessage
@@ -1181,8 +1295,7 @@ struct QuickLogFoodSheet: View {
 
     private struct UsualAmountRequest: Equatable {
         let subject: DiaryHistorySubjectInput
-        let personID: String
-        let otherID: String?
+        let personIDs: [String]
         let slot: DiaryMealSlot
     }
 
@@ -1204,52 +1317,41 @@ struct QuickLogFoodSheet: View {
             return nil
         }
         return .init(
-            subject: catalogSubject, personID: selectedPersonID,
-            otherID: logForBoth ? otherPerson?.id : nil, slot: selectedSlot)
+            subject: catalogSubject,
+            personIDs: Set(model.people.map(\.id)).union([selectedPersonID]).sorted(),
+            slot: selectedSlot)
     }
 
     private var secondAmount: (value: Double, unit: String)? {
-        guard let other = otherPerson, let draft = memberDrafts[other.id] else { return nil }
-        guard let value = Double(draft.valueText.trimmingCharacters(in: .whitespaces)), value.isFinite,
-            value > 0
-        else { return nil }
-        let unit = draft.unit.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !unit.isEmpty else { return nil }
-        return (value, unit)
+        guard let other = otherPerson else { return nil }
+        return parsedAmount(memberDraft(for: other.id))
     }
 
     private func applyUsualAmounts() async {
         guard let request = usualAmountRequest else { return }
-        let fallback = selectedRecent.flatMap { $0.lastEaterID == request.personID ? $0.lastAmount : nil }
+        let defaults = await fetchUsualAmounts(request)
+        guard !Task.isCancelled, request == usualAmountRequest else { return }
+        usualAmounts = (request, defaults)
+    }
+
+    private func fetchUsualAmounts(_ request: UsualAmountRequest) async -> [String: DiaryAmount] {
         let response = try? await model.client.diaryUsualAmounts(
             .init(
                 subjects: [request.subject],
-                ledgerPartyIds: [request.personID, request.otherID].compactMap { $0 },
+                ledgerPartyIds: request.personIDs,
                 mealType: request.slot.wireMealType.map { MealType(rawValue: $0) }))
-        guard !Task.isCancelled, request == usualAmountRequest else { return }
-        if memberDrafts[request.personID]?.edited != true {
-            let amount = response?.amounts.first { $0.ledgerPartyId == request.personID }?.usualAmount
-            setMemberDraft(
-                personID: request.personID,
-                valueText: Self.quantityText(amount?.value ?? fallback?.value ?? 100),
-                unit: amount?.unit ?? fallback?.unit ?? "g",
-                edited: false)
-        }
-        if let id = request.otherID, memberDrafts[id]?.edited != true {
-            let otherFallback = selectedRecent.flatMap { $0.lastEaterID == id ? $0.lastAmount : nil }
-            let serving = response?.amounts.first { $0.ledgerPartyId == id }?.usualAmount
-            setMemberDraft(
-                personID: id,
-                valueText: Self.quantityText(serving?.value ?? otherFallback?.value ?? 100),
-                unit: serving?.unit ?? otherFallback?.unit ?? "g",
-                edited: false)
-        }
+        return response?.amounts.reduce(into: [String: DiaryAmount]()) { defaults, item in
+            let amount =
+                if case .product = request.subject { item.lastConfirmedAmount } else { item.usualAmount }
+            if let amount, amount.value.isFinite, amount.value > 0, !amount.unit.isEmpty {
+                defaults[item.ledgerPartyId] = DiaryAmount(value: amount.value, unit: amount.unit)
+            }
+        } ?? [:]
     }
 
     private static func quantityText(_ value: Double) -> String {
-        value.formatted(
-            .number.locale(Locale(identifier: "en_US_POSIX")).grouping(.never).precision(
-                .fractionLength(0...6)))
+        let text = String(value)
+        return text.hasSuffix(".0") ? String(text.dropLast(2)) : text
     }
 
     private func buildAssignments(baseAmount: (value: Double, unit: String)?)
@@ -1260,7 +1362,11 @@ struct QuickLogFoodSheet: View {
         ]
         if editing == nil, logForBoth, let other = otherPerson {
             let scaledAmount = baseAmount.map {
-                (value: max(0.01, ($0.value * secondPersonScale * 10).rounded() / 10), unit: $0.unit)
+                let value = $0.value * secondPersonScale
+                return (
+                    value: selectedUsdaUnit == nil ? max(0.01, (value * 10).rounded() / 10) : value,
+                    unit: $0.unit
+                )
             }
             if mode == .search, catalogSubject != nil, let secondAmount {
                 list.append((other.id, secondAmount, 1))
@@ -1317,7 +1423,7 @@ struct QuickLogFoodSheet: View {
                         id: hit.id, name: hit.title, source: .manual(nutrients: [:]),
                         personID: selectedPersonID,
                         amount: DiaryAmount(value: amount.value, unit: amount.unit),
-                        isEstimate: isEstimate, fdcID: fdcID)
+                        isEstimate: isEstimate, fdcID: fdcID, portionDescription: portionDescription)
                     try await model.saveFoodDraft(
                         draft, slot: selectedSlot,
                         existingMealID: selectedSlot == initialSlot ? initialMealID : nil,
@@ -1332,6 +1438,7 @@ struct QuickLogFoodSheet: View {
             if let recent = selectedRecent {
                 var draft = recent.draft(for: selectedPersonID)
                 draft.isEstimate = isEstimate
+                draft.portionDescription = portionDescription
                 try await model.saveFoodDraft(
                     draft, slot: selectedSlot,
                     existingMealID: selectedSlot == initialSlot ? initialMealID : nil,

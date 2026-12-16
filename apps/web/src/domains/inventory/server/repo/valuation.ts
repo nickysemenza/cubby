@@ -1,35 +1,37 @@
-import type { InventoryId, ProductId } from "@cubby/schemas/identifiers";
+import type {
+  ExpenseId,
+  InventoryId,
+  ProductId,
+  PurchaseId,
+} from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-/**
- * Inventory valuation: live computation and the published read projection.
- *
- * An entry's valuation is its amount routed to money through the product's
- * unit-mapping graph — not `amount.value × price`. The graph is what makes
- * "4 roll" of a four-pack worth one pack rather than four.
- * {@link loadInventoryValuations} prices specific rows for background compute
- * and explicit live reports. Ordinary reads and mutation read-backs use
- * {@link loadStoredInventoryValuations}, retaining the published value until
- * the background wave completes (ADR 0021).
- *
- * A repo helper rather than a service on purpose — it is data access plus a
- * call into lib compute, and a `*.service.ts` here would be the empty
- * pass-through the boundary rule forbids (`price-sync.ts` is the precedent).
- */
+import { inventoryAcquisitionValuationFacts } from "@cubby/schemas/inventory";
 import { inventoryValuationFacts } from "@cubby/schemas/inventory-fields";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
+import { round2 } from "@cubby/schemas/values/money";
 import { and, inArray, sql } from "drizzle-orm";
-import { uniq } from "es-toolkit";
-import { z } from "zod";
+import { groupBy, uniq } from "es-toolkit";
+import type { z } from "zod";
 
-import { loadExactEffectivePrices } from "~/domains/product/server/repo/pricing";
+import { loadPrimaryGtins } from "~/domains/product/server/repo/gtin";
+import { foodLookupParamFromProduct } from "~/domains/product/server/repo/helpers";
+import {
+  loadInventoryPaidLines,
+  loadExactEffectivePrices,
+} from "~/domains/product/server/repo/pricing";
 import { getProductUnitMappingsByProductIds } from "~/domains/product/server/repo/unit-mappings";
+import {
+  batchEnrichWithFood,
+  type UsdaFoodBatchPort,
+} from "~/domains/usda-food/server/repo/usda-helpers";
 import {
   computeInventoryValuations,
   isMoneyUnit,
 } from "~/lib/price-mapping-utils";
+import { convertAmountsToPrice } from "~/lib/recipe-costing";
 import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb } from "~/server/db/helpers/core";
+import { isTransaction, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { inventoryEntry, product } from "~/server/db/schema";
 import {
@@ -37,94 +39,38 @@ import {
   storedDerivedSql,
 } from "~/server/generic/derived/repo/read";
 
-/**
- * Every requested Product's valuation graph: its stored conversion rows plus
- * the synthesized `1 each = $price` edge, keyed by product id. Products that
- * are missing or soft-deleted are simply absent from the map — a caller that
- * defaults to `[]` values them at `null`, which is the honest answer.
- *
- * **`food: null` is a deliberate scope limit.** USDA-derived edges (portions,
- * servings, nutrients) live behind a service binding and cannot be fetched
- * inside a write transaction, and most of these call sites are mid-write. So a
- * gram amount on a product whose only gram bridge is a USDA portion values at
- * `null` here, even though recipe costing — which does have the food loaded —
- * can price the same amount. Widening this means loading food OUTSIDE the
- * transaction and threading it in, not calling USDA from within one.
- *
- * The money edge is built from `loadExactEffectivePrices`, the UNROUNDED
- * effective unit price — the cent-rounded `pricing.effectivePrice` would leak
- * its rounding into every multiplied valuation.
- */
-const loadValuationGraphs = async (
-  db: Database | DrizzleTransaction,
-  productIds: readonly ProductId[],
-): Promise<ReadonlyMap<ProductId, UnitMapping[]>> => {
-  const ids = uniq([...productIds]);
-  if (ids.length === 0) return new Map();
-
-  const rows = await unwrapDb(db)
-    // `shortcode` alongside id/price because `getAllUnitMappingsFromProduct`
-    // stamps it into the synthesized edge's provenance — handing it a uuid
-    // there is a trap this repo has closed before.
-    .select({
-      id: product.id,
-      shortcode: product.shortcode,
-      price: product.price,
-    })
-    .from(product)
-    .where(and(inArray(product.id, ids), notDeleted(product)));
-  if (rows.length === 0) return new Map();
-
-  const [exactPrices, storedMappings] = await Promise.all([
-    loadExactEffectivePrices(db, rows),
-    getProductUnitMappingsByProductIds(
-      db,
-      rows.map((row) => row.id),
-    ),
-  ]);
-
-  return new Map(
-    rows.map((row) => [
-      row.id,
-      getAllUnitMappingsFromProduct({
-        id: parseShortcodeFor("product", row.shortcode),
-        unitMappings: storedMappings[row.id] ?? [],
-        food: null,
-        // Valuation is weight/price conversions only; a label override only
-        // ever adds nutrient edges, irrelevant here — and this query doesn't
-        // load the column anyway.
-        labelNutrition: null,
-        price: exactPrices.get(row.id) ?? null,
-      }),
-    ]),
-  );
-};
-
 const storedValuationColumn = sql<
   number | null
 >`${storedDerivedSql("inventory", "valuation", inventoryEntry.id)}`;
 
-/** The columns valuing one inventory row needs. */
 export interface InventoryValuationRow {
   id: InventoryId;
   productId: ProductId;
   amountValue: number;
   amountUnit: string;
+  sourceExpenseId?: ExpenseId | null;
+  sourcePurchaseId?: PurchaseId | null;
 }
 
-/** Entry id → computed valuation; `null` when there is no path from the unit to money. */
 export type InventoryValuations = ReadonlyMap<InventoryId, number | null>;
+type ValuationFacts = z.output<typeof inventoryAcquisitionValuationFacts>;
+type PaidLine = Awaited<ReturnType<typeof loadInventoryPaidLines>>[number];
 
 export function inventoryValuationGap(
   evidence: unknown,
 ): "conversion" | "price" | "unknown" {
-  const facts = inventoryValuationFacts.shape.evidence.safeParse(evidence);
-  if (!facts.success) return "unknown";
-  return facts.data.unitMappings.some(
-    ({ a, b }) => isMoneyUnit(a.unit) || isMoneyUnit(b.unit),
-  )
-    ? "conversion"
-    : "price";
+  const facts =
+    inventoryAcquisitionValuationFacts.shape.evidence.safeParse(evidence);
+  return (facts.success ? facts.data.gap : null) ?? "unknown";
+}
+
+export function inventoryValuationBasis(evidence: unknown) {
+  const facts =
+    inventoryAcquisitionValuationFacts.shape.evidence.safeParse(evidence);
+  return {
+    valuationBasis: facts.success ? facts.data.basis : null,
+    replacementValue: facts.success ? facts.data.replacementValue : null,
+  };
 }
 
 export async function loadPublishedInventoryValuations(
@@ -151,62 +97,190 @@ export async function loadPublishedInventoryValuations(
   );
 }
 
-/**
- * Value the given rows against their products' current graphs: one graph load
- * for all products, one batched WASM call per product. A row whose product is
- * missing or soft-deleted values at `null`, the honest answer.
- */
-const prepareInventoryValuations = async (
-  db: Database | DrizzleTransaction,
+const hasMoney = ({ a, b }: Pick<UnitMapping, "a" | "b">) =>
+  isMoneyUnit(a.unit) || isMoneyUnit(b.unit);
+
+const pricedLine = (
+  line: PaidLine | undefined,
+): line is PaidLine & {
+  cost: number;
+  quantity: number;
+} => line != null && line.cost != null && line.quantity != null;
+
+export const priceInventoryGroup = (
   rows: readonly InventoryValuationRow[],
-) => {
-  const byProduct = new Map<ProductId, InventoryValuationRow[]>();
-  for (const row of rows) {
-    const group = byProduct.get(row.productId) ?? [];
-    group.push(row);
-    byProduct.set(row.productId, group);
+  good: Omit<Parameters<typeof getAllUnitMappingsFromProduct>[0], "price">,
+  paidLines: readonly PaidLine[],
+  replacementPrice: number | null,
+  kitShare: number | null = null,
+): ValuationFacts[] => {
+  const physical = {
+    ...good,
+    unitMappings: good.unitMappings.filter((mapping) => !hasMoney(mapping)),
+  };
+  const amounts = rows.map((row) => ({
+    value: row.amountValue,
+    unit: row.amountUnit,
+  }));
+  // A $1-per-each edge asks the engine for the unrounded number of purchased units.
+  const conversions = convertAmountsToPrice(
+    amounts,
+    getAllUnitMappingsFromProduct({ ...physical, price: 1 }),
+  );
+  const replacementValues = computeInventoryValuations(
+    amounts,
+    getAllUnitMappingsFromProduct({ ...good, price: replacementPrice }),
+  );
+  const average = paidLines.filter(pricedLine).reduce(
+    (sum, line) => ({
+      cost: sum.cost + line.cost,
+      quantity: sum.quantity + line.quantity,
+    }),
+    { cost: 0, quantity: 0 },
+  );
+  const averagePrice =
+    average.quantity > 0 ? average.cost / average.quantity : null;
+  const linesById = new Map(paidLines.map((line) => [line.id, line]));
+  const linesByPurchase = new Map<PurchaseId, PaidLine[]>();
+  for (const line of paidLines) {
+    if (!line.purchaseId) continue;
+    const lines = linesByPurchase.get(line.purchaseId) ?? [];
+    lines.push(line);
+    linesByPurchase.set(line.purchaseId, lines);
   }
-  const graphs = await loadValuationGraphs(db, [...byProduct.keys()]);
-  const valuations = new Map<InventoryId, number | null>();
-  for (const [productId, group] of byProduct) {
-    const values = computeInventoryValuations(
-      group.map((row) => ({ value: row.amountValue, unit: row.amountUnit })),
-      graphs.get(productId) ?? [],
-    );
-    group.forEach((row, index) => {
-      valuations.set(row.id, values[index] ?? null);
+  const claimed = new Map<ExpenseId, number>();
+  const allocations = rows.map((row, index) => {
+    const converted = conversions.isOk() ? conversions.value[index] : undefined;
+    const each =
+      converted?.ok && Number.isFinite(converted.value)
+        ? converted.value
+        : null;
+    const purchaseLines = row.sourcePurchaseId
+      ? linesByPurchase.get(row.sourcePurchaseId)
+      : undefined;
+    const source = row.sourceExpenseId
+      ? linesById.get(row.sourceExpenseId)
+      : purchaseLines?.length === 1
+        ? purchaseLines[0]
+        : undefined;
+    if (source && each != null)
+      claimed.set(source.id, (claimed.get(source.id) ?? 0) + each);
+    return { each, source };
+  });
+  return allocations.map(({ each, source }, index) => {
+    const amount = amounts[index]!;
+    // Never award the receipt to whichever shelf the database returned first.
+    const exact =
+      pricedLine(source) &&
+      each !== null &&
+      (claimed.get(source.id) ?? 0) <= source.quantity * (1 + 1e-9)
+        ? source
+        : null;
+    const price = exact
+      ? exact.cost / exact.quantity
+      : (averagePrice ?? kitShare);
+    return inventoryAcquisitionValuationFacts.parse({
+      value: price === null || each === null ? null : round2(each * price),
+      evidence: {
+        amount,
+        unitMappings: getAllUnitMappingsFromProduct({ ...physical, price }),
+        basis:
+          price === null || each === null
+            ? null
+            : exact
+              ? "receipt"
+              : averagePrice !== null
+                ? "average_paid"
+                : "kit_share",
+        sourceExpense: exact?.shortcode ?? null,
+        gap: price === null ? "price" : each === null ? "conversion" : null,
+        replacementValue: replacementValues[index] ?? null,
+      },
     });
-  }
-  return { valuations, graphs };
+  });
 };
 
-/** The drain captures the very graphs used by the same batched calculation. */
+/** Prepare outside a write transaction to allow USDA lookup through the batch port. */
 export const loadInventoryValuationFacts = async (
   db: Database | DrizzleTransaction,
   rows: readonly InventoryValuationRow[],
-): Promise<
-  ReadonlyMap<InventoryId, z.output<typeof inventoryValuationFacts>>
-> => {
-  const { valuations, graphs } = await prepareInventoryValuations(db, rows);
-  return new Map(
-    rows.map((row) => [
-      row.id,
-      inventoryValuationFacts.parse({
-        value: valuations.get(row.id) ?? null,
-        evidence: {
-          amount: { value: row.amountValue, unit: row.amountUnit },
-          unitMappings: graphs.get(row.productId) ?? [],
-        },
-      }),
-    ]),
+  usdaClient?: UsdaFoodBatchPort,
+): Promise<ReadonlyMap<InventoryId, ValuationFacts>> => {
+  if (rows.length === 0) return new Map();
+  const ids = uniq(rows.map((row) => row.productId));
+  const products = await unwrapDb(db)
+    .select({
+      id: product.id,
+      shortcode: product.shortcode,
+      price: product.price,
+      fdc_id: product.fdc_id,
+      labelNutrition: product.labelNutrition,
+    })
+    .from(product)
+    .where(and(inArray(product.id, ids), notDeleted(product)));
+  const paidLines = await loadInventoryPaidLines(db, ids);
+  // Without a priced line for the product itself, the existing expense
+  // projection can only supply a kit share. Exclude manual replacement prices.
+  const directlyPriced = new Set(
+    paidLines.filter(pricedLine).map((line) => line.productId),
   );
+  const kitShares = await loadExactEffectivePrices(
+    db,
+    products
+      .filter((p) => !directlyPriced.has(p.id))
+      .map(({ id }) => ({ id, price: null })),
+  );
+  const mappings = await getProductUnitMappingsByProductIds(db, ids);
+  const gtins =
+    usdaClient && !isTransaction(db) ? await loadPrimaryGtins(db, ids) : null;
+  const goods =
+    gtins && usdaClient
+      ? await batchEnrichWithFood(
+          products.map((row) => ({
+            ...row,
+            primaryGtin: gtins.get(row.id) ?? null,
+          })),
+          foodLookupParamFromProduct,
+          usdaClient,
+        )
+      : products.map((row) => ({ ...row, food: null }));
+  const entriesByProduct = groupBy(rows, (row) => row.productId);
+  const paidByProduct = groupBy(paidLines, (line) => line.productId);
+  const facts = new Map<InventoryId, ValuationFacts>();
+  for (const good of goods) {
+    const group = entriesByProduct[good.id] ?? [];
+    const results = priceInventoryGroup(
+      group,
+      {
+        id: parseShortcodeFor("product", good.shortcode),
+        unitMappings: mappings[good.id] ?? [],
+        food: good.food,
+        labelNutrition: good.labelNutrition,
+      },
+      paidByProduct[good.id] ?? [],
+      good.price,
+      kitShares.get(good.id) ?? null,
+    );
+    group.forEach((row, index) => {
+      facts.set(row.id, results[index]!);
+    });
+  }
+  for (const row of rows) {
+    if (facts.has(row.id)) continue;
+    facts.set(row.id, {
+      value: null,
+      evidence: {
+        amount: { value: row.amountValue, unit: row.amountUnit },
+        unitMappings: [],
+        basis: null,
+        sourceExpense: null,
+        gap: "price",
+        replacementValue: null,
+      },
+    });
+  }
+  return facts;
 };
-
-export const loadInventoryValuations = async (
-  db: Database | DrizzleTransaction,
-  rows: readonly InventoryValuationRow[],
-): Promise<InventoryValuations> =>
-  (await prepareInventoryValuations(db, rows)).valuations;
 
 /** Attach each row's computed valuation, for mappers that read `entry.valuation`. */
 export const attachInventoryValuations = <T extends { id: InventoryId }>(
@@ -220,8 +294,7 @@ export const attachInventoryValuations = <T extends { id: InventoryId }>(
 
 /**
  * Published valuations (ADR 0021) for live inventory rows, or for `ids`. A row
- * whose value is not yet computed reads `null`, the same honest unknown a
- * missing price gives; its stale mark is pending in the drain.
+ * whose value is not yet computed reads `null` until the drain publishes it.
  */
 export const loadStoredInventoryValuations = async (
   db: Database | DrizzleTransaction,

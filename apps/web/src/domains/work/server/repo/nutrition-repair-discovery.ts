@@ -1,6 +1,6 @@
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { type ProductId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { mealIntakeIntent } from "@cubby/schemas/meal-shared";
-import type { ProductLabelNutrition } from "@cubby/schemas/nutrition";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import {
   and,
   asc,
@@ -14,13 +14,22 @@ import {
   sql,
 } from "drizzle-orm";
 
+import {
+  dismissNeedsYouByDedupeKey,
+  existingNeedsYouDedupeKeys,
+  upsertNeedsYouQuestion,
+} from "~/domains/needs-you/server/repo/needs-you";
+import { loadStoredNutritionProducts } from "~/domains/product/server/repo/nutrition-facts";
 import { shiftPlainDate } from "~/lib/household-date";
+import { productServingGrams } from "~/lib/meal-food-nutrition";
 import { createIntakeClock } from "~/lib/meal-intake";
+import { toWFoodInput } from "~/lib/unit-mapping-utils";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   ingredient,
+  inventoryEntry,
   entityAttachment,
   meal,
   mealFoodEntry,
@@ -32,10 +41,24 @@ import {
   recipeSection,
   recipeSectionIngredient,
 } from "~/server/db/schema";
+import { createAppError } from "~/server/errors/app-error";
+import { wasm } from "~/server/wasm";
 
+import { nutritionImpact } from "./nutrition-impact";
 import { labelEvidence } from "./nutrition-label-evidence";
-import { stageNutritionRepair, COUNT_UNITS } from "./nutrition-repair";
-import { discoverFoods, type FoodLookup } from "./nutrition-usda";
+import {
+  stageNutritionRepair,
+  COUNT_UNITS,
+  type Repair,
+} from "./nutrition-repair";
+import {
+  BRANDED_REVIEW_PREFIX,
+  discoverFoods,
+  reviewBrandedFood,
+  servingText,
+  type FoodLookup,
+  type SuggestForProduct,
+} from "./nutrition-usda";
 
 type PackageAmount = { value: number; unit: "oz" | "g" | "lb" | "kg" };
 
@@ -87,19 +110,16 @@ export function singlePackageAmount(name: string): PackageAmount | null {
 const MAX_PRODUCTS_PER_PASS = 100;
 const MAX_GROUPS_PER_PASS = 3;
 
-/**
- * Stage bounded, evidence-only proposals for recently eaten recipe ingredients.
- * The staging owner compares material evidence with prior reviews.
- */
-export async function discoverNutritionRepairs(
+type CatalogCursor = { priority: number; id: string; today: string };
+const MAX_CATALOG_PAGE = 20;
+type CatalogFoodLookup = FoodLookup & { suggestForProduct: SuggestForProduct };
+
+async function candidateRows(
   db: Database,
-  usda: FoodLookup,
-): Promise<{
-  considered: number;
-  staged: number;
-}> {
+  catalog?: { after?: CatalogCursor; limit: number },
+) {
   const database = getDb(db);
-  const clock = createIntakeClock();
+  const today = catalog?.after?.today ?? createIntakeClock().today;
   const recentRecipeUse = database
     .select({ id: mealRecipePortion.id })
     .from(mealRecipePortion)
@@ -133,39 +153,39 @@ export async function discoverNutritionRepairs(
     .where(
       and(
         notDeleted(mealRecipePortion),
-        gte(meal.date, shiftPlainDate(clock.today, -89)),
+        gte(meal.date, shiftPlainDate(today, -89)),
         or(
-          lt(meal.date, clock.today),
+          lt(meal.date, today),
           and(
-            eq(meal.date, clock.today),
+            eq(meal.date, today),
             eq(mealRecipePortion.intakeIntent, "logged"),
           ),
         ),
         sql`${mealRecipePortion.intakeIntent} IS DISTINCT FROM ${mealIntakeIntent.enum.skipped}`,
       ),
     );
-  const recentEntry = database
-    .select({ id: mealFoodEntry.id })
-    .from(mealFoodEntry)
-    .innerJoin(meal, and(eq(meal.id, mealFoodEntry.mealId), notDeleted(meal)))
-    .where(
-      and(
-        notDeleted(mealFoodEntry),
-        or(
-          eq(mealFoodEntry.productId, product.id),
-          eq(mealFoodEntry.ingredientId, ingredient.id),
-        ),
-        gte(meal.date, shiftPlainDate(clock.today, -89)),
-        or(
-          lt(meal.date, clock.today),
-          and(
-            eq(meal.date, clock.today),
-            eq(mealFoodEntry.intakeIntent, "logged"),
+  const recentEntry = (includeIngredient: boolean) =>
+    database
+      .select({ id: mealFoodEntry.id })
+      .from(mealFoodEntry)
+      .innerJoin(meal, and(eq(meal.id, mealFoodEntry.mealId), notDeleted(meal)))
+      .where(
+        and(
+          notDeleted(mealFoodEntry),
+          includeIngredient
+            ? or(
+                eq(mealFoodEntry.productId, product.id),
+                eq(mealFoodEntry.ingredientId, ingredient.id),
+              )
+            : eq(mealFoodEntry.productId, product.id),
+          gte(meal.date, shiftPlainDate(today, -89)),
+          or(
+            lt(meal.date, today),
+            and(eq(meal.date, today), eq(mealFoodEntry.intakeIntent, "logged")),
           ),
+          sql`${mealFoodEntry.intakeIntent} IS DISTINCT FROM ${mealIntakeIntent.enum.skipped}`,
         ),
-        sql`${mealFoodEntry.intakeIntent} IS DISTINCT FROM ${mealIntakeIntent.enum.skipped}`,
-      ),
-    );
+      );
   const packageMapping = database
     .select({ id: productUnitMappings.id })
     .from(productUnitMappings)
@@ -195,6 +215,49 @@ export async function discoverNutritionRepairs(
         ),
       ),
   );
+  const recentIngredientUse = or(
+    exists(recentRecipeUse),
+    exists(recentEntry(true)),
+  )!;
+  const stocked = database
+    .select({ id: inventoryEntry.id })
+    .from(inventoryEntry)
+    .where(
+      and(
+        eq(inventoryEntry.productId, product.id),
+        notDeleted(inventoryEntry),
+        sql`${inventoryEntry.amountValue} > 0`,
+      ),
+    );
+  const recipeUse = database
+    .select({ id: recipeSectionIngredient.id })
+    .from(recipeSectionIngredient)
+    .innerJoin(
+      recipeSection,
+      and(
+        eq(recipeSection.id, recipeSectionIngredient.recipeSectionId),
+        notDeleted(recipeSection),
+      ),
+    )
+    .innerJoin(
+      recipe,
+      and(eq(recipe.id, recipeSection.recipeId), notDeleted(recipe)),
+    )
+    .where(
+      and(
+        eq(recipeSectionIngredient.ingredientId, ingredient.id),
+        notDeleted(recipeSectionIngredient),
+      ),
+    );
+  // Ingredient use alone does not tell us which package was used.
+  const recentProductUse = or(
+    exists(recentEntry(false)),
+    and(exists(stocked), recentIngredientUse),
+  )!;
+  const priority = sql<number>`CAST(CASE
+    WHEN ${recentProductUse} THEN 0 WHEN ${exists(stocked)} THEN 1
+    WHEN ${exists(recipeUse)} THEN 2 ELSE 3 END AS integer)`;
+  const cursor = catalog?.after;
   const rows = await database
     .select({
       ingredientId: ingredient.shortcode,
@@ -206,6 +269,8 @@ export async function discoverNutritionRepairs(
       needsLabel: sql<boolean>`${product.labelNutrition} IS NULL AND ${hasLabel}`,
       productId: product.shortcode,
       name: product.name,
+      priority: catalog ? priority : sql<number>`0`,
+      ingredientRowId: ingredient.id,
     })
     .from(product)
     .innerJoin(
@@ -215,62 +280,130 @@ export async function discoverNutritionRepairs(
     .where(
       and(
         notDeleted(product),
-        or(exists(recentRecipeUse), exists(recentEntry)),
-        or(
-          and(notExists(packageMapping), sql`${product.name} ~ '[0-9]'`),
-          isNull(product.labelNutrition),
-        ),
+        catalog
+          ? cursor &&
+              sql`(${priority}, ${product.shortcode}) > (${cursor.priority}, ${cursor.id})`
+          : and(
+              recentIngredientUse,
+              or(
+                and(notExists(packageMapping), sql`${product.name} ~ '[0-9]'`),
+                isNull(product.labelNutrition),
+              ),
+            ),
       ),
     )
-    // Rotate the bounded candidate window daily. Ambiguous titles that cannot
-    // produce a proposal must not permanently occupy its first hundred rows.
     .orderBy(
-      sql`md5(${ingredient.shortcode} || ${clock.today})`,
-      asc(product.shortcode),
+      ...(catalog
+        ? [asc(priority), asc(product.shortcode)]
+        : // Rotate the automatic window so ambiguous catalog rows cannot monopolize it.
+          [
+            sql`md5(${ingredient.shortcode} || ${today})`,
+            asc(product.shortcode),
+          ]),
     )
-    .limit(MAX_PRODUCTS_PER_PASS);
+    .limit(catalog ? catalog.limit + 1 : MAX_PRODUCTS_PER_PASS);
+  return { rows, today };
+}
 
+type CandidateRow = Awaited<ReturnType<typeof candidateRows>>["rows"][number];
+
+async function proposalsForRows(
+  db: Database,
+  rows: CandidateRow[],
+  usda: FoodLookup,
+  suggestForProduct?: SuggestForProduct,
+) {
   const labels = await labelEvidence(
     db,
     rows.filter((r) => r.needsLabel).map((r) => r.rowId),
   );
   const suggestions = await discoverFoods(
     db,
-    rows.filter((row) => !row.hasLabelNutrition && !labels.has(row.rowId)),
+    rows.filter(
+      (row) =>
+        !row.hasLabelNutrition && (suggestForProduct || !labels.has(row.rowId)),
+    ),
     usda,
+    { foundation: Boolean(suggestForProduct) },
   );
-  const groups = new Map<
-    string,
-    Array<{
-      id: string;
-      source: string;
-      packageAmount?: PackageAmount;
-      label?: ProductLabelNutrition;
-      fdcId?: number;
-      servingGrams?: number;
-    }>
+  const changes = new Map<ProductId, Repair["products"][number]>();
+  const conflicts = new Map<ProductId, number[]>();
+  const proposedServings = new Map<
+    ProductId,
+    { basis: string; source: "label" | "USDA link" | "standalone" }
   >();
   for (const row of rows) {
     const packageAmount = row.hasMapping ? null : singlePackageAmount(row.name);
-    const label = labels.get(row.rowId);
-    const suggestion = suggestions.get(row.rowId);
+    const photo = labels.get(row.rowId);
+    let suggestion = suggestions.get(row.rowId);
+    if (
+      suggestForProduct &&
+      !row.fdc &&
+      !row.hasLabelNutrition &&
+      !suggestion?.fdcId
+    ) {
+      const branded = await reviewBrandedFood(
+        db,
+        row,
+        suggestForProduct,
+        photo,
+      );
+      if (branded?.conflict) conflicts.set(row.rowId, branded.conflict);
+      else if (branded?.fdcId) suggestion = branded;
+    }
+    // The package label takes precedence over a generic proxy. A verified
+    // barcode or an evidence-backed branded link can be reviewed as a link.
+    const label =
+      suggestion?.source.startsWith("USDA barcode match") ||
+      suggestion?.source.startsWith(BRANDED_REVIEW_PREFIX)
+        ? undefined
+        : photo;
+    if (label) suggestion = undefined;
     if (!packageAmount && !label && !suggestion) continue;
-    const group = groups.get(row.ingredientId) ?? [];
-    if (group.length >= 20) continue;
-    group.push({
-      id: row.productId,
-      ...suggestion,
+    const servingGrams = label?.servingGrams ?? suggestion?.servingGrams;
+    if (servingGrams)
+      proposedServings.set(row.rowId, {
+        basis: `${servingGrams} g`,
+        source: label ? "label" : "standalone",
+      });
+    else if (suggestion?.servingFromLink)
+      proposedServings.set(row.rowId, {
+        basis: suggestion.servingFromLink,
+        source: "USDA link",
+      });
+    changes.set(row.rowId, {
+      id: parseShortcodeFor("product", row.productId),
+      ...(suggestion?.fdcId ? { fdcId: suggestion.fdcId } : {}),
+      ...(suggestion?.servingGrams
+        ? { servingGrams: suggestion.servingGrams }
+        : {}),
       source: [
         suggestion?.source,
         packageAmount
           ? `Stored product title: “${row.name}”. Verify the single package net weight before approving.`
-          : label?.source,
+          : null,
+        label?.source,
       ]
         .filter(Boolean)
         .join(" · "),
       ...(packageAmount ? { packageAmount } : {}),
       ...(label ? { label } : {}),
     });
+  }
+  return { changes, conflicts, proposedServings };
+}
+
+/** Stage bounded evidence-only proposals for recently eaten ingredients. */
+export async function discoverNutritionRepairs(db: Database, usda: FoodLookup) {
+  const { rows } = await candidateRows(db);
+  const { changes } = await proposalsForRows(db, rows, usda);
+  const groups = new Map<string, Repair["products"]>();
+  for (const row of rows) {
+    const change = changes.get(row.rowId);
+    if (!change) continue;
+    const group = groups.get(row.ingredientId) ?? [];
+    if (group.length >= 20) continue;
+    group.push(change);
     groups.set(row.ingredientId, group);
   }
   let staged = 0;
@@ -279,10 +412,7 @@ export async function discoverNutritionRepairs(
       db,
       {
         ingredientId: parseShortcodeFor("ingredient", ingredientId),
-        products: products.map((item) => ({
-          ...item,
-          id: parseShortcodeFor("product", item.id),
-        })),
+        products,
       },
       usda,
     );
@@ -290,4 +420,197 @@ export async function discoverNutritionRepairs(
     if (staged >= MAX_GROUPS_PER_PASS) break;
   }
   return { considered: rows.length, staged };
+}
+
+/**
+ * Read a bounded slice of every live ingredient-linked product. Feed nextBatch
+ * into the next call to continue. Restart after changes to catalog membership
+ * or use, since pages do not share a database snapshot.
+ */
+export async function previewNutritionCatalogPage(
+  db: Database,
+  usda: CatalogFoodLookup,
+  options: { after?: CatalogCursor; batchSize?: number } = {},
+) {
+  const limit = options.batchSize ?? MAX_CATALOG_PAGE;
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_CATALOG_PAGE)
+    throw new RangeError(
+      `Catalog page size must be between 1 and ${MAX_CATALOG_PAGE}`,
+    );
+  const { rows: window, today } = await candidateRows(db, {
+    after: options.after,
+    limit,
+  });
+  const rows = window.slice(0, limit);
+  const { changes, conflicts, proposedServings } = await proposalsForRows(
+    db,
+    rows,
+    usda,
+    (productId) => usda.suggestForProduct(productId),
+  );
+  const stored = await loadStoredNutritionProducts(db, {
+    productIds: rows.map((row) => row.rowId),
+  });
+  const foods = new Map(stored.map((food) => [food.rowId, food]));
+  const groups = new Map<string, CandidateRow[]>();
+  for (const row of rows) {
+    const group = groups.get(row.ingredientId) ?? [];
+    group.push(row);
+    groups.set(row.ingredientId, group);
+  }
+  const ingredients = [];
+  for (const group of groups.values()) {
+    const [first] = group;
+    if (!first) continue;
+    const products = group.map((row) => {
+      const food = foods.get(row.rowId);
+      const grams = food && productServingGrams(food);
+      const existingServing = grams
+        ? `${grams} g`
+        : food?.food
+          ? servingText(food.food)
+          : null;
+      const change = changes.get(row.rowId);
+      const candidateFdcIds = conflicts.get(row.rowId) ?? [];
+      const inUse = row.priority === 0;
+      return {
+        id: parseShortcodeFor("product", row.productId),
+        rowId: row.rowId,
+        name: row.name,
+        use:
+          (
+            ["recent meals", "in stock", "used in recipes", "inactive"] as const
+          )[row.priority] ?? "inactive",
+        existingServing,
+        namedPortionCount: food?.food
+          ? wasm.food_portion_options(toWFoodInput(food.food)).length
+          : 0,
+        proposedServing: proposedServings.get(row.rowId) ?? null,
+        change,
+        deliberateSelection: Boolean(
+          change?.fdcId &&
+          (row.fdc || change.source.startsWith(BRANDED_REVIEW_PREFIX)),
+        ),
+        candidateFdcIds,
+        requestPackageLabel: inUse && candidateFdcIds.length > 0,
+        gaps: [
+          !food?.labelNutrition &&
+          !Object.keys(food?.food?.nutritionInfo.nutrientsPer100 ?? {}).length
+            ? row.fdc
+              ? "Linked USDA nutrition unavailable"
+              : "Missing nutrition source"
+            : null,
+          !existingServing ? "Missing confirmed serving conversion" : null,
+          !row.hasMapping ? "Missing package weight conversion" : null,
+          candidateFdcIds.length > 0
+            ? "Branded candidate needs matching package evidence"
+            : null,
+        ].filter((gap): gap is string => gap !== null),
+      };
+    });
+    ingredients.push({
+      ingredientId: parseShortcodeFor("ingredient", first.ingredientId),
+      ingredientRowId: first.ingredientRowId,
+      ingredientName: first.ingredientName,
+      products,
+      ...(products.some((entry) => entry.change || entry.requestPackageLabel)
+        ? await nutritionImpact(
+            db,
+            first.ingredientRowId,
+            group.map((row) => row.rowId),
+          )
+        : { recipes: [], portions: [] }),
+    });
+  }
+  const last = rows.at(-1);
+  return {
+    revision: await sha256Hex(JSON.stringify(ingredients)),
+    considered: rows.length,
+    ingredients,
+    nextBatch:
+      window.length > limit && last
+        ? {
+            priority: last.priority,
+            id: parseShortcodeFor("product", last.productId),
+            today,
+          }
+        : null,
+  };
+}
+
+/** Explicitly open optional reviews from one freshly read catalog page. */
+export async function stageNutritionCatalogPage(
+  db: Database,
+  usda: CatalogFoodLookup,
+  options: NonNullable<Parameters<typeof previewNutritionCatalogPage>[2]> & {
+    revision: string;
+  },
+) {
+  const page = await previewNutritionCatalogPage(db, usda, options);
+  if (page.revision !== options.revision)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Nutrition evidence changed. Preview the catalog page again.",
+    );
+  let staged = 0;
+  let labelQuestions = 0;
+  for (const group of page.ingredients) {
+    const products = group.products.flatMap((entry) => entry.change ?? []);
+    if (
+      products.length &&
+      (
+        await stageNutritionRepair(
+          db,
+          {
+            ingredientId: group.ingredientId,
+            products,
+          },
+          usda,
+        )
+      ).staged
+    )
+      staged++;
+    const keyFor = (id: string) => `nutrition-label-conflict:${id}`;
+    const existing = await existingNeedsYouDedupeKeys(
+      db,
+      group.products.map((entry) => keyFor(entry.id)),
+    );
+    for (const entry of group.products) {
+      const key = keyFor(entry.id);
+      if (existing.has(key)) {
+        if (!entry.candidateFdcIds.length)
+          await dismissNeedsYouByDedupeKey(db, key);
+        continue;
+      }
+      if (!entry.requestPackageLabel) continue;
+      const result = await upsertNeedsYouQuestion(db, {
+        clusterKey: `nutrition-label-conflict:${group.ingredientId}`,
+        dedupeKey: key,
+        kind: "triage_decision",
+        primaryEntity: "product",
+        primaryEntityId: entry.rowId,
+        primaryShortcode: entry.id,
+        secondaryEntity: "ingredient",
+        secondaryEntityId: group.ingredientRowId,
+        secondaryShortcode: group.ingredientId,
+        prompt: "Add the current package label for " + entry.name,
+        metadata: { candidateFdcIds: entry.candidateFdcIds },
+        actions: [
+          {
+            kind: "dismiss",
+            label: "Dismiss question",
+            id: "dismiss",
+            payload: {},
+          },
+        ],
+      });
+      if (result) labelQuestions++;
+    }
+  }
+  return {
+    considered: page.considered,
+    nextBatch: page.nextBatch,
+    staged,
+    labelQuestions,
+  };
 }

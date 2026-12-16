@@ -33,6 +33,9 @@ import {
   subscription,
 } from "~/contracts/define";
 import {
+  catalogPreview,
+  catalogProgress,
+  catalogRequest,
   nutritionRepair,
   repairSelection,
   repairPreview,
@@ -41,6 +44,34 @@ import {
 export const productContract = defineContract(
   "product",
   {
+    nutritionCatalogPreview: query({
+      exposure: "capability",
+      readPolicy: "strong",
+      description:
+        "Scan a batch of ingredient-linked products for nutrition and serving evidence without creating Work. Pass nextBatch as after until null. Keep batchSize and after unchanged to stage the reviewed batch.",
+      input: catalogRequest,
+      output: catalogPreview,
+      cache: {
+        tags: [
+          ["product"],
+          ["ingredient"],
+          ["meal"],
+          ["recipe"],
+          ["inventory"],
+        ],
+      },
+    }),
+    stageNutritionCatalog: mutation({
+      exposure: "capability",
+      description:
+        "Queue optional Work for one reviewed, unchanged catalog page. Never apply product changes.",
+      input: catalogRequest.extend({ revision: z.string().length(64) }),
+      output: catalogProgress.extend({
+        staged: z.number(),
+        labelQuestions: z.number(),
+      }),
+      invalidates: ["product", "problems"],
+    }),
     stageNutritionRepair: mutation({
       exposure: "capability",
       description:
@@ -63,7 +94,7 @@ export const productContract = defineContract(
       description:
         "Apply the selected products of a reviewed nutrition proposal.",
       input: repairSelection.extend({
-        selected: z.array(productShortcode).min(1).max(20),
+        selected: z.array(productShortcode).min(1),
         revision: z.string().length(64),
       }),
       output: z.object({ applied: z.number() }),

@@ -63,6 +63,11 @@ struct DiaryLogDraft: Identifiable, Hashable, Sendable {
         case ingredient(id: String)
         case manual(nutrients: [String: Double])
 
+        var usesConfirmedHistory: Bool {
+            if case .product = self { return true }
+            return false
+        }
+
         var historySubject: DiaryHistorySubjectInput? {
             switch self {
             case .product(let id): .product(.init(productId: ProductCode(rawValue: id)))
@@ -79,6 +84,7 @@ struct DiaryLogDraft: Identifiable, Hashable, Sendable {
     var amount: DiaryAmount?
     var isEstimate: Bool
     var fdcID: Int?
+    var portionDescription: String?
 
     var icon: CubbyIcon {
         switch source {
@@ -127,6 +133,7 @@ struct DiaryLogDraft: Identifiable, Hashable, Sendable {
         case .manual(let nutrients):
             if let fdcID {
                 body["fdcId"] = .number(Double(fdcID))
+                if let portionDescription { body["portionDescription"] = .string(portionDescription) }
                 break
             }
             body["name"] = .string(name)
@@ -188,7 +195,8 @@ struct DiaryLogDraft: Identifiable, Hashable, Sendable {
             self.init(
                 id: food.diaryKey(personID: personID), name: m.name, source: .manual(nutrients: m.nutrients),
                 personID: personID, amount: amount, isEstimate: m.isEstimate,
-                fdcID: (m.nutritionProvenance.valueIfPresent ?? nil)?.usda?.fdcId ?? m.usda?.food.fdcId)
+                fdcID: (m.nutritionProvenance.valueIfPresent ?? nil)?.usda?.fdcId ?? m.usda?.food.fdcId,
+                portionDescription: m.usda?.portionDescription)
         case .recipe, .unrecognized:
             return nil
         }
@@ -196,7 +204,7 @@ struct DiaryLogDraft: Identifiable, Hashable, Sendable {
 
     init(
         id: String, name: String, source: Source, personID: String, amount: DiaryAmount?,
-        isEstimate: Bool, fdcID: Int? = nil
+        isEstimate: Bool, fdcID: Int? = nil, portionDescription: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -205,6 +213,7 @@ struct DiaryLogDraft: Identifiable, Hashable, Sendable {
         self.amount = amount
         self.isEstimate = isEstimate
         self.fdcID = fdcID
+        self.portionDescription = portionDescription
     }
 }
 
@@ -229,7 +238,9 @@ struct DiaryFoodSuggestionItem: Identifiable, Hashable, Sendable {
 
     var detail: String {
         var parts: [String] = []
-        if let usualAmount { parts.append("Usually \(usualAmount.label)") }
+        if !draft.source.usesConfirmedHistory, let usualAmount {
+            parts.append("Usually \(usualAmount.label)")
+        }
         if timesInMealType > 1 {
             parts.append("\(timesInMealType)× here")
         } else if timesLogged > 1 {

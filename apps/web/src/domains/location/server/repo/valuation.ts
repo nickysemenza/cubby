@@ -18,13 +18,14 @@ import {
   type LocationValuation,
   type LocationValuationSummaryOut,
 } from "@cubby/schemas/location";
+import { round2 } from "@cubby/schemas/values/money";
 import { and, eq } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
 import {
+  inventoryValuationBasis,
   inventoryValuationGap,
   loadInventoryValuationFacts,
-  loadInventoryValuations,
   loadPublishedInventoryValuations,
 } from "~/domains/inventory/server/repo/valuation";
 import { rollupLocationValuations } from "~/domains/location/server/repo/location-valuation-rollup";
@@ -59,6 +60,8 @@ interface ValuationInventoryRow {
   id: InventoryId;
   locationId: LocationId;
   valuation: number | null;
+  valuationBasis?: ReturnType<typeof inventoryValuationBasis>["valuationBasis"];
+  replacementValue?: number | null;
   valuationGap?: ReturnType<typeof inventoryValuationGap>;
   /** Fixtures roll up apart from countable stock — the rollup splits on this. */
   placement: "stock" | "installed";
@@ -76,78 +79,32 @@ interface ValuationLocationRow {
   productPrice: number | null;
 }
 
-/**
- * Each location's direct valuation, exactly as the pure rollup defines it: the
- * sum of positive valuations of `stock`-placement entries at the location.
- * Deliberately mirrors `loadLocationValuationInputs`'s entries join, so the
- * list-page figure and the detail-page rollup count the same population.
- */
-const directValuationsByLocation = (
-  entries: readonly ValuationInventoryRow[],
-): Map<LocationId, number> => {
-  const direct = new Map<LocationId, number>();
-  for (const entry of entries) {
-    if (
-      entry.placement !== "stock" ||
-      entry.valuation === null ||
-      entry.valuation <= 0
-    )
-      continue;
-    direct.set(
-      entry.locationId,
-      (direct.get(entry.locationId) ?? 0) + entry.valuation,
-    );
-  }
-  return direct;
-};
-
-/** Top locations by direct value, for Home; computed, no tree or relation hydration. */
+/** Top locations by published direct stock value, for Home. */
 export const getLocationValuationSummary = async (
   db: Database,
 ): Promise<LocationValuationSummaryOut> => {
-  const client = unwrapDb(db);
-  // Home asks for direct stock value only, so it reads inventory once and
-  // skips the whole-tree inputs (every location's own product price, a second
-  // inventory join) that `loadLocationValuationInputs` exists for. Those extra
-  // serial round trips were most of this read's time on every Home load.
-  // An entry whose product is missing or deleted values at null either way.
-  const [stock, rows] = await Promise.all([
-    client
-      .select({
-        id: inventoryEntry.id,
-        productId: inventoryEntry.productId,
-        amountValue: inventoryEntry.amountValue,
-        amountUnit: inventoryEntry.amountUnit,
-        locationId: inventoryEntry.locationId,
-      })
-      .from(inventoryEntry)
-      .where(
-        and(notDeleted(inventoryEntry), eq(inventoryEntry.placement, "stock")),
-      ),
-    client
-      .select({
-        id: location.id,
-        shortcode: location.shortcode,
-        name: location.name,
-      })
-      .from(location)
-      .where(notDeleted(location)),
-  ]);
-  const valuations = await loadInventoryValuations(db, stock);
-  const direct = directValuationsByLocation(
-    stock.map((entry) => ({
-      ...entry,
-      placement: "stock" as const,
-      productName: "",
-      valuation: valuations.get(entry.id) ?? null,
-    })),
+  const rows = await unwrapDb(db)
+    .select({
+      id: location.id,
+      shortcode: location.shortcode,
+      name: location.name,
+    })
+    .from(location)
+    .where(notDeleted(location));
+  const rollups = await loadStoredLocationValuations(
+    db,
+    rows.map((row) => row.id),
   );
   const valued = rows
-    .map((row) => ({ ...row, value: direct.get(row.id) ?? 0 }))
-    .filter((row) => row.value > 0)
+    .flatMap((row) => {
+      const rollup = rollups.get(row.id);
+      return rollup && rollup.direct.priced > 0
+        ? [{ ...row, value: rollup.directValuation }]
+        : [];
+    })
     .sort((a, b) => b.value - a.value || a.name.localeCompare(b.name));
   return {
-    total: valued.reduce((sum, row) => sum + row.value, 0),
+    total: round2(valued.reduce((sum, row) => sum + row.value, 0)),
     locations: valued.slice(0, 5).map((row) => ({
       id: parseShortcodeFor("location", row.shortcode),
       name: row.name,
@@ -178,6 +135,8 @@ const loadLocationValuationInputs = async (
         productId: inventoryEntry.productId,
         amountValue: inventoryEntry.amountValue,
         amountUnit: inventoryEntry.amountUnit,
+        sourceExpenseId: inventoryEntry.sourceExpenseId,
+        sourcePurchaseId: inventoryEntry.sourcePurchaseId,
         locationId: inventoryEntry.locationId,
         placement: inventoryEntry.placement,
         productName: product.name,
@@ -203,6 +162,7 @@ const loadLocationValuationInputs = async (
         placement,
         productName,
         valuation,
+        ...inventoryValuationBasis(facts?.evidence),
         valuationGap:
           valuation === null
             ? inventoryValuationGap(facts?.evidence)
@@ -255,7 +215,7 @@ const loadLocationValuationInputs = async (
 export const computeLocationValuations = async (
   db: Database | DrizzleTransaction,
   usePublishedInventory = false,
-): Promise<Map<LocationId, LocationValuation>> => {
+) => {
   const { entries, locations } = await loadLocationValuationInputs(
     db,
     usePublishedInventory,
