@@ -84,6 +84,10 @@ const sourceFiles = (directory: string): string[] =>
     const path = join(directory, entry.name);
     if (entry.name.startsWith(".lint-fixture-")) return [];
     if (entry.isDirectory()) return sourceFiles(path);
+    // Component declarations are rejected by domain-layers. They are not
+    // inputs of the cached contract snapshot.
+    if (/^(?:domains\/[^/]+\/)?ui\/.*\.tsx$/u.test(relative(SOURCE_ROOT, path)))
+      return [];
     return /\.[jt]sx?$/u.test(entry.name) &&
       !/\.(?:test|spec)\./u.test(entry.name)
       ? [path]

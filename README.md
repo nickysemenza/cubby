@@ -191,12 +191,16 @@ flowchart LR
 Architecture and workflow guides cover [Cloudflare platform architecture](docs/guide/cloudflare-platform.md), [evidence intake](docs/guide/import-journey.md#evidence-intake), [Needs you questions](docs/guide/work-queue.md#needs-you-questions-needsyouquestion), [CronGate and background jobs](docs/guide/work-queue.md#crongate-direct-domain-reconciliation-and-background-jobs), [Work queue routing](docs/guide/work-queue.md#choose-the-executor), [Connect Calendar](docs/guide/caldav.md), and [Burn-down workflow](docs/guide/burn-down.md).
 
 ```sh
-pnpm install
+pnpm install     # install dependencies and Git hooks
 pnpm dev        # local workerd + PostgreSQL with synthetic data
 pnpm check      # generate, types, lint, format, knip
 pnpm test       # fast web and Chrome tests
 pnpm build      # restore or build the same Worker and sourcemaps used by deploy
 ```
+
+Build, test and development commands prepare their generated inputs. Run
+`pnpm generate` to refresh the editor after a fresh install or a schema edit.
+Repository commands live in `tools/`. Client-specific tooling lives with its app.
 
 For a focused run, use Vite+ directly from the repository root.
 

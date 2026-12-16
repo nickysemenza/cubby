@@ -154,16 +154,16 @@ const capture = (program: string, arguments_: readonly string[]): string =>
 // separate entry that the next mac/sim/ios launch cannot reuse. Run
 // build-rust.sh directly for one-slice iteration.
 const ensureFfi = () =>
-  run("node", [join(ROOT, "scripts/ensure.ts"), "apple-ffi"]);
+  run("node", [join(ROOT, "tools/ensure.ts"), "apple-ffi"]);
 
 const ensureGenerate = () => {
-  run("node", [join(ROOT, "scripts/ensure.ts"), "generate"]);
+  run("node", [join(ROOT, "tools/ensure.ts"), "generate"]);
   // Tell Xcode's scheme pre-action that this invocation already ran codegen.
   process.env.CUBBY_GENERATE_DONE = "1";
 };
 
 const ensureSafariExtension = () =>
-  run("node", [join(ROOT, "scripts/ensure.ts"), "safari-extension"]);
+  run("node", [join(ROOT, "tools/ensure.ts"), "safari-extension"]);
 
 // `--use-cache` regenerates only when the spec or its tracked file set
 // changed (or the gitignored project is missing), so a project.yml edit takes

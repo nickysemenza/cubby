@@ -77,7 +77,10 @@ jobs:
               - 'apps/chrome/scripts/build.ts'
               - 'apps/chrome/src/**'
               - 'apps/web/public/favicon.svg'
-              - 'packages/schemas/src/{browser-evidence,identifier-fields}.ts'
+              - 'packages/schemas/src/{browser-evidence,browser-repair,identifier-fields}.ts'
+              - 'packages/design-tokens/{brand,orchard}.css'
+              - 'packages/wasm/**'
+              - 'crates/cubby-capture/**'
               - 'packages/schemas/src/values/browser-domains.ts'
               - 'packages/schemas/src/values/browser-capture.ts'
               - 'packages/schemas/src/values/sha256.ts'
@@ -103,7 +106,9 @@ jobs:
               - 'packages/schemas/src/values/browser-domains.ts'
               - 'packages/schemas/src/values/browser-capture.ts'
               - 'packages/schemas/src/values/sha256.ts'
-              - 'packages/design-tokens/brand.css'
+              - 'packages/design-tokens/{brand,orchard}.css'
+              - 'packages/schemas/src/identifier-fields.ts'
+              - 'packages/wasm/**'
               - '.github/workflows/ci.yaml'
             purchase:
               - 'apps/web/src/domains/purchase-import/server/**'
@@ -122,7 +127,6 @@ jobs:
         with:
           workspace-filter: "cubby @cubby/chrome..."
           wasm: toolchain
-          install-mode: defer-generation
       - name: Generate Apple inputs
         id: generated
         if: *run-apple
@@ -153,7 +157,6 @@ jobs:
         uses: ./.github/actions/setup-node-with-deps
         with:
           wasm: toolchain
-          install-mode: defer-generation
       # Nx runs independent checks after failures and shares prerequisites.
       - name: Validate workspace
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
@@ -242,7 +245,6 @@ jobs:
         uses: ./.github/actions/setup-node-with-deps
         with:
           wasm: toolchain
-          install-mode: defer-generation
       # Native Vitest sharding can assign Chromium tests to any runner.
       - name: Setup Chromium
         uses: ./.github/actions/setup-playwright
@@ -299,7 +301,6 @@ jobs:
       - uses: ./.github/actions/setup-node-with-deps
         with:
           wasm: restore
-          install-mode: defer-generation
       # The headless shell used in web shards cannot load extensions.
       - run: pnpm --dir apps/chrome test:ci
 
@@ -419,7 +420,7 @@ jobs:
       # generated contracts are never loaded.
       - uses: ./.github/actions/setup-node-with-deps
         with:
-          install-mode: ignore-scripts
+          ignore-scripts: "true"
           workspace-filter: "@cubby/web..."
       - name: Download Vitest blobs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -513,7 +514,6 @@ jobs:
       - uses: ./.github/actions/setup-node-with-deps
         with:
           wasm: toolchain
-          install-mode: defer-generation
       - uses: ./.github/actions/setup-playwright
       - name: Run Playwright purchase import tests
         run: pnpm exec nx run @cubby/web:e2e-purchase-import --outputStyle=stream

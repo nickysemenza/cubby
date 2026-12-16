@@ -103,7 +103,7 @@
         "^default",
         // Browser specs and their support never reach the bundle.
         "!{projectRoot}/tests/**/*",
-        "{workspaceRoot}/scripts/**",
+        "{workspaceRoot}/tools/**",
         "{workspaceRoot}/packages/**",
         "{workspaceRoot}/*.{json,jsonc,yaml,yml,toml,lock}",
         "{workspaceRoot}/.npmrc",

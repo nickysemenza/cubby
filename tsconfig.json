@@ -24,7 +24,8 @@
     "noEmit": true
   },
   "include": [
-    "scripts/**/*.ts",
+    "tools/*.ts",
+    "tools/lib/**/*.ts",
     "tools/oxlint/**/*.test.ts",
     "apps/apple/tooling/**/*.ts",
     "apps/web/tooling/dev-services/**/*.ts",

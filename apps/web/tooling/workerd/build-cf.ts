@@ -132,7 +132,7 @@ async function buildCloudflare() {
     process.env.NX_TASK_TARGET_PROJECT === undefined &&
     process.env.CUBBY_VITE_ENSURED === undefined
   ) {
-    run(process.execPath, ["../../scripts/ensure.ts", "web"]);
+    run(process.execPath, ["../../tools/ensure.ts", "web"]);
     process.env.CUBBY_VITE_ENSURED = "1";
   }
   rmSync(path.join(webRoot, ".cloudflare/output"), {

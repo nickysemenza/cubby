@@ -22,6 +22,7 @@ import {
   newerRunThatBegan,
   readCheckpoint,
   refuseUnsafeRun,
+  versionAtCommit,
   type Checkpoint,
   type GitHub,
 } from "./apple-release.ts";
@@ -95,6 +96,26 @@ const withRepository = (
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 };
+
+test("a version module move alone does not change the TestFlight minimum", () => {
+  withRepository((root, _, git) => {
+    for (const file of ["previous.ts", "current.ts"]) {
+      writeFileSync(
+        path.join(root, "package.json"),
+        JSON.stringify({ exports: { "./native/client-version": "./" + file } }),
+      );
+      writeFileSync(
+        path.join(root, file),
+        'export const APPLE_CLIENT_MINIMUM_VERSION = "3.1.0";\n',
+      );
+      git("add", ".");
+      git("commit", "-qm", file);
+      git("rm", "-q", file);
+    }
+    assert.equal(versionAtCommit(root, git("rev-parse", "HEAD^")), "3.1.0");
+    assert.equal(versionAtCommit(root, git("rev-parse", "HEAD")), "3.1.0");
+  });
+});
 
 test("release tooling loads with native Node TypeScript before dependency installation", () => {
   const root = mkdtempSync(

@@ -9,7 +9,7 @@
       "entry": [
         "neon.ts!",
         // Invoked by .vite-hooks/commit-msg and .vite-hooks/pre-push.
-        "scripts/check-public-shortcodes.ts"
+        "tools/check-public-shortcodes.ts"
       ],
       "project": [
         "**/*.{ts,mts,js,mjs}",
@@ -18,9 +18,7 @@
       "ignoreDependencies": [
         // The `neon-env` CLI, run by hand; nothing in the repo invokes it.
         "@neon/env",
-        // Native-only installs skip apps/web/node_modules, yet the root
-        // postinstall still runs the web generator, which resolves these
-        // through the root.
+        // Filtered Apple builds run the web generator without apps/web/node_modules.
         "@faker-js/faker",
         "@phosphor-icons/react",
         "cf",
@@ -45,6 +43,8 @@
         "src/lib/sentry-cf-shim.ts!",
         // Type-only port existence checks; nothing imports them by design.
         "src/entity/generated/entity-port-checks.gen.ts!",
+        // One generated leaf per web glyph. Consumers import only what they render.
+        "src/ui/icons/*.gen.ts!",
         "src/server/generated/entity-port-checks.gen.ts!",
         // Read only through `import()` types in worker-environment.d.ts.
         "src/server/worker-bindings.ts!",

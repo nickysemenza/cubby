@@ -9,9 +9,9 @@ export function checkApple(root: string, scope = "all") {
     run("pnpm", ["exec", "nx", "run", "apple:lint"]);
   if (scope === "lint") return;
 
-  run(process.execPath, ["scripts/ensure.ts", "generate"]);
-  run(process.execPath, ["scripts/ensure.ts", "apple-ffi"]);
-  run(process.execPath, ["scripts/ensure.ts", "safari-extension"]);
+  run(process.execPath, ["tools/ensure.ts", "generate"]);
+  run(process.execPath, ["tools/ensure.ts", "apple-ffi"]);
+  run(process.execPath, ["tools/ensure.ts", "safari-extension"]);
   run("pnpm", [
     "exec",
     "nx",

@@ -1,6 +1,4 @@
-import { readdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { resolve } from "node:path";
 import { ENTITY_KEYS } from "@cubby/schemas/values/entity-identities";
 import {
   ICONS,
@@ -13,7 +11,7 @@ import { generatedHeader } from "./artifacts.ts";
 import type { EntityArtifacts } from "./entities/declarations.ts";
 
 /**
- * Renders `packages/schemas/src/values/icons.ts` into one web module per used icon
+ * Renders `packages/schemas/src/values/icons.ts` into one module per web glyph
  * (`apps/web/src/ui/icons/<kebab-name>.gen.ts`) and the Swift `CubbyIcon`
  * enum. One module per icon keeps Phosphor's per-icon chunking: a barrel
  * would pull every glyph into each importer's dev graph.
@@ -179,38 +177,6 @@ const docComment = (spec: IconSpec) =>
     .filter(Boolean)
     .join(" · ");
 
-const SOURCE_ROOTS = ["apps/web/src", "apps/web/tooling"];
-const ICON_IMPORT = /ui\/icons\/([a-z0-9-]+)\.gen["']/gu;
-
-/** Icon module names the web source imports. */
-const importedIconModules = async (root: string): Promise<Set<string>> => {
-  const used = new Set<string>();
-  for (const sourceRoot of SOURCE_ROOTS) {
-    const files = await readdir(resolve(root, sourceRoot), {
-      recursive: true,
-    });
-    await Promise.all(
-      files
-        .filter(
-          (file) =>
-            /\.(ts|tsx)$/u.test(file) &&
-            !file.includes("node_modules") &&
-            !file.endsWith(".gen.ts"),
-        )
-        .map(async (file) => {
-          const source = await readFile(
-            resolve(root, sourceRoot, file),
-            "utf8",
-          );
-          if (!source.includes("ui/icons/")) return;
-          for (const match of source.matchAll(ICON_IMPORT))
-            used.add(match[1] as string);
-        }),
-    );
-  }
-  return used;
-};
-
 const swiftCase = (name: string) =>
   ["default", "repeat", "return", "switch", "case", "in", "is", "as"].includes(
     name,
@@ -244,30 +210,14 @@ ${apple.map(([name, spec]) => `        case .${swiftCase(name)}: ${JSON.stringif
   };
 };
 
-export const renderIconArtifacts = async (
-  root: string,
-): Promise<EntityArtifacts[]> => {
+export const renderIconArtifacts = (): EntityArtifacts[] => {
   validateIconRegistry();
-  const used = await importedIconModules(root);
-  const byModule = new Map(
-    entries.map(([name, spec]) => [
-      iconModuleName(name),
-      [name, spec] as const,
-    ]),
-  );
-  const unknown = [...used].filter((module) => !byModule.has(module)).sort();
-  if (unknown.length > 0)
-    throw new Error(
-      `Web source imports icon modules with no registry entry (packages/schemas/src/values/icons.ts): ${unknown.join(", ")}`,
-    );
+  // Emit the registry deterministically. TypeScript checks each import, and
+  // only modules the app actually imports reach the browser bundle.
   const web: EntityArtifacts[] = [];
-  for (const module of [...used].sort()) {
-    // SAFETY: unknown modules were rejected above.
-    const [name, spec] = byModule.get(module)!;
-    if (spec.phosphor === undefined)
-      throw new Error(
-        `Web source imports ~/ui/icons/${module}.gen, but icon ${name} has no phosphor glyph`,
-      );
+  for (const [name, spec] of entries) {
+    if (spec.phosphor === undefined) continue;
+    const module = iconModuleName(name);
     web.push({
       relativePath: `${WEB_ICON_DIRECTORY}/${module}.gen.ts`,
       source:

@@ -96,9 +96,9 @@ jobs:
               - "crates/cookbook-wasm/**"
               - "Cargo.{toml,lock}"
               - "packages/design-tokens/**"
-              - "scripts/design-tokens.ts"
+              - "tools/design-tokens.ts"
               - "packages/schemas/src/values/apple-*.ts"
-              - "packages/schemas/src/{browser-evidence,identifier-fields}.ts"
+              - "packages/schemas/src/{browser-evidence,browser-repair,identifier-fields}.ts"
               - "packages/schemas/src/values/browser-domains.ts"
               - "packages/schemas/src/values/browser-capture.ts"
               - "packages/schemas/src/values/sha256.ts"
@@ -135,7 +135,6 @@ jobs:
         with:
           workspace-filter: "cubby @cubby/chrome..."
           wasm: restore
-          install-mode: defer-generation
       - name: Generate Apple inputs
         if: steps.preflight.outputs.needs_generate == 'true'
         run: pnpm generate

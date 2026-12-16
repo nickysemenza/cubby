@@ -1,6 +1,6 @@
 import { shopTestUpstream } from "./tooling/workerd/shop-test-upstream.ts";
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { ICONS, type IconSpec } from "@cubby/schemas/values/icons";
 import { join } from "node:path";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import tailwindcss from "@tailwindcss/vite";
@@ -22,7 +22,7 @@ if (
   process.env.NX_TASK_TARGET_PROJECT === undefined
 ) {
   try {
-    execFileSync(process.execPath, ["../../scripts/ensure.ts", "web"], {
+    execFileSync(process.execPath, ["../../tools/ensure.ts", "web"], {
       cwd: import.meta.dirname,
       stdio: "inherit",
     });
@@ -173,19 +173,9 @@ function explicitlySelectsProject(name: string): boolean {
 
 // One required owner per migrated capability; other previews remain opt-in.
 
-/**
- * The Phosphor leaves the generated icon modules (`src/ui/icons/*.gen.ts`)
- * import, so browser tests prebundle every icon a lazy feature can reach.
- */
-const iconDirectory = join(import.meta.dirname, "src/ui/icons");
-const iconDependencies = (
-  existsSync(iconDirectory) ? readdirSync(iconDirectory) : []
-).flatMap((file) =>
-  file.endsWith(".gen.ts")
-    ? (readFileSync(join(iconDirectory, file), "utf8").match(
-        /@phosphor-icons\/react\/dist\/csr\/\w+/gu,
-      ) ?? [])
-    : [],
+// Prebundle the same glyphs as the generator without rereading its output.
+const iconDependencies = Object.values(ICONS).flatMap((spec: IconSpec) =>
+  spec.phosphor ? [`@phosphor-icons/react/dist/csr/${spec.phosphor}`] : [],
 );
 
 const requiredCapabilityTests = [
@@ -476,8 +466,7 @@ export default defineConfig({
             name: "scripts",
             root: join(import.meta.dirname, "../.."),
             include: [
-              "scripts/**/*.test.ts",
-              "tools/oxlint/**/*.test.ts",
+              "tools/**/*.test.ts",
               "apps/web/generator/**/*.test.ts",
               "apps/web/tooling/**/*.test.ts",
               "apps/apple/tooling/**/*.test.ts",

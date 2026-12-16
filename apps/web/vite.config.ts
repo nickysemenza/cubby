@@ -635,7 +635,7 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
           ) {
             execFileSync(
               process.execPath,
-              ["../../scripts/ensure.ts", "generate"],
+              ["../../tools/ensure.ts", "generate"],
               {
                 cwd: import.meta.dirname,
                 stdio: "inherit",

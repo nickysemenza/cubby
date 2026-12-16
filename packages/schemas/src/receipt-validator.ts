@@ -2,10 +2,8 @@
  * Whether a read retailer receipt may be recorded, and the printed amounts it
  * is read from.
  *
- * One plain module for both hosts: the Chrome extension's service worker
- * copies this file into its unbundled build (`apps/chrome/scripts/build.ts`),
- * and the Worker imports it as `@cubby/schemas/receipt-validator`. It imports
- * nothing, so the extension never loads `zod`.
+ * The Worker validates the receipt after the extension submits its evidence.
+ * Keep the arithmetic independent of the transport schema.
  *
  * Money is exact whole cents throughout. A payload carries dollars as JSON
  * numbers; an amount is accepted only when its exact decimal spelling resolves

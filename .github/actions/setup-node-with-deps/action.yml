@@ -9,12 +9,10 @@ inputs:
       and restore `wasm` inside its own dependency graph. "false" skips both.
     required: false
     default: "false"
-  install-mode:
-    description: >-
-      normal runs all install scripts, defer-generation leaves generation to
-      the Nx graph, and ignore-scripts skips all lifecycle scripts.
+  ignore-scripts:
+    description: Skip dependency lifecycle scripts.
     required: false
-    default: normal
+    default: "false"
   workspace-filter:
     description: "Optional space-separated pnpm workspace filters for a narrower install"
     required: false
@@ -63,15 +61,12 @@ runs:
     - name: Install dependencies
       env:
         WORKSPACE_FILTER: ${{ inputs.workspace-filter }}
-        INSTALL_MODE: ${{ inputs.install-mode }}
+        IGNORE_SCRIPTS: ${{ inputs.ignore-scripts }}
       run: |
         install_args=(--frozen-lockfile --prefer-offline)
-        case "$INSTALL_MODE" in
-          normal) ;;
-          defer-generation) export CUBBY_SKIP_POSTINSTALL_GENERATE=1 ;;
-          ignore-scripts) install_args+=(--ignore-scripts) ;;
-          *) echo "::error::Unknown install mode $INSTALL_MODE"; exit 1 ;;
-        esac
+        if [[ "$IGNORE_SCRIPTS" == "true" ]]; then
+          install_args+=(--ignore-scripts)
+        fi
         if [[ -n "$WORKSPACE_FILTER" ]]; then
           read -r -a workspace_filters <<< "$WORKSPACE_FILTER"
           for workspace_filter in "${workspace_filters[@]}"; do
@@ -88,7 +83,7 @@ runs:
 
     # The Nx `wasm` target's key fingerprints the local crates and wasm-pack,
     # so a pass from any runner or Mac in the shared Nx cache restores
-    # packages/wasm; a miss builds it here (scripts/ensure.ts wasm --build).
+    # packages/wasm; a miss builds it here (tools/ensure.ts wasm --build).
     - name: Install wasm-pack
       if: inputs.wasm == 'restore' || inputs.wasm == 'toolchain'
       uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11

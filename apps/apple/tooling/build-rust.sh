@@ -5,7 +5,7 @@
 # but required on disk for SPM's `binaryTarget(path:)`) and the committed
 # `cubby_ffi.swift` shim.
 #
-# This script is the builder only. `scripts/ensure.ts apple-ffi` is the entry
+# This script is the builder only. `tools/ensure.ts apple-ffi` is the entry
 # point: it keys an Nx-cached target (project.json `apple-ffi`) on the Rust
 # content fingerprint, so an unchanged tree — including a fresh worktree —
 # restores the xcframework and shim instead of running this. There is
@@ -30,7 +30,7 @@
 #
 # CUBBY_UNIFFI_BINDGEN, when set, is where the uniffi-bindgen executable lives:
 # an existing file there is run as is (CI restores it from a cache keyed on
-# `scripts/ensure.ts apple-ffi --bindgen-fingerprint`); otherwise the freshly
+# `tools/ensure.ts apple-ffi --bindgen-fingerprint`); otherwise the freshly
 # built tool is copied there. Unset, the tool comes from the Cargo target dir.
 #
 # Bindgen always runs from a host (macOS, no --target) build regardless of
