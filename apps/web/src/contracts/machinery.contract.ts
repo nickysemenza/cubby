@@ -86,10 +86,11 @@ export const machineryContract = defineContract(
       native: true,
       exposure: "capability",
       description:
-        "Open Needs you questions in two bands: urgency alert (real-world anomalies that drive badges, acknowledged with acknowledge_alert) and missing_fact (one fact automation could not find, named in missingFact, quiet). Kinds: account mappings, duplicate or conflicting records, purchaser choices, triage decisions (how to classify a held statement row), and world anomalies. Without clusterKey, read one representative question per cluster, alert clusters first then oldest first, with exact per-cluster counts; alertCount and missingFactCount always count every open question. Pass urgency to read one band. With clusterKey, page that cluster's questions. A duplicate or conflict card is one per record: a single compared record is secondaryRef, several are candidateRefs. aiSuggestion names a recommended action id with confidence and rationale. Answer with decide using a question id and one of its action ids.",
+        "Open Needs you questions in two bands: urgency alert (real-world anomalies that drive badges, acknowledged with acknowledge_alert) and missing_fact (one fact automation could not find, named in missingFact, quiet). Kinds: account mappings, duplicate or conflicting records, purchaser choices, triage decisions (how to classify a held statement row), and world anomalies. Pass questionId for one open, visible question. Without clusterKey, read one representative question per cluster, alert clusters first then oldest first, with exact per-cluster counts; alertCount and missingFactCount always count every open question. Pass urgency to read one band. With clusterKey, page that cluster's questions. A duplicate or conflict card is one per record: a single compared record is secondaryRef, several are candidateRefs. aiSuggestion names a recommended action id with confidence and rationale. Answer with decide using a question id and one of its action ids.",
       input: z.strictObject({
         limit: z.number().int().min(1).max(100).optional(),
         offset: z.number().int().nonnegative().optional(),
+        questionId: z.uuid().optional(),
         clusterKey: z.string().min(1).optional(),
         urgency: needsYouUrgencySchema.optional(),
         summary: z.literal(true).optional(),

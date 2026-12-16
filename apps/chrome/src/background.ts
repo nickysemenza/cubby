@@ -194,6 +194,9 @@ async function refreshConfig(): Promise<boolean> {
   const sync = await syncConfig(connection, { force: true });
   if (sync.status !== "ok") return false;
   await sendHeartbeat(connection);
+  const state = await readState();
+  if (!isQuietHoursNow(state.config?.config.quietHours))
+    void runAgentCommands().catch(() => {});
   return true;
 }
 

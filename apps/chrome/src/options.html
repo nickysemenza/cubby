@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="light">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -64,32 +64,24 @@
         <p id="update-banner-msg" class="muted" role="status" hidden></p>
       </div>
 
-      <section id="search-section" aria-label="Search Cubby" hidden>
-        <div class="search-wrap">
-          <input
-            id="cubby-search"
-            type="search"
-            autocomplete="off"
-            spellcheck="false"
-            placeholder="Search products, recipes, orders, projects…"
-            aria-label="Search Cubby"
-          />
-          <kbd class="kbd" aria-hidden="true">⌘⇧Y</kbd>
-        </div>
-        <ul id="search-results" class="search-results" hidden></ul>
-      </section>
+      <nav id="panel-nav" class="panel-nav" aria-label="Cubby companion" hidden>
+        <a id="panel-page-link" href="#current">This page</a>
+        <a href="#history">Recent activity</a>
+        <a id="panel-work" target="_blank" rel="noreferrer">All work ↗</a>
+      </nav>
 
-      <section id="active-run-section" aria-label="Active investigation" hidden>
-        <div id="active-run" class="card run-card"></div>
-      </section>
-
-      <section id="current" aria-labelledby="current-heading" hidden>
-        <h2 id="current-heading" class="sr-only">Current page</h2>
+      <section
+        id="current"
+        tabindex="-1"
+        aria-labelledby="current-heading"
+        hidden
+      >
+        <h2 id="current-heading" class="section-heading">This page</h2>
         <div id="page-shell" class="card page-shell">
           <div id="page-header" class="page-header" hidden>
             <span id="clip-image-slot" class="thumb-slot"></span>
             <div class="page-identity">
-              <strong id="clip-title" class="page-title"></strong>
+              <h3 id="clip-title" class="page-title"></h3>
               <div class="page-meta-row">
                 <span id="clip-kind" class="pill"></span>
                 <span id="page-store" class="page-store"></span>
@@ -97,10 +89,7 @@
             </div>
           </div>
 
-          <div id="context-loading" class="context-loading" hidden>
-            Checking Cubby memory…
-          </div>
-
+          <p id="page-state" class="page-state" role="status" hidden></p>
           <div id="memory" hidden></div>
           <p id="result" role="status"></p>
 
@@ -123,6 +112,8 @@
             </label>
             <div class="actions">
               <button id="clip-save" type="button"></button>
+            </div>
+            <div id="clip-pi" hidden>
               <button
                 id="clip-investigate"
                 class="secondary"
@@ -213,18 +204,53 @@
         <div id="similar" class="card" hidden></div>
       </section>
 
-      <section id="access" aria-labelledby="access-heading" hidden>
-        <h2 id="access-heading">Chrome access</h2>
-        <ul id="access-list" class="card-list"></ul>
+      <div id="popup-activity" class="popup-activity" hidden>
+        <p id="latest-activity"></p>
+        <button id="open-panel" class="secondary" type="button" hidden>
+          Open panel
+        </button>
+      </div>
+      <p id="panel-open-message" class="muted" role="status"></p>
+
+      <section id="active-run-section" aria-labelledby="case-heading" hidden>
+        <h2 id="case-heading" class="section-heading">Pi case</h2>
+        <div id="active-run" class="card run-card"></div>
       </section>
 
-      <section id="history" aria-labelledby="history-heading" hidden>
+      <section
+        id="history"
+        tabindex="-1"
+        aria-labelledby="history-heading"
+        hidden
+      >
         <details id="history-drawer">
           <summary id="history-heading">
             Recent activity <span id="history-count" class="count-chip">0</span>
           </summary>
           <ol id="captures" class="order-list"></ol>
-          <p id="captures-empty">Nothing captured yet.</p>
+          <p id="captures-empty">No browser activity yet.</p>
+        </details>
+      </section>
+
+      <section id="search-section" aria-label="Search Cubby" hidden>
+        <div class="search-wrap">
+          <input
+            id="cubby-search"
+            type="search"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Search products, recipes, orders, projects…"
+            aria-label="Search Cubby"
+          />
+          <kbd class="kbd" aria-hidden="true">⌘⇧Y</kbd>
+        </div>
+        <ul id="search-results" class="search-results" hidden></ul>
+      </section>
+
+      <section id="access" aria-labelledby="access-heading" hidden>
+        <details open>
+          <summary id="access-heading">Chrome access</summary>
+          <ul id="access-list" class="card-list"></ul>
         </details>
       </section>
 
@@ -258,6 +284,38 @@
       <details id="settings" hidden>
         <summary>Capture settings</summary>
         <ul id="permission-settings">
+          <li id="amazon-profile" hidden>
+            <strong>Amazon orders</strong>
+            <p class="muted">
+              Check incomplete purchases in inactive tabs using the signed-in
+              account on www.amazon.com.
+            </p>
+            <button id="amazon-toggle" type="button" class="secondary">
+              Use this account
+            </button>
+            <span id="amazon-message" role="status"></span>
+          </li>
+          <li id="ebay-profile" hidden>
+            <strong>eBay orders</strong>
+            <p class="muted">
+              Check incomplete purchases in inactive tabs using the signed-in
+              account on www.ebay.com.
+            </p>
+            <button id="ebay-toggle" type="button" class="secondary">
+              Use this account
+            </button>
+            <span id="ebay-message" role="status"></span>
+          </li>
+          <li id="tracking-sites" hidden>
+            <strong>Check incoming packages</strong>
+            <p class="muted">
+              Open tracking pages in inactive tabs on this browser. Stop at
+              sign-in or a challenge.
+            </p>
+            <label><input type="checkbox" value="ups" /> UPS</label>
+            <label><input type="checkbox" value="usps" /> USPS</label>
+            <label><input type="checkbox" value="fedex" /> FedEx</label>
+          </li>
           <li id="updater-check-row" class="updater-row" hidden>
             <div class="updater-check-controls">
               <button id="updater-check" class="secondary" type="button">

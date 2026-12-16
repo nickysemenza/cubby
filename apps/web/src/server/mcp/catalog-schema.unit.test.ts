@@ -605,6 +605,7 @@ describe("MCP catalog schemas", () => {
       "machinery_read.background_work.itemId",
       // A Needs you question has no shortcode; decide takes its row id and
       // one of its offered action ids, both read from machinery_read.needs_you.
+      "machinery_read.needs_you.questionId",
       "machinery.decide.questionId",
       "machinery.decide.actionId",
       "machinery.decide_cluster.actionId",

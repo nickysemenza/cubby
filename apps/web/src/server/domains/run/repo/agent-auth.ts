@@ -146,9 +146,10 @@ export async function findActivePurchaseAgentGrant(
   database: Database,
   userId: string,
   grantId?: string,
+  options?: { lock?: boolean },
 ) {
   const now = new Date();
-  const [grant] = await getDb(database)
+  const query = getDb(database)
     .select({
       id: oauthRefreshToken.id,
       expiresAt: oauthRefreshToken.expiresAt,
@@ -176,6 +177,7 @@ export async function findActivePurchaseAgentGrant(
     )
     .orderBy(desc(oauthRefreshToken.createdAt))
     .limit(1);
+  const [grant] = await (options?.lock ? query.for("share") : query);
   return grant ?? null;
 }
 

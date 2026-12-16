@@ -16,7 +16,11 @@ Two decisions require the member's instruction:
 
 Model spend needs no approval. Asks run the
 [funding ladder](0027-tier-routed-models-on-a-funding-first-ladder.md).
-Metered reads and paid web search require a Member session.
+A Member session authorizes discretionary research. A bounded product
+research Run can use the same funding ladder when the target, purpose and
+source are authorized. It checks the current grant before returning evidence.
+The search receives only the registered barcode and a fixed public question.
+See [session authority](../guide/work-queue.md#session-authority).
 
 ## Who starts work
 

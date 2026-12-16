@@ -12,6 +12,8 @@ import {
   type BrowserRepairProposalStatus,
   type PurchaseRepairMode,
 } from "@cubby/schemas/browser-repair";
+import { productResearchResult } from "@cubby/schemas/purchase-agent-services";
+import { productResearchFocus } from "@cubby/schemas/purchase-agent-services";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import {
@@ -27,6 +29,7 @@ import {
 import { z } from "zod";
 
 import type { RunServices } from "./environment";
+import { researchPublicProduct } from "./product-research";
 
 // ---- Durable Pi Signals --------------------------------------------------
 
@@ -656,6 +659,57 @@ const applyRepairSchema = z.toJSONSchema(
 );
 
 // ---- Extension builder ---------------------------------------------------
+
+const researchProductInput = z.strictObject({ focus: productResearchFocus });
+
+function productResearchTool(
+  services: () => RunServices,
+  generationFor: (
+    api: ToolExecutionApi,
+    context: Context,
+  ) => Promise<string | undefined>,
+  ask: Parameters<typeof researchPublicProduct>[2],
+) {
+  return defineTool({
+    name: "research_public_product",
+    description:
+      "Look for the target Product's exact registered barcode on the public web. Choose listing or specifications. Returns verified preview evidence or the remaining gap.",
+    parameters: z.toJSONSchema(researchProductInput),
+    replay: "safe",
+    execute: async (args, api, context) => {
+      const research = services().productResearch;
+      const generation = await generationFor(api, context);
+      if (!research || !generation)
+        return jsonResult({ status: "unverified", reason: "stale_target" });
+      const { focus } = researchProductInput.parse(args);
+      return jsonResult(
+        productResearchResult.parse(
+          await researchPublicProduct(
+            research,
+            { callId: api.callId, generation, focus },
+            ask,
+          ),
+        ),
+      );
+    },
+  });
+}
+
+export function publicProductResearchExtension(input: {
+  services: () => RunServices;
+  ask: Parameters<typeof researchPublicProduct>[2];
+  generationFor: (
+    api: ToolExecutionApi,
+    context: Context,
+  ) => Promise<string | undefined>;
+}): Extension {
+  return defineExtension({
+    name: "cubby.public_product_research",
+    tools: [
+      productResearchTool(input.services, input.generationFor, input.ask),
+    ],
+  });
+}
 
 export function browserRepairExtension(input: {
   services: () => RunServices;

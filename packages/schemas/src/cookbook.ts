@@ -159,7 +159,7 @@ const cookbookSectionSchema = passthrough({
   steps: z.array(cookbookStepSchema),
 });
 
-// Mirrors the Rust `recipe_types::RecipeTimes` JSON (snake_case, strings and
+// Mirrors the Rust `recipe::RecipeTimes` JSON (snake_case, strings and
 // minute counts carried independently — see `import-recipe.ts`).
 const cookbookTimes = passthrough({
   active: z.string().nullable().optional(),

@@ -1,4 +1,5 @@
 import {
+  type GetNextPageParamFunction,
   hashKey,
   type InfiniteData,
   infiniteQueryOptions,
@@ -241,9 +242,10 @@ export type QueryDescriptor<
         input: z.input<Input>,
         pageParam: z.output<PageParamSchema>,
       ) => z.input<Input>;
-      getNextPageParam: (
-        lastPage: z.output<Output>,
-      ) => z.input<PageParamSchema> | undefined;
+      getNextPageParam: GetNextPageParamFunction<
+        z.input<PageParamSchema>,
+        z.output<Output>
+      >;
       initialPageParam: z.input<PageParamSchema>;
     },
   ): UnusedSkipTokenInfiniteOptions<
@@ -569,9 +571,10 @@ function buildQueryDescriptor<
           input: z.input<Input>,
           pageParam: z.output<PageParamSchema>,
         ) => z.input<Input>;
-        getNextPageParam: (
-          lastPage: z.output<Output>,
-        ) => z.input<PageParamSchema> | undefined;
+        getNextPageParam: GetNextPageParamFunction<
+          z.input<PageParamSchema>,
+          z.output<Output>
+        >;
         initialPageParam: z.input<PageParamSchema>;
       },
     ) => {

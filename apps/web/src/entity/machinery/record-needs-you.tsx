@@ -4,6 +4,7 @@ import type {
 } from "@cubby/schemas/needs-you";
 import { workQueueRecordInput } from "@cubby/schemas/work-queue";
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 
 import { useActionLabels } from "~/entity/machinery/needs-you-action-label";
 import {
@@ -75,6 +76,13 @@ export function RecordNeedsYouQuestion({
         <UrgencyBadge item={item} />
         <span className="min-w-0 text-foreground">{item.prompt}</span>
         <ComparedRefs refs={others} />
+        <Link
+          to="/work"
+          search={{ question: item.id }}
+          className="text-link hover:underline"
+        >
+          Review in Work
+        </Link>
         {orderedActions(item).map((action, index) => (
           <Button
             key={action.id}

@@ -643,3 +643,79 @@ describe("the extension's own key", () => {
     expect(mismatchedGrantDelete.body).toMatchObject({ error: "conflict" });
   });
 });
+
+describe("capture browser evidence protocol", () => {
+  it("advertises evidence only to an explicit capability with the current grant", async () => {
+    const { deps } = harness();
+    const browserEvidence = vi.fn<
+      NonNullable<CaptureEndpointDeps["browserEvidence"]>
+    >(async () => ({ action: "claim", version: 1, claim: null }));
+    const { commandsNext, evidence } = createCaptureHandlers({
+      ...deps,
+      browserEvidence,
+    });
+    const call = async (body: unknown, headers: Record<string, string> = {}) =>
+      read(
+        await commandsNext.POST({
+          request: new Request(`${ORIGIN}/api/capture/commands/next`, {
+            method: "POST",
+            headers: {
+              ...keyed,
+              "content-type": "application/json",
+              ...headers,
+            },
+            body: JSON.stringify(body),
+          }),
+          params: {},
+        }),
+      );
+
+    expect((await call({})).body).toEqual({ command: null, pendingCount: 0 });
+    expect(
+      (await call({ evidence: { action: "claim", version: 2 } })).status,
+    ).toBe(422);
+    expect(
+      (await call({ evidence: { action: "claim", version: 1 } })).status,
+    ).toBe(409);
+    expect(browserEvidence).not.toHaveBeenCalled();
+
+    expect(
+      (
+        await call(
+          { evidence: { action: "claim", version: 1 } },
+          { [BROWSER_GRANT_HEADER]: GRANT_ID },
+        )
+      ).body,
+    ).toEqual({
+      command: null,
+      pendingCount: 0,
+      evidence: { action: "claim", version: 1, claim: null },
+    });
+    expect(browserEvidence).toHaveBeenCalledWith(
+      expect.objectContaining({ grantId: GRANT_ID, member }),
+      { action: "claim", version: 1 },
+    );
+
+    expect(
+      (
+        await evidence.POST({
+          request: new Request(`${ORIGIN}/api/capture/evidence`, {
+            method: "POST",
+            headers: {
+              ...keyed,
+              "content-type": "application/json",
+              [BROWSER_GRANT_HEADER]: GRANT_ID,
+            },
+            body: JSON.stringify({
+              action: "cancel",
+              version: 1,
+              run: "RUN-AAAA",
+            }),
+          }),
+          params: {},
+        })
+      ).status,
+    ).toBe(403);
+    expect(browserEvidence).toHaveBeenCalledTimes(1);
+  });
+});

@@ -8,12 +8,22 @@ import {
   listStandingRules,
   removeStandingRule,
 } from "~/server/domains/work/repo/standing-rules";
+import { readMemberWorkCauses } from "~/server/domains/work/service/work-queue-read";
 import { readWorkStatus } from "~/server/domains/work/service/work-status";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 export const workQueueHandlers = implementOperationDomain(workQueueContract, {
+  causes: async (context, input) => {
+    const member = await context.currentParty();
+    if (!member)
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "Sign in as a household member to see open checks.",
+      );
+    return readMemberWorkCauses(context.db, member.id, input);
+  },
   standingRules: async (context) => {
     const member = await context.currentParty();
     if (!member)
