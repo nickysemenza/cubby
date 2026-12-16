@@ -652,6 +652,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
       }
       return deps.investigate(grant, input);
     },
+    { limit: MAX_CLIP_BODY_BYTES },
   );
 
   /** `GET /api/capture/runs/$shortcode`: lightweight live Run status for the popup. */

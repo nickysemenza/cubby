@@ -432,9 +432,13 @@ export type ActiveRun = {
   terminal?: boolean;
 };
 
+const MAX_ACTIVE_RUNS = 5;
+
 export type SessionState = {
   runner: RunnerTab | null;
   activeRun: ActiveRun | null;
+  activeRuns: ActiveRun[];
+  selectedRunShortcode: string | null;
   /** Receipt fingerprint → when passive capture sent it. */
   passiveSent: Record<string, number> | null;
 };
@@ -443,11 +447,32 @@ export async function readSession(): Promise<SessionState> {
   const stored = await chrome.storage.session.get([
     "runner",
     "activeRun",
+    "activeRuns",
+    "selectedRunShortcode",
     "passiveSent",
   ]);
+  const legacySingle = (stored["activeRun"] as ActiveRun | undefined) ?? null;
+  const rawList = Array.isArray(stored["activeRuns"])
+    ? (stored["activeRuns"] as ActiveRun[])
+    : legacySingle
+      ? [legacySingle]
+      : [];
+  const selectedCode =
+    typeof stored["selectedRunShortcode"] === "string"
+      ? stored["selectedRunShortcode"]
+      : null;
+  const activeRun =
+    (selectedCode
+      ? rawList.find((r) => r.runShortcode === selectedCode)
+      : null) ??
+    rawList[0] ??
+    legacySingle ??
+    null;
   return {
     runner: (stored["runner"] as RunnerTab | undefined) ?? null,
-    activeRun: (stored["activeRun"] as ActiveRun | undefined) ?? null,
+    activeRun,
+    activeRuns: rawList,
+    selectedRunShortcode: activeRun?.runShortcode ?? null,
     passiveSent:
       (stored["passiveSent"] as Record<string, number> | undefined) ?? null,
   };
@@ -460,6 +485,81 @@ export function writeSession<K extends keyof SessionState>(
   return value === null
     ? chrome.storage.session.remove(key)
     : chrome.storage.session.set({ [key]: value });
+}
+
+export async function upsertActiveRun(run: ActiveRun): Promise<void> {
+  const session = await readSession();
+  const next = [
+    run,
+    ...session.activeRuns.filter((r) => r.runShortcode !== run.runShortcode),
+  ].slice(0, MAX_ACTIVE_RUNS);
+  await chrome.storage.session.set({
+    activeRuns: next,
+    selectedRunShortcode: run.runShortcode,
+    activeRun: run,
+  });
+}
+
+export async function markActiveRunTerminal(
+  runShortcode: string,
+): Promise<void> {
+  const session = await readSession();
+  let changed = false;
+  const next = session.activeRuns.map((r) => {
+    if (r.runShortcode !== runShortcode || r.terminal) return r;
+    changed = true;
+    return { ...r, terminal: true };
+  });
+  if (!changed) return;
+  const selected =
+    next.find((r) => r.runShortcode === session.selectedRunShortcode) ??
+    next[0] ??
+    null;
+  await chrome.storage.session.set({
+    activeRuns: next,
+    ...(selected ? { activeRun: selected } : {}),
+  });
+}
+
+export async function selectActiveRun(runShortcode: string): Promise<void> {
+  const session = await readSession();
+  const found = session.activeRuns.find((r) => r.runShortcode === runShortcode);
+  if (!found) return;
+  await chrome.storage.session.set({
+    selectedRunShortcode: found.runShortcode,
+    activeRun: found,
+  });
+}
+
+export async function dismissActiveRun(runShortcode?: string): Promise<void> {
+  const session = await readSession();
+  const targetCode = runShortcode ?? session.activeRun?.runShortcode ?? null;
+  if (!targetCode) {
+    await chrome.storage.session.remove([
+      "activeRun",
+      "activeRuns",
+      "selectedRunShortcode",
+    ]);
+    return;
+  }
+  const next = session.activeRuns.filter((r) => r.runShortcode !== targetCode);
+  const selected =
+    next.find((r) => r.runShortcode === session.selectedRunShortcode) ??
+    next[0] ??
+    null;
+  if (!selected) {
+    await chrome.storage.session.remove([
+      "activeRun",
+      "activeRuns",
+      "selectedRunShortcode",
+    ]);
+  } else {
+    await chrome.storage.session.set({
+      activeRuns: next,
+      selectedRunShortcode: selected.runShortcode,
+      activeRun: selected,
+    });
+  }
 }
 
 /**

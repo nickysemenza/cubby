@@ -7,6 +7,10 @@ import {
 import { z } from "zod";
 
 import {
+  browserCommandObservation,
+  type BrowserCommandObservation,
+} from "./browser-repair";
+import {
   imageShortcode,
   productShortcode,
   projectShortcode,
@@ -696,21 +700,27 @@ export const browserInvestigateInput = z.discriminatedUnion("targetKind", [
     shortcode: purchaseShortcode,
     url: httpsUrl.optional(),
     mode: z.enum(["investigate", "repair"]).default("repair"),
+    initialObservation: browserCommandObservation.optional(),
   }),
   z.strictObject({
     targetKind: z.literal("vendor_account"),
     shortcode: vendorAccountShortcode,
     url: httpsUrl.optional(),
     mode: z.enum(["investigate", "repair"]).default("repair"),
+    focusOrderIds: z.array(z.string().trim().min(1).max(64)).max(30).optional(),
+    focusPurchaseShortcodes: z.array(purchaseShortcode).max(20).optional(),
+    initialObservation: browserCommandObservation.optional(),
   }),
   z.strictObject({
     targetKind: z.literal("product"),
     shortcode: productShortcode,
     url: httpsUrl.optional(),
     mode: z.enum(["investigate", "repair"]).default("repair"),
+    initialObservation: browserCommandObservation.optional(),
   }),
 ]);
 export type BrowserInvestigateInput = z.infer<typeof browserInvestigateInput>;
+export type BrowserInvestigateObservation = BrowserCommandObservation;
 
 export const browserInvestigateOut = z.object({
   runId: z.uuid(),

@@ -137,7 +137,8 @@ test("config syncs with ETag, reports a heartbeat, and keeps the key out of page
       return result?.result;
     }, PRODUCT_URL);
     expect(fromPage).toMatch(/^blocked: /u);
-    expect(fromPage).not.toContain(harness.mock.token);
+    expect(fromPage).not.toContain("installationId");
+    expect(fromPage).not.toContain(harness.mock.sessionCookieValue);
   } finally {
     await harness.cleanup();
   }

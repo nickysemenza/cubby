@@ -77,9 +77,10 @@ async function hasOpenExtensionUi(
 async function hasActiveRun(): Promise<boolean> {
   const session = await readSession();
   if (session.runner) return true;
-  const run = session.activeRun;
-  if (!run || run.terminal) return false;
-  return Date.now() - run.startedAt < ACTIVE_RUN_STALE_MS;
+  const now = Date.now();
+  return session.activeRuns.some(
+    (run) => !run.terminal && now - run.startedAt < ACTIVE_RUN_STALE_MS,
+  );
 }
 
 export function getUpdaterStatus(): Promise<UpdaterStatus | null> {

@@ -279,6 +279,8 @@ type PageInfo = {
 let page: PageInfo | null = null;
 let pageRevision = 0;
 let liveRunStatus: RunStatusResponse | null = null;
+const liveRunStatusByCode = new Map<string, RunStatusResponse>();
+const lastRunProposalStatusByCode = new Map<string, string | null>();
 let runPollTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** The tab the popup describes: the active tab, unless it is this page. */
@@ -464,6 +466,23 @@ async function loadContext(info: PageInfo, rev = pageRevision) {
   }
 }
 
+function isRefreshedProposalStatus(status: string | null | undefined): boolean {
+  return (
+    status === "applied" ||
+    status === "partially_applied" ||
+    status === "reverted"
+  );
+}
+
+async function refreshCurrentPageAfterMutation() {
+  if (!page) return;
+  const st = await readState();
+  if (!st.connection || st.connection.refusedAt || st.connection.signedOut) {
+    return;
+  }
+  await loadPage(st, { mode: "active" });
+}
+
 async function pollActiveRunOnce() {
   if (runPollTimer !== null) {
     clearTimeout(runPollTimer);
@@ -473,18 +492,57 @@ async function pollActiveRunOnce() {
   const activeRun = session.activeRun;
   if (!activeRun) {
     liveRunStatus = null;
+    liveRunStatusByCode.clear();
     return;
   }
-  const status = await sendToWorker<RunStatusResponse | null>({
-    type: "run-status",
-    runShortcode: activeRun.runShortcode,
-  }).catch(() => null);
-  if (status) {
-    liveRunStatus = status;
-    await render();
-    if (status.status === "running") {
-      runPollTimer = setTimeout(() => void pollActiveRunOnce(), 2_500);
+  const activeCodes = new Set(session.activeRuns.map((r) => r.runShortcode));
+  for (const code of [...liveRunStatusByCode.keys()]) {
+    if (!activeCodes.has(code)) {
+      liveRunStatusByCode.delete(code);
+      lastRunProposalStatusByCode.delete(code);
     }
+  }
+  const toPoll = session.activeRuns.filter(
+    (r) => r.runShortcode === activeRun.runShortcode || !r.terminal,
+  );
+  const results = await Promise.all(
+    toPoll.map((r) =>
+      sendToWorker<RunStatusResponse | null>({
+        type: "run-status",
+        runShortcode: r.runShortcode,
+      }).catch(() => null),
+    ),
+  );
+  let anyRunning = false;
+  let shouldRefreshPage = false;
+  for (const status of results) {
+    if (!status) continue;
+    liveRunStatusByCode.set(status.runShortcode, status);
+    if (status.runShortcode === activeRun.runShortcode) {
+      liveRunStatus = status;
+    }
+    if (status.status === "running") {
+      anyRunning = true;
+    }
+    const nextProposalStatus = status.pendingProposal?.status ?? null;
+    const prevProposalStatus = lastRunProposalStatusByCode.get(
+      status.runShortcode,
+    );
+    if (
+      prevProposalStatus !== undefined &&
+      prevProposalStatus !== nextProposalStatus &&
+      isRefreshedProposalStatus(nextProposalStatus)
+    ) {
+      shouldRefreshPage = true;
+    }
+    lastRunProposalStatusByCode.set(status.runShortcode, nextProposalStatus);
+  }
+  await render();
+  if (shouldRefreshPage) {
+    void refreshCurrentPageAfterMutation();
+  }
+  if (anyRunning) {
+    runPollTimer = setTimeout(() => void pollActiveRunOnce(), 2_500);
   }
 }
 
@@ -779,6 +837,9 @@ function triggerRunUndo(
           problem: false,
         };
       }
+      if (res?.ok && res.result.undoneCount > 0) {
+        void refreshCurrentPageAfterMutation();
+      }
       void pollActiveRunOnce();
       void render();
     });
@@ -833,6 +894,9 @@ function triggerRunDecision(
                 : "Could not reject proposal."),
             problem: true,
           };
+      if (res?.ok && decision === "approved") {
+        void refreshCurrentPageAfterMutation();
+      }
       void pollActiveRunOnce();
       void render();
     });
@@ -1332,7 +1396,8 @@ function renderActiveRun(state: ExtensionState, session: SessionState) {
   section.hidden = false;
 
   const status =
-    liveRunStatus?.runShortcode === run.runShortcode ? liveRunStatus : null;
+    liveRunStatusByCode.get(run.runShortcode) ??
+    (liveRunStatus?.runShortcode === run.runShortcode ? liveRunStatus : null);
   const proposal = status?.pendingProposal ?? null;
   syncRunProposalSelection(run.runShortcode, proposal);
 
@@ -1350,8 +1415,18 @@ function renderActiveRun(state: ExtensionState, session: SessionState) {
       ? runActionMessage
       : null;
 
+  const runsSummary = session.activeRuns.map((r) => ({
+    code: r.runShortcode,
+    label: r.targetLabel,
+    terminal: Boolean(r.terminal),
+    status: liveRunStatusByCode.get(r.runShortcode)?.status ?? null,
+    proposal:
+      liveRunStatusByCode.get(r.runShortcode)?.pendingProposal?.status ?? null,
+  }));
+
   const sig = JSON.stringify({
     code: run.runShortcode,
+    runsSummary,
     status,
     msgForRun,
     runActionBusy,
@@ -1364,6 +1439,46 @@ function renderActiveRun(state: ExtensionState, session: SessionState) {
   if (sig === lastRenderedRunSig && card.childElementCount > 0) return;
   lastRenderedRunSig = sig;
   card.replaceChildren();
+
+  if (session.activeRuns.length > 1) {
+    const switcher = element("div", { className: "run-switcher" });
+    for (const item of session.activeRuns) {
+      const itemStatus = liveRunStatusByCode.get(item.runShortcode);
+      const isSelected = item.runShortcode === run.runShortcode;
+      const tabBtn = element("button", {
+        className: isSelected ? "run-tab active" : "run-tab",
+      });
+      tabBtn.type = "button";
+      const dotCls =
+        itemStatus?.pendingProposal?.status === "proposed" ||
+        itemStatus?.pendingIntervention
+          ? "run-tab-dot warn"
+          : itemStatus?.status === "completed" || item.terminal
+            ? "run-tab-dot done"
+            : "run-tab-dot live";
+      tabBtn.append(
+        element("span", { className: dotCls }),
+        element("span", {
+          className: "run-tab-label",
+          text: item.targetLabel || item.runShortcode,
+        }),
+      );
+      tabBtn.addEventListener("click", () => {
+        if (isSelected) return;
+        liveRunStatus = liveRunStatusByCode.get(item.runShortcode) ?? null;
+        lastRenderedRunSig = "";
+        void sendToWorker({
+          type: "select-active-run",
+          runShortcode: item.runShortcode,
+        }).then(() => {
+          void render();
+          void pollActiveRunOnce();
+        });
+      });
+      switcher.append(tabBtn);
+    }
+    card.append(switcher);
+  }
 
   const badge = runStatusBadge(status);
   const header = element("div", { className: "run-header" });
@@ -1378,16 +1493,24 @@ function renderActiveRun(state: ExtensionState, session: SessionState) {
   });
   dismiss.type = "button";
   dismiss.addEventListener("click", () => {
-    liveRunStatus = null;
-    runActionMessage = null;
+    liveRunStatusByCode.delete(run.runShortcode);
+    lastRunProposalStatusByCode.delete(run.runShortcode);
+    if (liveRunStatus?.runShortcode === run.runShortcode) {
+      liveRunStatus = null;
+    }
+    if (runActionMessage?.runShortcode === run.runShortcode) {
+      runActionMessage = null;
+    }
     lastRenderedRunSig = "";
     lastRunProposalKey = null;
     selectedRunActionIds.clear();
-    if (runPollTimer !== null) {
-      clearTimeout(runPollTimer);
-      runPollTimer = null;
-    }
-    void sendToWorker({ type: "dismiss-active-run" }).then(() => render());
+    void sendToWorker({
+      type: "dismiss-active-run",
+      runShortcode: run.runShortcode,
+    }).then(() => {
+      void render();
+      void pollActiveRunOnce();
+    });
   });
   header.append(titleWrap, dismiss);
   card.append(header);
@@ -1897,6 +2020,8 @@ function launchInvestigate(options: {
   targetKind: "purchase" | "vendor_account" | "product";
   shortcode: string;
   url?: string;
+  focusOrderIds?: string[];
+  focusPurchaseShortcodes?: string[];
   targetLabel: string;
   button: HTMLButtonElement;
   info: PageInfo;
@@ -1919,6 +2044,13 @@ function launchInvestigate(options: {
     targetKind: options.targetKind,
     shortcode: options.shortcode,
     ...(options.url ? { url: options.url } : {}),
+    ...(options.info.tab.id !== undefined ? { tabId: options.info.tab.id } : {}),
+    ...(options.focusOrderIds?.length
+      ? { focusOrderIds: options.focusOrderIds }
+      : {}),
+    ...(options.focusPurchaseShortcodes?.length
+      ? { focusPurchaseShortcodes: options.focusPurchaseShortcodes }
+      : {}),
     targetLabel: options.targetLabel,
   })
     .catch(() => null)
@@ -2285,13 +2417,77 @@ function renderOrderListMemory(
   }
   memory.append(facts);
 
+  if (diff.missingOrderIds.length > 0 || diff.gapShortcodes.length > 0) {
+    const detailWrap = element("div", { className: "order-diff-lists" });
+    if (diff.missingOrderIds.length > 0) {
+      const group = element("div", { className: "order-diff-group" });
+      group.append(
+        element("span", {
+          className: "order-diff-label",
+          text: "Missing orders",
+        }),
+      );
+      const chips = element("div", { className: "order-diff-chips" });
+      const shown = diff.missingOrderIds.slice(0, 6);
+      for (const orderId of shown) {
+        chips.append(
+          element("span", {
+            className: "order-diff-chip warn",
+            text: `#${orderId}`,
+          }),
+        );
+      }
+      const omitted = Math.max(0, diff.missingCount - shown.length);
+      if (omitted > 0) {
+        chips.append(
+          element("span", {
+            className: "order-diff-chip muted",
+            text: `+${omitted} more`,
+          }),
+        );
+      }
+      group.append(chips);
+      detailWrap.append(group);
+    }
+    if (diff.gapShortcodes.length > 0) {
+      const group = element("div", { className: "order-diff-group" });
+      group.append(
+        element("span", {
+          className: "order-diff-label",
+          text: "Needs repair",
+        }),
+      );
+      const chips = element("div", { className: "order-diff-chips" });
+      const shown = diff.gapShortcodes.slice(0, 5);
+      for (const code of shown) {
+        chips.append(
+          link(
+            new URL(`/lookup/${encodeURIComponent(code)}`, origin).href,
+            code,
+            "order-diff-chip link",
+          ),
+        );
+      }
+      const omitted = Math.max(0, diff.gapCount - shown.length);
+      if (omitted > 0) {
+        chips.append(
+          element("span", {
+            className: "order-diff-chip muted",
+            text: `+${omitted} more`,
+          }),
+        );
+      }
+      group.append(chips);
+      detailWrap.append(group);
+    }
+    memory.append(detailWrap);
+  }
+
   if (vendorAcct) {
     const actions = element("div", { className: "actions memory-actions" });
+    const hasWork = diff.missingCount > 0 || diff.gapCount > 0;
     const investigate = element("button", {
-      text:
-        diff.missingCount > 0 || diff.gapCount > 0
-          ? "Review order gaps"
-          : "Review order history",
+      text: hasWork ? "Fix visible orders" : "Review order history",
     });
     investigate.type = "button";
     investigate.id = "memory-investigate";
@@ -2302,6 +2498,12 @@ function renderOrderListMemory(
         targetKind: "vendor_account",
         shortcode: vendorAcct.shortcode,
         ...(safePageUrl ? { url: safePageUrl } : {}),
+        ...(diff.missingOrderIds.length > 0
+          ? { focusOrderIds: diff.missingOrderIds }
+          : {}),
+        ...(diff.gapShortcodes.length > 0
+          ? { focusPurchaseShortcodes: diff.gapShortcodes }
+          : {}),
         targetLabel: vendorAcct.vendorName,
         button: investigate,
         info,
@@ -3171,6 +3373,8 @@ byId("disconnect").addEventListener("click", () => {
     const { connection } = await readState();
     page = null;
     liveRunStatus = null;
+    liveRunStatusByCode.clear();
+    lastRunProposalStatusByCode.clear();
     if (connection) {
       await cubby(connection, "grant", {
         method: "DELETE",
@@ -3193,7 +3397,12 @@ chrome.storage.onChanged.addListener((changes, area) => {
     activeSearchConnection = null;
     clearSearch();
   }
-  if (area === "session" && Object.hasOwn(changes, "activeRun")) {
+  if (
+    area === "session" &&
+    (Object.hasOwn(changes, "activeRun") ||
+      Object.hasOwn(changes, "activeRuns") ||
+      Object.hasOwn(changes, "selectedRunShortcode"))
+  ) {
     void pollActiveRunOnce();
   }
   if (
@@ -3201,7 +3410,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
       ["connection", "config", "paused", "activity"].some((key) =>
         Object.hasOwn(changes, key),
       )) ||
-    (area === "session" && Object.hasOwn(changes, "activeRun"))
+    (area === "session" &&
+      (Object.hasOwn(changes, "activeRun") ||
+        Object.hasOwn(changes, "activeRuns") ||
+        Object.hasOwn(changes, "selectedRunShortcode")))
   ) {
     if (renderQueued) return;
     renderQueued = true;

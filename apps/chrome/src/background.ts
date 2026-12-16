@@ -34,6 +34,7 @@ import {
   type SearchResponse,
 } from "./api.ts";
 import {
+  buildSeedObservationForTab,
   captureUrlInBackground,
   inspectUrlInBackground,
   recoverInterruptedWork,
@@ -63,13 +64,17 @@ import { inspectBundle, receiptFingerprint, showsOrder } from "./inspect.ts";
 import type { DebugSnapshot, Detected, WorkerRequest } from "./messages.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
+  dismissActiveRun,
   ensureDefaultConnection,
   isAllowedCaptureOrigin,
+  markActiveRunTerminal,
   prepareStorage,
   readSession,
   readState,
   rotateBrowserInstallation,
   sameConnection,
+  selectActiveRun,
+  upsertActiveRun,
   writeConnection,
   writeSession,
   type CachedConfig,
@@ -1042,18 +1047,39 @@ async function startPopupInvestigate(request: {
   targetKind: "purchase" | "vendor_account" | "product";
   shortcode: string;
   url?: string;
+  tabId?: number;
+  focusOrderIds?: string[];
+  focusPurchaseShortcodes?: string[];
   targetLabel: string;
 }): Promise<
   { ok: true; run: InvestigateResponse } | { ok: false; message: string }
 > {
   const connection = await usableConnection();
-  if (!connection) return { ok: false, message: "Connect Cubby first." };
+  if (!connection) return { ok: false, message: "Sign in to Cubby first." };
   const state = await readState();
   const safeUrl = sanitizeInvestigateUrl(request.url, state, connection.origin);
+  // Seed Pi's first observation directly from the active tab when fresh & clean
+  // so investigations avoid reopening the page the member is already viewing.
+  const initialObservation =
+    request.tabId !== undefined
+      ? await buildSeedObservationForTab(connection, request.tabId, safeUrl).catch(
+          () => null,
+        )
+      : null;
   const body = {
     targetKind: request.targetKind,
     shortcode: request.shortcode,
     ...(safeUrl ? { url: safeUrl } : {}),
+    ...(request.targetKind === "vendor_account" && request.focusOrderIds?.length
+      ? { focusOrderIds: request.focusOrderIds.slice(0, 30) }
+      : {}),
+    ...(request.targetKind === "vendor_account" &&
+    request.focusPurchaseShortcodes?.length
+      ? {
+          focusPurchaseShortcodes: request.focusPurchaseShortcodes.slice(0, 20),
+        }
+      : {}),
+    ...(initialObservation ? { initialObservation } : {}),
     mode: "repair",
   } as InvestigateRequest;
   const res = await cubby<InvestigateResponse>(connection, "investigate", {
@@ -1061,13 +1087,14 @@ async function startPopupInvestigate(request: {
     body,
   }).catch(() => null);
   if (!res) return { ok: false, message: "Cubby unreachable." };
-  if (res.revoked) return { ok: false, message: "Reconnect in Cubby." };
+  if (res.revoked) return { ok: false, message: "This browser was disabled." };
+  if (res.signedOut) return { ok: false, message: "Sign in to Cubby first." };
   if (!res.ok)
     return {
       ok: false,
       message: res.body.message ?? "Couldn’t start investigation.",
     };
-  await writeSession("activeRun", {
+  await upsertActiveRun({
     runShortcode: res.body.runShortcode,
     runUrl: res.body.runUrl,
     targetLabel: request.targetLabel,
@@ -1081,7 +1108,7 @@ async function readPopupRunStatus(
   runShortcode: string,
 ): Promise<RunStatusResponse | null> {
   const { connection, paused } = await readState();
-  if (!connection || connection.refusedAt) return null;
+  if (!connection || connection.refusedAt || connection.signedOut) return null;
   const res = await cubby<RunStatusResponse>(
     connection,
     `runs/${encodeURIComponent(runShortcode)}`,
@@ -1090,13 +1117,7 @@ async function readPopupRunStatus(
   if (res.body.status === "running" && !paused) {
     wakeAgentCommandsBurst(30_000);
   } else if (res.body.status !== "running") {
-    const session = await readSession();
-    if (
-      session.activeRun?.runShortcode === runShortcode &&
-      !session.activeRun.terminal
-    ) {
-      await writeSession("activeRun", { ...session.activeRun, terminal: true });
-    }
+    await markActiveRunTerminal(runShortcode);
   }
   return res.body;
 }
@@ -1415,7 +1436,10 @@ async function handle(
       return true;
     }
     case "dismiss-active-run":
-      await writeSession("activeRun", null);
+      await dismissActiveRun(request.runShortcode);
+      return true;
+    case "select-active-run":
+      await selectActiveRun(request.runShortcode);
       return true;
     case "sync-config":
       return refreshConfig();

@@ -618,6 +618,115 @@ body[data-surface="sidepanel"] details {
   color: var(--brand-graphite-secondary);
 }
 
+/* Concurrent Pi Run Switcher */
+.run-switcher {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  border-bottom: 1px solid var(--brand-hairline);
+}
+
+.run-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: var(--brand-radius-pill);
+  border: 1px solid var(--brand-hairline);
+  background: var(--brand-tray);
+  color: var(--brand-foreground-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  max-width: 140px;
+}
+
+.run-tab.active {
+  background: var(--brand-surface);
+  border-color: var(--brand-accent);
+  color: var(--brand-foreground);
+  font-weight: 600;
+}
+
+.run-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.run-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex: none;
+}
+
+.run-tab-dot.live {
+  background: var(--brand-accent);
+}
+
+.run-tab-dot.warn {
+  background: var(--brand-warning-ink);
+}
+
+.run-tab-dot.done {
+  background: var(--brand-positive);
+}
+
+/* Order History Diff Chips */
+.order-diff-lists {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.order-diff-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.order-diff-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--brand-graphite-secondary);
+}
+
+.order-diff-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.order-diff-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--brand-radius-pill);
+  font: 500 11px/1.3 var(--brand-font-mono);
+  background: var(--brand-tray);
+  color: var(--brand-foreground);
+  border: 1px solid var(--brand-hairline);
+  text-decoration: none;
+}
+
+.order-diff-chip.warn {
+  color: var(--brand-warning-ink);
+  border-color: color-mix(in srgb, var(--brand-warning-ink) 30%, transparent);
+}
+
+.order-diff-chip.link:hover {
+  border-color: var(--brand-accent);
+  color: var(--brand-accent);
+}
+
+.order-diff-chip.muted {
+  color: var(--brand-graphite-secondary);
+}
+
 /* Persistent Page Identity Header (zero photo flash) */
 .page-header {
   display: flex;

@@ -1528,6 +1528,133 @@ async function executeClaimedAgentCommand(
   }
 }
 
+export type SeededTabObservation = {
+  url: string;
+  finalUrl: string;
+  origin: string;
+  title: string;
+  kind: "order" | "order_list" | "product" | "recipe" | "pdf" | "page";
+  headings: string[];
+  text: string;
+  tables: { caption?: string; rows: string[][] }[];
+  identifiers: Record<string, string>;
+  jsonLdSummary?: string;
+  links: {
+    ref: string;
+    label: string;
+    href: string;
+    kind: "receipt" | "order" | "product" | "other";
+  }[];
+  images: {
+    ref: string;
+    src: string;
+    alt: string;
+    width: number;
+    height: number;
+    stagedMediaKey?: string | null;
+  }[];
+  visibleOrders?: { orderId: string; linkRef: string }[];
+  incomplete?: {
+    reason: string;
+    textChars: number;
+    linkCount: number;
+    retryable: boolean;
+  };
+  challenge: { detected: boolean; reason?: "login_required" | "captcha" };
+  truncated: boolean;
+  observedAt: string;
+};
+
+/**
+ * Builds a sanitized, server-validatable `BrowserCommandObservation` directly
+ * from the member's currently open tab so Pi investigations start instantly
+ * without reopening the page in a background tab. Returns null whenever the
+ * tab is denied, incomplete, challenged, or drifted away from `expectedUrl`.
+ */
+export async function buildSeedObservationForTab(
+  connection: Connection,
+  tabId: number,
+  expectedUrl?: string | null,
+): Promise<SeededTabObservation | null> {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab?.url || tab.pendingUrl) return null;
+  const preState = await readState();
+  if (
+    !sameConnection(preState.connection, connection) ||
+    preState.connection?.refusedAt ||
+    preState.paused ||
+    isDenied(tab.url, preState)
+  ) {
+    return null;
+  }
+  const bundle = await readBundle(tabId, "evidence").catch(() => null);
+  if (!bundle || bundle.challenge) return null;
+  if (bundle.readiness && !bundle.readiness.ready) return null;
+  const safeUrl = sanitizeObservedUrl(bundle.pageUrl);
+  if (!safeUrl) return null;
+  if (expectedUrl) {
+    const safeExpected = sanitizeObservedUrl(expectedUrl);
+    if (safeExpected && safeExpected !== safeUrl) return null;
+  }
+  const postTab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!postTab?.url || postTab.url !== tab.url || postTab.pendingUrl) {
+    return null;
+  }
+  const rawImages = (bundle.candidateImageUrls ?? []).slice(0, 12);
+  const stagedKeys =
+    rawImages.length > 0
+      ? await stageEachImage(
+          connection,
+          rawImages.slice(0, 4),
+          safeUrl,
+          4,
+          () => agentBindingStillValid(connection, safeUrl),
+        ).catch(() => [])
+      : [];
+  const images = buildObservedImages(bundle, rawImages, stagedKeys);
+  const postState = await readState();
+  if (
+    !sameConnection(postState.connection, connection) ||
+    postState.connection?.refusedAt ||
+    isDenied(safeUrl, postState)
+  ) {
+    return null;
+  }
+  const inspection = await inspectBundle(bundle);
+  const fullText = bundle.compactText ?? "";
+  const jsonLdSummary =
+    bundle.jsonLd.length > 0
+      ? JSON.stringify(bundle.jsonLd).slice(0, 8_000)
+      : undefined;
+  const denied = deniedDomains(postState.config?.config);
+  const links = agentLinksFromBundle(bundle, denied);
+  const visibleOrders = pairVisibleOrderLinks(
+    inspection,
+    links,
+    postState,
+    safeUrl,
+    denied,
+  );
+  return {
+    url: safeUrl,
+    finalUrl: safeUrl,
+    origin: new URL(safeUrl).origin,
+    title: (bundle.title || tab.title || "").slice(0, 400),
+    kind: inspection.kind,
+    headings: (bundle.headings ?? []).slice(0, 30),
+    text: fullText.slice(0, 24_000),
+    tables: (bundle.tables ?? []).slice(0, 12),
+    identifiers: bundle.identifiers ?? {},
+    ...(jsonLdSummary ? { jsonLdSummary } : {}),
+    links,
+    images,
+    ...(visibleOrders.length ? { visibleOrders } : {}),
+    challenge: { detected: false },
+    truncated: fullText.length >= BUNDLE_TEXT_LIMIT,
+    observedAt: new Date().toISOString(),
+  };
+}
+
 /**
  * Claim and execute any pending Pi durable browser commands for this member.
  * Returns how many commands ran.
