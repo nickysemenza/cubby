@@ -25,7 +25,6 @@ const SHARED_POSTGRES_USER = "postgres";
 const SHARED_POSTGRES_PASSWORD = "password";
 const DEFAULT_DATABASE = "cubby_dev";
 const IMAGE = "docker.io/library/postgres:17";
-const RETIRED_IMAGES = new Set(["docker.io/pgvector/pgvector:pg17"]);
 
 const resources = ["--cpus", "4", "--memory", "1536M"];
 // Checkouts before the shared server refuse a container without this mount,
@@ -71,12 +70,8 @@ async function inspectOwned() {
       mapping.hostPort === SHARED_POSTGRES_PORT &&
       mapping.containerPort === 5432,
   );
-  const imageReference = config?.image?.reference;
-  const recognizedImage =
-    imageReference === IMAGE ||
-    (typeof imageReference === "string" && RETIRED_IMAGES.has(imageReference));
   if (
-    !recognizedImage ||
+    config?.image?.reference !== IMAGE ||
     !port ||
     !environment.includes(`POSTGRES_USER=${SHARED_POSTGRES_USER}`) ||
     !environment.includes(`POSTGRES_PASSWORD=${SHARED_POSTGRES_PASSWORD}`) ||
@@ -86,10 +81,7 @@ async function inspectOwned() {
       `Refusing to operate on ${SHARED_POSTGRES}: container identity differs from Cubby's local PostgreSQL`,
     );
   }
-  return {
-    current:
-      imageReference === IMAGE && environment.includes(CONFIGURATION_ENV),
-  };
+  return { current: environment.includes(CONFIGURATION_ENV) };
 }
 
 /** Whether the owned container runs; throws for a foreign one. */
