@@ -311,7 +311,7 @@ struct QuickLogFoodSheet: View {
         guard !unit.isEmpty else { return nil }
         // USDA snapshots store the resolved mass or volume. Preview and save use the same amount.
         if unit == "serving", let basis = selectedUsdaUnit, let size = selectedHit?.usdaServingAmount {
-            let resolved = value * size
+            let resolved = RecipeScaling.servingAmount(size, unit: basis, count: value)
             return resolved.isFinite && resolved > 0 ? (resolved, basis) : nil
         }
         return (value, unit)
@@ -350,7 +350,8 @@ struct QuickLogFoodSheet: View {
             let amount = parsedAmount, amount.unit == unit
         {
             let per100 = ["kcal": kcal, "protein": protein, "carbs": carbs, "fat": fat]
-            portion = MacroRollup(manual: per100.compactMapValues { $0 }).scaled(by: amount.value / 100)
+            portion = MacroRollup(
+                manual: RecipeScaling.foodNutrients(per100.compactMapValues { $0 }, by: amount.value / 100))
         } else if case .manual(let nutrients) = selectedRecent?.source, !nutrients.isEmpty {
             let base = MacroRollup(manual: nutrients, isEstimate: selectedRecent?.isEstimate ?? false)
             if selectedRecent?.fdcID != nil, let original = selectedRecent?.lastAmount,

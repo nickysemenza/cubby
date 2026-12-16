@@ -1,0 +1,68 @@
+//! Native projection of the same USDA serving evidence as the web adapter.
+use crate::Amount;
+use recipebridge::{WFoodInput, WFoodPortion, WFoodServing};
+
+#[derive(uniffi::Record)]
+pub struct FoodPortion {
+    pub amount: f64,
+    pub modifier: Option<String>,
+    pub gram_weight: f64,
+}
+
+#[derive(uniffi::Record)]
+pub struct FoodBasis {
+    pub unit: String,
+    pub serving: Option<Amount>,
+}
+
+#[uniffi::export]
+pub fn food_basis(
+    size: Option<f64>,
+    unit: Option<String>,
+    portions: Vec<FoodPortion>,
+) -> FoodBasis {
+    let food = WFoodInput {
+        fdc_id: 0, // Only the amounts cross this boundary. The caller owns the FDC identity.
+        serving: Some(WFoodServing {
+            serving_size: size,
+            serving_size_unit: unit.clone(),
+            household_serving_fulltext: None,
+        }),
+        portions: portions
+            .into_iter()
+            .map(|p| WFoodPortion {
+                amount: p.amount,
+                modifier: p.modifier,
+                gram_weight: p.gram_weight,
+            })
+            .collect(),
+        nutrients_per_100: Vec::new(),
+        food_state: None,
+        data_type: None,
+    };
+    FoodBasis {
+        unit: recipebridge::serving_basis_unit(unit),
+        serving: recipebridge::food_serving(&food).map(|mapping| mapping.b.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_reference_and_label_use_the_shared_basis() {
+        let portions = || {
+            vec![FoodPortion {
+                amount: 2.,
+                modifier: Some("NLEA servings".into()),
+                gram_weight: 240.,
+            }]
+        };
+        let reference = food_basis(None, None, portions());
+        assert_eq!(reference.unit, "g");
+        assert_eq!(reference.serving.map(|s| s.value), Some(120.));
+        let label = food_basis(Some(60.), Some("MLT".into()), portions());
+        assert_eq!(label.unit, "ml");
+        assert_eq!(label.serving.map(|s| s.value), Some(60.));
+    }
+}

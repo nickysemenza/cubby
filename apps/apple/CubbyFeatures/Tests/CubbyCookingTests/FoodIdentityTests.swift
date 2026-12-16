@@ -1,3 +1,4 @@
+import CubbyAppCore
 import CubbyKit
 import Testing
 
@@ -7,13 +8,13 @@ import Testing
 struct FoodIdentityTests {
     @Test func onlyCanonicalUsdaServingsDriveQuickLog() {
         let raw: JSONValue = [
-            "inferredUnitMappings": [
-                ["a": ["unit": "medium", "value": 1], "b": ["unit": "g", "value": 90]],
-                ["a": ["unit": "serving", "value": 1], "b": ["unit": "g", "value": 120]],
+            "portionInfoRaw": [
+                ["amount": 1, "modifier": "medium", "gram_weight": 90],
+                ["amount": 1, "modifier": "NLEA serving", "gram_weight": 120],
             ]
         ]
-        #expect(FoodIdentityPresentation.usdaServingAmount(raw) == 120)
-        #expect(FoodIdentityPresentation.usdaServingAmount([:]) == nil)
+        #expect(FoodIdentityPresentation.usdaBasis(raw).serving == 120)
+        #expect(FoodIdentityPresentation.usdaBasis([:]).serving == nil)
     }
 
     @Test func usdaUsesBrandedFoodInfoAndFallsBackToTheOwner() {
@@ -117,12 +118,18 @@ struct FoodIdentityTests {
     }
 
     @Test func usdaPortionsUseTheSameWeightAsTheServingPicker() throws {
-        let nutrition = CatalogFoodNutrition(
-            source: "USDA", basis: "Per 100 g", facts: [], hasCalories: true,
-            servingWeight: 120, reference: nil, usdaPer100: ["kcal": 50], usdaUnit: "g", usdaServing: 120)
+        let raw: JSONValue = [
+            "food": [
+                "portionInfoRaw": [["amount": 1, "modifier": "NLEA serving", "gram_weight": 120]],
+                "nutritionInfo": ["nutrientsPer100": ["208": 50.5]],
+            ],
+            "nutritionDisplay": ["source": "usda", "rows": [["key": "kcal", "amount": 51]]],
+        ]
+        let nutrition = FoodIdentityPresentation.catalogNutrition(
+            raw, reference: .init(key: .product, id: "example"))
         let one = try #require(nutrition.preview(quantity: 1, unit: "serving", estimated: false))
         let grams = try #require(nutrition.preview(quantity: 120, unit: "g", estimated: false))
-        #expect(one[.calories].bounds == MeasuredBounds(60))
+        #expect(one[.calories].bounds == MeasuredBounds(50.5 * 1.2))
         #expect(one == grams)
         #expect(nutrition.preview(quantity: 1, unit: "each", estimated: false) == nil)
     }

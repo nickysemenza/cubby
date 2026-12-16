@@ -1,4 +1,5 @@
 import CubbyKit
+import CubbyRecordWorkflows
 import Testing
 
 @testable import CubbyCooking

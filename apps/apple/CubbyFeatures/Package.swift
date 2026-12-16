@@ -222,6 +222,8 @@ let package = Package(
             name: "CubbyCookingTests",
             dependencies: [
                 "CubbyCooking",
+                "CubbyAppCore",
+                "CubbyRecordWorkflows",
                 .product(name: "CubbyKit", package: "CubbyKit"),
             ],
             swiftSettings: appSettings

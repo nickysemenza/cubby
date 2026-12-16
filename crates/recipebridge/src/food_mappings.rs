@@ -412,7 +412,7 @@ fn single_item_whole_each_mapping(product: &WProductInput) -> Option<WUnitMappin
 
 // A named USDA reference is a fallback. Preserve the original NLEA unit
 // for saved quantities. Never promote a clove, cup, or medium fruit.
-fn food_serving(food: &WFoodInput) -> Option<WUnitMapping> {
+pub fn food_serving(food: &WFoodInput) -> Option<WUnitMapping> {
     if let Some(label) = food
         .serving
         .as_ref()
