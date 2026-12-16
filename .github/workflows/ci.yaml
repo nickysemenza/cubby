@@ -70,23 +70,11 @@ jobs:
         with:
           filters: |
             apple:
-              - 'tools/{ensure,wasm,rust-fingerprint}.ts'
-              - 'project.json'
-              - 'Cargo.{toml,lock}'
-              - 'rust-toolchain.toml'
               - 'apps/apple/**'
               - '.github/actions/setup-apple/**'
-              - 'apps/chrome/manifest.json'
-              - 'apps/chrome/scripts/build.ts'
-              - 'apps/chrome/src/**'
-              - 'apps/web/public/favicon.svg'
-              - 'packages/schemas/src/{browser-evidence,browser-repair,identifier-fields}.ts'
-              - 'packages/design-tokens/{brand,orchard}.css'
-              - 'packages/wasm/**'
-              - 'crates/cubby-capture/**'
-              - 'packages/schemas/src/values/browser-domains.ts'
-              - 'packages/schemas/src/values/browser-capture.ts'
-              - 'packages/schemas/src/values/sha256.ts'
+              - 'tools/{ensure,apple-ffi,rust-fingerprint}.ts'
+              - 'Cargo.{toml,lock}'
+              - 'rust-toolchain.toml'
             rust:
               - 'crates/**'
               - 'apps/web/src/domains/purchase-import/server/service/gmail/fixtures/synthetic-photographic-receipt.jpg'
@@ -104,6 +92,7 @@ jobs:
               - 'Cargo.{toml,lock}'
               - 'rust-toolchain.toml'
               - 'apps/chrome/**'
+              - 'apps/web/public/favicon.svg'
               - 'crates/cubby-capture/**'
               - 'apps/web/src/domains/retailer-capture/server/**'
               - 'packages/schemas/src/retailer-*.ts'
@@ -297,6 +286,9 @@ jobs:
           wasm: toolchain
       # The headless shell used in web shards cannot load extensions.
       - run: pnpm --dir apps/chrome test:ci
+      # Verify the Safari extension web bundle on Linux without waking a macOS runner.
+      - name: Build Safari extension bundle
+        run: pnpm exec nx run cubby-checks:safari-extension --outputStyle=stream
 
   rust:
     name: Rust

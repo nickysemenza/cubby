@@ -282,4 +282,17 @@ await cp(
   join(repo, "packages/design-tokens/orchard.css"),
   join(dist, "orchard.css"),
 );
+if (isSafari) {
+  for (const file of [
+    "manifest.json",
+    "background.js",
+    "icon.svg",
+    "wasm/cubby_capture_bg.wasm",
+  ]) {
+    const fullPath = join(dist, file);
+    if (!existsSync(fullPath)) {
+      throw new Error(`Missing Safari extension bundle file: ${fullPath}`);
+    }
+  }
+}
 console.log(`Built ${dist}`);

@@ -27,8 +27,10 @@ Mac (63 hits and 50 rebuilds that day) and never matched the Linux probe's key
 - `Select checks` filters Rust and Chrome with `dorny/paths-filter` against
   the PR base or the push's `before` commit. Manual runs start every lane.
 - PRs and pushes to main generate Apple files, check the generated directories
-  and lint Swift on Linux. PRs that touch Apple code or Safari extension inputs run the macOS
-  package tests. Manual dispatches run them too.
+  and lint Swift on Linux. PRs that touch Apple code or its Rust FFI toolchain
+  run the macOS package tests and Safari `.appex` checks; extension web bundle
+  inputs verify both Chrome and the Safari bundle build on Linux in the Chrome
+  lane. Manual dispatches run all lanes.
 - Manual CI also compiles the iOS app, extensions and test targets on the
   same Mac. TestFlight runs independently.
 - Journeys move to `journeys.yaml`, triggered by a label or a dispatch, outside
