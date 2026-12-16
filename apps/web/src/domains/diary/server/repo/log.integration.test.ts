@@ -132,6 +132,26 @@ describe("logging in a meal slot", () => {
         }),
         expect.objectContaining({ sourceKind: "manual" }),
       ]);
+      // Revisions change nutrient density, never the portions that were logged.
+      const calories = async () => {
+        const updated = await getMealNutrition(
+          ctx.db,
+          { mealId },
+          { findFoodsBatch },
+        );
+        return updated.people
+          .flatMap(({ foods }) =>
+            foods.flatMap((food) =>
+              food.sourceKind === "manual" ? [food.nutrients.kcal] : [],
+            ),
+          )
+          .sort((a, b) => (a ?? 0) - (b ?? 0));
+      };
+      nutritionInfo.nutrientsPer100["208"] = 200;
+      expect(await calories()).toEqual([50, 100]);
+      findFoodsBatch.mockRejectedValueOnce(new Error("USDA offline"));
+      expect(await calories()).toEqual([37.5, 75]);
+      nutritionInfo.nutrientsPer100["208"] = 150;
       const existing = rows[0]!.entry;
       const { usda: snapshot, ...portion } = existing.nutrients!;
       await saveMealFood(

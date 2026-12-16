@@ -108,7 +108,11 @@ describe("deterministic cache rebuild", () => {
     });
     const shelf = await createLocationFixture(
       ctx.db,
-      makeLocationInput({ name: "Synthetic storage", type: "shelf" }),
+      makeLocationInput({
+        name: "Synthetic storage",
+        type: "shelf",
+        parentId: parseShortcodeFor("location", await firstCode("Location")),
+      }),
       ctx.actor,
     );
     await createInventoryFixture(
