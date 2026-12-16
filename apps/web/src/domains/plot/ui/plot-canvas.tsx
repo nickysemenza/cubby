@@ -290,14 +290,12 @@ export function PlotCanvas({
             center: ["50%", "50%"],
             padAngle: 1.5,
             itemStyle: { borderRadius: 4 },
-            label: {
-              show: true,
-              color: tokens.foreground,
-              fontFamily: tokens.fontSans,
-              fontSize: 12,
-              formatter: "{b} ({d}%)",
+            label: { show: false },
+            labelLine: { show: false },
+            emphasis: {
+              scale: true,
+              scaleSize: 4,
             },
-            labelLine: { lineStyle: { color: tokens.border } },
             data: positive,
           },
         ],
@@ -555,6 +553,7 @@ export function PlotCanvas({
         yAxis: {
           ...axis.yAxis,
           type: "value",
+          minInterval: !isPercent && primaryUnit === "count" ? 1 : undefined,
           max: isPercent ? 100 : undefined,
           axisLabel: {
             ...axis.yAxis.axisLabel,
@@ -571,6 +570,7 @@ export function PlotCanvas({
     const yAxes = distinctUnits.slice(0, 2).map((unit, idx) => ({
       ...axis.yAxis,
       type: "value",
+      minInterval: unit === "count" ? 1 : undefined,
       position: idx === 0 ? "left" : "right",
       splitLine: idx === 0 ? axis.yAxis.splitLine : { show: false },
       axisLabel: {
@@ -763,6 +763,7 @@ export function PlotCanvas({
         yAxis: {
           ...axis.yAxis,
           type: "value",
+          minInterval: s.unit === "count" ? 1 : undefined,
           splitNumber: 3,
           axisLabel: {
             ...axis.yAxis.axisLabel,
