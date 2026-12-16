@@ -17,6 +17,7 @@ import { plainDateDayOfWeek } from "~/lib/coaching-algorithm";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
+import { Picker } from "~/ui/forms/picker";
 import { EditIcon } from "~/ui/icons/edit.gen";
 import { PausedIcon } from "~/ui/icons/paused.gen";
 import { RefreshIcon } from "~/ui/icons/refresh.gen";
@@ -81,10 +82,10 @@ const EPHEMERAL_QUERY = {
 const WEIGHT_UNIT_KEY = "cubby.coaching.weight-unit";
 
 const RANGE_OPTIONS = [
-  { days: 14, label: "14d" },
-  { days: 30, label: "30d" },
-  { days: 90, label: "90d" },
-  { days: 180, label: "180d" },
+  { days: 14, label: "14D" },
+  { days: 30, label: "30D" },
+  { days: 90, label: "90D" },
+  { days: 180, label: "6M" },
 ] as const;
 
 type RangeDays = (typeof RANGE_OPTIONS)[number]["days"];
@@ -322,13 +323,12 @@ function OverviewSummaryNumbers({
   const updateDate = overview.lastExpenditureUpdateDate;
   const uncertainty = latest?.expenditureUncertaintyKcal;
   const statusLabel = paused
-    ? latest?.holdReason
-      ? `Paused · ${HOLD_REASON_LABELS[latest.holdReason]}`
-      : "Paused"
+    ? "Paused"
     : status === "active" && latest
       ? CONFIDENCE_LABELS[latest.confidence]
       : EXPENDITURE_STATUS_LABELS[status];
 
+  // Top Alert owns the full pause reason + resume checklist; keep the KPI card concise.
   const expenditureContext = [
     statusLabel,
     status === "active" && uncertainty != null
@@ -337,7 +337,7 @@ function OverviewSummaryNumbers({
     updateDate && (paused || status === "active")
       ? `${paused ? "Last updated" : "Updated"} ${formatCalendarDay(updateDate, "monthDay")}`
       : null,
-    (paused || status === "initial_baseline") && nextStep
+    status === "initial_baseline" && nextStep
       ? formatResumeCriterion(nextStep)
       : null,
   ]
@@ -663,10 +663,18 @@ function CoachingMemberContent({
  * Adaptive nutrition coaching and progress surface, designed as a sibling tab
  * to Diary and Health inside DailyNutrition.
  */
-export function NutritionTrend() {
-  const [selectedMember, setSelectedMember] = useState<LedgerPartyShortcode>();
+export function NutritionTrend({
+  member: externalMember,
+  hideMemberPicker = false,
+}: {
+  member?: LedgerPartyShortcode;
+  hideMemberPicker?: boolean;
+} = {}) {
+  const [internalMember, setInternalMember] = useState<LedgerPartyShortcode>();
   const [rangeDays, setRangeDays] = useState<RangeDays>(30);
   const [unit, setUnit] = useState<WeightUnit>("kg");
+
+  const selectedMember = hideMemberPicker ? externalMember : internalMember;
 
   useEffect(() => {
     try {
@@ -706,74 +714,73 @@ export function NutritionTrend() {
 
   return (
     <Stack gap="md">
-      <Row justify="between" align="center" gap="sm" wrap>
-        <Row as="fieldset" align="center" gap="xs" wrap aria-label="Member">
-          {members.length > 0 ? (
-            members.map((item) => {
-              const selected = item.id === activeMemberId;
-              return (
-                <Button
-                  key={item.id}
-                  type="button"
-                  size="sm"
-                  variant={selected ? "secondary" : "ghost"}
-                  aria-pressed={selected}
-                  onClick={() => setSelectedMember(item.id)}
-                >
-                  {item.name}
-                </Button>
-              );
-            })
-          ) : overviewQuery.data ? (
-            <span className="text-sm font-medium text-foreground-strong">
-              {overviewQuery.data.member.name}
-            </span>
-          ) : null}
-          {overviewQuery.data && !overviewQuery.data.member.isOwner && (
-            <Badge variant="outline" size="xs">
-              Shared · Read-only
-            </Badge>
-          )}
-        </Row>
+      <Row
+        justify="between"
+        align="center"
+        gap="sm"
+        wrap
+        className="border-b border-border pb-3"
+      >
+        {!hideMemberPicker ||
+        (overviewQuery.data && !overviewQuery.data.member.isOwner) ? (
+          <Row as="fieldset" align="center" gap="xs" wrap aria-label="Member">
+            {!hideMemberPicker ? (
+              members.length > 0 ? (
+                members.map((item) => {
+                  const selected = item.id === activeMemberId;
+                  return (
+                    <Button
+                      key={item.id}
+                      type="button"
+                      size="sm"
+                      variant={selected ? "secondary" : "ghost"}
+                      aria-pressed={selected}
+                      onClick={() => setInternalMember(item.id)}
+                    >
+                      {item.name}
+                    </Button>
+                  );
+                })
+              ) : overviewQuery.data ? (
+                <span className="text-sm font-medium text-foreground-strong">
+                  {overviewQuery.data.member.name}
+                </span>
+              ) : null
+            ) : null}
+            {overviewQuery.data && !overviewQuery.data.member.isOwner && (
+              <Badge variant="outline" size="xs">
+                Shared · Read-only
+              </Badge>
+            )}
+          </Row>
+        ) : null}
 
         <Row align="center" gap="sm" wrap>
-          <fieldset
-            aria-label="Trend window"
-            className="m-0 inline-flex items-center gap-0.5 rounded-control border-0 bg-well p-0.5"
-          >
-            {RANGE_OPTIONS.map((option) => (
-              <Button
-                key={option.days}
-                type="button"
-                size="xs"
-                variant={rangeDays === option.days ? "outline" : "ghost"}
-                aria-pressed={rangeDays === option.days}
-                title={`${option.days} days`}
-                onClick={() => setRangeDays(option.days)}
-              >
-                {option.label}
-              </Button>
-            ))}
-          </fieldset>
+          <Picker
+            mode="segmented"
+            compact
+            label="Trend window"
+            value={String(rangeDays)}
+            onValueChange={(val) =>
+              val && setRangeDays(Number(val) as RangeDays)
+            }
+            options={RANGE_OPTIONS.map((option) => ({
+              value: String(option.days),
+              label: option.label,
+            }))}
+          />
 
-          <fieldset
-            aria-label="Weight unit"
-            className="m-0 inline-flex items-center gap-0.5 rounded-control border-0 bg-well p-0.5"
-          >
-            {(["kg", "lb"] as const).map((candidate) => (
-              <Button
-                key={candidate}
-                type="button"
-                size="xs"
-                variant={unit === candidate ? "outline" : "ghost"}
-                aria-pressed={unit === candidate}
-                title={candidate === "kg" ? "Kilograms" : "Pounds"}
-                onClick={() => selectWeightUnit(candidate)}
-              >
-                {candidate}
-              </Button>
-            ))}
-          </fieldset>
+          <Picker
+            mode="segmented"
+            compact
+            label="Weight unit"
+            value={unit}
+            onValueChange={(val) => val && selectWeightUnit(val as WeightUnit)}
+            options={[
+              { value: "kg", label: "kg" },
+              { value: "lb", label: "lb" },
+            ]}
+          />
         </Row>
       </Row>
 

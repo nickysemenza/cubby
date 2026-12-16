@@ -3,21 +3,24 @@ import type {
   PlotQueryOutput,
   PlotSeriesOut,
 } from "@cubby/schemas/plot";
-import { cn } from "cn";
-import { useId, useMemo, useState } from "react";
+import { type ReactNode, useId, useMemo, useState } from "react";
 
 import {
-  echartsDecal,
   escapeTooltipHtml,
   orchardAxisStyle,
+  orchardBaseOption,
   orchardTooltipOption,
+  patternedItemStyle,
+  tooltipSwatchHtml,
   useChartTokens,
   type ChartTokens,
 } from "~/lib/chart-theme";
+import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import {
   ChartCard,
   ChartSwatch,
+  LineSwatch,
   type ChartRowsDatum,
 } from "~/ui/data-ink/chart-card";
 import {
@@ -25,7 +28,17 @@ import {
   type EChartClickEvent,
   type EChartsCoreOption,
 } from "~/ui/data-ink/echarts";
+import { Picker } from "~/ui/forms/picker";
+import { DownloadIcon } from "~/ui/icons/download.gen";
+import { MoreIcon } from "~/ui/icons/more.gen";
+import { TableIcon } from "~/ui/icons/table.gen";
 import { Button } from "~/ui/primitives/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "~/ui/primitives/dropdown-menu";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import {
   Table,
@@ -73,11 +86,14 @@ function chartTooltip(tokens: ChartTokens) {
 
 function buildTooltipFormatter(
   tokens: ChartTokens,
-  formatVal: (v: number) => string,
+  formatVal: (v: number, seriesId?: string) => string,
+  seriesById?: ReadonlyMap<string, PlotSeriesOut>,
+  colorBySeriesId?: ReadonlyMap<string, string>,
 ) {
   return (raw: unknown) => {
     const items = (Array.isArray(raw) ? raw : [raw]) as Array<{
       axisValueLabel?: string;
+      seriesId?: string;
       seriesName?: string;
       value?: number | { value?: number | null } | null;
       color?: string;
@@ -90,15 +106,24 @@ function buildTooltipFormatter(
             ? item.value.value
             : item.value;
         if (v === null || v === undefined || !Number.isFinite(v)) return null;
-        const swatchColor = escapeTooltipHtml(
-          typeof item.color === "string" ? item.color : tokens.mutedForeground,
+        const baseId = item.seriesId?.replace(/__compare$/, "");
+        const matchSeries = baseId ? seriesById?.get(baseId) : undefined;
+        const swatchCss =
+          (item.seriesId && colorBySeriesId?.get(item.seriesId)) ??
+          (matchSeries ? tokens.resolveColor(matchSeries.colorToken) : null) ??
+          (typeof item.color === "string"
+            ? item.color
+            : tokens.mutedForeground);
+        const swatch = tooltipSwatchHtml(
+          swatchCss,
+          matchSeries?.pattern ?? undefined,
         );
         return `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:2px">
           <span style="display:flex;align-items:center;gap:6px">
-            <span style="width:8px;height:8px;border-radius:2px;background:${swatchColor};display:inline-block"></span>
+            ${swatch}
             <span>${escapeTooltipHtml(item.seriesName ?? "")}</span>
           </span>
-          <span style="font-family:${tokens.fontMono};font-weight:600">${escapeTooltipHtml(formatVal(v))}</span>
+          <span style="font-family:${tokens.fontMono};font-variant-numeric:tabular-nums;font-weight:500">${escapeTooltipHtml(formatVal(v, item.seriesId))}</span>
         </div>`;
       })
       .filter(Boolean)
@@ -118,15 +143,38 @@ export interface PlotCanvasProps {
   /** Optional external breakdown mode control (e.g. from Finance › Spending). */
   breakdownMode?: BreakdownDisplayMode;
   onBreakdownModeChange?: (mode: BreakdownDisplayMode) => void;
-  /** Show the net total dashed line on breakdown stacked bars (e.g. spending). */
+  /** Show the solid net total line on breakdown stacked bars when credits separate net from gross. */
   showNetLine?: boolean;
+  /** Authoritative prior-period total per bucket to draw as a dashed comparison baseline on breakdown charts. */
+  compareTotalValues?: readonly (number | null)[] | null;
+  /** Hide non-pattern remainder series (`Other (n)`) from breakdown charts so top-N series can breathe. */
+  hideRemainder?: boolean;
+  /** Breakdown keys plotted below the zero line (e.g. `["awake"]` on Sleep) while formatted positive. */
+  negativeKeys?: readonly string[];
+  /** Optional horizontal average reference line. */
+  averageLine?: { value: number; label: string } | null;
+  /** Optional explicit Y-axis tick interval (e.g. `2` for 2-hour sleep ticks). */
+  yAxisInterval?: number;
+  /** Center subtitle inside donut rings (defaults to "Total spend" for currency, "Total" otherwise). */
+  donutCenterLabel?: string;
+  /** Custom empty-state heading & description when a query has no plottable data. */
+  emptyMessage?: string;
+  emptyDescription?: string;
+  /** Optional footnote rendered quietly below the legend. */
+  footnote?: ReactNode;
+  /** Optional external ECharts group id to sync crosshairs across sibling cards. */
+  connectGroup?: string;
   /** Called when a user clicks a bar/slice/point belonging to a series & bucket. */
   onSeriesClick?: (info: {
     series: PlotSeriesOut;
     bucketIndex: number | null;
   }) => void;
+  /** Optional triage link action for hatched unresolved gap series (Uncategorized, Unknown carrier, No vendor). */
+  onReviewGap?: (series: PlotSeriesOut) => void;
   /** Optional extra controls rendered in the chart header. */
-  headerControls?: React.ReactNode;
+  headerControls?: ReactNode;
+  /** Optional footer slot inside ChartCard (e.g. Disclosure). */
+  footer?: ReactNode;
   csvFilename?: string;
 }
 
@@ -199,6 +247,12 @@ function pearsonCorrelation(
   return num / den;
 }
 
+function hasAnyFiniteValue(series: readonly PlotSeriesOut[]): boolean {
+  return series.some((s) =>
+    s.values.some((v) => v !== null && v !== undefined && Number.isFinite(v)),
+  );
+}
+
 export function PlotCanvas({
   data,
   layout,
@@ -208,69 +262,202 @@ export function PlotCanvas({
   breakdownMode: controlledBreakdownMode,
   onBreakdownModeChange,
   showNetLine = false,
+  compareTotalValues,
+  hideRemainder = false,
+  negativeKeys,
+  averageLine = null,
+  yAxisInterval,
+  donutCenterLabel,
+  emptyMessage = "No data in this window",
+  emptyDescription = "Try widening the date range or selecting a different metric.",
+  footnote,
+  connectGroup: externalConnectGroup,
   onSeriesClick,
+  onReviewGap,
   headerControls,
+  footer,
   csvFilename,
 }: PlotCanvasProps) {
   const tokens = useChartTokens();
   const [internalBreakdownMode, setInternalBreakdownMode] =
     useState<BreakdownDisplayMode>("amount");
   const [showPivotTable, setShowPivotTable] = useState(false);
-  const connectGroup = useId();
+  const internalConnectGroup = useId();
+  const connectGroup = externalConnectGroup ?? internalConnectGroup;
 
   const breakdownMode = controlledBreakdownMode ?? internalBreakdownMode;
   const setBreakdownMode = onBreakdownModeChange ?? setInternalBreakdownMode;
 
-  const effectiveLayout = resolveEffectiveLayout(layout, data.series);
+  const negativeKeySet = useMemo(
+    () => new Set(negativeKeys ?? []),
+    [negativeKeys],
+  );
 
-  // Build ChartCard rows (totals per series) for universal Rows flip.
-  const primaryUnit = data.series[0]?.unit ?? "count";
+  // Filter out non-pattern `Other` when `hideRemainder` is enabled on breakdown.
+  const plottedSeries = useMemo(() => {
+    if (!hideRemainder) return data.series;
+    return data.series.filter((s) => !(s.isRemainder && !s.pattern));
+  }, [data.series, hideRemainder]);
+
+  const effectiveLayout = resolveEffectiveLayout(layout, plottedSeries);
+  const primaryUnit = plottedSeries[0]?.unit ?? data.series[0]?.unit ?? "count";
   const singleUnit = data.series.every((s) => s.unit === primaryUnit);
 
-  const summaryRows = useMemo<ChartRowsDatum[]>(() => {
-    return data.series.map((s) => ({
-      key: s.id,
-      label: s.emoji ? `${s.emoji} ${s.label}` : s.label,
-      value: s.total ?? 0,
-      color: s.colorToken,
-      pattern: s.pattern ?? undefined,
-      detail:
-        s.count !== null
-          ? `${s.count} ${s.unit === "hours" ? "nights" : "records"}`
-          : undefined,
-      onSelect: onSeriesClick
-        ? () => onSeriesClick({ series: s, bucketIndex: null })
-        : undefined,
-    }));
-  }, [data.series, onSeriesClick]);
+  const seriesById = useMemo(
+    () => new Map(data.series.map((s) => [s.id, s])),
+    [data.series],
+  );
 
-  // Build ECharts option for non-lanes modes.
+  // Determine whether signed stacking actually has negative segments separating net from stack top.
+  const hasSignedDivergence = useMemo(() => {
+    if (!showNetLine || effectiveLayout !== "breakdown") return false;
+    return plottedSeries.some(
+      (s) =>
+        !(s.breakdownKey && negativeKeySet.has(s.breakdownKey)) &&
+        s.values.some((v) => v !== null && v < 0),
+    );
+  }, [effectiveLayout, negativeKeySet, plottedSeries, showNetLine]);
+
+  // Resolve prior-period total baseline for breakdown `$` mode.
+  const resolvedCompareTotal = useMemo<(number | null)[] | null>(() => {
+    if (effectiveLayout !== "breakdown" || breakdownMode !== "amount") {
+      return null;
+    }
+    if (
+      compareTotalValues &&
+      compareTotalValues.length === data.buckets.length
+    ) {
+      return [...compareTotalValues];
+    }
+    if (
+      !hideRemainder &&
+      data.compare !== "none" &&
+      data.series.length > 0 &&
+      data.series.every(
+        (s) =>
+          s.compareValues && s.compareValues.length === data.buckets.length,
+      )
+    ) {
+      return data.buckets.map((_, bi) => {
+        let sum = 0;
+        let hasAny = false;
+        for (const s of data.series) {
+          const val = s.compareValues?.[bi];
+          if (val !== null && val !== undefined && Number.isFinite(val)) {
+            sum += val;
+            hasAny = true;
+          }
+        }
+        return hasAny ? sum : null;
+      });
+    }
+    return null;
+  }, [
+    breakdownMode,
+    compareTotalValues,
+    data.buckets,
+    data.compare,
+    data.series,
+    effectiveLayout,
+    hideRemainder,
+  ]);
+
+  // Negative slices excluded from donut (so we can explain honestly in the legend).
+  const omittedDonutNegativeSum = useMemo(() => {
+    if (effectiveLayout !== "donut") return 0;
+    return plottedSeries
+      .filter((s) => (s.total ?? 0) < 0)
+      .reduce((sum, s) => sum + (s.total ?? 0), 0);
+  }, [effectiveLayout, plottedSeries]);
+
+  const positiveDonutCount = useMemo(() => {
+    if (effectiveLayout !== "donut") return 0;
+    return plottedSeries.filter((s) => (s.total ?? 0) > 0).length;
+  }, [effectiveLayout, plottedSeries]);
+
+  const summaryRows = useMemo<ChartRowsDatum[]>(() => {
+    return data.series.map((s) => {
+      const unitLabel =
+        s.unit === "hours"
+          ? "nights"
+          : s.metric.startsWith("spending_")
+            ? "expenses"
+            : s.metric.startsWith("shipments_")
+              ? "shipments"
+              : "records";
+      const isGap = s.pattern === "hatch" && s.isRemainder;
+      return {
+        key: s.id,
+        label: (
+          <span className="inline-flex items-center gap-1.5">
+            <span>{s.emoji ? `${s.emoji} ${s.label}` : s.label}</span>
+            {isGap && onReviewGap ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onReviewGap(s);
+                }}
+                className="text-2xs font-medium text-link hover:underline"
+              >
+                Review ›
+              </button>
+            ) : null}
+          </span>
+        ),
+        value: s.total,
+        formatValue: !singleUnit
+          ? (v) => formatPlotValue(v, s.unit)
+          : undefined,
+        color: s.colorToken,
+        pattern: s.pattern ?? undefined,
+        detail:
+          s.count !== null
+            ? `${formatCount(s.count)} ${unitLabel}`
+            : s.isRemainder
+              ? "Reconciled remainder"
+              : undefined,
+        onSelect: onSeriesClick
+          ? () => onSeriesClick({ series: s, bucketIndex: null })
+          : undefined,
+      };
+    });
+  }, [data.series, onReviewGap, onSeriesClick, singleUnit]);
+
   const mainOption = useMemo<EChartsCoreOption>(() => {
+    const base = orchardBaseOption(tokens);
     const labels = data.buckets.map((b) =>
       b.isPartial ? `${b.label} *` : b.label,
     );
     const axis = chartAxisBase(tokens);
 
     if (effectiveLayout === "donut") {
-      const positive = data.series
+      const positive = plottedSeries
         .filter((s) => (s.total ?? 0) > 0)
         .map((s) => {
-          const color = tokens.resolveColor(s.colorToken);
+          const itemStyle = patternedItemStyle(
+            s.colorToken,
+            s.pattern ?? undefined,
+            tokens,
+          );
           return {
-            name: s.emoji ? `${s.emoji} ${s.label}` : s.label,
+            name: s.label,
             value: s.total ?? 0,
             seriesId: s.id,
             itemStyle: {
-              color,
-              decal: s.pattern
-                ? echartsDecal(s.pattern, color, tokens)
-                : undefined,
+              ...itemStyle,
+              borderRadius: 4,
             },
           };
         });
       const grandTotal = positive.reduce((sum, item) => sum + item.value, 0);
+      const centerSubtitle =
+        donutCenterLabel ??
+        (primaryUnit === "currency_cents" || primaryUnit === "usd"
+          ? "Total spend"
+          : "Total");
       return {
-        animationDuration: 260,
+        ...base,
         tooltip: {
           ...chartTooltip(tokens),
           trigger: "item",
@@ -278,9 +465,19 @@ export function PlotCanvas({
             name?: string;
             value?: number;
             percent?: number;
+            data?: { seriesId?: string };
           }) => {
+            const match = params.data?.seriesId
+              ? seriesById.get(params.data.seriesId)
+              : undefined;
+            const swatch = tooltipSwatchHtml(
+              match
+                ? tokens.resolveColor(match.colorToken)
+                : tokens.mutedForeground,
+              match?.pattern ?? undefined,
+            );
             const val = formatPlotValue(params.value ?? 0, primaryUnit);
-            return `<div style="font-weight:600;margin-bottom:2px">${escapeTooltipHtml(params.name ?? "")}</div><div>${escapeTooltipHtml(val)} (${formatNumber(params.percent ?? 0, 1)}%)</div>`;
+            return `<div style="display:flex;align-items:center;gap:6px;font-weight:600;margin-bottom:2px">${swatch}<span>${escapeTooltipHtml(params.name ?? "")}</span></div><div style="font-family:${tokens.fontMono};font-variant-numeric:tabular-nums">${escapeTooltipHtml(val)} (${formatNumber(params.percent ?? 0, 1)}%)</div>`;
           },
         },
         series: [
@@ -303,11 +500,11 @@ export function PlotCanvas({
           {
             type: "text",
             left: "center",
-            top: "44%",
+            top: "43%",
             style: {
               text: formatPlotValue(grandTotal, primaryUnit, true),
               fill: tokens.foregroundStrong,
-              font: `600 20px ${tokens.fontMono}`,
+              font: `500 20px ${tokens.fontMono}`,
               textAlign: "center",
             },
           },
@@ -316,7 +513,7 @@ export function PlotCanvas({
             left: "center",
             top: "54%",
             style: {
-              text: "Positive total",
+              text: centerSubtitle,
               fill: tokens.mutedForeground,
               font: `500 11px ${tokens.fontSans}`,
               textAlign: "center",
@@ -326,9 +523,9 @@ export function PlotCanvas({
       };
     }
 
-    if (effectiveLayout === "scatter" && data.series.length >= 2) {
-      const sX = data.series[0]!;
-      const sY = data.series[1]!;
+    if (effectiveLayout === "scatter" && plottedSeries.length >= 2) {
+      const sX = plottedSeries[0]!;
+      const sY = plottedSeries[1]!;
       const points = data.buckets.flatMap((bucket, i) => {
         const x = sX.values[i];
         const y = sY.values[i];
@@ -338,7 +535,7 @@ export function PlotCanvas({
         return [{ value: [x, y], name: bucket.label, bucketIndex: i }];
       });
       return {
-        animationDuration: 240,
+        ...base,
         grid: chartGrid({ left: 60, right: 24, top: 20, bottom: 42 }),
         tooltip: {
           ...chartTooltip(tokens),
@@ -356,7 +553,11 @@ export function PlotCanvas({
           name: sX.label,
           nameLocation: "middle",
           nameGap: 26,
-          nameTextStyle: { color: tokens.mutedForeground, fontSize: 11 },
+          nameTextStyle: {
+            color: tokens.mutedForeground,
+            fontFamily: tokens.fontSans,
+            fontSize: 11,
+          },
           axisLabel: {
             ...axis.xAxis.axisLabel,
             formatter: (v: number) => formatPlotAxisTick(v, sX.unit),
@@ -366,7 +567,11 @@ export function PlotCanvas({
           ...axis.yAxis,
           type: "value",
           name: sY.label,
-          nameTextStyle: { color: tokens.mutedForeground, fontSize: 11 },
+          nameTextStyle: {
+            color: tokens.mutedForeground,
+            fontFamily: tokens.fontSans,
+            fontSize: 11,
+          },
           axisLabel: {
             ...axis.yAxis.axisLabel,
             formatter: (v: number) => formatPlotAxisTick(v, sY.unit),
@@ -387,9 +592,9 @@ export function PlotCanvas({
     }
 
     if (effectiveLayout === "normalized") {
-      const eSeries = data.series.map((s) => {
-        const base = s.values.find(
-          (v): v is number => v !== null && v !== undefined && v !== 0,
+      const eSeries = plottedSeries.map((s) => {
+        const baseVal = s.values.find(
+          (v): v is number => v !== null && v !== 0 && Number.isFinite(v),
         );
         const color = tokens.resolveColor(s.colorToken);
         return {
@@ -400,24 +605,25 @@ export function PlotCanvas({
           showSymbol: data.buckets.length <= 24,
           symbolSize: 5,
           connectNulls: false,
-          lineStyle: { color, width: 2.2 },
+          lineStyle: { color, width: 2 },
           itemStyle: { color },
           data: s.values.map((v) =>
-            v === null || v === undefined || !base
-              ? null
-              : Math.round((v / Math.abs(base)) * 1000) / 10,
+            v !== null && baseVal
+              ? Math.round((v / Math.abs(baseVal)) * 1000) / 10
+              : null,
           ),
         };
       });
       return {
-        animationDuration: 240,
-        grid: chartGrid({ left: 54, right: 18, top: 18, bottom: 28 }),
+        ...base,
+        grid: chartGrid({ left: 52, right: 18, top: 18, bottom: 28 }),
         tooltip: {
           ...chartTooltip(tokens),
           trigger: "axis",
           formatter: buildTooltipFormatter(
             tokens,
-            (v) => `${formatNumber(v, 1)} (idx)`,
+            (v) => formatNumber(v, 1),
+            seriesById,
           ),
         },
         xAxis: { ...axis.xAxis, type: "category", data: labels },
@@ -437,99 +643,171 @@ export function PlotCanvas({
       const isPercent = breakdownMode === "percent";
       const isTrends = breakdownMode === "trends";
 
-      // Positive column denominators for 100% stacked mode.
       const positiveColSums = data.buckets.map((_, bi) =>
-        data.series.reduce((sum, s) => sum + Math.max(0, s.values[bi] ?? 0), 0),
+        plottedSeries.reduce((sum, s) => {
+          if (s.breakdownKey && negativeKeySet.has(s.breakdownKey)) return sum;
+          return sum + Math.max(0, s.values[bi] ?? 0);
+        }, 0),
       );
 
-      const eSeries: Array<Record<string, unknown>> = data.series.map((s) => {
-        const color = tokens.resolveColor(s.colorToken);
-        const name = s.emoji ? `${s.emoji} ${s.label}` : s.label;
+      const eSeries: Array<Record<string, unknown>> = plottedSeries.map(
+        (s, seriesIdx) => {
+          const color = tokens.resolveColor(s.colorToken);
+          const isNegated =
+            s.breakdownKey !== null && negativeKeySet.has(s.breakdownKey);
+          const patStyle = patternedItemStyle(
+            s.colorToken,
+            s.pattern ?? undefined,
+            tokens,
+          );
 
-        if (isTrends) {
+          if (isTrends) {
+            return {
+              id: s.id,
+              name: s.label,
+              type: "line",
+              smooth: 0.15,
+              showSymbol: data.buckets.length <= 18,
+              symbolSize: 5,
+              connectNulls: false,
+              lineStyle: {
+                color,
+                width: s.isRemainder ? 1.5 : 2.2,
+                type: s.pattern ? "dashed" : "solid",
+              },
+              itemStyle: { color },
+              data: s.values,
+            };
+          }
+
+          if (isPercent) {
+            return {
+              id: s.id,
+              name: s.label,
+              type: "bar",
+              stack: "pct",
+              barMaxWidth: 38,
+              itemStyle: {
+                ...patStyle,
+                borderRadius: [1, 1, 0, 0],
+              },
+              data: s.values.map((v, bi) => {
+                if (isNegated) return 0;
+                const denom = positiveColSums[bi] ?? 0;
+                if (denom <= 0 || v === null || v <= 0) return 0;
+                return Math.round((v / denom) * 1000) / 10;
+              }),
+            };
+          }
+
+          // Signed stacking: positive values stack above 0, negative (and `negativeKeys`) stack below 0.
           return {
             id: s.id,
-            name,
-            type: "line",
-            smooth: 0.15,
-            showSymbol: data.buckets.length <= 18,
-            symbolSize: 5,
-            connectNulls: false,
-            lineStyle: {
-              color,
-              width: s.isRemainder ? 1.5 : 2.2,
-              type: s.pattern ? "dashed" : "solid",
-            },
-            itemStyle: { color },
-            data: s.values,
-          };
-        }
-
-        if (isPercent) {
-          return {
-            id: s.id,
-            name,
+            name: s.label,
             type: "bar",
-            stack: "pct",
+            stack: "total",
+            stackStrategy: "samesign",
             barMaxWidth: 38,
             itemStyle: {
-              color,
-              decal: s.pattern
-                ? echartsDecal(s.pattern, color, tokens)
-                : undefined,
-              borderRadius: [1, 1, 0, 0],
+              ...patStyle,
+              borderRadius: isNegated ? [0, 0, 1, 1] : [1, 1, 0, 0],
             },
+            ...(seriesIdx === 0 && averageLine
+              ? {
+                  markLine: {
+                    silent: true,
+                    symbol: ["none", "none"],
+                    lineStyle: {
+                      color: tokens.resolveColor("var(--foreground-secondary)"),
+                      type: [4, 3],
+                      width: 1.5,
+                    },
+                    label: {
+                      show: true,
+                      position: "insideEndTop",
+                      formatter: averageLine.label,
+                      color: tokens.resolveColor("var(--foreground-secondary)"),
+                      fontFamily: tokens.fontMono,
+                      fontSize: 11,
+                      backgroundColor: tokens.card,
+                      padding: [1, 4],
+                    },
+                    data: [{ yAxis: averageLine.value }],
+                  },
+                }
+              : {}),
             data: s.values.map((v, bi) => {
-              const denom = positiveColSums[bi] ?? 0;
-              if (denom <= 0 || v === null || v <= 0) return 0;
-              return Math.round((v / denom) * 1000) / 10;
+              const plotted =
+                v === null || v === undefined
+                  ? null
+                  : isNegated
+                    ? -Math.abs(v)
+                    : v;
+              return {
+                value: plotted,
+                itemStyle: data.buckets[bi]?.isPartial
+                  ? { opacity: 0.72 }
+                  : undefined,
+              };
             }),
           };
-        }
+        },
+      );
 
-        // Signed stacking: positive values stack above 0, negative values stack below 0.
-        return {
-          id: s.id,
-          name,
-          type: "bar",
-          stack: "total",
-          barMaxWidth: 38,
-          itemStyle: {
-            color,
-            decal: s.pattern
-              ? echartsDecal(s.pattern, color, tokens)
-              : undefined,
-            borderRadius: [1, 1, 0, 0],
-          },
-          data: s.values.map((v, bi) => ({
-            value: v,
-            itemStyle: data.buckets[bi]?.isPartial
-              ? { opacity: 0.72 }
-              : undefined,
-          })),
-        };
-      });
+      const overlayColors = new Map<string, string>();
 
-      // Add Net total line on signed amount mode when requested.
-      if (showNetLine && !isPercent && !isTrends && data.series.length > 1) {
-        const netValues = data.buckets.map((_, bi) =>
-          data.series.reduce((sum, s) => sum + (s.values[bi] ?? 0), 0),
-        );
+      // Dashed prior-period total baseline when compare is active on amount mode.
+      if (resolvedCompareTotal && !isPercent && !isTrends) {
+        const compareColor = tokens.mutedForeground;
+        overlayColors.set("__prior_total__", compareColor);
         eSeries.push({
+          id: "__prior_total__",
+          name:
+            data.compare === "prior_year"
+              ? "Prior year total"
+              : "Prior period total",
+          type: "line",
+          silent: true,
+          smooth: 0.15,
+          showSymbol: false,
+          z: 9,
+          lineStyle: {
+            color: compareColor,
+            width: 1.5,
+            type: [4, 3],
+          },
+          itemStyle: { color: compareColor },
+          data: resolvedCompareTotal,
+        });
+      }
+
+      // Solid Net total line ONLY when negative credits separate net from the positive stack top.
+      if (hasSignedDivergence && !isPercent && !isTrends) {
+        const netValues = data.buckets.map((_, bi) =>
+          plottedSeries.reduce((sum, s) => {
+            if (s.breakdownKey && negativeKeySet.has(s.breakdownKey))
+              return sum;
+            return sum + (s.values[bi] ?? 0);
+          }, 0),
+        );
+        overlayColors.set("__net_total__", tokens.foregroundStrong);
+        eSeries.push({
+          id: "__net_total__",
           name: "Net total",
           type: "line",
+          silent: true,
           smooth: 0.15,
           symbol: "circle",
-          symbolSize: 5,
+          symbolSize: 4,
           z: 10,
           lineStyle: {
             color: tokens.foregroundStrong,
-            width: 2,
-            type: "dashed",
+            width: 1.5,
+            type: "solid",
           },
           itemStyle: {
-            color: tokens.foregroundStrong,
-            borderColor: tokens.card,
+            color: tokens.card,
+            borderColor: tokens.foregroundStrong,
             borderWidth: 1.5,
           },
           data: netValues,
@@ -537,16 +815,25 @@ export function PlotCanvas({
       }
 
       return {
-        animationDuration: 240,
+        ...base,
         grid: chartGrid({ left: 58, right: 18, top: 18, bottom: 28 }),
         tooltip: {
           ...chartTooltip(tokens),
           trigger: "axis",
           axisPointer: { type: isTrends ? "line" : "shadow" },
-          formatter: buildTooltipFormatter(tokens, (v) =>
-            isPercent
-              ? `${formatNumber(v, 1)}%`
-              : formatPlotValue(v, primaryUnit),
+          formatter: buildTooltipFormatter(
+            tokens,
+            (v, sid) => {
+              if (isPercent) return `${formatNumber(v, 1)}%`;
+              const match = sid ? seriesById.get(sid) : undefined;
+              const displayVal =
+                match?.breakdownKey && negativeKeySet.has(match.breakdownKey)
+                  ? Math.abs(v)
+                  : v;
+              return formatPlotValue(displayVal, primaryUnit);
+            },
+            seriesById,
+            overlayColors,
           ),
         },
         xAxis: { ...axis.xAxis, type: "category", data: labels },
@@ -554,11 +841,16 @@ export function PlotCanvas({
           ...axis.yAxis,
           type: "value",
           minInterval: !isPercent && primaryUnit === "count" ? 1 : undefined,
+          interval: !isPercent ? yAxisInterval : undefined,
           max: isPercent ? 100 : undefined,
           axisLabel: {
             ...axis.yAxis.axisLabel,
-            formatter: (v: number) =>
-              isPercent ? `${v}%` : formatPlotAxisTick(v, primaryUnit),
+            formatter: (v: number) => {
+              if (isPercent) return `${v}%`;
+              const tickVal =
+                negativeKeySet.size > 0 && v < 0 ? Math.abs(v) : v;
+              return formatPlotAxisTick(tickVal, primaryUnit);
+            },
           },
         },
         series: eSeries,
@@ -566,11 +858,12 @@ export function PlotCanvas({
     }
 
     // Default: `overlay` (supports dual Y-axis when 2 different units are present + dashed compare overlay)
-    const distinctUnits = [...new Set(data.series.map((s) => s.unit))];
+    const distinctUnits = [...new Set(plottedSeries.map((s) => s.unit))];
     const yAxes = distinctUnits.slice(0, 2).map((unit, idx) => ({
       ...axis.yAxis,
       type: "value",
       minInterval: unit === "count" ? 1 : undefined,
+      interval: idx === 0 ? yAxisInterval : undefined,
       position: idx === 0 ? "left" : "right",
       splitLine: idx === 0 ? axis.yAxis.splitLine : { show: false },
       axisLabel: {
@@ -580,14 +873,19 @@ export function PlotCanvas({
     }));
 
     const eSeries: Array<Record<string, unknown>> = [];
-    for (const s of data.series) {
+    for (const s of plottedSeries) {
       const color = tokens.resolveColor(s.colorToken);
+      const patStyle = patternedItemStyle(
+        s.colorToken,
+        s.pattern ?? undefined,
+        tokens,
+      );
       const yAxisIndex = Math.min(
         1,
         Math.max(0, distinctUnits.indexOf(s.unit)),
       );
       const useBar =
-        data.series.length === 1 &&
+        plottedSeries.length === 1 &&
         s.metric !== "spending_cumulative" &&
         s.unit !== "kilograms" &&
         s.unit !== "bpm" &&
@@ -603,7 +901,7 @@ export function PlotCanvas({
               yAxisIndex,
               barMaxWidth: 36,
               itemStyle: {
-                color,
+                ...patStyle,
                 borderRadius: [3, 3, 0, 0],
               },
               data: s.values.map((v, bi) => ({
@@ -622,11 +920,11 @@ export function PlotCanvas({
               showSymbol: data.buckets.length <= 24,
               symbolSize: 5,
               connectNulls: false,
-              lineStyle: { color, width: 2.2 },
+              lineStyle: { color, width: 2 },
               itemStyle: { color },
               areaStyle:
                 s.metric === "spending_cumulative"
-                  ? { color, opacity: 0.12 }
+                  ? { color, opacity: 0.1 }
                   : undefined,
               data: s.values,
             },
@@ -637,14 +935,15 @@ export function PlotCanvas({
           id: `${s.id}__compare`,
           name: `${s.label} (${data.compare === "prior_year" ? "prior yr" : "prior"})`,
           type: "line",
+          silent: true,
           yAxisIndex,
           smooth: 0.18,
           showSymbol: false,
           connectNulls: false,
           lineStyle: {
             color,
-            width: 1.6,
-            type: "dashed",
+            width: 1.5,
+            type: [4, 3],
             opacity: 0.65,
           },
           itemStyle: { color, opacity: 0.65 },
@@ -653,10 +952,8 @@ export function PlotCanvas({
       }
     }
 
-    const seriesById = new Map(data.series.map((s) => [s.id, s]));
-
     return {
-      animationDuration: 240,
+      ...base,
       grid: chartGrid({
         left: 58,
         right: yAxes.length > 1 ? 58 : 18,
@@ -666,69 +963,57 @@ export function PlotCanvas({
       tooltip: {
         ...chartTooltip(tokens),
         trigger: "axis",
-        formatter: (raw: unknown) => {
-          const items = (Array.isArray(raw) ? raw : [raw]) as Array<{
-            axisValueLabel?: string;
-            seriesId?: string;
-            seriesName?: string;
-            value?: number | { value?: number | null } | null;
-            color?: string;
-            seriesIndex?: number;
-          }>;
-          const header = escapeTooltipHtml(items[0]?.axisValueLabel ?? "");
-          const lines = items
-            .map((item) => {
-              const v =
-                typeof item.value === "object" && item.value !== null
-                  ? item.value.value
-                  : item.value;
-              if (v === null || v === undefined || !Number.isFinite(v))
-                return null;
-              const baseId = item.seriesId?.replace(/__compare$/, "");
-              const matchSeries = baseId ? seriesById.get(baseId) : undefined;
-              const unit = matchSeries?.unit ?? primaryUnit;
-              const swatchColor = escapeTooltipHtml(
-                typeof item.color === "string"
-                  ? item.color
-                  : tokens.mutedForeground,
-              );
-              return `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:2px">
-                <span style="display:flex;align-items:center;gap:6px">
-                  <span style="width:8px;height:8px;border-radius:2px;background:${swatchColor};display:inline-block"></span>
-                  <span>${escapeTooltipHtml(item.seriesName ?? "")}</span>
-                </span>
-                <span style="font-family:${tokens.fontMono};font-weight:600">${escapeTooltipHtml(formatPlotValue(v, unit))}</span>
-              </div>`;
-            })
-            .filter(Boolean)
-            .join("");
-          return `<div style="font-weight:600;margin-bottom:4px">${header}</div>${lines}`;
-        },
+        formatter: buildTooltipFormatter(
+          tokens,
+          (v, sid) => {
+            const baseId = sid?.replace(/__compare$/, "");
+            const match = baseId ? seriesById.get(baseId) : undefined;
+            return formatPlotValue(v, match?.unit ?? primaryUnit);
+          },
+          seriesById,
+        ),
       },
       xAxis: { ...axis.xAxis, type: "category", data: labels },
       yAxis: yAxes.length === 1 ? yAxes[0] : yAxes,
       series: eSeries,
     };
   }, [
+    averageLine,
     breakdownMode,
     data.buckets,
     data.compare,
-    data.series,
+    donutCenterLabel,
     effectiveLayout,
+    hasSignedDivergence,
+    negativeKeySet,
+    plottedSeries,
     primaryUnit,
-    showNetLine,
+    resolvedCompareTotal,
+    seriesById,
     tokens,
+    yAxisInterval,
   ]);
 
   const laneOptions = useMemo<EChartsCoreOption[]>(() => {
     if (effectiveLayout !== "lanes") return [];
+    const base = orchardBaseOption(tokens);
     const labels = data.buckets.map((b) =>
       b.isPartial ? `${b.label} *` : b.label,
     );
     const axis = chartAxisBase(tokens);
-    return data.series.map((s, idx) => {
+    const nonEmptyIndices = plottedSeries
+      .map((s, idx) => (hasAnyFiniteValue([s]) ? idx : -1))
+      .filter((idx) => idx >= 0);
+    const lastNonEmptyIdx = nonEmptyIndices.at(-1) ?? plottedSeries.length - 1;
+
+    return plottedSeries.map((s, idx) => {
       const color = tokens.resolveColor(s.colorToken);
-      const isLast = idx === data.series.length - 1;
+      const patStyle = patternedItemStyle(
+        s.colorToken,
+        s.pattern ?? undefined,
+        tokens,
+      );
+      const isLast = idx === lastNonEmptyIdx;
       const useBar =
         s.unit === "currency_cents" ||
         s.unit === "count" ||
@@ -737,7 +1022,7 @@ export function PlotCanvas({
         s.unit === "minutes" ||
         s.unit === "usd";
       return {
-        animationDuration: 220,
+        ...base,
         grid: chartGrid({
           left: 56,
           right: 16,
@@ -747,8 +1032,10 @@ export function PlotCanvas({
         tooltip: {
           ...chartTooltip(tokens),
           trigger: "axis",
-          formatter: buildTooltipFormatter(tokens, (v) =>
-            formatPlotValue(v, s.unit),
+          formatter: buildTooltipFormatter(
+            tokens,
+            (v) => formatPlotValue(v, s.unit),
+            seriesById,
           ),
         },
         xAxis: {
@@ -777,7 +1064,7 @@ export function PlotCanvas({
                 name: s.label,
                 type: "bar",
                 barMaxWidth: 28,
-                itemStyle: { color, borderRadius: [2, 2, 0, 0] },
+                itemStyle: { ...patStyle, borderRadius: [2, 2, 0, 0] },
                 data: s.values,
               }
             : {
@@ -798,12 +1085,13 @@ export function PlotCanvas({
                   id: `${s.id}__compare`,
                   name: `${s.label} (${data.compare === "prior_year" ? "prior yr" : "prior"})`,
                   type: "line",
+                  silent: true,
                   smooth: 0.18,
                   showSymbol: false,
                   lineStyle: {
                     color,
                     width: 1.5,
-                    type: "dashed",
+                    type: [4, 3],
                     opacity: 0.6,
                   },
                   data: s.compareValues,
@@ -813,10 +1101,24 @@ export function PlotCanvas({
         ],
       };
     });
-  }, [data.buckets, data.compare, data.series, effectiveLayout, tokens]);
+  }, [
+    data.buckets,
+    data.compare,
+    effectiveLayout,
+    plottedSeries,
+    seriesById,
+    tokens,
+  ]);
 
   const handleMainClick = (event: EChartClickEvent) => {
     if (!onSeriesClick) return;
+    if (
+      event.seriesId === "__prior_total__" ||
+      event.seriesId === "__net_total__" ||
+      event.seriesId?.endsWith("__compare")
+    ) {
+      return;
+    }
     if (effectiveLayout === "donut") {
       const sliceSeriesId =
         typeof event.data === "object" &&
@@ -825,16 +1127,11 @@ export function PlotCanvas({
         typeof (event.data as { seriesId?: unknown }).seriesId === "string"
           ? (event.data as { seriesId: string }).seriesId
           : null;
-      const target = sliceSeriesId
-        ? data.series.find((s) => s.id === sliceSeriesId)
-        : undefined;
+      const target = sliceSeriesId ? seriesById.get(sliceSeriesId) : undefined;
       if (target) onSeriesClick({ series: target, bucketIndex: null });
       return;
     }
-    const baseSeriesId = event.seriesId?.replace(/__compare$/, "");
-    const target = baseSeriesId
-      ? data.series.find((s) => s.id === baseSeriesId)
-      : undefined;
+    const target = event.seriesId ? seriesById.get(event.seriesId) : undefined;
     if (target) {
       onSeriesClick({
         series: target,
@@ -844,226 +1141,147 @@ export function PlotCanvas({
     }
   };
 
-  if (data.series.length === 0 || data.buckets.length === 0) {
+  const isEmpty =
+    plottedSeries.length === 0 ||
+    data.buckets.length === 0 ||
+    !hasAnyFiniteValue(plottedSeries) ||
+    (effectiveLayout === "donut" && positiveDonutCount === 0);
+
+  if (isEmpty) {
     return (
-      <SunroomSheet className="p-6">
-        <EmptyState
-          size="inline"
-          description="Try widening the date range or selecting a different metric."
-        >
-          No data in this window
+      <ChartCard
+        title={title}
+        meta={subtitle}
+        rows={[]}
+        rowsLabel={title ?? "Chart data"}
+        total={null}
+        hideRowsToggle
+        footer={footer}
+      >
+        <EmptyState size="inline" description={emptyDescription}>
+          {emptyMessage}
         </EmptyState>
-      </SunroomSheet>
+      </ChartCard>
     );
   }
 
-  // Synced Timeline Lanes layout (Concept C): one aligned ECharts lane per series, connected via `echarts.connect`.
+  const granularityNoun =
+    data.granularity === "day"
+      ? "day"
+      : data.granularity === "week"
+        ? "week"
+        : "month";
+
+  const overflowMenu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            aria-label="Chart options"
+            className="px-1.5"
+          />
+        }
+      >
+        <MoreIcon aria-hidden="true" className="size-3.5" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        {effectiveLayout !== "donut" ? (
+          <DropdownMenuItem onClick={() => setShowPivotTable((v) => !v)}>
+            <TableIcon aria-hidden="true" className="size-3.5" />
+            {showPivotTable
+              ? effectiveLayout === "lanes"
+                ? "Show lanes"
+                : "Show chart"
+              : `Table by ${granularityNoun}`}
+          </DropdownMenuItem>
+        ) : null}
+        <DropdownMenuItem onClick={() => downloadPlotCsv(data, csvFilename)}>
+          <DownloadIcon aria-hidden="true" className="size-3.5" />
+          Download CSV
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
+  // Synced Timeline Lanes layout: one aligned ECharts lane per series, connected via `echarts.connect`.
   if (effectiveLayout === "lanes") {
     return (
-      <Stack gap="sm">
-        <Row justify="between" align="center" className="flex-wrap gap-2">
-          <div>
-            {title ? (
-              <h3 className="text-base font-semibold text-foreground-strong">
-                {title}
-              </h3>
-            ) : null}
-            {subtitle ? (
-              <p className="text-xs text-muted-foreground">{subtitle}</p>
-            ) : null}
-          </div>
-          <Row gap="xs" align="center">
-            {headerControls}
-            <Button
-              size="sm"
-              variant={showPivotTable ? "secondary" : "ghost"}
-              onClick={() => setShowPivotTable((v) => !v)}
-            >
-              {showPivotTable ? "Lanes" : "Table"}
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => downloadPlotCsv(data, csvFilename)}
-            >
-              CSV
-            </Button>
-          </Row>
-        </Row>
-
-        {showPivotTable ? (
-          <PlotPivotTable data={data} />
-        ) : (
-          <Stack gap="xs">
-            {data.series.map((s, idx) => {
-              const isLast = idx === data.series.length - 1;
-              const delta = formatPlotDelta(s.total, s.compareTotal, s.unit);
-              const laneOption = laneOptions[idx]!;
-
-              return (
-                <SunroomSheet key={s.id} className="px-4 py-3">
-                  <Row justify="between" align="baseline" className="mb-1">
-                    <Row gap="xs" align="center">
-                      <ChartSwatch
-                        color={s.colorToken}
-                        pattern={s.pattern ?? undefined}
-                      />
-                      <span className="text-sm font-medium text-foreground-strong">
-                        {s.emoji ? `${s.emoji} ${s.label}` : s.label}
-                      </span>
-                      <span className="text-xs text-muted-foreground">
-                        {s.aggregation === "avg" ? "avg" : s.aggregation}
-                      </span>
-                    </Row>
-                    <Row gap="xs" align="baseline">
-                      <span className="font-mono text-sm font-semibold text-foreground-strong tabular-nums">
-                        {formatPlotValue(s.total, s.unit)}
-                      </span>
-                      {delta ? (
-                        <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                          {delta.text}
-                          {delta.pctText ? ` (${delta.pctText})` : ""}
-                        </span>
-                      ) : null}
-                    </Row>
-                  </Row>
-                  <div style={{ height: isLast ? 132 : 112 }}>
-                    <EChart
-                      option={laneOption}
-                      group={connectGroup}
-                      ariaLabel={`${s.label} timeline lane`}
-                      onClick={
-                        onSeriesClick
-                          ? (e) =>
-                              onSeriesClick({
-                                series: s,
-                                bucketIndex:
-                                  typeof e.dataIndex === "number"
-                                    ? e.dataIndex
-                                    : null,
-                              })
-                          : undefined
-                      }
-                    />
-                  </div>
-                </SunroomSheet>
-              );
-            })}
-          </Stack>
-        )}
-      </Stack>
+      <PlotLanesView
+        data={data}
+        plottedSeries={plottedSeries}
+        laneOptions={laneOptions}
+        title={title}
+        subtitle={subtitle}
+        headerControls={headerControls}
+        overflowMenu={overflowMenu}
+        showPivotTable={showPivotTable}
+        connectGroup={connectGroup}
+        onSeriesClick={onSeriesClick}
+      />
     );
   }
 
   const scatterR =
-    effectiveLayout === "scatter" && data.series.length >= 2
-      ? pearsonCorrelation(data.series[0]!.values, data.series[1]!.values)
+    effectiveLayout === "scatter" && plottedSeries.length >= 2
+      ? pearsonCorrelation(plottedSeries[0]!.values, plottedSeries[1]!.values)
       : null;
 
+  const partialBucket = data.buckets.find((b) => b.isPartial) ?? null;
+
   const controls = (
-    <Row gap="xs" align="center" className="flex-wrap">
+    <Row gap="xs" align="center" className="flex-nowrap">
       {effectiveLayout === "breakdown" ? (
-        <fieldset
-          aria-label="Chart display mode"
-          className="inline-flex rounded-well border border-hairline bg-well p-0.5 text-xs"
-        >
-          {(
-            [
-              {
-                id: "amount",
-                label: primaryUnit === "currency_cents" ? "$" : "#",
-                ariaLabel:
-                  primaryUnit === "currency_cents"
-                    ? "Show dollar amounts"
-                    : "Show raw values",
-              },
-              {
-                id: "percent",
-                label: "%",
-                ariaLabel: "Show percent share",
-              },
-              {
-                id: "trends",
-                label: "Trends",
-                ariaLabel: "Show trend lines",
-              },
-            ] as const
-          ).map((mode) => (
-            <button
-              key={mode.id}
-              type="button"
-              onClick={() => setBreakdownMode(mode.id)}
-              aria-pressed={breakdownMode === mode.id}
-              aria-label={mode.ariaLabel}
-              className={cn(
-                "rounded-[5px] px-2 py-0.5 font-medium transition-colors",
-                breakdownMode === mode.id
-                  ? "bg-card text-foreground-strong shadow-xs"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {mode.label}
-            </button>
-          ))}
-        </fieldset>
+        <Picker
+          mode="segmented"
+          compact
+          label="Chart display mode"
+          value={breakdownMode}
+          onValueChange={(val) =>
+            val && setBreakdownMode(val as BreakdownDisplayMode)
+          }
+          options={[
+            {
+              value: "amount",
+              label: primaryUnit === "currency_cents" ? "$" : "#",
+            },
+            {
+              value: "percent",
+              label: hideRemainder
+                ? `% of top ${plottedSeries.filter((s) => !s.isRemainder).length}`
+                : "%",
+            },
+            {
+              value: "trends",
+              label: "Trends",
+            },
+          ]}
+        />
       ) : null}
       {headerControls}
-      <Button
-        size="sm"
-        variant={showPivotTable ? "secondary" : "ghost"}
-        onClick={() => setShowPivotTable((v) => !v)}
-      >
-        {showPivotTable ? "Chart" : "Buckets"}
-      </Button>
-      <Button
-        size="sm"
-        variant="ghost"
-        onClick={() => downloadPlotCsv(data, csvFilename)}
-      >
-        CSV
-      </Button>
+      {overflowMenu}
     </Row>
   );
 
   const legend = (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-2 text-xs text-muted-foreground">
-      {data.series.map((s) => {
-        const content = (
-          <>
-            <ChartSwatch
-              color={s.colorToken}
-              pattern={s.pattern ?? undefined}
-            />
-            <span>{s.emoji ? `${s.emoji} ${s.label}` : s.label}</span>
-            <span className="font-mono text-foreground tabular-nums">
-              {formatPlotValue(s.total, s.unit, true)}
-            </span>
-          </>
-        );
-        return onSeriesClick ? (
-          <button
-            key={s.id}
-            type="button"
-            onClick={() => onSeriesClick({ series: s, bucketIndex: null })}
-            className="inline-flex cursor-pointer items-center gap-1.5 text-left hover:text-foreground-strong"
-          >
-            {content}
-          </button>
-        ) : (
-          <span
-            key={s.id}
-            className="inline-flex items-center gap-1.5 text-left"
-          >
-            {content}
-          </span>
-        );
-      })}
-      {scatterR !== null ? (
-        <span className="ml-auto font-mono text-xs text-foreground">
-          Pearson r = {formatNumber(scatterR, 2)}
-        </span>
-      ) : null}
-    </div>
+    <PlotLegend
+      plottedSeries={plottedSeries}
+      effectiveLayout={effectiveLayout}
+      breakdownMode={breakdownMode}
+      hasSignedDivergence={hasSignedDivergence}
+      hasCompareTotal={Boolean(resolvedCompareTotal)}
+      compareMode={data.compare}
+      scatterR={scatterR}
+      partialBucket={partialBucket}
+      dateTo={data.dateTo}
+      omittedDonutNegativeSum={omittedDonutNegativeSum}
+      primaryUnit={primaryUnit}
+      footnote={footnote}
+      onSeriesClick={onSeriesClick}
+      onReviewGap={onReviewGap}
+    />
   );
 
   return (
@@ -1080,14 +1298,20 @@ export function PlotCanvas({
           : null
       }
       legend={showPivotTable ? undefined : legend}
+      footer={footer}
     >
       {showPivotTable ? (
         <PlotPivotTable data={data} />
       ) : (
-        <div style={{ height }}>
+        <div
+          className="h-[260px] sm:h-(--plot-height)"
+          style={{ ["--plot-height" as string]: `${height}px` }}
+        >
           <EChart
             option={mainOption}
+            group={externalConnectGroup}
             ariaLabel={title ?? "Chart"}
+            interactive={Boolean(onSeriesClick)}
             onClick={onSeriesClick ? handleMainClick : undefined}
           />
         </div>
@@ -1096,16 +1320,292 @@ export function PlotCanvas({
   );
 }
 
+function PlotLanesView({
+  data,
+  plottedSeries,
+  laneOptions,
+  title,
+  subtitle,
+  headerControls,
+  overflowMenu,
+  showPivotTable,
+  connectGroup,
+  onSeriesClick,
+}: {
+  data: PlotQueryOutput;
+  plottedSeries: readonly PlotSeriesOut[];
+  laneOptions: readonly EChartsCoreOption[];
+  title?: string;
+  subtitle?: string;
+  headerControls?: ReactNode;
+  overflowMenu: ReactNode;
+  showPivotTable: boolean;
+  connectGroup: string;
+  onSeriesClick?: PlotCanvasProps["onSeriesClick"];
+}) {
+  const nonEmptyIndices = plottedSeries
+    .map((s, idx) => (hasAnyFiniteValue([s]) ? idx : -1))
+    .filter((idx) => idx >= 0);
+  const lastNonEmptyIdx = nonEmptyIndices.at(-1) ?? plottedSeries.length - 1;
+
+  return (
+    <Stack gap="sm">
+      <Row justify="between" align="center" className="flex-wrap gap-2">
+        <div className="min-w-0 flex-1">
+          {title ? (
+            <h3 className="text-sm font-semibold tracking-[-0.01em] text-foreground-strong">
+              {title}
+            </h3>
+          ) : null}
+          {subtitle ? (
+            <p className="text-xs text-muted-foreground">{subtitle}</p>
+          ) : null}
+        </div>
+        <Row gap="xs" align="center" className="shrink-0">
+          {headerControls}
+          {overflowMenu}
+        </Row>
+      </Row>
+
+      {showPivotTable ? (
+        <PlotPivotTable data={data} />
+      ) : (
+        <Stack gap="xs">
+          {plottedSeries.map((s, idx) => {
+            const hasValues = hasAnyFiniteValue([s]);
+            if (!hasValues) {
+              return (
+                <SunroomSheet key={s.id} className="px-4 py-2">
+                  <Row justify="between" align="center" className="gap-2">
+                    <Row gap="xs" align="center">
+                      <ChartSwatch
+                        color={s.colorToken}
+                        pattern={s.pattern ?? undefined}
+                      />
+                      <span className="text-sm font-medium text-foreground-strong">
+                        {s.label}
+                      </span>
+                    </Row>
+                    <span className="text-xs text-muted-foreground">
+                      No readings in this window
+                    </span>
+                  </Row>
+                </SunroomSheet>
+              );
+            }
+
+            const isLast = idx === lastNonEmptyIdx;
+            const delta = formatPlotDelta(s.total, s.compareTotal, s.unit);
+            const laneOption = laneOptions[idx]!;
+
+            return (
+              <SunroomSheet key={s.id} className="px-4 py-3">
+                <Row justify="between" align="baseline" className="mb-1">
+                  <Row gap="xs" align="center">
+                    <ChartSwatch
+                      color={s.colorToken}
+                      pattern={s.pattern ?? undefined}
+                    />
+                    <span className="text-sm font-medium text-foreground-strong">
+                      {s.label}
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      {s.aggregation === "avg" ? "avg" : s.aggregation}
+                    </span>
+                  </Row>
+                  <Row gap="xs" align="baseline">
+                    <span className="font-mono text-sm font-medium text-foreground-strong tabular-nums">
+                      {formatPlotValue(s.total, s.unit)}
+                    </span>
+                    {delta ? (
+                      <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                        {delta.text}
+                        {delta.pctText ? ` (${delta.pctText})` : ""}
+                      </span>
+                    ) : null}
+                  </Row>
+                </Row>
+                <div style={{ height: isLast ? 132 : 112 }}>
+                  <EChart
+                    option={laneOption}
+                    group={connectGroup}
+                    ariaLabel={`${s.label} timeline lane`}
+                    onClick={
+                      onSeriesClick
+                        ? (e) => {
+                            if (e.seriesId?.endsWith("__compare")) return;
+                            onSeriesClick({
+                              series: s,
+                              bucketIndex:
+                                typeof e.dataIndex === "number"
+                                  ? e.dataIndex
+                                  : null,
+                            });
+                          }
+                        : undefined
+                    }
+                  />
+                </div>
+              </SunroomSheet>
+            );
+          })}
+        </Stack>
+      )}
+    </Stack>
+  );
+}
+
+function PlotLegend({
+  plottedSeries,
+  effectiveLayout,
+  breakdownMode,
+  hasSignedDivergence,
+  hasCompareTotal,
+  compareMode,
+  scatterR,
+  partialBucket,
+  dateTo,
+  omittedDonutNegativeSum,
+  primaryUnit,
+  footnote,
+  onSeriesClick,
+  onReviewGap,
+}: {
+  plottedSeries: readonly PlotSeriesOut[];
+  effectiveLayout: Exclude<PlotLayoutMode, "auto">;
+  breakdownMode: BreakdownDisplayMode;
+  hasSignedDivergence: boolean;
+  hasCompareTotal: boolean;
+  compareMode: PlotQueryOutput["compare"];
+  scatterR: number | null;
+  partialBucket: PlotQueryOutput["buckets"][number] | null;
+  dateTo: string;
+  omittedDonutNegativeSum: number;
+  primaryUnit: PlotSeriesOut["unit"];
+  footnote?: ReactNode;
+  onSeriesClick?: PlotCanvasProps["onSeriesClick"];
+  onReviewGap?: PlotCanvasProps["onReviewGap"];
+}) {
+  return (
+    <div className="space-y-1.5 pt-2">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
+        {plottedSeries.map((s) => {
+          const isGap = s.pattern === "hatch" && s.isRemainder;
+          const isInteractive = Boolean(
+            onSeriesClick && (!s.isRemainder || s.drillFilter !== null),
+          );
+          const content = (
+            <>
+              <ChartSwatch
+                color={s.colorToken}
+                pattern={s.pattern ?? undefined}
+              />
+              <span>{s.label}</span>
+              <span className="font-mono text-foreground tabular-nums">
+                {formatPlotValue(s.total, s.unit, true)}
+              </span>
+            </>
+          );
+          return (
+            <span
+              key={s.id}
+              className="inline-flex items-center gap-1.5 text-left"
+            >
+              {isInteractive ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSeriesClick?.({ series: s, bucketIndex: null })
+                  }
+                  className="inline-flex cursor-pointer items-center gap-1.5 text-left hover:text-foreground-strong focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  {content}
+                </button>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 text-left">
+                  {content}
+                </span>
+              )}
+              {isGap && onReviewGap ? (
+                <button
+                  type="button"
+                  onClick={() => onReviewGap(s)}
+                  className="text-2xs font-medium text-link hover:underline focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  Review ›
+                </button>
+              ) : null}
+            </span>
+          );
+        })}
+
+        {effectiveLayout === "breakdown" &&
+        breakdownMode === "amount" &&
+        hasSignedDivergence ? (
+          <span className="inline-flex items-center gap-1.5">
+            <LineSwatch color="var(--foreground-strong)" />
+            <span>Net total</span>
+          </span>
+        ) : null}
+
+        {effectiveLayout === "breakdown" &&
+        breakdownMode === "amount" &&
+        hasCompareTotal ? (
+          <span className="inline-flex items-center gap-1.5">
+            <LineSwatch color="var(--muted-foreground)" dashed />
+            <span>
+              {compareMode === "prior_year"
+                ? "Prior year total"
+                : "Prior period total"}
+            </span>
+          </span>
+        ) : null}
+
+        {scatterR !== null ? (
+          <span className="ml-auto font-mono text-xs text-foreground">
+            Pearson r = {formatNumber(scatterR, 2)}
+          </span>
+        ) : null}
+      </div>
+
+      {partialBucket || omittedDonutNegativeSum < 0 || footnote ? (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-2xs text-muted-foreground">
+          {partialBucket ? (
+            <span>
+              * {partialBucket.label} so far (through{" "}
+              {formatCalendarDay(dateTo, "monthDay")})
+            </span>
+          ) : null}
+          {omittedDonutNegativeSum < 0 ? (
+            <span>
+              Excludes{" "}
+              {formatPlotValue(
+                Math.abs(omittedDonutNegativeSum),
+                primaryUnit,
+                true,
+              )}{" "}
+              in credits
+            </span>
+          ) : null}
+          {footnote ? <span>{footnote}</span> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /** Exact bucket-by-series data table (pivot twin of the visual chart). */
 function PlotPivotTable({ data }: { data: PlotQueryOutput }) {
   return (
     <div className="max-h-[420px] overflow-auto rounded-well border border-hairline">
       <Table>
-        <TableHeader>
+        <TableHeader className="sticky top-0 z-10 bg-card">
           <TableRow>
-            <TableHead className="sticky left-0 bg-card">Bucket</TableHead>
+            <TableHead className="sticky top-0 left-0 z-20 bg-card">
+              Bucket
+            </TableHead>
             {data.series.map((s) => (
-              <TableHead key={s.id} className="text-right">
+              <TableHead key={s.id} className="bg-card text-right">
                 <span className="inline-flex items-center gap-1.5">
                   <ChartSwatch
                     color={s.colorToken}

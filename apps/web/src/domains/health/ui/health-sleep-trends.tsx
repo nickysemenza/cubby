@@ -1,22 +1,25 @@
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
-import { cn } from "cn";
-import { useState } from "react";
+import { useId, useMemo, useState } from "react";
 
+import {
+  AnalyticsToolbar,
+  QueryErrorSheet,
+} from "~/domains/plot/ui/analytics-chrome";
 import { PlotCanvas } from "~/domains/plot/ui/plot-canvas";
 import {
   buildExploreSearch,
+  formatHoursMinutes,
   formatPlotValue,
 } from "~/domains/plot/ui/plot-format";
 import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
 import { householdDaysAgo, householdLocalDate } from "~/lib/household-date";
-import { Button, buttonVariants } from "~/ui/primitives/button";
+import { KeyNumbers, type KeyNumber } from "~/ui/domain/key-numbers";
+import { Picker } from "~/ui/forms/picker";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { Row } from "~/ui/surfaces/row";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
-import { SunroomSheet } from "~/ui/surfaces/sunroom";
 
 const WINDOWS = [
   { id: "14d", label: "14D", days: 14 },
@@ -25,12 +28,25 @@ const WINDOWS = [
   { id: "90d", label: "90D", days: 90 },
 ] as const;
 
-export function HealthSleepTrends() {
-  const [member, setMember] = useState<LedgerPartyShortcode | undefined>();
+export function HealthSleepTrends({
+  member: externalMember,
+  hideMemberPicker = false,
+}: {
+  member?: LedgerPartyShortcode;
+  hideMemberPicker?: boolean;
+} = {}) {
+  const [internalMember, setInternalMember] = useState<
+    LedgerPartyShortcode | undefined
+  >();
   const [windowId, setWindowId] =
     useState<(typeof WINDOWS)[number]["id"]>("30d");
+  const syncGroupId = useId();
 
-  const status = useQuery(health.status.queryOptions({ member }));
+  const member = hideMemberPicker ? externalMember : internalMember;
+  const status = useQuery({
+    ...health.status.queryOptions({ member }),
+    enabled: !hideMemberPicker,
+  });
   const activeWindow = WINDOWS.find((w) => w.id === windowId) ?? WINDOWS[1];
   const dateTo = householdLocalDate();
   const dateFrom = householdDaysAgo(activeWindow.days - 1);
@@ -51,6 +67,8 @@ export function HealthSleepTrends() {
     }),
   );
 
+  // Query `health_sleep_duration` for the KPI average + sleep hero reference line,
+  // but render only non-sleep metrics in the synced wellness lanes below.
   const lanesQuery = useQuery(
     plot.query.queryOptions({
       dateFrom,
@@ -91,98 +109,107 @@ export function HealthSleepTrends() {
     (s) => s.metric === "health_hrv",
   );
 
+  const nonSleepLanesData = useMemo(() => {
+    if (!lanesQuery.data) return null;
+    return {
+      ...lanesQuery.data,
+      series: lanesQuery.data.series.filter(
+        (s) => s.metric !== "health_sleep_duration",
+      ),
+    };
+  }, [lanesQuery.data]);
+
+  const kpiItems: KeyNumber[] = useMemo(
+    () => [
+      {
+        id: "avg-sleep",
+        label: "Avg sleep",
+        value: formatPlotValue(sleepDurationSeries?.total, "hours"),
+        context: `${sleepDurationSeries?.count ?? 0} nights recorded`,
+      },
+      {
+        id: "avg-steps",
+        label: "Avg steps",
+        value: formatPlotValue(stepsSeries?.total, "steps", true),
+        context: "Highest single source/day",
+      },
+      {
+        id: "resting-hr",
+        label: "Resting HR",
+        value: formatPlotValue(rhrSeries?.total, "bpm"),
+        context: "Daily mean",
+      },
+      {
+        id: "hrv",
+        label: "HRV (SDNN)",
+        value: formatPlotValue(hrvSeries?.total, "ms"),
+        context: "Daily mean",
+      },
+    ],
+    [hrvSeries, rhrSeries, sleepDurationSeries, stepsSeries],
+  );
+
+  const exploreSearch = useMemo(
+    () =>
+      buildExploreSearch({
+        preset: "health-weight-calories-sleep-spend",
+        from: dateFrom,
+        to: dateTo,
+        granularity: "day",
+        layout: "lanes",
+      }),
+    [dateFrom, dateTo],
+  );
+
+  const sleepAverageLine =
+    sleepDurationSeries?.total != null
+      ? {
+          value: sleepDurationSeries.total,
+          label: `Avg ${formatHoursMinutes(sleepDurationSeries.total)}`,
+        }
+      : null;
+
   return (
     <Stack gap="md">
-      <Row justify="between" align="center" className="flex-wrap gap-2">
-        <Row gap="xs" align="center" className="flex-wrap">
-          {status.data?.members.map((item) => (
-            <Button
-              key={item.id}
-              size="sm"
-              variant={item.id === status.data.member ? "secondary" : "ghost"}
-              aria-pressed={item.id === status.data.member}
-              onClick={() => setMember(item.id)}
-            >
-              {item.name}
-            </Button>
-          ))}
-          <div className="inline-flex rounded-well border border-hairline bg-well p-0.5 text-xs">
-            {WINDOWS.map((w) => (
-              <button
-                key={w.id}
-                type="button"
-                onClick={() => setWindowId(w.id)}
-                className={cn(
-                  "rounded-[5px] px-2.5 py-1 font-medium transition-colors",
-                  windowId === w.id
-                    ? "bg-card text-foreground-strong shadow-xs"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {w.label}
-              </button>
-            ))}
-          </div>
-        </Row>
+      <AnalyticsToolbar exploreSearch={exploreSearch}>
+        {!hideMemberPicker && (status.data?.members.length ?? 0) > 1 ? (
+          <Picker
+            mode="segmented"
+            compact
+            label="Member"
+            value={member ?? status.data?.member ?? ""}
+            onValueChange={(val) =>
+              val && setInternalMember(val as LedgerPartyShortcode)
+            }
+            options={(status.data?.members ?? []).map((item) => ({
+              value: item.id,
+              label: item.name,
+            }))}
+          />
+        ) : null}
 
-        <Link
-          to="/explore"
-          search={buildExploreSearch({
-            preset: "health-weight-calories-sleep-spend",
-            from: dateFrom,
-            to: dateTo,
-            granularity: "day",
-            layout: "lanes",
-          })}
-          className={buttonVariants({ size: "sm", variant: "secondary" })}
-        >
-          Correlate in Explore →
-        </Link>
-      </Row>
+        <Picker
+          mode="segmented"
+          compact
+          label="Health window"
+          value={windowId}
+          onValueChange={(val) =>
+            val && setWindowId(val as (typeof WINDOWS)[number]["id"])
+          }
+          options={WINDOWS.map((w) => ({ value: w.id, label: w.label }))}
+        />
+      </AnalyticsToolbar>
 
-      {/* Summary KPIs */}
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <SunroomSheet className="p-4">
-          <div className="text-xs text-muted-foreground">Avg sleep</div>
-          <div className="mt-1 font-mono text-2xl font-semibold text-foreground-strong tabular-nums">
-            {formatPlotValue(sleepDurationSeries?.total, "hours")}
-          </div>
-          <div className="mt-0.5 text-xs text-muted-foreground">
-            {sleepDurationSeries?.count ?? 0} nights recorded
-          </div>
-        </SunroomSheet>
-        <SunroomSheet className="p-4">
-          <div className="text-xs text-muted-foreground">Avg steps</div>
-          <div className="mt-1 font-mono text-2xl font-semibold text-foreground-strong tabular-nums">
-            {formatPlotValue(stepsSeries?.total, "steps", true)}
-          </div>
-          <div className="mt-0.5 text-xs text-muted-foreground">
-            Highest single source/day
-          </div>
-        </SunroomSheet>
-        <SunroomSheet className="p-4">
-          <div className="text-xs text-muted-foreground">Resting HR</div>
-          <div className="mt-1 font-mono text-2xl font-semibold text-foreground-strong tabular-nums">
-            {formatPlotValue(rhrSeries?.total, "bpm")}
-          </div>
-          <div className="mt-0.5 text-xs text-muted-foreground">Daily mean</div>
-        </SunroomSheet>
-        <SunroomSheet className="p-4">
-          <div className="text-xs text-muted-foreground">HRV (SDNN)</div>
-          <div className="mt-1 font-mono text-2xl font-semibold text-foreground-strong tabular-nums">
-            {formatPlotValue(hrvSeries?.total, "ms")}
-          </div>
-          <div className="mt-0.5 text-xs text-muted-foreground">Daily mean</div>
-        </SunroomSheet>
-      </div>
+      <KeyNumbers
+        layout="strip"
+        label="Health summary"
+        loadingCount={lanesQuery.isLoading && !lanesQuery.data ? 4 : undefined}
+        items={kpiItems}
+      />
 
-      {/* Sleep duration & stages */}
+      {/* Sleep duration & stages: asleep stages above 0, Awake below 0 */}
       {sleepStagesQuery.error ? (
-        <SunroomSheet className="border-destructive/40 p-4 text-sm text-destructive">
-          {sleepStagesQuery.error instanceof Error
-            ? sleepStagesQuery.error.message
-            : "Could not load sleep data. Health archive access may be required."}
-        </SunroomSheet>
+        <QueryErrorSheet label="sleep data" error={sleepStagesQuery.error} />
       ) : sleepStagesQuery.isLoading && !sleepStagesQuery.data ? (
         <Skeleton className="rounded-card h-[320px] w-full" />
       ) : sleepStagesQuery.data ? (
@@ -190,27 +217,42 @@ export function HealthSleepTrends() {
           data={sleepStagesQuery.data}
           layout="breakdown"
           title="Sleep duration & stages"
-          subtitle="Wake-date 18:00–18:00 local window · overlapping device intervals unioned · missing nights stay blank"
+          subtitle="Nightly stages · awake time shown below zero"
           height={300}
+          negativeKeys={["awake"]}
+          averageLine={sleepAverageLine}
+          yAxisInterval={2}
+          connectGroup={syncGroupId}
+          emptyMessage="No sleep recordings in this window"
+          emptyDescription="Sleep stages sync automatically from Apple Health. Missing nights stay blank."
+          footer={
+            <Disclosure
+              summary="How nights are counted"
+              className="text-xs text-muted-foreground"
+            >
+              <p className="mt-1.5">
+                Nights are grouped by wake date (18:00–18:00 local window).
+                Overlapping device intervals are unioned so dual trackers never
+                double-count; missing nights stay blank rather than zero.
+              </p>
+            </Disclosure>
+          }
           csvFilename={`cubby-sleep-stages-${dateFrom}-${dateTo}.csv`}
         />
       ) : null}
 
-      {/* Synced wellness lanes */}
+      {/* Synced wellness lanes (Steps, Resting HR, HRV — no duplicate sleep lane) */}
       {lanesQuery.error && !sleepStagesQuery.error ? (
-        <SunroomSheet className="border-destructive/40 p-4 text-sm text-destructive">
-          {lanesQuery.error instanceof Error
-            ? lanesQuery.error.message
-            : "Could not load wellness trends."}
-        </SunroomSheet>
-      ) : lanesQuery.isLoading && !lanesQuery.data ? (
-        <Skeleton className="rounded-card h-[460px] w-full" />
-      ) : lanesQuery.data ? (
+        <QueryErrorSheet label="wellness trends" error={lanesQuery.error} />
+      ) : lanesQuery.isLoading && !nonSleepLanesData ? (
+        <Skeleton className="rounded-card h-[380px] w-full" />
+      ) : nonSleepLanesData ? (
         <PlotCanvas
-          data={lanesQuery.data}
+          data={nonSleepLanesData}
           layout="lanes"
           title="Synced wellness lanes"
-          subtitle="Hover any day to inspect sleep, steps, resting heart rate, and HRV together"
+          subtitle="Hover any day to inspect steps, resting heart rate, and HRV alongside sleep"
+          connectGroup={syncGroupId}
           csvFilename={`cubby-health-lanes-${dateFrom}-${dateTo}.csv`}
         />
       ) : null}

@@ -20,7 +20,7 @@ import {
   aggregateSleepByWakeDate,
   type SleepStageKey,
 } from "../sleep-aggregation";
-import { bucketKeyForDate, type TimeSpine } from "../spine";
+import { bucketKeyForDate, pairCompareValues, type TimeSpine } from "../spine";
 import {
   paletteTokenAt,
   round2,
@@ -99,13 +99,17 @@ const SLEEP_STAGE_META: ReadonlyArray<{
   colorToken: string;
   optionalIfZero?: boolean;
 }> = [
-  { key: "asleepDeep", label: "Deep", colorToken: "var(--chart-2)" },
-  { key: "asleepREM", label: "REM", colorToken: "var(--chart-4)" },
-  { key: "asleepCore", label: "Core", colorToken: "var(--chart-1)" },
+  { key: "asleepDeep", label: "Deep", colorToken: "var(--chart-7)" },
+  { key: "asleepCore", label: "Core", colorToken: "var(--chart-6)" },
+  {
+    key: "asleepREM",
+    label: "REM",
+    colorToken: "color-mix(in oklab, var(--chart-6) 50%, var(--card))",
+  },
   {
     key: "asleepUnspecified",
-    label: "Asleep (unspecified)",
-    colorToken: "var(--chart-7)",
+    label: "Unspecified",
+    colorToken: "var(--chart-remainder)",
     optionalIfZero: true,
   },
   {
@@ -313,12 +317,9 @@ export async function runHealthPlotSource(
           ctx.compareSpine,
           ctx.granularity,
         );
-        compareValues = Array.from(
-          { length: ctx.spine.buckets.length },
-          (_, i) =>
-            i < prevProjected.values.length
-              ? (prevProjected.values[i] ?? null)
-              : null,
+        compareValues = pairCompareValues(
+          prevProjected.values,
+          ctx.spine.buckets.length,
         );
         compareTotal = prevProjected.periodMean;
       }
@@ -422,10 +423,9 @@ export async function runHealthPlotSource(
       ctx.compareSpine,
       ctx.granularity,
     );
-    compareValues = Array.from({ length: ctx.spine.buckets.length }, (_, i) =>
-      i < prevProjected.values.length
-        ? (prevProjected.values[i] ?? null)
-        : null,
+    compareValues = pairCompareValues(
+      prevProjected.values,
+      ctx.spine.buckets.length,
     );
     compareTotal = prevProjected.periodMean;
   }

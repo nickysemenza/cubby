@@ -24,90 +24,359 @@ export type CashFlowSegmentTarget =
   | { kind: "ledger"; filter: Record<string, string> }
   | { kind: "project"; id: string };
 
-type Segment = {
+interface CashFlowPlotSegment {
   key: string;
   label: string;
-  /** The bucket's record identity, for its mark; null for a plain series. */
+  /** The bucket's record identity, for its mark; null for a grouped or plain series. */
   mark: { entity: ShortcodeEntity; id: string; emoji: string | null } | null;
   color: string;
   /** Committed spend is hatched and scenarios dotted: neither has happened. */
   pattern?: SunroomPattern;
   target: CashFlowSegmentTarget | null;
-};
+}
 
-const BASELINE_COLORS = [
-  "var(--chart-seq-5)",
-  "var(--chart-seq-4)",
-  "var(--chart-seq-3)",
-  "var(--chart-seq-2)",
-  "var(--chart-seq-1)",
-];
-const ENVELOPE_COLOR = "var(--chart-1)";
+const BASELINE_REGULAR_COLOR = "var(--chart-1)";
+const BASELINE_IRREGULAR_COLOR = "var(--chart-seq-3)";
+const TOP_ENVELOPE_COLORS = [
+  "var(--chart-2)",
+  "var(--chart-3)",
+  "var(--chart-5)",
+  "var(--chart-7)",
+] as const;
+const OTHER_ENVELOPES_COLOR = "var(--chart-remainder)";
 const COMMITTED_COLOR = "var(--chart-6)";
+const COMMITTED_CREDIT_COLOR = "var(--chart-positive)";
 const SCENARIO_OUT_COLOR = "var(--chart-4)";
 const SCENARIO_IN_COLOR = "var(--chart-positive)";
-const NET_COLOR = "var(--chart-5)";
+export const CASH_FLOW_NET_COLOR = "var(--foreground-strong)";
 
-export const cashFlowSegments = (data: CashFlowProjectionOut): Segment[] => [
-  ...data.baseline.map((row, index) => ({
-    key: `baseline:${row.key}`,
-    label: row.label,
-    mark: {
-      entity: "spendingCategory" as const,
-      id: row.key,
-      emoji: row.emoji,
-    },
-    color: BASELINE_COLORS[index % BASELINE_COLORS.length]!,
-    target: row.ledgerFilter
-      ? ({ kind: "ledger", filter: row.ledgerFilter } as const)
-      : null,
-  })),
-  ...data.envelopes.map((envelope) => ({
-    key: `envelope:${envelope.id}`,
-    label: envelope.name,
-    mark: {
-      entity: "project" as const,
-      id: envelope.id,
-      emoji: envelope.emoji,
-    },
-    color: ENVELOPE_COLOR,
-    target: { kind: "project", id: envelope.id } as const,
-  })),
-  {
-    key: "committed",
-    label: "Committed",
-    mark: null,
-    color: COMMITTED_COLOR,
-    pattern: "hatch",
-    target: null,
-  },
-  {
-    key: "scenarioOutflow",
-    label: "Scenario outflow",
-    mark: null,
-    color: SCENARIO_OUT_COLOR,
-    pattern: "dots",
-    target: null,
-  },
-  {
-    key: "scenarioInflow",
-    label: "Scenario inflow",
-    mark: null,
-    color: SCENARIO_IN_COLOR,
-    pattern: "dots",
-    target: null,
-  },
-];
+const TOP_ENVELOPE_LIMIT = 4;
 
-type MonthDatum = Record<string, string | number> & {
-  label: string;
-  net: number;
-};
+interface PreparedCashFlow {
+  /** Compact, scannable series plotted in the stacked bar chart (<= 9 series). */
+  chartSegments: CashFlowPlotSegment[];
+  /** Exact per-category baseline + per-project envelope rows for the Rows view. */
+  detailRows: Array<{ segment: CashFlowPlotSegment; value: number }>;
+  months: Array<{
+    fullLabel: string;
+    axisLabel: string;
+    net: number;
+    values: Record<string, number>;
+  }>;
+}
+
+function compactMonthAxisLabel(
+  month: string,
+  index: number,
+  prevMonth?: string,
+): string {
+  const full = monthLabel(month); // e.g. "Dec 26" or "Dec 2026"
+  const mon = full.split(" ")[0] ?? full;
+  const yy = month.slice(2, 4);
+  const prevYear = prevMonth?.slice(0, 4);
+  if (index === 0 || month.slice(0, 4) !== prevYear) {
+    return `${mon} '${yy}`;
+  }
+  return mon;
+}
 
 /**
- * Monthly stacked outflow above the axis (baseline buckets, envelopes,
- * committed, outflow scenarios), inflow scenarios below it (`stackStrategy:
- * "samesign"`), and a native ECharts net line series overlaid on the same axis.
+ * Collapses 20+ baseline categories into 1–2 calm Baseline bands, promotes the
+ * top 4 project envelopes to distinct chromatic slots, folds remaining projects
+ * into `Other projects (n)`, and splits signed commitments into `Committed`
+ * (above $0) vs `Committed credits` (below $0) while preserving every exact
+ * category and project for the Rows view.
+ */
+export function prepareCashFlowData(
+  data: CashFlowProjectionOut,
+  showNet: boolean,
+): PreparedCashFlow {
+  const baselineByKey = new Map(data.baseline.map((b) => [b.key, b]));
+  const envelopeById = new Map(data.envelopes.map((e) => [e.id, e]));
+
+  // Track both total and whether any single month had nonzero activity
+  // (so offsetting months never vanish from Rows).
+  const baselineMonthlyActive = new Map<string, boolean>();
+  const baselineTotals = new Map<string, number>();
+  const envelopeMonthlyActive = new Map<string, boolean>();
+  const envelopeTotals = new Map<string, number>();
+
+  let hasRegularBaseline = false;
+  let hasIrregularBaseline = false;
+  let hasCommittedOutflow = false;
+  let hasCommittedCredit = false;
+  let hasScenarioOutflow = false;
+  let hasScenarioInflow = false;
+
+  for (const month of data.months) {
+    for (const entry of month.baseline) {
+      if (entry.amount !== 0) {
+        baselineMonthlyActive.set(entry.key, true);
+        const meta = baselineByKey.get(entry.key);
+        if (meta?.irregular) hasIrregularBaseline = true;
+        else hasRegularBaseline = true;
+      }
+      baselineTotals.set(
+        entry.key,
+        (baselineTotals.get(entry.key) ?? 0) + entry.amount,
+      );
+    }
+    for (const entry of month.envelopes) {
+      if (entry.amount !== 0) envelopeMonthlyActive.set(entry.id, true);
+      envelopeTotals.set(
+        entry.id,
+        (envelopeTotals.get(entry.id) ?? 0) + entry.amount,
+      );
+    }
+    if (month.committed > 0) hasCommittedOutflow = true;
+    if (month.committed < 0) hasCommittedCredit = true;
+    if (month.scenarioOutflow !== 0) hasScenarioOutflow = true;
+    if (month.scenarioInflow !== 0) hasScenarioInflow = true;
+  }
+
+  // Rank active project envelopes by magnitude across the horizon.
+  const activeEnvelopes = data.envelopes
+    .filter((env) => envelopeMonthlyActive.get(env.id))
+    .sort(
+      (a, b) =>
+        Math.abs(envelopeTotals.get(b.id) ?? 0) -
+        Math.abs(envelopeTotals.get(a.id) ?? 0),
+    );
+  const topEnvelopes = activeEnvelopes.slice(0, TOP_ENVELOPE_LIMIT);
+  const otherEnvelopes = activeEnvelopes.slice(TOP_ENVELOPE_LIMIT);
+  const topEnvelopeColorById = new Map(
+    topEnvelopes.map((env, idx) => [env.id, TOP_ENVELOPE_COLORS[idx]!]),
+  );
+
+  // Build compact chart segments (<= 9 series).
+  const chartSegments: CashFlowPlotSegment[] = [];
+  if (hasRegularBaseline) {
+    chartSegments.push({
+      key: "baseline:regular",
+      label: hasIrregularBaseline ? "Baseline · regular" : "Baseline",
+      mark: null,
+      color: BASELINE_REGULAR_COLOR,
+      target: null,
+    });
+  }
+  if (hasIrregularBaseline) {
+    chartSegments.push({
+      key: "baseline:irregular",
+      label: hasRegularBaseline ? "Baseline · irregular" : "Baseline",
+      mark: null,
+      color: BASELINE_IRREGULAR_COLOR,
+      target: null,
+    });
+  }
+  for (const env of topEnvelopes) {
+    chartSegments.push({
+      key: `envelope:${env.id}`,
+      label: env.name,
+      mark: { entity: "project", id: env.id, emoji: env.emoji },
+      color: topEnvelopeColorById.get(env.id)!,
+      target: { kind: "project", id: env.id },
+    });
+  }
+  if (otherEnvelopes.length > 0) {
+    chartSegments.push({
+      key: "envelope:other",
+      label: `Other projects (${otherEnvelopes.length})`,
+      mark: null,
+      color: OTHER_ENVELOPES_COLOR,
+      target: null,
+    });
+  }
+  if (hasCommittedOutflow) {
+    chartSegments.push({
+      key: "committed",
+      label: "Committed",
+      mark: null,
+      color: COMMITTED_COLOR,
+      pattern: "hatch",
+      target: null,
+    });
+  }
+  if (hasCommittedCredit) {
+    chartSegments.push({
+      key: "committedCredit",
+      label: "Committed credits",
+      mark: null,
+      color: COMMITTED_CREDIT_COLOR,
+      pattern: "hatch",
+      target: null,
+    });
+  }
+  if (showNet && hasScenarioOutflow) {
+    chartSegments.push({
+      key: "scenarioOutflow",
+      label: "Scenario outflow",
+      mark: null,
+      color: SCENARIO_OUT_COLOR,
+      pattern: "dots",
+      target: null,
+    });
+  }
+  if (showNet && hasScenarioInflow) {
+    chartSegments.push({
+      key: "scenarioInflow",
+      label: "Scenario inflow",
+      mark: null,
+      color: SCENARIO_IN_COLOR,
+      pattern: "dots",
+      target: null,
+    });
+  }
+
+  // Monthly values keyed by chart segment key.
+  const months = data.months.map((month, idx) => {
+    const values: Record<string, number> = {};
+    let regularSum = 0;
+    let irregularSum = 0;
+    for (const entry of month.baseline) {
+      const meta = baselineByKey.get(entry.key);
+      if (meta?.irregular) irregularSum += entry.amount;
+      else regularSum += entry.amount;
+    }
+    if (hasRegularBaseline) values["baseline:regular"] = regularSum;
+    if (hasIrregularBaseline) values["baseline:irregular"] = irregularSum;
+
+    let otherEnvSum = 0;
+    for (const entry of month.envelopes) {
+      if (topEnvelopeColorById.has(entry.id)) {
+        values[`envelope:${entry.id}`] = entry.amount;
+      } else {
+        otherEnvSum += entry.amount;
+      }
+    }
+    if (otherEnvelopes.length > 0) values["envelope:other"] = otherEnvSum;
+    if (hasCommittedOutflow) {
+      values.committed = month.committed > 0 ? month.committed : 0;
+    }
+    if (hasCommittedCredit) {
+      values.committedCredit = month.committed < 0 ? month.committed : 0;
+    }
+    if (showNet && hasScenarioOutflow) {
+      values.scenarioOutflow = month.scenarioOutflow;
+    }
+    if (showNet && hasScenarioInflow) {
+      values.scenarioInflow = -month.scenarioInflow;
+    }
+
+    return {
+      fullLabel: monthLabel(month.month),
+      axisLabel: compactMonthAxisLabel(
+        month.month,
+        idx,
+        idx > 0 ? data.months[idx - 1]?.month : undefined,
+      ),
+      net: month.net,
+      values,
+    };
+  });
+
+  // Exact detail rows for the Rows toggle (filtered by nonzero monthly activity).
+  const detailRows: Array<{ segment: CashFlowPlotSegment; value: number }> = [];
+  for (const row of data.baseline) {
+    if (!baselineMonthlyActive.get(row.key)) continue;
+    detailRows.push({
+      segment: {
+        key: `baseline:${row.key}`,
+        label: row.label,
+        mark: {
+          entity: "spendingCategory",
+          id: row.key,
+          emoji: row.emoji,
+        },
+        color: row.irregular
+          ? BASELINE_IRREGULAR_COLOR
+          : BASELINE_REGULAR_COLOR,
+        target: row.ledgerFilter
+          ? { kind: "ledger", filter: row.ledgerFilter }
+          : null,
+      },
+      value: baselineTotals.get(row.key) ?? 0,
+    });
+  }
+  for (const env of activeEnvelopes) {
+    const info = envelopeById.get(env.id) ?? env;
+    detailRows.push({
+      segment: {
+        key: `envelope:${env.id}`,
+        label: info.name,
+        mark: { entity: "project", id: info.id, emoji: info.emoji },
+        color: topEnvelopeColorById.get(env.id) ?? OTHER_ENVELOPES_COLOR,
+        target: { kind: "project", id: info.id },
+      },
+      value: envelopeTotals.get(env.id) ?? 0,
+    });
+  }
+  if (hasCommittedOutflow) {
+    detailRows.push({
+      segment: {
+        key: "committed",
+        label: "Committed",
+        mark: null,
+        color: COMMITTED_COLOR,
+        pattern: "hatch",
+        target: null,
+      },
+      value: data.months.reduce(
+        (sum, m) => sum + (m.committed > 0 ? m.committed : 0),
+        0,
+      ),
+    });
+  }
+  if (hasCommittedCredit) {
+    detailRows.push({
+      segment: {
+        key: "committedCredit",
+        label: "Committed credits",
+        mark: null,
+        color: COMMITTED_CREDIT_COLOR,
+        pattern: "hatch",
+        target: null,
+      },
+      value: data.months.reduce(
+        (sum, m) => sum + (m.committed < 0 ? m.committed : 0),
+        0,
+      ),
+    });
+  }
+  if (showNet && hasScenarioOutflow) {
+    detailRows.push({
+      segment: {
+        key: "scenarioOutflow",
+        label: "Scenario outflow",
+        mark: null,
+        color: SCENARIO_OUT_COLOR,
+        pattern: "dots",
+        target: null,
+      },
+      value: data.months.reduce((sum, m) => sum + m.scenarioOutflow, 0),
+    });
+  }
+  if (showNet && hasScenarioInflow) {
+    detailRows.push({
+      segment: {
+        key: "scenarioInflow",
+        label: "Scenario inflow",
+        mark: null,
+        color: SCENARIO_IN_COLOR,
+        pattern: "dots",
+        target: null,
+      },
+      value: data.months.reduce((sum, m) => sum - m.scenarioInflow, 0),
+    });
+  }
+
+  return { chartSegments, detailRows, months };
+}
+
+/**
+ * Monthly stacked outflow above the axis (collapsed baseline, top-4 envelopes +
+ * Other projects, committed, outflow scenarios), committed credits & inflow
+ * scenarios below it (`stackStrategy: "samesign"`), and a native ECharts net
+ * line overlaid when scenarios are active.
  */
 export function CashFlowChart({
   data,
@@ -124,35 +393,15 @@ export function CashFlowChart({
   const tokens = useChartTokens();
 
   const view = useMemo(() => {
-    const segments = cashFlowSegments(data);
-    const byKey = new Map(segments.map((segment) => [segment.key, segment]));
-    const rows: MonthDatum[] = data.months.map((month) => {
-      const row: MonthDatum = {
-        label: monthLabel(month.month),
-        net: month.net,
-      };
-      for (const entry of month.baseline)
-        row[`baseline:${entry.key}`] = entry.amount;
-      for (const entry of month.envelopes)
-        row[`envelope:${entry.id}`] = entry.amount;
-      row.committed = month.committed;
-      row.scenarioOutflow = month.scenarioOutflow;
-      row.scenarioInflow = -month.scenarioInflow;
-      return row;
-    });
-    const totals = segments.flatMap((segment) => {
-      const value = rows.reduce(
-        (sum, row) => sum + Number(row[segment.key] ?? 0),
-        0,
-      );
-      return value === 0 ? [] : [{ segment, value }];
-    });
-
+    const prepared = prepareCashFlowData(data, showNet);
+    const byKey = new Map(
+      prepared.chartSegments.map((segment) => [segment.key, segment]),
+    );
     const axis = orchardAxisStyle(tokens);
-    const stride = Math.max(1, Math.ceil(rows.length / 12));
-    const netColor = tokens.resolveColor(NET_COLOR);
+    const stride = Math.max(1, Math.ceil(prepared.months.length / 8));
+    const netColor = tokens.resolveColor(CASH_FLOW_NET_COLOR);
 
-    const series: unknown[] = segments.map((segment) => {
+    const series: unknown[] = prepared.chartSegments.map((segment) => {
       const style = patternedItemStyle(segment.color, segment.pattern, tokens);
       return {
         id: segment.key,
@@ -160,12 +409,12 @@ export function CashFlowChart({
         type: "bar",
         stack: "cash-flow",
         stackStrategy: "samesign",
-        barMaxWidth: 30,
+        barMaxWidth: 32,
         itemStyle: {
           ...style,
           borderRadius: 1,
         },
-        data: rows.map((row) => Number(row[segment.key] ?? 0)),
+        data: prepared.months.map((month) => month.values[segment.key] ?? 0),
       };
     });
 
@@ -174,9 +423,10 @@ export function CashFlowChart({
         id: "__net__",
         name: "Modeled net",
         type: "line",
+        silent: true,
         z: 10,
         symbol: "circle",
-        symbolSize: 5,
+        symbolSize: 4,
         itemStyle: {
           color: tokens.card,
           borderColor: netColor,
@@ -186,13 +436,13 @@ export function CashFlowChart({
           color: netColor,
           width: 1.5,
         },
-        data: rows.map((row) => row.net),
+        data: prepared.months.map((month) => month.net),
       });
     }
 
     const option: EChartsCoreOption = {
       ...orchardBaseOption(tokens),
-      grid: { top: 14, right: 16, bottom: 48, left: 64 },
+      grid: { top: 14, right: 16, bottom: 28, left: 60 },
       tooltip: {
         ...orchardBaseOption(tokens).tooltip,
         trigger: "axis",
@@ -200,11 +450,11 @@ export function CashFlowChart({
         formatter: (params: unknown) => {
           const items = Array.isArray(params) ? params : [params];
           const first = items[0] as { dataIndex?: number } | undefined;
-          const row =
+          const month =
             typeof first?.dataIndex === "number"
-              ? rows[first.dataIndex]
+              ? prepared.months[first.dataIndex]
               : undefined;
-          if (!row) return "";
+          if (!month) return "";
           const lines = items
             .map((raw) => {
               const item = raw as {
@@ -221,22 +471,21 @@ export function CashFlowChart({
                 : item.seriesId === "__net__"
                   ? netColor
                   : String(item.color ?? tokens.palette[0]);
-              return `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${tooltipSwatchHtml(swatchColor, seg?.pattern)}<span>${escapeTooltipHtml(String(item.seriesName ?? ""))}</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatCurrency(val))}</strong></div>`;
+              return `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${tooltipSwatchHtml(swatchColor, seg?.pattern)}<span>${escapeTooltipHtml(String(item.seriesName ?? ""))}</span><strong style="margin-left:auto;padding-left:10px;font-family:${tokens.fontMono};font-weight:500;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatCurrency(val))}</strong></div>`;
             })
             .filter(Boolean);
-          return `<div style="margin-bottom:4px;font-weight:500;">${escapeTooltipHtml(row.label)}</div>${lines.join("")}`;
+          return `<div style="margin-bottom:4px;font-weight:600;">${escapeTooltipHtml(month.fullLabel)}</div>${lines.join("")}`;
         },
       },
       xAxis: {
         type: "category",
-        data: rows.map((row) => row.label),
+        data: prepared.months.map((month) => month.axisLabel),
         ...axis,
         splitLine: { show: false },
         axisLabel: {
           ...axis.axisLabel,
-          rotate: -45,
           interval: (index: number) =>
-            index % stride === 0 || index === rows.length - 1,
+            index % stride === 0 || index === prepared.months.length - 1,
         },
       },
       yAxis: {
@@ -251,7 +500,7 @@ export function CashFlowChart({
       series,
     };
 
-    return { segments, byKey, rows, totals, option };
+    return { prepared, byKey, option };
   }, [data, showNet, tokens]);
 
   return (
@@ -259,15 +508,15 @@ export function CashFlowChart({
       title={showNet ? "Monthly what-if cash flow" : "Monthly current plan"}
       meta={
         showNet
-          ? "The line shows modeled net. Inflows and credits appear below $0."
-          : "Costs appear above $0 and credits below $0."
+          ? "Solid line shows modeled net · inflows and credits appear below $0"
+          : "Outflows appear above $0 · credits appear below $0"
       }
       legend={
         legend == null ? undefined : (
           <div className="mt-2 border-t border-border pt-2">{legend}</div>
         )
       }
-      rows={view.totals.map(({ segment, value }) => ({
+      rows={view.prepared.detailRows.map(({ segment, value }) => ({
         key: segment.key,
         label: (
           <RecordBucketLabel
@@ -287,7 +536,7 @@ export function CashFlowChart({
       rowsLabel="Cash flow segments"
       polarity="cashflow"
     >
-      <div className="h-[340px]">
+      <div className="h-[280px] sm:h-[340px]">
         <EChart
           option={view.option}
           ariaLabel={

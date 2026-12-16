@@ -626,19 +626,17 @@ describe("NutritionTrend", () => {
     expect(screen.getByText(/reseeds historical replay/i)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
-    // Switch to shared Diary-only member: read-only, paused state visible, owner buttons hidden,
-    // and migration-specific replay/readiness clutter omitted
+    // Switch to shared Diary-only member: read-only, paused state visible (once in top Alert, concise in KPI),
+    // owner buttons hidden, and migration-specific replay/readiness clutter omitted
     fireEvent.click(screen.getByRole("button", { name: "Member Two" }));
     expect(screen.getByText("Shared · Read-only")).toBeTruthy();
-    expect(
-      screen.getByText(/Paused · Not enough logged days · Last updated Mar 1/),
-    ).toBeTruthy();
-    expect(screen.getAllByText("Last actual update: Mar 1")).toHaveLength(2);
+    expect(screen.getByText("Paused · Last updated Mar 1")).toBeTruthy();
+    expect(screen.getAllByText("Last actual update: Mar 1")).toHaveLength(1);
     expect(
       screen.getAllByText(
         "2 / 3 min · Weigh-ins · Record 1 more scale weigh-in",
       ),
-    ).toHaveLength(2);
+    ).toHaveLength(1);
     expect(screen.queryByText(/20 \/ 7 min · Full days of history/)).toBeNull();
     fireEvent.click(
       screen.getByRole("button", { name: "Why did this change?" }),
@@ -655,7 +653,7 @@ describe("NutritionTrend", () => {
     ).toBeNull();
     expect(screen.queryByText("Independent switch readiness")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "14d" }));
+    fireEvent.click(screen.getByRole("button", { name: "14D" }));
     const baselineSummary = screen.getByRole("region", {
       name: "Member Two nutrition trend summary",
     });

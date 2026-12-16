@@ -189,8 +189,24 @@ function shiftPlainDateByMonths(
 }
 
 /**
- * Compute a bucket-aligned comparison window for `previous_period` or
- * `prior_year` so compare buckets align 1:1 with the current spine.
+ * Pair compare-spine bucket values onto the current spine only when both spines
+ * have identical bucket counts; unequal rolling windows preserve full-period
+ * `compareTotal` without padding missing buckets or clipping overlays.
+ */
+export function pairCompareValues<T>(
+  compareValues: readonly T[],
+  targetLength: number,
+): T[] | null {
+  return compareValues.length === targetLength ? [...compareValues] : null;
+}
+
+/**
+ * Compute a comparison window for `previous_period` or `prior_year`.
+ *
+ * Whole-calendar-month and whole-ISO-week ranges shift by whole calendar units
+ * so buckets pair 1:1. Rolling non-aligned ranges (e.g. trailing 90/180/365
+ * days) shift by their exact inclusive civil day span so no gap opens between
+ * the prior and current windows.
  */
 export function computeCompareRange(
   dateFrom: string,
@@ -202,24 +218,36 @@ export function computeCompareRange(
 
   if (compare === "previous_period") {
     if (granularity === "month") {
-      const [fy, fm] = dateFrom.slice(0, 7).split("-").map(Number);
-      const [ty, tm] = dateTo.slice(0, 7).split("-").map(Number);
-      const monthSpan = ty! * 12 + tm! - (fy! * 12 + fm!) + 1;
-      return {
-        dateFrom: shiftPlainDateByMonths(dateFrom, -monthSpan, false),
-        dateTo: shiftPlainDateByMonths(dateTo, -monthSpan, true),
-      };
+      const fromMonth = dateFrom.slice(0, 7);
+      const toMonth = dateTo.slice(0, 7);
+      const isWholeMonths =
+        dateFrom === `${fromMonth}-01` && dateTo === monthEndPlainDate(toMonth);
+      if (isWholeMonths) {
+        const [fy, fm] = fromMonth.split("-").map(Number);
+        const [ty, tm] = toMonth.split("-").map(Number);
+        const monthSpan = ty! * 12 + tm! - (fy! * 12 + fm!) + 1;
+        return {
+          dateFrom: shiftPlainDateByMonths(dateFrom, -monthSpan, false),
+          dateTo: shiftPlainDateByMonths(dateTo, -monthSpan, true),
+        };
+      }
     }
     if (granularity === "week") {
       const firstWeek = weekStartPlainDate(dateFrom);
-      const lastWeek = weekStartPlainDate(dateTo);
-      const weekSpan =
-        Math.floor(plainDateDaysBetween(firstWeek, lastWeek) / 7) + 1;
-      const shiftDays = weekSpan * 7;
-      return {
-        dateFrom: shiftPlainDate(dateFrom, -shiftDays),
-        dateTo: shiftPlainDate(dateTo, -shiftDays),
-      };
+      const nextDayAfterTo = shiftPlainDate(dateTo, 1);
+      const isWholeWeeks =
+        dateFrom === firstWeek &&
+        nextDayAfterTo === weekStartPlainDate(nextDayAfterTo);
+      if (isWholeWeeks) {
+        const lastWeek = weekStartPlainDate(dateTo);
+        const weekSpan =
+          Math.floor(plainDateDaysBetween(firstWeek, lastWeek) / 7) + 1;
+        const shiftDays = weekSpan * 7;
+        return {
+          dateFrom: shiftPlainDate(dateFrom, -shiftDays),
+          dateTo: shiftPlainDate(dateTo, -shiftDays),
+        };
+      }
     }
     const spanDays = plainDateDaysBetween(dateFrom, dateTo) + 1;
     return {

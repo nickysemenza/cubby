@@ -69,23 +69,32 @@ function useHealthStatus(member?: LedgerPartyShortcode) {
     },
   });
 }
-export function HealthArchive() {
-  const [member, setMember] = useState<LedgerPartyShortcode>();
+export function HealthArchive({
+  member: externalMember,
+  hideMemberPicker = false,
+}: {
+  member?: LedgerPartyShortcode;
+  hideMemberPicker?: boolean;
+} = {}) {
+  const [internalMember, setInternalMember] = useState<LedgerPartyShortcode>();
+  const member = hideMemberPicker ? externalMember : internalMember;
   const status = useHealthStatus(member);
   return (
     <Stack gap="md">
-      <Row gap="sm" className="flex-wrap">
-        {status.data?.members.map((item) => (
-          <Button
-            key={item.id}
-            variant={item.id === status.data.member ? "secondary" : "ghost"}
-            aria-pressed={item.id === status.data.member}
-            onClick={() => setMember(item.id)}
-          >
-            {item.name}
-          </Button>
-        ))}
-      </Row>
+      {!hideMemberPicker ? (
+        <Row gap="sm" className="flex-wrap">
+          {status.data?.members.map((item) => (
+            <Button
+              key={item.id}
+              variant={item.id === status.data.member ? "secondary" : "ghost"}
+              aria-pressed={item.id === status.data.member}
+              onClick={() => setInternalMember(item.id)}
+            >
+              {item.name}
+            </Button>
+          ))}
+        </Row>
+      ) : null}
       <ArchiveForMember
         key={member ?? "current"}
         member={member}

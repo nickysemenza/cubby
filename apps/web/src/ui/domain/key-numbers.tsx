@@ -202,6 +202,7 @@ function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
     >
       <dt
         id={labelId}
+        title={item.label}
         className={cn(
           "truncate text-xs/4.5 text-muted-foreground",
           // A drill-through label carries a quiet dotted rule at rest.

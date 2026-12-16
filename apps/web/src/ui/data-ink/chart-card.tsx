@@ -11,7 +11,9 @@ import { SunroomSheet } from "~/ui/surfaces/sunroom";
 export type ChartRowsDatum = {
   key: string;
   label: ReactNode;
-  value: number;
+  value: number | null;
+  /** Optional per-row formatter for mixed-unit charts. */
+  formatValue?: (value: number | null) => string;
   /** The series hue; the swatch and the CSS bar take it. */
   color?: string;
   /** A projected, committed or unreconciled amount draws hatched. */
@@ -60,6 +62,28 @@ export function ChartSwatch({
   );
 }
 
+/** A horizontal line swatch (solid or dashed) matching an ECharts line series. */
+export function LineSwatch({
+  color,
+  dashed = false,
+  className,
+}: {
+  color: string;
+  dashed?: boolean;
+  className?: string;
+}) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn("inline-block h-0 w-3.5 shrink-0 border-t-2", className)}
+      style={{
+        borderTopColor: color,
+        borderTopStyle: dashed ? "dashed" : "solid",
+      }}
+    />
+  );
+}
+
 /** Ink for a negative figure under a polarity: a credit reads green, an outflow crimson. */
 export function negativeChartColor(polarity: ValuePolarity): string {
   return polarity === "cashflow" ? "var(--destructive)" : "var(--positive)";
@@ -71,24 +95,27 @@ export function negativeChartColor(polarity: ValuePolarity): string {
  * list rows rather than a table, so a long label wraps beside its bar. When
  * the rows carry both signs, every bar hangs off one shared zero line.
  */
-function ChartRows({
+export function ChartRows({
   rows,
   label,
-  formatValue,
-  total,
-  totalLabel,
-  polarity,
+  formatValue = (value) => formatCurrency(value),
+  total = null,
+  totalLabel = "Total",
+  polarity = "expense",
 }: {
   rows: readonly ChartRowsDatum[];
   label: string;
-  formatValue: (value: number) => string;
-  total: number | null;
-  totalLabel: string;
-  polarity: ValuePolarity;
+  formatValue?: (value: number) => string;
+  total?: number | null;
+  totalLabel?: string;
+  polarity?: ValuePolarity;
 }) {
-  const maximum = Math.max(1, ...rows.map((row) => Math.abs(row.value)));
-  const mostPositive = Math.max(0, ...rows.map((row) => row.value));
-  const mostNegative = Math.max(0, ...rows.map((row) => -row.value));
+  const numericValues = rows
+    .map((row) => row.value)
+    .filter((v): v is number => v !== null && Number.isFinite(v));
+  const maximum = Math.max(1, ...numericValues.map((v) => Math.abs(v)));
+  const mostPositive = Math.max(0, ...numericValues);
+  const mostNegative = Math.max(0, ...numericValues.map((v) => -v));
   const mixed = mostPositive > 0 && mostNegative > 0;
   const zero = mixed ? (mostNegative / (mostNegative + mostPositive)) * 100 : 0;
   const span = mixed ? mostNegative + mostPositive : maximum;
@@ -105,12 +132,19 @@ function ChartRows({
     <div className="min-w-0">
       <ul aria-label={label} className="min-w-0">
         {rows.map((row) => {
-          const negative = row.value < 0;
+          const val = row.value;
+          const isNull = val === null || !Number.isFinite(val);
+          const negative = !isNull && val < 0;
           const color =
             row.color ??
             (negative ? negativeChartColor(polarity) : "var(--chart-1)");
-          const share = (Math.abs(row.value) / span) * 100;
-          const width = `${row.value === 0 ? 0 : Math.max(1.5, share)}%`;
+          const share = isNull ? 0 : (Math.abs(val) / span) * 100;
+          const width = `${isNull || val === 0 ? 0 : Math.max(1.5, share)}%`;
+          const formatted = row.formatValue
+            ? row.formatValue(val)
+            : isNull
+              ? "—"
+              : formatValue(val);
           const contents = (
             <>
               <span className="flex min-w-0 items-start gap-2 text-left">
@@ -168,14 +202,16 @@ function ChartRows({
               <span
                 className={cn(
                   "text-right font-mono text-sm tabular-nums",
-                  negative
-                    ? polarity === "cashflow"
-                      ? "text-destructive"
-                      : "text-positive"
-                    : "text-foreground",
+                  isNull
+                    ? "text-muted-foreground"
+                    : negative
+                      ? polarity === "cashflow"
+                        ? "text-destructive"
+                        : "text-positive"
+                      : "text-foreground",
                 )}
               >
-                {formatValue(row.value)}
+                {formatted}
               </span>
             </>
           );
@@ -237,12 +273,15 @@ export function ChartCard({
   totalLabel = "Total",
   legend,
   polarity = "expense",
+  initialView = "chart",
+  hideRowsToggle = false,
+  footer,
   children,
   className,
 }: {
   title?: ReactNode;
   meta?: ReactNode;
-  /** Segmented pickers, filters, or "Open in Explore" action beside the flip. */
+  /** Segmented pickers, filters, or overflow menu beside the Rows flip. */
   controls?: ReactNode;
   rows: readonly ChartRowsDatum[];
   /** Accessible name of the rows list, such as "Net spend by vendor". */
@@ -255,22 +294,35 @@ export function ChartCard({
   legend?: ReactNode;
   /** How a negative row reads: a credit (`expense`, default) or an outflow (`cashflow`). */
   polarity?: ValuePolarity;
+  /** Initial panel view (e.g. `"rows"` on narrow containers for Sankey). */
+  initialView?: "chart" | "rows";
+  /** Omit the Rows/Chart flip when the card displays an empty state. */
+  hideRowsToggle?: boolean;
+  /** Optional footer slot (e.g. collapsible disclosure for excluded paths). */
+  footer?: ReactNode;
   children: ReactNode;
   className?: string;
 }) {
-  const [view, setView] = useState<"chart" | "rows">("chart");
+  const [view, setView] = useState<"chart" | "rows">(initialView);
   const panelId = useId();
   const shownTotal =
-    total === undefined ? rows.reduce((sum, row) => sum + row.value, 0) : total;
+    total === undefined
+      ? rows.reduce(
+          (sum, row) =>
+            sum +
+            (row.value !== null && Number.isFinite(row.value) ? row.value : 0),
+          0,
+        )
+      : total;
   return (
     <SunroomSheet
       data-slot="chart-card"
       data-view={view}
       className={cn("flex min-w-0 flex-col gap-2 p-3", className)}
     >
-      <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+      <div className="flex min-w-0 flex-wrap items-start justify-between gap-2 sm:flex-nowrap">
         {title != null || meta != null ? (
-          <div className="min-w-0">
+          <div className="min-w-[200px] flex-1">
             {title != null ? (
               <h3 className="text-sm font-semibold tracking-[-0.01em] text-foreground-strong">
                 {title}
@@ -283,25 +335,29 @@ export function ChartCard({
         ) : (
           <span aria-hidden="true" />
         )}
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-          {controls}
-          {/* The button names the view it switches to. */}
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            aria-controls={panelId}
-            onClick={() => setView(view === "chart" ? "rows" : "chart")}
-            className="px-2 font-sans"
-            title={
-              view === "chart"
-                ? "Show the exact rows behind this chart"
-                : "Show the chart"
-            }
-          >
-            {view === "chart" ? "Rows" : "Chart"}
-          </Button>
-        </div>
+        {controls != null || !hideRowsToggle ? (
+          <div className="flex shrink-0 flex-nowrap items-center gap-1.5">
+            {controls}
+            {!hideRowsToggle ? (
+              /* The button names the view it switches to. */
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                aria-controls={panelId}
+                onClick={() => setView(view === "chart" ? "rows" : "chart")}
+                className="px-2 font-sans"
+                title={
+                  view === "chart"
+                    ? "Show the exact rows behind this chart"
+                    : "Show the chart"
+                }
+              >
+                {view === "chart" ? "Rows" : "Chart"}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
       <div id={panelId} className="min-w-0">
         {view === "chart" ? (
@@ -320,6 +376,7 @@ export function ChartCard({
           />
         )}
       </div>
+      {footer}
     </SunroomSheet>
   );
 }

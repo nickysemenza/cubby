@@ -12,19 +12,22 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useId, useState } from "react";
 
 import {
+  CASH_FLOW_NET_COLOR,
   CashFlowChart,
   type CashFlowSegmentTarget,
-  cashFlowSegments,
+  prepareCashFlowData,
 } from "~/domains/finance/ui/cash-flow-chart";
 import {
   type CashFlowSearch,
   cashFlowInputFromSearch,
 } from "~/domains/finance/ui/cash-flow-search";
+import { formatHumanDateRange } from "~/domains/plot/ui/plot-format";
 import { monthLabel } from "~/domains/project/ui/project-formatting";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { RecordBucketLabel } from "~/entity/components/record-mark";
 import { cashFlow } from "~/integrations/tanstack-query/generated/domains/cashFlow.gen";
 import { formatCurrency } from "~/lib/number-format";
+import { ChartSwatch, LineSwatch } from "~/ui/data-ink/chart-card";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import {
   type IndexedSection,
@@ -299,48 +302,25 @@ function Legend({
   data: CashFlowProjectionOut;
   showNet: boolean;
 }) {
-  const seen = new Set<string>();
-  const items = cashFlowSegments(data).filter((segment) => {
-    if (!showNet && segment.key.startsWith("scenario")) return false;
-    // Envelopes share one hue; list them once.
-    const name = segment.key.startsWith("envelope:")
-      ? "Project envelopes"
-      : segment.label;
-    if (seen.has(name)) return false;
-    seen.add(name);
-    return true;
-  });
+  const { chartSegments } = prepareCashFlowData(data, showNet);
   return (
-    <ul className="m-0 flex list-none flex-wrap gap-x-4 gap-y-1 p-0 text-xs text-muted-foreground">
-      {items.map((segment) => (
+    <ul className="m-0 flex list-none flex-wrap gap-x-4 gap-y-1.5 p-0 text-xs text-muted-foreground">
+      {chartSegments.map((segment) => (
         <li key={segment.key} className="flex items-center gap-1.5">
-          <span
-            className="size-2.5 rounded-xs"
-            style={{ backgroundColor: segment.color }}
-            aria-hidden="true"
-          />
-          {segment.key.startsWith("envelope:") ? (
-            "Project envelopes"
-          ) : (
-            <RecordBucketLabel
-              entity={segment.mark?.entity ?? null}
-              id={segment.mark?.id ?? ""}
-              emoji={segment.mark?.emoji}
-              size={12}
-            >
-              {segment.label}
-            </RecordBucketLabel>
-          )}
+          <ChartSwatch color={segment.color} pattern={segment.pattern} />
+          <RecordBucketLabel
+            entity={segment.mark?.entity ?? null}
+            id={segment.mark?.id ?? ""}
+            emoji={segment.mark?.emoji}
+            size={12}
+          >
+            {segment.label}
+          </RecordBucketLabel>
         </li>
       ))}
       {showNet && (
         <li className="flex items-center gap-1.5">
-          <span
-            className="relative flex h-0.5 w-3 items-center justify-center bg-chart-5"
-            aria-hidden="true"
-          >
-            <span className="size-1.5 rounded-full border border-chart-5 bg-card" />
-          </span>
+          <LineSwatch color={CASH_FLOW_NET_COLOR} />
           Modeled net
         </li>
       )}
@@ -441,9 +421,9 @@ export function CashFlowView({
           label="Horizon"
           value={String(input.horizonMonths ?? 12)}
           options={[
-            { value: "6", label: "6 months" },
-            { value: "12", label: "12 months" },
-            { value: "24", label: "24 months" },
+            { value: "6", label: "6M" },
+            { value: "12", label: "12M" },
+            { value: "24", label: "24M" },
           ]}
           onChange={(value) =>
             onSearchChange({
@@ -529,7 +509,7 @@ function CashFlowPlaceholder({
           layout="strip"
           label="Cash flow totals"
           items={[]}
-          loadingCount={5}
+          loadingCount={4}
         />
       )}
       <IndexedSections
@@ -668,16 +648,21 @@ function CashFlowProjection({
             context: horizonRange,
           },
           {
-            label: "Baseline per month",
+            label: "Baseline / month",
             value: money(data.totals.baselineMonthly),
             money: true,
             context: "Trailing 12 months",
           },
           {
-            label: "Commitments in horizon",
+            label: "Commitments",
             value: money(data.totals.committedInHorizon),
             money: true,
-            context: scenarioCount > 0 ? "With scenarios" : undefined,
+            context:
+              data.totals.committedBeyondHorizon !== 0
+                ? `${money(data.totals.committedBeyondHorizon)} beyond horizon`
+                : scenarioCount > 0
+                  ? "With scenarios"
+                  : "Within horizon",
           },
           ...(scenarioCount > 0
             ? [
@@ -695,21 +680,13 @@ function CashFlowProjection({
               ]
             : []),
           {
-            label: "Unscheduled remaining",
+            label: "Unscheduled",
             value: money(data.totals.unscheduledTotal),
             money: true,
-            context: countLabel(data.unscheduled.length, "project"),
-          },
-          {
-            label: "Envelopes beyond horizon",
-            value: money(data.totals.beyondHorizon),
-            money: true,
-          },
-          {
-            label: "Commitments beyond horizon",
-            value: money(data.totals.committedBeyondHorizon),
-            money: true,
-            context: scenarioCount > 0 ? "With scenarios" : undefined,
+            context:
+              data.totals.beyondHorizon > 0
+                ? `${countLabel(data.unscheduled.length, "project")} · ${money(data.totals.beyondHorizon)} later`
+                : countLabel(data.unscheduled.length, "project"),
           },
         ]}
       />
@@ -732,7 +709,7 @@ function CashFlowProjection({
             description:
               scenarioCount > 0
                 ? "What-if outflow, inflow and modeled net by month"
-                : `Current plan using the baseline from ${data.baselineWindow.from} to ${data.baselineWindow.to}`,
+                : `Current plan using baseline from ${formatHumanDateRange(data.baselineWindow.from, data.baselineWindow.to)}`,
             content: (
               <Stack gap="sm">
                 <Visualization

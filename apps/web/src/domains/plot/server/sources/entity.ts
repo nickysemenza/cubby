@@ -37,7 +37,7 @@ import {
   vendor,
 } from "~/server/db/schema";
 
-import { bucketKeyForDate, type TimeSpine } from "../spine";
+import { bucketKeyForDate, pairCompareValues, type TimeSpine } from "../spine";
 import {
   paletteTokenAt,
   round2,
@@ -75,6 +75,12 @@ interface GroupedCountInput {
   drillFilter: Record<string, string> | null;
 }
 
+const UNRESOLVED_ENTITY_KEYS = new Set<string>([
+  "__unknown_carrier__",
+  "__unknown_vendor__",
+  "__no_vendor__",
+]);
+
 function foldGroupedCounts(
   ctx: PlotSourceContext,
   groups: GroupedCountInput[],
@@ -82,19 +88,41 @@ function foldGroupedCounts(
   compareGroups?: Map<string, number[]>,
 ): PlotSeriesOut[] {
   const bucketCount = ctx.spine.buckets.length;
-  const sorted = [...groups]
-    .map((g) => ({ ...g, total: g.values.reduce((s, v) => s + v, 0) }))
-    .filter((g) => g.total > 0)
-    .sort((a, b) => b.total - a.total);
+  const canPairCompare =
+    compareGroups !== undefined &&
+    ctx.compareSpine !== null &&
+    ctx.compareSpine.buckets.length === bucketCount;
 
-  const kept = sorted.slice(0, topN);
-  const remainder = sorted.slice(topN);
-  const keptKeys = new Set(kept.map((g) => g.key));
+  const named: Array<GroupedCountInput & { total: number }> = [];
+  const unresolved: Array<GroupedCountInput & { total: number }> = [];
+
+  for (const g of groups) {
+    const total = g.values.reduce((s, v) => s + v, 0);
+    if (total <= 0) continue;
+    if (UNRESOLVED_ENTITY_KEYS.has(g.key)) {
+      unresolved.push({ ...g, total });
+    } else {
+      named.push({ ...g, total });
+    }
+  }
+
+  named.sort((a, b) => b.total - a.total || a.key.localeCompare(b.key));
+  unresolved.sort((a, b) => b.total - a.total || a.key.localeCompare(b.key));
+
+  const kept = named.slice(0, topN);
+  const remainder = named.slice(topN);
+  const keptKeys = new Set([
+    ...kept.map((g) => g.key),
+    ...unresolved.map((g) => g.key),
+  ]);
 
   const out: PlotSeriesOut[] = kept.map((g, idx) => {
     const prev = compareGroups?.get(g.key) ?? null;
-    const compareValues = compareGroups
+    const compareValues = canPairCompare
       ? Array.from({ length: bucketCount }, (_, i) => prev?.[i] ?? 0)
+      : null;
+    const compareTotal = compareGroups
+      ? (prev?.reduce((s, v) => s + v, 0) ?? 0)
       : null;
     return {
       id: `${ctx.requestId}:${g.key}`,
@@ -113,29 +141,33 @@ function foldGroupedCounts(
       values: g.values,
       compareValues,
       total: g.total,
-      compareTotal: compareValues
-        ? compareValues.reduce((s, v) => s + v, 0)
-        : null,
+      compareTotal,
       count: g.total,
       drillFilter: g.drillFilter,
     };
   });
 
-  // Compute reconciled prior-period Other across all compareGroups keys not in keptKeys.
-  const priorOtherValues = compareGroups
-    ? Array.from({ length: bucketCount }, (_, i) => {
-        let sum = 0;
-        for (const [key, vals] of compareGroups) {
-          if (!keptKeys.has(key)) {
-            sum += vals[i] ?? 0;
+  // Compute reconciled prior-period Other across all named compareGroups keys not in keptKeys.
+  let priorOtherTotal = 0;
+  if (compareGroups) {
+    for (const [key, vals] of compareGroups) {
+      if (!keptKeys.has(key) && !UNRESOLVED_ENTITY_KEYS.has(key)) {
+        priorOtherTotal += vals.reduce((s, v) => s + v, 0);
+      }
+    }
+  }
+  const priorOtherValues =
+    compareGroups && canPairCompare
+      ? Array.from({ length: bucketCount }, (_, i) => {
+          let sum = 0;
+          for (const [key, vals] of compareGroups) {
+            if (!keptKeys.has(key) && !UNRESOLVED_ENTITY_KEYS.has(key)) {
+              sum += vals[i] ?? 0;
+            }
           }
-        }
-        return sum;
-      })
-    : null;
-  const priorOtherTotal = priorOtherValues
-    ? priorOtherValues.reduce((s, v) => s + v, 0)
-    : 0;
+          return sum;
+        })
+      : null;
 
   if (remainder.length > 0 || priorOtherTotal > 0) {
     const otherVals = Array.from({ length: bucketCount }, (_, i) =>
@@ -157,15 +189,46 @@ function foldGroupedCounts(
       breakdownKey: "__other__",
       breakdownLabel: label,
       emoji: null,
-      colorToken: "var(--chart-neutral)",
+      colorToken: "var(--chart-remainder)",
       pattern: null,
       isRemainder: true,
       values: otherVals,
       compareValues: priorOtherValues,
       total: otherTotal,
-      compareTotal: priorOtherValues ? priorOtherTotal : null,
+      compareTotal: compareGroups ? priorOtherTotal : null,
       count: otherTotal,
       drillFilter: null,
+    });
+  }
+
+  for (const g of unresolved) {
+    const prev = compareGroups?.get(g.key) ?? null;
+    const compareValues = canPairCompare
+      ? Array.from({ length: bucketCount }, (_, i) => prev?.[i] ?? 0)
+      : null;
+    const compareTotal = compareGroups
+      ? (prev?.reduce((s, v) => s + v, 0) ?? 0)
+      : null;
+    out.push({
+      id: `${ctx.requestId}:${g.key}`,
+      requestId: ctx.requestId,
+      metric: ctx.request.metric,
+      label: g.label,
+      unit: "count",
+      missingPolicy: "zero",
+      aggregation: "count",
+      breakdownKey: g.key,
+      breakdownLabel: g.label,
+      emoji: null,
+      colorToken: "var(--chart-gap)",
+      pattern: "hatch",
+      isRemainder: true,
+      values: g.values,
+      compareValues,
+      total: g.total,
+      compareTotal,
+      count: g.total,
+      drillFilter: g.drillFilter,
     });
   }
 
@@ -449,10 +512,7 @@ async function runShipmentsPlot(
             isRemainder: false,
             values: current.total,
             compareValues: previous
-              ? Array.from(
-                  { length: ctx.spine.buckets.length },
-                  (_, i) => previous.total[i] ?? 0,
-                )
+              ? pairCompareValues(previous.total, ctx.spine.buckets.length)
               : null,
             total,
             compareTotal,
@@ -899,10 +959,7 @@ export async function runEntityPlotSource(
           isRemainder: false,
           values: current.total,
           compareValues: previous
-            ? Array.from(
-                { length: ctx.spine.buckets.length },
-                (_, i) => previous.total[i] ?? 0,
-              )
+            ? pairCompareValues(previous.total, ctx.spine.buckets.length)
             : null,
           total,
           compareTotal,

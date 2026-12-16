@@ -24,7 +24,6 @@ import {
 } from "~/ui/data-ink/chart-card";
 import { EChart } from "~/ui/data-ink/echarts";
 import { CaloriesIcon } from "~/ui/icons/calories.gen";
-import { PausedIcon } from "~/ui/icons/paused.gen";
 import { WeightIcon } from "~/ui/icons/weight.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { EmptyState } from "~/ui/primitives/empty-state";
@@ -92,24 +91,53 @@ export function selectSparseDateTicks(
   return ticks;
 }
 
-function paddedBounds(
+function niceBounds(
   values: readonly number[],
   minSpan: number,
-  padFraction = 0.12,
-): { min: number; max: number } {
-  if (values.length === 0) return { min: 0, max: minSpan };
-  let min = values[0]!;
-  let max = values[0]!;
-  for (const v of values) {
-    if (v < min) min = v;
-    if (v > max) max = v;
+  options: {
+    padFraction?: number;
+    stepCandidates: readonly number[];
+    floorZero?: boolean;
+  },
+): { min: number; max: number; interval: number } {
+  const { padFraction = 0.12, stepCandidates, floorZero = false } = options;
+  if (values.length === 0) {
+    return {
+      min: 0,
+      max: minSpan,
+      interval: stepCandidates[0] ?? minSpan / 4,
+    };
   }
-  const span = Math.max(minSpan, max - min);
+  let rawMin = values[0]!;
+  let rawMax = values[0]!;
+  for (const v of values) {
+    if (v < rawMin) rawMin = v;
+    if (v > rawMax) rawMax = v;
+  }
+  const span = Math.max(minSpan, rawMax - rawMin);
   const pad = span * padFraction;
-  return {
-    min: Math.floor((min - pad) * 10) / 10,
-    max: Math.ceil((max + pad) * 10) / 10,
-  };
+  const center = (rawMin + rawMax) / 2;
+  let lo = Math.min(rawMin - pad, center - minSpan / 2);
+  const hi = Math.max(rawMax + pad, center + minSpan / 2);
+  if (floorZero && (rawMin === 0 || lo < 0)) {
+    lo = 0;
+  }
+  const rawStep = Math.max((hi - lo) / 4, 1e-6);
+  const step =
+    stepCandidates.find((candidate) => candidate >= rawStep) ??
+    stepCandidates.at(-1) ??
+    Math.ceil(rawStep);
+
+  let snappedMin = Math.floor(lo / step) * step;
+  if (floorZero && snappedMin < 0) snappedMin = 0;
+  let snappedMax = Math.ceil(hi / step) * step;
+  if (snappedMax <= snappedMin) snappedMax = snappedMin + step;
+
+  // Round to avoid floating-point drift like 74.00000000000001
+  snappedMin = Math.round(snappedMin * 1000) / 1000;
+  snappedMax = Math.round(snappedMax * 1000) / 1000;
+
+  return { min: snappedMin, max: snappedMax, interval: step };
 }
 
 /**
@@ -420,7 +448,9 @@ export function WeightTrendChart({
       projectionByDate: projMap,
       rows: tableRows,
       xTickSet: new Set(selectSparseDateTicks(combinedDates, 4)),
-      yBounds: paddedBounds(numericValues, unit === "lb" ? 4 : 2),
+      yBounds: niceBounds(numericValues, unit === "lb" ? 4 : 2, {
+        stepCandidates: [0.5, 1, 2, 5, 10, 20],
+      }),
       hasBenchmark: hasBench,
       weighInCount: weighIns,
       hasAnyWeight: numericValues.length > 0,
@@ -617,11 +647,12 @@ export function WeightTrendChart({
         type: "value",
         min: yBounds.min,
         max: yBounds.max,
-        splitNumber: 4,
+        interval: yBounds.interval,
         ...axis,
         axisLabel: {
           ...axis.axisLabel,
-          formatter: (value: number) => formatCount(value, 1),
+          formatter: (value: number) =>
+            formatCount(value, yBounds.interval < 1 ? 1 : 0),
         },
       },
       series: chartSeries,
@@ -1074,7 +1105,11 @@ export function ExpenditureIntakeChart({
       benchmarkPoints: benchPts,
       rows: tableRows,
       xTickSet: new Set(selectSparseDateTicks(allDates, 4)),
-      yBounds: paddedBounds(numericValues, 400, 0.14),
+      yBounds: niceBounds(numericValues, 400, {
+        padFraction: 0.14,
+        stepCandidates: [100, 200, 250, 500, 1000, 2000],
+        floorZero: true,
+      }),
       hasBenchmark: hasBench,
       hasAnyEnergy: numericValues.length > 0,
       validIntakeDays: validDays,
@@ -1355,9 +1390,9 @@ export function ExpenditureIntakeChart({
       },
       yAxis: {
         type: "value",
-        min: Math.max(0, yBounds.min),
+        min: yBounds.min,
         max: yBounds.max,
-        splitNumber: 4,
+        interval: yBounds.interval,
         ...axis,
         axisLabel: {
           ...axis.axisLabel,
@@ -1489,14 +1524,8 @@ export function ExpenditureIntakeChart({
         ) : null
       }
     >
-      {(paused || expenditureStatus === "initial_baseline") && (
+      {expenditureStatus === "initial_baseline" && (
         <div className="mb-2 flex items-start gap-1.5 rounded-well bg-warning-surface px-2.5 py-1.5 text-xs text-warning-ink">
-          {paused && (
-            <PausedIcon
-              aria-hidden="true"
-              className="mt-0.5 size-3.5 shrink-0"
-            />
-          )}
           <ResumeProgress overview={overview} />
         </div>
       )}

@@ -29,6 +29,7 @@ import { SunroomSheet } from "~/ui/surfaces/sunroom";
 
 import type { ExploreSearch } from "./explore-search";
 import { PlotCanvas } from "./plot-canvas";
+import { formatHumanDateRange } from "./plot-format";
 
 const DOMAIN_LABELS: Record<PlotDomain | "all", string> = {
   all: "All",
@@ -397,38 +398,41 @@ export function ExploreWorkbench({
             className="flex-wrap gap-3 pt-1"
           >
             <Row gap="xs" align="center" className="flex-wrap">
-              <div className="inline-flex rounded-well border border-hairline bg-well p-0.5 text-xs">
-                {RANGE_PRESETS.map((r) => {
+              <Picker
+                mode="segmented"
+                compact
+                label="Explore date range"
+                value={
+                  dateTo === today
+                    ? (RANGE_PRESETS.find((r) => {
+                        const targetFrom =
+                          r.id === "ytd"
+                            ? `${today.slice(0, 4)}-01-01`
+                            : householdDaysAgo(r.days - 1);
+                        return dateFrom === targetFrom;
+                      })?.id ?? "")
+                    : ""
+                }
+                onValueChange={(id) => {
+                  const preset = RANGE_PRESETS.find((r) => r.id === id);
+                  if (!preset) return;
                   const targetFrom =
-                    r.id === "ytd"
+                    preset.id === "ytd"
                       ? `${today.slice(0, 4)}-01-01`
-                      : householdDaysAgo(r.days - 1);
-                  const active = dateFrom === targetFrom && dateTo === today;
-                  return (
-                    <button
-                      key={r.id}
-                      type="button"
-                      onClick={() =>
-                        onSearchChange({
-                          ...search,
-                          from: targetFrom,
-                          to: today,
-                        })
-                      }
-                      className={cn(
-                        "rounded-[5px] px-2 py-0.5 font-medium transition-colors",
-                        active
-                          ? "bg-card text-foreground-strong shadow-xs"
-                          : "text-muted-foreground hover:text-foreground",
-                      )}
-                    >
-                      {r.label}
-                    </button>
-                  );
-                })}
-              </div>
+                      : householdDaysAgo(preset.days - 1);
+                  onSearchChange({
+                    ...search,
+                    from: targetFrom,
+                    to: today,
+                  });
+                }}
+                options={RANGE_PRESETS.map((r) => ({
+                  value: r.id,
+                  label: r.label,
+                }))}
+              />
 
-              <div className="w-[144px]">
+              <div className="w-[152px]">
                 <DatePickerInput
                   value={dateFrom}
                   onChange={(val) =>
@@ -438,7 +442,7 @@ export function ExploreWorkbench({
                 />
               </div>
               <span className="text-xs text-muted-foreground">→</span>
-              <div className="w-[144px]">
+              <div className="w-[152px]">
                 <DatePickerInput
                   value={dateTo}
                   onChange={(val) =>
@@ -450,28 +454,24 @@ export function ExploreWorkbench({
             </Row>
 
             <Row gap="xs" align="center" className="flex-wrap">
-              <fieldset
-                aria-label="Granularity"
-                className="inline-flex rounded-well border border-hairline bg-well p-0.5 text-xs"
-              >
-                {(["day", "week", "month"] as const).map((g) => (
-                  <button
-                    key={g}
-                    type="button"
-                    onClick={() =>
-                      onSearchChange({ ...search, granularity: g })
-                    }
-                    className={cn(
-                      "rounded-[5px] px-2 py-0.5 font-medium capitalize transition-colors",
-                      granularity === g
-                        ? "bg-card text-foreground-strong shadow-xs"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {g}
-                  </button>
-                ))}
-              </fieldset>
+              <Picker
+                mode="segmented"
+                compact
+                label="Granularity"
+                value={granularity}
+                onValueChange={(val) =>
+                  val &&
+                  onSearchChange({
+                    ...search,
+                    granularity: val as PlotGranularity,
+                  })
+                }
+                options={[
+                  { value: "day", label: "Day" },
+                  { value: "week", label: "Week" },
+                  { value: "month", label: "Month" },
+                ]}
+              />
 
               <div className="w-[132px]">
                 <Picker
@@ -543,9 +543,9 @@ export function ExploreWorkbench({
                     )
                     .join(" · ")
             }
-            subtitle={`${dateFrom} to ${dateTo} · ${granularity} buckets${
+            subtitle={`${formatHumanDateRange(dateFrom, dateTo)} · ${granularity} buckets${
               plotQuery.data.compareRange
-                ? ` · vs ${plotQuery.data.compareRange.dateFrom}–${plotQuery.data.compareRange.dateTo}`
+                ? ` · vs ${formatHumanDateRange(plotQuery.data.compareRange.dateFrom, plotQuery.data.compareRange.dateTo)}`
                 : ""
             }`}
             height={380}

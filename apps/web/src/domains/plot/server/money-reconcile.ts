@@ -5,11 +5,13 @@ import {
 
 export const DIRECT_PARENT_BUCKET = "__direct_parent__";
 export const OTHER_BUCKET = "__other__";
+export const UNATTRIBUTED_VENDOR_BUCKET = "__unattributed_vendor__";
 
 const RESERVED_BUCKETS = new Set<string>([
   UNCATEGORIZED_BUCKET,
   UNCLASSIFIED_BUCKET,
   DIRECT_PARENT_BUCKET,
+  UNATTRIBUTED_VENDOR_BUCKET,
 ]);
 
 export interface CategoryBucketInput {
@@ -76,7 +78,11 @@ export function reconcileTopNCategories(input: {
     }
   }
 
-  named.sort((a, b) => Math.abs(b.totalCents) - Math.abs(a.totalCents));
+  named.sort(
+    (a, b) =>
+      Math.abs(b.totalCents) - Math.abs(a.totalCents) ||
+      a.key.localeCompare(b.key),
+  );
 
   const keptNamed = named.slice(0, topN);
   const foldedNamed = named.slice(topN);
@@ -111,7 +117,11 @@ export function reconcileTopNCategories(input: {
     });
   }
 
-  const unresolvedOrdered = [UNCATEGORIZED_BUCKET, UNCLASSIFIED_BUCKET]
+  const unresolvedOrdered = [
+    UNCATEGORIZED_BUCKET,
+    UNCLASSIFIED_BUCKET,
+    UNATTRIBUTED_VENDOR_BUCKET,
+  ]
     .map((key) => reserved.find((r) => r.key === key))
     .filter(
       (r): r is CategoryBucketInput & { totalCents: number } => r != null,
