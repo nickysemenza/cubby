@@ -186,6 +186,7 @@ import {
   descriptorResultKey,
   descriptorAvailabilitySql,
   declaredFilterPredicates,
+  prepareReferenceFilters,
 } from "./predicate-compiler";
 const totalFlagsSchema = z.record(
   z.string(),
@@ -230,7 +231,7 @@ interface ListRequest<Filters extends object> {
   filters: Filters;
   sorts: SortParams[];
   pagination: PaginationParams;
-  /** Existing callers retain exact counts; browser rosters may select one extra row. */
+  /** Request an exact total. Ordinary pages use one lookahead row. */
   includeCount?: boolean;
   /** Internal narrow readers can omit list-level contributor summaries. */
   includeMetrics?: boolean;
@@ -659,6 +660,7 @@ export function listScaffold<
   const listFields = generatedEntityListFields[entity];
   // Canonical titles are prepared only for requested record dimensions that
   // cannot read a physical title column. Existing prepares own request reuse.
+  const referenceFilters = prepareReferenceFilters(entity);
   const groupTitlesPrepare = listPrepare(async (_db, filters) => {
     const choices: readonly GeneratedGroupChoice[] = listFields.grouping;
     const targets = new Set(
@@ -939,22 +941,39 @@ export function listScaffold<
       };
     const columns = readColumns(projection, context, scope);
     const physical = getTableColumns(table);
+    const physicalColumns = new Set(
+      Object.keys(columns).filter((key) => columns[key] === physical[key]),
+    );
     return {
-      physicalColumns: new Set(
-        Object.keys(columns).filter((key) => columns[key] === physical[key]),
-      ),
+      physicalColumns,
       scaffoldPagination: true,
-      select: async (page) =>
-        // SAFETY: closed reads carry identity and requested physical columns.
-        // plan.read guards omitted keys; withPageFields only requires identity
-        // on that path. Bindings and field facts retain complete row inputs.
-        (await unwrapDb(db)
+      select: async (page) => {
+        const query = unwrapDb(db);
+        // Counts and page eligibility never need the calculated display fields.
+        // Sort the bounded result again after fetching the selected rows by ID.
+        const pageIds =
+          scope === "list" &&
+          page.orderBy.length > 0 &&
+          Object.keys(columns).length > physicalColumns.size
+            ? query
+                .select({ id: sql<string>`${table.id}` })
+                .from(listTable)
+                .where(page.where)
+                .orderBy(...page.orderBy)
+                .limit(page.limit)
+                .offset(page.offset)
+            : null;
+        const rows = query
           .select(columns)
           .from(listTable)
-          .where(page.where)
-          .orderBy(...page.orderBy)
-          .limit(page.limit)
-          .offset(page.offset)) as Row[],
+          .where(pageIds === null ? page.where : inArray(table.id, pageIds))
+          .orderBy(...page.orderBy);
+        // SAFETY: closed reads carry identity and requested physical columns.
+        // Bindings and field facts retain complete row inputs.
+        return (await (pageIds === null
+          ? rows.limit(page.limit).offset(page.offset)
+          : rows)) as Row[];
+      },
     };
   };
   const searchable = isSearchableEntity(entity);
@@ -1289,6 +1308,7 @@ export function listScaffold<
       const scopes = requestedScopes(values);
       const prepares = new Set(
         [
+          ...(referenceFilters.reads(values) ? [referenceFilters.prepare] : []),
           ...(!counting && listGroupByFromFilters(request.filters).length
             ? [groupTitlesPrepare]
             : []),
@@ -1530,6 +1550,9 @@ export function listScaffold<
           derived: derivedSql,
           rows: rowsSql,
           context,
+          resolveReferenceIds: context.has(referenceFilters.prepare)
+            ? context.get(referenceFilters.prepare)
+            : undefined,
         },
         membership,
       );
@@ -2446,7 +2469,7 @@ export function listScaffold<
         // SILENT: the page awaits this same promise and surfaces its failure.
       });
       const includeCount =
-        request.includeCount !== false || readIntent === "count";
+        request.includeCount === true || readIntent === "count";
       // Sections lead the total order, so a page never splits a section the
       // summary query counts whole.
       const group =

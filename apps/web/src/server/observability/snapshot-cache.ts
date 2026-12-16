@@ -6,6 +6,7 @@ import { getDatabaseFreshnessPort } from "~/server/db/freshness/client";
 import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("observability-snapshot");
+const refreshing = new Set<string>();
 
 export async function readWithNightSnapshot<T>(
   key: string,
@@ -17,6 +18,7 @@ export async function readWithNightSnapshot<T>(
   const now = new Date();
   const until = quietHoursEnd(now);
   const nightMode = until !== null;
+  const serveNightSnapshot = nightMode && !(preferSnapshot && forceRefresh);
   const port = getDatabaseFreshnessPort();
   const snapshot = await port?.readObservabilitySnapshot(key);
   const version = 1;
@@ -27,7 +29,7 @@ export async function readWithNightSnapshot<T>(
       !(now.getTime() - Date.parse(snapshot.computedAt) < 300_000));
   if (
     snapshot?.version === version &&
-    (nightMode || (!forceRefresh && (preferSnapshot || !stale)))
+    (serveNightSnapshot || (!forceRefresh && (preferSnapshot || !stale)))
   ) {
     try {
       cached = schema.parse(JSON.parse(snapshot.payload));
@@ -40,16 +42,42 @@ export async function readWithNightSnapshot<T>(
     quietHoursActive: nightMode,
     quietHoursUntil: until?.toISOString() ?? null,
   };
-  if (nightMode || cached !== null)
+  if (serveNightSnapshot || cached !== null) {
+    if (
+      preferSnapshot &&
+      !nightMode &&
+      stale &&
+      cached !== null &&
+      port &&
+      !refreshing.has(key)
+    ) {
+      refreshing.add(key);
+      await afterResponse(async () => {
+        try {
+          const data = schema.parse(await compute());
+          await port.writeObservabilitySnapshot(
+            key,
+            version,
+            JSON.stringify(data),
+            now.toISOString(),
+          );
+        } catch (error) {
+          log.warn("Observability snapshot refresh failed", { key, error });
+        } finally {
+          refreshing.delete(key);
+        }
+      });
+    }
     return {
       data: cached,
       meta: {
         ...flags,
-        ...(preferSnapshot && !nightMode && stale ? { stale: true } : {}),
+        ...(preferSnapshot && cached !== null && stale ? { stale: true } : {}),
         computedAt: cached === null ? null : snapshot!.computedAt,
         fromCache: true,
       },
     };
+  }
   // Parse strips fields outside the snapshot schema before they are stored.
   const data = schema.parse(await compute());
   const computedAt = now.toISOString();

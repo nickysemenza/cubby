@@ -2,7 +2,7 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
-import { setCfEnv } from "~/server/cf-env";
+import { runWithExecutionCtx, setCfEnv } from "~/server/cf-env";
 import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 
 import { readWithNightSnapshot } from "./snapshot-cache";
@@ -49,35 +49,65 @@ it("serves cold and dirty nights without computing, and refreshes expired or for
   expect(compute).toHaveBeenCalledTimes(4);
 });
 
-it("serves a dirty or expired quality snapshot immediately only for an opted-in read", async () => {
+it("returns stale snapshots while one daytime refresh is running", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-12-04T18:00:00Z"));
   const owner = new DatabaseFreshnessFake();
   setCfEnv(fromPartial<Env>({ DB_FRESHNESS: owner.namespace }));
-  const compute = vi.fn(async () => ({ count: 2 }));
-  const read = (force = false, prefer = true) =>
-    readWithNightSnapshot(
-      "quality",
-      z.object({ count: z.int() }),
-      compute,
-      force,
-      prefer,
+  const refresh = Promise.withResolvers<{ count: number }>();
+  const compute = vi.fn(() => refresh.promise);
+  const waitUntil = vi.fn<(task: Promise<unknown>) => void>();
+  const read = (force = false) =>
+    runWithExecutionCtx({ waitUntil }, () =>
+      readWithNightSnapshot(
+        "quality",
+        z.object({ count: z.int() }),
+        compute,
+        force,
+        true,
+      ),
     );
+  const computedAt = new Date().toISOString();
   await owner.writeObservabilitySnapshot(
     "quality",
     1,
     '{"count":1}',
-    new Date().toISOString(),
+    computedAt,
   );
-  vi.advanceTimersByTime(300001);
   expect(await read()).toMatchObject({
     data: { count: 1 },
-    meta: { stale: true, fromCache: true },
+    meta: { computedAt, fromCache: true },
   });
   expect(compute).not.toHaveBeenCalled();
-  expect((await read(true)).meta.fromCache).toBe(false);
+
+  vi.advanceTimersByTime(300_001);
+  const results = await Promise.all([read(), read()]);
+  for (const result of results)
+    expect(result).toMatchObject({
+      data: { count: 1 },
+      meta: { computedAt, stale: true, fromCache: true },
+    });
+  expect(compute).toHaveBeenCalledTimes(1);
+  expect(waitUntil).toHaveBeenCalledTimes(1);
+  refresh.resolve({ count: 2 });
+  await waitUntil.mock.calls[0]?.[0];
+  expect((await read()).data).toEqual({ count: 2 });
+
   await owner.markObservabilitySnapshotDirty();
-  expect((await read()).meta.stale).toBe(true);
-  expect((await read(false, false)).meta.fromCache).toBe(false);
-  expect(compute).toHaveBeenCalledTimes(2);
+  vi.setSystemTime(new Date("2026-12-05T07:00:00Z"));
+  expect(await read()).toMatchObject({
+    data: { count: 2 },
+    meta: { nightMode: true, stale: true, fromCache: true },
+  });
+  expect(compute).toHaveBeenCalledTimes(1);
+  expect(waitUntil).toHaveBeenCalledTimes(1);
+
+  vi.setSystemTime(new Date("2026-12-05T15:00:00Z"));
+  compute.mockResolvedValueOnce({ count: 3 });
+  expect(await read(true)).toMatchObject({
+    data: { count: 3 },
+    meta: { fromCache: false },
+  });
+  await waitUntil.mock.calls[1]?.[0];
+  expect((await read()).data).toEqual({ count: 3 });
 });

@@ -66,6 +66,7 @@ describe("CronGateDurableObjectImpl", () => {
     const first = await gate.tick(sevenAm);
     expect(first.skipped).toBeNull();
     expect(first.dueJobs).toContain("mailbox-discovery");
+    expect(first.dueJobs).toContain("tracking-link-poll");
     expect(first.dueJobs).toContain("parcel-sync");
     expect(first.dueJobs).toContain("calendar-sync");
     expect(first.dueJobs).toContain("shop-sync");
@@ -82,6 +83,7 @@ describe("CronGateDurableObjectImpl", () => {
     const nextBucket = await gate.tick(nineAm);
     expect(nextBucket.dueJobs).toEqual([
       "mailbox-discovery",
+      "tracking-link-poll",
       "parcel-sync",
       "calendar-sync",
     ]);
@@ -89,6 +91,7 @@ describe("CronGateDurableObjectImpl", () => {
     const evening = await gate.tick(sevenPm);
     expect(evening.dueJobs).toEqual([
       "mailbox-discovery",
+      "tracking-link-poll",
       "parcel-sync",
       "calendar-sync",
       "shop-sync",

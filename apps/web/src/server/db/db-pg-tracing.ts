@@ -1,5 +1,6 @@
 import pg from "pg";
 
+import { getBackgroundQueue } from "~/server/cf-env";
 import { databaseStatementForTrace } from "~/server/db/db-query-telemetry";
 import { derivedCaptureTables } from "~/server/db/derived-capture";
 import { interactiveStatementTimeoutMs } from "~/server/db/interactive-read-budget";
@@ -638,6 +639,39 @@ const writesCapturedTable = (statement: string) => {
   return false;
 };
 
+const DERIVED_WAKE_DELAY_SECONDS = 2;
+const drainWakes = new WeakMap<
+  NonNullable<ReturnType<typeof getBackgroundQueue>>,
+  { until: number; sent: Promise<boolean> }
+>();
+
+async function enqueueDerivedDrainWake() {
+  const queue = getBackgroundQueue();
+  if (!queue) return;
+  const now = Date.now();
+  const pending = drainWakes.get(queue);
+  if (pending && now < pending.until && (await pending.sent)) return;
+
+  // The message cannot start draining until the window ends. A commit at
+  // or after the deadline gets another delayed message, even if the first
+  // one is still draining.
+  const wake = {
+    until: now + DERIVED_WAKE_DELAY_SECONDS * 1_000,
+    sent: enqueueBackgroundJob(
+      { version: BACKGROUND_JOB_MESSAGE_VERSION, kind: "derived_drain" },
+      { delaySeconds: DERIVED_WAKE_DELAY_SECONDS },
+    ).catch((error: unknown) => {
+      if (drainWakes.get(queue) === wake) drainWakes.delete(queue);
+      log.warn("Derived drain wake failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }),
+  };
+  drainWakes.set(queue, wake);
+  await wake.sent;
+}
+
 /**
  * Wake the derived drain once a connection commits a write the capture
  * trigger recorded: the trigger's notice marks the client, and a write naming
@@ -685,14 +719,7 @@ const wakeDerivedDrainAfterCommit = (
       if (status() === "I") state.suppressed = false;
       if (state.owed && status() === "I") {
         state.owed = false;
-        await enqueueBackgroundJob({
-          version: BACKGROUND_JOB_MESSAGE_VERSION,
-          kind: "derived_drain",
-        }).catch((error: unknown) =>
-          log.warn("Derived drain wake failed", {
-            error: error instanceof Error ? error.message : String(error),
-          }),
-        );
+        await enqueueDerivedDrainWake();
       }
       return result;
     });

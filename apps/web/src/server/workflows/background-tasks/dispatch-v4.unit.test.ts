@@ -1,0 +1,43 @@
+import { fromPartial } from "@total-typescript/shoehorn";
+import { expect, it, vi } from "vite-plus/test";
+
+import { withCfEnv } from "~/server/cf-env";
+import { mockWhereDatabase } from "~/server/testing/mock-db";
+import { backgroundJobMessageSchema } from "~/server/worker/background-jobs";
+
+import { executeBackgroundJobV4 } from "./dispatch-v4";
+
+const { pollDueTrackingLinks } = vi.hoisted(() => ({
+  pollDueTrackingLinks: vi.fn(async () => {}),
+}));
+vi.mock("~/domains/shipment/server/operations/tracking-links", () => ({
+  pollDueTrackingLinks,
+}));
+
+it("dispatches tracking-link polling with its own cron outcome and keeps the poll bounded", async () => {
+  const message = backgroundJobMessageSchema.parse({
+    version: 4,
+    kind: "scheduled_job",
+    jobKey: "tracking-link-poll",
+  });
+  const db = mockWhereDatabase();
+  const recordJobOutcome = vi.fn(async () => {});
+  const env = fromPartial<Env>({
+    CRON_GATE: {
+      idFromName: () => fromPartial({}),
+      get: () => fromPartial({ recordJobOutcome }),
+    },
+  });
+
+  await withCfEnv(env, () => executeBackgroundJobV4(db, message));
+
+  expect(pollDueTrackingLinks).toHaveBeenCalledExactlyOnceWith(db, {
+    limit: 6,
+    budgetMs: 90_000,
+  });
+  expect(recordJobOutcome).toHaveBeenCalledExactlyOnceWith(
+    "tracking-link-poll",
+    expect.objectContaining({ status: "ok" }),
+    undefined,
+  );
+});

@@ -4,6 +4,8 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import type pg from "pg";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { withCfEnv } from "~/server/cf-env";
+
 import * as tracing from "../observability/tracing";
 import { withDatabaseOperationMetrics } from "./db-observability";
 import {
@@ -29,6 +31,45 @@ const queryResult = (): pg.QueryResult => ({
 // Failures: queued work can look like database execution, a rejected query can
 // poison the client tail, or reused leases can inherit the wrong role/owner.
 describe("node-postgres tracing adapters", () => {
+  it("shares a delayed drain wake across committed writes until the delivery window ends", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(10_000);
+    const send = vi.fn(async () => {});
+    const client = fromPartial<pg.PoolClient>({
+      query: vi.fn(async () => queryResult()),
+      release: vi.fn(),
+    });
+    const pool = tracePool(
+      fromPartial<pg.Pool>({
+        query: vi.fn(async () => queryResult()),
+        connect: vi.fn(async () => client),
+      }),
+      "strong",
+    );
+    try {
+      await withCfEnv(
+        fromPartial<Env>({ BACKGROUND_QUEUE: { send } }),
+        async () => {
+          const connection = await pool.connect();
+          const write = () =>
+            connection.query('UPDATE "Expense" SET "cost" = 1');
+          await write();
+          now.mockReturnValue(11_999);
+          await write();
+          expect(send).toHaveBeenCalledTimes(1);
+          expect(send).toHaveBeenCalledWith(
+            { version: 4, kind: "derived_drain" },
+            { delaySeconds: 2 },
+          );
+          now.mockReturnValue(12_000);
+          await write();
+          expect(send).toHaveBeenCalledTimes(2);
+          connection.release();
+        },
+      );
+    } finally {
+      now.mockRestore();
+    }
+  });
   it("reports a retryable checkout failure before a query reaches PostgreSQL", async () => {
     const query = vi.fn();
     const pool = tracePool(

@@ -104,6 +104,7 @@ export const observabilityHandlers = implementOperationDomain(
               }),
           }),
         input?.forceRefresh,
+        true,
       ),
     qualityComparison: (ctx, input) => readQualityComparison(ctx.db, input),
     qualityOverview: (ctx, input) =>
@@ -112,7 +113,7 @@ export const observabilityHandlers = implementOperationDomain(
         qualityOverviewData,
         () => readQualityOverview(ctx.db),
         input?.forceRefresh,
-        input?.preferSnapshot,
+        true,
       ),
   },
 );

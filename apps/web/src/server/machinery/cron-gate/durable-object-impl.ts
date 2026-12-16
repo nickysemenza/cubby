@@ -35,6 +35,7 @@ const LEGACY_SLOT_KEY_PREFIX_END = "slot;";
 
 const EVERY_TWO_HOURS_JOBS: readonly CronGateJobKey[] = [
   "mailbox-discovery",
+  "tracking-link-poll",
   "parcel-sync",
   "calendar-sync",
 ];

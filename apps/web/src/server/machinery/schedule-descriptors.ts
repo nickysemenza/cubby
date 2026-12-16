@@ -51,6 +51,18 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS: readonly ScheduledJobDescriptor[] =
       staggerMinutes: 0,
     },
     {
+      key: "tracking-link-poll",
+      label: "Public tracking updates",
+      description:
+        "Polls due public shipment tracking pages every two daytime hours.",
+      cadence: "every_two_hours",
+      carrier: "pass",
+      schedule: SCHEDULE_LABELS.everyTwoHours,
+      quietHoursGated: true,
+      passName: "shipment.tracking-link-poll",
+      staggerMinutes: 0,
+    },
+    {
       key: "parcel-sync",
       label: "Parcel tracking sync",
       description:
