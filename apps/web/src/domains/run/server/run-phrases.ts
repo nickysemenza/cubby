@@ -513,7 +513,15 @@ export function runOpenItems(
 export function runProgressMeter(
   row: RunPhraseRow,
   context: RunPhraseContext,
+  researchResults = 0,
 ): ProgressValue | null {
+  if (researchResults)
+    return progressFromCounts(row, context, {
+      done: researchResults,
+      failed: 0,
+      total: researchResults,
+      unit: researchResults === 1 ? "result" : "results",
+    });
   const work = context.workProgress;
   if (work) {
     const phases = [...work.completed, work.current];

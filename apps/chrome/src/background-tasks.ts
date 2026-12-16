@@ -2287,7 +2287,9 @@ async function executeEvidenceClaim(
           : paused
             ? retailer
               ? "Order checks paused. Open order history, then choose Use this account."
-              : "Tracking paused. Check access, then enable this carrier again."
+              : "Tracking paused. " +
+                (explanation ?? "Check site access") +
+                ". Resume after verification."
             : result.kind === "refused"
               ? "Check stopped: " + (explanation ?? result.reason)
               : result.kind === "carrier_tracking"
@@ -2508,7 +2510,7 @@ async function executeEvidenceClaim(
                   multiple: "More than one tracking number",
                   different: "Different tracking number",
                 }[issue]
-              : undefined,
+              : observation?.accessIssue,
           );
           return;
         }
@@ -2517,7 +2519,6 @@ async function executeEvidenceClaim(
         if (!after || after.url !== live.url) return;
         if (history && !(await unchanged(read.documentId, live.url)))
           return "miss";
-        if (observation.kind === "profile") return;
         if (
           observation.kind === "tracking" ||
           observation.kind === "parcel_page"
@@ -2554,6 +2555,7 @@ async function executeEvidenceClaim(
           });
           return;
         }
+        if (observation.kind !== "order") return;
         if (claim.target.kind !== "missing_order") return;
         if (history && !observation.orderFound) return "miss";
         if (

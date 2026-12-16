@@ -44,7 +44,7 @@ import {
   runAgentCommands,
   wakeAgentCommandsBurst,
 } from "./background-tasks.ts";
-import { inspectOrderAccount } from "./background-evidence.ts";
+import { inspectEvidenceAccess } from "./background-evidence.ts";
 import { BROWSER_TARGET } from "./capture-origins.ts";
 import {
   clipBundle,
@@ -748,7 +748,7 @@ async function inspectDebug(tabId: number): Promise<DebugSnapshot | null> {
   const bundle = await readBundle(tabId, false).catch(() => null);
   if (!bundle) return null;
   const inspection = await inspectBundle(bundle);
-  const orderAccount = await inspectOrderAccount(tabId, tab.url);
+  const evidenceAccess = await inspectEvidenceAccess(tabId, tab.url);
   const blocks = bundle.evidenceDoc?.blocks ?? [];
   const links = bundle.evidenceDoc?.links ?? [];
   const docImages = bundle.evidenceDoc?.images ?? [];
@@ -783,7 +783,7 @@ async function inspectDebug(tabId: number): Promise<DebugSnapshot | null> {
     })
     .filter((img): img is NonNullable<typeof img> => img !== null);
   return {
-    ...(orderAccount ? { orderAccount } : {}),
+    ...evidenceAccess,
     title: bundle.title,
     pageUrl: bundle.pageUrl,
     canonicalUrl: isHttpsUrl(bundle.canonicalUrl) ? bundle.canonicalUrl : null,

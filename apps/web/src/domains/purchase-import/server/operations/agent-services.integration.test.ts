@@ -339,6 +339,7 @@ describe("non-agent host service authority", () => {
       await getRunHeaderByShortcode(ctx.db, replay.runShortcode),
     ).toMatchObject({
       outcomeLine: "Listing (reused) · verified",
+      progressMeter: { done: 1, total: 1, unit: "result" },
       aiSummary: null,
     });
     const [completed] = await db

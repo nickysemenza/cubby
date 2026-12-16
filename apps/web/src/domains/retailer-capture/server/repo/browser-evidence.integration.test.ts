@@ -4,6 +4,7 @@ import {
   type BrowserEvidenceApproval,
   type BrowserEvidenceRequest,
 } from "@cubby/schemas/browser-repair";
+import { buildActorContext } from "@cubby/schemas/context";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq, sql } from "drizzle-orm";
@@ -14,6 +15,7 @@ import { settleMail } from "~/domains/purchase-import/server/operations/mail-too
 import { retainedMailFixture } from "~/domains/purchase-import/server/operations/order-import.fixtures";
 import { admitMailImport } from "~/domains/purchase-import/server/repo/mail-import-run";
 import { setMailImport } from "~/domains/purchase-import/server/repo/mail-import-settings";
+import { readRun } from "~/domains/run/server/repo/run";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { admissionClockOffset } from "~/lib/household-date";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
@@ -96,7 +98,7 @@ describe("browser evidence acquisition", () => {
   }
 
   it("shares one quiet case, leases only to the approved profile, and resumes after every verified page", async () => {
-    const { db, other, approval, send: request } = await setup();
+    const { db, actor, other, approval, send: request } = await setup();
     const now = at("2026-12-16T08:00:00Z"); // Midnight. Explicit checks still run.
     const send = (input: BrowserEvidenceRequest) => request(input, now);
     const first = await send({ action: "approve", version, approval });
@@ -180,6 +182,20 @@ describe("browser evidence acquisition", () => {
         result: { kind: "missing_order", orderFound: true, pagesRead: 9 },
       },
     });
+    const owner = buildActorContext(actor.userId);
+    const hint = (await readRun(db, first.run, { actor: owner }))?.outcomeLine;
+    expect(hint).toBe("Order ending in 9012 · Found in order history");
+    const code = first.run;
+    for (const viewer of [
+      undefined,
+      buildActorContext(actor.userId, "mcp"),
+      { ...owner, userId: crypto.randomUUID() as typeof owner.userId },
+    ]) {
+      expect(
+        (await readRun(db, code, viewer ? { actor: viewer } : undefined))
+          ?.outcomeLine,
+      ).not.toContain("9012");
+    }
     const retry = await send({ action: "approve", version, approval });
     expect(retry).toMatchObject({ state: "waiting", run: expect.any(String) });
     expect(retry).not.toMatchObject({ run: first.run });
