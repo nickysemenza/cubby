@@ -1,6 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { RunId } from "@cubby/schemas/identifiers";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq } from "drizzle-orm";
 
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";

@@ -1,6 +1,6 @@
 import type { DurableObjectState } from "@cloudflare/workers-types";
 import type { UserId } from "@cubby/schemas/identifiers";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 
 import { householdLocalDate, quietHoursEnd } from "~/lib/household-date";
 import { httpRouteTemplate } from "~/lib/http-route-template";

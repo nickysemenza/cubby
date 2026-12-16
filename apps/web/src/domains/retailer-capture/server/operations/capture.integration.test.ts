@@ -1,5 +1,5 @@
 import type { BrowserClipOut } from "@cubby/schemas/browser-companion";
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";

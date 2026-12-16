@@ -10,7 +10,7 @@ import {
   imageAssociationRole,
 } from "./image-processing";
 import { imageAssociationStorage } from "./entity-definitions/image-association-storage";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { IMAGE_FIELD_KEYS } from "./image-field-keys";
 import { productImagePurpose } from "./image-summary";
 import { imageAttachmentReadSchema as imageOut } from "./entity-image-attachment";
@@ -18,7 +18,7 @@ import { z } from "zod";
 import {
   ALLOWED_IMAGE_TYPES,
   type AllowedImageType,
-} from "@cubby/shared/image-types";
+} from "@cubby/schemas/values/image-types";
 import { nonEmptyTuple } from "./identifiers";
 import { mutationSideEffectsSchema } from "./mutation-side-effects";
 import { entityFilterList, oneOrMany, presenceFilter } from "./pagination";

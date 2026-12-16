@@ -1,4 +1,4 @@
-import { decodeBase64UrlText } from "@cubby/shared/base64";
+import { decodeBase64UrlText } from "~/lib/base64";
 
 import type {
   GmailHistoryPage,

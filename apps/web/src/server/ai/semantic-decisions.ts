@@ -1,5 +1,5 @@
 import type { ProductVariantComparison } from "@cubby/schemas/product-variant-comparison";
-import type { SupportedDecisionModel } from "@cubby/shared/ai/models";
+import type { SupportedDecisionModel } from "@cubby/schemas/values/ai/models";
 
 import {
   type DecisionChoiceResult,

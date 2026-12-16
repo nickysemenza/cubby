@@ -1,5 +1,5 @@
 import { productCategoryFeature } from "./product-category-fields";
-import { inventoryPlacementValues } from "@cubby/shared";
+import { inventoryPlacementValues } from "@cubby/schemas/values/category-theme";
 import { z } from "zod";
 import { moneyNullable } from "./money";
 import { amount } from "./codec";

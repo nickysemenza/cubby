@@ -30,7 +30,7 @@ import {
   recipeTagsOut,
   recipeRefOut,
 } from "@cubby/schemas/recipe";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
 import { auditLogContract } from "~/contracts/audit-log.contract";

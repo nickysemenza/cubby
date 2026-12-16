@@ -1,5 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 

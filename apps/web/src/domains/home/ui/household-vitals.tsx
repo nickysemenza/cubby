@@ -1,4 +1,4 @@
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { Link } from "@tanstack/react-router";
 import { Fragment, type ReactNode } from "react";
 

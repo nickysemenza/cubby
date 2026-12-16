@@ -10,7 +10,7 @@ import {
   type SourceOrderReconciliationResolution,
 } from "@cubby/schemas/purchase-import";
 import { tradeSchema } from "@cubby/schemas/task-fields";
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import type { z } from "zod";
 
 import { sameLineTitle } from "~/domains/purchase-money/server/policy/import-lines";

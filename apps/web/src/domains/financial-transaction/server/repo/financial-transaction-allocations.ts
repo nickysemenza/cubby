@@ -6,7 +6,7 @@ import {
   type PurchaseShortcode,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 

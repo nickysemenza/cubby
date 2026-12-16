@@ -4,13 +4,13 @@ import { fileURLToPath } from "node:url";
 import {
   CF_ACCOUNT_ID,
   testAiGatewayEnvironment,
-} from "@cubby/shared/ai/gateway-metadata";
+} from "../../src/server/ai/gateway-metadata";
 import {
   createAiModelPricing,
   estimateAiUsageCost,
-} from "@cubby/shared/ai/pricing";
-import { providerFor } from "@cubby/shared/ai/models";
-import { piTokenUsage } from "@cubby/shared/ai/pi-providers";
+} from "@cubby/schemas/values/ai/pricing";
+import { providerFor } from "@cubby/schemas/values/ai/models";
+import { piTokenUsage } from "../../src/server/ai/pi-providers";
 import { z } from "zod";
 import type { StructuredRunPorts } from "~/server/ai/run-feature";
 

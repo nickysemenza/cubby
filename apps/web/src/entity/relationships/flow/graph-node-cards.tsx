@@ -1,6 +1,6 @@
 import type { Entity } from "@cubby/schemas/entity";
 import { preferredImageUrl } from "@cubby/schemas/image-summary";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import {
   Handle,
   type Node,

@@ -1,6 +1,6 @@
 import type { Entity } from "@cubby/schemas/entity";
 import type { ListGroupBy } from "@cubby/schemas/pagination";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import type { RowData } from "@tanstack/react-table";

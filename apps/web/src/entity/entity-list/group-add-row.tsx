@@ -4,7 +4,7 @@ import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import type { ListGroupBy, ListGroupSummary } from "@cubby/schemas/pagination";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { useCallback, useMemo, useState } from "react";
 
 import { groupCaptureRequest } from "~/entity/editing/editor-requests";

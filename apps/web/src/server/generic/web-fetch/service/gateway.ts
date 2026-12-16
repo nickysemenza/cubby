@@ -1,3 +1,4 @@
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import type {
   WebFetchAttempt,
   WebFetchAttemptInput,
@@ -9,7 +10,8 @@ import type {
   WebFetchTierChoice,
   WebFetchTierTrace,
 } from "@cubby/schemas/web-fetch";
-import { getErrorMessage } from "@cubby/shared";
+
+import { getBrowser } from "~/server/cf-env";
 import {
   assertResponseContentType,
   ExternalFetchError,
@@ -17,9 +19,7 @@ import {
   MAX_EXTERNAL_HTML_BYTES,
   readResponseWithLimit,
   validateExternalHttpUrl,
-} from "@cubby/shared/external-fetch";
-
-import { getBrowser } from "~/server/cf-env";
+} from "~/server/external-fetch";
 import {
   egressCall,
   type WebFetchEgressClient,

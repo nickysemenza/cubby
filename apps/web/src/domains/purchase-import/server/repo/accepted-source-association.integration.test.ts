@@ -4,7 +4,7 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { ledgerSourceClaimInput } from "@cubby/schemas/ledger-transfer";
 import { importWriterInput } from "@cubby/schemas/purchase-import";
 import { importSourceKind } from "@cubby/schemas/purchase-import";
-import { nullableMinorToMoney } from "@cubby/shared";
+import { nullableMinorToMoney } from "@cubby/schemas/values/money";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { beforeAll, describe, expect, it } from "vite-plus/test";

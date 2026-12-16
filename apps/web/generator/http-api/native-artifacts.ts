@@ -1,9 +1,9 @@
-import { nativeSchemaRegistry } from "@cubby/shared/native-schema-meta";
+import { nativeSchemaRegistry } from "@cubby/schemas/values/native-schema-meta";
 import {
   NATIVE_DETAIL_ENTITIES,
   NATIVE_OUTPUT_ENTITIES,
 } from "@cubby/schemas/compiler/native-coverage";
-import { pascalCase } from "@cubby/shared/text-case";
+import { pascalCase } from "@cubby/schemas/values/text-case";
 import { z } from "zod";
 
 import type {

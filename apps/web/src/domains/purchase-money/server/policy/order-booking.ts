@@ -1,5 +1,5 @@
 import { plainDate } from "@cubby/schemas/base-entity";
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 
 import {
   importLineWritePolicy,

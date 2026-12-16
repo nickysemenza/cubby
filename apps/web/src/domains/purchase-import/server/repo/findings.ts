@@ -13,7 +13,7 @@ import {
   cents,
   wholeCentToMinor,
   nullableWholeCentToMinor,
-} from "@cubby/shared";
+} from "@cubby/schemas/values/money";
 import {
   and,
   count,

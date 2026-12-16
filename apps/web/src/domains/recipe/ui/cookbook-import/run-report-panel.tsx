@@ -1,5 +1,5 @@
 import type { CookbookRunReport } from "@cubby/schemas/cookbook";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMemo } from "react";
 
 import { formatMinutesSeconds } from "~/lib/format-duration";

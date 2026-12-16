@@ -1,7 +1,7 @@
 import Foundation
 
 /// Whether a token (a Product tag) only restates a sibling field: the native port of
-/// `@cubby/shared/redundant-tokens`, so a Tags chip carries the same warning on both clients.
+/// `~/lib/redundant-tokens`, so a Tags chip carries the same warning on both clients.
 /// After slug normalization and a trivial singularizer, a tag equal to a restating value's own
 /// normalized form restates it ("jacquemus" restates the brand, "pants" a "Pant" category). A
 /// token with a digit or `/` (`M18`, `grinder-4.5in`, `1/4-hex`) names a real compatibility shape

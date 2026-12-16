@@ -1,4 +1,4 @@
-import { enumIconSchema, enumRoles } from "@cubby/shared/enum-palette";
+import { enumIconSchema, enumRoles } from "@cubby/schemas/values/enum-palette";
 import { z } from "zod";
 import { recordStage as kernelStage } from "../../field-provenance";
 import { relatedRecordSignalSchema } from "../../related-record-signals";

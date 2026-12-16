@@ -7,8 +7,7 @@ import {
   IMAGE_IDENTIFICATION_RESULT_SCHEMA_REVISION,
   imageIdentificationResult,
 } from "@cubby/schemas/image-identification";
-import * as externalFetch from "@cubby/shared/external-fetch";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -28,6 +27,7 @@ import { identifyMedia } from "~/server/ai/run-feature";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import { getDb } from "~/server/db/helpers/core";
 import { aiAnalysis, image, imageProcessingJob } from "~/server/db/schema";
+import * as externalFetch from "~/server/external-fetch";
 
 import {
   claimImageProcessingJob,

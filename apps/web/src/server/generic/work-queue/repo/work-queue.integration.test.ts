@@ -1,11 +1,11 @@
 import { testUserId } from "@cubby/schemas/testing";
+import { CURRENT_MEMBER_FILTER } from "@cubby/schemas/values/filter";
 import {
   workQueueInput,
   type WorkQueueInput,
   type WorkFamily,
   type WorkExecutor,
 } from "@cubby/schemas/work-queue";
-import { CURRENT_MEMBER_FILTER } from "@cubby/shared";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";

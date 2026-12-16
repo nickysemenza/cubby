@@ -37,7 +37,7 @@ import type {
 } from "@cubby/schemas/image-summary";
 import { productImagePurpose } from "@cubby/schemas/image-summary";
 import { HOUSEHOLD_PROJECT_SHORTCODE } from "@cubby/schemas/project";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import {
   and,
   asc,

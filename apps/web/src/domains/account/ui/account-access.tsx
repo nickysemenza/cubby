@@ -1,5 +1,5 @@
 import type { ConnectedApp } from "@cubby/schemas/oauth";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import {
   type UseQueryResult,
   useMutation,

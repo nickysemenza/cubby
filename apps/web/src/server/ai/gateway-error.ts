@@ -1,12 +1,12 @@
-import { AppErrors } from "@cubby/shared";
-import type {
-  GatewayResponseFailure,
-  GatewayResponseWire,
-} from "@cubby/shared/ai/gateway-request";
-import { retryAfterMs } from "@cubby/shared/retry";
+import { AppErrors } from "@cubby/schemas/values/error-utils";
 
 import { describeErrorCauses } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
+import { retryAfterMs } from "~/lib/retry";
+import type {
+  GatewayResponseFailure,
+  GatewayResponseWire,
+} from "~/server/ai/gateway-request";
 import { AppError } from "~/server/errors/app-error";
 
 class GatewayHttpError extends Error {

@@ -1,9 +1,9 @@
-import { sleep } from "@cubby/shared/retry";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { sleep } from "~/lib/retry";
 import { setCfEnv } from "~/server/cf-env";
 
 import { withAiResponseCache } from "./response-cache";

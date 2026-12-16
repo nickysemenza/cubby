@@ -83,8 +83,8 @@ Prerequisite: bump `ingredient`, `recipe-types`, `recipe-scraper`, and `cookbook
 ### C. Moves from TypeScript and Swift into Rust + Active Drift Fixes
 
 1. **Multi-currency source money, FX rate, and micro-dollar cost formatting:**
-   - Move `packages/shared/src/money.ts:67-190` (`currencyMinorDigits`, `formatSourceMoney`, `formatFxRate`) and micro-dollar machinery cost formatting into `crates/recipebridge/src/display_format.rs` and `crates/cubby-ffi/src/display.rs`.
-   - Extend `packages/shared/golden-vectors/display-format.json` to pin all currencies (`CHF`, `CNY`, `INR`, `USD`, `SGD`, `UYI`), inverted 4-sig-fig grouped FX rates, and micro-dollar formatting.
+   - Move `packages/schemas/src/values/money.ts:67-190` (`currencyMinorDigits`, `formatSourceMoney`, `formatFxRate`) and micro-dollar machinery cost formatting into `crates/recipebridge/src/display_format.rs` and `crates/cubby-ffi/src/display.rs`.
+   - Extend `packages/schemas/golden-vectors/display-format.json` to pin all currencies (`CHF`, `CNY`, `INR`, `USD`, `SGD`, `UYI`), inverted 4-sig-fig grouped FX rates, and micro-dollar formatting.
    - Replace `apps/apple/CubbyKit/Sources/CubbyKit/Format/SourceMoneyFormat.swift` and `FieldEnvelopePresentation.costLabel` with `CubbyFFI` calls (closing all 3 live money/FX drifts and removing per-call `NumberFormatter`). Keep web-shell TS mirror only where WASM must stay out of the initial client chunk, pinned by unit tests against the same golden vectors.
 2. **Unified Worker image inspection (`inspect_image_bytes`):**
    - Consolidate `apps/web/src/domains/image/server/service/image-metadata.ts` (765 LOC binary TIFF/EXIF/HEIC/PNG/WebP parser), `apps/web/src/domains/image/server/policy/blank-capture.ts` (208 LOC PNG Paeth unfilter + ink scan + PDF stream inflate), and `apps/web/src/domains/image/server/repo/image-integrity.ts` (magic-byte sniffing + header dimensions + `probe_image_render`) into `crates/recipebridge` under `model-images`.

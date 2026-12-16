@@ -1,4 +1,4 @@
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { cn } from "cn";
 import { Children, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import Markdown from "react-markdown";

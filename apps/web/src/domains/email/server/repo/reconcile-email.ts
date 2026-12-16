@@ -19,7 +19,7 @@ import type { NeedsYouMissingFact } from "@cubby/schemas/needs-you";
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
 import type { StandingRuleRecord } from "@cubby/schemas/standing-rule";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
 import { z } from "zod";

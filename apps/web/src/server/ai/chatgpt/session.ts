@@ -6,12 +6,12 @@ import {
   type ChatGptStatus,
 } from "@cubby/schemas/chatgpt";
 import type { ChatGptPlanAvailability } from "@cubby/schemas/mail-import-settings";
-import { classifyFundingRefusal } from "@cubby/shared/ai/funding-refusal";
-import type { GatewayQuery } from "@cubby/shared/ai/gateway-request";
-import { retryWithBackoff } from "@cubby/shared/retry";
 import { z } from "zod";
 
+import { retryWithBackoff } from "~/lib/retry";
 import { AI_BUDGET_WINDOW_MS, aiBudgetWindow } from "~/server/ai/budget-window";
+import { classifyFundingRefusal } from "~/server/ai/funding-refusal";
+import type { GatewayQuery } from "~/server/ai/gateway-request";
 import {
   ExternalOAuthSession,
   oauthErrorCode,

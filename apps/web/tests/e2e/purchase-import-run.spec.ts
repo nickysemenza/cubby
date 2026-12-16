@@ -2,8 +2,8 @@ import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { loadRunDetail } from "~/domains/run/server/repo/run-detail";
 import { emailImportOut } from "@cubby/schemas/email-actions";
 import { importRunAgentManifest } from "@cubby/schemas/import-run-agent";
-import { CHAT_TIER_MODELS } from "@cubby/shared/ai/models";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { CHAT_TIER_MODELS } from "@cubby/schemas/values/ai/models";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq, inArray } from "drizzle-orm";
 
 import * as schema from "~/server/db/schema";

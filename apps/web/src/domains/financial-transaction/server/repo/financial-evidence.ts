@@ -1,4 +1,4 @@
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 
 import { advisoryXactLocks } from "~/server/db/advisory-lock";
 import {

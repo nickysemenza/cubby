@@ -3,7 +3,7 @@ import { sourceTransactionRecordUpdateData } from "@cubby/schemas/entities/sourc
 import { sourceTransactionRecordRawOut as rawSourceTransactionRecordOut } from "@cubby/schemas/entity-contracts/sourceTransactionRecord";
 import type { ShortcodeFor } from "@cubby/schemas/identifiers";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
-import { minorToMoney } from "@cubby/shared";
+import { minorToMoney } from "@cubby/schemas/values/money";
 import { getTableColumns, inArray, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 

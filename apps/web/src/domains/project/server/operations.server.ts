@@ -8,7 +8,7 @@ import {
   LIVE_PROJECT_STATUSES,
   type repointProjectUsesInput,
 } from "@cubby/schemas/project";
-import { cents, dollars } from "@cubby/shared";
+import { cents, dollars } from "@cubby/schemas/values/money";
 import { sumBy } from "es-toolkit";
 import type { z } from "zod";
 

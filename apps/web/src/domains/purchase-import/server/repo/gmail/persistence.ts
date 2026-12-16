@@ -9,7 +9,7 @@ import {
   type MailboxClassificationStage,
   type EmailStatus,
 } from "@cubby/schemas/mailbox-research";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import {
   and,
   arrayContains,

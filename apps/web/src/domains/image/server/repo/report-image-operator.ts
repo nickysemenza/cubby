@@ -8,7 +8,7 @@ import type {
   ReportRecordRow,
 } from "@cubby/schemas/entity-report";
 import { worseOperatorHealth } from "@cubby/schemas/entity-report";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 

@@ -2,7 +2,7 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { expenseChargeContextOut } from "@cubby/schemas/project";
 import { purchaseUpdateData } from "@cubby/schemas/purchase";
-import { nullableWholeCentToMinor } from "@cubby/shared";
+import { nullableWholeCentToMinor } from "@cubby/schemas/values/money";
 import { eq, asc } from "drizzle-orm";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";

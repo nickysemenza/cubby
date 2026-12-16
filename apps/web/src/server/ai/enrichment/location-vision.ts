@@ -21,7 +21,10 @@ import {
 } from "@cubby/schemas/identifiers";
 import { EMPTY_MUTATION_SIDE_EFFECTS } from "@cubby/schemas/mutation-side-effects";
 import { rawProductCategorySummary } from "@cubby/schemas/product-category-fields";
-import { getMiscDisplayName, isMiscProduct } from "@cubby/shared";
+import {
+  getMiscDisplayName,
+  isMiscProduct,
+} from "@cubby/schemas/values/constants";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 

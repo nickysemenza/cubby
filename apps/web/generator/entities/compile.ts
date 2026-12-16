@@ -18,9 +18,9 @@ import {
   servesKernelGet,
   hasGenericListOperation,
 } from "./list-capabilities.ts";
-import { humanize } from "@cubby/shared/text-case";
-import { parseRangeBounds } from "@cubby/shared/filter";
-import { compileEnumOptions } from "@cubby/shared/enum-palette";
+import { humanize } from "@cubby/schemas/values/text-case";
+import { parseRangeBounds } from "@cubby/schemas/values/filter";
+import { compileEnumOptions } from "@cubby/schemas/values/enum-palette";
 import {
   FILTER_KINDS,
   INHERITANCE_SOURCE_LABELS,

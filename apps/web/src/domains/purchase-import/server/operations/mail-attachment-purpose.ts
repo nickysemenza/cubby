@@ -1,5 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq } from "drizzle-orm";
 
 import { stagePurchaseAttachment } from "~/domains/image/server/repo/image-storage";

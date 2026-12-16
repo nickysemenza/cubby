@@ -1,4 +1,4 @@
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { z } from "zod";
 
 import { getBackgroundQueue } from "~/server/cf-env";

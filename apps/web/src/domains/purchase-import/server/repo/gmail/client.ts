@@ -1,9 +1,3 @@
-import { readResponseWithLimit } from "@cubby/shared/external-fetch";
-import {
-  retryAfterMs,
-  retryWithBackoff,
-  sleep as defaultSleep,
-} from "@cubby/shared/retry";
 import { z } from "zod";
 
 import {
@@ -15,6 +9,12 @@ import {
   type GmailProfile,
   type GmailProvider,
 } from "~/domains/purchase-import/server/repo/gmail/types";
+import {
+  retryAfterMs,
+  retryWithBackoff,
+  sleep as defaultSleep,
+} from "~/lib/retry";
+import { readResponseWithLimit } from "~/server/external-fetch";
 
 const MAX_GMAIL_RESPONSE_BYTES = 36 * 1024 * 1024;
 const DEFAULT_BASE_URL = "https://gmail.googleapis.com/gmail/v1";

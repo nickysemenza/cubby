@@ -1,8 +1,11 @@
+import {
+  getChatModelConfig,
+  supportedChatModelSchema,
+} from "@cubby/schemas/values/ai/models";
 import { createParser, type EventSourceMessage } from "eventsource-parser";
 import { z } from "zod";
 
 import type { AiGatewayMetadata } from "./gateway-metadata";
-import { getChatModelConfig, supportedChatModelSchema } from "./models";
 
 /**
  * Pure request-shaping helpers shared by every AI Gateway `fetch` shim (web
@@ -374,7 +377,7 @@ function observeStreamFailure(
           try {
             feed(bytes);
           } catch {
-            observing = false; /* Diagnostics cannot replace the SDK's original stream. */
+            observing = false; /* SILENT: Diagnostics cannot replace the SDK's original stream. */
           }
           if (remaining === 0) observing = false;
         }
@@ -785,6 +788,7 @@ async function admitSubscriptionStream(
       try {
         metadata = JSON.parse(event.data);
       } catch {
+        // SILENT: non-JSON SSE data passes through to the SDK.
         metadata = undefined;
       }
       if (event.event === "error") {
@@ -1284,7 +1288,8 @@ async function flexAttempt(response: Response): Promise<Response | undefined> {
     try {
       feed(part.value);
     } catch {
-      verdict = "released"; /* An unreadable prefix is the SDK's to report. */
+      verdict =
+        "released"; /* SILENT: An unreadable prefix is the SDK's to report. */
     }
     if (heldBytes > FLEX_HOLD_BYTES) verdict ??= "released";
   }

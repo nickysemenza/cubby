@@ -2,13 +2,6 @@ import type {
   MailboxRelevanceDecision,
   MailImageEvidence,
 } from "@cubby/schemas/mailbox-research";
-import {
-  assertResponseContentType,
-  ExternalFetchError,
-  fetchExternalResponse,
-  readResponseWithLimit,
-  sanitizeExternalUrl,
-} from "@cubby/shared/external-fetch";
 
 import {
   ModelImageInputError,
@@ -23,6 +16,13 @@ import {
 import { convertPdfToMarkdown } from "~/server/ai/markdown-conversion";
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
 import { MAILBOX_RELEVANCE_FEATURE } from "~/server/ai/policy/features";
+import {
+  assertResponseContentType,
+  ExternalFetchError,
+  fetchExternalResponse,
+  readResponseWithLimit,
+  sanitizeExternalUrl,
+} from "~/server/external-fetch";
 import { htmlWasm } from "~/server/wasm-html";
 
 import { unreadableMailImages } from "./triage";

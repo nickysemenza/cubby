@@ -1,5 +1,5 @@
 import type { ExpenseMatchRatioLabel } from "@cubby/schemas/project";
-import { cents } from "@cubby/shared";
+import { cents } from "@cubby/schemas/values/money";
 
 /**
  * Pure presentation-grade signals for reconciliation candidates. They must

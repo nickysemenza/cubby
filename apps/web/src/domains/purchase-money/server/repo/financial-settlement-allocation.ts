@@ -1,7 +1,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { FinancialSettlementAllocationInput } from "@cubby/schemas/financial-booking";
 import type { FinancialTransactionId } from "@cubby/schemas/identifiers";
-import { cents } from "@cubby/shared";
+import { cents } from "@cubby/schemas/values/money";
 import { inArray } from "drizzle-orm";
 
 import { updateFinancialTransaction } from "~/domains/financial-transaction/server/repo/financial-transaction";

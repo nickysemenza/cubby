@@ -1,5 +1,5 @@
 import { runShortcode } from "@cubby/schemas/identifiers";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 

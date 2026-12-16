@@ -10,7 +10,7 @@ import {
   productCategoryFeature,
 } from "@cubby/schemas/product-category-fields";
 import { productPricingOut } from "@cubby/schemas/product-fields";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 

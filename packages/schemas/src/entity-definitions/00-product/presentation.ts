@@ -1,4 +1,4 @@
-import { CURRENT_MEMBER_FILTER } from "@cubby/shared";
+import { CURRENT_MEMBER_FILTER } from "@cubby/schemas/values/filter";
 import { FILTER_ANY, FILTER_NONE } from "../../filter-sentinel-fields.js";
 import { defineEntityPresentation } from "../definition.js";
 

@@ -1,7 +1,7 @@
 import {
   knownIndexHash,
   normalizeKnownUrl,
-} from "@cubby/shared/browser-domains";
+} from "@cubby/schemas/values/browser-domains";
 import { expect, test } from "@playwright/test";
 
 import { connect, launch, ORDER_URL, popupFor, visit } from "./harness.ts";

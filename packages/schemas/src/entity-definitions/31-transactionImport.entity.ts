@@ -1,7 +1,7 @@
 import { presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { readField, readOnly, timestampField } from "./field-policy";
-import { capitalize } from "@cubby/shared/text-case";
+import { capitalize } from "@cubby/schemas/values/text-case";
 import { z } from "zod";
 import { dateTime } from "../codec";
 import { defineEntity, defineEntityModel } from "./definition.js";

@@ -1,4 +1,4 @@
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { type ComponentProps, useMemo } from "react";
 
 import type { Fact } from "~/ui/domain/facts";

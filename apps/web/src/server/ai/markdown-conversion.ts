@@ -2,7 +2,7 @@ import type {
   ConversionResponse,
   MarkdownDocument,
 } from "@cloudflare/workers-types";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 
 import { getAi } from "~/server/cf-env";
 import { createLogger } from "~/server/observability/log";

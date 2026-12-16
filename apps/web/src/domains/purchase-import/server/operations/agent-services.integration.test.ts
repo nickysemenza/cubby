@@ -1,6 +1,5 @@
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { cubbyPiProviders, piTokenUsage } from "@cubby/shared/ai/pi-providers";
 import { createModels } from "@earendil-works/pi-ai";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
@@ -18,6 +17,7 @@ import {
 import { researchPublicProduct } from "~/domains/purchase-agent/server/service/product-research";
 import { startPurchaseRepairRun } from "~/domains/retailer-capture/server/operations/browser-repair";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { cubbyPiProviders, piTokenUsage } from "~/server/ai/pi-providers";
 import { setCfEnv, withCfEnv } from "~/server/cf-env";
 import { oauthRefreshToken } from "~/server/db/auth.schema";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";

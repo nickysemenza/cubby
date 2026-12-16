@@ -6,7 +6,6 @@ import {
   IMAGE_IDENTIFICATION_RESULT_SCHEMA_REVISION,
 } from "@cubby/schemas/image-identification";
 import { selectImageDescription } from "@cubby/schemas/image-processing";
-import { encodeBase64 } from "@cubby/shared/base64";
 
 import {
   getImageProcessingReadProjection,
@@ -24,6 +23,7 @@ import {
   getVerifiedImageRendition,
 } from "~/domains/image/server/repo/image-identification";
 import { inspectImageFile } from "~/domains/image/server/repo/image-integrity";
+import { encodeBase64 } from "~/lib/base64";
 import { analysisImageUrl } from "~/lib/image-url";
 import {
   runDecisionChoice,

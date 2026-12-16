@@ -5,7 +5,7 @@
  *
  * The worker's post-DOM logic is the `cubby-capture` Rust crate built for the
  * web (`packages/wasm/capture-web`, made by `node scripts/ensure.ts wasm
- * --build`); its bindings and `.wasm` are copied into `dist/wasm/`.
+ * --build`); esbuild bundles its bindings. Only the binary is copied.
  *
  * `CUBBY_CAPTURE_ORIGINS` (comma-separated `https://` origins) names the Cubby
  * deployments a connection code may point at. Unset, only a local development
@@ -113,8 +113,8 @@ const moduleEntries = sourceFiles.filter(
     name !== "cubby-bridge.ts",
 );
 const sharedEntries = {
-  "browser-domains": "@cubby/shared/browser-domains",
-  "browser-capture": "@cubby/shared/browser-capture",
+  "browser-domains": "@cubby/schemas/values/browser-domains",
+  "browser-capture": "@cubby/schemas/values/browser-capture",
 };
 const runtimeImports = new Map([
   ...moduleEntries.map(
@@ -124,7 +124,6 @@ const runtimeImports = new Map([
     ([name, specifier]) => [specifier, `./${name}.js`] as const,
   ),
   ["@cubby/schemas/browser-repair", "./browser-evidence.js"],
-  [join(captureWeb, "cubby_capture.js"), "./wasm/cubby_capture.js"],
 ]);
 await build({
   absWorkingDir: root,
@@ -201,8 +200,10 @@ await writeFile(
   ].join("\n") + "\n",
 );
 await mkdir(join(dist, "wasm"));
-for (const file of CAPTURE_FILES)
-  await cp(join(captureWeb, file), join(dist, "wasm", file));
+await cp(
+  join(captureWeb, "cubby_capture_bg.wasm"),
+  join(dist, "wasm/cubby_capture_bg.wasm"),
+);
 const manifestObj: Record<string, unknown> = {
   ...rawManifest,
   version,

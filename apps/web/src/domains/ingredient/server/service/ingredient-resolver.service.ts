@@ -14,8 +14,8 @@ import {
   type StoredIngredientQuantity,
   storedIngredientQuantitySchema,
 } from "@cubby/schemas/recipe-shared";
-import { getErrorMessage } from "@cubby/shared";
-import { type SupportedDecisionModel } from "@cubby/shared/ai/models";
+import { type SupportedDecisionModel } from "@cubby/schemas/values/ai/models";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 
 import {
   areIncompatibleIngredientForms,

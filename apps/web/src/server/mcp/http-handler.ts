@@ -1,4 +1,3 @@
-import { parseJsonAs } from "@cubby/shared/parse-json-as";
 import {
   DEFAULT_MAX_REQUEST_BODY_SIZE,
   readRequestBody,
@@ -6,6 +5,7 @@ import {
 import * as Sentry from "@sentry/tanstackstart-react";
 import { type JSONType, z } from "zod";
 
+import { parseJsonAs } from "~/lib/parse-json-as";
 import { AppError } from "~/server/errors/app-error";
 import { withErrorReporting } from "~/server/errors/report-error";
 import { createLogger, setLogContext } from "~/server/observability/log";

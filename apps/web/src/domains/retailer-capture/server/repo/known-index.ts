@@ -2,7 +2,7 @@ import {
   extractUrlAsin,
   knownIndexHash,
   normalizeKnownUrl,
-} from "@cubby/shared/browser-domains";
+} from "@cubby/schemas/values/browser-domains";
 import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
 
 import type { Database } from "~/server/db";

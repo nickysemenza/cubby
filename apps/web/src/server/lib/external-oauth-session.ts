@@ -1,5 +1,6 @@
-import { encodeBase64Url } from "@cubby/shared/base64";
 import { z } from "zod";
+
+import { encodeBase64Url } from "~/lib/base64";
 
 export async function createPkcePair() {
   const verifier = encodeBase64Url(crypto.getRandomValues(new Uint8Array(48)));

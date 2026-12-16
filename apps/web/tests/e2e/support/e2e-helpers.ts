@@ -1,6 +1,6 @@
 import { AUTHENTICATED_SHELL_READY } from "./browser-bootstrap";
 import { entityApi } from "./entity-api";
-import { SHORTCODE_BODY_PATTERN } from "@cubby/shared";
+import { SHORTCODE_BODY_PATTERN } from "@cubby/schemas/values/shortcode";
 import {
   expect,
   type Locator,

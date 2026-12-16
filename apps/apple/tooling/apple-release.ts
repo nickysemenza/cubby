@@ -280,17 +280,16 @@ const versionAtCommit = (cwd: string, before: string): string | null => {
   if (!/^[0-9a-f]{40}$/u.test(before))
     throw new Error(`Invalid push base: ${before}`);
   if (before !== "0".repeat(40)) {
-    const versionPath = "packages/shared/src/apple-client-version.ts";
-    const existed = execFileSync(
-      "git",
-      ["-C", cwd, "ls-tree", "--name-only", before, "--", versionPath],
-      { encoding: "utf8" },
-    ).trim();
-    // The migration adds this declaration; its first push is a version change.
-    if (existed) {
+    const manifest = JSON.parse(
+      execFileSync("git", ["-C", cwd, "show", `${before}:package.json`], {
+        encoding: "utf8",
+      }),
+    );
+    const versionPath = manifest.exports?.["./native/client-version"];
+    if (typeof versionPath === "string") {
       const source = execFileSync(
         "git",
-        ["-C", cwd, "show", `${before}:${versionPath}`],
+        ["-C", cwd, "show", `${before}:${versionPath.replace(/^\.\//u, "")}`],
         { encoding: "utf8" },
       );
       // Commits before the split name the minimum APPLE_CLIENT_COMPATIBILITY_VERSION.

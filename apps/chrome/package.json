@@ -17,8 +17,8 @@
     "native-host:call": "node native-host/client.mjs"
   },
   "devDependencies": {
+    "@cubby/recipebridge": "workspace:*",
     "@cubby/schemas": "workspace:*",
-    "@cubby/shared": "workspace:*",
     "@playwright/test": "1.65.1",
     "@types/node": "^26.6.5",
     "esbuild": "^0.28.2"

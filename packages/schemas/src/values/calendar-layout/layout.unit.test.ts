@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import vectors from "../../golden-vectors/calendar-layout.json";
+import vectors from "../../../golden-vectors/calendar-layout.json";
 import { type DayRange, epochDayOf, plainDateOfEpochDay } from "./days";
 import {
   fitRows,

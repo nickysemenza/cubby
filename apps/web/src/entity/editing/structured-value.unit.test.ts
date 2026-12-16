@@ -1,5 +1,5 @@
+import nativeVectors from "@cubby/schemas/golden-vectors/structured-roundtrip.json";
 import { structuredValueSchemas } from "@cubby/schemas/structured-value-schemas";
-import nativeVectors from "@cubby/shared/golden-vectors/structured-roundtrip.json";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 

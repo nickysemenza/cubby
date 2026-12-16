@@ -25,7 +25,7 @@ import {
   PHASE_GROUPING_KEY,
 } from "@cubby/schemas/entity-definitions/definition-constants";
 import { z } from "zod";
-import { humanize } from "@cubby/shared/text-case";
+import { humanize } from "@cubby/schemas/values/text-case";
 import {
   relationshipPathStepSchema,
   relationshipProvenanceSchema as sourceProvenanceSchema,

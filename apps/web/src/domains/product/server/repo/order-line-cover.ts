@@ -16,7 +16,6 @@ import {
   type ExpenseId,
   type ProductId,
 } from "@cubby/schemas/identifiers";
-import { validateExternalHttpUrl } from "@cubby/shared/external-fetch";
 import { sql, type SQL } from "drizzle-orm";
 
 import {
@@ -29,6 +28,7 @@ import {
   repositoryQueries,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
+import { validateExternalHttpUrl } from "~/server/external-fetch";
 
 const ORDER_LINE_CODE_PREFIX = "order-line:";
 const ORDER_LINE_CODE =

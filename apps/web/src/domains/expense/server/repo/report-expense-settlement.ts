@@ -1,9 +1,9 @@
 import { expenseShortcode } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { SPLIT_NEEDS_PURCHASE_REASON } from "@cubby/schemas/purchase";
+import { cents } from "@cubby/schemas/values/money";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import type { RawExpenseOut } from "@cubby/schemas/work-raw-read";
-import { cents } from "@cubby/shared";
-import { countLabel } from "@cubby/shared/pluralize";
 
 import { expenseChargeContextWorkflow } from "~/domains/expense/server/repo/charge-context";
 import { readExpense } from "~/domains/expense/server/repo/crud";

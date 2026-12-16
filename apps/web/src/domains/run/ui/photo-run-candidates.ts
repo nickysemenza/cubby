@@ -1,5 +1,5 @@
 import type { photoRunCandidatesResponse } from "@cubby/schemas/photo-import-run";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import type { z } from "zod";
 
 type Candidates = z.infer<typeof photoRunCandidatesResponse>;

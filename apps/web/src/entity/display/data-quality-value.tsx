@@ -5,7 +5,7 @@ import {
   fieldValueOf,
   type ReadableFieldEnvelope,
 } from "@cubby/schemas/field-envelope";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
 import pluralize from "pluralize";
 import { z } from "zod";

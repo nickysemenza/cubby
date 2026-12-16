@@ -1,4 +1,4 @@
-import { QUALITY_MODEL, STANDARD_MODEL } from "@cubby/shared/ai/models";
+import { QUALITY_MODEL, STANDARD_MODEL } from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
 import { runShortcode } from "./identifier-fields";

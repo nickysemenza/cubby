@@ -2,7 +2,7 @@
  * Calendar days as integers: whole days since 1970-01-01. The calendar layout
  * and period maths work on these so they never touch a time zone, a `Date`
  * instant or the DOM. The Apple client mirrors this module; both are pinned by
- * `packages/shared/golden-vectors/calendar-period.json` and
+ * `packages/schemas/golden-vectors/calendar-period.json` and
  * `calendar-layout.json`.
  */
 export type EpochDay = number;

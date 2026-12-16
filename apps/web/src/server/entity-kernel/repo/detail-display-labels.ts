@@ -14,7 +14,7 @@ import type {
 } from "@cubby/schemas/financial-transaction";
 import type { ImageProvenanceEvidence } from "@cubby/schemas/image-capture-fields";
 import type { NutritionTotals } from "@cubby/schemas/nutrition";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 
 import { formatCurrency } from "~/lib/number-format";
 import { wasm } from "~/lib/wasm";

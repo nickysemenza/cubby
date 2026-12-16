@@ -6,7 +6,7 @@ import {
 } from "@cubby/schemas/run-fields";
 import type { SweepFamilyScope } from "@cubby/schemas/run-fields";
 import type { SweepStartInput } from "@cubby/schemas/sweep";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { and, eq, isNull } from "drizzle-orm";
 import type { z } from "zod";
 

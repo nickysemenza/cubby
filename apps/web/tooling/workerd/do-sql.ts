@@ -1,4 +1,4 @@
-import { CF_ACCOUNT_ID } from "@cubby/shared/ai/gateway-metadata";
+import { CF_ACCOUNT_ID } from "../../src/server/ai/gateway-metadata";
 import { execFileSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { z } from "zod";

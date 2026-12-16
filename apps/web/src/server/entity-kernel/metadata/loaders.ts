@@ -1,5 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity";
-import { ENTITY_KEYS } from "@cubby/shared/entity-keys";
+import { ENTITY_KEYS } from "@cubby/schemas/values/entity-identities";
 
 import type { EntityMetadataSlice } from "~/entity/model/metadata-types";
 

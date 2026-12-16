@@ -11,7 +11,7 @@ import type {
 import type { MealType } from "@cubby/schemas/meal-classification";
 import { hasKnownEstimate, withMacros } from "@cubby/schemas/nutrition";
 import { recipeServingsForRead } from "@cubby/schemas/recipe-shared";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import {
   skipToken,
   useMutation,

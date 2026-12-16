@@ -1,7 +1,7 @@
 import type { BackgroundWork } from "@cubby/schemas/background-work";
 import type { EntityPhase } from "@cubby/schemas/entity-definitions/definition-constants";
 import type { RecordStage } from "@cubby/schemas/field-provenance";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";

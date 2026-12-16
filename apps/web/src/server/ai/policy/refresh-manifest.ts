@@ -4,7 +4,7 @@ import {
   type AiProvenance,
 } from "@cubby/schemas/ai-evaluation";
 import { MAILBOX_RESEARCH_VERSION } from "@cubby/schemas/mailbox-research";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { z } from "zod";
 
 import {

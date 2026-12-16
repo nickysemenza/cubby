@@ -11,10 +11,10 @@ import {
   IMAGE_DESCRIPTION_PROMPT_REVISION,
   IMAGE_DESCRIPTION_RESULT_SCHEMA_REVISION,
 } from "@cubby/schemas/image-processing";
-import { providerFor } from "@cubby/shared/ai/models";
-import { parseJsonAs } from "@cubby/shared/parse-json-as";
+import { providerFor } from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
+import { parseJsonAs } from "~/lib/parse-json-as";
 import { IMAGE_DESCRIPTION_IDENTITY } from "~/server/ai/policy/feature-identity";
 import {
   compatibleSubjectLiftOutputs,

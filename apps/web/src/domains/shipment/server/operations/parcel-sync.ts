@@ -12,7 +12,7 @@ import {
   type ParcelSyncMode,
   type ShipmentTrackingRegistrationStatus,
 } from "@cubby/schemas/parcel";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { and, eq, isNotNull } from "drizzle-orm";
 
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";

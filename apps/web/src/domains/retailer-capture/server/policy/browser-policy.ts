@@ -4,7 +4,7 @@ import {
   normalizeBrowserDomain,
   type BrowserCompanionSettings,
 } from "@cubby/schemas/browser-companion";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 
 /** A stored settings row, or none: a missing row reads as the defaults. */
 export type SettingsRow = Partial<BrowserCompanionSettings> | null | undefined;

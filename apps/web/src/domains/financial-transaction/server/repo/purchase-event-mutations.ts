@@ -1,6 +1,9 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { generateShortcode, parseShortcodeFor } from "@cubby/shared";
+import {
+  generateShortcode,
+  parseShortcodeFor,
+} from "@cubby/schemas/values/shortcode";
 import {
   and,
   getTableColumns,
@@ -53,10 +56,10 @@ type Table<K extends PurchaseEventTable> =
   (typeof purchaseEventTables)[K]["table"];
 type SavedMap = {
   purchase: InferSelectModel<Table<"purchase">> & {
-    shortcode: import("@cubby/shared").ShortcodeFor<"purchase">;
+    shortcode: import("@cubby/schemas/values/shortcode").ShortcodeFor<"purchase">;
   };
   expense: InferSelectModel<Table<"expense">> & {
-    shortcode: import("@cubby/shared").ShortcodeFor<"expense">;
+    shortcode: import("@cubby/schemas/values/shortcode").ShortcodeFor<"expense">;
   };
   ExpenseAttribution: InferSelectModel<Table<"ExpenseAttribution">>;
   FinancialTransactionAllocation: InferSelectModel<

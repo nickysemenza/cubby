@@ -5,11 +5,11 @@ import {
   mailImportWaitingOnOut,
 } from "./email-fields";
 import { shipmentEvidence } from "./shipment-evidence";
-import { supportedDecisionModelSchema } from "@cubby/shared/ai/models";
+import { supportedDecisionModelSchema } from "@cubby/schemas/values/ai/models";
 import {
   DISTINCT_FROM_QUOTE_MAX,
   DISTINCT_FROM_URL_MAX,
-} from "@cubby/shared/client-constants";
+} from "@cubby/schemas/values/client-constants";
 import { z } from "zod";
 import {
   entityIdSchema,

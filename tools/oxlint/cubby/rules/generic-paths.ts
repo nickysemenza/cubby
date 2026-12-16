@@ -1,5 +1,5 @@
 import { defineRule, type ESTree } from "vite-plus/lint/plugins";
-import { ENTITY_IDENTITIES } from "@cubby/shared/entity-keys";
+import { ENTITY_IDENTITIES } from "@cubby/schemas/values/entity-identities";
 
 /**
  * Enforcement for AGENTS.md generic-by-default constraints: each rule flags a
@@ -1192,7 +1192,7 @@ export const noDirectAiProviderUrlRule = createUrlLiteralRule({
     "Route AI provider requests through shared gateway/session helpers.",
   messageId: "directAiUrl",
   message:
-    "Use `@cubby/shared/ai/gateway-request` (or `server/ai/chatgpt/session.ts`) instead of hardcoding AI provider URLs.",
+    "Use `~/server/ai/gateway-request` (or `server/ai/chatgpt/session.ts`) instead of hardcoding AI provider URLs.",
   pattern:
     /https?:\/\/(?:gateway\.ai\.cloudflare\.com|api\.openai\.com|api\.anthropic\.com)/iu,
 });

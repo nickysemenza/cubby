@@ -1,11 +1,11 @@
-import { aiGatewayId, CF_ACCOUNT_ID } from "@cubby/shared/ai/gateway-metadata";
-import { runProviderGateway } from "@cubby/shared/ai/gateway-request";
 import { fromPartial } from "@total-typescript/shoehorn";
 
 import {
   gatewayEgressInput,
   type AiGatewayEgressRpc,
 } from "~/server/ai/gateway-egress-contract";
+import { aiGatewayId, CF_ACCOUNT_ID } from "~/server/ai/gateway-metadata";
+import { runProviderGateway } from "~/server/ai/gateway-request";
 
 /** The egress object's shared daily Workers AI neuron ledger, in memory and without pruning. */
 export function memoryWorkersAiClaims(): AiGatewayEgressRpc["claimWorkersAiNeurons"] {

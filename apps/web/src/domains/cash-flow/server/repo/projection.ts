@@ -14,7 +14,11 @@ import {
   HOUSEHOLD_PROJECT_SHORTCODE,
   type ProjectStatus,
 } from "@cubby/schemas/project";
-import { cents, dollars, nullableMinorToMoney } from "@cubby/shared";
+import {
+  cents,
+  dollars,
+  nullableMinorToMoney,
+} from "@cubby/schemas/values/money";
 import { and, asc, inArray, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { sumBy } from "es-toolkit";

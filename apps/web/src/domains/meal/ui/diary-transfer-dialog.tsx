@@ -10,7 +10,7 @@ import {
   mealTypeValues,
   type MealType,
 } from "@cubby/schemas/meal-classification";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";

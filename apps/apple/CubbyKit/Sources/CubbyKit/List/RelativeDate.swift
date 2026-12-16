@@ -3,7 +3,7 @@ import Foundation
 /// A date range bound relative to the household's today: `@today`, `@today-30d`,
 /// `@today+7d`. Filter state and saved views keep the token; the server resolves it to the
 /// household-local day at query time, so a saved view stays current. Mirrors
-/// `relativeDateOffset` in `packages/shared/src/filter.ts`.
+/// `relativeDateOffset` in `packages/schemas/src/values/filter.ts`.
 public enum RelativeDate {
     public static let today = "@today"
 

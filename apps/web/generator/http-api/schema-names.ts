@@ -1,5 +1,5 @@
-import { ENTITY_KEYS } from "@cubby/shared/entity-keys";
-import { pascalCase } from "@cubby/shared/text-case";
+import { ENTITY_KEYS } from "@cubby/schemas/values/entity-identities";
+import { pascalCase } from "@cubby/schemas/values/text-case";
 import { globSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -64,6 +64,8 @@ const packageModules = (packageJsonUrl: URL): SchemaModule[] => {
       // Compiler inputs are authoring metadata, not HTTP schema-name owners.
       .filter(
         ([subpath]) =>
+          !subpath.startsWith("./values/") &&
+          !subpath.startsWith("./golden-vectors/") &&
           !subpath.startsWith("./compiler/") &&
           !subpath.startsWith("./entity-contracts/") &&
           !EXCLUDED_SUBPATHS.has(subpath),

@@ -112,7 +112,7 @@
         "{workspaceRoot}/apps/web/public/favicon.svg",
         "{workspaceRoot}/packages/schemas/src/browser-evidence.ts",
         "{workspaceRoot}/packages/schemas/src/identifier-fields.ts",
-        "{workspaceRoot}/packages/shared/src/**/*.ts",
+        "{workspaceRoot}/packages/schemas/src/values/**/*.ts",
         "{workspaceRoot}/packages/design-tokens/brand.css",
         "{workspaceRoot}/packages/design-tokens/orchard.css",
         {

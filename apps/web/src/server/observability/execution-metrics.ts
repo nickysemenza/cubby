@@ -3,7 +3,7 @@ import {
   HOUSEHOLD_TIMEZONE,
   QUIET_HOURS_START,
   QUIET_HOURS_END,
-} from "@cubby/shared/client-constants";
+} from "@cubby/schemas/values/client-constants";
 import { z } from "zod";
 
 import { getTelemetryDataset } from "~/server/cf-env";

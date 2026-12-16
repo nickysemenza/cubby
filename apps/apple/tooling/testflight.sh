@@ -41,7 +41,7 @@ require() {
 require RELEASE_VERSION RELEASE_BUILD_NUMBER TESTFLIGHT_OUTPUT_DIR PROFILES_JSON NOTIFICATION_PROFILES_JSON \
   SAFARI_EXTENSION_PROFILES_JSON ASC_API_KEY_PATH APP_STORE_CONNECT_KEY_ID APP_STORE_CONNECT_ISSUER_ID
 
-# `pnpm generate` writes both from packages/shared/src/apple-app-identity.ts.
+# `pnpm generate` writes both from packages/schemas/src/values/apple-app-identity.ts.
 xcconfig_value() {
   sed -n "s/^$1 = //p" apps/apple/Generated/AppleVersion.xcconfig
 }

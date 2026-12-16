@@ -10,7 +10,7 @@ export interface EntityIdentitySpec {
 /**
  * Canonical leaf registry of Cubby entity identities in declaration order.
  *
- * Kept dependency-free inside `@cubby/shared` so shortcode schemas, Oxlint
+ * Kept dependency-free inside `@cubby/schemas` so shortcode schemas, Oxlint
  * rules, commit-message guards, and entity declarations share one source of
  * truth without an AST-scraping bootstrap stage. `pnpm generate` asserts exact
  * parity between this table and every loaded `*.entity.ts` declaration.

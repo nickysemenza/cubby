@@ -1,7 +1,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { runShortcode, type RunId } from "@cubby/schemas/identifiers";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { workQueueGapViews } from "@cubby/schemas/work-queue";
-import { sha256Hex } from "@cubby/shared/sha256";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 

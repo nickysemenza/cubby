@@ -1,4 +1,3 @@
-import { ExternalFetchError } from "@cubby/shared/external-fetch";
 import { describe, expect, it } from "vite-plus/test";
 
 import { stripChunkHash } from "~/lib/sentry-frames";
@@ -8,6 +7,7 @@ import {
   WorkRetryableError,
   WorkSupersededError,
 } from "~/server/errors/work-errors";
+import { ExternalFetchError } from "~/server/external-fetch";
 import { withLogContext } from "~/server/observability/log";
 
 import { prepareWorkerSentryEvent } from "./sentry-event";

@@ -1,5 +1,5 @@
 {
-  "_doc": "Household calendar-day boundary. Read by apps/web/src/lib/household-date.unit.test.ts and apps/apple CubbyKit HouseholdDayTests. `timeZone` is the household zone both clients derive from packages/shared/src/client-constants.ts; each `days` row maps an instant (UTC) to the household-local YYYY-MM-DD it falls on, including the DST changeovers where the offset moves between -8 and -7.",
+  "_doc": "Household calendar-day boundary. Read by apps/web/src/lib/household-date.unit.test.ts and apps/apple CubbyKit HouseholdDayTests. `timeZone` is the household zone both clients derive from packages/schemas/src/values/client-constants.ts; each `days` row maps an instant (UTC) to the household-local YYYY-MM-DD it falls on, including the DST changeovers where the offset moves between -8 and -7.",
   "timeZone": "America/Los_Angeles",
   "days": [
     { "instant": "2026-01-05T07:59:59Z", "day": "2026-01-04" },

@@ -1,5 +1,5 @@
 import type { SqlStorage } from "@cloudflare/workers-types";
-import { HOUSEHOLD_TIMEZONE } from "@cubby/shared/client-constants";
+import { HOUSEHOLD_TIMEZONE } from "@cubby/schemas/values/client-constants";
 
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 

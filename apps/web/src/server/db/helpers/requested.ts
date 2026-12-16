@@ -1,4 +1,7 @@
-import { LEGACY_SHORTCODE_PREFIX, parseShortcode } from "@cubby/shared";
+import {
+  LEGACY_SHORTCODE_PREFIX,
+  parseShortcode,
+} from "@cubby/schemas/values/shortcode";
 import { SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 

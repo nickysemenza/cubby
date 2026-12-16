@@ -5,7 +5,7 @@ import type {
   ReportRecordRow,
 } from "@cubby/schemas/entity-report";
 import { runPurpose } from "@cubby/schemas/run-fields";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 

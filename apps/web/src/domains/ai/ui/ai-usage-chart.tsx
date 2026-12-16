@@ -1,6 +1,6 @@
 import type { AiUsageSummaryRow } from "@cubby/schemas/ai";
 import { AI_USAGE_TRANSPORT_LABELS as transportLabels } from "@cubby/schemas/telemetry";
-import { recordKeys } from "@cubby/shared";
+import { recordKeys } from "@cubby/schemas/values/record";
 import { cn } from "cn";
 import { useMemo } from "react";
 

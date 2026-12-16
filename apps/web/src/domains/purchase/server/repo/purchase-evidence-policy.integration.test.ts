@@ -4,7 +4,10 @@ import {
   itemizationExpectation,
   productExpectation,
 } from "@cubby/schemas/purchase-evidence-policy";
-import { moneyToMinor, nullableWholeCentToMinor } from "@cubby/shared";
+import {
+  moneyToMinor,
+  nullableWholeCentToMinor,
+} from "@cubby/schemas/values/money";
 import { sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";

@@ -1,9 +1,9 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { ProductFindOrCreateByCodeInput } from "@cubby/schemas/product";
 import type { ScanAtLocationCode } from "@cubby/schemas/scan";
-import type { ShortcodeType } from "@cubby/shared";
-import { extractShortcodeFromScan } from "@cubby/shared";
-import { upc } from "@cubby/shared/upc";
+import type { ShortcodeType } from "@cubby/schemas/values/shortcode";
+import { extractShortcodeFromScan } from "@cubby/schemas/values/shortcode";
+import { upc } from "@cubby/schemas/values/upc";
 
 import { wasm } from "~/lib/wasm";
 

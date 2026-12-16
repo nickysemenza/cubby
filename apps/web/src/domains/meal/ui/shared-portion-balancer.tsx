@@ -4,7 +4,7 @@ import type {
   MealRecipePreparationChange,
   MealRecipePreparationOut,
 } from "@cubby/schemas/meal";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";

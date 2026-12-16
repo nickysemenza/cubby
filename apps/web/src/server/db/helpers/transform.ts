@@ -6,7 +6,10 @@ import type { ImageRawOut as RawImageOutput } from "@cubby/schemas/entity-contra
  */
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { imageSourceEvidence } from "@cubby/schemas/image-capture-fields";
-import type { ShortcodeFor, ShortcodeType } from "@cubby/shared";
+import type {
+  ShortcodeFor,
+  ShortcodeType,
+} from "@cubby/schemas/values/shortcode";
 import { type AnyColumn, type SQL, sql } from "drizzle-orm";
 import type { z } from "zod";
 

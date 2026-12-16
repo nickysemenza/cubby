@@ -7,7 +7,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { FinancialMailEvent } from "@cubby/schemas/financial-mail-event";
 import type { EmailId } from "@cubby/schemas/identifiers";
-import { normalizeEvidenceText } from "@cubby/shared/evidence-text";
 import { and, eq, inArray } from "drizzle-orm";
 import { escapeRegExp } from "es-toolkit";
 
@@ -17,6 +16,7 @@ import {
   retainedMailRowProjection,
   type RetainedMail,
 } from "~/domains/mail/server/repo/retained-mail";
+import { normalizeEvidenceText } from "~/lib/evidence-text";
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {

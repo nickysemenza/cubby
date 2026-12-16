@@ -1,7 +1,7 @@
 import type { CoordinatorModels } from "@cubby/schemas/coordinator-models";
 import type { ImportRunAgentConfig } from "@cubby/schemas/import-run-agent";
 import type { photoInventoryToolInputs } from "@cubby/schemas/purchase-agent-services";
-import type { SupportedChatModel } from "@cubby/shared/ai/models";
+import type { SupportedChatModel } from "@cubby/schemas/values/ai/models";
 import type { ToolExecutionResult } from "@earendil-works/pi-durable";
 import { z } from "zod";
 

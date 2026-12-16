@@ -1,6 +1,6 @@
 import type { ReportBlock } from "@cubby/schemas/entity-report";
 import type { LocationId } from "@cubby/schemas/identifiers";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { and, desc, eq, sql } from "drizzle-orm";
 
 import { readLocationById } from "~/domains/location/server/repo/crud";

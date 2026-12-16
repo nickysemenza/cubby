@@ -1,12 +1,12 @@
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import type {
   WebFetchProbeOut,
   WebFetchSummary,
 } from "@cubby/schemas/web-fetch";
-import { getErrorMessage } from "@cubby/shared";
-import { ExternalFetchError } from "@cubby/shared/external-fetch";
 
 import { webFetchContract } from "~/contracts/web-fetch.contract";
 import { createAppError } from "~/server/errors/app-error";
+import { ExternalFetchError } from "~/server/external-fetch";
 import { webFetchEgress } from "~/server/generic/web-fetch/repo/egress-client";
 import {
   WEB_FETCH_BROWSER_CALLS_PER_DAY,

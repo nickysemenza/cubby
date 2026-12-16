@@ -1,5 +1,5 @@
 import type { FoodSummary } from "@cubby/schemas/usda-food";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import {
   evictDurableObject,
   runDurableObjectAlarm,

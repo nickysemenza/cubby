@@ -1,4 +1,4 @@
-import type { EnumIcon, EnumRole } from "@cubby/shared/enum-palette";
+import type { EnumIcon, EnumRole } from "@cubby/schemas/values/enum-palette";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 import { z } from "zod";

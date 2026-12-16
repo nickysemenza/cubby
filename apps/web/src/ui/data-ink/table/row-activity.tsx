@@ -1,4 +1,7 @@
-import { parseShortcode, type ParsedShortcode } from "@cubby/shared";
+import {
+  parseShortcode,
+  type ParsedShortcode,
+} from "@cubby/schemas/values/shortcode";
 import {
   createContext,
   useCallback,

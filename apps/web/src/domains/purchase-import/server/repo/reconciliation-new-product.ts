@@ -7,7 +7,7 @@ import {
   type ExtractedPurchaseLine,
   type SourceOrderReconciliationResolution,
 } from "@cubby/schemas/purchase-import";
-import { cents } from "@cubby/shared";
+import { cents } from "@cubby/schemas/values/money";
 import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
 

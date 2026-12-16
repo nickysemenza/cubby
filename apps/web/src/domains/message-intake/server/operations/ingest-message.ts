@@ -2,7 +2,7 @@ import type {
   IngestMessageInput,
   IngestMessageOut,
 } from "@cubby/schemas/message-intake";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 
 import {
   dispatchMessageIntake,

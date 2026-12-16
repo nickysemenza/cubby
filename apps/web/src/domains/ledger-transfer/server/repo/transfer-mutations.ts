@@ -1,6 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { generateShortcode } from "@cubby/shared";
+import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 
 import { updateBankTransactions } from "~/domains/financial-transaction/server/repo/bank-mutations";

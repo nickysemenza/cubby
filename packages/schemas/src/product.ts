@@ -27,7 +27,7 @@ import {
   type ProductCategoryFeature,
 } from "./product-category-fields";
 import { rawProductWithMappingsAndFood } from "./product-raw-read";
-import { upc } from "@cubby/shared/upc";
+import { upc } from "@cubby/schemas/values/upc";
 import { foodSummary } from "@cubby/schemas/usda-food";
 import { z } from "zod";
 import { locationRefOut } from "./location-fields";
@@ -273,7 +273,7 @@ export const productFilterFields = {
    * A `misc:` bucket — a heterogeneous pile captured in one row, with no
    * meaningful unit price. `"has"` selects them, `"none"` excludes them.
    *
-   * Mirrors `isMiscProduct` (@cubby/shared), a case-insensitive prefix test on
+   * Mirrors `isMiscProduct` (@cubby/schemas), a case-insensitive prefix test on
    * the name, as `lower(name) LIKE 'misc:%'`. It exists because buckets are
    * *expected* to be unpriced and unmapped: folding them into those worklists
    * leaves both permanently red, and the per-location valuation summary

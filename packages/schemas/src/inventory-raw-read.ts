@@ -1,4 +1,4 @@
-import { inventoryPlacementValues } from "@cubby/shared";
+import { inventoryPlacementValues } from "@cubby/schemas/values/category-theme";
 import { inventoryShortcode, locationShortcode } from "./identifier-fields";
 import { amount } from "./codec";
 import { z } from "zod";

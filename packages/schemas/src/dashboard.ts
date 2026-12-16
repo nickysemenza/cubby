@@ -1,4 +1,4 @@
-import { mapRecord } from "@cubby/shared";
+import { mapRecord } from "@cubby/schemas/values/record";
 import { z } from "zod";
 import { countableEntities } from "./generated/entity-roster.gen";
 

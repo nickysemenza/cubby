@@ -5,7 +5,10 @@
  */
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { InventoryId } from "@cubby/schemas/identifiers";
-import { OWNER_FILTER_HOUSEHOLD, OWNER_FILTER_UNKNOWN } from "@cubby/shared";
+import {
+  OWNER_FILTER_HOUSEHOLD,
+  OWNER_FILTER_UNKNOWN,
+} from "@cubby/schemas/values/filter";
 import { and, inArray } from "drizzle-orm";
 
 import { unwrapDb } from "~/server/db/helpers/core";

@@ -1,6 +1,6 @@
-import type { GatewayQuery } from "@cubby/shared/ai/gateway-request";
 import { z } from "zod";
 
+import type { GatewayQuery } from "~/server/ai/gateway-request";
 import { externalOAuthMember } from "~/server/lib/external-oauth-member";
 
 import { getChatGptPlanNamespace } from "../../cf-env";

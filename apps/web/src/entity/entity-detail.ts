@@ -1,4 +1,4 @@
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { queryOptions } from "@tanstack/react-query";
 
 import { entityDetail } from "~/integrations/tanstack-query/generated/domains/entityDetail.gen";

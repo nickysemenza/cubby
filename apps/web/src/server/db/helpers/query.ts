@@ -10,7 +10,8 @@ import {
   type PresenceFilter,
   type SortParams,
 } from "@cubby/schemas/pagination";
-import { type AppErrorReason, parseShortcode } from "@cubby/shared";
+import { type AppErrorReason } from "@cubby/schemas/values/error-utils";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import type { AnyColumn } from "drizzle-orm";
 import {
   and,

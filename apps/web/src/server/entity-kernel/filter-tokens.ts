@@ -2,7 +2,7 @@ import {
   RELATIVE_DATE_TODAY,
   relativeDateOffset,
   resolveRelativeDate,
-} from "@cubby/shared";
+} from "@cubby/schemas/values/filter";
 import { z } from "zod";
 
 import { householdLocalDate } from "~/lib/household-date";

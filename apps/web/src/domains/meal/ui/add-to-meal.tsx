@@ -10,7 +10,7 @@ import {
   mealTypeSchema,
 } from "@cubby/schemas/meal-classification";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";

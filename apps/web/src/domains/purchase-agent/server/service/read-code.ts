@@ -1,5 +1,5 @@
 import type { AgentImportRunPurpose } from "@cubby/schemas/import-run-agent";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import type { Context } from "@earendil-works/chord/context";
 import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import {

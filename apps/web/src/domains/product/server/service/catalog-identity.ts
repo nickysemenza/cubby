@@ -17,7 +17,7 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import { displayGtin, normalizeGtin } from "@cubby/schemas/external-id";
 import type { ProductId } from "@cubby/schemas/identifiers";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 
 import {
   fillCatalogGtin,

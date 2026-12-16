@@ -1,5 +1,5 @@
 import { rawSource } from "../../artifacts.ts";
-import { pascalCase } from "@cubby/shared/text-case";
+import { pascalCase } from "@cubby/schemas/values/text-case";
 import { generatedHeader } from "../../artifacts.ts";
 import type {
   CompiledEntity,

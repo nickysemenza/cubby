@@ -24,3 +24,5 @@ export function getMiscDisplayName(name: string): string {
   }
   return name;
 }
+
+export const MAX_EXTERNAL_HTML_BYTES = 5 * 1024 * 1024;

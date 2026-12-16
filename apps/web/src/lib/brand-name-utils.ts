@@ -1,7 +1,7 @@
 /** External Brand-name evidence can still contain a legacy unspecified token.
  * Stored Product identity uses a nullable Brand reference instead. */
 
-import { UNSPECIFIED_MANUFACTURER } from "@cubby/shared";
+import { UNSPECIFIED_MANUFACTURER } from "@cubby/schemas/values/constants";
 
 /**
  * Check if a brandName value represents "unspecified"

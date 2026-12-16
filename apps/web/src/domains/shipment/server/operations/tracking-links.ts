@@ -11,11 +11,11 @@ import type {
   ShipmentTrackingLinkOutcome,
 } from "@cubby/schemas/shipment-evidence";
 import { fetchShipmentTrackingLinksInput } from "@cubby/schemas/shipment-evidence";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import type {
   WebFetchAttempt,
   WebFetchProbeOut,
 } from "@cubby/schemas/web-fetch";
-import { getErrorMessage } from "@cubby/shared";
 import { and, eq } from "drizzle-orm";
 
 import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";

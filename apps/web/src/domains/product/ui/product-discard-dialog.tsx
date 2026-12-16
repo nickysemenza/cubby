@@ -23,7 +23,7 @@ import { tradeSchema } from "@cubby/schemas/task-fields";
  * the point — otherwise expected and actual diverge in the gap between two
  * writes, which is precisely the drift the Variance column exists to catch.
  */
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery } from "@tanstack/react-query";
 import { type FC, useEffect, useId, useMemo } from "react";

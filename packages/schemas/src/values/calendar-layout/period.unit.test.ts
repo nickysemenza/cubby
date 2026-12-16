@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import vectors from "../../golden-vectors/calendar-period.json";
+import vectors from "../../../golden-vectors/calendar-period.json";
 import { epochDayOf, plainDateOfEpochDay } from "./days";
 import {
   CALENDAR_VIEW_PERIODS,

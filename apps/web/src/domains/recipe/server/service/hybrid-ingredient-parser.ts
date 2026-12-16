@@ -5,7 +5,7 @@ import type {
   WAmount,
   WIngredient,
 } from "@cubby/recipebridge";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import type { ReadonlyDeep } from "type-fest";
 
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";

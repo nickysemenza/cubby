@@ -7,8 +7,8 @@ import {
   timestampField,
 } from "./field-policy";
 import { withQuiet } from "./select-control-options.js";
-import type { ColorToken, EnumIcon } from "@cubby/shared/enum-palette";
-import { sentenceCase } from "@cubby/shared/text-case";
+import type { ColorToken, EnumIcon } from "@cubby/schemas/values/enum-palette";
+import { sentenceCase } from "@cubby/schemas/values/text-case";
 import type { RecordStage as KernelStage } from "../field-provenance";
 import { z } from "zod";
 import { dateTime } from "../codec";

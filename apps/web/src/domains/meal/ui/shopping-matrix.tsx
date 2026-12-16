@@ -1,6 +1,6 @@
 import { needRowLabel } from "@cubby/schemas/availability";
 import type { UnexpandedSubRecipe } from "@cubby/schemas/meal";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
 import { useMemo } from "react";
 

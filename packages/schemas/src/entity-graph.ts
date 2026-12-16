@@ -1,8 +1,8 @@
-import { withNativeMeta } from "@cubby/shared/native-schema-meta";
+import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import { relationshipWitnessSchema } from "./entity-integrity";
 import { z } from "zod";
 import { valueListFilterFields } from "./filter-sentinel-fields";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 
 import { entityRefSchema, entitySchema } from "./entity";
 import { shortcodeEntities } from "./generated/entity-roster.gen";

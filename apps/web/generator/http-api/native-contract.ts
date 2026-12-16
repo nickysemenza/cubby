@@ -1,4 +1,4 @@
-import { nativeSchemaRegistry } from "@cubby/shared/native-schema-meta";
+import { nativeSchemaRegistry } from "@cubby/schemas/values/native-schema-meta";
 import { z } from "zod";
 
 import type { LoadedContract } from "../operations/collect.ts";

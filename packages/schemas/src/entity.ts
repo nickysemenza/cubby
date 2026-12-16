@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Entity } from "./entity-core";
 import { entityRoster } from "./generated/entity-roster.gen";
-import { ENTITY_KEYS } from "@cubby/shared/entity-keys";
+import { ENTITY_KEYS } from "@cubby/schemas/values/entity-identities";
 
 type ImageBearingEntity = {
   [E in Entity]: (typeof entityRoster)[E]["hasImages"] extends true ? E : never;

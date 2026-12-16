@@ -1,4 +1,4 @@
-import { AGENT_OBSERVATION_HEADER } from "@cubby/shared/client-constants";
+import { AGENT_OBSERVATION_HEADER } from "@cubby/schemas/values/client-constants";
 import { fromPartial } from "@total-typescript/shoehorn";
 import {
   afterEach,

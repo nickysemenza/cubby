@@ -1,6 +1,5 @@
 import type { ImportRunAgentToolName } from "@cubby/schemas/import-run-agent";
 import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
-import { parseJsonAs } from "@cubby/shared/parse-json-as";
 import {
   getCurrentSystemMessage,
   type ImageContent,
@@ -9,6 +8,8 @@ import {
   type UserMessage,
 } from "@earendil-works/pi-ai";
 import { z } from "zod";
+
+import { parseJsonAs } from "~/lib/parse-json-as";
 
 import { CLAIM_IMPORT_WORK_TOOL, CUBBY_MCP_TOOL_PREFIX } from "./tool-protocol";
 

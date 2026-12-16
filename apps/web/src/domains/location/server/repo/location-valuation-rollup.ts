@@ -9,7 +9,8 @@
 
 import type { LocationId } from "@cubby/schemas/identifiers";
 import type { LocationValuation } from "@cubby/schemas/location";
-import { isMiscProduct, round2 } from "@cubby/shared";
+import { isMiscProduct } from "@cubby/schemas/values/constants";
+import { round2 } from "@cubby/schemas/values/money";
 
 // Inventory valuations are cents-precision reals; summing them can leave float
 // dust, so each persisted total is rounded to two decimals with `round2`.

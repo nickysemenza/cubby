@@ -7,7 +7,7 @@ import {
   runFindingEntity,
   storedImportFix,
 } from "@cubby/schemas/purchase-import";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, asc, eq, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 

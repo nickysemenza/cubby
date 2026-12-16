@@ -1,5 +1,8 @@
-import type { ShortcodeFor } from "@cubby/shared";
-import { SHORTCODE_CHARS, SHORTCODE_PREFIX } from "@cubby/shared";
+import type { ShortcodeFor } from "@cubby/schemas/values/shortcode";
+import {
+  SHORTCODE_CHARS,
+  SHORTCODE_PREFIX,
+} from "@cubby/schemas/values/shortcode";
 import type { DataQuality } from "../data-quality";
 import {
   parseEntityId,

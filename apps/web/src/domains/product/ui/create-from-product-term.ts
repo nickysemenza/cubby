@@ -1,6 +1,6 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ProductShortcode } from "@cubby/schemas/identifiers";
-import { upc as upcSchema } from "@cubby/shared/upc";
+import { upc as upcSchema } from "@cubby/schemas/values/upc";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { ripple } from "~/integrations/tanstack-query/cache-tags";

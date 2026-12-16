@@ -1,6 +1,6 @@
 import type { EntityRef } from "@cubby/schemas/entity";
 import { TASK_STATUS_LABELS } from "@cubby/schemas/task-fields";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useMemo } from "react";
 

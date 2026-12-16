@@ -12,7 +12,7 @@ import {
   extractUrlAsin,
   knownIndexHash,
   normalizeKnownUrl,
-} from "@cubby/shared/browser-domains";
+} from "@cubby/schemas/values/browser-domains";
 import {
   cubby,
   CubbyUnavailable,

@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { isIP } from "node:net";
 
-import { pollUntil } from "@cubby/shared/retry";
+import { pollUntil } from "../../src/lib/retry.ts";
 
 /**
  * Low-level `container` CLI wrapper shared by apps/web/tooling/dev-services/test-services.ts

@@ -23,7 +23,7 @@ import {
   mailboxClassification,
 } from "@cubby/schemas/mailbox-research";
 import { mailResearchRunInput, runWorkLabel } from "@cubby/schemas/run-fields";
-import { minorToMoney } from "@cubby/shared";
+import { minorToMoney } from "@cubby/schemas/values/money";
 import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 

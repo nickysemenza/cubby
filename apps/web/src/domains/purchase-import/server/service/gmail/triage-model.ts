@@ -1,6 +1,6 @@
 import type { emailClassificationObservationInput } from "@cubby/schemas/email-observations";
 import { runEntityId } from "@cubby/schemas/identifiers";
-import type { SupportedDecisionModel } from "@cubby/shared/ai/models";
+import type { SupportedDecisionModel } from "@cubby/schemas/values/ai/models";
 import type { z } from "zod";
 
 import { paidRunPreflight } from "~/domains/purchase-import/server/service/execution-transport";

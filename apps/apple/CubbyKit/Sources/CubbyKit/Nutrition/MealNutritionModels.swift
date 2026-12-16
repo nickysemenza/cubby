@@ -6,7 +6,7 @@ import Foundation
 /// Meal planning, logging, and automatic planned-to-eaten transitions use this boundary
 /// even while the device is travelling elsewhere.
 public enum HouseholdDay {
-    /// Generated from `HOUSEHOLD_TIMEZONE` (`packages/shared/src/client-constants.ts`).
+    /// Generated from `HOUSEHOLD_TIMEZONE` (`packages/schemas/src/values/client-constants.ts`).
     public static let timeZone = TimeZone(identifier: SharedConstants.householdTimeZoneIdentifier)!
 
     /// Default household wall-clock start time (19:00) for an unslotted meal (`mealType == nil`).

@@ -1,7 +1,7 @@
 import type { ImageId } from "@cubby/schemas/identifiers";
 import { productCreateWithInventoryInput } from "@cubby/schemas/product-capture";
 import { testShortcode } from "@cubby/schemas/testing";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, eq, isNull } from "drizzle-orm";
 import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";

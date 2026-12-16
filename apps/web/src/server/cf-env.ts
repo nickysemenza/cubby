@@ -1,9 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { RuntimeInfo } from "@cubby/schemas/maintenance";
-import { CUBBY_AI_GATEWAY_ID } from "@cubby/shared/ai/gateway-metadata";
 
 import { HOUSEHOLD_TIMEZONE, quietHoursEnd } from "~/lib/household-date";
+import { CUBBY_AI_GATEWAY_ID } from "~/server/ai/gateway-metadata";
 import { withoutInteractiveReadBudget } from "~/server/db/interactive-read-budget";
 
 import type { VectorizeIndexBinding } from "./generic/embedding/service/semantic/vector-store";

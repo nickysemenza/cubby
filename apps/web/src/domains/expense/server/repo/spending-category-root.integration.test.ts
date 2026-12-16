@@ -1,7 +1,7 @@
 import type { ExpenseLineKind } from "@cubby/schemas/expense-line-kind";
 import type { ExpenseAnalyzeOut, ExpenseFilters } from "@cubby/schemas/project";
 import { testShortcode } from "@cubby/schemas/testing";
-import { nullableWholeCentToMinor } from "@cubby/shared";
+import { nullableWholeCentToMinor } from "@cubby/schemas/values/money";
 import { eq } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";

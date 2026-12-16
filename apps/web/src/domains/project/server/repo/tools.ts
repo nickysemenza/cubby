@@ -26,8 +26,8 @@ import type {
 } from "@cubby/schemas/project";
 import { isLiveProjectStatus } from "@cubby/schemas/project";
 import type { rawToolProductIdentity } from "@cubby/schemas/project-tool-raw-read";
-import { wholeCentToMinor } from "@cubby/shared";
-import { countLabel } from "@cubby/shared/pluralize";
+import { wholeCentToMinor } from "@cubby/schemas/values/money";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import {
   and,
   asc,

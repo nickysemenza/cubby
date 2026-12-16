@@ -7,7 +7,7 @@ import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { fieldEnvelopeFor, fieldValueOf } from "@cubby/schemas/field-envelope";
 import { basisValueOf } from "@cubby/schemas/field-suggestion";
 import { usesSavedFieldSuggestionContext } from "@cubby/schemas/field-suggestion-policy";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 

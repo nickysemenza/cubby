@@ -22,7 +22,7 @@ import {
   vendorSpendingProfile,
   type VendorSpendingProfile,
 } from "@cubby/schemas/spending-classification";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 

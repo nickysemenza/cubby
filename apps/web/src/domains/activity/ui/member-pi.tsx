@@ -3,7 +3,7 @@ import type {
   MemberPiMessage,
   MemberPiSession,
 } from "@cubby/schemas/member-pi";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 

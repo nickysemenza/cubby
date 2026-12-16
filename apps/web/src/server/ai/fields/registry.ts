@@ -14,22 +14,6 @@ import {
   type Trade,
   type ProjectOptionsOut,
 } from "@cubby/schemas/project";
-/**
- * One entry per `GeneratedSuggestFieldKey` (`packages/schemas`'s
- * `control.suggest`-declared fields): what kind of decision call the field runs
- * as, its vocabulary/roster, and how to render the subject the model sees.
- * The declarative half lives in `ai/policy/field-suggest.ts`; each entry here
- * spreads it and adds the database-backed roster or candidates.
- * `fields/suggest.ts` is the only reader; it resolves basis values and walks
- * this table, so adding a field is one manifest line (step 1) plus one entry
- * in each file — the `satisfies Record<Exclude<GeneratedSuggestFieldKey, `${string}.emoji`>, FieldSuggestSpec>`
- * below makes a missing entry a typecheck failure in both directions.
- */
-import { parseJsonAs } from "@cubby/shared/parse-json-as";
-import {
-  redundantTokens,
-  type RedundantTokenMatch,
-} from "@cubby/shared/redundant-tokens";
 import { z } from "zod";
 
 import { expenseTradeAffinity } from "~/domains/expense/server/repo/analytics";
@@ -48,6 +32,22 @@ import {
   sellerVendorOptions,
   vendorsNamedIn,
 } from "~/domains/vendor/server/repo/vendor";
+/**
+ * One entry per `GeneratedSuggestFieldKey` (`packages/schemas`'s
+ * `control.suggest`-declared fields): what kind of decision call the field runs
+ * as, its vocabulary/roster, and how to render the subject the model sees.
+ * The declarative half lives in `ai/policy/field-suggest.ts`; each entry here
+ * spreads it and adds the database-backed roster or candidates.
+ * `fields/suggest.ts` is the only reader; it resolves basis values and walks
+ * this table, so adding a field is one manifest line (step 1) plus one entry
+ * in each file — the `satisfies Record<Exclude<GeneratedSuggestFieldKey, `${string}.emoji`>, FieldSuggestSpec>`
+ * below makes a missing entry a typecheck failure in both directions.
+ */
+import { parseJsonAs } from "~/lib/parse-json-as";
+import {
+  redundantTokens,
+  type RedundantTokenMatch,
+} from "~/lib/redundant-tokens";
 import { basisText } from "~/server/ai/policy/field-basis-text";
 import {
   type ArrayPruneSuggestDecision,

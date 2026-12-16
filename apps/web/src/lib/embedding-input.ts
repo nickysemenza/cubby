@@ -1,7 +1,7 @@
 import {
   getEmbeddingModelConfig,
   type SupportedEmbeddingModel,
-} from "./models";
+} from "@cubby/schemas/values/ai/models";
 
 const utf8Encoder = new TextEncoder();
 

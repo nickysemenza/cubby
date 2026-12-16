@@ -1,4 +1,4 @@
-import { providerFor } from "@cubby/shared/ai/models";
+import { providerFor } from "@cubby/schemas/values/ai/models";
 /**
  * One model call records exactly one `AiUsage` row.
  *

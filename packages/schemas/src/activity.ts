@@ -1,7 +1,7 @@
 import { aiCostSummaryFields } from "./ai-cost";
 import { z } from "zod";
 import { dataQuality } from "./data-quality";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { imageShortcode, runShortcode } from "./identifiers";
 import { entitySchema, type Entity } from "./entity";
 import { imageDescriptionAnalysis } from "./image-processing";

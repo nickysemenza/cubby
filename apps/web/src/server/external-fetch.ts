@@ -2,7 +2,7 @@ import ipaddr from "ipaddr.js";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_REDIRECTS = 5;
-export const MAX_EXTERNAL_HTML_BYTES = 5 * 1024 * 1024;
+export { MAX_EXTERNAL_HTML_BYTES } from "@cubby/schemas/values/constants";
 export const MAX_EXTERNAL_IMAGE_BYTES = 50 * 1024 * 1024;
 
 const BLOCKED_HOSTNAMES = new Set([
@@ -152,7 +152,9 @@ function responseWithDeadline(
     void reader
       .cancel(reason)
       .finally(release)
-      .catch(() => undefined);
+      .catch(() => {
+        // SILENT: the stream reports the original abort reason below.
+      });
     streamController.error(reason);
   };
   signal.addEventListener("abort", abortBody, { once: true });
@@ -236,9 +238,9 @@ export async function fetchExternalResponse(
         signal: controller.signal,
       });
       if (controller.signal.aborted) {
-        void response.body
-          ?.cancel(controller.signal.reason)
-          .catch(() => undefined);
+        void response.body?.cancel(controller.signal.reason).catch(() => {
+          // SILENT: the stream reports the original abort reason below.
+        });
         throw controller.signal.reason;
       }
       if (response.status < 300 || response.status >= 400) {
@@ -305,7 +307,9 @@ export async function readResponseWithLimit(
     assertAdvertisedSize(response, maxBytes);
   } catch (error) {
     // SILENT: cancellation must release the deadline without replacing the original size diagnostic.
-    await response.body?.cancel(error).catch(() => undefined);
+    await response.body?.cancel(error).catch(() => {
+      // SILENT: the stream reports the original abort reason below.
+    });
     throw error;
   }
   if (!response.body) return new Uint8Array();

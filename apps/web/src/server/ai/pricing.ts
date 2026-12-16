@@ -3,7 +3,7 @@ import {
   createAiModelPricing,
   estimateAiUsageCost,
   priceAiUsage,
-} from "@cubby/shared/ai/pricing";
+} from "@cubby/schemas/values/ai/pricing";
 
 import { getTestAiGateway } from "~/server/cf-env";
 import { createLogger } from "~/server/observability/log";

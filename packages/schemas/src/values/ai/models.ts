@@ -9,7 +9,7 @@ import { z } from "zod";
  */
 
 /** The vendor a usage row is billed to (`AiUsage.provider`). */
-const aiProviderSchema = z.enum([
+export const aiProviderSchema = z.enum([
   "anthropic",
   "openai",
   "typesafe",

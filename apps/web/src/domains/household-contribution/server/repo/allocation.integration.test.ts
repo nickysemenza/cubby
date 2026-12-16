@@ -6,7 +6,10 @@ import {
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import type { LedgerPartyKind } from "@cubby/schemas/ledger-party";
-import { moneyToMinor, nullableWholeCentToMinor } from "@cubby/shared";
+import {
+  moneyToMinor,
+  nullableWholeCentToMinor,
+} from "@cubby/schemas/values/money";
 import { eq } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { insertSettlementTransaction } from "tooling/test/settlement-fixtures";

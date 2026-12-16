@@ -1,4 +1,4 @@
-import { shortcodeSchema } from "@cubby/shared";
+import { shortcodeSchema } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 import {
   financialAccountShortcode,

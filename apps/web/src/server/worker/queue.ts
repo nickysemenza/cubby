@@ -2,8 +2,7 @@ import {
   r2EventNotificationSchema,
   type R2EventNotification,
 } from "@cubby/schemas/queue-messages";
-import { getErrorMessage } from "@cubby/shared";
-import backgroundQueueConsumer from "@cubby/shared/background-queue-consumer";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import * as Sentry from "@sentry/cloudflare";
 
 import { quietHoursEnd } from "~/lib/household-date";
@@ -22,6 +21,7 @@ import {
 } from "~/server/worker/background-jobs";
 import type { BackgroundQueueBatch } from "~/server/workflows/background-queue-types";
 
+import backgroundQueueConsumer from "./background-queue-consumer.json";
 import { withInvocationDbOperationMetric } from "./db-operation-metric";
 import {
   captureForwardUnknownOutcome,

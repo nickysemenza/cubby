@@ -11,7 +11,7 @@ import {
 import type { Entity } from "@cubby/schemas/entity";
 import type { ReadableFieldEnvelope } from "@cubby/schemas/field-envelope";
 import type { FieldExplanationOutput } from "@cubby/schemas/field-explanation";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
 import { createContext, useContext, useId, type ReactNode } from "react";

@@ -9,7 +9,7 @@ import {
   type DocumentSearchOut,
   type DocumentSearchScoringDetails,
 } from "@cubby/schemas/search";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 
 import { env } from "~/env";
 import { getDocsSearch } from "~/server/cf-env";

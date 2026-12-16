@@ -1,5 +1,5 @@
 {
-  "_doc": "Calendar period maths. Read by packages/shared/src/calendar-layout/period.unit.test.ts and the Apple CubbyKit calendar period tests. Each case maps an anchor day and a period to its ranges and to the anchor one period earlier (`previous`) and later (`next`). Every end is exclusive. `active` is the period; `visible` is the window to read, never more than 366 days. Weeks start on Sunday; quarter and half-year END with the anchor's month; year is the anchor's calendar year.",
+  "_doc": "Calendar period maths. Read by packages/schemas/src/values/calendar-layout/period.unit.test.ts and the Apple CubbyKit calendar period tests. Each case maps an anchor day and a period to its ranges and to the anchor one period earlier (`previous`) and later (`next`). Every end is exclusive. `active` is the period; `visible` is the window to read, never more than 366 days. Weeks start on Sunday; quarter and half-year END with the anchor's month; year is the anchor's calendar year.",
   "cases": [
     {
       "anchor": "2026-11-30",

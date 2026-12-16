@@ -24,8 +24,8 @@ import {
   problemDetectors,
 } from "@cubby/schemas/problems-raw-read";
 import type { RawProductCategorySummary } from "@cubby/schemas/product-category-fields";
-import { isMiscProduct } from "@cubby/shared";
-import { isGtin } from "@cubby/shared/upc";
+import { isMiscProduct } from "@cubby/schemas/values/constants";
+import { isGtin } from "@cubby/schemas/values/upc";
 import {
   and,
   eq,

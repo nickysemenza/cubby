@@ -1,4 +1,7 @@
-import { allocateProportionalMinor, sourceMinorToMajor } from "@cubby/shared";
+import {
+  allocateProportionalMinor,
+  sourceMinorToMajor,
+} from "@cubby/schemas/values/money";
 
 /**
  * How a foreign-currency Purchase's USD figures follow its money: the posted

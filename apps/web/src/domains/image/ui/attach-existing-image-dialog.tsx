@@ -3,7 +3,8 @@ import {
   attachableImageEntity,
   attachmentRoleForEntity,
 } from "@cubby/schemas/image";
-import { getErrorMessage, parseShortcode } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import {
   useMutation,
   useInfiniteQuery,

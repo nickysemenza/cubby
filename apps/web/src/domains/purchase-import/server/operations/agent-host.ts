@@ -1,5 +1,4 @@
 import type { AgentConversation } from "@cubby/schemas/agent-conversation";
-import { aiGatewayId } from "@cubby/shared/ai/gateway-metadata";
 /**
  * The purchase agent's host: the exported Durable Object and the narrowed
  * environment that is the agent's only view of this Worker.
@@ -24,6 +23,7 @@ import type {
   PurchaseImportRunAgentRpc,
 } from "~/domains/purchase-agent/server/service/environment";
 import { quietHoursEnd } from "~/lib/household-date";
+import { aiGatewayId } from "~/server/ai/gateway-metadata";
 import { SqlDurableObject } from "~/server/durable-sql-object";
 import type {
   DurableSqlOperation,

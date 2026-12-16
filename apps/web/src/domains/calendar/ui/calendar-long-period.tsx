@@ -13,7 +13,7 @@ import {
   type EpochDay,
   epochDayOf,
   plainDateOfEpochDay,
-} from "@cubby/shared/calendar-layout/days";
+} from "@cubby/schemas/values/calendar-layout/days";
 import {
   fitRows,
   type LayoutSpan,
@@ -27,8 +27,8 @@ import {
   type SpanRun,
   stackIntervals,
   stackRow,
-} from "@cubby/shared/calendar-layout/layout";
-import { countLabel } from "@cubby/shared/pluralize";
+} from "@cubby/schemas/values/calendar-layout/layout";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
 import {
   type CSSProperties,

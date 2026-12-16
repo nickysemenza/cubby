@@ -1,4 +1,4 @@
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 
 import { call, Wave } from "~/server/lib/effect-runtime";
 

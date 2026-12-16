@@ -9,7 +9,7 @@ import {
 import { withQuiet } from "./select-control-options.js";
 import { emailRelationshipResult } from "../email-relationship-facts";
 import { EMAIL_RELATIONSHIP_INPUTS } from "./email-relationship-inputs";
-import type { ColorToken, EnumIcon } from "@cubby/shared/enum-palette";
+import type { ColorToken, EnumIcon } from "@cubby/schemas/values/enum-palette";
 import { z } from "zod";
 import { dateTime } from "../codec";
 import {
@@ -116,8 +116,8 @@ const linkStateOptions = [
 ] satisfies {
   value: string;
   label: string;
-  color?: import("@cubby/shared/enum-palette").ColorToken;
-  glyph?: import("@cubby/shared/enum-palette").EnumIcon;
+  color?: import("@cubby/schemas/values/enum-palette").ColorToken;
+  glyph?: import("@cubby/schemas/values/enum-palette").EnumIcon;
 }[];
 const IMPORT_OUTCOME_PRESENTATION = {
   imported: { color: "positive" },

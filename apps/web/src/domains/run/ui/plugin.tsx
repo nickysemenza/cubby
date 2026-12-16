@@ -5,7 +5,7 @@ import {
   OWNED_AI_WORK_PURPOSES,
   type RunPurpose,
 } from "@cubby/schemas/run-fields";
-import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
+import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { useMutation } from "@tanstack/react-query";
 
 import { detailSlot, headerAction, named } from "~/domains/plugin-helpers";

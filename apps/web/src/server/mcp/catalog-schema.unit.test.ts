@@ -1,6 +1,6 @@
 import { auditLogListOut } from "@cubby/schemas/audit";
 import { entityGraphRootSchema } from "@cubby/schemas/entity-graph";
-import { PUBLIC_SHORTCODE_PREFIXES } from "@cubby/shared";
+import { PUBLIC_SHORTCODE_PREFIXES } from "@cubby/schemas/values/shortcode";
 import { Ajv } from "@modelcontextprotocol/client/validators/ajv";
 import { McpServer } from "@modelcontextprotocol/server";
 import { fromAny } from "@total-typescript/shoehorn";

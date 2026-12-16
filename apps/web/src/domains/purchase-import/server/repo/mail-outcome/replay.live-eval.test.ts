@@ -8,12 +8,8 @@ import {
 import { mailAttributionHeaders } from "@cubby/schemas/mailbox-research";
 import { purchaseAgentEvent } from "@cubby/schemas/purchase-import";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
-import {
-  CF_ACCOUNT_ID,
-  testAiGatewayEnvironment,
-} from "@cubby/shared/ai/gateway-metadata";
-import { supportedChatModelSchema } from "@cubby/shared/ai/models";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { supportedChatModelSchema } from "@cubby/schemas/values/ai/models";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, count, desc, eq, inArray, or } from "drizzle-orm";
 import { liveReplayBudget } from "tooling/ai/live-replay-budget";
 import {
@@ -34,6 +30,10 @@ import {
   mailOutcomeOfEmailSql,
 } from "~/domains/purchase-money/server/repo/mail-outcome";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import {
+  CF_ACCOUNT_ID,
+  testAiGatewayEnvironment,
+} from "~/server/ai/gateway-metadata";
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";

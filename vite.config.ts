@@ -667,7 +667,7 @@ export default defineConfig({
         excludeFiles: [
           "**/*.test.ts",
           "**/*.test.tsx",
-          "packages/shared/src/ai/gateway-request.ts",
+          "apps/web/src/server/ai/gateway-request.ts",
           "apps/web/src/server/ai/chatgpt/session.ts",
         ],
         rules: {

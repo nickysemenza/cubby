@@ -1,5 +1,5 @@
 import { financialTransactionSettlementViolation } from "@cubby/schemas/financial-transaction";
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

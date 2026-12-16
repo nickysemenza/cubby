@@ -9,7 +9,7 @@ import {
   SERVICE_PRODUCT_FEATURES,
 } from "@cubby/schemas/product-category-fields";
 import { productKindSchema } from "@cubby/schemas/product-fields";
-import { type InventoryPlacement } from "@cubby/shared";
+import { type InventoryPlacement } from "@cubby/schemas/values/category-theme";
 import { and, type SQL, sql } from "drizzle-orm";
 
 import { hasText } from "~/lib/text-whitespace";

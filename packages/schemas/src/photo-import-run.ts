@@ -9,8 +9,8 @@ import {
   productPublicReadFields,
 } from "./generated/entity-field-envelope-fields.product.gen";
 import { rawProductDetail } from "./product-raw-read";
-import { APPLE_APP_IDENTITIES } from "@cubby/shared/apple-app-identity";
-import { withNativeMeta } from "@cubby/shared/native-schema-meta";
+import { APPLE_APP_IDENTITIES } from "@cubby/schemas/values/apple-app-identity";
+import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import { z } from "zod";
 import {
   gtin,

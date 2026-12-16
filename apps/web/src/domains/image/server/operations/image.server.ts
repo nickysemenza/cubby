@@ -9,7 +9,8 @@ import {
   type importImageFromUrlSchema,
   type mcpAttachFileInput,
 } from "@cubby/schemas/image";
-import { type AppErrorReason, parseShortcode } from "@cubby/shared";
+import { type AppErrorReason } from "@cubby/schemas/values/error-utils";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import type { z } from "zod";
 
 import { imageUploadContract } from "~/domains/image/image-upload.contract";

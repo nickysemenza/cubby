@@ -1,9 +1,9 @@
-import { capitalize } from "@cubby/shared/text-case";
-import { barcodeDigits } from "@cubby/shared/upc";
+import { capitalize } from "@cubby/schemas/values/text-case";
+import { barcodeDigits } from "@cubby/schemas/values/upc";
 import { z } from "zod";
 
 // Re-exported so importers that also need USDA schemas keep one import.
-export { upc } from "@cubby/shared/upc";
+export { upc } from "@cubby/schemas/values/upc";
 
 // NDB (Nutrient Data Bank) number - USDA-specific identifier
 export const ndb = z.number().max(99999).min(1000).describe("USDA NDB number");

@@ -6,7 +6,7 @@ import type {
   MessageIntakeParserStage,
   RetryMessageIntakeOut,
 } from "@cubby/schemas/message-intake";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 
 import {
   importToastReceipt,

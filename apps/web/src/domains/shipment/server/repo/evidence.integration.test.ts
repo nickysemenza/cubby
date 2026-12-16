@@ -6,7 +6,7 @@ import type {
 } from "@cubby/schemas/shipment-evidence";
 import type { ShipmentExtraTrackingNumberRemovals } from "@cubby/schemas/shipment-fields";
 import { testUserId } from "@cubby/schemas/testing";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq, inArray } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";

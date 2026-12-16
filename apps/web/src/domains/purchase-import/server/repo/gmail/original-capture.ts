@@ -5,10 +5,10 @@ import {
   type EmailOriginalCapture,
 } from "@cubby/schemas/email-observations";
 import { MAIL_ATTACHMENT_MAX_BYTES } from "@cubby/schemas/mailbox-research";
-import { decodeBase64Url } from "@cubby/shared/base64";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import type { z } from "zod";
 
+import { decodeBase64Url } from "~/lib/base64";
 import { canonicalJson } from "~/server/lib/canonical-json";
 
 import type { GmailMessage, GmailMessagePart } from "./types";

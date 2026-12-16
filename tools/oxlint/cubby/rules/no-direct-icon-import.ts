@@ -1,7 +1,7 @@
 import { defineRule } from "vite-plus/lint/plugins";
 
 /**
- * Icons are named for meaning in `packages/shared/src/icons.ts`; call sites
+ * Icons are named for meaning in `packages/schemas/src/values/icons.ts`; call sites
  * import the generated semantic module (`~/ui/icons/<name>.gen`) and type icon
  * slots with `~/ui/icon`. Only those modules may name the glyph library, so a
  * glyph or library swap stays one registry edit. A dedicated rule rather than
@@ -20,7 +20,7 @@ export const noDirectIconImportRule = defineRule({
     },
     messages: {
       direct:
-        "Import `~/ui/icons/<name>.gen` (add the name to packages/shared/src/icons.ts and run `pnpm generate`), or the `Icon` types from `~/ui/icon`.",
+        "Import `~/ui/icons/<name>.gen` (add the name to packages/schemas/src/values/icons.ts and run `pnpm generate`), or the `Icon` types from `~/ui/icon`.",
     },
   },
   create(context) {

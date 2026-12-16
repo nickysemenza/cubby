@@ -24,7 +24,7 @@ import {
   shopSyncInput,
 } from "@cubby/schemas/run-fields";
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import * as Sentry from "@sentry/cloudflare";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";

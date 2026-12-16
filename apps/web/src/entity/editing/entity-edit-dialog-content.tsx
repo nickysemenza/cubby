@@ -1,5 +1,5 @@
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import {
   lazy,

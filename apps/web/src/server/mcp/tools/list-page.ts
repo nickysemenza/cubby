@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 
 import { mcpRowSelectionFields } from "@cubby/schemas/mcp-detail";
 import { MAX_PAGE_SIZE } from "@cubby/schemas/pagination";
-import { decodeBase64UrlText, encodeBase64Url } from "@cubby/shared/base64";
 import { z } from "zod";
 
 import type { McpPageSpec } from "~/contracts/mcp-define";
+import { decodeBase64UrlText, encodeBase64Url } from "~/lib/base64";
 import { canonicalJson } from "~/server/lib/canonical-json";
 import {
   isSelectableRow,

@@ -7,7 +7,7 @@ import {
 import { isServiceProductCategory } from "@cubby/schemas/product-category-fields";
 import { productPriceFacts } from "@cubby/schemas/product-fields";
 import type { RawProductOutput } from "@cubby/schemas/product-raw-read";
-import { round2 } from "@cubby/shared";
+import { round2 } from "@cubby/schemas/values/money";
 import {
   and,
   getTableName,

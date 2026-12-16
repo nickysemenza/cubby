@@ -1,5 +1,5 @@
 import { PDF_CONTENT_TYPE } from "@cubby/schemas/image";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 
 import { createAppError } from "~/server/errors/app-error";
 import { createLogger } from "~/server/observability/log";

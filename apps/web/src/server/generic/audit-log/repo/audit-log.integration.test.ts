@@ -358,7 +358,7 @@ describe("background result alerts", () => {
       appIdentity: "production",
       enabled: true,
     });
-    const { moneyToMinor } = await import("@cubby/shared");
+    const { moneyToMinor } = await import("@cubby/schemas/values/money");
     const { logAuditEntries } =
       await import("~/server/generic/audit-log/repo/audit-log");
     const vendor = await insertWithShortcode(ctx.db, "vendor", {

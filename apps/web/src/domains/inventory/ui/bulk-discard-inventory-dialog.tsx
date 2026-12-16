@@ -1,6 +1,6 @@
 import { inventoryShortcode } from "@cubby/schemas/identifiers";
 import { tradeSchema } from "@cubby/schemas/task-fields";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 /**
  * BulkDiscardInventoryDialog — write off units from a selection of shelf rows.
  *

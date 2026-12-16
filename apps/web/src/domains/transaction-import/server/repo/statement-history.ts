@@ -12,7 +12,7 @@ import {
   statementHistorySelector,
   statementHistoryOut,
 } from "@cubby/schemas/statement-decision";
-import { parseShortcodeFor } from "@cubby/shared";
+import { parseShortcodeFor } from "@cubby/schemas/values/shortcode";
 import { eq, sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 

@@ -3,8 +3,8 @@ import type {
   EntityGraphEdge,
   EntityGraphNode,
 } from "@cubby/schemas/entity-graph";
-import { round2 } from "@cubby/shared";
-import { countLabel } from "@cubby/shared/pluralize";
+import { round2 } from "@cubby/schemas/values/money";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 
 import { formatCurrency } from "~/lib/number-format";
 

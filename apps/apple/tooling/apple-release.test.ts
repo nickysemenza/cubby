@@ -105,7 +105,7 @@ test("release tooling loads with native Node TypeScript before dependency instal
     for (const file of [
       "package.json",
       "apps/apple/tooling/apple-release.ts",
-      "packages/shared/src/apple-client-version.ts",
+      "packages/schemas/src/values/apple-client-version.ts",
     ]) {
       const target = path.join(root, file);
       mkdirSync(path.dirname(target), { recursive: true });

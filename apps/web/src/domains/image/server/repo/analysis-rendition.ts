@@ -1,10 +1,9 @@
+import { getImages } from "~/server/cf-env";
+import { getMediaObject, getS3Object } from "~/server/clients/s3";
 import {
   readResponseWithLimit,
   fetchExternalResponse,
-} from "@cubby/shared/external-fetch";
-
-import { getImages } from "~/server/cf-env";
-import { getMediaObject, getS3Object } from "~/server/clients/s3";
+} from "~/server/external-fetch";
 import { createLogger } from "~/server/observability/log";
 import { mediaWasm } from "~/server/wasm-media";
 

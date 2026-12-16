@@ -1,7 +1,10 @@
 import type { ReportBlock } from "@cubby/schemas/entity-report";
 import type { ProjectId, PurchaseId } from "@cubby/schemas/identifiers";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
-import { moneyToMinor, nullableWholeCentToMinor } from "@cubby/shared";
+import {
+  moneyToMinor,
+  nullableWholeCentToMinor,
+} from "@cubby/schemas/values/money";
 import { eq } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";

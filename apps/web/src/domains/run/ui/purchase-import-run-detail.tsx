@@ -8,7 +8,7 @@ import {
 import type { ReportRowState } from "@cubby/schemas/entity-report";
 import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import { runInputsErased } from "@cubby/schemas/run-fields";
-import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
+import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,

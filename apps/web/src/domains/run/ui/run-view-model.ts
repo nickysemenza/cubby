@@ -17,7 +17,7 @@ import {
   suggestionFamily,
   type SuggestionFamily,
 } from "@cubby/schemas/suggestion";
-import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
+import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { z } from "zod";
 
 import type {

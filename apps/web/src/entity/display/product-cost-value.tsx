@@ -1,6 +1,6 @@
 import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 
 import { formatCurrency } from "~/lib/number-format";
 import { useDenseCell } from "~/ui/data-ink/stacked-value";

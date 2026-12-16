@@ -6,7 +6,7 @@
  * it in as a number of columns (`want`).
  *
  * The Apple client mirrors these functions. Both are pinned by
- * `packages/shared/golden-vectors/calendar-layout.json`.
+ * `packages/schemas/golden-vectors/calendar-layout.json`.
  */
 import {
   civilOfEpochDay,

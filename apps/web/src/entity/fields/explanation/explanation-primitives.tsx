@@ -3,7 +3,7 @@ import { entitySchema, type Entity } from "@cubby/schemas/entity";
 import { explanationFactLabel } from "@cubby/schemas/field-envelope-presentation";
 import type { fieldExplanationSource } from "@cubby/schemas/field-explanation";
 import { resolvedListSchema } from "@cubby/schemas/field-resolution";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";

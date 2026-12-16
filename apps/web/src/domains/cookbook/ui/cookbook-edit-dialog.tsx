@@ -3,7 +3,7 @@ type CookbookSummary = Pick<
   DetailRecordOf<"cookbook">,
   "id" | "name" | "author" | "subjects"
 >;
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useState } from "react";
 
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";

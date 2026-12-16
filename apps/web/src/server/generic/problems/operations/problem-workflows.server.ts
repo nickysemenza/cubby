@@ -1,6 +1,6 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { deleteUnusedIngredientsInput } from "@cubby/schemas/problems";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import type { z } from "zod";
 
 import { aiCallOwner } from "~/server/ai/policy/call-owner";

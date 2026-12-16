@@ -17,8 +17,8 @@ import {
 import { formatRunWorkPhaseEstimate } from "@cubby/schemas/run-work-progress";
 import { TRADE_LABELS, tradeValues } from "@cubby/schemas/task-fields";
 import { AI_USAGE_TRANSPORT_LABELS } from "@cubby/schemas/telemetry";
-import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
-import { sentenceCase } from "@cubby/shared/text-case";
+import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
+import { sentenceCase } from "@cubby/schemas/values/text-case";
 import { z } from "zod";
 
 import { operationCommandRequest } from "~/contracts/define";

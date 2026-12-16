@@ -1,4 +1,4 @@
-import { getShortcodeUrl } from "@cubby/shared";
+import { getShortcodeUrl } from "@cubby/schemas/values/shortcode";
 import QRCode from "qrcode";
 
 /**

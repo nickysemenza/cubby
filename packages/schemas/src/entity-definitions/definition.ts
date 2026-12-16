@@ -1,7 +1,10 @@
 import { optionalFieldResolutionsSchema } from "../field-resolution";
 import { storedProjectionVersionsSchema } from "../field-envelope";
 import { displayImageQualityCheck } from "./data-quality-image";
-import type { ShortcodeFor, ShortcodeType } from "@cubby/shared";
+import type {
+  ShortcodeFor,
+  ShortcodeType,
+} from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 import { dataQuality } from "../data-quality-shape";
 import { createRelationships } from "./relationships";

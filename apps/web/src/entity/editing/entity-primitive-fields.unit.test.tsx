@@ -1,7 +1,6 @@
 import type { Entity } from "@cubby/schemas/entity";
 import { generatedEntityEditIntents } from "@cubby/schemas/entity-edit-intents";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
-import { sleep } from "@cubby/shared/retry";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { FormProvider, useForm } from "react-hook-form";
@@ -14,6 +13,7 @@ import { installFeatures } from "~/domains/registry";
 import type { EntitySuggestionsOperations } from "~/entity/suggestions/field-suggestion";
 import { FieldSuggestionProvider } from "~/entity/suggestions/field-suggestion-provider";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
+import { sleep } from "~/lib/retry";
 import { isReferencePickerEntity } from "~/ui/forms/reference-picker-entities";
 
 import {

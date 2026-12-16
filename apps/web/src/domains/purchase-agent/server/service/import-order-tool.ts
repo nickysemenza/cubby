@@ -10,13 +10,14 @@ import {
   preparePurchaseImportInput,
   preparePurchaseImportOut,
 } from "@cubby/schemas/purchase-import";
-import { normalizeEvidenceText } from "@cubby/shared/evidence-text";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import {
   defineTool,
   type NestedToolExecutionResult,
 } from "@earendil-works/pi-durable";
 import { z } from "zod";
+
+import { normalizeEvidenceText } from "~/lib/evidence-text";
 
 import { hasWriterVerdict, mailWriterOutcome } from "./cubby-mcp";
 import type { MailAttemptEvidence } from "./mail-attempts";

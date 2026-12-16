@@ -1,5 +1,5 @@
 import type { SearchableEntity, SearchHit } from "@cubby/schemas/search";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 
 import {
   markPreparationIncomplete,

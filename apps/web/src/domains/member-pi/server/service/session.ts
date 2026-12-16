@@ -11,13 +11,13 @@ import {
   memberPiModelStep,
   reversibleEditFields,
 } from "@cubby/schemas/member-pi";
-import { parseShortcode } from "@cubby/shared";
-import { parseJsonAs } from "@cubby/shared/parse-json-as";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
 import { MCP_TOOL_DESCRIPTIONS } from "~/contracts/mcp-tools";
 import { startMemberSession } from "~/domains/run/server/repo/member-session";
 import { controlRun } from "~/domains/run/server/repo/run-control";
+import { parseJsonAs } from "~/lib/parse-json-as";
 import { createAppError } from "~/server/errors/app-error";
 import {
   MCP_TOOL_DEADLINE_MS,

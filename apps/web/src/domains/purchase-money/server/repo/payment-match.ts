@@ -4,7 +4,7 @@ import {
   financialTransactionStatus,
 } from "@cubby/schemas/financial-transaction-fields";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 

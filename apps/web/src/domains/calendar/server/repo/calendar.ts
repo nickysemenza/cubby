@@ -58,12 +58,12 @@ import {
 } from "@cubby/schemas/meal-classification";
 import { rawMealOutput } from "@cubby/schemas/meal-raw-read";
 import type { MeasureEstimate } from "@cubby/schemas/nutrition";
+import { cents, dollars } from "@cubby/schemas/values/money";
 import {
   type RawCalendarScheduleOut,
   rawExpenseOut,
   rawTaskOut,
 } from "@cubby/schemas/work-raw-read";
-import { cents, dollars } from "@cubby/shared";
 import type { SQL } from "drizzle-orm";
 import {
   and,

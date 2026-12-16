@@ -1,4 +1,4 @@
-import { supportedChatModelSchema } from "@cubby/shared/ai/models";
+import { supportedChatModelSchema } from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
 /** Harness-only model selection; production uses the Run purpose's manifest. */

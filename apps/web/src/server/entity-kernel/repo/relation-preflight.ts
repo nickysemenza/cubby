@@ -35,7 +35,7 @@ import type {
 import { toPublicImpact } from "@cubby/schemas/entity-integrity";
 import type { ProductId } from "@cubby/schemas/identifiers";
 import { projectResourceFeatures } from "@cubby/schemas/product-category-relations";
-import type { AppErrorReason } from "@cubby/shared";
+import type { AppErrorReason } from "@cubby/schemas/values/error-utils";
 import { inArray, sql } from "drizzle-orm";
 
 import {

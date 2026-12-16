@@ -4,8 +4,8 @@
  */
 
 import type { LocationShortcode } from "@cubby/schemas/identifiers";
-import { getErrorMessage } from "@cubby/shared";
-import { countLabel } from "@cubby/shared/pluralize";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation } from "@tanstack/react-query";
 import { uniq } from "es-toolkit";
 import pluralize from "pluralize";

@@ -3,7 +3,10 @@ import type {
   SearchDestination,
   SearchResultGroup,
 } from "@cubby/schemas/search";
-import { type ParsedShortcode, parseShortcode } from "@cubby/shared";
+import {
+  type ParsedShortcode,
+  parseShortcode,
+} from "@cubby/schemas/values/shortcode";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";

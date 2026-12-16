@@ -1,5 +1,4 @@
 import { operationReceiptKey } from "@cubby/schemas/base-entity";
-import { retryWithBackoff } from "@cubby/shared/retry";
 import * as Sentry from "@sentry/tanstackstart-react";
 import { z } from "zod";
 
@@ -28,6 +27,7 @@ import type {
   OperationResult,
 } from "~/lib/operation-result";
 import { isShellBadgeRead } from "~/lib/read-consistency";
+import { retryWithBackoff } from "~/lib/retry";
 import { getSourceRelease } from "~/server/cf-env";
 import { noteRequestOperation } from "~/server/db/db-observability";
 import {

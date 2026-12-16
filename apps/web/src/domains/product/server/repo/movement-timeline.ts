@@ -17,7 +17,7 @@ import type {
 } from "@cubby/schemas/product";
 import type { RawProductCategorySummary } from "@cubby/schemas/product-category-fields";
 import { rawProductDetail } from "@cubby/schemas/product-raw-read";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import {
   and,
   asc,

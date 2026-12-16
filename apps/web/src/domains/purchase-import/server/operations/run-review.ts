@@ -9,7 +9,7 @@ import {
   runProgressStamp,
   EXECUTED_RUN_PURPOSES,
 } from "@cubby/schemas/run-fields";
-import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
+import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import {
   and,
   asc,

@@ -229,7 +229,7 @@ pub fn product_code_search_terms(value: &str) -> Vec<String> {
 /// EAN-8/UPC-A/EAN-13/GTIN-14) whose GS1 check digit is correct is
 /// zero-padded to 14. Anything else -- letters, the wrong digit count, a bad
 /// check digit, empty input -- is `None`. The pure-TS `normalizeGtin`
-/// (`@cubby/shared/upc`) applies the same check digit.
+/// (`@cubby/schemas/values/upc`) applies the same check digit.
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn scan_code_gtin14(raw: &str) -> Option<String> {
     let compact = compact_isbn(raw);
@@ -415,7 +415,7 @@ mod tests {
     #[test]
     fn scan_code_gtin14_matches_the_shared_golden_vectors() {
         let doc: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../packages/shared/golden-vectors/gtin.json"
+            "../../../packages/schemas/golden-vectors/gtin.json"
         ))
         .expect("gtin.json parses");
         let vectors = doc["vectors"].as_array().expect("vectors array");

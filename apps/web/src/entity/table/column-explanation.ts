@@ -1,6 +1,6 @@
 import type { EntityRef } from "@cubby/schemas/entity";
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
-import type { ParsedShortcode } from "@cubby/shared";
+import type { ParsedShortcode } from "@cubby/schemas/values/shortcode";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { entityMetadata, peekEntityMetadata } from "~/entity/metadata";

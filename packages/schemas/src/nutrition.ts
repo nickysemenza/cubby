@@ -1,4 +1,4 @@
-import { withNativeMeta } from "@cubby/shared/native-schema-meta";
+import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import { fdcId, TIER1_NUTRIENT_KEYS } from "@cubby/schemas/usda-food";
 import { z } from "zod";
 

@@ -1,7 +1,6 @@
 import type { ShipmentTrackingPortalKind } from "@cubby/schemas/shipment-evidence";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import type { WebFetchAttempt } from "@cubby/schemas/web-fetch";
-import { getErrorMessage } from "@cubby/shared";
-import { validateExternalHttpUrl } from "@cubby/shared/external-fetch";
 
 import {
   isClickWrapper,
@@ -12,6 +11,7 @@ import {
   trackingNumbersInUrl,
   trackingPortalKind,
 } from "~/domains/shipment/server/repo/tracking-portals";
+import { validateExternalHttpUrl } from "~/server/external-fetch";
 import type { WebFetchEgressClient } from "~/server/generic/web-fetch/repo/egress-client";
 import { traceRedirects } from "~/server/generic/web-fetch/service/gateway";
 

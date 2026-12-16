@@ -1,7 +1,7 @@
 import { dataQuality, scoredEntities } from "@cubby/schemas/data-quality";
 import type { Entity } from "@cubby/schemas/entity";
 import { entityKeys } from "@cubby/schemas/entity-roster";
-import { mapRecord } from "@cubby/shared";
+import { mapRecord } from "@cubby/schemas/values/record";
 import type { QueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { z } from "zod";

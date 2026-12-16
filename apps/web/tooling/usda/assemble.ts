@@ -1,4 +1,4 @@
-import { BARCODE_RE } from "@cubby/shared/upc";
+import { BARCODE_RE } from "@cubby/schemas/values/upc";
 import { TIER1_CODES } from "@cubby/schemas/usda-food";
 import type { FoodPortion } from "@cubby/schemas/usda-food";
 

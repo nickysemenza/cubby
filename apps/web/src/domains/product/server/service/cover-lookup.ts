@@ -13,7 +13,7 @@
  * re-read before the fetch, and again under the money lock at publication.
  */
 import { systemActor } from "@cubby/schemas/context";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 
 import {
   discardStagedCatalogImage,

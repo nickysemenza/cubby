@@ -3,7 +3,7 @@ import {
   ENTITY_KEYS,
   IMAGE_ASSOCIATION_STORAGE,
   SHORTCODE_PREFIX,
-} from "@cubby/shared/entity-keys";
+} from "@cubby/schemas/values/entity-identities";
 import { compileEntityDeclarations } from "./compile.ts";
 import { readdir } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -93,7 +93,7 @@ const validateEntityIdentitiesParity = (
     expectedKeys.some((key, index) => actualKeys[index] !== key)
   ) {
     throw new EntityDeclarationError(
-      `ENTITY_IDENTITIES/ENTITY_KEYS in packages/shared/src/entity-identities.ts drifted from *.entity.ts declarations.\nExpected: ${expectedKeys.join(", ")}\nActual:   ${actualKeys.join(", ")}`,
+      `ENTITY_IDENTITIES/ENTITY_KEYS in packages/schemas/src/values/entity-identities.ts drifted from *.entity.ts declarations.\nExpected: ${expectedKeys.join(", ")}\nActual:   ${actualKeys.join(", ")}`,
     );
   }
   const byKey = new Map<string, (typeof ENTITY_IDENTITIES)[number]>(
@@ -109,7 +109,7 @@ const validateEntityIdentitiesParity = (
     const identity = byKey.get(entity.key);
     if (!identity) {
       throw new EntityDeclarationError(
-        `Missing ${entity.key} in packages/shared/src/entity-identities.ts`,
+        `Missing ${entity.key} in packages/schemas/src/values/entity-identities.ts`,
       );
     }
     const actualShortcode = entity.shortcode ?? null;

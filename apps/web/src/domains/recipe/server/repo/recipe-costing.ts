@@ -33,7 +33,7 @@ import type {
   RecipeTotals,
 } from "@cubby/schemas/recipe-shared";
 import { TIER1_NUTRIENT_KEYS } from "@cubby/schemas/usda-food";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { isEqual, keyBy, uniq } from "es-toolkit";
 import { z } from "zod";
 

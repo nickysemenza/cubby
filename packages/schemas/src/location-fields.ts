@@ -2,8 +2,8 @@ import {
   rawProductCategorySummary,
   productCategoryFeature,
 } from "./product-category-fields";
-import { locationTypeValues } from "@cubby/shared";
-import { withNativeMeta } from "@cubby/shared/native-schema-meta";
+import { locationTypeValues } from "@cubby/schemas/values/location-type-theme";
+import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import { z } from "zod";
 import { productShortcode, locationShortcode } from "./identifier-fields";
 import { money, moneyNullable } from "./money";

@@ -1,5 +1,5 @@
 import type { ProjectAttentionItem } from "@cubby/schemas/project";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { match } from "ts-pattern";
 
 import { formatCalendarDay } from "~/lib/date-format";

@@ -1,4 +1,4 @@
-import { round2 } from "@cubby/shared";
+import { round2 } from "@cubby/schemas/values/money";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 

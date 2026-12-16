@@ -617,7 +617,7 @@ export const manifestWire = {
   }),
 } as const;
 
-import type { CrossPlatformIconName } from "@cubby/shared/icons";
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import type { z } from "zod";
 
 export type ManifestWireName = keyof typeof manifestWire;

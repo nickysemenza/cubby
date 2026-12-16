@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { classifyFundingRefusal } from "./funding-refusal";
 import {
   type GatewayQuery,
   creditRefusedResponse,
@@ -8,7 +9,6 @@ import {
   gatewayFetchThrough,
   type InferenceFunding,
 } from "./gateway-request";
-import { classifyFundingRefusal } from "./funding-refusal";
 
 const fundingRefused = (
   status: number,

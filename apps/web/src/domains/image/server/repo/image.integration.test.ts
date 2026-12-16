@@ -12,7 +12,7 @@ import { getImageByIdSchema } from "@cubby/schemas/image";
 import { imageSourceEvidence } from "@cubby/schemas/image-capture-fields";
 import { photoRunImageState } from "@cubby/schemas/photo-import-run";
 import { testShortcode } from "@cubby/schemas/testing";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { asc, eq, inArray, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";

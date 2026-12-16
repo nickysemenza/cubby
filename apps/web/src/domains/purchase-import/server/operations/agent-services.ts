@@ -29,9 +29,8 @@ import {
 } from "@cubby/schemas/purchase-agent-services";
 import { purchaseAgentEvent } from "@cubby/schemas/purchase-import";
 import { runStatus } from "@cubby/schemas/run-fields";
-import { supportedChatModelSchema } from "@cubby/shared/ai/models";
-import { retryWithBackoff } from "@cubby/shared/retry";
-import { sha256Uuid } from "@cubby/shared/sha256";
+import { supportedChatModelSchema } from "@cubby/schemas/values/ai/models";
+import { sha256Uuid } from "@cubby/schemas/values/sha256";
 import { DrizzleQueryError, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -66,6 +65,7 @@ import {
 import { readRun } from "~/domains/run/server/repo/ai-work-state";
 import * as runOperationModule from "~/domains/run/server/repo/operation";
 import * as runControlModule from "~/domains/run/server/repo/run-control";
+import { retryWithBackoff } from "~/lib/retry";
 import { recordAiUsage } from "~/server/ai/usage";
 import { runWithExecutionCtx, withCfEnv } from "~/server/cf-env";
 import type { Database } from "~/server/db";

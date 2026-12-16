@@ -2,7 +2,7 @@ import {
   colorTokenSchema,
   enumIconSchema,
   enumRoles,
-} from "@cubby/shared/enum-palette";
+} from "@cubby/schemas/values/enum-palette";
 import { z } from "zod";
 import { recordStage as kernelStage } from "../../field-provenance";
 import { sortDirection } from "../../pagination";

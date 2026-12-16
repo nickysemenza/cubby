@@ -8,7 +8,7 @@ public enum ImageTransform {
     /// Three variants per image, ever. Every caller asks for 2x its rendered point width (retina
     /// is the primary client) and snaps UP to a rung, so a 16pt identity mark, a 40pt card, and a
     /// 64pt table cell of the same photo share one URL. Generated from `IMAGE_WIDTHS`
-    /// (`packages/shared/src/client-constants.ts`): both clients must list the same rungs or they
+    /// (`packages/schemas/src/values/client-constants.ts`): both clients must list the same rungs or they
     /// stop sharing cache entries.
     public static let widths: [Int] = SharedConstants.imageWidths
 

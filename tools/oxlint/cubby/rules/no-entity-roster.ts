@@ -1,5 +1,5 @@
 import { defineRule, type ESTree } from "vite-plus/lint/plugins";
-import { ENTITY_KEYS } from "@cubby/shared/entity-keys";
+import { ENTITY_KEYS } from "@cubby/schemas/values/entity-identities";
 
 const entityKeys = new Set<string>(ENTITY_KEYS);
 

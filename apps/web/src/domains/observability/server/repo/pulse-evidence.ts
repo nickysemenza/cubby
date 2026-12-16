@@ -12,8 +12,8 @@ import {
 import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import { shopOrderSource } from "@cubby/schemas/shop-fields";
 import { taskStatusSchema } from "@cubby/schemas/task-fields";
-import { aiCostEvidenceSchema } from "@cubby/shared/ai/pricing";
-import { HOUSEHOLD_TIMEZONE } from "@cubby/shared/client-constants";
+import { aiCostEvidenceSchema } from "@cubby/schemas/values/ai/pricing";
+import { HOUSEHOLD_TIMEZONE } from "@cubby/schemas/values/client-constants";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 

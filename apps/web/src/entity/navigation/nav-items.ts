@@ -5,8 +5,8 @@ import {
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import type { WayfindingDomain } from "@cubby/schemas/entity-summary";
 import { SIDEBAR_SECTIONS } from "@cubby/schemas/sidebar-manifest";
-import { mapRecord } from "@cubby/shared";
-import type { CrossPlatformIconName } from "@cubby/shared/icons";
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
+import { mapRecord } from "@cubby/schemas/values/record";
 import { type LinkProps, useLocation } from "@tanstack/react-router";
 import { uniq } from "es-toolkit";
 

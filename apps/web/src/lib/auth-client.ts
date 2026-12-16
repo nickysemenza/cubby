@@ -4,7 +4,7 @@ import { oauthProviderClient } from "@better-auth/oauth-provider/client";
 import {
   APPLE_APP_IDENTITIES,
   type NativeCallbackScheme,
-} from "@cubby/shared/apple-app-identity";
+} from "@cubby/schemas/values/apple-app-identity";
 import { createAuthClient } from "better-auth/react";
 
 import { sessionSeededFetch } from "~/lib/session-seed";

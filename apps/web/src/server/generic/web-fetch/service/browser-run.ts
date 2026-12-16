@@ -2,12 +2,13 @@ import type {
   BrowserRun,
   BrowserRunResourceType,
 } from "@cloudflare/workers-types";
+import { z } from "zod";
+
 import {
   MAX_EXTERNAL_HTML_BYTES,
   readResponseWithLimit,
   validateExternalHttpUrl,
-} from "@cubby/shared/external-fetch";
-import { z } from "zod";
+} from "~/server/external-fetch";
 
 /**
  * Cloudflare Browser Run quick actions (`/content` rendered HTML, `/markdown`

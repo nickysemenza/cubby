@@ -4,7 +4,7 @@ import {
   storedPhotoRunInput,
   type PhotoInventoryRunInput,
 } from "@cubby/schemas/photo-import-run";
-import { generateShortcode } from "@cubby/shared";
+import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";

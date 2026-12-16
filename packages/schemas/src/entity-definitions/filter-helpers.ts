@@ -1,4 +1,4 @@
-import type { ShortcodeType } from "@cubby/shared";
+import type { ShortcodeType } from "@cubby/schemas/values/shortcode";
 
 /** Standard two-choice boolean filter option pair. */
 export const booleanOptions = (trueLabel: string, falseLabel: string) => [

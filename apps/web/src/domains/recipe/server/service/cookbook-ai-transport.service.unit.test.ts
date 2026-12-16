@@ -12,7 +12,7 @@ import {
   FAST_VISION_DECISION_MODEL,
   STANDARD_MODEL,
   VISION_DECISION_MODEL,
-} from "@cubby/shared/ai/models";
+} from "@cubby/schemas/values/ai/models";
 import {
   createModels,
   fauxAssistantMessage,

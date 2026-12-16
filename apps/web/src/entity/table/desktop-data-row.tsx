@@ -4,7 +4,7 @@ import {
   fieldValueOf,
   type ReadableFieldEnvelope,
 } from "@cubby/schemas/field-envelope";
-import type { ParsedShortcode } from "@cubby/shared";
+import type { ParsedShortcode } from "@cubby/schemas/values/shortcode";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { RowData } from "@tanstack/react-table";
 import { flexRender } from "@tanstack/react-table";

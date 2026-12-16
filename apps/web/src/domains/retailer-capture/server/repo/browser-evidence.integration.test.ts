@@ -5,7 +5,7 @@ import {
   type BrowserEvidenceRequest,
 } from "@cubby/schemas/browser-repair";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 

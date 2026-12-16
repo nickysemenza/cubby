@@ -21,7 +21,6 @@
         // Native-only installs skip apps/web/node_modules, yet the root
         // postinstall still runs the web generator, which resolves these
         // through the root.
-        "@cubby/schemas",
         "@faker-js/faker",
         "@phosphor-icons/react",
         "cf",
@@ -119,10 +118,6 @@
       "includeEntryExports": true,
       "entry": ["src/**/*.typecheck.ts!"],
       "project": ["src/**/*.ts!"]
-    },
-    "packages/shared": {
-      "includeEntryExports": true,
-      "project": ["src/**/*.ts!"]
     }
   },
   // Generated per-entity schema wrappers, contracts, and named shortcodes
@@ -135,7 +130,7 @@
       "types"
     ],
     "packages/schemas/src/generated/entity-metadata.*.gen.ts": ["exports"],
-    "packages/shared/src/shortcode-named.ts": ["exports", "types"]
+    "packages/schemas/src/values/shortcode-named.ts": ["exports", "types"]
   },
   // System tools, never npm dependencies: the Apple test-service runtime, the
   // Mac import harness's screenshots, and the Rust toolchain's wasm-pack.

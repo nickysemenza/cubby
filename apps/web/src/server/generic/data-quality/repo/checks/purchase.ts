@@ -5,7 +5,7 @@ import {
   purchaseSettlementKinds,
 } from "@cubby/schemas/financial-transaction";
 import { mailEvent } from "@cubby/schemas/mailbox-research";
-import { cents } from "@cubby/shared";
+import { cents } from "@cubby/schemas/values/money";
 import { and, eq, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";

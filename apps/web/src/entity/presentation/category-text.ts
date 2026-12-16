@@ -1,6 +1,6 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ProductCategorySummary } from "@cubby/schemas/product-category-fields";
-import { formatCategoryLabel } from "@cubby/shared";
+import { formatCategoryLabel } from "@cubby/schemas/values/category-theme";
 
 export const categoryText = (
   category: ProductCategorySummary | null | undefined,

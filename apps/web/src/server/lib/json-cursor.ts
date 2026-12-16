@@ -1,5 +1,6 @@
-import { decodeBase64UrlText, encodeBase64Url } from "@cubby/shared/base64";
 import type { z } from "zod";
+
+import { decodeBase64UrlText, encodeBase64Url } from "~/lib/base64";
 
 /**
  * An opaque keyset cursor: `prefix` plus base64url JSON checked by `schema`.

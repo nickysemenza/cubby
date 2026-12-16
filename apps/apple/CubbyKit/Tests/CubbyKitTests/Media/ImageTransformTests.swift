@@ -59,7 +59,7 @@ struct ImageTransformTests {
     }
 
     /// Shared with `apps/web/src/lib/image-url.unit.test.ts`: both clients mint the same URLs so
-    /// the Cloudflare edge cache is shared (`packages/shared/golden-vectors/image-url.json`).
+    /// the Cloudflare edge cache is shared (`packages/schemas/golden-vectors/image-url.json`).
     @Test func matchesTheSharedGoldenVectors() throws {
         struct Width: Decodable {
             let rendered: Double

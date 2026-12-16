@@ -1,11 +1,11 @@
-import {
-  classifyFundingRefusal,
-  paidFundingRefusal,
-} from "@cubby/shared/ai/funding-refusal";
 import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { aiBudgetWindow } from "~/server/ai/budget-window";
+import {
+  classifyFundingRefusal,
+  paidFundingRefusal,
+} from "~/server/ai/funding-refusal";
 
 const CREDIT = "subscriber-credit:anthropic";
 const SIX_HOURS = 6 * 60 * 60_000;

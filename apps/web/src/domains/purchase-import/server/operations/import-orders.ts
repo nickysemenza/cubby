@@ -33,7 +33,7 @@ import {
   type PreparePurchaseImportInput,
   type PurchaseImportRunExecution,
 } from "@cubby/schemas/purchase-import";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, asc, count, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 

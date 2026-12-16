@@ -1,4 +1,4 @@
-import type { compileEnumOptions } from "@cubby/shared/enum-palette";
+import type { compileEnumOptions } from "@cubby/schemas/values/enum-palette";
 import type { Entity } from "./entity-core";
 import type { RelationshipPathStep } from "./entity-integrity";
 import type { EntityFieldKind } from "./entity-definitions/definition/primitives";

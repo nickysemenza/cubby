@@ -1,6 +1,6 @@
 import type { Amount } from "@cubby/schemas/codec";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
-import { round2 } from "@cubby/shared";
+import { round2 } from "@cubby/schemas/values/money";
 
 import { convertAmountsToPrice } from "~/lib/recipe-costing";
 import { unitKindOrNull } from "~/lib/wasm";

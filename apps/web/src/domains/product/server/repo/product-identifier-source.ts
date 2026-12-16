@@ -1,7 +1,7 @@
 import { externalIdSource } from "@cubby/schemas/external-id";
 import { vendorId } from "@cubby/schemas/identifiers";
 import type { VendorId } from "@cubby/schemas/identifiers";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 

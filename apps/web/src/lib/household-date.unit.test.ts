@@ -1,4 +1,4 @@
-import dayVectors from "@cubby/shared/golden-vectors/household-day.json";
+import dayVectors from "@cubby/schemas/golden-vectors/household-day.json";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

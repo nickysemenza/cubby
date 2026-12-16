@@ -24,7 +24,7 @@ import {
   round2,
   sourceMajorToMinor,
   sourceMinorToMajor,
-} from "@cubby/shared";
+} from "@cubby/schemas/values/money";
 import type { z } from "zod";
 
 import { assertQuantitySignMatchesCost } from "~/domains/expense/server/repo/helpers";

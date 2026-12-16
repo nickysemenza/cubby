@@ -65,17 +65,17 @@ import {
   type verifyStagedImageResult,
 } from "@cubby/schemas/purchase-agent-services";
 import { runPurpose, runTrigger } from "@cubby/schemas/run-fields";
-import { generateShortcode } from "@cubby/shared";
 import {
   FAST_VISION_DECISION_MODEL,
   VISION_DECISION_MODEL,
   type SupportedDecisionModel,
-} from "@cubby/shared/ai/models";
+} from "@cubby/schemas/values/ai/models";
 import {
   isDeniedBrowserHost,
   normalizeBrowserDomain,
-} from "@cubby/shared/browser-domains";
-import { sha256Hex } from "@cubby/shared/sha256";
+} from "@cubby/schemas/values/browser-domains";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
+import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import {
   and,
   asc,

@@ -1,7 +1,7 @@
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
-import { countLabel } from "@cubby/shared/pluralize";
-import { sentenceCase } from "@cubby/shared/text-case";
+import { countLabel } from "@cubby/schemas/values/pluralize";
+import { sentenceCase } from "@cubby/schemas/values/text-case";
 import { useMutation, useQuery, type QueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useState, type ReactNode } from "react";

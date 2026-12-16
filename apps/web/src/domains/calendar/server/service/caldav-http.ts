@@ -1,6 +1,5 @@
 import { userId, type UserId } from "@cubby/schemas/identifiers";
-import { getErrorMessage } from "@cubby/shared";
-import { concatBytes } from "@cubby/shared/external-fetch";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import {
   DOMImplementation,
   DOMParser,
@@ -9,6 +8,7 @@ import {
   type Element,
 } from "@xmldom/xmldom";
 
+import { concatBytes } from "~/server/external-fetch";
 import { createLogger } from "~/server/observability/log";
 import { withTrace } from "~/server/observability/tracing";
 

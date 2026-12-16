@@ -4,7 +4,7 @@ import {
   providerFor,
   supportedChatModelSchema,
   supportedDecisionModelSchema,
-} from "@cubby/shared/ai/models";
+} from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
 import { AiBudgetExhaustedError } from "~/server/ai/budget";

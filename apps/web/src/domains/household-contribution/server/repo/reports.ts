@@ -8,7 +8,7 @@ import {
 } from "@cubby/schemas/household-contribution";
 import type { LedgerPartyId, ProjectId } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { minorToMoney as money } from "@cubby/shared";
+import { minorToMoney as money } from "@cubby/schemas/values/money";
 import { and, lte, sql } from "drizzle-orm";
 
 import { expenseDerivedCostsSql } from "~/domains/expense/server/repo/expense-derived-read";

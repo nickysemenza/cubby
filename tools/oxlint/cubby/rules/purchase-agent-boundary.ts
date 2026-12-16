@@ -10,10 +10,12 @@ import { defineRule, type ESTree } from "vite-plus/lint/plugins";
  * `globalThis`) under any spelling.
  */
 
-/** Packages the agent may import: its runtime and pure Cubby contracts. */
-const ALLOWED_PACKAGES = [
+/** Modules the agent may import: its runtime and pure Cubby contracts. */
+const ALLOWED_MODULES = [
+  /^~\/lib\/(evidence-text|parse-json-as|retry)$/u,
+  /^~\/server\/ai\/(funding-refusal|gateway-metadata|gateway-request|pi-providers)$/u,
+  /^~\/server\/observability\/(log|pi)$/u,
   /^@cubby\/schemas(\/|$)/u,
-  /^@cubby\/shared(\/|$)/u,
   /^@earendil-works\//u,
   /^agents(\/|$)/u,
   /^@modelcontextprotocol\/client$/u,
@@ -28,12 +30,7 @@ const SKILL_MARKDOWN = /^cubby\/agent-skills\/[^?]+\.md\?raw$/u;
 function allowedSource(source: string): boolean {
   if (SKILL_MARKDOWN.test(source)) return !source.includes("/../");
   if (source.startsWith("./")) return !source.includes("/../");
-  if (
-    source === "~/server/observability/log" ||
-    source === "~/server/observability/pi"
-  )
-    return true;
-  return ALLOWED_PACKAGES.some((pattern) => pattern.test(source));
+  return ALLOWED_MODULES.some((pattern) => pattern.test(source));
 }
 
 /** A quoted string literal's value (`"zod"` → zod). */

@@ -2,7 +2,7 @@ import {
   agentConversationSchema,
   type AgentConversation,
 } from "@cubby/schemas/agent-conversation";
-import { AGENT_OBSERVATION_HEADER } from "@cubby/shared/client-constants";
+import { AGENT_OBSERVATION_HEADER } from "@cubby/schemas/values/client-constants";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { Effect, Schedule } from "effect";
 import { EventSourceParserStream } from "eventsource-parser/stream";

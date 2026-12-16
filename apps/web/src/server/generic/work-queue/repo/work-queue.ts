@@ -12,6 +12,7 @@ import { parseEntityId, type LedgerPartyId } from "@cubby/schemas/identifiers";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { oneOrManyValues } from "@cubby/schemas/pagination";
 import type { ProjectAttentionReport } from "@cubby/schemas/project";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import type { IncompleteWorkDiagnosticSource } from "@cubby/schemas/work-diagnostic-facts";
 import {
   workCause,
@@ -31,7 +32,6 @@ import {
   type WorkQueueRow,
 } from "@cubby/schemas/work-queue";
 import { workQueueGapChecks } from "@cubby/schemas/work-queue-policy";
-import { parseShortcode } from "@cubby/shared";
 import { and, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { z } from "zod";
 

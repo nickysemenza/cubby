@@ -26,19 +26,12 @@ import {
 } from "@cubby/schemas/run-fields";
 import type { AiUsageTransport } from "@cubby/schemas/telemetry";
 import {
-  classifyFundingRefusal,
-  paidFundingRefusal,
-} from "@cubby/shared/ai/funding-refusal";
-import type { GatewayResponseInfo } from "@cubby/shared/ai/gateway-request";
-import {
   QUALITY_MODEL,
   STANDARD_MODEL,
   storedChatModelSchema,
   type SupportedChatModel,
-} from "@cubby/shared/ai/models";
-import { piTokenUsage } from "@cubby/shared/ai/pi-providers";
-import { sleep } from "@cubby/shared/retry";
-import { sha256Hex } from "@cubby/shared/sha256";
+} from "@cubby/schemas/values/ai/models";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import {
   BACKGROUND_CONTEXT,
   type Context,
@@ -65,6 +58,13 @@ import { Agent } from "agents";
 import { PiHarness, type PiHarnessContext } from "agents/harness/pi";
 import { z } from "zod";
 
+import { sleep } from "~/lib/retry";
+import {
+  classifyFundingRefusal,
+  paidFundingRefusal,
+} from "~/server/ai/funding-refusal";
+import type { GatewayResponseInfo } from "~/server/ai/gateway-request";
+import { piTokenUsage } from "~/server/ai/pi-providers";
 import { createLogger } from "~/server/observability/log";
 import { piTelemetry } from "~/server/observability/pi";
 

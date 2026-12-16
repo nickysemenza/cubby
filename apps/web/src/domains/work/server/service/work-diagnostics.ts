@@ -1,10 +1,10 @@
 import { problemQueryDeclarations } from "@cubby/schemas/entity-definitions/problems/problem-registry";
 import { PROBLEM_DECISION, type ProblemKey } from "@cubby/schemas/problems";
 import { problemDetectors } from "@cubby/schemas/problems-raw-read";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
+import type { ParsedShortcode } from "@cubby/schemas/values/shortcode";
 import type { IncompleteWorkDiagnosticSource } from "@cubby/schemas/work-diagnostic-facts";
 import { decisionExecutor } from "@cubby/schemas/work-queue";
-import type { ParsedShortcode } from "@cubby/shared";
-import { sha256Hex } from "@cubby/shared/sha256";
 
 import {
   LIVE_DIAGNOSTIC_BUDGET_MS,

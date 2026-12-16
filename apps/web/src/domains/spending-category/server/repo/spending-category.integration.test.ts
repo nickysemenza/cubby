@@ -3,7 +3,7 @@ import {
   parseShortcodeFor,
   type SpendingCategoryId,
 } from "@cubby/schemas/identifiers";
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { TEST_ACTOR } from "tooling/test/test-setup";
 import { withTestDb } from "tooling/test/test-setup";

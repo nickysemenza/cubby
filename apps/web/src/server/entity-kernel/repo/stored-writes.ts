@@ -1,6 +1,6 @@
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import type { EntityId } from "@cubby/schemas/identifiers";
-import type { ShortcodeFor } from "@cubby/shared";
+import type { ShortcodeFor } from "@cubby/schemas/values/shortcode";
 import type { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";

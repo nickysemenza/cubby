@@ -4,7 +4,7 @@ import type {
   PhotoGroupProposal,
   PhotoGroupProposalList,
 } from "@cubby/schemas/photo-import-run";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 
 import { mapConcurrently } from "~/lib/concurrency-limiter";

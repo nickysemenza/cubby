@@ -1,5 +1,5 @@
+import { SHARED_COMMERCE_PLATFORM_DOMAINS } from "@cubby/schemas/values/browser-domains";
 import { GENERIC_SENDER_ADDRESSES } from "@cubby/schemas/vendor-import-fields";
-import { SHARED_COMMERCE_PLATFORM_DOMAINS } from "@cubby/shared/browser-domains";
 import { getDomain } from "tldts";
 
 /** The bare address from a From header, without its display name. */

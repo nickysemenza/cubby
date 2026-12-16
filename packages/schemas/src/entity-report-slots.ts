@@ -1,4 +1,4 @@
-import { ENTITY_KEYS } from "@cubby/shared/entity-keys";
+import { ENTITY_KEYS } from "@cubby/schemas/values/entity-identities";
 import { z } from "zod";
 
 type OperatorSlot = `${(typeof ENTITY_KEYS)[number]}.operator`;

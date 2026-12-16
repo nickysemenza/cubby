@@ -12,7 +12,6 @@ import type {
   startCookbookExtractionRunInput,
   startCookbookExtractionRunOut,
 } from "@cubby/schemas/import-recipe";
-import { getErrorMessage } from "@cubby/shared";
 import {
   DECISION_MODEL,
   FAST_MODEL,
@@ -21,8 +20,9 @@ import {
   type SupportedChatModel,
   type SupportedDecisionModel,
   VISION_DECISION_MODEL,
-} from "@cubby/shared/ai/models";
-import type { AiAvoidedUsage } from "@cubby/shared/ai/pricing";
+} from "@cubby/schemas/values/ai/models";
+import type { AiAvoidedUsage } from "@cubby/schemas/values/ai/pricing";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import type { z } from "zod";
 
 import {

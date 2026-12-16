@@ -1,4 +1,4 @@
-import { IMAGE_ASSOCIATION_STORAGE } from "@cubby/shared/entity-keys";
+import { IMAGE_ASSOCIATION_STORAGE } from "@cubby/schemas/values/entity-identities";
 import { literalObjectSchema } from "./catalog-helpers";
 
 export const imageAssociationStorage = /* @__PURE__ */ literalObjectSchema(

@@ -3,10 +3,10 @@ import type {
   ExtractedPurchaseLine,
   ExtractedOrderCandidate,
 } from "@cubby/schemas/purchase-import";
-import { cents } from "@cubby/shared";
-import { normalizeEvidenceText } from "@cubby/shared/evidence-text";
+import { cents } from "@cubby/schemas/values/money";
 
 import { completePaymentMatches } from "~/domains/purchase-money/server/policy/payment-match";
+import { normalizeEvidenceText } from "~/lib/evidence-text";
 
 /** Payment descriptions and timestamp spelling do not change exact settlement facts. */
 const sourcePaymentFacts = (payments: readonly ExtractedPaymentEvidence[]) =>

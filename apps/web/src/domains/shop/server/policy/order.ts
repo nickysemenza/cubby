@@ -3,7 +3,7 @@ import {
   type ExtractedPurchaseLine,
 } from "@cubby/schemas/purchase-import";
 import { shopOrderSource } from "@cubby/schemas/shop-fields";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { z } from "zod";
 
 import { shopAmount } from "./amount";

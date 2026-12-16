@@ -8,7 +8,7 @@ import {
   FIELD_RESET_LABEL,
   fieldAssignmentActions,
 } from "@cubby/schemas/field-envelope-presentation";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { isEqual } from "es-toolkit";

@@ -1,5 +1,5 @@
 import type { RecordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { z } from "zod";
 
 import {

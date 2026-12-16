@@ -1,5 +1,5 @@
 import { reconcilePurchase } from "@cubby/schemas/purchase";
-import { cents } from "@cubby/shared";
+import { cents } from "@cubby/schemas/values/money";
 
 /** The vendor expense and settlement totals `paperwork_mismatch` compares. */
 export type PurchasePaperworkTotals = {

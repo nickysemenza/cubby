@@ -6,8 +6,8 @@ import {
 } from "@cubby/schemas/entity-definitions/definition-constants";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { SIDEBAR_SECTIONS } from "@cubby/schemas/sidebar-manifest";
-import { mapRecord } from "@cubby/shared";
-import { ENTITY_KEYS } from "@cubby/shared/entity-keys";
+import { ENTITY_KEYS } from "@cubby/schemas/values/entity-identities";
+import { mapRecord } from "@cubby/schemas/values/record";
 
 /** Inactive navigation icons use their domain color. */
 const DOMAIN_ICON_CLASSES = {

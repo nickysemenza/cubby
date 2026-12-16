@@ -1,6 +1,6 @@
 import type { DurableObjectState } from "@cloudflare/workers-types";
 import type { FoodLookupParam } from "@cubby/schemas/usda-food";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 
 import { SqlDurableObject } from "~/server/durable-sql-object";

@@ -1,8 +1,8 @@
 import {
   providerFor,
   type SupportedDecisionModel,
-} from "@cubby/shared/ai/models";
-import type { AiTokenUsage } from "@cubby/shared/ai/pricing";
+} from "@cubby/schemas/values/ai/models";
+import type { AiTokenUsage } from "@cubby/schemas/values/ai/pricing";
 import { fromPartial } from "@total-typescript/shoehorn";
 import {
   emptyEvalUsage,

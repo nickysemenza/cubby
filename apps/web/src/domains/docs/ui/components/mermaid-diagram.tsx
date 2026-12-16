@@ -1,4 +1,4 @@
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useEffect, useState } from "react";
 
 import { Panel } from "~/ui/surfaces/panel";

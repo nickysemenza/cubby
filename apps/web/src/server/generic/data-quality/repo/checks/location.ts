@@ -1,4 +1,4 @@
-import type { LocationType } from "@cubby/shared/location-type-theme";
+import type { LocationType } from "@cubby/schemas/values/location-type-theme";
 import { and, sql } from "drizzle-orm";
 
 import { hasText } from "~/lib/text-whitespace";

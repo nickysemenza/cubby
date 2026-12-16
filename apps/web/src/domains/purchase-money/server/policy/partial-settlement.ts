@@ -1,6 +1,6 @@
 import { settledMoney } from "@cubby/schemas/money";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 
 import { sameLineTitle } from "./import-lines";
 import { normalizeOrderKey } from "./order-identity";

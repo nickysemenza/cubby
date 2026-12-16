@@ -1,7 +1,6 @@
 import { financialAccountIdentityKind } from "@cubby/schemas/financial-account";
 import type { FinancialMailEvent } from "@cubby/schemas/financial-mail-event";
 import type { EmailId, UserId, VendorId } from "@cubby/schemas/identifiers";
-import { normalizeEvidenceText } from "@cubby/shared/evidence-text";
 import {
   and,
   between,
@@ -16,6 +15,7 @@ import {
 
 import { emailFinancialAssociationsRead } from "~/domains/email/server/repo/email-decision-sql";
 import { matchStatementAccount } from "~/domains/financial-transaction/server/policy/statement-account";
+import { normalizeEvidenceText } from "~/lib/evidence-text";
 import { shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";

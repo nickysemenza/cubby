@@ -3,9 +3,9 @@ import { ledgerPartyShortcode } from "@cubby/schemas/identifiers";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party-fields";
 import type { ProviderGateState } from "@cubby/schemas/provider-gate";
 import { runPurpose } from "@cubby/schemas/run-fields";
-import { CUBBY_AI_GATEWAY_ID } from "@cubby/shared/ai/gateway-metadata";
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 
+import { CUBBY_AI_GATEWAY_ID } from "~/server/ai/gateway-metadata";
 import {
   getAiGatewayEgress,
   getExternalAccountNamespace,

@@ -1,6 +1,6 @@
-import { getErrorMessage } from "@cubby/shared";
-import { ExternalFetchError } from "@cubby/shared/external-fetch";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 
+import { ExternalFetchError } from "~/server/external-fetch";
 import { createLogger } from "~/server/observability/log";
 
 import { extractBestPrice } from "./price";

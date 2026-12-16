@@ -1,6 +1,6 @@
 import { ProblemItem } from "@cubby/schemas/problems";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import type { MergeVendorsInput } from "@cubby/schemas/vendor";
-import { countLabel } from "@cubby/shared/pluralize";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 

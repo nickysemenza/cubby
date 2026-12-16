@@ -1,4 +1,4 @@
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 
 import type { UsdaReleaseRpc } from "~/domains/usda-release/server/operations/rpc";
 import { activeUsdaRelease } from "~/domains/usda-release/server/service/client";

@@ -1,8 +1,8 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { publicImageUrl } from "@cubby/schemas/image-summary";
 import { PROJECT_STATUS_LABELS } from "@cubby/schemas/project-fields";
-import { capitalize } from "@cubby/shared";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
+import { capitalize } from "@cubby/schemas/values/text-case";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";

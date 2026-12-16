@@ -10,7 +10,7 @@ import {
   HOUSEHOLD_TIMEZONE,
   QUIET_HOURS_END,
   QUIET_HOURS_START,
-} from "@cubby/shared/client-constants";
+} from "@cubby/schemas/values/client-constants";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 

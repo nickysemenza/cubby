@@ -3,7 +3,7 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { recipeServingBoundsForRead } from "~/lib/recipe-servings";
 type RecipeListItem = ListRowOf<"recipe">;
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMemo } from "react";
 
 import { EditableTagsCell } from "~/domains/recipe/ui/editable-tags-cell";

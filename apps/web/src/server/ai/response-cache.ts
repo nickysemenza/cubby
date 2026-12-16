@@ -1,8 +1,8 @@
 import {
   type AiAvoidedUsage,
   aiAvoidedUsageSchema,
-} from "@cubby/shared/ai/pricing";
-import { sha256Hex } from "@cubby/shared/sha256";
+} from "@cubby/schemas/values/ai/pricing";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { Effect, Schedule } from "effect";
 import { z } from "zod";
 

@@ -14,8 +14,7 @@ import {
   type AllowedImageType,
 } from "@cubby/schemas/image";
 import { cookbookBundleManifestSchema } from "@cubby/schemas/import-recipe";
-import { getErrorMessage } from "@cubby/shared";
-import { encodeBase64 } from "@cubby/shared/base64";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useMutation, useQueries, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -27,6 +26,7 @@ import { imageUpload } from "~/integrations/tanstack-query/generated/domains/ima
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { recipeStreams } from "~/integrations/tanstack-query/generated/domains/recipeStreams.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
+import { encodeBase64 } from "~/lib/base64";
 import {
   createConcurrencyLimiter,
   mapConcurrently,

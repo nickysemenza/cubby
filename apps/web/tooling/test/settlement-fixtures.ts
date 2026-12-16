@@ -1,5 +1,5 @@
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { transactionDollars } from "~/domains/financial-transaction/server/repo/transaction-money";
 import type { PurchaseId } from "@cubby/schemas/identifiers";
 import type { Database } from "~/server/db";

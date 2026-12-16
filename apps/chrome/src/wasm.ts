@@ -10,7 +10,7 @@
  * manifest's `'wasm-unsafe-eval'` lets it compile). A failed load is retried
  * on the next call.
  */
-import initCapture, * as capture from "../../../packages/wasm/capture-web/cubby_capture.js";
+import initCapture, * as capture from "@cubby/recipebridge/capture-web";
 
 export type CaptureWasm = typeof capture;
 

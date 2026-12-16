@@ -45,6 +45,7 @@ test("repository list tracing stays independent of Worker Env consumers", () => 
     const contracts = new Set([
       "observability/list-read-tracing.ts",
       "observability/tracing.ts",
+      "observability/span.ts",
       "generic/list/repo/list-contracts.ts",
       "generic/derived/repo/read-context.ts",
     ]);
@@ -94,14 +95,11 @@ test("Cloudflare config keeps the runtime Job limits and identity loadable", asy
     }
   }
   for (const file of [
-    "background-queue.ts",
-    "background-queue-consumer.json",
+    "src/server/worker/queue.ts",
+    "src/server/worker/background-queue-consumer.json",
   ]) {
     assert.equal(
-      isFileLoadingAllowed(
-        environmentConfig,
-        path.resolve(root, "../../packages/shared/src", file),
-      ),
+      isFileLoadingAllowed(environmentConfig, path.resolve(root, file)),
       true,
       `${file} must remain loadable by the Job runtime`,
     );

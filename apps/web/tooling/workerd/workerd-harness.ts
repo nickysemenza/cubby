@@ -5,8 +5,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { R2Bucket } from "@cloudflare/workers-types";
-import type { SupportedChatModel } from "@cubby/shared/ai/models";
-import { pollUntil } from "@cubby/shared/retry";
+import type { SupportedChatModel } from "@cubby/schemas/values/ai/models";
+import { pollUntil } from "../../src/lib/retry.ts";
 import { usdaReleaseObjectName } from "../../src/domains/usda-release/release";
 
 import { SYNTHETIC_USDA_RELEASE } from "../dev-services/dev-profile.ts";

@@ -19,8 +19,8 @@ import {
 } from "@cubby/schemas/mailbox-research";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { feedbackAuthority } from "@cubby/schemas/suggestion";
-import { minorToMoney } from "@cubby/shared";
-import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
+import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
+import { minorToMoney } from "@cubby/schemas/values/money";
 import {
   and,
   count,

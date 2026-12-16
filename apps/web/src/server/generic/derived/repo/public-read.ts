@@ -8,7 +8,7 @@ import {
   unwrapFieldEnvelope,
 } from "@cubby/schemas/field-envelope";
 import { fieldResolutionsSchema } from "@cubby/schemas/field-resolution";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
 import { mapConcurrently } from "~/lib/concurrency-limiter";

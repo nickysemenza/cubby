@@ -45,9 +45,9 @@ if grep -rnE --include='*.swift' 'rawValue [!=]= "' "${targets[@]}" | grep -v '/
   exit 1
 fi
 
-# Icons come from the generated `CubbyIcon` (packages/shared/src/icons.ts), never a symbol literal.
+# Icons come from the generated `CubbyIcon` (packages/schemas/src/values/icons.ts), never a symbol literal.
 if ! find "${targets[@]}" -name '*.swift' -print0 | xargs -0 perl apps/apple/tooling/check-icon-names.pl; then
-  echo "Draw icons with Image(_ icon:), Label(_:icon:) or systemImage: icon.systemName; add new ones to packages/shared/src/icons.ts." >&2
+  echo "Draw icons with Image(_ icon:), Label(_:icon:) or systemImage: icon.systemName; add new ones to packages/schemas/src/values/icons.ts." >&2
   exit 1
 fi
 

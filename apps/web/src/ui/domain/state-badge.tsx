@@ -2,7 +2,7 @@ import type { EntityPhase } from "@cubby/schemas/entity-definitions/definition-c
 import { describeRunWait, type RunWaitingOn } from "@cubby/schemas/execution";
 import { TARGETED_MAIL_SEARCH_WAIT_KIND } from "@cubby/schemas/execution";
 import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
 
 import { formatInstant } from "~/lib/date-format";

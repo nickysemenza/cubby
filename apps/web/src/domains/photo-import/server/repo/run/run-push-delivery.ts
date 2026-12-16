@@ -5,7 +5,7 @@ import {
   type PhotoRunLiveActivityContentState,
   type PhotoRunPushAppIdentity,
 } from "@cubby/schemas/photo-import-run";
-import { APPLE_APP_IDENTITIES } from "@cubby/shared/apple-app-identity";
+import { APPLE_APP_IDENTITIES } from "@cubby/schemas/values/apple-app-identity";
 import { and, eq, isNull } from "drizzle-orm";
 
 import { getApnsCredentials } from "~/server/cf-env";

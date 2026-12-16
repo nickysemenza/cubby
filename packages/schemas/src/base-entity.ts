@@ -1,5 +1,5 @@
-import { RELATIVE_DATE_PATTERN } from "@cubby/shared";
-import { withNativeMeta } from "@cubby/shared/native-schema-meta";
+import { RELATIVE_DATE_PATTERN } from "@cubby/schemas/values/filter";
+import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import { z } from "zod";
 
 import { dateTime } from "./codec";

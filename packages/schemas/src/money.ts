@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 
 const CENT_EPSILON = 1e-7;
 

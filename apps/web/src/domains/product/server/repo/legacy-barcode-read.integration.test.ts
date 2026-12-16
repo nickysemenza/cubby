@@ -1,6 +1,6 @@
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
 import { gtin, GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
-import { isGtin } from "@cubby/shared/upc";
+import { isGtin } from "@cubby/schemas/values/upc";
 import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";

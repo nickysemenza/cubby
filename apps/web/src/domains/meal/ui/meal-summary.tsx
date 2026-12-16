@@ -8,7 +8,7 @@ import {
   contributesToShoppingList,
   MEAL_TYPE_LABELS,
 } from "@cubby/schemas/meal-classification";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { useMemo, useState } from "react";

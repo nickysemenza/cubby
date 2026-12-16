@@ -5,8 +5,8 @@ import {
   type Trade,
   TRADE_LABELS,
 } from "@cubby/schemas/project";
-import { capitalize } from "@cubby/shared";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
+import { capitalize } from "@cubby/schemas/values/text-case";
 import { cn } from "cn";
 import { useMemo } from "react";
 

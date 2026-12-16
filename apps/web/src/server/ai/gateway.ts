@@ -1,20 +1,20 @@
 import type { AiUsageTransport } from "@cubby/schemas/telemetry";
+import type { GatewayProvider } from "@cubby/schemas/values/ai/models";
+
+import { chatGptInference } from "~/server/ai/chatgpt/client";
 import {
   type AiGatewayCallMetadata,
   type AiGatewayMetadata,
   aiGatewayMetadataSchema,
   aiGatewayId,
   CUBBY_AI_GATEWAY_ID,
-} from "@cubby/shared/ai/gateway-metadata";
+} from "~/server/ai/gateway-metadata";
 import {
   type GatewayControls,
   type GatewayFetchRoutes,
   gatewayFetchThrough,
   type GatewayResponseObservers,
-} from "@cubby/shared/ai/gateway-request";
-import type { GatewayProvider } from "@cubby/shared/ai/models";
-
-import { chatGptInference } from "~/server/ai/chatgpt/client";
+} from "~/server/ai/gateway-request";
 import { refusedBeforeSending } from "~/server/ai/produce-ledger";
 import { getTestAiGateway, getAiGatewayEgress } from "~/server/cf-env";
 import {

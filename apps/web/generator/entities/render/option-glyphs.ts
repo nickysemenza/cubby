@@ -97,7 +97,7 @@ const SYNC_ICON_MAPS = [
     exportName: "LOCATION_ICONS",
     file: "location-icons.gen.ts",
     type: "LocationType",
-    typeModule: "@cubby/shared",
+    typeModule: "@cubby/schemas/values/location-type-theme",
   },
 ] as const;
 

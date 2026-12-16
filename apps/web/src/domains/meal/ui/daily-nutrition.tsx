@@ -9,7 +9,7 @@ import {
   MEAL_TYPE_LABELS,
   type MealType,
 } from "@cubby/schemas/meal-classification";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import {
   onlineManager,
   useMutation,

@@ -18,7 +18,7 @@ import {
   type SourceTransactionRecordId,
 } from "@cubby/schemas/identifiers";
 import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
-import { minorToMoney, moneyToMinor } from "@cubby/shared";
+import { minorToMoney, moneyToMinor } from "@cubby/schemas/values/money";
 import { and, asc, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 

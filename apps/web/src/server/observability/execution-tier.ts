@@ -4,7 +4,7 @@ import {
   EXTRACTION_MODEL,
   FAST_VISION_DECISION_MODEL,
   VISION_DECISION_MODEL,
-} from "@cubby/shared/ai/models";
+} from "@cubby/schemas/values/ai/models";
 
 /** Historical usage retains the served model. A shared model cannot distinguish two requested tiers. */
 export function usageModelTier(model: string): string {

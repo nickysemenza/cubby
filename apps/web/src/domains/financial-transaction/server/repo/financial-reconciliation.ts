@@ -11,7 +11,7 @@ import {
   financialTransactionKind,
 } from "@cubby/schemas/financial-transaction-fields";
 import { expenseCreateInput } from "@cubby/schemas/project";
-import { cents, round2 } from "@cubby/shared";
+import { cents, round2 } from "@cubby/schemas/values/money";
 import { and, eq, isNull, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 
 import { purchaseListsItemsSql } from "~/domains/purchase/server/repo/purchase-evidence-policy";

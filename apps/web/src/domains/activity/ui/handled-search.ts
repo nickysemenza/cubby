@@ -1,7 +1,7 @@
 import { auditEntitySchema } from "@cubby/schemas/audit";
 import { WAYFINDING_DOMAINS } from "@cubby/schemas/entity-definitions/definition-constants";
 import { shortcodeEntities } from "@cubby/schemas/entity-roster";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
 // Kept apart from the page: the route's `validateSearch` loads eagerly.

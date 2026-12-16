@@ -1,4 +1,4 @@
-import { minorToMoney } from "@cubby/shared";
+import { minorToMoney } from "@cubby/schemas/values/money";
 
 import type { financialTransaction } from "~/server/db/retained-tables";
 export type FinancialTransactionDollars = Omit<

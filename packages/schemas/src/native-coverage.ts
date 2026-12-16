@@ -1,4 +1,4 @@
-import type { AppleIconName } from "@cubby/shared/icons";
+import type { AppleIconName } from "@cubby/schemas/values/icons";
 import { imageOut } from "./entity-definitions/field-primitives";
 import { dataQuality } from "./data-quality-shape";
 import { locationValuation } from "./location-fields";
@@ -18,9 +18,7 @@ import { imageUrlSummary } from "./image-summary";
 import { foodSummary } from "@cubby/schemas/usda-food";
 import { z } from "zod";
 import { dateTime } from "./codec";
-// Not "@cubby/shared": its index reaches generated files, and this module is imported by the
-// generator before they exist.
-import { mapRecord } from "../../shared/src/record";
+import { mapRecord } from "./values/record";
 import {
   EXPENSE_DISPOSITION_COST_TYPE,
   EXPENSE_DISPOSITION_EDITOR,
@@ -705,7 +703,7 @@ type NativeFlowId = (typeof NATIVE_FLOWS)[number];
 export type NativeHeroActionPlan = {
   /** The menu title, sentence case (the web registry's label without its trailing `...`). */
   readonly label: string;
-  /** The menu icon, a registry name (`packages/shared/src/icons.ts`) Apple draws. */
+  /** The menu icon, a registry name (`packages/schemas/src/values/icons.ts`) Apple draws. */
   readonly icon: AppleIconName;
 } & (
   | {

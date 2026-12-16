@@ -7,7 +7,7 @@ import { displayGtin } from "@cubby/schemas/external-id";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { productShortcode } from "@cubby/schemas/identifiers";
 import { duplicateProductIdentitySchema } from "@cubby/schemas/problems";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { z } from "zod";
 
 import { entityListFor } from "~/entity/entity-list-query";

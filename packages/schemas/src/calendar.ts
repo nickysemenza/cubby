@@ -43,9 +43,9 @@ import { expenseLineKindSchema } from "./expense-line-kind";
 import { storedDateRangeSchema } from "./date-range";
 import { z } from "zod";
 import { shipmentEstimateBounds } from "./shipment-evidence";
-import { cents, dollars } from "@cubby/shared";
-import { epochDayOf } from "@cubby/shared/calendar-layout/days";
-import { MAX_CALENDAR_RANGE_DAYS } from "@cubby/shared/calendar-layout/period";
+import { cents, dollars } from "@cubby/schemas/values/money";
+import { epochDayOf } from "@cubby/schemas/values/calendar-layout/days";
+import { MAX_CALENDAR_RANGE_DAYS } from "@cubby/schemas/values/calendar-layout/period";
 import { dataQuality } from "./data-quality";
 import { money, moneyNullable } from "./money";
 import {

@@ -7,7 +7,7 @@ import {
   safeNormalizeRecipeFlowAiPlan,
 } from "@cubby/schemas/recipe-flow";
 import type { RawRecipeOutput as RecipeOut } from "@cubby/schemas/recipe-raw-read";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 

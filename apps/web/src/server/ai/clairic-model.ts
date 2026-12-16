@@ -6,27 +6,27 @@
  */
 import type { AiUsageTransport } from "@cubby/schemas/telemetry";
 import {
-  gatewayBaseURL,
-  type GatewayResponseInfo,
-} from "@cubby/shared/ai/gateway-request";
-import {
   EXTRACTION_ESCALATION_MODEL,
   EXTRACTION_MODEL,
   getExtractionModelConfig,
   providerFor,
   type SupportedExtractionModel,
-} from "@cubby/shared/ai/models";
-import { retryAfterMs } from "@cubby/shared/retry";
+} from "@cubby/schemas/values/ai/models";
 import { Effect } from "effect";
 import { z } from "zod";
 
 import type { UnparsedError } from "~/lib/error-utils";
+import { retryAfterMs } from "~/lib/retry";
 import {
   cachedCall,
   gatewayFetch,
   type GatewayMetadata,
 } from "~/server/ai/gateway";
 import { wrapAiGatewayError } from "~/server/ai/gateway-error";
+import {
+  gatewayBaseURL,
+  type GatewayResponseInfo,
+} from "~/server/ai/gateway-request";
 import {
   type DecisionImage,
   MIB,

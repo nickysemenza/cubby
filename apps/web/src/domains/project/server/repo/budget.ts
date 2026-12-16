@@ -14,7 +14,7 @@ import {
   MAX_PROJECT_TREE_DEPTH,
   type ProjectEstimateMode,
 } from "@cubby/schemas/project-fields";
-import { cents, dollars } from "@cubby/shared";
+import { cents, dollars } from "@cubby/schemas/values/money";
 
 export type ProjectBudgetRow = {
   id: ProjectId;

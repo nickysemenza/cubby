@@ -1,4 +1,4 @@
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 
 import { requestUsdaRelease } from "~/domains/usda-release/server/service/client";
 import { env } from "~/env";

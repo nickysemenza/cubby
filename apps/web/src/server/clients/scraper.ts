@@ -5,16 +5,16 @@ import type {
   ProductFetchPageMarkdownOut,
   ProductFetchPageMarkdownUnavailableReason,
 } from "@cubby/schemas/product";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import type { WebFetchCaller } from "@cubby/schemas/web-fetch";
-import { getErrorMessage } from "@cubby/shared";
+
+import { wRecipeYieldToRecipeYield } from "~/lib/import-recipe-normalizer";
 import {
   ExternalFetchError,
   type fetchExternalResponse,
   sanitizeExternalUrl,
   validateExternalHttpUrl,
-} from "@cubby/shared/external-fetch";
-
-import { wRecipeYieldToRecipeYield } from "~/lib/import-recipe-normalizer";
+} from "~/server/external-fetch";
 import type { BrowserRunBinding } from "~/server/generic/web-fetch/service/browser-run";
 import {
   BROWSER_ESCALATION_STATUSES,

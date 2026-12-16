@@ -1,12 +1,12 @@
 import { readFileSync } from "node:fs";
 
 import { runEntityId } from "@cubby/schemas/identifiers";
-import { providerFor } from "@cubby/shared/ai/models";
+import { providerFor } from "@cubby/schemas/values/ai/models";
 import {
   createAiModelPricing,
   estimateAiUsageCost,
   type AiTokenUsage,
-} from "@cubby/shared/ai/pricing";
+} from "@cubby/schemas/values/ai/pricing";
 import {
   emptyEvalUsage,
   evalCostUsd,

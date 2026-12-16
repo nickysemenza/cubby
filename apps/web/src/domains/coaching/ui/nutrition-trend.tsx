@@ -6,7 +6,7 @@ import {
   type DayOfWeek,
 } from "@cubby/schemas/coaching";
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useState } from "react";
 import { toast } from "sonner";

@@ -1,4 +1,4 @@
-import gtinVectors from "@cubby/shared/golden-vectors/gtin.json";
+import gtinVectors from "@cubby/schemas/golden-vectors/gtin.json";
 import { describe, expect, it } from "vite-plus/test";
 
 import { displayGtin, gtin, isGtinKind, normalizeGtin } from "./external-id";
@@ -28,7 +28,7 @@ describe("barcode canonicalization", () => {
   });
 
   // The Rust side (`scan_code_gtin14`) reads the same file; see
-  // `packages/shared/golden-vectors/gtin.json` for what `schemaGtin14` means.
+  // `packages/schemas/golden-vectors/gtin.json` for what `schemaGtin14` means.
   it("agrees with the canonical scan-code vectors", () => {
     const actual = gtinVectors.vectors.map((vector) => [
       vector.input,

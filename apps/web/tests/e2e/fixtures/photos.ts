@@ -1,7 +1,7 @@
 import { seedImageExecutionReceipts } from "~/domains/image-processing/server/repo/image-execution.fixtures";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { generateShortcode } from "@cubby/shared";
+import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import {
   parseEntityId,
   parseShortcodeFor,

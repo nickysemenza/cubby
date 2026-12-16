@@ -13,10 +13,13 @@
 import type { RunId } from "@cubby/schemas/identifiers";
 import { sourceOccurrenceReviewState } from "@cubby/schemas/source-occurrence-fields";
 import { sourceTransactionRecordDisposition } from "@cubby/schemas/source-transaction-record-fields";
-import { getErrorMessage } from "@cubby/shared";
-import { providerFor, type SupportedChatModel } from "@cubby/shared/ai/models";
-import type { AiAvoidedUsage } from "@cubby/shared/ai/pricing";
-import { sha256Hex } from "@cubby/shared/sha256";
+import {
+  providerFor,
+  type SupportedChatModel,
+} from "@cubby/schemas/values/ai/models";
+import type { AiAvoidedUsage } from "@cubby/schemas/values/ai/pricing";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 

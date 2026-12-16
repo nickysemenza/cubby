@@ -1,5 +1,5 @@
 import { searchableEntitySchema, type SearchHit } from "@cubby/schemas/search";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import {
   keepPreviousData,
   type InfiniteData,

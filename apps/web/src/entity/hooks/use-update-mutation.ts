@@ -1,4 +1,4 @@
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import type { UseMutationOptions } from "@tanstack/react-query";
 import { useMemo } from "react";
 

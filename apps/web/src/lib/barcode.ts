@@ -1,4 +1,4 @@
-import { upc } from "@cubby/shared/upc";
+import { upc } from "@cubby/schemas/values/upc";
 
 import { wasm } from "~/lib/wasm";
 

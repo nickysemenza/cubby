@@ -17,7 +17,7 @@
  *   resolves to null rather than to a guess.
  */
 import type { AiSelectionResult, Confidence } from "@cubby/schemas/ai";
-import type { SupportedDecisionModel } from "@cubby/shared/ai/models";
+import type { SupportedDecisionModel } from "@cubby/schemas/values/ai/models";
 
 import {
   decisionChoiceFitsContext,

@@ -4,7 +4,7 @@ import {
   IMAGE_IDENTIFICATION_PROMPT_REVISION,
   IMAGE_IDENTIFICATION_RESULT_SCHEMA_REVISION,
 } from "@cubby/schemas/image-identification";
-import { providerFor } from "@cubby/shared/ai/models";
+import { providerFor } from "@cubby/schemas/values/ai/models";
 
 import { completeImageProcessingJob } from "~/domains/image-processing/server/repo/image-processing";
 import { identifyOriginalImage } from "~/domains/image/server/service/image-identification.service";

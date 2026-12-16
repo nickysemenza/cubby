@@ -5,13 +5,13 @@ import {
 } from "@cubby/schemas/execution";
 import type { ImageId, ImageJobId, DeviceId } from "@cubby/schemas/identifiers";
 import { imageProcessingJobState } from "@cubby/schemas/image-processing";
-import { retryWithBackoff } from "@cubby/shared/retry";
 import { and, count, eq, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { getDeviceParticipation } from "~/domains/device/server/repo/device-participation";
 import { appendExecutionReceipt } from "~/domains/image-processing/server/repo/execution-receipt-write";
 import { latestImageExecutionReceipt } from "~/domains/image-processing/server/repo/execution-receipts";
+import { retryWithBackoff } from "~/lib/retry";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import {

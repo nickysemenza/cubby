@@ -3,7 +3,7 @@ import {
   hasKnownEstimate,
   type MeasureEstimate,
 } from "@cubby/schemas/nutrition";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useId, useState, type ReactNode } from "react";

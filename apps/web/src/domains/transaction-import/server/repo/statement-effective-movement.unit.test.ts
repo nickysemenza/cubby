@@ -1,4 +1,4 @@
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { describe, expect, it } from "vite-plus/test";
 
 import { statementEffectiveMovement } from "~/domains/transaction-import/server/policy/statement-effective-movement";

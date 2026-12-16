@@ -1,5 +1,5 @@
 import { type HouseholdContributionLedgerOut } from "@cubby/schemas/household-contribution";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { hashKey, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useState } from "react";

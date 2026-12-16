@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { ENTITY_KEYS } from "@cubby/shared/entity-keys";
-import { withNativeMeta } from "@cubby/shared/native-schema-meta";
+import { ENTITY_KEYS } from "@cubby/schemas/values/entity-identities";
+import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 
 /**
  * The closed entity vocabulary, from the generated roster of declarations.

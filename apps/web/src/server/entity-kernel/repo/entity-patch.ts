@@ -9,7 +9,10 @@ import {
   type EntityId,
   parseEntityId,
 } from "@cubby/schemas/identifiers";
-import { parseShortcodeFor, type ShortcodeFor } from "@cubby/shared";
+import {
+  parseShortcodeFor,
+  type ShortcodeFor,
+} from "@cubby/schemas/values/shortcode";
 import {
   and,
   getTableColumns,

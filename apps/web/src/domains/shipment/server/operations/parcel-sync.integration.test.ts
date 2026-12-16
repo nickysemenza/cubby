@@ -10,7 +10,7 @@ import type {
   ShipmentEvidence,
 } from "@cubby/schemas/shipment-evidence";
 import { testUserId } from "@cubby/schemas/testing";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq, like, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";

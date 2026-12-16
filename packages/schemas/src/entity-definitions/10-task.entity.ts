@@ -32,7 +32,7 @@ import {
   TRADE_SUGGEST_RULE,
 } from "@cubby/schemas/task-fields";
 import { imageOut } from "./field-primitives.js";
-import { CURRENT_MEMBER_FILTER } from "@cubby/shared";
+import { CURRENT_MEMBER_FILTER } from "@cubby/schemas/values/filter";
 import { FILTER_NONE } from "../filter-sentinel-fields.js";
 import { z } from "zod";
 import { plainDate } from "../base-entity";

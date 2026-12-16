@@ -8,7 +8,7 @@ import {
   TIER1_NUTRIENTS,
   type NutrientKey,
 } from "@cubby/schemas/usda-food";
-import type { SupportedExtractionModel } from "@cubby/shared/ai/models";
+import type { SupportedExtractionModel } from "@cubby/schemas/values/ai/models";
 
 import {
   type ClairicFieldsSchema,

@@ -9,7 +9,7 @@ import {
   searchPlacementSummarySchema,
   searchEntityScope,
 } from "@cubby/schemas/search";
-import { getErrorMessage } from "@cubby/shared";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 

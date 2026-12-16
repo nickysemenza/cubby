@@ -6,7 +6,7 @@ import type {
   PhotoGroupProposal,
   PhotoProductEvidence,
 } from "@cubby/schemas/photo-import-run";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useState, type ReactNode } from "react";
 
 import {

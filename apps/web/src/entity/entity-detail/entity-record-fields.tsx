@@ -3,7 +3,7 @@ import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
 import type { ReportSlot } from "@cubby/schemas/entity-report";
 import { fieldDecisionOf } from "@cubby/schemas/field-envelope";
 import { FIELD_STALE_LABEL } from "@cubby/schemas/field-envelope-presentation";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import {
   useQuery,
   useQueryClient,

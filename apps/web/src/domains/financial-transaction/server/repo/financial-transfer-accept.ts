@@ -5,7 +5,7 @@ import {
   type AcceptFinancialTransferPairOut,
 } from "@cubby/schemas/household-contribution";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { minorToMoney } from "@cubby/shared";
+import { minorToMoney } from "@cubby/schemas/values/money";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { updateBankTransactions } from "~/domains/financial-transaction/server/repo/bank-mutations";

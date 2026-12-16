@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { APPLE_APP_IDENTITIES } from "@cubby/shared/apple-app-identity";
+import { APPLE_APP_IDENTITIES } from "@cubby/schemas/values/apple-app-identity";
 
 const sharedDriver = z.object({
   command: z.string().min(1),

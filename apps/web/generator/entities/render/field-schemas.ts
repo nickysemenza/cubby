@@ -1,4 +1,4 @@
-import { CURRENT_MEMBER_FILTER } from "@cubby/shared/filter";
+import { CURRENT_MEMBER_FILTER } from "@cubby/schemas/values/filter";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import { tsModule, tsReference } from "../../artifacts.ts";
 import { entityContractName } from "../contracts.ts";

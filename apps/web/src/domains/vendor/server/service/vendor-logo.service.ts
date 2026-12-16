@@ -5,12 +5,6 @@ import {
   ALLOWED_IMAGE_TYPES,
   MAX_IMAGE_UPLOAD_BYTES,
 } from "@cubby/schemas/image";
-import {
-  assertResponseContentType,
-  fetchExternalResponse,
-  readResponseWithLimit,
-  validateExternalHttpUrl,
-} from "@cubby/shared/external-fetch";
 
 import {
   filenameForContentType,
@@ -30,6 +24,12 @@ import {
 import { deleteStoredObjects } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
 import { createAppError } from "~/server/errors/app-error";
+import {
+  assertResponseContentType,
+  fetchExternalResponse,
+  readResponseWithLimit,
+  validateExternalHttpUrl,
+} from "~/server/external-fetch";
 import { fetchWebResource } from "~/server/generic/web-fetch/service/gateway";
 import { createLogger } from "~/server/observability/log";
 

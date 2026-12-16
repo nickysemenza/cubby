@@ -3,7 +3,7 @@ import {
   browserHostMatchesDomain,
   isDeniedBrowserHost,
   normalizeBrowserDomain,
-} from "@cubby/shared/browser-domains";
+} from "@cubby/schemas/values/browser-domains";
 import { z } from "zod";
 
 import { browserCommandObservation } from "./browser-repair";
@@ -32,7 +32,7 @@ import {
 export const BROWSER_COMPANION_CONFIG_VERSION = 2 as const;
 
 // ---------------------------------------------------------------------------
-// Domains (canonical definitions live in `@cubby/shared/browser-domains`)
+// Domains (canonical definitions live in `@cubby/schemas/values/browser-domains`)
 // ---------------------------------------------------------------------------
 
 export {

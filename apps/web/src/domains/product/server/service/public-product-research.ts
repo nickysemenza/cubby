@@ -1,7 +1,6 @@
 import { normalizeGtin } from "@cubby/schemas/external-id";
 import type { WebResearchAnswer } from "@cubby/schemas/purchase-agent-services";
-import { ExternalFetchError } from "@cubby/shared/external-fetch";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 
 import type {
   ProductResearchCall,
@@ -9,6 +8,7 @@ import type {
   ProductResearchService,
 } from "~/domains/purchase-agent/server/service/product-research";
 import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
+import { ExternalFetchError } from "~/server/external-fetch";
 import {
   fetchWebResource,
   type WebFetchPorts,

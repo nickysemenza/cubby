@@ -14,7 +14,7 @@ import {
   shortcodeEntities,
 } from "@cubby/schemas/entity-manifest";
 import { ENTITY_LABEL } from "@cubby/schemas/identifiers";
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { eq, inArray, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 

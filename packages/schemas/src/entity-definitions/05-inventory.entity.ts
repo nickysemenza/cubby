@@ -43,7 +43,7 @@ import {
   CURRENT_MEMBER_FILTER,
   OWNER_FILTER_HOUSEHOLD,
   OWNER_FILTER_UNKNOWN,
-} from "@cubby/shared";
+} from "@cubby/schemas/values/filter";
 import { z } from "zod";
 export const { definition, readSchemas } = defineEntityModel(
   {

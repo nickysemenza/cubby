@@ -13,12 +13,12 @@ import type {
   ProjectTaskStatusBreakdown,
   TaskStatus,
 } from "@cubby/schemas/project";
+import { cents, dollars } from "@cubby/schemas/values/money";
 import {
   type RawProjectDashboardSummaryOut,
   rawProjectOut,
   rawTaskOut,
 } from "@cubby/schemas/work-raw-read";
-import { cents, dollars } from "@cubby/shared";
 import type { SQL } from "drizzle-orm";
 import {
   and,

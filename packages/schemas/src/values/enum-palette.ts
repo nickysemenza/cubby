@@ -1,4 +1,4 @@
-import tokens from "../../design-tokens/tokens.json" with { type: "json" };
+import tokens from "../../../design-tokens/tokens.json" with { type: "json" };
 import { z } from "zod";
 import type { CrossPlatformIconName } from "./icons.ts";
 
@@ -16,7 +16,7 @@ export const colorTokenSchema = z.custom<ColorToken>(
  */
 export const enumIconSchema = z.custom<CrossPlatformIconName>(
   (value) => typeof value === "string" && value.length > 0,
-  "must name a cross-platform icon in packages/shared/src/icons.ts",
+  "must name a cross-platform icon in packages/schemas/src/values/icons.ts",
 );
 export type EnumIcon = CrossPlatformIconName;
 

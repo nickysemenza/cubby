@@ -16,8 +16,8 @@ import {
   runPurpose,
   runStatus,
 } from "@cubby/schemas/run-fields";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import type { WebFetchAttemptSummary } from "@cubby/schemas/web-fetch";
-import { countLabel } from "@cubby/shared/pluralize";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 

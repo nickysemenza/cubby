@@ -3,7 +3,7 @@
 // non-reasoning blockers, and a conversation an
 // earlier coordinator switched to its escalation model returns to the primary.
 // Web research shares the per-Email shape: two calls, cited answers only.
-import type { SupportedChatModel } from "@cubby/shared/ai/models";
+import type { SupportedChatModel } from "@cubby/schemas/values/ai/models";
 import type { ToolExecutionResult } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vite-plus/test";
 

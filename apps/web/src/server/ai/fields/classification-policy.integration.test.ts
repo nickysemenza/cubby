@@ -3,7 +3,7 @@ import {
   financeCategoryApplyInput,
   type FieldSuggestionsInput,
 } from "@cubby/schemas/ai";
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { eq } from "drizzle-orm";
 import { taxonomyShortcode } from "tooling/test/product-category-fixtures";
 import { expectStatementBudget } from "tooling/test/statement-budget";

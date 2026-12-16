@@ -3,10 +3,11 @@ import type {
   SearchableEntityRef,
 } from "@cubby/schemas/search";
 import { searchableEntitySchema } from "@cubby/schemas/search";
-import { prepareEmbeddingText } from "@cubby/shared/ai/embedding-input";
-import type { SupportedEmbeddingModel } from "@cubby/shared/ai/models";
-import { sha256Hex } from "@cubby/shared/sha256";
+import type { SupportedEmbeddingModel } from "@cubby/schemas/values/ai/models";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { z } from "zod";
+
+import { prepareEmbeddingText } from "~/lib/embedding-input";
 
 const uuidSchema = z.uuid();
 

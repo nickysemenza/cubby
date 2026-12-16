@@ -8,21 +8,12 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { type Confidence, decisionConfidence } from "@cubby/schemas/ai";
 import type { AiUsageTransport } from "@cubby/schemas/telemetry";
 import {
-  gatewayBaseURL,
-  type GatewayResponseInfo,
-} from "@cubby/shared/ai/gateway-request";
-import {
   getDecisionModelConfig,
   providerFor,
   DECISION_MODEL,
   VISION_DECISION_MODEL,
   type SupportedDecisionModel,
-} from "@cubby/shared/ai/models";
-import {
-  cubbyPiClassifierProviders,
-  piTokenUsage,
-} from "@cubby/shared/ai/pi-providers";
-import { retryAfterMs } from "@cubby/shared/retry";
+} from "@cubby/schemas/values/ai/models";
 import {
   createModels,
   type ClassifierChoiceAnswer,
@@ -34,6 +25,7 @@ import { Effect } from "effect";
 import { z } from "zod";
 
 import type { UnparsedError } from "~/lib/error-utils";
+import { retryAfterMs } from "~/lib/retry";
 import { withDirectAnswer } from "~/server/ai/direct-answer";
 import {
   cachedCall,
@@ -41,6 +33,14 @@ import {
   gatewayFetch,
 } from "~/server/ai/gateway";
 import { wrapAiGatewayError } from "~/server/ai/gateway-error";
+import {
+  gatewayBaseURL,
+  type GatewayResponseInfo,
+} from "~/server/ai/gateway-request";
+import {
+  cubbyPiClassifierProviders,
+  piTokenUsage,
+} from "~/server/ai/pi-providers";
 import {
   buildChoiceInput,
   type DecisionChoiceInput,

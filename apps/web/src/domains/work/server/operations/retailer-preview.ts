@@ -9,7 +9,7 @@ import type {
   RetailerPreviewInput,
   RetailerPreviewOut,
 } from "@cubby/schemas/retailer-capture";
-import { moneyToMinor } from "@cubby/shared";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, desc, inArray, or, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 

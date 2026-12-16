@@ -1,12 +1,8 @@
 import type { OptionalAiUnavailable } from "@cubby/schemas/ai";
 import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
 import type { AiUsageTransport } from "@cubby/schemas/telemetry";
-import { getErrorMessage } from "@cubby/shared";
-import {
-  gatewayBaseURL,
-  type GatewayResponseInfo,
-} from "@cubby/shared/ai/gateway-request";
-import { sha256Hex } from "@cubby/shared/sha256";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { LRUCache } from "lru-cache";
 import { z } from "zod";
 
@@ -22,6 +18,10 @@ import {
   gatewayFetch,
   type GatewayMetadata,
 } from "~/server/ai/gateway";
+import {
+  gatewayBaseURL,
+  type GatewayResponseInfo,
+} from "~/server/ai/gateway-request";
 import {
   PHOTO_EMBEDDING_FEATURE,
   SEMANTIC_QUERY_FEATURE,

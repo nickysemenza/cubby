@@ -2,7 +2,7 @@ import type {
   IngredientEdge,
   IngredientNode,
 } from "@cubby/schemas/ingredient-cooccurrence";
-import { countLabel } from "@cubby/shared/pluralize";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 

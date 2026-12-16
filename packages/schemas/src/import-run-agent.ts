@@ -3,7 +3,7 @@ import {
   QUALITY_MODEL,
   STANDARD_MODEL,
   type SupportedChatModel,
-} from "@cubby/shared/ai/models";
+} from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
 import { runEntityId } from "./identifier-fields";
