@@ -1306,6 +1306,9 @@ async function searchCubbyFromPopup(
   expectedOrigin: string,
   expectedInstallationId: string,
   limit = 8,
+  kinds?: Array<
+    "product" | "recipe" | "project" | "task" | "location" | "purchase"
+  >,
 ): Promise<SearchResponse | null> {
   const { connection } = await readState();
   if (
@@ -1320,7 +1323,11 @@ async function searchCubbyFromPopup(
   if (!trimmed) return { results: [] };
   const res = await cubby<SearchResponse>(connection, "search", {
     method: "POST",
-    body: { query: trimmed, limit },
+    body: {
+      query: trimmed,
+      limit,
+      ...(kinds?.length ? { kinds } : {}),
+    },
   }).catch(() => null);
   return res?.ok ? res.body : null;
 }
@@ -1421,6 +1428,7 @@ async function handle(
         request.expectedOrigin,
         request.expectedInstallationId,
         request.limit,
+        request.kinds,
       );
     case "quick-action":
       return runPopupQuickAction(request.action);

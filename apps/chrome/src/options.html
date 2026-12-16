@@ -132,6 +132,38 @@
             </div>
             <p id="clip-result" role="status" hidden></p>
           </div>
+
+          <details id="project-save-drawer" class="sub-drawer" hidden>
+            <summary>Save to Project or Task</summary>
+            <div class="sub-drawer-body">
+              <div id="project-save-quick" class="quick-chips"></div>
+              <input
+                id="project-save-search"
+                type="search"
+                placeholder="Search Projects or Tasks…"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <ul id="project-save-results" class="search-results" hidden></ul>
+              <input
+                id="project-save-note"
+                type="text"
+                maxlength="300"
+                placeholder="Optional note…"
+              />
+              <div class="actions">
+                <button
+                  id="project-save-btn"
+                  type="button"
+                  class="secondary"
+                  disabled
+                >
+                  Pick a Project or Task
+                </button>
+              </div>
+              <p id="project-save-status" class="memory-result" role="status" hidden></p>
+            </div>
+          </details>
         </div>
         <div id="similar" class="card" hidden></div>
       </section>

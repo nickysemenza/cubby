@@ -122,6 +122,9 @@ export type WorkerRequest =
       type: "search";
       query: string;
       limit?: number;
+      kinds?: Array<
+        "product" | "recipe" | "project" | "task" | "location" | "purchase"
+      >;
       expectedOrigin: string;
       expectedInstallationId: string;
     }

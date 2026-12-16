@@ -727,6 +727,101 @@ body[data-surface="sidepanel"] details {
   color: var(--brand-graphite-secondary);
 }
 
+/* Dinner planner controls inside Recipe memory card */
+.meal-plan-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.meal-plan-row input[type="date"],
+.meal-plan-row select,
+.meal-plan-row input[type="number"] {
+  font: 11.5px/1.3 var(--brand-font-sans);
+  padding: 4px 6px;
+  border-radius: var(--brand-radius-control);
+  border: 1px solid var(--brand-hairline);
+  background: var(--brand-surface);
+  color: var(--brand-foreground);
+}
+
+.meal-plan-row input[type="number"] {
+  width: 68px;
+}
+
+/* Universal Save to Project / Task sub-drawer */
+.sub-drawer {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--brand-hairline);
+}
+
+.sub-drawer summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--brand-foreground-secondary);
+}
+
+.sub-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.sub-drawer-body input[type="search"],
+.sub-drawer-body input[type="text"] {
+  width: 100%;
+  box-sizing: border-box;
+  font: 12px/1.35 var(--brand-font-sans);
+  padding: 6px 8px;
+  border-radius: var(--brand-radius-control);
+  border: 1px solid var(--brand-hairline);
+  background: var(--brand-surface);
+  color: var(--brand-foreground);
+}
+
+.quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.quick-chip {
+  padding: 3px 8px;
+  border-radius: var(--brand-radius-pill);
+  border: 1px solid var(--brand-hairline);
+  background: var(--brand-tray);
+  color: var(--brand-foreground);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.quick-chip.selected {
+  border-color: var(--brand-accent);
+  background: var(--brand-surface);
+  color: var(--brand-accent);
+  font-weight: 600;
+}
+
+.product-sublist {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.product-subitem {
+  font-size: 11.5px;
+  color: var(--brand-foreground);
+}
+
+.product-subitem-meta {
+  color: var(--brand-graphite-secondary);
+  font-size: 11px;
+}
+
 /* Persistent Page Identity Header (zero photo flash) */
 .page-header {
   display: flex;

@@ -2180,29 +2180,58 @@ function formatStockLocations(
 function formatPriceDelta(
   pagePrice: number | undefined,
   pageCurrency: string | undefined,
-  lastUnitPrice: number | null | undefined,
+  product: NonNullable<PageContext["product"]>,
 ): { text: string; tone?: "pos" | "warn" } | null {
-  if (lastUnitPrice == null || !Number.isFinite(lastUnitPrice)) return null;
-  const lastFmt = money(lastUnitPrice);
-  if (!lastFmt) return null;
-  if (
-    pagePrice === undefined ||
-    (pageCurrency && pageCurrency.toUpperCase() !== "USD")
-  ) {
-    return { text: `${lastFmt} last paid` };
+  const recordedCurrency = (product.lastPriceCurrency ?? "USD").toUpperCase();
+  const observedCurrency = (pageCurrency ?? "USD").toUpperCase();
+  const unitPrice = product.lastUnitPrice;
+  const lineTotal = product.lastPrice;
+
+  // Never compare an unknown-quantity line total against a single-unit listing
+  // price — only compare when an explicit per-unit price and matching currency exist.
+  if (unitPrice == null || !Number.isFinite(unitPrice)) {
+    if (lineTotal == null || !Number.isFinite(lineTotal)) return null;
+    const fmt =
+      recordedCurrency === "USD"
+        ? money(lineTotal)
+        : `${recordedCurrency} ${lineTotal.toFixed(2)}`;
+    return fmt ? { text: `${fmt} last line total` } : null;
   }
-  const diff = Math.round((pagePrice - lastUnitPrice) * 100) / 100;
+
+  const lastFmt =
+    recordedCurrency === "USD"
+      ? money(unitPrice)
+      : `${recordedCurrency} ${unitPrice.toFixed(2)}`;
+  if (!lastFmt) return null;
+  const qtySuffix =
+    product.lastUnitQuantity && product.lastUnitQuantity !== 1
+      ? `/unit (qty ${product.lastUnitQuantity})`
+      : "";
+
+  if (pagePrice === undefined || recordedCurrency !== observedCurrency) {
+    return { text: `${lastFmt}${qtySuffix} last paid` };
+  }
+
+  const pageFmt =
+    observedCurrency === "USD"
+      ? money(pagePrice)
+      : `${observedCurrency} ${pagePrice.toFixed(2)}`;
+  const diff = Math.round((pagePrice - unitPrice) * 100) / 100;
+  const diffFmt =
+    observedCurrency === "USD"
+      ? money(Math.abs(diff))
+      : `${observedCurrency} ${Math.abs(diff).toFixed(2)}`;
   if (Math.abs(diff) < 0.01) {
-    return { text: `${money(pagePrice)} · Same as last paid`, tone: "pos" };
+    return { text: `${pageFmt} · Same as last paid${qtySuffix}`, tone: "pos" };
   }
   if (diff < 0) {
     return {
-      text: `${money(pagePrice)} · ${money(Math.abs(diff))} lower than ${lastFmt}`,
+      text: `${pageFmt} · ${diffFmt} lower than ${lastFmt}${qtySuffix}`,
       tone: "pos",
     };
   }
   return {
-    text: `${money(pagePrice)} · ${money(diff)} higher than ${lastFmt}`,
+    text: `${pageFmt} · ${diffFmt} higher than ${lastFmt}${qtySuffix}`,
     tone: "warn",
   };
 }
@@ -2527,7 +2556,7 @@ function renderProductMemory(
   const priceDelta = formatPriceDelta(
     info.detected?.pagePrice,
     info.detected?.pageCurrency,
-    product.lastUnitPrice ?? product.lastPrice,
+    product,
   );
   const top = element("div", { className: "memory-top" });
   const badges = element("div", { className: "memory-badges" });
@@ -2540,6 +2569,9 @@ function renderProductMemory(
       }),
     );
   }
+  if (product.productKind === "durable") {
+    badges.append(element("span", { className: "pill", text: "Durable" }));
+  }
   top.append(
     badges,
     element("strong", { className: "memory-code", text: product.shortcode }),
@@ -2548,7 +2580,17 @@ function renderProductMemory(
 
   const facts = element("div", { className: "fact-grid" });
   addFact(facts, "Product", product.name);
-  if (stock) addFact(facts, "On hand", stock);
+  if (stock) {
+    const dated = shortDate(product.stockUpdatedAt);
+    const stockText = product.stockStale
+      ? dated
+        ? `${stock} · as of ${dated} (re-verify)`
+        : `${stock} · undated (re-verify)`
+      : dated
+        ? `${stock} · verified ${dated}`
+        : stock;
+    addFact(facts, "On hand", stockText, product.stockStale ? "warn" : undefined);
+  }
   if (product.purchaseCount > 0) {
     const histWrap = element("span");
     const summary = [
@@ -2573,6 +2615,45 @@ function renderProductMemory(
     addFact(facts, "History", histWrap);
   }
   if (priceDelta) addFact(facts, "Price", priceDelta.text, priceDelta.tone);
+  if (product.maintenanceHistory.length > 0) {
+    const list = element("div", { className: "product-sublist" });
+    for (const item of product.maintenanceHistory.slice(0, 3)) {
+      const row = element("div", { className: "product-subitem" });
+      row.append(item.name);
+      const metaParts = [
+        shortDate(item.lastCompletedOn)
+          ? `last ${shortDate(item.lastCompletedOn)}`
+          : `${item.completionCount}×`,
+        item.medianIntervalDays
+          ? `every ~${Math.round(item.medianIntervalDays)}d`
+          : null,
+      ].filter(Boolean);
+      if (metaParts.length) {
+        row.append(
+          " ",
+          element("span", {
+            className: "product-subitem-meta",
+            text: `· ${metaParts.join(" · ")}`,
+          }),
+        );
+      }
+      list.append(row);
+    }
+    addFact(facts, "Upkeep", list);
+  }
+  if (product.projectTools.length > 0) {
+    const list = element("div", { className: "order-diff-chips" });
+    for (const tool of product.projectTools.slice(0, 4)) {
+      list.append(
+        link(
+          new URL("/" + tool.projectShortcode, origin).href,
+          tool.projectName,
+          "order-diff-chip link",
+        ),
+      );
+    }
+    addFact(facts, "Projects", list);
+  }
   memory.append(facts);
 
   const actions = element("div", { className: "actions memory-actions" });
@@ -2660,7 +2741,12 @@ function renderRecipeMemory(
           ? "warn"
           : undefined,
     );
-    if (pantry.missingNames.length > 0) {
+    if (pantry.shortfalls.length > 0) {
+      const formatted = pantry.shortfalls
+        .map((item) => (item.needed ? `${item.name} (${item.needed})` : item.name))
+        .join(", ");
+      addFact(facts, "Need to buy", formatted, "warn");
+    } else if (pantry.missingNames.length > 0) {
       addFact(facts, "Missing", pantry.missingNames.join(", "), "warn");
     }
   }
@@ -2678,16 +2764,70 @@ function renderRecipeMemory(
     memory.append(meter);
   }
 
+  const nowLocal = new Date();
+  const todayIso = [
+    nowLocal.getFullYear(),
+    String(nowLocal.getMonth() + 1).padStart(2, "0"),
+    String(nowLocal.getDate()).padStart(2, "0"),
+  ].join("-");
+  const planRow = element("div", { className: "meal-plan-row" });
+  const dateInput = element("input");
+  dateInput.type = "date";
+  dateInput.value = todayIso;
+  dateInput.ariaLabel = "Meal date";
+  const mealSelect = element("select");
+  mealSelect.ariaLabel = "Meal type";
+  for (const [val, label] of [
+    ["dinner", "Dinner"],
+    ["lunch", "Lunch"],
+    ["breakfast", "Breakfast"],
+    ["snack", "Snack"],
+  ] as const) {
+    const opt = element("option", { text: label });
+    opt.value = val;
+    mealSelect.append(opt);
+  }
+  const servingsInput = element("input");
+  servingsInput.type = "number";
+  servingsInput.min = "0.5";
+  servingsInput.max = "40";
+  servingsInput.step = "0.5";
+  servingsInput.ariaLabel = "Servings";
+  servingsInput.placeholder = recipe.servings
+    ? `${recipe.servings} srv`
+    : "Servings";
+  if (recipe.servings) servingsInput.value = String(recipe.servings);
+  planRow.append(dateInput, mealSelect, servingsInput);
+  memory.append(planRow);
+
   const actions = element("div", { className: "actions memory-actions" });
   const mealBtn = element("button", { text: "Add to tonight’s dinner" });
   mealBtn.type = "button";
+  const syncMealBtnLabel = () => {
+    const isTonightDinner =
+      dateInput.value === todayIso && mealSelect.value === "dinner";
+    mealBtn.textContent = isTonightDinner
+      ? "Add to tonight’s dinner"
+      : `Add to ${mealSelect.value}`;
+  };
+  dateInput.addEventListener("change", syncMealBtnLabel);
+  mealSelect.addEventListener("change", syncMealBtnLabel);
   mealBtn.disabled = quickActionPendingUrl === info.url;
   mealBtn.addEventListener("click", () => {
     if (quickActionPendingUrl === info.url) return;
+    const parsedServings = Number(servingsInput.value);
+    const chosenDate = /^\d{4}-\d{2}-\d{2}$/u.test(dateInput.value)
+      ? dateInput.value
+      : todayIso;
+    const chosenMealType = mealSelect.value as
+      | "breakfast"
+      | "lunch"
+      | "dinner"
+      | "snack";
     quickActionPendingUrl = info.url;
     memoryOutcome = {
       url: info.url,
-      text: "Adding to dinner…",
+      text: `Adding to ${chosenMealType}…`,
       problem: false,
       shortcode: null,
     };
@@ -2699,7 +2839,11 @@ function renderRecipeMemory(
       action: {
         action: "add_recipe_to_meal",
         recipeShortcode: recipe.shortcode,
-        mealType: "dinner",
+        date: chosenDate,
+        mealType: chosenMealType,
+        ...(Number.isFinite(parsedServings) && parsedServings > 0
+          ? { servings: parsedServings }
+          : {}),
       },
     })
       .catch(() => null)
@@ -3065,6 +3209,7 @@ function renderCurrent(state: ExtensionState) {
     byId("context-loading").hidden = true;
     byId("memory").hidden = true;
     byId("clipper").hidden = true;
+    byId("project-save-drawer").hidden = true;
     byId("similar").hidden = true;
     result.textContent = info.denied
       ? "Cubby doesn’t read this page."
@@ -3076,6 +3221,7 @@ function renderCurrent(state: ExtensionState) {
     byId("context-loading").hidden = true;
     byId("memory").hidden = true;
     byId("clipper").hidden = true;
+    byId("project-save-drawer").hidden = true;
     byId("similar").hidden = true;
     result.replaceChildren();
     const row = element("div", { className: "row-actions" });
@@ -3108,7 +3254,199 @@ function renderCurrent(state: ExtensionState) {
   byId("context-loading").hidden = info.contextState !== "loading";
   renderMemory(connection.origin, info);
   renderClipper(state, info);
+  renderProjectSaveDrawer(state, info);
   renderSimilar(connection.origin, info);
+}
+
+let projectSaveKey = "";
+let selectedProjectSaveTarget: {
+  kind: "project" | "task";
+  shortcode: string;
+  title: string;
+} | null = null;
+let projectSaveSearchTimer: ReturnType<typeof setTimeout> | null = null;
+let projectSaveSearchSeq = 0;
+
+function renderProjectSaveDrawer(state: ExtensionState, info: PageInfo) {
+  const drawer = byId<HTMLDetailsElement>("project-save-drawer");
+  const connection = state.connection;
+  const detected = info.detected;
+  const safeUrl = detected?.pageUrl ?? bareUrl(info.url);
+  if (
+    !connection ||
+    connection.refusedAt ||
+    connection.signedOut ||
+    !detected ||
+    !safeUrl ||
+    !isHttpsUrl(safeUrl)
+  ) {
+    drawer.hidden = true;
+    return;
+  }
+  drawer.hidden = false;
+
+  const recentProjects = info.context?.recentProjects ?? [];
+  const nextKey = `${info.url}|${recentProjects.map((p) => p.shortcode).join(",")}`;
+  const quickBox = byId("project-save-quick");
+  const searchInput = byId<HTMLInputElement>("project-save-search");
+  const resultsEl = byId("project-save-results");
+  const noteInput = byId<HTMLInputElement>("project-save-note");
+  const saveBtn = byId<HTMLButtonElement>("project-save-btn");
+  const statusEl = byId("project-save-status");
+
+  const syncSaveBtn = () => {
+    if (!selectedProjectSaveTarget) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = "Pick a Project or Task";
+      return;
+    }
+    saveBtn.disabled = false;
+    saveBtn.textContent = `Save to ${selectedProjectSaveTarget.title}`;
+  };
+
+  if (projectSaveKey !== nextKey) {
+    projectSaveKey = nextKey;
+    selectedProjectSaveTarget = null;
+    searchInput.value = "";
+    noteInput.value = "";
+    resultsEl.hidden = true;
+    resultsEl.replaceChildren();
+    statusEl.hidden = true;
+    statusEl.textContent = "";
+    statusEl.classList.remove("problem");
+
+    quickBox.replaceChildren();
+    for (const proj of recentProjects.slice(0, 5)) {
+      const chip = element("button", {
+        className: "quick-chip",
+        text: proj.name,
+      });
+      chip.type = "button";
+      chip.addEventListener("click", () => {
+        selectedProjectSaveTarget = {
+          kind: "project",
+          shortcode: proj.shortcode,
+          title: proj.name,
+        };
+        for (const el of quickBox.querySelectorAll(".quick-chip")) {
+          el.classList.toggle("selected", el === chip);
+        }
+        resultsEl.hidden = true;
+        syncSaveBtn();
+      });
+      quickBox.append(chip);
+    }
+    syncSaveBtn();
+  }
+
+  searchInput.oninput = () => {
+    if (projectSaveSearchTimer !== null) {
+      clearTimeout(projectSaveSearchTimer);
+      projectSaveSearchTimer = null;
+    }
+    const q = searchInput.value.trim();
+    const seq = ++projectSaveSearchSeq;
+    if (q.length < 2) {
+      resultsEl.hidden = true;
+      resultsEl.replaceChildren();
+      return;
+    }
+    const boundOrigin = connection.origin;
+    const boundInstallationId = connection.installationId;
+    projectSaveSearchTimer = setTimeout(() => {
+      projectSaveSearchTimer = null;
+      void sendToWorker<SearchResponse | null>({
+        type: "search",
+        query: q,
+        limit: 6,
+        kinds: ["project", "task"],
+        expectedOrigin: boundOrigin,
+        expectedInstallationId: boundInstallationId,
+      })
+        .catch(() => null)
+        .then((res) => {
+          if (seq !== projectSaveSearchSeq) return;
+          resultsEl.replaceChildren();
+          const items = (res?.results ?? []).filter(
+            (item) => item.kind === "project" || item.kind === "task",
+          );
+          if (items.length === 0) {
+            resultsEl.hidden = true;
+            return;
+          }
+          for (const item of items) {
+            const li = element("li");
+            const btn = element("button", {
+              className: "search-hit",
+              text: `${item.title} (${item.shortcode})`,
+            });
+            btn.type = "button";
+            btn.addEventListener("click", () => {
+              selectedProjectSaveTarget = {
+                kind: item.kind as "project" | "task",
+                shortcode: item.shortcode,
+                title: item.title,
+              };
+              for (const el of quickBox.querySelectorAll(".quick-chip")) {
+                el.classList.remove("selected");
+              }
+              resultsEl.hidden = true;
+              syncSaveBtn();
+            });
+            li.append(btn);
+            resultsEl.append(li);
+          }
+          resultsEl.hidden = false;
+        });
+    }, 180);
+  };
+
+  saveBtn.onclick = () => {
+    const target = selectedProjectSaveTarget;
+    if (!target) return;
+    saveBtn.disabled = true;
+    statusEl.hidden = false;
+    statusEl.classList.remove("problem");
+    statusEl.textContent = "Saving…";
+    const note = noteInput.value.trim();
+    const matchedProduct = info.context?.product?.shortcode;
+    void sendToWorker<
+      { ok: true; result: QuickActionResponse } | { ok: false; message: string }
+    >({
+      type: "quick-action",
+      action: {
+        action: "save_page_to_project",
+        target:
+          target.kind === "project"
+            ? { kind: "project", shortcode: target.shortcode }
+            : { kind: "task", shortcode: target.shortcode },
+        url: safeUrl,
+        title: (detected.title || displayDomain(safeUrl)).slice(0, 280),
+        ...(note ? { note } : {}),
+        ...(matchedProduct ? { productShortcode: matchedProduct } : {}),
+      },
+    })
+      .catch(() => null)
+      .then((res) => {
+        saveBtn.disabled = false;
+        statusEl.replaceChildren();
+        if (!res?.ok) {
+          statusEl.classList.add("problem");
+          statusEl.textContent = res?.message ?? "Could not save to Cubby.";
+          return;
+        }
+        statusEl.classList.remove("problem");
+        statusEl.append(
+          element("span", { text: res.result.summary }),
+          " ",
+          link(
+            new URL(res.result.entityUrl, connection.origin).href,
+            "Open ↗",
+            "order-link",
+          ),
+        );
+      });
+  };
 }
 
 function renderRecent(state: ExtensionState) {

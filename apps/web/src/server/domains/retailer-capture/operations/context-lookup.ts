@@ -29,7 +29,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 
-import { householdLocalDate } from "~/lib/household-date";
+import { householdLocalDate, plainDateDaysBetween } from "~/lib/household-date";
 import { runDecisionChoice } from "~/server/ai/decision-model";
 import { BROWSER_CONTEXT_MATCH_FEATURE } from "~/server/ai/policy/features";
 import type { Database } from "~/server/db";
@@ -38,7 +38,7 @@ import {
   externalSource,
 } from "~/server/db/external-identifier-tables";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { expense, mealRecipe, recipe } from "~/server/db/schema";
+import { entityLink, expense, mealRecipe, recipe } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { normalizeOrderKey } from "~/server/domains/purchase-money/repo/order-identity";
 import { loadVendorDomains } from "~/server/domains/purchase-money/repo/sibling-vendors";
@@ -53,8 +53,10 @@ import {
   meal,
   project,
   purchase,
+  task,
 } from "~/server/generated/entity-table-definitions.gen";
 import { product } from "~/server/generated/identity-storage-tables.gen";
+import { maintenanceHistory } from "~/server/domains/task/repo/maintenance";
 import { semanticProductCandidates } from "~/server/generic/embedding/service/semantic-search.service";
 
 import {
@@ -120,7 +122,7 @@ async function matchRecipe(
   ]);
   if (result.kind !== "matched") return null;
   const today = householdLocalDate();
-  const [[cooked], pantry] = await Promise.all([
+  const [[cooked], [recipeRow], pantry] = await Promise.all([
     repositoryQueries(db)
       .select({
         cookCount: sql<number>`count(DISTINCT ${meal.id})::int`,
@@ -136,6 +138,11 @@ async function matchRecipe(
           lte(meal.date, today),
         ),
       ),
+    repositoryQueries(db)
+      .select({ servings: recipe.servings })
+      .from(recipe)
+      .where(eq(recipe.id, result.recipe.id as never))
+      .limit(1),
     options?.getRecipePantry
       ? options.getRecipePantry(result.recipe.shortcode).catch(() => null)
       : Promise.resolve(null),
@@ -143,6 +150,8 @@ async function matchRecipe(
   return {
     shortcode: result.recipe.shortcode,
     title: result.recipe.title,
+    servings:
+      recipeRow?.servings && recipeRow.servings > 0 ? recipeRow.servings : null,
     cookCount: cooked?.cookCount ?? 0,
     lastCookedAt: cooked?.lastCookedAt ?? null,
     hasCover: result.recipe.hasCover,
@@ -394,7 +403,22 @@ async function hydrateProductMemory(
     isNull(purchase.deletedAt),
     memberOwnsPurchase(member),
   );
-  const [[history], [latest], stockRows] = await Promise.all([
+  const [
+    [productMeta],
+    [history],
+    [latest],
+    stockRows,
+    maintenanceTaskRows,
+    projectToolRows,
+  ] = await Promise.all([
+    q
+      .select({
+        kind: product.kind,
+        packageForm: product.packageForm,
+      })
+      .from(product)
+      .where(eq(product.id, productId as never))
+      .limit(1),
     q
       .select({
         purchaseCount: sql<number>`count(DISTINCT ${expense.purchaseId})::int`,
@@ -406,6 +430,9 @@ async function hydrateProductMemory(
       .select({
         date: expense.date,
         cost: expense.cost,
+        sourceCurrency: expense.sourceCurrency,
+        sourceCostMinor: expense.sourceCostMinor,
+        purchaseCurrency: purchase.sourceCurrency,
         productQuantity: expense.productQuantity,
         purchaseShortcode: purchase.shortcode,
       })
@@ -420,6 +447,7 @@ async function hydrateProductMemory(
         locationName: location.name,
         amountUnit: inventoryEntry.amountUnit,
         amountSum: sql<number>`sum(${inventoryEntry.amountValue})::double precision`,
+        lastCheckedAt: sql<Date | string | null>`max(coalesce(${inventoryEntry.verifiedAt}, ${inventoryEntry.updatedAt}))`,
       })
       .from(inventoryEntry)
       .innerJoin(location, eq(location.id, inventoryEntry.locationId))
@@ -438,6 +466,40 @@ async function hydrateProductMemory(
         asc(location.name),
         asc(inventoryEntry.amountUnit),
       ),
+    q
+      .select({
+        id: task.shortcode,
+        name: task.name,
+        status: task.status,
+        completedOn: task.completedOn,
+      })
+      .from(task)
+      .where(
+        and(
+          eq(task.subjectProductId, productId as never),
+          eq(task.status, "done"),
+          isNull(task.deletedAt),
+        ),
+      )
+      .limit(50),
+    q
+      .select({
+        projectShortcode: project.shortcode,
+        projectName: project.name,
+        projectStatus: project.status,
+      })
+      .from(entityLink)
+      .innerJoin(project, eq(project.id, entityLink.fromEntityId))
+      .where(
+        and(
+          eq(entityLink.kind, "projectTool"),
+          eq(entityLink.toEntityId, productId as never),
+          isNull(entityLink.deletedAt),
+          isNull(project.deletedAt),
+        ),
+      )
+      .orderBy(desc(project.updatedAt))
+      .limit(6),
   ]);
   const primary = stockRows[0] ?? null;
   const primaryUnits = primary
@@ -447,6 +509,23 @@ async function hydrateProductMemory(
   // Only report a numeric count alongside a location when that location holds
   // a single unit so incompatible units and other rooms are never merged.
   const singlePrimaryUnit = primaryUnits.length === 1 ? primaryUnits[0]! : null;
+  let latestStockDate: string | null = null;
+  for (const row of stockRows) {
+    if (!row.lastCheckedAt) continue;
+    const d =
+      row.lastCheckedAt instanceof Date
+        ? row.lastCheckedAt
+        : new Date(row.lastCheckedAt);
+    if (Number.isNaN(d.getTime())) continue;
+    const isoDay = d.toISOString().slice(0, 10);
+    if (!latestStockDate || isoDay > latestStockDate) {
+      latestStockDate = isoDay;
+    }
+  }
+  const today = householdLocalDate();
+  const stockStale =
+    stockRows.length > 0 &&
+    (!latestStockDate || plainDateDaysBetween(latestStockDate, today) > 60);
   const byLocation = new Map<
     string,
     { locationName: string; rows: typeof stockRows }
@@ -468,28 +547,64 @@ async function hydrateProductMemory(
       unit: single ? single.amountUnit : null,
     };
   });
-  const lastPrice =
-    latest?.cost === undefined || latest.cost === null
-      ? null
-      : Number(latest.cost) / 100;
+  const hasLatestPrice =
+    latest !== undefined &&
+    (latest.sourceCostMinor !== null || latest.cost !== null);
+  const lastPriceCurrency = hasLatestPrice
+    ? (latest.sourceCurrency ?? latest.purchaseCurrency ?? "USD")
+    : null;
+  const lastPrice = !hasLatestPrice
+    ? null
+    : latest.sourceCurrency && latest.sourceCostMinor !== null
+      ? Number(latest.sourceCostMinor) / 100
+      : latest.cost !== null
+        ? Number(latest.cost) / 100
+        : null;
+  const lastUnitQuantity =
+    latest?.productQuantity !== null &&
+    latest?.productQuantity !== undefined &&
+    latest.productQuantity > 0
+      ? latest.productQuantity
+      : null;
+  // Never fall back from an unknown quantity to the entire line total —
+  // unit price is only meaningful when quantity was explicitly recorded.
   const lastUnitPrice =
-    latest?.cost === undefined || latest.cost === null
-      ? null
-      : latest.productQuantity !== null &&
-          latest.productQuantity !== undefined &&
-          latest.productQuantity > 0
-        ? Math.round(Number(latest.cost) / latest.productQuantity) / 100
-        : latest.productQuantity === null ||
-            latest.productQuantity === undefined
-          ? Number(latest.cost) / 100
-          : null;
+    lastPrice !== null && lastUnitQuantity !== null
+      ? Math.round((lastPrice / lastUnitQuantity) * 100) / 100
+      : null;
+
+  const groupedMaintenance = maintenanceHistory(
+    maintenanceTaskRows.map((row) => ({
+      id: parseShortcodeFor("task", row.id),
+      name: row.name,
+      status: row.status,
+      completedOn: row.completedOn,
+      subjectProductId: found.shortcode,
+      subjectProductName: found.name,
+    })),
+  )
+    .map((group) => ({
+      name: group.name,
+      lastCompletedOn: group.completedDates.at(-1) ?? null,
+      completionCount: group.taskIds.length,
+      medianIntervalDays: group.medianIntervalDays,
+    }))
+    .sort((a, b) =>
+      (b.lastCompletedOn ?? "").localeCompare(a.lastCompletedOn ?? ""),
+    )
+    .slice(0, 6);
+
   return {
     shortcode: found.shortcode,
     name: found.name,
+    productKind: productMeta?.kind ?? null,
+    packageForm: productMeta?.packageForm ?? null,
     purchaseCount: history?.purchaseCount ?? 0,
     lastPurchasedAt: latest?.date ?? null,
     lastPrice,
+    lastPriceCurrency,
     lastUnitPrice,
+    lastUnitQuantity,
     lastPurchaseShortcode: latest?.purchaseShortcode
       ? parseShortcodeFor("purchase", latest.purchaseShortcode)
       : null,
@@ -497,9 +612,17 @@ async function hydrateProductMemory(
       ? Math.round(singlePrimaryUnit.amountSum * 100) / 100
       : null,
     stockUnit: singlePrimaryUnit ? singlePrimaryUnit.amountUnit : null,
+    stockUpdatedAt: latestStockDate,
+    stockStale,
     primaryLocation: primary?.locationName ?? null,
     otherLocationCount: Math.max(0, distinctLocations.size - 1),
     stockLocations,
+    maintenanceHistory: groupedMaintenance,
+    projectTools: projectToolRows.map((row) => ({
+      projectShortcode: parseShortcodeFor("project", row.projectShortcode),
+      projectName: row.projectName,
+      projectStatus: row.projectStatus,
+    })),
     hasCover: found.hasCover,
   };
 }
@@ -689,6 +812,7 @@ async function matchFuzzyRecipe(
       id: recipe.id,
       shortcode: recipe.shortcode,
       name: recipe.name,
+      servings: recipe.servings,
       hasCover: recipeHasDisplayableImageSql(sql.raw('"Recipe"."id"')),
     })
     .from(recipe)
@@ -752,6 +876,8 @@ async function matchFuzzyRecipe(
     return {
       shortcode: winnerShortcode,
       title: winner.name,
+      servings:
+        winner.servings && winner.servings > 0 ? winner.servings : null,
       cookCount: cooked?.cookCount ?? 0,
       lastCookedAt: cooked?.lastCookedAt ?? null,
       hasCover: Boolean(winner.hasCover),
