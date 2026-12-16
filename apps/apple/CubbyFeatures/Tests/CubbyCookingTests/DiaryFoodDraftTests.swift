@@ -20,6 +20,9 @@ struct DiaryFoodDraftTests {
                    "fat":\(unavailable),"partial":true}},
                  "intakeState":"logged","intakeIntent":null,"intakeSource":"explicit","nextTransitionAt":null,
                  "amount":{"value":100,"unit":"\(unit)"},"nutrients":{"kcal":80},
+                 "usda":{"food":{"fdcId":1234,"dataType":"branded_food","dataTypeLabel":"Branded",
+                   "description":"Example food"},"basis":{"value":100,"unit":"\(unit)"},
+                   "nutritionInfo":{"nutrientSummary":[],"nutrientsPer100":{}},"portionDescription":"Example named portion"},
                  "nutritionProvenance":{"source":"usda","detail":null,"usda":{
                    "fdcId":1234,"dataType":"branded_food","dataTypeLabel":"Branded","description":"Example food"}}}
                 """.utf8))
@@ -34,12 +37,35 @@ struct DiaryFoodDraftTests {
             #expect(entry["sourceKind"] == .string("usda"))
             #expect(entry["fdcId"] == .number(1234))
             #expect(entry["nutrients"] == nil)
+            #expect(entry["portionDescription"] == .string("Example named portion"))
             #expect(entry["amount"]?["unit"] == .string(unit))
         }
         #expect(copy["id"] == nil)
         #expect(copy["ledgerPartyId"] == .string("person-b"))
         #expect(edit["id"] == .string("original-entry"))
         #expect(edit["amount"]?["value"] == .number(125))
+    }
+
+    @Test func usdaPortionsKeepDistinctWeightsAlongsideAnExplicitServing() {
+        let portions: [(Double, String?, Double)] = [
+            (2, "thin slice", 27),
+            (1, "thick slice", 24),
+            (1, nil, 16),
+            (1, "slice", 15),
+            (1, "slice", 20),
+        ]
+        let mass = RecipeScaling.foodBasis(size: 30, unit: "g", portions: portions)
+        #expect(mass.unit == "g")
+        #expect(mass.serving == 30)
+        #expect(mass.options.map(\.label) == ["thick slice", "thin slice"])
+        #expect(mass.options.map(\.grams) == [24, 13.5])
+        if let thin = mass.options.last {
+            #expect(RecipeScaling.servingAmount(thin.grams, unit: mass.unit, count: 1.5) == 20.25)
+        }
+        let volume = RecipeScaling.foodBasis(size: 80, unit: "ml", portions: portions)
+        #expect(volume.unit == "ml")
+        #expect(volume.serving == 80)
+        #expect(volume.options.isEmpty)
     }
 
     @Test func amountLessRecentManualFoodKeepsNullAmountAndScalesForTheSecondPerson() throws {

@@ -200,7 +200,7 @@ struct RepeatMealDaySheet: View {
                         DiaryLogDraft(
                             id: "\(draft.id)|\(person.id)", name: draft.name, source: draft.source,
                             personID: person.id, amount: draft.amount, isEstimate: draft.isEstimate,
-                            fdcID: draft.fdcID)
+                            fdcID: draft.fdcID, portionDescription: draft.portionDescription)
                     }
             }
     }

@@ -4,7 +4,7 @@ import CubbyKit
 import SwiftUI
 
 enum FoodIdentityPresentation {
-    static func usdaBasis(_ raw: JSONValue) -> (unit: String, serving: Double?) {
+    static func usdaBasis(_ raw: JSONValue) -> RecipeScaling.FoodBasis {
         let label = raw["brandedFoodInfo"]?["serving"]
         return RecipeScaling.foodBasis(
             size: label?["serving_size"]?.doubleValue, unit: label?["serving_size_unit"]?.stringValue,
@@ -22,7 +22,7 @@ enum FoodIdentityPresentation {
     }
 
     static func usdaFacts(
-        _ raw: JSONValue, kcalPer100: Double?, resolved: (unit: String, serving: Double?)? = nil
+        _ raw: JSONValue, kcalPer100: Double?, resolved: RecipeScaling.FoodBasis? = nil
     ) -> [String] {
         let basis = resolved ?? usdaBasis(raw)
         let brand = raw["brandedFoodInfo"]
@@ -97,7 +97,8 @@ enum FoodIdentityPresentation {
             labelServingNutrients: labelNutrients?.objectValue?.compactMapValues(\.doubleValue),
             usdaPer100: labelNutrients?.objectValue == nil ? food.map(usdaNutrients) ?? [:] : [:],
             usdaUnit: resolved?.unit,
-            usdaServing: resolved?.serving)
+            usdaServing: resolved?.serving,
+            usdaPortions: resolved?.unit == "g" ? resolved?.options ?? [] : [])
     }
 
     static func packageServingWeight(_ raw: JSONValue) -> Double? {
@@ -200,6 +201,15 @@ struct CatalogFoodNutrition {
     var usdaPer100: [String: Double] = [:]
     var usdaUnit: String?
     var usdaServing: Double?
+
+    var usdaPortions: [RecipeScaling.FoodPortionOption] = []
+
+    var supportedServing: DiaryAmount? {
+        if usdaUnit == "ml", labelServingNutrients == nil, let usdaServing {
+            return .init(value: usdaServing, unit: "ml")
+        }
+        return servingWeight.map { .init(value: $0, unit: "g") }
+    }
 
     func preview(quantity: Double, unit: String, estimated: Bool) -> MacroRollup? {
         if let ingredientComparison {

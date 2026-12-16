@@ -218,7 +218,8 @@ extension NutritionDiaryModel {
                 id: key, name: value.name, source: .manual(nutrients: value.nutrients),
                 personID: value.ledgerPartyId,
                 amount: value.amount.map { DiaryAmount(value: $0.value, unit: $0.unit) },
-                isEstimate: value.isEstimate, fdcID: value.fdcId)
+                isEstimate: value.isEstimate, fdcID: value.fdcId, portionDescription: value.portionDescription
+            )
         default:
             return nil
         }
