@@ -196,9 +196,6 @@ export const BulkDiscardInventoryDialog: FC<
       description={`Writes one $0 ledger line per row — no vendor, no order — and takes the units off ${items.length === 1 ? "that shelf" : "each shelf"}.`}
       variant="destructive"
       renderItem={(item) => (
-        // Input FIRST, name after: the shell truncates whatever `renderItem`
-        // returns, so a control placed after a long product name is what gets
-        // clipped away.
         <span className="flex min-w-0 items-center gap-2">
           <Controller
             control={form.control}
@@ -212,10 +209,7 @@ export const BulkDiscardInventoryDialog: FC<
               />
             )}
           />
-          <span
-            className="min-w-0 truncate"
-            title={`${item.product.name} — ${item.location.name}`}
-          >
+          <span className="min-w-0 wrap-anywhere">
             {item.product.name}
             <span className="text-muted-foreground">
               {" "}

@@ -123,12 +123,16 @@ export const { definition, readSchemas } = defineEntityModel(
             id: "product",
             title: "Product",
             viewKey: "relation:product",
+            // The web summary already links this field.
+            surfaces: ["native"],
           },
           {
             kind: "records",
             id: "location",
             title: "Location",
             viewKey: "relation:location",
+            // The web summary already links this field.
+            surfaces: ["native"],
           },
         ],
         hero: {

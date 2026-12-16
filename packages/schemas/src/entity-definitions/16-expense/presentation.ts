@@ -26,6 +26,8 @@ export const expensePresentation = defineEntityPresentation({
         id: "product",
         title: "Product",
         viewKey: "relation:product",
+        // The web summary already links this field.
+        surfaces: ["native"],
       },
       {
         kind: "fields",

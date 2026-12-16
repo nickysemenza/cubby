@@ -32,7 +32,6 @@ import {
   NarrativeBlock,
   ReceiptLedger,
   type ReceiptLine,
-  type ReceiptStamp,
   type SummaryFigure,
   SummaryMasthead,
   type SummaryMetaItem,
@@ -398,21 +397,6 @@ const toMeta = (facts: readonly SummaryFact[]): SummaryMetaItem[] =>
     figure: fact.figure,
   }));
 
-/** The record's state as a quiet stamp on a receipt. */
-function stampOf(state: SummaryModel["recordState"]): ReceiptStamp | undefined {
-  if (!state) return undefined;
-  return {
-    label: state.option.label,
-    tone: state.failed
-      ? "destructive"
-      : state.stalled
-        ? "warning"
-        : state.phase === "finished"
-          ? "positive"
-          : "secondary",
-  };
-}
-
 /** The declared report and records cells, two to a row on a wide pane. */
 function SummaryReports({
   entity,
@@ -553,7 +537,7 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
   const masthead = (
     <SummaryMasthead
       eyebrow={eyebrow ? `${model.singular} · ${eyebrow}` : model.singular}
-      badges={layout === "receipt" ? null : badges}
+      badges={badges}
       meta={toMeta(model.meta)}
     />
   );
@@ -575,63 +559,64 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
   const body = (() => {
     switch (layout) {
       case "passport":
-        return (
-          <>
-            <div
-              className={
-                photos.length > 0
-                  ? "grid min-w-0 gap-6 md:grid-cols-[minmax(0,17rem)_minmax(0,1fr)]"
-                  : "grid min-w-0 gap-6"
-              }
-            >
-              <CompactPhotoGrid images={photos} />
-              <div className="flex min-w-0 flex-col gap-5">
-                {masthead}
-                {figures}
-                <KeyFacts model={model} title="Specifications" limit={10} />
-              </div>
-            </div>
-            {reports}
-            <SummaryNotes model={model} />
-            <SummaryAi model={model} />
-          </>
+      case "editorial":
+      case "receipt": {
+        // Reconciliation and settlement are independent. Keep both beside the
+        // amounts, even when the expense lines match an unpaid receipt.
+        const receipt = layout === "receipt";
+        const editorial = layout === "editorial";
+        const primaryFacts = model.facts.filter((fact) =>
+          receipt
+            ? fact.key === "spendingCategorySummary"
+            : editorial
+              ? model.dates.some((date) => date.key === fact.key)
+              : fact.key === "productId" || fact.key === "locationId",
         );
-      case "receipt":
+        const details = model.facts.filter(
+          (fact) => !primaryFacts.includes(fact),
+        );
         return (
           <>
             {masthead}
-            <div
-              className={
-                photos.length > 0
-                  ? "grid min-w-0 gap-6 md:grid-cols-[minmax(0,1fr)_minmax(0,14rem)]"
-                  : "grid min-w-0 gap-6"
-              }
-            >
-              <ReceiptLedger
-                title={model.singular}
-                lines={toLines(
-                  [...model.facts, ...model.figures.slice(4)].slice(0, 10),
-                )}
-                subtotals={restFacts.slice(0, 3).map((fact) => ({
-                  id: fact.key,
-                  label: fact.label,
-                  value: fact.value,
-                }))}
-                total={
-                  heroFact
-                    ? { label: heroFact.label, value: heroFact.value }
-                    : undefined
-                }
-                stamp={stampOf(model.recordState)}
-                className="max-w-xl"
-              />
-              <CompactPhotoGrid images={photos} />
+            <div className="@container">
+              <div className="flex min-w-0 flex-col gap-6 @2xl:flex-row @2xl:gap-8">
+                <div className="flex min-w-0 flex-col gap-4 empty:hidden has-[>div:only-child:empty]:hidden @2xl:flex-[1.2]">
+                  {figures}
+                  {primaryFacts.length ? (
+                    <ReceiptLedger
+                      variant="spec"
+                      lines={toLines(primaryFacts)}
+                    />
+                  ) : null}
+                  <SummaryReports
+                    entity={entity}
+                    id={record.id}
+                    model={model}
+                    columns={1}
+                  />
+                  <SummaryNotes
+                    model={model}
+                    dropCap={editorial && !model.ai}
+                  />
+                  <SummaryAi model={model} dropCap={editorial} />
+                </div>
+                <div className="flex min-w-0 flex-col gap-4 empty:hidden @2xl:flex-1">
+                  <KeyFacts
+                    model={{ ...model, facts: details }}
+                    title={
+                      layout === "passport"
+                        ? "Specifications"
+                        : `${model.singular} details`
+                    }
+                    limit={receipt ? 5 : 10}
+                  />
+                  <CompactPhotoGrid images={photos} />
+                </div>
+              </div>
             </div>
-            {reports}
-            <SummaryNotes model={model} />
-            <SummaryAi model={model} />
           </>
         );
+      }
       case "shelf":
         return (
           <>
@@ -684,18 +669,6 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
             <KeyFacts model={model} />
             <SummaryNotes model={model} />
             <SummaryAi model={model} />
-          </>
-        );
-      case "editorial":
-        return (
-          <>
-            {masthead}
-            {figures}
-            <SummaryAi model={model} dropCap />
-            <SummaryNotes model={model} dropCap={!model.ai} />
-            {reports}
-            <KeyFacts model={model} />
-            <CompactPhotoGrid images={photos} />
           </>
         );
       case "dossierBrief":

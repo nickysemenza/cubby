@@ -2,7 +2,6 @@ import { cn } from "cn";
 import { uniq } from "es-toolkit";
 import pluralize from "pluralize";
 import type { ReactNode } from "react";
-import { z } from "zod";
 
 import {
   ActionChip,
@@ -140,21 +139,12 @@ export function BulkActionDialog<T extends { id: string }>({
             >
               {itemEffect ? (
                 <div className="flex min-w-0 flex-col gap-x-3 sm:flex-row sm:items-baseline sm:justify-between">
-                  {/* The full name stays reachable on hover — a truncated
-                        name is often not enough to tell two rows apart. */}
-                  <span
-                    className="min-w-0 flex-1 truncate"
-                    title={
-                      z.string().safeParse(rendered).success
-                        ? z.string().parse(rendered)
-                        : undefined
-                    }
-                  >
+                  <span className="min-w-0 flex-1 wrap-anywhere">
                     {rendered}
                   </span>
                   {itemEffect.blocked ? (
                     <span
-                      className="min-w-0 truncate text-destructive sm:max-w-[55%]"
+                      className="min-w-0 wrap-anywhere text-destructive sm:max-w-[55%]"
                       title={itemEffect.blocked}
                     >
                       {itemEffect.blocked}
@@ -163,7 +153,7 @@ export function BulkActionDialog<T extends { id: string }>({
                     <span className="flex min-w-0 items-baseline gap-1 sm:max-w-[55%]">
                       {itemEffect.from !== undefined && (
                         <>
-                          <span className="min-w-0 truncate">
+                          <span className="min-w-0 wrap-anywhere">
                             {itemEffect.from}
                           </span>
                           <span aria-hidden="true" className="shrink-0">
@@ -173,7 +163,7 @@ export function BulkActionDialog<T extends { id: string }>({
                         </>
                       )}
                       {itemEffect.unchanged ? (
-                        <span className="min-w-0 truncate">
+                        <span className="min-w-0 wrap-anywhere">
                           {itemEffect.to}
                         </span>
                       ) : (

@@ -413,6 +413,16 @@ export function ProductLabelNutritionField({
   const sourcePath = `${field.key}.source`;
   const servingGrams = useWatch({ control: form.control, name: servingPath });
   const hasServing = servingGrams != null;
+  const formulation = useWatch({
+    control: form.control,
+    name: `${field.key}.formulation`,
+  });
+  const [labelOpen, setLabelOpen] = useState(hasServing);
+  const [formulaOpen, setFormulaOpen] = useState(
+    () =>
+      formulation != null &&
+      Object.values(formulation).some((value) => value != null && value !== ""),
+  );
   const inferredPath = `${field.key}.inferredZeroNutrients`;
   const inferredZeroNutrients = z
     .array(z.string())
@@ -429,7 +439,8 @@ export function ProductLabelNutritionField({
   return (
     <Disclosure
       summary={`Package label${hasServing ? "" : " (optional)"}`}
-      defaultOpen={form.getValues(servingPath) != null}
+      open={labelOpen || !!labelNutritionError}
+      onOpenChange={setLabelOpen}
     >
       <Stack gap="sm">
         <NullableNumericField
@@ -448,7 +459,11 @@ export function ProductLabelNutritionField({
               placeholder="e.g. Hero package label"
               nullable
             />
-            <Disclosure summary="Same formulation across packages">
+            <Disclosure
+              summary="Same formulation across packages"
+              open={formulaOpen || !!labelNutritionError}
+              onOpenChange={setFormulaOpen}
+            >
               <Stack gap="sm">
                 <Description>
                   Use the same manufacturer reference on confirmed matches, or
