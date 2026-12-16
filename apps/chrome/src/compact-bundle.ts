@@ -2866,7 +2866,7 @@ export function compactPageBundle(limits: {
         ...(ogCur && ogCur.length === 3 ? { currency: ogCur } : {}),
       };
     }
-    // Narrow buy-box DOM fallback for retailers without Product JSON-LD (e.g. Amazon /dp/).
+    // Narrow buy-box DOM fallback for product pages without structured Product JSON-LD.
     const parseDomPriceText = (
       rawText: string,
     ): { price?: number; currency?: string } | null => {

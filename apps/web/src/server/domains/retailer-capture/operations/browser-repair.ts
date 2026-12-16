@@ -3197,6 +3197,7 @@ type RunObservedProductLink = {
 
 type RunObservedPageEvidence = {
   obsKind: "order" | "order_list" | "product" | "recipe" | "pdf" | "page";
+  finalProductUrl: string | null;
   urls: Set<string>;
   productUrls: Set<string>;
   productLinks: RunObservedProductLink[];
@@ -3361,10 +3362,13 @@ async function collectRunObservedEvidence(
     addTo(urls, obs.finalUrl);
     addTo(pageUrls, obs.url);
     addTo(pageUrls, obs.finalUrl);
+    let finalProductUrl: string | null = null;
     if (obs.kind === "product") {
-      addTo(productUrls, row.url);
-      addTo(productUrls, obs.url);
-      addTo(productUrls, obs.finalUrl);
+      // Only trust the verified final product URL — never pre-redirect row.url
+      // or obs.url, which may be a receipt/order URL that redirected here.
+      finalProductUrl =
+        parseVerifiedBrowserUrl(obs.finalUrl)?.toString() ?? null;
+      if (finalProductUrl) productUrls.add(finalProductUrl);
     }
     for (const link of obs.links ?? []) {
       addTo(urls, link.href);
@@ -3418,6 +3422,7 @@ async function collectRunObservedEvidence(
     const corpusLower = corpusParts.join("\n").toLowerCase();
     pages.push({
       obsKind: obs.kind,
+      finalProductUrl,
       urls: pageUrls,
       productUrls,
       productLinks,
@@ -3683,10 +3688,13 @@ function tokenSetCorroboratesTitle(
   for (const tok of tokens) {
     if (tokenSet.has(tok)) hits++;
   }
-  const required = Math.min(
-    tokens.length,
-    Math.max(1, Math.ceil(tokens.length * 0.5)),
-  );
+  // Require all tokens on 1-2 word titles (so "Red Mug" never corroborates
+  // "Blue Mug" on the shared noun), and >= 75% (at least 2 tokens) on longer
+  // titles.
+  const required =
+    tokens.length <= 2
+      ? tokens.length
+      : Math.min(tokens.length, Math.max(2, Math.ceil(tokens.length * 0.75)));
   return hits >= required;
 }
 
@@ -3723,18 +3731,17 @@ function pageContainsIdentifier(
 
 /**
  * Checks whether an observed page associates `titles` with `identifier` at the
- * item level (either on a dedicated `"product"` page, on a single-principal
- * Purchase observation, or within the same receipt line/table-row segment).
+ * item level (either on a dedicated `"product"` page, or within the same
+ * receipt line/table-row segment — never page-wide on order/receipt/list pages).
  */
 function pageAssociatesIdentifierWithTitles(
   page: RunObservedPageEvidence,
   titles: readonly string[],
   kind: "gtin" | "sku",
   value: string,
-  singlePrincipalPurchase: boolean,
 ): boolean {
   if (
-    (page.obsKind === "product" || singlePrincipalPurchase) &&
+    page.obsKind === "product" &&
     titles.every((t) => pageCorroboratesExpenseTitle(page, t)) &&
     pageContainsIdentifier(page, kind, value)
   ) {
@@ -3749,17 +3756,18 @@ function pageAssociatesIdentifierWithTitles(
 
 /**
  * Checks whether an observed page associates `titles` with `productUrl`
- * (never accepting an order/receipt page URL itself as product evidence).
+ * (either via the verified final URL of a dedicated `"product"` observation, or
+ * via an explicit product link whose anchor label corroborates `titles`).
  */
 function pageAssociatesProductUrlWithTitles(
   page: RunObservedPageEvidence,
   titles: readonly string[],
   normalizedUrl: string,
-  singlePrincipalPurchase: boolean,
 ): boolean {
   if (!page.productUrls.has(normalizedUrl)) return false;
   if (
-    (page.obsKind === "product" || singlePrincipalPurchase) &&
+    page.obsKind === "product" &&
+    page.finalProductUrl === normalizedUrl &&
     titles.every((t) => pageCorroboratesExpenseTitle(page, t))
   ) {
     return true;
@@ -3787,11 +3795,9 @@ async function isVerifiedUniqueProductMatch(
     expenseTitle,
     existingShortcode,
     vendorId,
-    principalCount,
     evidence,
     observedEvidence,
   } = options;
-  const singlePrincipal = principalCount === 1;
   const identifiers: Array<{
     kind: "gtin" | "sku";
     value: string;
@@ -3826,8 +3832,8 @@ async function isVerifiedUniqueProductMatch(
 
   // Every proposal-supplied identifier or product URL must be associated with
   // the target expense item on a completed Run observation (dedicated product
-  // page, single-item Purchase, or same receipt line/row/product-link) — never
-  // cross-item page-wide matches or receipt URLs.
+  // page or same receipt line/row/product-link) — never cross-item page-wide
+  // matches or redirected receipt URLs.
   const hasEvidence = identifiers.length > 0 || Boolean(normalizedUrl);
   if (hasEvidence) {
     if (!observedEvidence || observedEvidence.pages.length === 0) {
@@ -3841,7 +3847,6 @@ async function isVerifiedUniqueProductMatch(
             [expenseTitle],
             id.kind,
             id.value,
-            singlePrincipal,
           ),
         )
       ) {
@@ -3851,12 +3856,7 @@ async function isVerifiedUniqueProductMatch(
     if (
       normalizedUrl &&
       !observedEvidence.pages.some((p) =>
-        pageAssociatesProductUrlWithTitles(
-          p,
-          [expenseTitle],
-          normalizedUrl,
-          singlePrincipal,
-        ),
+        pageAssociatesProductUrlWithTitles(p, [expenseTitle], normalizedUrl),
       )
     ) {
       return false;
@@ -3938,8 +3938,7 @@ function isObservedCreateProductEvidence(options: {
   >;
   observedEvidence?: RunObservedEvidence;
 }): boolean {
-  const { expenseTitle, principalCount, createProduct, observedEvidence } =
-    options;
+  const { expenseTitle, createProduct, observedEvidence } = options;
   if (!observedEvidence || observedEvidence.pages.length === 0) {
     return false;
   }
@@ -3952,12 +3951,11 @@ function isObservedCreateProductEvidence(options: {
   }
   // Require at least one concrete observed product identity signal (SKU or
   // product URL) associated with BOTH the expense title and new product name
-  // at the item level (dedicated product page, single-item Purchase, or same
-  // line/table-row/product-link — never receipt URLs or cross-item matches).
+  // at the item level (dedicated product page or same line/table-row/product-link
+  // — never redirected receipt URLs or cross-item matches).
   if (!sku && !normalizedUrl) {
     return false;
   }
-  const singlePrincipal = principalCount === 1;
   const titles = [expenseTitle, createProduct.name];
   if (sku) {
     if (isBareGtinValue(sku)) {
@@ -3965,13 +3963,7 @@ function isObservedCreateProductEvidence(options: {
     }
     if (
       !observedEvidence.pages.some((p) =>
-        pageAssociatesIdentifierWithTitles(
-          p,
-          titles,
-          "sku",
-          sku,
-          singlePrincipal,
-        ),
+        pageAssociatesIdentifierWithTitles(p, titles, "sku", sku),
       )
     ) {
       return false;
@@ -3980,12 +3972,7 @@ function isObservedCreateProductEvidence(options: {
   if (
     normalizedUrl &&
     !observedEvidence.pages.some((p) =>
-      pageAssociatesProductUrlWithTitles(
-        p,
-        titles,
-        normalizedUrl,
-        singlePrincipal,
-      ),
+      pageAssociatesProductUrlWithTitles(p, titles, normalizedUrl),
     )
   ) {
     return false;

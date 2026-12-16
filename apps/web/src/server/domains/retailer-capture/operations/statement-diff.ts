@@ -299,7 +299,16 @@ export function diffStatementTransactions(options: {
       const compatiblePending = available.filter(
         (c) => c.candidate.status === "pending" && !hasMerchantContradiction(c),
       );
-      if (compatiblePending.length > 0) {
+      const bestNonContradicting = available.find(
+        (c) => !hasMerchantContradiction(c),
+      );
+      const strongerPostedConflict = Boolean(
+        bestNonContradicting &&
+        bestNonContradicting.candidate.status !== "pending" &&
+        (!compatiblePending[0] ||
+          bestNonContradicting.score > compatiblePending[0].score),
+      );
+      if (compatiblePending.length > 0 && !strongerPostedConflict) {
         const bestPending = compatiblePending[0]!;
         const tiedPendingCount = compatiblePending.filter(
           (c) => Math.abs(bestPending.score - c.score) < 0.25,
@@ -435,16 +444,28 @@ export function diffStatementTransactions(options: {
     const compatiblePosted = available.filter(
       (c) => c.candidate.status !== "pending" && !hasMerchantContradiction(c),
     );
-    const best = compatiblePosted[0] ?? available[0]!;
+    const bestNonContradicting = available.find(
+      (c) => !hasMerchantContradiction(c),
+    );
+    const strongerPendingConflict = Boolean(
+      bestNonContradicting &&
+      bestNonContradicting.candidate.status === "pending" &&
+      (!compatiblePosted[0] ||
+        bestNonContradicting.score > compatiblePosted[0].score),
+    );
+    const best = strongerPendingConflict
+      ? bestNonContradicting!
+      : (compatiblePosted[0] ?? available[0]!);
     const tiedPostedCount =
-      compatiblePosted.length > 0
+      !strongerPendingConflict && compatiblePosted.length > 0
         ? compatiblePosted.filter((c) => Math.abs(best.score - c.score) < 0.25)
             .length
         : 0;
     const isTied = tiedPostedCount > 1 && tiedPostedCount > visibleSameCount;
 
     const merchantContradicts = hasMerchantContradiction(best);
-    const statusContradicts = best.candidate.status === "pending";
+    const statusContradicts =
+      strongerPendingConflict || best.candidate.status === "pending";
 
     if (isTied || merchantContradicts || statusContradicts) {
       const displayCandidates = isTied ? compatiblePosted : available;

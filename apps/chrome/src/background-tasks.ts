@@ -1741,6 +1741,7 @@ export async function buildSeedObservationForTab(
   connection: Connection,
   tabId: number,
   expectedUrl?: string | null,
+  expectedGrantId?: string | null,
 ): Promise<SeededTabObservation | null> {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (!tab?.url || tab.pendingUrl) return null;
@@ -1751,6 +1752,7 @@ export async function buildSeedObservationForTab(
     preState.connection?.refusedAt ||
     preState.connection?.signedOut ||
     !initiatingGrantId ||
+    (expectedGrantId && initiatingGrantId !== expectedGrantId) ||
     preState.paused ||
     isDenied(tab.url, preState)
   ) {

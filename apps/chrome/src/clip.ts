@@ -768,10 +768,14 @@ export async function clipTab(request: ClipRequest): Promise<ClipResult> {
     return request.connection
       ? failure("refused", "The Cubby connection changed.")
       : failure("unavailable", "Connect Cubby first.");
-  const initiatingGrantId =
-    request.expectedGrantId !== undefined
-      ? request.expectedGrantId
-      : ((await readState()).config?.config.grant.id ?? null);
+  const liveGrantId = (await readState()).config?.config.grant.id ?? null;
+  if (
+    request.expectedGrantId !== undefined &&
+    (!request.expectedGrantId || liveGrantId !== request.expectedGrantId)
+  ) {
+    return failure("refused", "The Cubby connection changed.");
+  }
+  const initiatingGrantId = request.expectedGrantId ?? liveGrantId;
   let bundle: PageBundle | null;
   try {
     bundle = await readBundle(request.tabId);

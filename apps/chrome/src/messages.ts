@@ -77,6 +77,8 @@ export type WorkerRequest =
       expectedPageUrl?: string;
       /** Raw live tab URL this action is bound to; checked before and after staging. */
       expectedTabUrl?: string;
+      /** Browser grant ID active when the user triggered the action. */
+      expectedGrantId?: string;
     }
   | { type: "detect"; tabId: number }
   | { type: "inspect-debug"; tabId: number }
@@ -96,28 +98,33 @@ export type WorkerRequest =
       focusPurchaseShortcodes?: string[];
       targetLabel: string;
       imageUrl?: string;
+      expectedGrantId?: string;
     }
   | { type: "run-status"; runShortcode: string }
   | {
       type: "run-decision";
       runShortcode: string;
       decision: RunDecisionRequest;
+      expectedGrantId?: string;
     }
   | {
       type: "run-intervention";
       runShortcode: string;
       intervention: RunInterventionRequest;
+      expectedGrantId?: string;
     }
   | {
       type: "run-undo";
       runShortcode: string;
       undo: RunUndoRequest;
+      expectedGrantId?: string;
     }
   | {
       type: "run-screenshot";
       runShortcode: string;
       tabId: number;
       note?: string;
+      expectedGrantId?: string;
     }
   | {
       type: "search";
@@ -128,8 +135,13 @@ export type WorkerRequest =
       >;
       expectedOrigin: string;
       expectedInstallationId: string;
+      expectedGrantId?: string;
     }
-  | { type: "quick-action"; action: QuickActionRequest }
+  | {
+      type: "quick-action";
+      action: QuickActionRequest;
+      expectedGrantId?: string;
+    }
   | {
       type: "statement-diff";
       tabId?: number;

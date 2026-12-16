@@ -417,4 +417,45 @@ describe("statement-diff", () => {
       new Set(out.matched.map((m) => m.matchedTransactionShortcode)),
     ).toEqual(new Set(["FTX-CF22", "FTX-CF33", "FTX-HW44"]));
   });
+
+  it("preserves a stronger opposite-status candidate conflict instead of silently matching a weaker compatible row", () => {
+    const out = diffStatementTransactions({
+      accountKind: "credit_card",
+      signMode: "auto",
+      rows: [
+        {
+          date: "2026-12-10",
+          description: "SYNTHETIC GROCER",
+          amount: 42.0,
+          pending: false,
+        },
+      ],
+      cubbyRows: [
+        cubbyRow({
+          id: "tx-exact-pending",
+          shortcode: "FTX-PD22",
+          amountMinor: 4200n,
+          transactionDate: "2026-12-10",
+          postedDate: null,
+          merchant: "Synthetic Grocer",
+          rawDescription: "SYNTHETIC GROCER",
+          status: "pending",
+        }),
+        cubbyRow({
+          id: "tx-weak-posted",
+          shortcode: "FTX-WK33",
+          amountMinor: 4200n,
+          transactionDate: "2026-12-05",
+          postedDate: "2026-12-05",
+          merchant: null,
+          rawDescription: null,
+          status: "posted",
+        }),
+      ],
+    });
+    expect(out.matched).toHaveLength(0);
+    expect(out.ambiguous).toHaveLength(1);
+    expect(out.ambiguous[0]?.note).toContain("pending");
+    expect(out.ambiguous[0]?.candidateShortcodes).toContain("FTX-PD22");
+  });
 });

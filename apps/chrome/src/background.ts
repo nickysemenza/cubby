@@ -1051,6 +1051,34 @@ function sanitizeInvestigateUrl(
   return bareUrl(parsed.href) ?? undefined;
 }
 
+async function resolvePopupGrant(
+  connection: Connection,
+  expectedGrantId?: string,
+): Promise<
+  | {
+      ok: true;
+      grantId: string;
+      state: Awaited<ReturnType<typeof readState>>;
+    }
+  | { ok: false; message: string }
+> {
+  const state = await readState();
+  const grantId = state.config?.config.grant.id ?? null;
+  if (
+    state.paused ||
+    !sameConnection(state.connection, connection) ||
+    state.connection?.refusedAt ||
+    state.connection?.signedOut ||
+    !grantId
+  ) {
+    return { ok: false, message: "Sign in to Cubby first." };
+  }
+  if (expectedGrantId && expectedGrantId !== grantId) {
+    return { ok: false, message: "Cubby account changed." };
+  }
+  return { ok: true, grantId, state };
+}
+
 async function startPopupInvestigate(request: {
   targetKind: "purchase" | "vendor_account" | "product";
   shortcode: string;
@@ -1060,15 +1088,16 @@ async function startPopupInvestigate(request: {
   focusPurchaseShortcodes?: string[];
   targetLabel: string;
   imageUrl?: string;
+  expectedGrantId?: string;
 }): Promise<
   { ok: true; run: InvestigateResponse } | { ok: false; message: string }
 > {
   const connection = await usableConnection();
   if (!connection) return { ok: false, message: "Sign in to Cubby first." };
-  const state = await readState();
-  const initiatingGrantId = state.config?.config.grant.id ?? null;
-  if (!initiatingGrantId)
-    return { ok: false, message: "Sign in to Cubby first." };
+  const bound = await resolvePopupGrant(connection, request.expectedGrantId);
+  if (!bound.ok) return bound;
+  const initiatingGrantId = bound.grantId;
+  const state = bound.state;
   const safeUrl = sanitizeInvestigateUrl(request.url, state, connection.origin);
   // Seed Pi's first observation directly from the active tab when fresh & clean
   // so investigations avoid reopening the page the member is already viewing.
@@ -1078,8 +1107,11 @@ async function startPopupInvestigate(request: {
           connection,
           request.tabId,
           safeUrl,
+          initiatingGrantId,
         ).catch(() => null)
       : null;
+  const postBound = await resolvePopupGrant(connection, initiatingGrantId);
+  if (!postBound.ok) return postBound;
   const body = {
     targetKind: request.targetKind,
     shortcode: request.shortcode,
@@ -1158,16 +1190,19 @@ async function readPopupRunStatus(
 async function decidePopupRunProposal(
   runShortcode: string,
   decision: RunDecisionRequest,
+  expectedGrantId?: string,
 ): Promise<
   { ok: true; result: RunDecisionResponse } | { ok: false; message: string }
 > {
   const connection = await usableConnection();
   if (!connection)
     return { ok: false, message: "Cubby is paused or disconnected." };
+  const bound = await resolvePopupGrant(connection, expectedGrantId);
+  if (!bound.ok) return bound;
   const res = await cubby<RunDecisionResponse>(
     connection,
     `runs/${encodeURIComponent(runShortcode)}/decision`,
-    { method: "POST", body: decision },
+    { method: "POST", body: decision, expectedGrantId: bound.grantId },
   ).catch(() => null);
   if (!res) return { ok: false, message: "Cubby unreachable." };
   if (res.revoked) return { ok: false, message: "Reconnect in Cubby." };
@@ -1183,16 +1218,19 @@ async function decidePopupRunProposal(
 async function respondPopupIntervention(
   runShortcode: string,
   intervention: RunInterventionRequest,
+  expectedGrantId?: string,
 ): Promise<
   { ok: true; result: RunInterventionResponse } | { ok: false; message: string }
 > {
   const connection = await usableConnection();
   if (!connection)
     return { ok: false, message: "Cubby is paused or disconnected." };
+  const bound = await resolvePopupGrant(connection, expectedGrantId);
+  if (!bound.ok) return bound;
   const res = await cubby<RunInterventionResponse>(
     connection,
     `runs/${encodeURIComponent(runShortcode)}/intervention`,
-    { method: "POST", body: intervention },
+    { method: "POST", body: intervention, expectedGrantId: bound.grantId },
   ).catch(() => null);
   if (!res) return { ok: false, message: "Cubby unreachable." };
   if (res.revoked) return { ok: false, message: "Reconnect in Cubby." };
@@ -1208,16 +1246,19 @@ async function respondPopupIntervention(
 async function undoPopupRunProposal(
   runShortcode: string,
   undo: RunUndoRequest,
+  expectedGrantId?: string,
 ): Promise<
   { ok: true; result: RunUndoResponse } | { ok: false; message: string }
 > {
   const connection = await usableConnection();
   if (!connection)
     return { ok: false, message: "Cubby is paused or disconnected." };
+  const bound = await resolvePopupGrant(connection, expectedGrantId);
+  if (!bound.ok) return bound;
   const res = await cubby<RunUndoResponse>(
     connection,
     `runs/${encodeURIComponent(runShortcode)}/undo`,
-    { method: "POST", body: undo },
+    { method: "POST", body: undo, expectedGrantId: bound.grantId },
   ).catch(() => null);
   if (!res) return { ok: false, message: "Cubby unreachable." };
   if (res.revoked) return { ok: false, message: "Reconnect in Cubby." };
@@ -1233,6 +1274,7 @@ async function attachPopupRunScreenshot(
   runShortcode: string,
   tabId: number,
   note?: string,
+  expectedGrantId?: string,
 ): Promise<
   { ok: true; result: RunScreenshotResponse } | { ok: false; message: string }
 > {
@@ -1242,7 +1284,10 @@ async function attachPopupRunScreenshot(
   if (typeof chrome.tabs.captureVisibleTab !== "function") {
     return { ok: false, message: "Screenshot capture is unavailable." };
   }
-  let state = await readState();
+  const initialBound = await resolvePopupGrant(connection, expectedGrantId);
+  if (!initialBound.ok) return initialBound;
+  const initiatingGrantId = initialBound.grantId;
+  let state = initialBound.state;
   if (!isConfigFresh(state.config)) {
     const synced = await refreshConfig();
     if (!synced) {
@@ -1251,7 +1296,12 @@ async function attachPopupRunScreenshot(
         message: "Could not refresh Cubby settings before capture.",
       };
     }
-    state = await readState();
+    const refreshedBound = await resolvePopupGrant(
+      connection,
+      initiatingGrantId,
+    );
+    if (!refreshedBound.ok) return refreshedBound;
+    state = refreshedBound.state;
   }
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (!tab?.active || !tab.url || tab.pendingUrl) {
@@ -1304,6 +1354,8 @@ async function attachPopupRunScreenshot(
     postState.connection?.origin !== connection.origin ||
     postState.connection?.installationId !== connection.installationId ||
     postState.connection?.refusedAt ||
+    postState.connection?.signedOut ||
+    postState.config?.config.grant.id !== initiatingGrantId ||
     isDenied(postTab.url, postState)
   ) {
     return {
@@ -1322,7 +1374,12 @@ async function attachPopupRunScreenshot(
   const res = await cubby<RunScreenshotResponse>(
     connection,
     `runs/${encodeURIComponent(runShortcode)}/screenshot`,
-    { method: "POST", body, timeout: 30_000 },
+    {
+      method: "POST",
+      body,
+      expectedGrantId: initiatingGrantId,
+      timeout: 30_000,
+    },
   ).catch(() => null);
   if (!res) return { ok: false, message: "Cubby unreachable." };
   if (res.revoked) return { ok: false, message: "Reconnect in Cubby." };
@@ -1342,14 +1399,18 @@ async function searchCubbyFromPopup(
   kinds?: Array<
     "product" | "recipe" | "project" | "task" | "location" | "purchase"
   >,
+  expectedGrantId?: string,
 ): Promise<SearchResponse | null> {
-  const { connection } = await readState();
+  const { connection, config } = await readState();
+  const grantId = config?.config.grant.id ?? null;
   if (
     !connection ||
     connection.refusedAt ||
     connection.signedOut ||
     connection.origin !== expectedOrigin ||
-    connection.installationId !== expectedInstallationId
+    connection.installationId !== expectedInstallationId ||
+    !grantId ||
+    (expectedGrantId && expectedGrantId !== grantId)
   )
     return null;
   const trimmed = query.trim();
@@ -1361,21 +1422,26 @@ async function searchCubbyFromPopup(
       limit,
       ...(kinds?.length ? { kinds } : {}),
     },
+    expectedGrantId: grantId,
   }).catch(() => null);
   return res?.ok ? res.body : null;
 }
 
 async function runPopupQuickAction(
   action: QuickActionRequest,
+  expectedGrantId?: string,
 ): Promise<
   { ok: true; result: QuickActionResponse } | { ok: false; message: string }
 > {
   const connection = await usableConnection();
   if (!connection)
     return { ok: false, message: "Cubby is paused or disconnected." };
+  const bound = await resolvePopupGrant(connection, expectedGrantId);
+  if (!bound.ok) return bound;
   const res = await cubby<QuickActionResponse>(connection, "quick-action", {
     method: "POST",
     body: action,
+    expectedGrantId: bound.grantId,
   }).catch(() => null);
   if (!res) return { ok: false, message: "Cubby unreachable." };
   if (res.revoked) return { ok: false, message: "Reconnect in Cubby." };
@@ -1426,7 +1492,9 @@ async function runPopupStatementDiff(request: {
   if (request.accountShortcode && request.tabId !== undefined) {
     const tab = await chrome.tabs.get(request.tabId).catch(() => null);
     if (
-      !tab?.url ||
+      !tab?.active ||
+      !tab.url ||
+      tab.pendingUrl ||
       (request.expectedUrl && tab.url !== request.expectedUrl) ||
       !isHttpsUrl(tab.url) ||
       onCubby(tab.url, connection.origin) ||
@@ -1454,7 +1522,7 @@ async function runPopupStatementDiff(request: {
       };
     }
     const postTab = await chrome.tabs.get(request.tabId).catch(() => null);
-    if (!postTab?.url || postTab.url !== sourceTabUrl) {
+    if (!postTab?.active || !postTab.url || postTab.url !== sourceTabUrl) {
       return {
         ok: false,
         message: "Page navigated during extraction; nothing was sent.",
@@ -1521,6 +1589,9 @@ async function handle(
           ...(request.expectedPageUrl
             ? { expectedPageUrl: request.expectedPageUrl }
             : {}),
+          ...(request.expectedGrantId
+            ? { expectedGrantId: request.expectedGrantId }
+            : {}),
           ...(request.expectedTabUrl
             ? {
                 stillValid: async () => {
@@ -1551,19 +1622,29 @@ async function handle(
     case "run-status":
       return readPopupRunStatus(request.runShortcode);
     case "run-decision":
-      return decidePopupRunProposal(request.runShortcode, request.decision);
+      return decidePopupRunProposal(
+        request.runShortcode,
+        request.decision,
+        request.expectedGrantId,
+      );
     case "run-intervention":
       return respondPopupIntervention(
         request.runShortcode,
         request.intervention,
+        request.expectedGrantId,
       );
     case "run-undo":
-      return undoPopupRunProposal(request.runShortcode, request.undo);
+      return undoPopupRunProposal(
+        request.runShortcode,
+        request.undo,
+        request.expectedGrantId,
+      );
     case "run-screenshot":
       return attachPopupRunScreenshot(
         request.runShortcode,
         request.tabId,
         request.note,
+        request.expectedGrantId,
       );
     case "search":
       return searchCubbyFromPopup(
@@ -1572,9 +1653,10 @@ async function handle(
         request.expectedInstallationId,
         request.limit,
         request.kinds,
+        request.expectedGrantId,
       );
     case "quick-action":
-      return runPopupQuickAction(request.action);
+      return runPopupQuickAction(request.action, request.expectedGrantId);
     case "statement-diff":
       return runPopupStatementDiff(request);
     case "open-url-tab": {

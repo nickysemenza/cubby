@@ -272,6 +272,7 @@ type PageInfo = {
   tab: chrome.tabs.Tab;
   url: string;
   connKey: string | null;
+  grantId: string | null;
   denied: boolean;
   detected: Detected | null;
   context: PageContext | null;
@@ -406,10 +407,8 @@ async function loadPage(
   }
   const denied = isDenied(url, state);
   const rev = ++pageRevision;
-  const connKey = connectionKeyOf(
-    connection,
-    state.config?.config.grant.id ?? null,
-  );
+  const grantId = state.config?.config.grant.id ?? null;
+  const connKey = connectionKeyOf(connection, grantId);
   const knownOffline =
     mode === "known_only"
       ? await isKnownUrlOffline(state.config?.config, url)
@@ -420,6 +419,7 @@ async function loadPage(
     tab,
     url,
     connKey,
+    grantId,
     denied,
     detected: null,
     context: null,
@@ -800,8 +800,10 @@ async function render() {
   connectionDot.classList.toggle("on", liveReady);
   connectionDot.classList.toggle("warn", usable && state.paused);
   const usableConn = usable && config ? connection : null;
-  const currentConnKey = connectionKeyOf(usableConn, config?.grant.id ?? null);
+  const currentGrantId = usableConn ? (config?.grant.id ?? null) : null;
+  const currentConnKey = connectionKeyOf(usableConn, currentGrantId);
   activeSearchConnection = usableConn;
+  activeSearchGrantId = currentGrantId;
   if (currentConnKey !== lastSearchConnectionKey) {
     resetMemberCachesOnConnectionChange(currentConnKey);
   }
@@ -826,7 +828,12 @@ async function render() {
   renderActiveRun(state, session);
   renderCurrent(state);
   byId("statement-toggle-row").hidden =
-    !usable || !config || state.paused || !page || page.denied;
+    !usable ||
+    !config ||
+    state.paused ||
+    !page ||
+    page.denied ||
+    page.contextState === "deferred";
   renderDebugDrawer(state);
   renderRecent(state);
   renderUpdater();
@@ -1005,6 +1012,7 @@ function triggerRunUndo(
   >({
     type: "run-undo",
     runShortcode,
+    ...(activeSearchGrantId ? { expectedGrantId: activeSearchGrantId } : {}),
     undo: {
       proposalId,
       ...(actionIds?.length ? { actionIds } : {}),
@@ -1070,6 +1078,7 @@ function triggerRunDecision(
   >({
     type: "run-decision",
     runShortcode,
+    ...(activeSearchGrantId ? { expectedGrantId: activeSearchGrantId } : {}),
     decision: {
       proposalId,
       decision,
@@ -1161,6 +1170,7 @@ function buildRunInterventionBox(
     >({
       type: "run-intervention",
       runShortcode,
+      ...(activeSearchGrantId ? { expectedGrantId: activeSearchGrantId } : {}),
       intervention: {
         interventionId: iv.interventionId,
         taskId: iv.taskId,
@@ -1553,6 +1563,9 @@ function buildRunActionBar(options: {
         type: "run-screenshot",
         runShortcode: run.runShortcode,
         tabId,
+        ...(activeSearchGrantId
+          ? { expectedGrantId: activeSearchGrantId }
+          : {}),
       })
         .catch(() => null)
         .then((res) => {
@@ -2330,6 +2343,7 @@ function launchInvestigate(options: {
       ? { focusPurchaseShortcodes: options.focusPurchaseShortcodes }
       : {}),
     targetLabel: options.targetLabel,
+    ...(options.info.grantId ? { expectedGrantId: options.info.grantId } : {}),
   })
     .catch(() => null)
     .then(async (res) => {
@@ -2393,6 +2407,7 @@ function runDirectClip(options: {
       ? { expectedPageUrl: options.info.detected.pageUrl }
       : {}),
     expectedTabUrl: options.info.url,
+    ...(options.info.grantId ? { expectedGrantId: options.info.grantId } : {}),
   })
     .catch(() => null)
     .then(async (outcome) => {
@@ -3293,6 +3308,7 @@ function renderRecipeMemory(
       { ok: true; result: QuickActionResponse } | { ok: false; message: string }
     >({
       type: "quick-action",
+      ...(info.grantId ? { expectedGrantId: info.grantId } : {}),
       action: {
         action: "add_recipe_to_meal",
         recipeShortcode: recipe.shortcode,
@@ -3699,6 +3715,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
       destination,
       ...(destination === "order" ? { intent: "save" as const } : {}),
       targets,
+      ...(info.grantId ? { expectedGrantId: info.grantId } : {}),
     }).then((outcome) => {
       save.disabled = false;
       clipResult.replaceChildren();
@@ -3730,12 +3747,16 @@ function renderCurrent(state: ExtensionState) {
   result.textContent = "";
   result.classList.remove("problem");
   if (!connection || connection.refusedAt || !config || !page) {
+    projectSaveContext = null;
+    statementContext = null;
     section.hidden = true;
     return;
   }
   section.hidden = false;
   const info = page;
   if (info.denied || state.paused) {
+    projectSaveContext = null;
+    statementContext = null;
     byId("page-header").hidden = true;
     byId("context-loading").hidden = true;
     byId("memory").hidden = true;
@@ -3749,6 +3770,8 @@ function renderCurrent(state: ExtensionState) {
     return;
   }
   if (info.contextState === "deferred") {
+    projectSaveContext = null;
+    statementContext = null;
     byId("page-header").hidden = true;
     byId("context-loading").hidden = true;
     byId("memory").hidden = true;
@@ -3830,6 +3853,7 @@ let projectSaveContext: {
   origin: string;
   installationId: string;
   connKey: string | null;
+  grantId: string | null;
   url: string;
   safeUrl: string;
   title: string;
@@ -3868,6 +3892,7 @@ function wireProjectSaveListenersOnce() {
         kinds: ["project", "task"],
         expectedOrigin: ctx.origin,
         expectedInstallationId: ctx.installationId,
+        ...(ctx.grantId ? { expectedGrantId: ctx.grantId } : {}),
       })
         .catch(() => null)
         .then((res) => {
@@ -3923,6 +3948,7 @@ function wireProjectSaveListenersOnce() {
       { ok: true; result: QuickActionResponse } | { ok: false; message: string }
     >({
       type: "quick-action",
+      ...(ctx.grantId ? { expectedGrantId: ctx.grantId } : {}),
       action: {
         action: "save_page_to_project",
         target:
@@ -3995,6 +4021,7 @@ function renderProjectSaveDrawer(state: ExtensionState, info: PageInfo) {
     origin: connection.origin,
     installationId: connection.installationId,
     connKey: info.connKey,
+    grantId: info.grantId,
     url: info.url,
     safeUrl,
     title: (detected.title || displayDomain(safeUrl)).slice(0, 280),
@@ -4431,6 +4458,7 @@ let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let searchSeq = 0;
 let lastSearchConnectionKey: string | null = null;
 let activeSearchConnection: ExtensionState["connection"] = null;
+let activeSearchGrantId: string | null = null;
 
 function connectionKeyOf(
   connection: ExtensionState["connection"],
@@ -4458,8 +4486,9 @@ searchInput.addEventListener("input", () => {
   }
   const query = searchInput.value.trim();
   const initiatingConn = activeSearchConnection;
-  const initiatingKey = connectionKeyOf(initiatingConn);
-  if (!query || !initiatingConn || !initiatingKey) {
+  const initiatingGrantId = activeSearchGrantId;
+  const initiatingKey = connectionKeyOf(initiatingConn, initiatingGrantId);
+  if (!query || !initiatingConn || !initiatingKey || !initiatingGrantId) {
     searchSeq++;
     searchResults.hidden = true;
     searchResults.replaceChildren();
@@ -4473,7 +4502,10 @@ searchInput.addEventListener("input", () => {
       const state = await readState();
       if (
         seq !== searchSeq ||
-        connectionKeyOf(state.connection) !== initiatingKey
+        connectionKeyOf(
+          state.connection,
+          state.config?.config.grant.id ?? null,
+        ) !== initiatingKey
       ) {
         return;
       }
@@ -4484,12 +4516,16 @@ searchInput.addEventListener("input", () => {
         limit: 8,
         expectedOrigin: initiatingConn.origin,
         expectedInstallationId: initiatingConn.installationId,
+        expectedGrantId: initiatingGrantId,
       }).catch(() => null);
       if (seq !== searchSeq) return;
       const freshState = await readState();
       if (
         seq !== searchSeq ||
-        connectionKeyOf(freshState.connection) !== initiatingKey
+        connectionKeyOf(
+          freshState.connection,
+          freshState.config?.config.grant.id ?? null,
+        ) !== initiatingKey
       ) {
         return;
       }
@@ -4679,11 +4715,19 @@ byId("updater-reset").addEventListener("click", () => {
 });
 
 byId("statement-manual-toggle").addEventListener("click", () => {
-  if (!page || page.denied) return;
-  statementManualOverrideUrl = page.url;
+  if (!page || page.denied || page.contextState === "deferred") return;
+  const targetUrl = page.url;
+  statementManualOverrideUrl = targetUrl;
   const drawer = byId<HTMLDetailsElement>("statement-diff-drawer");
   void render().then(() => {
-    drawer.hidden = false;
+    if (
+      drawer.hidden ||
+      !statementContext ||
+      statementContext.url !== targetUrl ||
+      page?.url !== targetUrl
+    ) {
+      return;
+    }
     drawer.open = true;
     drawer.scrollIntoView({ behavior: "smooth", block: "nearest" });
   });
