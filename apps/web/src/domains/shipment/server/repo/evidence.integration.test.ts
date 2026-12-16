@@ -16,6 +16,8 @@ import { describe, expect, it } from "vite-plus/test";
 import { productionOrderMailContentStorage } from "~/domains/mail/server/repo/order-mail-content-storage";
 import {
   memberImportWorld,
+  memberImport,
+  mailSource,
   retainedMailFixture,
 } from "~/domains/purchase-import/server/operations/order-import.fixtures";
 import { readKeyedOrderTargets } from "~/domains/purchase-money/server/repo/order-purchase-review";
@@ -503,6 +505,15 @@ describe("Shipment retained evidence", () => {
   });
 
   it.each([
+    ["Orders <orders@store.example>", "Your order shipped", true],
+    ["member@store.example", "Your order shipped", true],
+    ["orders@store.example", "Carrier update", false],
+    ["orders@store.example", "Your shipping label is ready", false],
+    ["learned@store.example", "No accepted receipt", false],
+    ["learned@store.example", "Accepted receipt", true],
+    ["orders@store.example", "Competing receipt", false],
+    ["orders@store.example", "Different tracking number", false],
+    ["excluded@store.example", "Your order shipped", false],
     ['"Store" <shipment-tracking@amazon.com>', "Items shipped", true],
     [
       "track@packagetrackr.com",
@@ -518,7 +529,57 @@ describe("Shipment retained evidence", () => {
       const merchant = await insertWithShortcode(ctx.db, "vendor", {
         name: "Synthetic Store",
         website: "https://amazon.com",
+        orderEmailSenders: [
+          "orders@store.example",
+          "member@store.example",
+          "learned@store.example",
+          "excluded@store.example",
+        ],
+        orderEmailSenderPolicies: {
+          "orders@store.example": "confirmed",
+          "learned@store.example": "learned",
+          "excluded@store.example": "excluded",
+        },
       });
+      if (subject === "Accepted receipt" || subject === "Competing receipt") {
+        const receipt = await retainedMailFixture(ctx.db, {
+          ledgerPartyId: world.party.id,
+          messageId: "earlier-receipt",
+          sender,
+          checksum: await sha256Hex("earlier-receipt"),
+        });
+        const seller = subject === "Accepted receipt" ? merchant : world.vendor;
+        await memberImport(ctx.db, ctx.actor, {
+          key: "earlier-receipt",
+          orders: [
+            {
+              stableOrderId: "earlier-receipt",
+              vendorId: parseShortcodeFor("vendor", seller.shortcode),
+              source: mailSource(receipt),
+              extraction: {
+                status: "ready",
+                candidate: {
+                  orderId: "PREVIOUS-123",
+                  orderedAt: "2026-01-01T12:00:00Z",
+                  merchant: seller.name,
+                  currency: "USD",
+                  printedGrandTotal: 10,
+                  lines: [
+                    {
+                      title: "Synthetic item",
+                      amount: 10,
+                      quantity: 1,
+                      lineKind: "principal",
+                    },
+                  ],
+                  payments: [],
+                  allShipmentsDelivered: true,
+                },
+              },
+            },
+          ],
+        });
+      }
       const messageId = "synthetic-multi-order";
       const checksum = await sha256Hex(messageId);
       await retainedMailFixture(ctx.db, {
@@ -528,7 +589,9 @@ describe("Shipment retained evidence", () => {
         subject,
         checksum,
         bodyText:
-          "Orders 000-0000001-0000001 and 000-0000002-0000002 shipped. Tracking EXAMPLE-MULTI.",
+          subject === "Different tracking number"
+            ? "Tracking OTHER-PACKAGE."
+            : "Orders 000-0000001-0000001 and 000-0000002-0000002 shipped. Tracking EXAMPLE-MULTI.",
       });
       const [message] = await getDb(ctx.db)
         .select()
@@ -547,6 +610,8 @@ describe("Shipment retained evidence", () => {
         },
         ctx.actor,
       );
+      if (subject === "Carrier update")
+        await setCarrierFixture(result.shipmentIds[0]!, merchant.id);
       const read = await shipmentScaffold.get(ctx.db, result.shipmentIds, [
         "id",
         "vendorId",
@@ -588,7 +653,7 @@ describe("Shipment retained evidence", () => {
           vendorId: match ? merchant.shortcode : null,
           vendorName: match ? merchant.name : null,
           purchaseId: null,
-          carrierId: null,
+          carrierId: subject === "Carrier update" ? merchant.shortcode : null,
         },
       ]);
     },
