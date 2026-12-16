@@ -3251,6 +3251,7 @@ function extractDigitGroupSpans(text: string): Set<string> {
       i++;
       continue;
     }
+    const startIdx = i;
     let digits = "";
     let j = i;
     while (j < text.length) {
@@ -3269,7 +3270,10 @@ function extractDigitGroupSpans(text: string): Set<string> {
         break;
       }
     }
-    if (digits.length >= 8 && digits.length <= 14) {
+    const beforeOk =
+      startIdx === 0 || !isAsciiAlnum(text.charCodeAt(startIdx - 1));
+    const afterOk = j === text.length || !isAsciiAlnum(text.charCodeAt(j));
+    if (beforeOk && afterOk && digits.length >= 8 && digits.length <= 14) {
       spans.add(digits);
     }
     i = j;
@@ -3816,6 +3820,17 @@ function isObservedCreateProductEvidence(options: {
     return false;
   }
   const sku = createProduct.sku?.trim();
+  const normalizedUrl = createProduct.productUrl
+    ? parseVerifiedBrowserUrl(createProduct.productUrl)?.toString()
+    : undefined;
+  if (createProduct.productUrl && !normalizedUrl) {
+    return false;
+  }
+  // Require at least one concrete observed product identity signal (SKU or
+  // product URL) so multi-item receipts cannot auto-create/link mismatched rows.
+  if (!sku && !normalizedUrl) {
+    return false;
+  }
   if (sku) {
     if (isBareGtinValue(sku)) {
       return false;
@@ -3826,16 +3841,11 @@ function isObservedCreateProductEvidence(options: {
       return false;
     }
   }
-  if (createProduct.productUrl) {
-    const normalizedUrl = parseVerifiedBrowserUrl(
-      createProduct.productUrl,
-    )?.toString();
-    if (
-      !normalizedUrl ||
-      !corroboratingPages.some((p) => p.urls.has(normalizedUrl))
-    ) {
-      return false;
-    }
+  if (
+    normalizedUrl &&
+    !corroboratingPages.some((p) => p.urls.has(normalizedUrl))
+  ) {
+    return false;
   }
   return true;
 }

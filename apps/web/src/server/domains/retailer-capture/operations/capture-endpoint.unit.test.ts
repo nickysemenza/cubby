@@ -513,4 +513,75 @@ describe("the extension's own key", () => {
       memberName: "Synthetic member",
     });
   });
+
+  it("allows Chrome MV3 privileged extension GETs without Origin while blocking navigate/cross-site/POST without Origin", async () => {
+    const { handlers } = harness();
+    const mv3Get = await read(
+      await handlers.config.GET({
+        request: new Request(`${ORIGIN}/api/capture/config`, {
+          headers: {
+            cookie: "cubby-session=valid",
+            [BROWSER_INSTANCE_HEADER]: INSTANCE_ID,
+            "sec-fetch-site": "none",
+            "sec-fetch-mode": "cors",
+          },
+        }),
+        params: {},
+      }),
+    );
+    expect(mv3Get.status).toBe(200);
+
+    const navigateGet = await read(
+      await handlers.config.GET({
+        request: new Request(`${ORIGIN}/api/capture/config`, {
+          headers: {
+            cookie: "cubby-session=valid",
+            [BROWSER_INSTANCE_HEADER]: INSTANCE_ID,
+            "sec-fetch-site": "none",
+            "sec-fetch-mode": "navigate",
+          },
+        }),
+        params: {},
+      }),
+    );
+    expect(navigateGet.status).toBe(403);
+    expect(navigateGet.body).toMatchObject({ error: "origin_forbidden" });
+
+    const crossSiteGet = await read(
+      await handlers.config.GET({
+        request: new Request(`${ORIGIN}/api/capture/config`, {
+          headers: {
+            cookie: "cubby-session=valid",
+            [BROWSER_INSTANCE_HEADER]: INSTANCE_ID,
+            "sec-fetch-site": "cross-site",
+            "sec-fetch-mode": "cors",
+          },
+        }),
+        params: {},
+      }),
+    );
+    expect(crossSiteGet.status).toBe(403);
+
+    const noOriginPost = await read(
+      await handlers.heartbeat.POST({
+        request: new Request(`${ORIGIN}/api/capture/heartbeat`, {
+          method: "POST",
+          headers: {
+            cookie: "cubby-session=valid",
+            [BROWSER_INSTANCE_HEADER]: INSTANCE_ID,
+            "sec-fetch-site": "none",
+            "sec-fetch-mode": "cors",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            extensionVersion: "1.0.0",
+            grantedOrigins: [],
+          }),
+        }),
+        params: {},
+      }),
+    );
+    expect(noOriginPost.status).toBe(403);
+    expect(noOriginPost.body).toMatchObject({ error: "origin_forbidden" });
+  });
 });

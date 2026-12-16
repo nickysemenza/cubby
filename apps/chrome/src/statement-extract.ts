@@ -329,6 +329,52 @@ export function extractVisibleStatementRows(): ExtractedStatementRow[] {
     return { core, digits, masks, isMasked, isNumericOrMasked, isIdCode };
   };
 
+  const isGroupSeparator = (tok: string): boolean =>
+    tok === "-" || tok === "–" || tok === "—" || tok === "/";
+
+  const isLabelConnector = (tok: string): boolean => {
+    if (tok === "#" || tok === ":" || isGroupSeparator(tok)) return true;
+    const core = trimPunct(tok).toLowerCase();
+    return core === "no" || core === "id" || core === "number";
+  };
+
+  const advanceNumericRun = (
+    tokens: readonly string[],
+    startIndex: number,
+  ): {
+    endIndex: number;
+    numericTokens: number;
+    totalDigits: number;
+    sawMask: boolean;
+  } => {
+    let j = startIndex;
+    let numericTokens = 0;
+    let totalDigits = 0;
+    let sawMask = false;
+    while (j < tokens.length) {
+      const tok = tokens[j]!;
+      const s = tokenStats(tok);
+      if (s.isNumericOrMasked) {
+        numericTokens++;
+        totalDigits += s.digits;
+        if (s.isMasked) sawMask = true;
+        j++;
+        continue;
+      }
+      if (
+        numericTokens > 0 &&
+        isGroupSeparator(tok) &&
+        j + 1 < tokens.length &&
+        tokenStats(tokens[j + 1]!).isNumericOrMasked
+      ) {
+        j++;
+        continue;
+      }
+      break;
+    }
+    return { endIndex: j, numericTokens, totalDigits, sawMask };
+  };
+
   const scrubSensitiveTokens = (input: string): string => {
     const tokens = input
       .split(/\s+/u)
@@ -340,42 +386,28 @@ export function extractVisibleStatementRows(): ExtractedStatementRow[] {
       const tok = tokens[i]!;
       const lowerCore = trimPunct(tok).toLowerCase();
 
-      // Scrub "ending in 1234" / "ending in XXXX 1234".
+      // Scrub "ending in 1234" / "ending in XXXX - 1234".
       if (
         lowerCore === "ending" &&
         i + 2 < tokens.length &&
         trimPunct(tokens[i + 1]!).toLowerCase() === "in" &&
         tokenStats(tokens[i + 2]!).isNumericOrMasked
       ) {
-        i += 2;
-        while (i < tokens.length && tokenStats(tokens[i]!).isNumericOrMasked) {
-          i++;
-        }
+        i = advanceNumericRun(tokens, i + 2).endIndex;
         continue;
       }
 
       // Scrub explicit labels (account/card/ref/trace/routing/check/etc.) + IDs.
       if (SENSITIVE_LABELS.has(lowerCore)) {
         let j = i + 1;
-        while (
-          j < tokens.length &&
-          ["#", "no", "id", "number"].includes(
-            trimPunct(tokens[j]!).toLowerCase(),
-          )
-        ) {
+        while (j < tokens.length && isLabelConnector(tokens[j]!)) {
           j++;
         }
         if (j < tokens.length) {
           const nextStats = tokenStats(tokens[j]!);
           if (nextStats.isIdCode || nextStats.isNumericOrMasked) {
-            j++;
-            while (
-              j < tokens.length &&
-              tokenStats(tokens[j]!).isNumericOrMasked
-            ) {
-              j++;
-            }
-            i = j;
+            const run = advanceNumericRun(tokens, j);
+            i = run.endIndex > j ? run.endIndex : j + 1;
             continue;
           }
         }
@@ -388,20 +420,11 @@ export function extractVisibleStatementRows(): ExtractedStatementRow[] {
         continue;
       }
 
-      // Scrub grouped digit/mask runs (e.g. "123 456 789", "XXXX 12 34", "12 34 56").
+      // Scrub grouped digit/mask runs (e.g. "123 456 789", "123 - 456 - 789", "XXXX 12 34").
       if (stats.isNumericOrMasked) {
-        let j = i;
-        let totalDigits = 0;
-        let sawMask = false;
-        while (j < tokens.length) {
-          const s = tokenStats(tokens[j]!);
-          if (!s.isNumericOrMasked) break;
-          totalDigits += s.digits;
-          if (s.isMasked) sawMask = true;
-          j++;
-        }
-        if (j - i >= 2 && (totalDigits >= 6 || sawMask)) {
-          i = j;
+        const run = advanceNumericRun(tokens, i);
+        if (run.numericTokens >= 2 && (run.totalDigits >= 6 || run.sawMask)) {
+          i = run.endIndex;
           continue;
         }
       }

@@ -509,6 +509,12 @@ async function loadContext(info: PageInfo, rev = pageRevision) {
   ) {
     return;
   }
+  if (info.tab.id !== undefined) {
+    const postTab = await chrome.tabs.get(info.tab.id).catch(() => null);
+    if (rev !== pageRevision || !postTab?.url || postTab.url !== info.url) {
+      return;
+    }
+  }
   if (response?.ok) {
     info.context = response.body;
     info.contextState = hasContextMatch(response.body)
@@ -636,6 +642,8 @@ function resetMemberCachesOnConnectionChange(currentConnKey: string | null) {
   lastSearchConnectionKey = currentConnKey;
   clearSearch();
   ++projectSaveSearchSeq;
+  ++projectSaveSubmitSeq;
+  ++actionOutcomeSeq;
   if (projectSaveSearchTimer !== null) {
     clearTimeout(projectSaveSearchTimer);
     projectSaveSearchTimer = null;
@@ -651,6 +659,12 @@ function resetMemberCachesOnConnectionChange(currentConnKey: string | null) {
   if (projectSaveResultsEl) {
     projectSaveResultsEl.hidden = true;
     projectSaveResultsEl.replaceChildren();
+  }
+  const projectSaveStatusEl = document.getElementById("project-save-status");
+  if (projectSaveStatusEl) {
+    projectSaveStatusEl.hidden = true;
+    projectSaveStatusEl.textContent = "";
+    projectSaveStatusEl.classList.remove("problem");
   }
   ++statementAccountsSeq;
   ++statementCompareSeq;
@@ -682,6 +696,8 @@ function resetMemberCachesOnConnectionChange(currentConnKey: string | null) {
   }
 }
 
+let configSyncFailed = false;
+
 let revision = 0;
 async function render() {
   const version = ++revision;
@@ -698,12 +714,13 @@ async function render() {
     !connection || connection.signedOut || (!connection.refusedAt && !config),
   );
   const isDisabled = Boolean(connection?.refusedAt);
-  connectPanel.hidden = usable && !!config;
+  connectPanel.hidden = usable && !!config && !configSyncFailed;
   signinLink.hidden = !primaryOrigin || isDisabled;
   if (primaryOrigin) {
     signinLink.href = new URL("/auth/sign-in", primaryOrigin).href;
   }
-  retrySyncBtn.hidden = !connection || isDisabled || (usable && !!config);
+  retrySyncBtn.hidden =
+    !connection || isDisabled || (usable && !!config && !configSyncFailed);
   reenableBrowserBtn.hidden = !isDisabled;
   devOriginRow.hidden = !ALLOW_LOCAL_ORIGINS;
   if (
@@ -2150,8 +2167,10 @@ function gapSummary(purchase: NonNullable<PageContext["purchase"]>) {
     .join(" · ");
 }
 
+let actionOutcomeSeq = 0;
 let memoryOutcome: {
   url: string;
+  connKey: string | null;
   text: string;
   problem: boolean;
   shortcode: string | null;
@@ -2171,9 +2190,12 @@ function launchInvestigate(options: {
   // Open Chrome's Side Panel synchronously inside the user gesture so the
   // member watches Pi's live steps and approvals without switching tabs.
   openSidePanel(options.info.tab.windowId);
+  const reqSeq = ++actionOutcomeSeq;
+  const reqConnKey = options.info.connKey;
   options.button.disabled = true;
   memoryOutcome = {
     url: options.info.url,
+    connKey: reqConnKey,
     text: "Starting Pi investigation…",
     problem: false,
     shortcode: null,
@@ -2200,9 +2222,12 @@ function launchInvestigate(options: {
     .catch(() => null)
     .then(async (res) => {
       options.button.disabled = false;
+      if (reqSeq !== actionOutcomeSeq || lastSearchConnectionKey !== reqConnKey)
+        return;
       if (!res?.ok) {
         memoryOutcome = {
           url: options.info.url,
+          connKey: reqConnKey,
           text: res?.message ?? "Couldn’t start investigation.",
           problem: true,
           shortcode: null,
@@ -2212,6 +2237,7 @@ function launchInvestigate(options: {
       }
       memoryOutcome = {
         url: options.info.url,
+        connKey: reqConnKey,
         text: `Started ${res.run.runShortcode}.`,
         problem: false,
         shortcode: res.run.runShortcode,
@@ -2230,9 +2256,12 @@ function runDirectClip(options: {
   button: HTMLButtonElement;
 }) {
   if (options.info.tab.id === undefined) return;
+  const reqSeq = ++actionOutcomeSeq;
+  const reqConnKey = options.info.connKey;
   options.button.disabled = true;
   memoryOutcome = {
     url: options.info.url,
+    connKey: reqConnKey,
     text: options.busyText,
     problem: false,
     shortcode: null,
@@ -2251,9 +2280,12 @@ function runDirectClip(options: {
   })
     .catch(() => null)
     .then(async (outcome) => {
+      if (reqSeq !== actionOutcomeSeq || lastSearchConnectionKey !== reqConnKey)
+        return;
       memoryOutcome = outcome?.ok
         ? {
             url: options.info.url,
+            connKey: reqConnKey,
             text: clipSummary(outcome.response),
             problem:
               outcome.response.stage === "needs_review" ||
@@ -2262,6 +2294,7 @@ function runDirectClip(options: {
           }
         : {
             url: options.info.url,
+            connKey: reqConnKey,
             text: outcome?.message ?? "Couldn’t save this page.",
             problem: true,
             shortcode: null,
@@ -2975,9 +3008,12 @@ function renderRecipeMemory(
       | "lunch"
       | "dinner"
       | "snack";
+    const reqSeq = ++actionOutcomeSeq;
+    const reqConnKey = info.connKey;
     quickActionPendingUrl = info.url;
     memoryOutcome = {
       url: info.url,
+      connKey: reqConnKey,
       text: `Adding to ${chosenMealType}…`,
       problem: false,
       shortcode: null,
@@ -2999,15 +3035,23 @@ function renderRecipeMemory(
     })
       .catch(() => null)
       .then((res) => {
+        if (
+          reqSeq !== actionOutcomeSeq ||
+          lastSearchConnectionKey !== reqConnKey
+        ) {
+          return;
+        }
         memoryOutcome = res?.ok
           ? {
               url: info.url,
+              connKey: reqConnKey,
               text: res.result.summary,
               problem: false,
               shortcode: null,
             }
           : {
               url: info.url,
+              connKey: reqConnKey,
               text: res?.message ?? "Could not add to meal plan.",
               problem: true,
               shortcode: null,
@@ -3046,7 +3090,12 @@ function renderMemory(origin: string, info: PageInfo) {
   const memory = byId("memory");
   memory.replaceChildren();
   const appendOutcome = () => {
-    if (memoryOutcome?.url !== info.url) return;
+    if (
+      memoryOutcome?.url !== info.url ||
+      memoryOutcome.connKey !== info.connKey
+    ) {
+      return;
+    }
     const outcome = element("p", {
       className: "memory-result",
       text: memoryOutcome.text,
@@ -3420,11 +3469,13 @@ let selectedProjectSaveTarget: {
 } | null = null;
 let projectSaveSearchTimer: ReturnType<typeof setTimeout> | null = null;
 let projectSaveSearchSeq = 0;
+let projectSaveSubmitSeq = 0;
 
 let projectSaveListenersWired = false;
 let projectSaveContext: {
   origin: string;
   installationId: string;
+  connKey: string | null;
   safeUrl: string;
   title: string;
   productShortcode?: string;
@@ -3506,6 +3557,8 @@ function wireProjectSaveListenersOnce() {
     const target = selectedProjectSaveTarget;
     const ctx = projectSaveContext;
     if (!target || !ctx) return;
+    const reqSeq = ++projectSaveSubmitSeq;
+    const reqConnKey = ctx.connKey;
     saveBtn.disabled = true;
     statusEl.hidden = false;
     statusEl.classList.remove("problem");
@@ -3531,6 +3584,12 @@ function wireProjectSaveListenersOnce() {
     })
       .catch(() => null)
       .then((res) => {
+        if (
+          reqSeq !== projectSaveSubmitSeq ||
+          projectSaveContext?.connKey !== reqConnKey
+        ) {
+          return;
+        }
         saveBtn.disabled = false;
         statusEl.replaceChildren();
         if (!res?.ok) {
@@ -3573,6 +3632,7 @@ function renderProjectSaveDrawer(state: ExtensionState, info: PageInfo) {
   projectSaveContext = {
     origin: connection.origin,
     installationId: connection.installationId,
+    connKey: info.connKey,
     safeUrl,
     title: (detected.title || displayDomain(safeUrl)).slice(0, 280),
     ...(info.context?.product?.shortcode
@@ -3710,7 +3770,9 @@ let statementCompareSeq = 0;
 let statementContext: {
   origin: string;
   connKey: string;
+  grantId: string;
   tabId: number;
+  url: string;
 } | null = null;
 
 function populateStatementAccounts(
@@ -3756,7 +3818,10 @@ function wireStatementListenersOnce() {
     void sendToWorker<
       | { ok: true; result: StatementDiffResponse }
       | { ok: false; message: string }
-    >({ type: "statement-diff" })
+    >({
+      type: "statement-diff",
+      ...(ctx.grantId ? { expectedGrantId: ctx.grantId } : {}),
+    })
       .catch(() => null)
       .then((res) => {
         if (
@@ -3806,6 +3871,8 @@ function wireStatementListenersOnce() {
     >({
       type: "statement-diff",
       tabId: ctx.tabId,
+      expectedUrl: ctx.url,
+      ...(ctx.grantId ? { expectedGrantId: ctx.grantId } : {}),
       accountShortcode,
       signMode,
     })
@@ -3945,7 +4012,9 @@ function renderStatementDiffDrawer(state: ExtensionState, info: PageInfo) {
   statementContext = {
     origin: connection.origin,
     connKey,
+    grantId,
     tabId: info.tab.id,
+    url: info.url,
   };
   wireStatementListenersOnce();
 
@@ -4310,6 +4379,10 @@ async function ensureFreshConfig(
     const res = await syncConfig(connection, { force: true }).catch(() => null);
     synced = res?.status === "ok";
   }
+  configSyncFailed = !synced;
+  if (synced) {
+    showError(null);
+  }
   return synced;
 }
 
@@ -4377,6 +4450,15 @@ async function start() {
       await loadPage(await readState(), {
         mode: isSidePanel ? "known_only" : "active",
       }).catch(() => {});
+    } else {
+      const latest = await readState();
+      if (
+        latest.connection &&
+        !latest.connection.refusedAt &&
+        !latest.connection.signedOut
+      ) {
+        showError("Couldn’t refresh Cubby settings. Click Retry sync.");
+      }
     }
   }
   await render();

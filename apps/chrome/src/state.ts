@@ -529,13 +529,45 @@ export async function readSession(): Promise<SessionState> {
   };
 }
 
-export function writeSession<K extends keyof SessionState>(
-  key: K,
-  value: SessionState[K],
-) {
-  return value === null
-    ? chrome.storage.session.remove(key)
-    : chrome.storage.session.set({ [key]: value });
+export function writeRunnerSession(
+  runner: RunnerTab | null,
+  expectedGrantId?: string | null,
+): Promise<boolean> {
+  return writeInOrder(async () => {
+    if (runner === null) {
+      await chrome.storage.session.remove("runner");
+      return true;
+    }
+    const state = await readState();
+    if (!isActiveGrant(state, null, expectedGrantId)) return false;
+    await chrome.storage.session.set({ runner });
+    return true;
+  });
+}
+
+export function recordPassiveFingerprint(
+  fingerprint: string,
+  expectedGrantId: string,
+  dedupeMs: number,
+  maxEntries: number,
+): Promise<boolean> {
+  return writeInOrder(async () => {
+    const state = await readState();
+    if (!isActiveGrant(state, null, expectedGrantId)) return false;
+    const now = Date.now();
+    const sent = (await readSession()).passiveSent ?? {};
+    const kept = Object.entries(sent)
+      .filter(([, at]) => now - at < dedupeMs)
+      .sort(([, left], [, right]) => right - left)
+      .slice(0, maxEntries - 1);
+    await chrome.storage.session.set({
+      passiveSent: {
+        ...Object.fromEntries(kept),
+        [fingerprint]: now,
+      },
+    });
+    return true;
+  });
 }
 
 export function upsertActiveRun(

@@ -226,13 +226,22 @@ export function diffStatementTransactions(options: {
     return { index, row, targetMinor, candidates };
   });
 
-  // Count how many visible rows share an identical (amount, date) bucket so
-  // legitimate same-day duplicate charges (e.g. 2x $5.00 coffees on both sides)
-  // pair one-to-one without false ambiguity, while 1 visible row facing 2
-  // indistinguishable Cubby rows is flagged as ambiguous.
+  // Count how many visible rows share an identical (amount, date, status, merchant)
+  // bucket so legitimate same-day duplicate charges (e.g. 2x $5.00 coffees)
+  // pair one-to-one without false ambiguity, while unrelated visible rows never
+  // suppress genuine ambiguity for another merchant or status.
+  const visibleBucketKey = (item: {
+    targetMinor: bigint;
+    row: { date: string; pending: boolean; description: string };
+  }) => {
+    const normMerchant = [...normalizeTokens(item.row.description)]
+      .sort()
+      .join(" ");
+    return `${item.targetMinor.toString()}:${item.row.date}:${item.row.pending ? "pending" : "posted"}:${normMerchant}`;
+  };
   const visibleBucketCounts = new Map<string, number>();
   for (const item of prepared) {
-    const bucket = `${item.targetMinor.toString()}:${item.row.date}`;
+    const bucket = visibleBucketKey(item);
     visibleBucketCounts.set(bucket, (visibleBucketCounts.get(bucket) ?? 0) + 1);
   }
 
@@ -271,7 +280,7 @@ export function diffStatementTransactions(options: {
     const available = entry.candidates.filter(
       (c) => !claimed.has(c.candidate.id),
     );
-    const bucketKey = `${targetMinor.toString()}:${row.date}`;
+    const bucketKey = visibleBucketKey(entry);
     const visibleSameCount = visibleBucketCounts.get(bucketKey) ?? 1;
 
     const hasMerchantContradiction = (

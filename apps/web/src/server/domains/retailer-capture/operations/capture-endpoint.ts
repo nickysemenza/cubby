@@ -251,16 +251,30 @@ function corsHeaders(request: Request): Headers {
 /**
  * Strict CSRF boundary for cookie-authenticated capture routes:
  * - Every mutating request must present an explicitly allowed `Origin`.
- * - Read requests (`GET`/`HEAD`) must present an explicitly allowed `Origin`
- *   or `Sec-Fetch-Site: same-origin` (or absent Origin only in server-side
- *   unit tests on non-browser fetch).
+ * - Read requests (`GET`/`HEAD`) must present an explicitly allowed `Origin`,
+ *   `Sec-Fetch-Site: same-origin`, or Chrome MV3's privileged extension GET
+ *   metadata (`Sec-Fetch-Site: none`, `Sec-Fetch-Mode: cors`, and a valid
+ *   `X-Cubby-Browser-Instance` UUID — Chrome omits `Origin` on extension GET
+ *   fetches when `host_permissions` covers the target).
  */
 function originAllowed(request: Request): boolean {
   const origin = request.headers.get("origin");
   if (origin !== null) return isAllowedCorsOrigin(request, origin);
+  const isRead = request.method === "GET" || request.method === "HEAD";
   const secFetchSite = request.headers.get("sec-fetch-site");
-  if (secFetchSite !== null) return secFetchSite === "same-origin";
-  return request.method === "GET" || request.method === "HEAD";
+  if (secFetchSite !== null) {
+    if (secFetchSite === "same-origin") return true;
+    if (
+      isRead &&
+      secFetchSite === "none" &&
+      request.headers.get("sec-fetch-mode") === "cors" &&
+      presentedInstanceId(request.headers) !== null
+    ) {
+      return true;
+    }
+    return false;
+  }
+  return isRead;
 }
 
 function presentedInstanceId(headers: Headers): string | null {
