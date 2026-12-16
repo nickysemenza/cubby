@@ -242,6 +242,10 @@ jobs:
               apps/chrome/scripts/ \
               apps/chrome/src/ \
               crates/cubby-capture/ \
+              packages/wasm/package.json \
+              packages/schemas/src/browser-evidence.ts \
+              packages/schemas/src/identifier-fields.ts \
+              packages/design-tokens/orchard.css \
               packages/schemas/src/values/browser-domains.ts \
               packages/schemas/src/values/browser-capture.ts \
               packages/schemas/src/values/sha256.ts \
