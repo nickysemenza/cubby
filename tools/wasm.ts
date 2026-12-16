@@ -15,7 +15,7 @@ const wasmBuilds: readonly {
   { crate: "cubby-media", output: "media", feature: "wasm" },
   { crate: "cubby-html", output: "html", feature: "wasm" },
   { crate: "cubby-capture", output: "capture", feature: "wasm" },
-  // Manifest V3 loads the same capture crate as a web module.
+  // The extension shares Cargo's capture build and needs different JS bindings.
   {
     crate: "cubby-capture",
     output: "capture-web",
@@ -29,11 +29,12 @@ const wasmBuilds: readonly {
   },
 ];
 
-export function prepareWasm(mode: string, group: "wasm" | "capture-web") {
+export function prepareWasm(mode: string, artifact: string) {
   const builds = wasmBuilds.filter(({ output }) =>
-    group === "capture-web" ? output === group : output !== "capture-web",
+    artifact === "wasm" ? output !== "capture-web" : output === artifact,
   );
-  // wasm-pack accepts only --release; workspace member profiles are ignored.
+  if (builds.length === 0)
+    throw new Error(`Unknown WASM artifact: ${artifact}`);
   // Fingerprinting and building use these same settings.
   process.env.CARGO_TARGET_DIR ??= join(homedir(), ".cache/cubby/cargo-target");
   Object.assign(process.env, {
@@ -50,14 +51,20 @@ export function prepareWasm(mode: string, group: "wasm" | "capture-web") {
     } catch {
       tools.push("wasm-pack-managed optimizer");
     }
+    const member = builds.length === 1 ? builds[0] : undefined;
+    const manifest = member
+      ? join(ROOT, "crates", member.directory ?? member.crate, "Cargo.toml")
+      : join(ROOT, "Cargo.toml");
     console.log(
       rustFingerprint(
-        join(ROOT, "Cargo.toml"),
+        manifest,
         builds.map(({ crate }) => crate),
-        tools,
+        [...tools, artifact],
         builds.flatMap(({ crate, feature }) =>
           feature ? [`${crate}/${feature}`] : [],
         ),
+        ["CARGO_TARGET_DIR"],
+        true,
       ),
     );
   } else if (mode === "--build") {

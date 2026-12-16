@@ -69,7 +69,8 @@
         "repo",
         "generatedContent",
         {
-          "dependentTasksOutputFiles": "packages/wasm/**/*"
+          "dependentTasksOutputFiles": "packages/wasm/**/*",
+          "transitive": true
         }
       ]
     },
@@ -92,7 +93,8 @@
         "lintable",
         "generatedContent",
         {
-          "dependentTasksOutputFiles": "packages/wasm/**/*"
+          "dependentTasksOutputFiles": "packages/wasm/**/*",
+          "transitive": true
         }
       ]
     },
@@ -145,18 +147,71 @@
       "cache": false
     },
     "wasm": {
-      "command": "node tools/ensure.ts wasm --build",
+      "executor": "nx:noop",
+      "dependsOn": [
+        "wasm-recipebridge",
+        "wasm-media",
+        "wasm-html",
+        "wasm-capture",
+        "wasm-cookbook"
+      ]
+    },
+    // wasm-pack's cargo install fallback shares a temporary bindgen directory.
+    // Serialize these targets so a cold tool cache can safely populate it.
+    "wasm-recipebridge": {
+      "command": "node tools/ensure.ts wasm --build recipebridge",
       "dependsOn": ["wasm-target"],
       "cache": true,
+      "parallelism": false,
       "inputs": [
         "wasmInputs",
-        {
-          "runtime": "node tools/ensure.ts wasm --fingerprint"
-        }
+        { "runtime": "node tools/ensure.ts wasm --fingerprint recipebridge" }
       ],
-      "outputs": [
-        "{workspaceRoot}/packages/wasm/{recipebridge,media,html,capture,cookbook}/**/*"
-      ]
+      "outputs": ["{workspaceRoot}/packages/wasm/recipebridge"]
+    },
+    "wasm-media": {
+      "command": "node tools/ensure.ts wasm --build media",
+      "dependsOn": ["wasm-target"],
+      "cache": true,
+      "parallelism": false,
+      "inputs": [
+        "wasmInputs",
+        { "runtime": "node tools/ensure.ts wasm --fingerprint media" }
+      ],
+      "outputs": ["{workspaceRoot}/packages/wasm/media"]
+    },
+    "wasm-html": {
+      "command": "node tools/ensure.ts wasm --build html",
+      "dependsOn": ["wasm-target"],
+      "cache": true,
+      "parallelism": false,
+      "inputs": [
+        "wasmInputs",
+        { "runtime": "node tools/ensure.ts wasm --fingerprint html" }
+      ],
+      "outputs": ["{workspaceRoot}/packages/wasm/html"]
+    },
+    "wasm-capture": {
+      "command": "node tools/ensure.ts wasm --build capture",
+      "dependsOn": ["wasm-target"],
+      "cache": true,
+      "parallelism": false,
+      "inputs": [
+        "wasmInputs",
+        { "runtime": "node tools/ensure.ts wasm --fingerprint capture" }
+      ],
+      "outputs": ["{workspaceRoot}/packages/wasm/capture"]
+    },
+    "wasm-cookbook": {
+      "command": "node tools/ensure.ts wasm --build cookbook",
+      "dependsOn": ["wasm-target"],
+      "cache": true,
+      "parallelism": false,
+      "inputs": [
+        "wasmInputs",
+        { "runtime": "node tools/ensure.ts wasm --fingerprint cookbook" }
+      ],
+      "outputs": ["{workspaceRoot}/packages/wasm/cookbook"]
     },
     // Extensions consume only wasm-pack's browser target. Keep it independent
     // so Safari generation never waits on image codecs or the cookbook.
@@ -164,6 +219,7 @@
       "command": "node tools/ensure.ts capture-web --build",
       "dependsOn": ["wasm-target"],
       "cache": true,
+      "parallelism": false,
       "inputs": [
         "wasmInputs",
         { "runtime": "node tools/ensure.ts capture-web --fingerprint" }
