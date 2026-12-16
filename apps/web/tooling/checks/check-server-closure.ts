@@ -17,7 +17,7 @@
  *   Rolldown then bundles the CommonJS builds of @sentry/core, server-utils and
  *   conventions (a 1.1 MB CommonJS chunk) beside the ESM copies the
  *   SDK already uses. vite.config.ts sets `buildTimeInstrumentation: false`;
- *   `findSentryOrchestrionInjection` fails the build if it comes back.
+ *   this check fails the build if it comes back.
  * - Generated tables and contract schemas (entity-field-model.gen, generated operation
  *   documents) needed by one route family: import them where used.
  */
@@ -71,24 +71,38 @@ function listJs(root: string, directory = ""): string[] {
   });
 }
 
-function measureServerClosure(root: string) {
-  const sources = new Map(
+function readChunks(root: string) {
+  return new Map(
     listJs(root).map((file) => [
       file,
       readFileSync(path.join(root, file), "utf8"),
     ]),
   );
-  const importsOf = (file: string, pattern: RegExp) =>
-    [...(sources.get(file) ?? "").matchAll(pattern)].map((match) =>
-      path.posix.normalize(
-        path.posix.join(path.posix.dirname(file), match[1]!),
-      ),
-    );
-  const requestPathImports = (file: string) => [
-    ...importsOf(file, STATIC_IMPORT),
-    ...importsOf(file, DYNAMIC_IMPORT).filter((target) =>
-      REQUEST_PATH_CHUNK.test(target),
-    ),
+}
+
+function measureServerClosure(sources: ReadonlyMap<string, string>) {
+  // Several closures visit the same chunks. Scan each chunk at most once
+  // for each edge kind, and skip dynamic scans for static-only paths.
+  const importsOf = (pattern: RegExp) => {
+    const cache = new Map<string, string[]>();
+    return (file: string) => {
+      const cached = cache.get(file);
+      if (cached) return cached;
+      const imports = [...(sources.get(file) ?? "").matchAll(pattern)].map(
+        (match) =>
+          path.posix.normalize(
+            path.posix.join(path.posix.dirname(file), match[1]!),
+          ),
+      );
+      cache.set(file, imports);
+      return imports;
+    };
+  };
+  const staticImports = importsOf(STATIC_IMPORT);
+  const dynamicImports = importsOf(DYNAMIC_IMPORT);
+  const includeDynamic = (pattern: RegExp) => (file: string) => [
+    ...staticImports(file),
+    ...dynamicImports(file).filter((target) => pattern.test(target)),
   ];
 
   // Breadth-first so each chunk keeps its shortest chain from the root.
@@ -102,7 +116,7 @@ function measureServerClosure(root: string) {
       );
     const parent = new Map<string, string | null>([[root, null]]);
     const queue = [root];
-    for (let file = queue.shift(); file; file = queue.shift()) {
+    for (const file of queue) {
       for (const target of importsFor(file)) {
         if (parent.has(target) || !sources.has(target)) continue;
         parent.set(target, file);
@@ -111,15 +125,9 @@ function measureServerClosure(root: string) {
     }
     return parent;
   };
-  const entry = traceImports((file) => importsOf(file, STATIC_IMPORT));
-  const browserDispatch = traceImports((file) => [
-    ...importsOf(file, STATIC_IMPORT),
-    ...importsOf(file, DYNAMIC_IMPORT).filter((target) =>
-      BROWSER_DISPATCH_CHUNK.test(target),
-    ),
-  ]);
-  const parent = traceImports(requestPathImports);
-  const staticImports = (file: string) => importsOf(file, STATIC_IMPORT);
+  const entry = traceImports(staticImports);
+  const browserDispatch = traceImports(includeDynamic(BROWSER_DISPATCH_CHUNK));
+  const parent = traceImports(includeDynamic(REQUEST_PATH_CHUNK));
   const rooted = {
     coordinatorServices: traceImports(
       staticImports,
@@ -171,27 +179,14 @@ function measureServerClosure(root: string) {
  * production code. The markers are method names Faker's `helpers` module
  * defines and minification preserves as property keys.
  */
-function findBundledFaker(root: string): string[] {
-  return listJs(root).filter((file) => {
-    const source = readFileSync(path.join(root, file), "utf8");
-    return (
-      source.includes("weightedArrayElement") && source.includes("fromRegExp")
-    );
-  });
-}
-
-/**
- * Files carrying Sentry's orchestrion runtime hook. Its presence means build
- * time instrumentation rewrote a dependency to `require("@sentry/server-utils")`,
- * which bundles ~1.1 MB of CommonJS Sentry code the Worker never runs (tracing
- * is sampled to 0 and `db-pg-tracing` traces queries itself).
- */
-function findSentryOrchestrionInjection(root: string): string[] {
-  return listJs(root).filter((file) =>
-    readFileSync(path.join(root, file), "utf8").includes(
-      "__SENTRY_ORCHESTRION_INJECT__",
-    ),
-  );
+function findBundledFaker(chunks: ReadonlyMap<string, string>): string[] {
+  return [...chunks]
+    .filter(
+      ([, source]) =>
+        source.includes("weightedArrayElement") &&
+        source.includes("fromRegExp"),
+    )
+    .map(([file]) => file);
 }
 
 type ClosureBan = {
@@ -339,18 +334,22 @@ function findClosureViolations(
 /** Logs closure sizes; throws on leaked test code, unwanted instrumentation, or banned modules. */
 export function checkServerClosure(cwd: string, previewBuild: boolean) {
   const serverRoot = getWorkerBundleDir(cwd);
+  const chunks = readChunks(serverRoot);
   // Local fixture routes belong to preview builds, whose provenance is separate.
-  const faker = previewBuild ? [] : findBundledFaker(serverRoot);
+  const faker = previewBuild ? [] : findBundledFaker(chunks);
   if (faker.length > 0)
     throw new Error(
       `@faker-js/faker reached the Worker bundle (${faker.join(", ")}). It is for tests and dev seeding only; keep tooling/factories and *.fixtures imports out of src/ production code.`,
     );
-  const orchestrion = findSentryOrchestrionInjection(serverRoot);
+  // Sentry's build-time instrumentation can pull in a large CommonJS runtime.
+  const orchestrion = [...chunks]
+    .filter(([, source]) => source.includes("__SENTRY_ORCHESTRION_INJECT__"))
+    .map(([file]) => file);
   if (orchestrion.length > 0)
     throw new Error(
       `Sentry build-time instrumentation reached the Worker bundle (${orchestrion.join(", ")}). Keep buildTimeInstrumentation: false in vite.config.ts; it adds ~1.1 MB of CommonJS Sentry code to the first request.`,
     );
-  const report = measureServerClosure(serverRoot);
+  const report = measureServerClosure(chunks);
   if (report.browserDispatch.files.length === report.entry.files.length)
     throw new Error(
       "Browser dispatch chunk was not reached from the Worker entry. Update BROWSER_DISPATCH_CHUNK to match the emitted adapter before measuring its closure.",

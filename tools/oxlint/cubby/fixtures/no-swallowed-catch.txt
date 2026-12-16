@@ -1,0 +1,14 @@
+declare function work(): Promise<void>;
+
+export async function run() {
+  try {
+    await work();
+  } catch {}
+  try {
+    await work();
+  } catch {
+    // SILENT: Optional cleanup.
+  }
+  void work().catch(() => undefined);
+  void work().catch(() => undefined); // SILENT: Optional cleanup.
+}

@@ -212,20 +212,16 @@ test("parse_statement_csv.py emits batches matching recordSourceTransactionRecor
   }
 });
 
-function staticImportGraph(options: {
-  rootDir: string;
-  webSrc: string;
-  includeFile?: (file: string) => boolean;
-}) {
-  const { rootDir, webSrc, includeFile } = options;
-  const files = globSync("**/*.{ts,tsx}", { cwd: rootDir })
-    .map((rel) => join(rootDir, rel))
-    .filter(
-      (file) =>
-        !/\.(?:test|spec|fixtures|live-eval)\.tsx?$/u.test(file) &&
-        !file.endsWith(".d.ts") &&
-        (includeFile ? includeFile(file) : true),
-    );
+function listModuleFiles(webSrc: string) {
+  return globSync("**/*.{ts,tsx}", { cwd: webSrc }).filter(
+    (file) =>
+      !/\.(?:test|spec|fixtures|live-eval)\.tsx?$/u.test(file) &&
+      !file.endsWith(".d.ts"),
+  );
+}
+
+function staticImportGraph(webSrc: string, relativeFiles: string[]) {
+  const files = relativeFiles.map((file) => join(webSrc, file));
   const fileSet = new Set(files);
   const resolveImport = (from: string, spec: string): string | null => {
     let base: string | null = null;
@@ -279,14 +275,13 @@ function importCycles(graph: Graph, rootDir: string) {
     );
 }
 
-function findServerStaticImportCycles(serverRoot: string, webSrc: string) {
+function findServerStaticImportCycles(webSrc: string, files: string[]) {
+  const serverRoot = join(webSrc, "server");
   const generatedTablesRel = "generated/entity-table-definitions.gen.ts";
-  const graph = staticImportGraph({
-    rootDir: webSrc,
+  const graph = staticImportGraph(
     webSrc,
-    includeFile: (file) =>
-      isServerModule(relative(webSrc, file).replaceAll("\\", "/")),
-  });
+    files.filter((file) => isServerModule(file.replaceAll("\\", "/"))),
+  );
   const nonSchemaCycles = importCycles(graph, serverRoot).filter(
     (component) =>
       !component.every(
@@ -302,22 +297,25 @@ function findServerStaticImportCycles(serverRoot: string, webSrc: string) {
   return { nonSchemaCycles, handWrittenCycles };
 }
 
-test("Web server non-schema modules have no static import cycles", () => {
+test("Web server and non-server modules have no static import cycles", () => {
   const webSrc = join(repoRoot, "apps/web/src");
-  const serverRoot = join(webSrc, "server");
+  const files = listModuleFiles(webSrc);
   const { nonSchemaCycles, handWrittenCycles } = findServerStaticImportCycles(
-    serverRoot,
     webSrc,
+    files,
+  );
+  const nonServerGraph = staticImportGraph(
+    webSrc,
+    files.filter((file) => !isServerModule(file.replaceAll("\\", "/"))),
   );
   assert.deepEqual(
-    nonSchemaCycles,
-    [],
-    `Found static import cycles in web server modules: ${JSON.stringify(nonSchemaCycles)}`,
-  );
-  assert.deepEqual(
-    handWrittenCycles,
-    [],
-    `Hand-written schema modules must not import each other in a cycle: ${JSON.stringify(handWrittenCycles)}`,
+    {
+      nonSchemaCycles,
+      handWrittenCycles,
+      nonServerCycles: importCycles(nonServerGraph, webSrc),
+    },
+    { nonSchemaCycles: [], handWrittenCycles: [], nonServerCycles: [] },
+    "Found static import cycles in web modules",
   );
 });
 
@@ -341,30 +339,14 @@ test("two-pass cycle guard catches hand-written schema cycles hidden inside a ge
       `import { tableA } from "~/server/db/tables/a";\nexport const tableB = [tableA];\n`,
     );
     const { nonSchemaCycles, handWrittenCycles } = findServerStaticImportCycles(
-      serverRoot,
       webSrc,
+      listModuleFiles(webSrc),
     );
     assert.deepEqual(nonSchemaCycles, []);
     assert.deepEqual(handWrittenCycles, [["db/tables/a.ts", "db/tables/b.ts"]]);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
-});
-
-test("apps/web/src non-server modules have no static import cycles", () => {
-  const webSrc = join(repoRoot, "apps/web/src");
-  const graph = staticImportGraph({
-    rootDir: webSrc,
-    webSrc,
-    includeFile: (file) =>
-      !isServerModule(relative(webSrc, file).replaceAll("\\", "/")),
-  });
-  const cycles = importCycles(graph, webSrc);
-  assert.deepEqual(
-    cycles,
-    [],
-    `Found static import cycles in apps/web/src (non-server): ${JSON.stringify(cycles)}`,
-  );
 });
 
 const DOC_WORD_BUDGETS = new Map(

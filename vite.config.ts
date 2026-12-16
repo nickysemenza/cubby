@@ -5,6 +5,15 @@ const WEB_SERVER_TS = [
   "apps/web/src/domains/*/server/**/*.ts",
 ];
 const WEB_SOURCE = ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"];
+const SERVER_AND_PACKAGE_TS = [...WEB_SERVER_TS, "packages/*/src/**/*.ts"];
+
+const QUERY_INVALIDATION_PROPERTY = {
+  property: "invalidateQueries",
+  message:
+    "Call `invalidateOperationTags` instead; direct `invalidateQueries` calls bypass operation-descriptor cache tags.",
+};
+const SERVER_INTERVAL_MESSAGE =
+  "Use `leased` from `~/server/lib/effect-runtime` instead of `setInterval` in server code.";
 const TEST_FILES = [
   "**/*.test.ts",
   "**/*.test.tsx",
@@ -172,14 +181,7 @@ export default defineConfig({
     ],
     rules: {
       complexity: ["error", { max: 50 }],
-      "eslint/no-restricted-properties": [
-        "error",
-        {
-          property: "invalidateQueries",
-          message:
-            "Call `invalidateOperationTags` instead; direct `invalidateQueries` calls bypass operation-descriptor cache tags.",
-        },
-      ],
+      "eslint/no-restricted-properties": ["error", QUERY_INVALIDATION_PROPERTY],
       "cubby/no-module-mocking": "error",
       "cubby/no-unsafe-sql-array-interpolation": "error",
       "cubby/no-raw-enum-literal-in-sql": "error",
@@ -289,7 +291,7 @@ export default defineConfig({
         },
       },
       {
-        files: [...WEB_SERVER_TS, "packages/*/src/**/*.ts"],
+        files: SERVER_AND_PACKAGE_TS,
         excludeFiles: ["**/*.test.ts"],
         rules: {
           "cubby/require-soft-delete-filter": "error",
@@ -382,7 +384,7 @@ export default defineConfig({
         },
       },
       {
-        files: [...WEB_SERVER_TS, "packages/*/src/**/*.ts"],
+        files: SERVER_AND_PACKAGE_TS,
         excludeFiles: [
           ...TEST_FILES,
           "apps/web/src/server/observability/log.ts",
@@ -548,29 +550,23 @@ export default defineConfig({
         },
       },
       {
-        files: [...WEB_SERVER_TS],
+        files: WEB_SERVER_TS,
         excludeFiles: ["**/*.test.ts"],
         rules: {
           "eslint/no-restricted-globals": [
             "error",
             {
               name: "setInterval",
-              message:
-                "Use `leased` from `~/server/lib/effect-runtime` instead of `setInterval` in server code.",
+              message: SERVER_INTERVAL_MESSAGE,
             },
           ],
           "eslint/no-restricted-properties": [
             "error",
-            {
-              property: "invalidateQueries",
-              message:
-                "Call `invalidateOperationTags` instead; direct `invalidateQueries` calls bypass operation-descriptor cache tags.",
-            },
+            QUERY_INVALIDATION_PROPERTY,
             {
               object: "globalThis",
               property: "setInterval",
-              message:
-                "Use `leased` from `~/server/lib/effect-runtime` instead of `setInterval` in server code.",
+              message: SERVER_INTERVAL_MESSAGE,
             },
           ],
           "cubby/no-rqb-object-where": "error",
@@ -588,7 +584,7 @@ export default defineConfig({
         },
       },
       {
-        files: [...WEB_SERVER_TS],
+        files: WEB_SERVER_TS,
         excludeFiles: [
           "**/*.test.ts",
           "apps/web/src/server/generic/list/repo/**",
