@@ -3727,15 +3727,11 @@ function tokenSetCorroboratesTitle(
       unitTokens.push(tok);
       continue;
     }
-    if (tok.length >= 2 && !EXPENSE_TITLE_STOP_WORDS.has(tok)) {
+    if (tok.length >= 1 && !EXPENSE_TITLE_STOP_WORDS.has(tok)) {
       wordTokens.push(tok);
     }
   }
-  if (
-    numericTokens.length === 0 &&
-    unitTokens.length === 0 &&
-    wordTokens.length === 0
-  ) {
+  if (numericTokens.length === 0 && wordTokens.length === 0) {
     return false;
   }
   // Require every quantity/size/model number and measurement unit token
