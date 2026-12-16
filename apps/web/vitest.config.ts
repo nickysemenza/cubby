@@ -194,11 +194,11 @@ const requiredCapabilityTests = [
   "src/entity/entity-detail/spend-chart.preview.test.tsx",
   "src/entity/fields/field-explanation.preview.test.tsx",
   "src/entity/table/date-range.preview.test.tsx",
-  "src/features/run/photo-run-detail.preview.test.tsx",
-  "src/features/finance/financial-booking-review.preview.test.tsx",
+  "src/domains/run/ui/photo-run-detail.preview.test.tsx",
+  "src/domains/finance/ui/financial-booking-review.preview.test.tsx",
   "src/ui/data-ink/table/table-density.preview.test.tsx",
   "src/ui/data-ink/table/rendered-column-fit.preview.test.tsx",
-  "src/features/system/ui-catalog/ui-catalog.preview.test.tsx",
+  "src/domains/system/ui/ui-catalog/ui-catalog.preview.test.tsx",
 ];
 
 const mcpContractTests = [

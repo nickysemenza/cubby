@@ -6,13 +6,13 @@ import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { type JSONType, z } from "zod";
 
+import { retainedMailFixture } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { admitMailImport } from "~/domains/purchase-import/server/repo/mail-import-run";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
 import { account, user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import { appSettings, run as runTable } from "~/server/db/schema";
-import { retainedMailFixture } from "~/server/domains/purchase-import/operations/order-import.fixtures";
-import { admitMailImport } from "~/server/domains/purchase-import/repo/mail-import-run";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { requireActor } from "~/server/http/request-context";
 import { createMcpServer } from "~/server/mcp/server";

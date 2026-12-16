@@ -13,14 +13,14 @@
 import { parseShortcode } from "@cubby/shared";
 import { createFileRoute, notFound, redirect } from "@tanstack/react-router";
 
+import { looksLikeShortcode } from "~/domains/shell/ui/pages/looks-like-shortcode";
+import { ShortcodeNotFoundPage } from "~/domains/shell/ui/pages/shortcode-not-found-page";
 import {
   entityDetailParams,
   entityIdentity,
   isBrowserRoutedEntity,
 } from "~/entity/entity-identity";
 import { DetailPagePending } from "~/entity/navigation/route-pending";
-import { looksLikeShortcode } from "~/features/shell/pages/looks-like-shortcode";
-import { ShortcodeNotFoundPage } from "~/features/shell/pages/shortcode-not-found-page";
 import { pageTitle, shortcodeHead } from "~/lib/page-title";
 import { RouteErrorComponent } from "~/ui/primitives/route-error";
 

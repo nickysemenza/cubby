@@ -18,6 +18,7 @@ import { uniqBy } from "es-toolkit";
 import { Fragment, type ReactNode, useContext } from "react";
 import { z } from "zod";
 
+import type { UnitMappingDisplay } from "~/domains/units/ui/unit-mapping-display";
 import {
   EntityActionRowMenuItems,
   type EntityActionSubject,
@@ -77,7 +78,6 @@ import { LazyMoreMenu } from "~/ui/surfaces/more-menu-trigger";
 import { Row } from "~/ui/surfaces/row";
 import { MonogramTile } from "~/ui/surfaces/sunroom";
 
-import type { UnitMappingDisplay } from "../../features/units/unit-mapping-display";
 import { renderOptionCell } from "../display/enum-field-display";
 import { isOpenDeadline, renderMoneyValue } from "../display/field-value";
 import { useEntityDisplayImage } from "../entity-media/entity-display-images";

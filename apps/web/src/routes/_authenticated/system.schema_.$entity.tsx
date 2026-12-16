@@ -1,7 +1,7 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { createFileRoute, notFound } from "@tanstack/react-router";
 
-import { EntitySchemaPage } from "~/features/system/pages/entity-schema-page";
+import { EntitySchemaPage } from "~/domains/system/ui/pages/entity-schema-page";
 import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/_authenticated/system/schema_/$entity")({

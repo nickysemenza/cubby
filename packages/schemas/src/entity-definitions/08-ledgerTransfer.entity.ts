@@ -450,7 +450,7 @@ const { definition, readSchemas } = defineEntityModel({
   extensions: {
     ports: {
       repository: {
-        module: "~/server/domains/ledger-transfer/repo/ledger-transfer",
+        module: "~/domains/ledger-transfer/server/repo/ledger-transfer",
         export: "ledgerTransferRepository",
       },
     },

@@ -7,6 +7,10 @@ import { eq, inArray, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { createIngredient } from "~/domains/ingredient/server/repo/crud";
+import { MEAL_RECIPE_DECISION_TOTALS_COMPUTE } from "~/domains/meal/server/repo/decision-totals";
+import { updateProduct } from "~/domains/product/server/repo/crud";
+import { createRecipe } from "~/domains/recipe/server/repo/crud";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
@@ -22,10 +26,6 @@ import {
   shipmentObservation,
   shipmentReadSnapshot,
 } from "~/server/db/schema";
-import { createIngredient } from "~/server/domains/ingredient/repo/crud";
-import { MEAL_RECIPE_DECISION_TOTALS_COMPUTE } from "~/server/domains/meal/repo/decision-totals";
-import { updateProduct } from "~/server/domains/product/repo/crud";
-import { createRecipe } from "~/server/domains/recipe/repo/crud";
 import {
   isDerivedSink,
   type DerivedComputes,

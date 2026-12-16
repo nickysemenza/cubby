@@ -1,0 +1,116 @@
+import type { ImageId } from "@cubby/schemas/identifiers";
+import type { StoredImageEmbeddedMetadata } from "@cubby/schemas/image";
+
+import {
+  getImageMetadataExtractionRow,
+  markImageMetadataOutcome,
+  type ImageMetadataExtractionRow,
+} from "~/domains/image/server/repo/image";
+import {
+  publishExtractedImageMetadata,
+  applyImageMetadataExtraction,
+} from "~/domains/image/server/repo/image-metadata";
+import {
+  extractImageMetadata,
+  type ImageEmbeddedMetadata,
+} from "~/domains/image/server/service/image-metadata";
+import { getS3ObjectRange } from "~/server/clients/s3";
+import type { Database } from "~/server/db";
+
+/** A container's leading bytes hold every tag this parser reads; never worth
+ * fetching more than a few MiB even for a multi-hundred-megabyte original. */
+const MAX_METADATA_FETCH_BYTES = 4 * 1024 * 1024;
+
+/** `null` on a 404 (object missing — recorded as `original_missing` rather
+ * than masked as "no metadata"); throws on any other failed fetch, same as
+ * `image-verification.service.ts`'s port. */
+const fetchLeadingBytes = async (
+  key: string,
+  maxBytes: number,
+): Promise<Uint8Array | null> => {
+  const response = await getS3ObjectRange(key, maxBytes);
+  if (response.status === 404) return null;
+  if (!response.ok)
+    throw new Error(`Failed to read ${key}: ${response.status}`);
+  return new Uint8Array(await response.arrayBuffer());
+};
+
+const toStoredMetadata = (
+  parsed: ImageEmbeddedMetadata | null,
+): StoredImageEmbeddedMetadata | null =>
+  parsed && {
+    capturedAt: parsed.capturedAt ? parsed.capturedAt.toISOString() : null,
+    capturedAtOffsetMinutes: parsed.capturedAtOffsetMinutes,
+    location: parsed.location,
+    camera: parsed.camera,
+    orientation: parsed.orientation,
+  };
+
+export interface ExtractImageMetadataPorts {
+  readonly getRow: (
+    db: Database,
+    imageId: ImageId,
+  ) => Promise<ImageMetadataExtractionRow | undefined>;
+  readonly getBytes: typeof fetchLeadingBytes;
+  readonly extract: typeof extractImageMetadata;
+  readonly apply: typeof applyImageMetadataExtraction;
+}
+
+const productionExtractImageMetadataPorts: ExtractImageMetadataPorts = {
+  getRow: getImageMetadataExtractionRow,
+  getBytes: fetchLeadingBytes,
+  extract: extractImageMetadata,
+  apply: applyImageMetadataExtraction,
+};
+
+/**
+ * Extracts and stores one image's embedded EXIF/GPS metadata, then re-derives
+ * its capture fields. Idempotent by construction: `getRow`'s own WHERE only
+ * matches an UPLOADED `image/*` row whose `metadataRevision` is still stale,
+ * so a duplicate or out-of-order queue delivery after the row already
+ * advanced reads no row and reports `"skipped"`.
+ */
+export async function extractAndStoreImageMetadata(
+  db: Database,
+  imageId: ImageId,
+  ports: ExtractImageMetadataPorts = productionExtractImageMetadataPorts,
+): Promise<"succeeded" | "skipped" | { missing: string }> {
+  const row = await ports.getRow(db, imageId);
+  if (!row) return "skipped";
+  const result = await produceImageMetadata(row, ports);
+  const publish = (write: (tx: Database) => Promise<void>) =>
+    publishExtractedImageMetadata(db, imageId, row, ports.getRow, write);
+  if (result.missing) {
+    const missing = `R2 object not found: ${row.key} (404)`;
+    await publish(async (tx) => {
+      await markImageMetadataOutcome(tx, imageId, "original_missing", missing);
+    });
+    return { missing };
+  }
+  await publish((tx) => ports.apply(tx, imageId, result.metadata));
+  return "succeeded";
+}
+
+/** The producer sees only the declared immutable original identity. */
+async function produceImageMetadata(
+  input: { key: string; contentType: string },
+  ports: Pick<
+    ExtractImageMetadataPorts,
+    "getBytes" | "extract"
+  > = productionExtractImageMetadataPorts,
+): Promise<{ missing: boolean; metadata: StoredImageEmbeddedMetadata | null }> {
+  // Bounded storage retries; a caller re-runs a failed extraction later.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const bytes = await ports.getBytes(input.key, MAX_METADATA_FETCH_BYTES);
+      return bytes === null
+        ? { missing: true, metadata: null }
+        : {
+            missing: false,
+            metadata: toStoredMetadata(ports.extract(bytes, input.contentType)),
+          };
+    } catch (error) {
+      if (attempt >= 3) throw error;
+    }
+  }
+}

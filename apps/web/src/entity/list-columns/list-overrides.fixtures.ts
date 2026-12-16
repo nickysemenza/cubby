@@ -1,18 +1,19 @@
-import { cookbookListOverride } from "../../features/cookbook/list-columns";
-import { expenseListOverride } from "../../features/expense/list-columns";
+import { cookbookListOverride } from "~/domains/cookbook/ui/list-columns";
+import { expenseListOverride } from "~/domains/expense/ui/list-columns";
 import {
   financialAccountListOverride,
   financialTransactionListOverride,
-} from "../../features/finance/list-columns";
-import { imageListOverride } from "../../features/image/list-columns";
-import { ingredientListOverride } from "../../features/ingredient/list-columns";
-import { inventoryListOverride } from "../../features/inventory/list-columns";
-import { locationListOverride } from "../../features/location/list-columns";
-import { mealListOverride } from "../../features/meal/list-columns";
-import { productListOverride } from "../../features/product/list-columns";
-import { purchaseListOverride } from "../../features/purchase/list-columns";
-import { recipeListOverride } from "../../features/recipe/list-columns";
-import { taskListOverride } from "../../features/task/list-columns";
+} from "~/domains/finance/ui/list-columns";
+import { imageListOverride } from "~/domains/image/ui/list-columns";
+import { ingredientListOverride } from "~/domains/ingredient/ui/list-columns";
+import { inventoryListOverride } from "~/domains/inventory/ui/list-columns";
+import { locationListOverride } from "~/domains/location/ui/list-columns";
+import { mealListOverride } from "~/domains/meal/ui/list-columns";
+import { productListOverride } from "~/domains/product/ui/list-columns";
+import { purchaseListOverride } from "~/domains/purchase/ui/list-columns";
+import { recipeListOverride } from "~/domains/recipe/ui/list-columns";
+import { taskListOverride } from "~/domains/task/ui/list-columns";
+
 import type { ListOverrideRegistry } from "./types";
 
 /**

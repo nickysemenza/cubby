@@ -14,7 +14,7 @@ export type { WorkActionProps } from "./work-action-props";
  * performs it, built from the triggers below. Problem handlers are shaped by
  * their declarations (`ProblemActionHandlers`); other sources' actions by
  * `WorkSourceActionId`. The owning feature fills both lazily
- * (`features/registry.tsx`).
+ * (`domains/registry.tsx`).
  */
 export type WorkActionTable = {
   readonly problems: ProblemActionHandlers;

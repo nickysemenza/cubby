@@ -9,6 +9,9 @@ import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
+import { emailLinkDecisionsForPurchasesSql } from "~/domains/email/server/repo/email-decision-sql";
+import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
+import { mailReadContent } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import { resolveOrderShipmentTargets } from "~/domains/shipment/server/repo/delivery-state";
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
@@ -16,9 +19,6 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { email, ledgerParty, purchase } from "~/server/db/schema";
-import { emailLinkDecisionsForPurchasesSql } from "~/server/domains/email/repo/email-decision-sql";
-import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
-import { mailReadContent } from "~/server/domains/purchase-import/repo/gmail/read-content";
 
 export type PendingDeliveredOrderMail = Awaited<
   ReturnType<typeof pendingDeliveredOrderMail>

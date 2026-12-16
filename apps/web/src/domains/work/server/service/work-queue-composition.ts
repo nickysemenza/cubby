@@ -1,0 +1,46 @@
+import { emailWorkSources } from "~/domains/email/server/repo/work-sources";
+import { plannedExpenseWorkSource } from "~/domains/expense/server/repo/work-sources";
+import { moneyProblemWorkSources } from "~/domains/financial-transaction/server/repo/work-sources";
+import { transferWorkSource } from "~/domains/financial-transaction/server/repo/work-transfer";
+import { plantingStartWorkSource } from "~/domains/garden/server/repo/work-sources";
+import { inventoryLocationWorkSource } from "~/domains/inventory/server/repo/work-sources";
+import { productWorkSources } from "~/domains/product/server/repo/work-sources";
+import { overdueProjectWorkSource } from "~/domains/project/server/repo/work-sources";
+import { reportedWorkSources } from "~/domains/purchase-import/server/repo/work-sources";
+import { plannedPurchaseWorkDeferral } from "~/domains/purchase/server/repo/work-deferral";
+import { purchaseMissingItemsWorkSource } from "~/domains/purchase/server/repo/work-sources";
+import { recipeTotalsWorkSource } from "~/domains/recipe/server/repo/work-sources";
+import { runWorkSources } from "~/domains/run/server/repo/work-sources";
+import { shipmentCarrierWorkSource } from "~/domains/shipment/server/repo/work-sources";
+import { overdueTaskWorkSource } from "~/domains/task/server/repo/work-sources";
+import { transactionImportWorkSources } from "~/domains/transaction-import/server/repo/work-sources";
+import { vendorWorkSources } from "~/domains/vendor/server/repo/work-sources";
+import { diagnosticWorkSources } from "~/domains/work/server/service/work-diagnostics";
+import type { WorkQueueComposition } from "~/server/generic/work-queue/repo/work-queue";
+
+export const workQueueComposition = async (): Promise<WorkQueueComposition> => {
+  const diagnostics = diagnosticWorkSources();
+  return {
+    sources: [
+      ...productWorkSources(),
+      ...vendorWorkSources(),
+      ...moneyProblemWorkSources(),
+      ...emailWorkSources,
+      ...runWorkSources,
+      ...reportedWorkSources,
+      ...transactionImportWorkSources,
+      transferWorkSource,
+      purchaseMissingItemsWorkSource,
+      shipmentCarrierWorkSource,
+      recipeTotalsWorkSource,
+      overdueTaskWorkSource,
+      overdueProjectWorkSource,
+      plantingStartWorkSource,
+      inventoryLocationWorkSource,
+      plannedExpenseWorkSource,
+      ...diagnostics.sources,
+    ],
+    deferrals: [plannedPurchaseWorkDeferral()],
+    incompleteDiagnosticSources: diagnostics.incompleteDiagnosticSources,
+  };
+};

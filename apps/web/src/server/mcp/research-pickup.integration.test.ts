@@ -12,6 +12,18 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  configuredPublicManualRunner,
+  handleResearchPickup,
+} from "~/domains/run/server/operations/research-pickup-handler";
+import { handleMemberResearchPickup } from "~/domains/run/server/operations/research-pickup-member";
+import {
+  handBackPublicManualPickup,
+  queuePublicManualPickup,
+  readPublicManualCase,
+  readPublicManualPickup,
+  setPublicManualPickup,
+} from "~/domains/run/server/repo/research-pickup";
+import {
   publicManualClaim,
   publicManualJob,
   publicManualSignedEntry,
@@ -25,18 +37,6 @@ import {
   publicManualPickup,
   vendor,
 } from "~/server/db/schema";
-import {
-  configuredPublicManualRunner,
-  handleResearchPickup,
-} from "~/server/domains/run/operations/research-pickup-handler";
-import { handleMemberResearchPickup } from "~/server/domains/run/operations/research-pickup-member";
-import {
-  handBackPublicManualPickup,
-  queuePublicManualPickup,
-  readPublicManualCase,
-  readPublicManualPickup,
-  setPublicManualPickup,
-} from "~/server/domains/run/repo/research-pickup";
 
 import { runPublicManualPickup } from "../../../tooling/research/public-manual-runner";
 import { verifyMcpToken } from "./auth";

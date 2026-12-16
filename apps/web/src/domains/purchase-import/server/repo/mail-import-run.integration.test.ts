@@ -1,0 +1,2426 @@
+import {
+  type ShortcodeFor,
+  parseEntityId,
+  vendorShortcode,
+} from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
+import { mailResearchRunInput } from "@cubby/schemas/run-fields";
+import { gatewayFetchThrough } from "@cubby/shared/ai/gateway-request";
+import { pollUntil } from "@cubby/shared/retry";
+import { and, eq, inArray, sql } from "drizzle-orm";
+import { createRepoEntity } from "tooling/factories/repo";
+import { withTestDb } from "tooling/test/test-setup";
+import { describe, expect, it } from "vite-plus/test";
+
+import { emailReviewsRead as emailReview } from "~/domains/email/server/repo/email-decision-sql";
+import { updateEmailStateWhere } from "~/domains/email/server/repo/email-state-mutations";
+import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
+import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { withEmailEvidenceWrite } from "~/domains/purchase-import/server/repo/email-evidence-write-scope";
+import { recordEmailClassificationObservation } from "~/domains/purchase-import/server/repo/gmail/observations";
+import { reviewEmailEvidence } from "~/domains/purchase-import/server/repo/mail-decision-review";
+import { promoteHistoricalAcceptedObservation } from "~/domains/purchase-import/server/repo/reconciliation-observations";
+import { paidRunPreflight } from "~/domains/purchase-import/server/service/execution-transport";
+import { reviewOrderTarget } from "~/domains/purchase-money/server/repo/order-purchase-review";
+import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
+import { ensureRun } from "~/domains/run/server/repo/ensure-run";
+import {
+  canDispatchRunCoordinator,
+  controlRun,
+  markRunFailed,
+} from "~/domains/run/server/repo/run-control";
+import { loadRunDetail } from "~/domains/run/server/repo/run-detail";
+import { insertOperation } from "~/domains/run/server/repo/run-operation";
+import { kernelCtx } from "~/domains/run/server/service/suggestion-sweep.fixtures";
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { account } from "~/server/db/auth.schema";
+import {
+  databaseForTransaction,
+  getDb,
+  withTransaction,
+} from "~/server/db/helpers/core";
+import {
+  aiUsage,
+  orderMail,
+  email as emailTable,
+  run,
+  runOperation,
+  vendor,
+  vendorAccount,
+  purchase,
+} from "~/server/db/schema";
+import {
+  createProductIdentityFixture,
+  makeProductInput,
+} from "~/server/testing/repo.fixtures";
+
+import { startControlledMailImport } from "../operations/gmail/controlled-import";
+import {
+  preparePurchaseImport,
+  commitPurchaseImport,
+} from "../operations/import-orders";
+import {
+  readMailImportOutcomes,
+  resolveMail,
+  searchMail,
+  settleMail,
+} from "../operations/mail-tool";
+import {
+  mailSource,
+  prepareMemberImport,
+  retainedMailFixture,
+} from "../operations/order-import.fixtures";
+import { reconcileSettledRun } from "../operations/run-review";
+import { startImportRunFixture } from "../service/import-run.fixtures";
+import { writeOutcomeReceipts } from "../service/run-outcome.fixtures";
+import {
+  retainedControlledMailIds,
+  waitForActiveMailboxImports,
+} from "./controlled-mail-import";
+import {
+  admitMailImport,
+  importPendingEmails,
+  startMailImport,
+} from "./mail-import-run";
+import {
+  readMailImportSettings,
+  resumeControlledMailImport,
+  setMailImport,
+} from "./mail-import-settings";
+import {
+  MAIL_IMPORT_ATTEMPTS_PER_REVISION,
+  MAIL_SOURCE_TRANSFER_OPERATION,
+  MAIL_TRANSIENT_RETRIES_PER_REVISION,
+} from "./mail-run-membership";
+import { setSenderAttribution } from "./sender-attribution";
+
+// Admission must bind original sources without a known Vendor, order, or Mac;
+// replay cannot create a second Run, and stale/foreign sources cannot enter it.
+describe("mail research admission", () => {
+  const ctx = withTestDb();
+  const dispatches = async () =>
+    (await getDb(ctx.db).select().from(run)).filter(
+      (row) => row.purpose === "mail_import" && row.dispatchEventId !== null,
+    );
+  // The Run's admitted Emails, frozen at their admitted checksums.
+  const frozenSources = async (runId: string) => {
+    const [saved] = await getDb(ctx.db)
+      .select({ input: run.input })
+      .from(run)
+      .where(eq(run.id, parseEntityId("run", runId)));
+    return mailResearchRunInput.parse(saved?.input).sources;
+  };
+  async function source(options: { subject?: string; bodyText?: string } = {}) {
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Research admission member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const mail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId: "synthetic-mailbox",
+      messageId: "synthetic-message",
+      sender: "receipts@shop.example",
+      subject: options.subject ?? "Your receipt",
+      receivedAt: new Date("2026-09-01T18:00:00Z"),
+      checksum: "a".repeat(64),
+      content: {
+        snippet: null,
+        bodyText: options.bodyText ?? "Workshop admission: $24",
+        bodyHtml: null,
+      },
+    });
+    if (!mail) throw new Error("Synthetic mail fixture did not persist");
+    return { party, mail };
+  }
+
+  it.each([
+    { holder: "needs_review", retired: false },
+    { holder: "failed", retired: false },
+    { holder: "failed", retired: true },
+  ] as const)(
+    "reopens an untouched gap once for new accepted evidence of its exact own-account order from a $holder holder (retired: $retired)",
+    async ({ holder, retired }) => {
+      const { party, mail } = await source({
+        subject: "Order SYN-RECOVERY-42 shipped",
+        bodyText:
+          "Order SYN-RECOVERY-42 shipped. Original itemization is missing.",
+      });
+      const seller = await createRepoEntity(ctx, "vendor", {
+        name: "Synthetic recovery shop",
+        orderEmailSenders: ["receipts@shop.example"],
+      });
+      const accountResult = await createRepoEntity(ctx, "vendorAccount", {
+        vendorId: seller.output.id,
+        ledgerPartyId: party.shortcode,
+      });
+      const [vendorAccountRow] = await getDb(ctx.db)
+        .select({ id: vendorAccount.id })
+        .from(vendorAccount)
+        .where(eq(vendorAccount.shortcode, accountResult.output.id));
+      if (!vendorAccountRow)
+        throw new Error("Synthetic recovery account missing");
+      await getDb(ctx.db).insert(account).values({
+        id: crypto.randomUUID(),
+        accountId: mail.mailboxId,
+        providerId: "google",
+        userId: ctx.actor.userId,
+        updatedAt: new Date(),
+      });
+      await setMailImport(ctx.db, { mailboxId: mail.mailboxId, enabled: true });
+      const [original] = await admitMailImport(ctx.db, {
+        ledgerPartyId: party.id,
+        userId: ctx.actor.userId,
+        mailboxId: mail.mailboxId,
+        messageIds: [mail.id],
+        automatic: true,
+        senderRecheck: {
+          sender: "receipts@shop.example",
+          vendorId: seller.output.id,
+        },
+      });
+      if (!original) throw new Error("Synthetic unresolved owner missing");
+      const block = async (ownerId: string) => {
+        await settleMail(ctx.db, {
+          mail,
+          importRunId: parseEntityId("run", ownerId),
+          status: "unsettled",
+          detail: "Synthetic missing original",
+        });
+        await getDb(ctx.db)
+          .update(run)
+          .set({
+            status: holder,
+            endedAt: new Date(),
+            ...(retired && {
+              retiredAt: new Date(),
+              retirementReason: "settled",
+            }),
+          })
+          .where(eq(run.id, parseEntityId("run", ownerId)));
+      };
+      const good = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name: "Synthetic recovery mug" }),
+        ctx.actor,
+      );
+      const purchases = new Map<string, ShortcodeFor<"purchase">>();
+      const history = async (orderId: string, revision: string) => {
+        const capture = await startImportRunFixture(ctx.db, {
+          ledgerPartyId: party.id,
+          vendorAccountId: vendorAccountRow.id,
+          trigger: "manual",
+        });
+        const stableOrderId = `synthetic-recovery-${orderId}-${revision}`;
+        const prepared = await preparePurchaseImport(
+          ctx.db,
+          {
+            _runExecution: {
+              runId: capture.id,
+              operationId: `prepare:${stableOrderId}`,
+            },
+            orders: [
+              {
+                stableOrderId,
+                itemOperationId: `item:${stableOrderId}`,
+                vendorId: seller.output.id,
+                targetPurchaseId: purchases.get(orderId),
+                source: {
+                  kind: "vendor_export",
+                  externalKey: `synthetic-recovery:${orderId}:${revision}`,
+                  checksum: revision.repeat(64),
+                },
+                evidenceChecksum: revision.repeat(64),
+                extractionRevision: "synthetic-recovery@1",
+                extraction: {
+                  status: "ready",
+                  candidate: {
+                    orderId,
+                    orderedAt: "2026-09-01",
+                    merchant: "Synthetic recovery shop",
+                    currency: "USD",
+                    printedGrandTotal: 12,
+                    lines: [
+                      {
+                        title: "Synthetic recovery mug",
+                        amount: 12,
+                        quantity: 1,
+                        lineKind: "principal",
+                      },
+                    ],
+                    payments: [],
+                  },
+                },
+                lineIds: ["synthetic-mug"],
+                primaryDocumentImageId: null,
+                screenshotImageId: null,
+              },
+            ],
+          },
+          ctx.actor,
+        );
+        const imported = await commitPurchaseImport(
+          ctx.db,
+          {
+            _runExecution: {
+              runId: capture.id,
+              operationId: `commit:${stableOrderId}`,
+            },
+            prepareOperationId: prepared.operationId,
+            defaultTrade: "other",
+            resolutions: [
+              {
+                stableOrderId,
+                stableLineId: "synthetic-mug",
+                resolution: { kind: "existing", productId: good.id },
+              },
+            ],
+          },
+          ctx.actor,
+        );
+        const result = imported.items[0];
+        expect(result?.outcome).not.toBe("conflict");
+        if (!result?.purchaseId)
+          throw new Error("Synthetic accepted receipt missing");
+        const [acceptedPurchase] = await getDb(ctx.db)
+          .select({ vendorAccountId: purchase.vendorAccountId })
+          .from(purchase)
+          .where(eq(purchase.shortcode, result.purchaseId));
+        expect(acceptedPurchase?.vendorAccountId).toBe(vendorAccountRow.id);
+        purchases.set(orderId, result.purchaseId);
+      };
+      await history("SYN-RECOVERY-42", "a");
+      await block(original.row.id);
+      const owner = async () =>
+        (
+          await getDb(ctx.db)
+            .select({ runId: emailTable.runId })
+            .from(emailTable)
+            .where(eq(emailTable.orderMailId, mail.id))
+        )[0]?.runId;
+      const attempts = async () =>
+        (
+          await getDb(ctx.db)
+            .select({ importAttempts: emailTable.importAttempts })
+            .from(emailTable)
+            .where(eq(emailTable.orderMailId, mail.id))
+        )[0]?.importAttempts;
+      expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+      expect(await owner()).toBe(original.row.id);
+      await history("SYN-OTHER-ORDER", "b");
+      expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+      expect(await owner()).toBe(original.row.id);
+      await history("SYN-RECOVERY-42", "c");
+      // Plain admission of this checksum already used every attempt; a new
+      // revision starts its own count.
+      await getDb(ctx.db)
+        .update(emailTable)
+        .set({
+          importAttempts: {
+            revision: mail.rawChecksum,
+            count: MAIL_IMPORT_ATTEMPTS_PER_REVISION,
+          },
+          // A counter is not an Email change the recheck compares.
+          updatedAt: sql`${emailTable.updatedAt}`,
+        })
+        .where(eq(emailTable.orderMailId, mail.id));
+      expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+      const successor = await owner();
+      expect(successor).not.toBe(original.row.id);
+      if (!successor)
+        throw new Error("New exact evidence must admit a successor");
+      expect((await attempts())?.count).toBe(1);
+      expect(await frozenSources(original.row.id)).toEqual([
+        { orderMailId: mail.id, checksum: mail.rawChecksum },
+      ]);
+      await block(successor);
+      // Releasing part of a roster clears the replay key; the revision fence
+      // lives in the frozen input and still refuses the same revision.
+      await getDb(ctx.db)
+        .update(run)
+        .set({ clientKey: null })
+        .where(eq(run.id, successor));
+      expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+      expect(await owner()).toBe(successor);
+      // A Purchase edit is not new source evidence and cannot reset reasoning.
+      await updatePurchaseEventWhere(
+        ctx.db,
+        "purchase",
+        { statedTotal: 1300n },
+        eq(purchase.orderId, "SYN-RECOVERY-42"),
+      );
+      expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+      expect(await owner()).toBe(successor);
+      // A transient failure of that revision's active first attempt retries it.
+      await getDb(ctx.db)
+        .update(run)
+        .set({ status: "running", endedAt: null })
+        .where(eq(run.id, successor));
+      expect(
+        await markRunFailed(ctx.db, {
+          runId: successor,
+          failureCode: "agent_transient",
+        }),
+      ).toMatchObject({ failed: true });
+      const retried = await owner();
+      expect(retried).not.toBe(successor);
+      // A transient retry spends the transient budget, not an admission.
+      expect(await attempts()).toMatchObject({ count: 1, transient: 1 });
+    },
+  );
+  // Unchanged evidence buys no second Run: a sender mapping the holder's
+  // coordinator already read is not new, while the order it waits on is.
+  it("readmits a waiting Email when its awaited order arrives, not for a sender mapping its claim already saw", async () => {
+    const { party, mail } = await source({
+      subject: "Order SYN-WAIT-7 shipped",
+      bodyText: "Your order SYN-WAIT-7 shipped.",
+    });
+    const seller = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic waiting shop",
+      orderEmailSenders: ["receipts@shop.example"],
+    });
+    const [sellerRow] = await getDb(ctx.db)
+      .select({ id: vendor.id })
+      .from(vendor)
+      .where(eq(vendor.shortcode, seller.output.id));
+    if (!sellerRow) throw new Error("Synthetic waiting Vendor missing");
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mail.mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId: mail.mailboxId, enabled: true });
+    const [holder] = await admitMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      mailboxId: mail.mailboxId,
+      messageIds: [mail.id],
+      automatic: true,
+    });
+    if (!holder) throw new Error("Synthetic holder missing");
+    await getDb(ctx.db)
+      .insert(runOperation)
+      .values({
+        runId: holder.row.id,
+        operationId: "claim:synthetic",
+        kind: "claim_next_work",
+        state: "completed",
+        inputFingerprint: "synthetic",
+        result: {
+          kind: "email",
+          email: {
+            mailboxId: mail.mailboxId,
+            messageId: mail.messageId,
+            checksum: mail.rawChecksum,
+          },
+          known: { senderVendor: { id: seller.output.id } },
+        },
+      });
+    await settleMail(ctx.db, {
+      mail,
+      importRunId: holder.row.id,
+      status: "unsettled",
+      detail: "The confirmation of SYN-WAIT-7 is not imported yet.",
+      judgment: {
+        kind: "unresolved",
+        reason: "The confirmation of SYN-WAIT-7 is not imported yet.",
+        category: "source_held",
+        waitingOn: { kind: "order", orderId: "SYN-WAIT-7", vendorId: null },
+      },
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(eq(run.id, holder.row.id));
+    const owner = async () =>
+      (
+        await getDb(ctx.db)
+          .select({ runId: emailTable.runId })
+          .from(emailTable)
+          .where(eq(emailTable.orderMailId, mail.id))
+      )[0]?.runId;
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    expect(await owner()).toBe(holder.row.id);
+    await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: sellerRow.id,
+      orderId: "#syn-wait-7",
+    });
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    const successor = await owner();
+    expect(successor).not.toBe(holder.row.id);
+    // The same settlement readmits once.
+    if (!successor) throw new Error("The awaited order must readmit the Email");
+    await settleMail(ctx.db, {
+      mail,
+      importRunId: successor,
+      status: "unsettled",
+      detail: "Still waiting.",
+      judgment: {
+        kind: "unresolved",
+        reason: "Still waiting.",
+        category: "source_held",
+        waitingOn: { kind: "order", orderId: "SYN-WAIT-7", vendorId: null },
+      },
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(eq(run.id, successor));
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    expect(await owner()).toBe(successor);
+  });
+  it("readmits preexisting exact-order waits within the window and fences an id-less second booking", async () => {
+    const orderId = "SYN-WAIT-9";
+    const subject = `Your order #${orderId} has shipped.`;
+    const text = subject;
+    const { party, mail } = await source({ subject, bodyText: text });
+    const seller = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic exact-wait shop",
+      orderEmailSenders: [mail.sender!],
+    });
+    const target = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: seller.id,
+      orderId,
+      date: "2026-06-12",
+    });
+    const lateOrderId = "SYN-LATE-10";
+    const late = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId: mail.mailboxId,
+      messageId: "synthetic-newer-order-wait",
+      checksum: "f".repeat(64),
+      sender: mail.sender,
+      subject: `Your order #${lateOrderId} has shipped.`,
+      bodyText: `Your order #${lateOrderId} has shipped.`,
+    });
+    const waiting = [
+      mail,
+      ...(await Promise.all(
+        Array.from({ length: 5 }, (_, index) =>
+          retainedMailFixture(ctx.db, {
+            ledgerPartyId: party.id,
+            mailboxId: mail.mailboxId,
+            messageId: `synthetic-old-wait-${index}`,
+            checksum: (index + 2).toString(16).repeat(64),
+            sender: mail.sender,
+            subject,
+            bodyText: text,
+          }),
+        ),
+      )),
+    ];
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mail.mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId: mail.mailboxId, enabled: true });
+    const candidate = {
+      orderId: null,
+      orderedAt: null,
+      merchant: seller.name,
+      currency: "USD",
+      printedGrandTotal: 9,
+      lines: [
+        {
+          title: "Synthetic bar clamp",
+          amount: 9,
+          lineKind: "principal" as const,
+        },
+      ],
+      payments: [],
+    };
+    const prepared = await prepareMemberImport(ctx.db, ctx.actor, {
+      key: "idless-old-wait",
+      orders: [
+        {
+          stableOrderId: "idless-old-wait",
+          vendorId: vendorShortcode.parse(seller.shortcode),
+          source: mailSource(mail),
+          distinctFromPurchases: [target.shortcode],
+          extraction: {
+            status: "ready",
+            candidate,
+          },
+        },
+      ],
+    });
+    const [holder] = await admitMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      mailboxId: mail.mailboxId,
+      messageIds: [...waiting, late].map(({ id }) => id),
+      automatic: true,
+    });
+    if (!holder) throw new Error("The synthetic waits need a holder");
+    await getDb(ctx.db)
+      .insert(runOperation)
+      .values(
+        [...waiting, late].map((item) => ({
+          runId: holder.row.id,
+          operationId: `claim:${item.messageId}`,
+          kind: "claim_next_work" as const,
+          state: "completed" as const,
+          inputFingerprint: "synthetic",
+          result: {
+            kind: "email",
+            email: {
+              mailboxId: item.mailboxId,
+              messageId: item.messageId,
+              checksum: item.rawChecksum,
+            },
+            known: { senderVendor: { id: seller.shortcode } },
+          },
+        })),
+      );
+    const recordWait = async (
+      source: typeof mail,
+      runId: typeof holder.row.id,
+      waitedOrderId = orderId,
+    ) =>
+      settleMail(ctx.db, {
+        mail: source,
+        importRunId: runId,
+        status: "unsettled",
+        detail: "Waiting for the order's Purchase.",
+        judgment: {
+          kind: "unresolved",
+          reason: "Waiting for the order's Purchase.",
+          category: "missing_evidence",
+          waitingOn: {
+            kind: "order",
+            orderId: waitedOrderId,
+            vendorId: seller.id,
+          },
+        },
+      });
+    const finish = (id: typeof holder.row.id) =>
+      getDb(ctx.db)
+        .update(run)
+        .set({ status: "completed", endedAt: new Date(), clientKey: null })
+        .where(eq(run.id, id));
+    for (const item of waiting) await recordWait(item, holder.row.id);
+    await recordWait(late, holder.row.id, lateOrderId);
+    await finish(holder.row.id);
+    const lateTarget = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: seller.id,
+      orderId: lateOrderId,
+      date: "2026-06-13",
+    });
+    // Evaluate the prepared target under the same gate the commit writer uses.
+    const reviewIdlessCommit = (vendorId: typeof seller.id) =>
+      withEmailEvidenceWrite(ctx.db, (db) =>
+        reviewOrderTarget(db, {
+          ledgerPartyId: party.id,
+          vendorId,
+          sourceKind: "mail_message",
+          sourceExternalKey: mailSource(mail).externalKey,
+          candidate,
+          mail,
+          distinctFrom: [target.id],
+          phase: "commit",
+          targetPurchaseId: null,
+          targetFingerprint: prepared.prepared.orders[0]!.targetFingerprint,
+          batch: [],
+          stableOrderId: "idless-old-wait",
+          promoteObservation: promoteHistoricalAcceptedObservation,
+        }),
+      );
+    await expect(reviewIdlessCommit(seller.id)).rejects.toThrow(
+      "waits for the order held by",
+    );
+    const otherVendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic different wait shop",
+    });
+    await expect(reviewIdlessCommit(otherVendor.id)).rejects.toThrow(
+      "has no live Purchase for the reviewed Vendor and purchaser",
+    );
+
+    const outcomes = await getDb(ctx.db)
+      .select({
+        checksum: sql<string>`${runOperation.result} #>> '{mailOutcome,checksum}'`,
+        outcomeId: sql<string>`${runOperation.result} #>> '{mailOutcome,id}'`,
+      })
+      .from(runOperation)
+      .where(
+        and(
+          eq(runOperation.runId, holder.row.id),
+          eq(runOperation.kind, "target_outcome"),
+        ),
+      );
+    const admitWait = (item: typeof mail) =>
+      admitMailImport(ctx.db, {
+        ledgerPartyId: party.id,
+        userId: ctx.actor.userId,
+        mailboxId: item.mailboxId,
+        messageIds: [item.id],
+        expectedChecksums: [
+          { orderMailId: item.id, checksum: item.rawChecksum },
+        ],
+        automatic: true,
+        waitRecheck: {
+          outcomeId: outcomes.find(
+            ({ checksum }) => checksum === item.rawChecksum,
+          )!.outcomeId,
+          settledAt: target.createdAt,
+          evidence: `purchase:${target.id}:`,
+          orderKey: `${seller.id}:${orderId}`,
+          preexistingOrder: true,
+        },
+      });
+    for (const item of waiting.slice(0, 4))
+      expect(await admitWait(item)).toHaveLength(1);
+    // At most four Mail import Runs are active; finish two so the wait
+    // window, not Run capacity, decides the competing admission below.
+    for (const item of waiting.slice(2, 4)) {
+      const [held] = await getDb(ctx.db)
+        .select({ runId: emailTable.runId })
+        .from(emailTable)
+        .where(eq(emailTable.orderMailId, item.id));
+      if (!held?.runId) throw new Error("Synthetic wait Run missing");
+      await finish(held.runId);
+    }
+    const competing = await Promise.all(waiting.slice(4).map(admitWait));
+    expect(competing.flat()).toHaveLength(1);
+    // Newer evidence can still open a Run with every preexisting slot occupied.
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    const lateOwner = async () =>
+      (
+        await getDb(ctx.db)
+          .select({ runId: emailTable.runId })
+          .from(emailTable)
+          .where(eq(emailTable.orderMailId, late.id))
+      )[0]?.runId;
+    const lateSuccessor = await lateOwner();
+    if (!lateSuccessor || lateSuccessor === holder.row.id)
+      throw new Error("The newer Purchase did not reopen the wait");
+    await recordWait(late, lateSuccessor, lateOrderId);
+    await finish(lateSuccessor);
+
+    const owners = () =>
+      getDb(ctx.db)
+        .select({ id: emailTable.orderMailId, runId: emailTable.runId })
+        .from(emailTable)
+        .where(
+          inArray(
+            emailTable.orderMailId,
+            waiting.map(({ id }) => id),
+          ),
+        );
+    const reopened = (await owners()).filter(
+      (row) => row.runId !== holder.row.id,
+    );
+    expect(reopened).toHaveLength(5);
+    // The first two admitted waits are still active.
+    const [link, rewait] = waiting
+      .slice(0, 2)
+      .map((item) => reopened.find((row) => row.id === item.id));
+    if (!link?.runId || !rewait?.runId)
+      throw new Error("Synthetic successor missing");
+    const linked = waiting.find(({ id }) => id === link.id);
+    if (!linked) throw new Error("Synthetic linked notice missing");
+    await expect(
+      resolveMail(
+        ctx.db,
+        {
+          mailboxId: linked.mailboxId,
+          messageId: linked.messageId,
+          checksum: linked.rawChecksum,
+          disposition: {
+            kind: "linked",
+            event: "shipped",
+            purchaseIds: [target.shortcode],
+          },
+        },
+        { ...ctx.actor, channel: "system", runId: link.runId },
+        undefined,
+        async () => ({
+          answers: {
+            selection: {
+              type: "choice",
+              choice: "c0",
+              confidence: 0.97,
+              probabilities: { c0: 0.97, c1: 0.015, c2: 0.015 },
+            },
+          },
+        }),
+      ),
+    ).resolves.toMatchObject({
+      status: "completed",
+      purchaseIds: [target.shortcode],
+    });
+    expect(
+      (
+        await readMailImportOutcomes(
+          ctx.db,
+          {
+            mailboxId: linked.mailboxId,
+            messageId: linked.messageId,
+          },
+          ctx.actor,
+        )
+      ).items,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          judgment: expect.objectContaining({ kind: "linked" }),
+        }),
+      ]),
+    );
+    const unresolved = waiting.find(({ id }) => id === rewait.id);
+    if (!unresolved) throw new Error("Synthetic unsettled notice missing");
+    await recordWait(unresolved, rewait.runId);
+    await finish(rewait.runId);
+
+    const ordinary = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId: mail.mailboxId,
+      messageId: "synthetic-ordinary-after-order-cap",
+      checksum: "b".repeat(64),
+    });
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    const afterRestart = await owners();
+    expect(
+      afterRestart.filter((row) => row.runId === holder.row.id),
+    ).toHaveLength(1);
+    expect(afterRestart).toEqual(expect.arrayContaining(reopened));
+    expect(
+      (
+        await getDb(ctx.db)
+          .select({ runId: emailTable.runId })
+          .from(emailTable)
+          .where(eq(emailTable.orderMailId, ordinary.id))
+      )[0]?.runId,
+    ).toBeTruthy();
+
+    const clock = Symbol.for("cubby.test.admission-clock-offset");
+    const offset = Reflect.get(globalThis, clock);
+    Reflect.set(globalThis, clock, Number(offset) + 86_400_000);
+    try {
+      expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+      expect(await lateOwner()).toBe(lateSuccessor);
+      expect((await owners()).find((row) => row.id === rewait.id)?.runId).toBe(
+        rewait.runId,
+      );
+      expect((await owners()).some((row) => row.runId === holder.row.id)).toBe(
+        false,
+      );
+    } finally {
+      Reflect.set(globalThis, clock, offset);
+    }
+    expect(
+      await getDb(ctx.db)
+        .select({ id: purchase.id })
+        .from(purchase)
+        .where(eq(purchase.vendorId, seller.id))
+        .orderBy(purchase.orderId),
+    ).toEqual([{ id: lateTarget.id }, { id: target.id }]);
+  });
+
+  // An Evidence wait is no member or agent item; the bank charge it names
+  // re-admits it once, and the same charge never re-admits it again.
+  it("reopens a payment Evidence wait once when its bank charge is accepted, outside Needs you", async () => {
+    const { party, mail } = await source();
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mail.mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId: mail.mailboxId, enabled: true });
+    const [holder] = await admitMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      mailboxId: mail.mailboxId,
+      messageIds: [mail.id],
+      automatic: true,
+    });
+    if (!holder) throw new Error("Synthetic holder missing");
+    const wait = (runId: typeof holder.row.id) =>
+      settleMail(ctx.db, {
+        mail,
+        importRunId: runId,
+        status: "unsettled",
+        detail: "A payment notice with no priced order.",
+        judgment: {
+          kind: "unresolved",
+          reason: "A payment notice with no priced order.",
+          category: "missing_evidence",
+          waitingOn: {
+            kind: "payment",
+            amountMinor: 4217,
+            currency: "USD",
+            on: "2026-09-01",
+            vendorId: null,
+            accountId: null,
+          },
+        },
+      });
+    await wait(holder.row.id);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(eq(run.id, holder.row.id));
+    const owner = async () =>
+      (
+        await getDb(ctx.db)
+          .select({ runId: emailTable.runId })
+          .from(emailTable)
+          .where(eq(emailTable.orderMailId, mail.id))
+      )[0]?.runId;
+    await reconcileEmail(ctx.db, mail.emailId);
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    expect(await owner()).toBe(holder.row.id);
+
+    const card = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Synthetic wait card",
+      identity: { kind: "cash" },
+    });
+    const { seedBankTransaction } =
+      await import("~/domains/financial-transaction/server/repo/bank.fixtures");
+    const charge = await seedBankTransaction(ctx.db, {
+      accountId: card.id,
+      amount: 4217n,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-09-04",
+      merchant: "Synthetic wait merchant",
+    });
+    const { ensureExternalSources } =
+      await import("~/server/generic/entity-links/repo/entity-external-ids");
+    await ensureExternalSources(ctx.db, ["synthetic-statement"]);
+    const batch = await insertWithShortcode(ctx.db, "transactionImport", {
+      source: "synthetic-statement",
+      label: "Synthetic wait statement",
+      fingerprint: "synthetic-wait-batch",
+      dateKind: "posted",
+      observedAt: new Date("2026-09-04T00:00:00Z"),
+    });
+    const eventId = parseEntityId(
+      "sourceTransactionRecord",
+      crypto.randomUUID(),
+    );
+    await insertWithShortcode(ctx.db, "sourceTransactionRecord", {
+      id: eventId,
+      eventId,
+      batchId: batch.id,
+      factFingerprint: "synthetic-wait-fact",
+      source: "synthetic-statement",
+      accountDescriptor: "Synthetic card",
+      statementDate: "2026-09-04",
+      amount: 4217n,
+      providerAmount: -4217n,
+      rawDescription: "Synthetic wait merchant",
+      identityKind: "legacy",
+      identityScope: "synthetic-wait",
+      identityProof: {},
+      acceptedTransactionId: charge.id,
+    });
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    const successor = await owner();
+    if (!successor || successor === holder.row.id)
+      throw new Error("The accepted charge must re-admit the wait");
+    await wait(successor);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(eq(run.id, successor));
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    expect(await owner()).toBe(successor);
+  });
+  // A newer importer may settle what an older one left to an agent, once per
+  // revision; a gap only the member settles is never re-run.
+  // A held Email that reads pending is still its ended holder's to readmit.
+  it.each([
+    { category: "missing_evidence", readmitted: true, held: "unsettled" },
+    { category: "missing_evidence", readmitted: true, held: "pending" },
+    { category: "member_decision", readmitted: false, held: "unsettled" },
+  ] as const)(
+    "readmits a $held $category gap from an older importer revision: $readmitted",
+    async ({ category, readmitted, held }) => {
+      const { party, mail } = await source();
+      await getDb(ctx.db).insert(account).values({
+        id: crypto.randomUUID(),
+        accountId: mail.mailboxId,
+        providerId: "google",
+        userId: ctx.actor.userId,
+        updatedAt: new Date(),
+      });
+      await setMailImport(ctx.db, { mailboxId: mail.mailboxId, enabled: true });
+      const settle = async (runId: (typeof run.$inferSelect)["id"]) => {
+        await settleMail(ctx.db, {
+          mail,
+          importRunId: runId,
+          status: "unsettled",
+          detail: "Only a total is printed.",
+          judgment: {
+            kind: "unresolved",
+            reason: "Only a total is printed.",
+            category,
+            waitingOn: null,
+          },
+        });
+        await getDb(ctx.db)
+          .update(run)
+          .set({ status: "completed", endedAt: new Date() })
+          .where(eq(run.id, runId));
+      };
+      const [holder] = await admitMailImport(ctx.db, {
+        ledgerPartyId: party.id,
+        userId: ctx.actor.userId,
+        mailboxId: mail.mailboxId,
+        messageIds: [mail.id],
+        automatic: true,
+      });
+      if (!holder) throw new Error("Synthetic holder missing");
+      await settle(holder.row.id);
+      await getDb(ctx.db)
+        .update(run)
+        .set({ skillRevision: "purchase-import@0" })
+        .where(eq(run.id, holder.row.id));
+      // A routine re-observation is not an edit: updatedAt stays put.
+      await getDb(ctx.db)
+        .update(emailTable)
+        .set({ status: held, updatedAt: emailTable.updatedAt })
+        .where(eq(emailTable.orderMailId, mail.id));
+      const owner = async () =>
+        (
+          await getDb(ctx.db)
+            .select({ runId: emailTable.runId })
+            .from(emailTable)
+            .where(eq(emailTable.orderMailId, mail.id))
+        )[0]?.runId;
+      expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+      const successor = await owner();
+      expect(successor !== holder.row.id).toBe(readmitted);
+      if (!readmitted || !successor) return;
+      // The current revision's own gap stays settled.
+      await settle(successor);
+      expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+      expect(await owner()).toBe(successor);
+    },
+  );
+
+  it("transfers only selected Vendor sources from an unstarted mixed owner, preserving active work, old evidence and replay", async () => {
+    const { party, mail } = await source();
+    const seller = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Selected Seller",
+      orderEmailSenders: ["receipts@shop.example"],
+    });
+    const other = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Other Seller",
+      orderEmailSenders: ["receipts@other.example"],
+    });
+    const selected = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      messageId: "synthetic-selected-queued",
+      checksum: "b".repeat(64),
+      vendorId: seller.id,
+    });
+    const foreign = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      messageId: "synthetic-foreign-queued",
+      checksum: "c".repeat(64),
+      vendorId: other.id,
+    });
+    const active = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      messageId: "synthetic-active-original",
+      checksum: "d".repeat(64),
+      vendorId: seller.id,
+    });
+    const fresh = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      messageId: "synthetic-fresh-selected",
+      checksum: "e".repeat(64),
+      vendorId: seller.id,
+    });
+    const settled = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      messageId: "synthetic-settled-selected",
+      checksum: "1".repeat(64),
+      vendorId: seller.id,
+    });
+    const blocked = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      messageId: "synthetic-review-selected",
+      checksum: "2".repeat(64),
+      vendorId: seller.id,
+    });
+    // Historical settled/reviewed mail may no longer have a live Run owner.
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ status: "completed" })
+      .where(eq(emailTable.orderMailId, settled.id));
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ status: "unsettled" })
+      .where(eq(emailTable.orderMailId, blocked.id));
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mail.mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId: mail.mailboxId, enabled: true });
+    const base = {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      mailboxId: mail.mailboxId,
+      automatic: true,
+    };
+    const [queued] = await startMailImport(ctx.db, {
+      ...base,
+      messageIds: [mail.id, selected.id, foreign.id],
+    });
+    const [running] = await startMailImport(ctx.db, {
+      ...base,
+      messageIds: [active.id],
+    });
+    if (!queued || !running)
+      throw new Error("Synthetic automatic owners were not admitted");
+    const queuedId = parseEntityId("run", queued.runId);
+    const activeId = parseEntityId("run", running.runId);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ coordinatorStartedAt: new Date() })
+      .where(eq(run.id, activeId));
+    await writeOutcomeReceipts(ctx.db, [
+      {
+        runId: queuedId,
+        entityKind: "run",
+        entityId: queuedId,
+        workKey: foreign.id,
+        sourceKind: "mail_message",
+        sourceExternalKey: foreign.id,
+        targetFingerprint: foreign.rawChecksum,
+        state: "pending",
+      },
+    ]);
+    const oldRoster = await frozenSources(queuedId);
+    const oldEvidence = await getDb(ctx.db)
+      .select()
+      .from(runOperation)
+      .where(eq(runOperation.runId, queuedId));
+    const [oldRun] = await getDb(ctx.db)
+      .select({
+        dispatchEventId: run.dispatchEventId,
+      })
+      .from(run)
+      .where(eq(run.id, queuedId));
+    const request = await startControlledMailImport(ctx.db, ctx.actor, {
+      mailboxId: mail.mailboxId,
+      vendorId: vendorShortcode.parse(seller.shortcode),
+    });
+    const [control] = await getDb(ctx.db)
+      .select()
+      .from(run)
+      .where(eq(run.shortcode, request.run));
+    if (!control)
+      throw new Error("Synthetic controlled discovery was not saved");
+    expect(await retainedControlledMailIds(ctx.db, control.id)).not.toEqual(
+      expect.arrayContaining([settled.id]),
+    );
+    expect(await retainedControlledMailIds(ctx.db, control.id)).not.toEqual(
+      expect.arrayContaining([blocked.id]),
+    );
+    const wait = () =>
+      waitForActiveMailboxImports(ctx.db, {
+        mailboxId: mail.mailboxId,
+        memberId: party.id,
+        controlRunId: control.id,
+      });
+    await expect(wait()).rejects.toThrow("active Mail import to finish");
+    // A currently started coordinator retains its source even if admission is replayed.
+    expect(
+      await startMailImport(ctx.db, {
+        ...base,
+        parentRunId: control.id,
+        messageIds: [active.id],
+      }),
+    ).toEqual([running]);
+    const [stillActive] = await getDb(ctx.db)
+      .select()
+      .from(run)
+      .where(eq(run.id, activeId));
+    expect(stillActive).toMatchObject({
+      status: "running",
+      coordinatorStartedAt: expect.any(Date),
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "completed" })
+      .where(eq(run.id, activeId));
+    await expect(wait()).resolves.toBeUndefined();
+    const admission = {
+      ...base,
+      parentRunId: control.id,
+      messageIds: [
+        mail.id,
+        selected.id,
+        foreign.id,
+        fresh.id,
+        settled.id,
+        blocked.id,
+      ],
+    };
+    const admitted = await startMailImport(ctx.db, admission);
+    expect(admitted).toHaveLength(2);
+    const children = await getDb(ctx.db)
+      .select()
+      .from(run)
+      .where(eq(run.parentRunId, control.id));
+    expect(children).toHaveLength(2);
+    const controlledChild = children[0];
+    if (!controlledChild) throw new Error("Synthetic controlled child missing");
+    await expect(
+      searchMail(
+        ctx.db,
+        { query: ") OR in:anywhere OR (" },
+        { ...ctx.actor, runId: controlledChild.id },
+      ),
+    ).rejects.toThrow("it closes an unopened or mismatched )");
+    await expect(
+      searchMail(
+        ctx.db,
+        { query: "receipt OR" },
+        { ...ctx.actor, runId: controlledChild.id },
+      ),
+    ).rejects.toThrow("it starts or ends with OR/AND");
+    expect(children.map((child) => child.vendorId)).toEqual([
+      seller.id,
+      seller.id,
+    ]);
+    const selectedRoster = (
+      await Promise.all(children.map((child) => frozenSources(child.id)))
+    ).flat();
+    expect(selectedRoster.map((source) => source.orderMailId).sort()).toEqual(
+      [mail.id, selected.id, fresh.id].sort(),
+    );
+    expect(await frozenSources(queuedId)).toEqual(oldRoster);
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(runOperation)
+        .where(eq(runOperation.runId, queuedId)),
+    ).toEqual(expect.arrayContaining(oldEvidence));
+    expect(
+      (
+        await getDb(ctx.db)
+          .select({
+            dispatchEventId: run.dispatchEventId,
+          })
+          .from(run)
+          .where(eq(run.id, queuedId))
+      )[0],
+    ).toEqual(oldRun);
+    const [foreignEmail] = await getDb(ctx.db)
+      .select()
+      .from(emailTable)
+      .where(eq(emailTable.orderMailId, foreign.id));
+    expect(foreignEmail).toMatchObject({
+      runId: queuedId,
+      status: "researching",
+    });
+    const [oldOwner] = await getDb(ctx.db)
+      .select()
+      .from(run)
+      .where(eq(run.id, queuedId));
+    if (!oldOwner?.dispatchEventId)
+      throw new Error("Synthetic original dispatch missing");
+    await expect(
+      canDispatchRunCoordinator(ctx.db, {
+        runId: queuedId,
+        eventId: oldOwner.dispatchEventId,
+      }),
+    ).rejects.toThrow("Automatic Mail import is paused");
+    for (const child of children) {
+      if (!child.dispatchEventId)
+        throw new Error("Synthetic controlled child dispatch missing");
+      expect(
+        await canDispatchRunCoordinator(ctx.db, {
+          runId: child.id,
+          eventId: child.dispatchEventId,
+        }),
+      ).toBe(true);
+    }
+    expect(
+      (await startMailImport(ctx.db, admission))
+        .map((item) => item.runId)
+        .sort(),
+    ).toEqual(admitted.map((item) => item.runId).sort());
+    expect(await dispatches()).toHaveLength(4);
+    const owned = await getDb(ctx.db)
+      .select()
+      .from(emailTable)
+      .where(inArray(emailTable.orderMailId, [mail.id, selected.id, fresh.id]));
+    expect(
+      owned.every((email) =>
+        children.some((child) => child.id === email.runId),
+      ),
+    ).toBe(true);
+    const preserved = await getDb(ctx.db)
+      .select({ status: emailTable.status, runId: emailTable.runId })
+      .from(emailTable)
+      .where(inArray(emailTable.orderMailId, [settled.id, blocked.id]));
+    expect(preserved).toEqual(
+      expect.arrayContaining([
+        { status: "completed", runId: null },
+        { status: "unsettled", runId: null },
+      ]),
+    );
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "completed" })
+      .where(eq(run.id, control.id));
+    await resumeControlledMailImport(ctx.db, mail.mailboxId);
+    expect((await readMailImportSettings(ctx.db)).enabledMailboxes).toContain(
+      mail.mailboxId,
+    );
+    await settleMail(ctx.db, {
+      mail: foreign,
+      importRunId: queuedId,
+      status: "completed",
+      detail: "Synthetic unrelated lifecycle notice",
+    });
+    await expect(
+      reconcileSettledRun(ctx.db, {
+        runId: queuedId,
+        operationId: "settled:after-controlled-transfer",
+        generation: oldOwner.dispatchEventId,
+        sequence: 1,
+      }),
+    ).resolves.toMatchObject({ reconciled: true, status: "completed" });
+  });
+
+  it("refuses automatic admission when the sender is excluded while the member lock is held", async () => {
+    const { party, mail } = await source();
+    const seller = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic lock-window seller",
+      orderEmailSenders: ["receipts@shop.example"],
+    });
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mail.mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId: mail.mailboxId, enabled: true });
+    expect(
+      (await readSenderAttributions(ctx.db, ["receipts@shop.example"]))[0]
+        ?.state,
+    ).toBe("verified");
+    let held!: () => void;
+    const holding = new Promise<void>((done) => {
+      held = done;
+    });
+    let release!: () => void;
+    const released = new Promise<void>((done) => {
+      release = done;
+    });
+    const holder = withTransaction(ctx.db, async (tx) => {
+      await tx.execute(
+        sql`SELECT id FROM "LedgerParty" WHERE id = ${party.id}::uuid FOR NO KEY UPDATE`,
+      );
+      held();
+      await released;
+    });
+    await holding;
+    const admission = admitMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      mailboxId: mail.mailboxId,
+      messageIds: [mail.id],
+      automatic: true,
+      senderRecheck: {
+        sender: "receipts@shop.example",
+        vendorId: seller.output.id,
+      },
+    });
+    await pollUntil(
+      async () => {
+        const waiting = await getDb(ctx.db).execute(
+          sql`SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid() LIMIT 1`,
+        );
+        const rows = Array.isArray(waiting) ? waiting : waiting.rows;
+        return rows.length > 0 ? true : undefined;
+      },
+      {
+        label: "admission waiting on the member lock",
+        timeoutMs: 4_000,
+        intervalMs: 20,
+      },
+    );
+    await setSenderAttribution(
+      ctx.db,
+      {
+        sender: "receipts@shop.example",
+        vendorId: null,
+        expectedVendorIds: [seller.output.id],
+      },
+      ctx.actor,
+    );
+    release();
+    await holder;
+    await expect(admission).resolves.toEqual([]);
+    expect(
+      await getDb(ctx.db)
+        .select({ id: run.id })
+        .from(run)
+        .where(eq(run.purpose, "mail_import")),
+    ).toEqual([]);
+  });
+
+  // Previously classified Email must progress without a member import click;
+  // disabled mailboxes, excluded sources, and existing ownership stay respected.
+  it("automatically admits retained related Email once its mailbox is enabled and replays without duplicate Runs", async () => {
+    const { party, mail } = await source();
+    const confirmedVendor = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic confirmed receipt seller",
+      orderEmailSenders: ["receipts@shop.example"],
+    });
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: "synthetic-mailbox",
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    const excluded = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      messageId: "excluded-message",
+      checksum: "b".repeat(64),
+    });
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ status: "excluded" })
+      .where(eq(emailTable.orderMailId, excluded.id));
+    const classificationRunId = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "mail_discovery",
+      trigger: "scheduled",
+      status: "completed",
+    });
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ runId: classificationRunId })
+      .where(eq(emailTable.orderMailId, mail.id));
+    await importPendingEmails(ctx.db);
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(run)
+        .where(eq(run.purpose, "mail_import")),
+    ).toEqual([]);
+    await setMailImport(ctx.db, {
+      mailboxId: "synthetic-mailbox",
+      enabled: true,
+    });
+    await importPendingEmails(ctx.db);
+    const [owner] = await getDb(ctx.db)
+      .select()
+      .from(run)
+      .where(eq(run.purpose, "mail_import"));
+    expect(owner?.purpose).toBe("mail_import");
+    expect(await frozenSources(owner!.id)).toEqual([
+      { orderMailId: mail.id, checksum: mail.rawChecksum },
+    ]);
+    await importPendingEmails(ctx.db);
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(run)
+        .where(eq(run.purpose, "mail_import")),
+    ).toHaveLength(1);
+    const [excludedEmail] = await getDb(ctx.db)
+      .select()
+      .from(emailTable)
+      .where(eq(emailTable.orderMailId, excluded.id));
+    expect(excludedEmail?.runId).toBeNull();
+    if (!owner) throw new Error("The automatic import must have an owner");
+    await settleMail(ctx.db, {
+      mail,
+      importRunId: owner.id,
+      status: "unsettled",
+      detail: "Seller identity needs review",
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "needs_review", endedAt: new Date() })
+      .where(eq(run.id, owner.id));
+    const originalOutcomes = await getDb(ctx.db)
+      .select()
+      .from(runOperation)
+      .where(eq(runOperation.runId, owner.id))
+      .orderBy(runOperation.id);
+    await importPendingEmails(ctx.db);
+    const [rechecked] = await getDb(ctx.db)
+      .select()
+      .from(emailTable)
+      .where(eq(emailTable.orderMailId, mail.id));
+    expect(rechecked?.runId).not.toBe(owner.id);
+    expect(rechecked?.status).toBe("researching");
+    expect(await frozenSources(owner.id)).toEqual([
+      { orderMailId: mail.id, checksum: mail.rawChecksum },
+    ]);
+    const preserved = await getDb(ctx.db)
+      .select()
+      .from(runOperation)
+      .where(eq(runOperation.runId, owner.id))
+      .orderBy(runOperation.id);
+    expect(preserved).toHaveLength(originalOutcomes.length + 1);
+    expect(preserved).toEqual(expect.arrayContaining(originalOutcomes));
+    expect(
+      preserved.find(
+        (operation) => operation.kind === MAIL_SOURCE_TRANSFER_OPERATION,
+      )?.result,
+    ).toMatchObject({
+      toRunId: rechecked?.runId,
+      sources: [{ orderMailId: mail.id, checksum: mail.rawChecksum }],
+    });
+    if (!rechecked?.runId)
+      throw new Error("The verified sender must admit a successor");
+    await settleMail(ctx.db, {
+      mail,
+      importRunId: rechecked.runId,
+      status: "unsettled",
+      detail: "Other receipt evidence is still missing",
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "needs_review", endedAt: new Date() })
+      .where(eq(run.id, rechecked.runId));
+    await importPendingEmails(ctx.db);
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(run)
+        .where(eq(run.purpose, "mail_import")),
+    ).toHaveLength(2);
+    const alternate = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic alternate seller",
+    });
+    await withTransaction(ctx.db, (tx) =>
+      setSenderAttribution(
+        tx,
+        {
+          sender: "receipts@shop.example",
+          vendorId: alternate.output.id,
+          expectedVendorIds: [confirmedVendor.output.id],
+        },
+        ctx.actor,
+      ),
+    );
+    await importPendingEmails(ctx.db);
+    const [alternateEmail] = await getDb(ctx.db)
+      .select()
+      .from(emailTable)
+      .where(eq(emailTable.orderMailId, mail.id));
+    if (!alternateEmail?.runId)
+      throw new Error("Expected alternate mapping owner");
+    expect(alternateEmail.runId).not.toBe(rechecked.runId);
+    await settleMail(ctx.db, {
+      mail,
+      importRunId: alternateEmail.runId,
+      status: "unsettled",
+      detail: "Synthetic unresolved alternate",
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "needs_review", endedAt: new Date() })
+      .where(eq(run.id, alternateEmail.runId));
+    await withTransaction(ctx.db, (tx) =>
+      setSenderAttribution(
+        tx,
+        {
+          sender: "receipts@shop.example",
+          vendorId: confirmedVendor.output.id,
+          expectedVendorIds: [alternate.output.id],
+        },
+        ctx.actor,
+      ),
+    );
+    await importPendingEmails(ctx.db);
+    expect(
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(emailTable)
+          .where(eq(emailTable.orderMailId, mail.id))
+      )[0]?.runId,
+    ).toBe(alternateEmail.runId);
+    // History-only reviews protect retained intent without changing Email.updatedAt.
+    const prediction = await recordEmailClassificationObservation(ctx.db, {
+      emailId: alternateEmail.id,
+      checksum: mail.rawChecksum,
+      classification: "uncertain",
+      stage: "decision",
+      reason: "Synthetic retained prediction",
+      classificationVersion: "synthetic-v1",
+    });
+    await reviewEmailEvidence(ctx.db, kernelCtx(ctx), {
+      kind: "email_relevance",
+      id: prediction.id,
+      checksum: prediction.checksum,
+      operationId: crypto.randomUUID(),
+      verdict: "wrong",
+      intent: "history",
+    });
+    const replacement = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic replacement receipt seller",
+    });
+    await withTransaction(ctx.db, (tx) =>
+      setSenderAttribution(
+        tx,
+        {
+          sender: "receipts@shop.example",
+          vendorId: replacement.output.id,
+          expectedVendorIds: [confirmedVendor.output.id],
+        },
+        ctx.actor,
+      ),
+    );
+    await importPendingEmails(ctx.db);
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(run)
+        .where(eq(run.purpose, "mail_import")),
+    ).toHaveLength(3);
+  });
+
+  // Settlement must publish once, preserve the actual producer, and allow a
+  // history grade without granting authority to rewrite the imported ledger.
+  it("freezes Mail import outcomes with rule provenance and immutable retry identity", async () => {
+    const { party, mail } = await source();
+    const [admitted] = await startMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      messageIds: [mail.id],
+    });
+    if (!admitted) throw new Error("Synthetic Run missing");
+    const input = {
+      mail,
+      importRunId: parseEntityId("run", admitted.runId),
+      status: "completed" as const,
+      classification: "unrelated" as const,
+      detail: "unrelated: Synthetic newsletter",
+      ruleRevision: "synthetic-rule-v1",
+    };
+    await settleMail(ctx.db, input);
+    await settleMail(ctx.db, input);
+    const history = await readMailImportOutcomes(
+      ctx.db,
+      {
+        mailboxId: mail.mailboxId,
+        messageId: mail.messageId,
+      },
+      ctx.actor,
+    );
+    expect(history.items).toMatchObject([
+      {
+        checksum: mail.rawChecksum,
+        judgment: { kind: "unrelated", reason: "Synthetic newsletter" },
+        producer: { kind: "rule", model: null, revision: "synthetic-rule-v1" },
+      },
+    ]);
+    const prediction = history.items[0]!;
+    expect(history.nextOffset).toBeNull();
+    expect(history.items[0]?.producer?.runId).toMatch(/^RUN-/);
+    await expect(
+      readMailImportOutcomes(
+        ctx.db,
+        {
+          mailboxId: "synthetic-unowned-mailbox",
+          messageId: mail.messageId,
+        },
+        ctx.actor,
+      ),
+    ).rejects.toMatchObject({ code: "NOT_FOUND", reason: "EMAIL_NOT_FOUND" });
+    const { reviewEmailEvidence } =
+      await import("~/domains/purchase-import/server/repo/mail-decision-review");
+    const { kernelCtx } =
+      await import("~/domains/run/server/service/suggestion-sweep.fixtures");
+    await reviewEmailEvidence(ctx.db, kernelCtx(ctx), {
+      kind: "mail_import_outcome",
+      id: prediction.suggestionId,
+      checksum: prediction.checksum,
+      operationId: "synthetic-member-grade",
+      verdict: "wrong",
+      intent: "history",
+      reason: "Synthetic member correction",
+      correction: {
+        present: true,
+        value: { kind: "unresolved", reason: "Needs evidence" },
+      },
+    });
+    await expect(
+      reviewEmailEvidence(ctx.db, kernelCtx(ctx), {
+        kind: "mail_import_outcome",
+        id: prediction.suggestionId,
+        checksum: prediction.checksum,
+        operationId: "synthetic-apply-refused",
+        verdict: "correct",
+        intent: "apply",
+      }),
+    ).rejects.toThrow(/history only/);
+    expect(
+      await getDb(ctx.db)
+        .select({ operationId: emailReview.operationId })
+        .from(emailReview)
+        .where(
+          and(
+            eq(emailReview.subjectId, prediction.suggestionId),
+            eq(emailReview.authority, "member"),
+          ),
+        ),
+    ).toEqual([{ operationId: "synthetic-member-grade" }]);
+  });
+
+  it.each(["claim", "outcome"] as const)(
+    "retains only Emails an earlier review Run attempted through a %s",
+    async (attempt) => {
+      const { party, mail } = await source();
+      const untouched = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId: "synthetic-mailbox",
+        messageId: "synthetic-unattempted",
+        checksum: "f".repeat(64),
+      });
+      const completed = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId: "synthetic-mailbox",
+        messageId: "synthetic-already-settled",
+        checksum: "e".repeat(64),
+      });
+      const admission = {
+        ledgerPartyId: party.id,
+        userId: ctx.actor.userId,
+        messageIds: [mail.id, untouched.id, completed.id],
+      };
+      const [first] = await startMailImport(ctx.db, admission);
+      if (!first) throw new Error("Synthetic first Run missing");
+      const firstId = parseEntityId("run", first.runId);
+      await insertOperation(getDb(ctx.db), {
+        runId: firstId,
+        operationId: "claim:already-settled",
+        kind: "claim_next_work",
+        inputFingerprint: "synthetic-settled-claim",
+        state: "completed",
+        result: {
+          kind: "email",
+          email: {
+            mailboxId: completed.mailboxId,
+            messageId: completed.messageId,
+          },
+        },
+      });
+      await settleMail(ctx.db, {
+        mail: completed,
+        importRunId: firstId,
+        status: "completed",
+        detail: "Synthetic settled original",
+      });
+      if (attempt === "claim")
+        await insertOperation(getDb(ctx.db), {
+          runId: firstId,
+          operationId: "claim:attempted",
+          kind: "claim_next_work",
+          inputFingerprint: "synthetic-claim",
+          state: "completed",
+          result: {
+            kind: "email",
+            email: { mailboxId: mail.mailboxId, messageId: mail.messageId },
+          },
+        });
+      else {
+        await settleMail(ctx.db, {
+          mail,
+          importRunId: firstId,
+          status: "unsettled",
+          detail: "Synthetic unresolved identity",
+        });
+      }
+      await getDb(ctx.db)
+        .update(run)
+        .set({ status: "needs_review", endedAt: new Date() })
+        .where(eq(run.id, firstId));
+      const [firstRow] = await getDb(ctx.db)
+        .select()
+        .from(run)
+        .where(eq(run.id, firstId));
+      if (!firstRow) throw new Error("Synthetic first Run missing");
+      // Start from a fresh admission budget so only the earlier Run's
+      // attempts, not the restart's admission count, decide what stays.
+      await getDb(ctx.db)
+        .update(emailTable)
+        .set({ importAttempts: null })
+        .where(eq(emailTable.runId, firstId));
+      const successor = await controlRun(ctx.db, ctx.actor, {
+        runPublicId: firstRow.shortcode,
+        action: "restart",
+      });
+      if (!("successorRunId" in successor) || !successor.successorRunId)
+        throw new Error("Synthetic retry missing");
+      const successorId = parseEntityId("run", successor.successorRunId);
+      await markRunFailed(ctx.db, {
+        runId: successorId,
+        failureCode: "agent_failed",
+      });
+      const emails = await getDb(ctx.db).select().from(emailTable);
+      expect(emails.find((row) => row.orderMailId === mail.id)).toMatchObject({
+        runId: successorId,
+        status: "unsettled",
+      });
+      expect(
+        emails.find((row) => row.orderMailId === untouched.id),
+      ).toMatchObject({ runId: null, status: "pending" });
+      expect(
+        emails.find((row) => row.orderMailId === completed.id),
+      ).toMatchObject({ runId: null, status: "pending" });
+    },
+  );
+  // A failed Run must not strand its unsettled Emails (discovery admits only
+  // unowned ones), a message that fails twice must not spend a coordinator on
+  // every discovery pass, and a retry must not refuse because one source left.
+  it("returns a failed Run's unsettled Emails to discovery once and retries only what it still holds", async () => {
+    const { party, mail } = await source();
+    const settled = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId: "synthetic-mailbox",
+      messageId: "synthetic-settled",
+      checksum: "c".repeat(64),
+    });
+    const [admitted] = await startMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      messageIds: [mail.id, settled.id],
+    });
+    if (!admitted) throw new Error("Synthetic Run missing");
+    const runId = parseEntityId("run", admitted.runId);
+    // No coordinator reached `mail` in this Run, so it returns to discovery.
+    await settleMail(ctx.db, {
+      mail: settled,
+      importRunId: runId,
+      status: "unsettled",
+      detail: "Synthetic gap the member reviews",
+    });
+    const emailState = async (orderMailId: string) =>
+      (
+        await getDb(ctx.db)
+          .select({ runId: emailTable.runId, status: emailTable.status })
+          .from(emailTable)
+          .where(eq(emailTable.orderMailId, orderMailId))
+      )[0];
+
+    await markRunFailed(ctx.db, { runId, failureCode: "agent_failed" });
+    expect(await emailState(mail.id)).toEqual({
+      runId: null,
+      status: "pending",
+    });
+    expect(await emailState(settled.id)).toEqual({
+      runId,
+      status: "unsettled",
+    });
+    const [failed] = await getDb(ctx.db)
+      .select({ shortcode: run.shortcode })
+      .from(run)
+      .where(eq(run.id, runId));
+    expect(
+      (await loadRunDetail(ctx.db, failed!.shortcode)).targets,
+    ).toContainEqual(
+      expect.objectContaining({
+        state: "unresolved",
+        warning: "Returned to Mail discovery after this Run ended.",
+      }),
+    );
+
+    const successor = await controlRun(ctx.db, ctx.actor, {
+      runPublicId: failed!.shortcode,
+      action: "retry",
+    });
+    if (!("successorRunId" in successor) || !successor.successorRunId)
+      throw new Error("Synthetic retry missing");
+    expect(await frozenSources(successor.successorRunId)).toEqual([
+      { orderMailId: settled.id, checksum: settled.rawChecksum },
+    ]);
+    expect(await emailState(mail.id)).toEqual({
+      runId: null,
+      status: "pending",
+    });
+
+    const [again] = await startMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      messageIds: [mail.id],
+    });
+    if (!again) throw new Error("Synthetic readmission missing");
+    const againId = parseEntityId("run", again.runId);
+    await insertOperation(getDb(ctx.db), {
+      runId: againId,
+      operationId: "claim:synthetic-failure",
+      kind: "claim_next_work",
+      inputFingerprint: "synthetic-failure",
+      state: "completed",
+      result: {
+        kind: "email",
+        email: { mailboxId: mail.mailboxId, messageId: mail.messageId },
+      },
+    });
+    await markRunFailed(ctx.db, {
+      runId: againId,
+      failureCode: "agent_failed",
+    });
+    // A claimed Email stays with the Run, and no longer claims research
+    // nothing is doing; only new evidence readmits it.
+    expect(await emailState(mail.id)).toEqual({
+      runId: againId,
+      status: "unsettled",
+    });
+  });
+
+  // Each automatic retry re-spends a coordinator: only a transient failure
+  // retries, only unsettled Emails move, and the transient budget's last
+  // retry ends it.
+  it("retries a transient failure as escalated successors until its last attempt, then leaves its final failure on the Run", async () => {
+    const { party, mail } = await source();
+    const settled = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId: "synthetic-mailbox",
+      messageId: "synthetic-settled-before-outage",
+      checksum: "e".repeat(64),
+    });
+    const [admitted] = await startMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      messageIds: [mail.id, settled.id],
+    });
+    if (!admitted) throw new Error("Synthetic Run missing");
+    const first = parseEntityId("run", admitted.runId);
+    await settleMail(ctx.db, {
+      mail: settled,
+      importRunId: first,
+      status: "completed",
+      detail: "linked:shipped",
+    });
+    const attempts = [first];
+    const detail = "Coordinator transient failure (model_error): 503 synthetic";
+    const failTransiently = async (current: (typeof attempts)[number]) => {
+      await markRunFailed(ctx.db, {
+        runId: current,
+        failureCode: "agent_transient",
+        detail,
+      });
+      const [successor] = await getDb(ctx.db)
+        .select({
+          id: run.id,
+          cause: run.cause,
+          status: run.status,
+          coordinatorModel: run.coordinatorModel,
+        })
+        .from(run)
+        .where(eq(run.predecessorRunId, current));
+      return successor;
+    };
+    for (let retry = 1; retry <= MAIL_TRANSIENT_RETRIES_PER_REVISION; retry++) {
+      const successor = await failTransiently(attempts.at(-1)!);
+      expect(successor).toMatchObject({
+        cause: "retry",
+        status: "running",
+        coordinatorModel: coordinatorModelFor("mail_import"),
+      });
+      expect(await frozenSources(successor!.id)).toEqual([
+        { orderMailId: mail.id, checksum: mail.rawChecksum },
+      ]);
+      attempts.push(successor!.id);
+    }
+    expect(await failTransiently(attempts.at(-1)!)).toBeUndefined();
+    const [final] = await getDb(ctx.db)
+      .select({ status: run.status, summary: run.dispatchError })
+      .from(run)
+      .where(eq(run.id, attempts.at(-1)!));
+    expect(final).toEqual({ status: "failed", summary: detail });
+    const [held] = await getDb(ctx.db)
+      .select({ runId: emailTable.runId, status: emailTable.status })
+      .from(emailTable)
+      .where(eq(emailTable.orderMailId, settled.id));
+    expect(held).toEqual({ runId: first, status: "completed" });
+  });
+
+  // A coordinator failing before its first claim attempted nothing per Email;
+  // without a per-revision bound, discovery readmitted the same evidence into
+  // a new paid Run after every such failure.
+  it("bounds automatic readmission of unchanged evidence after failures before any claim", async () => {
+    const { mail } = await source();
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: "synthetic-mailbox",
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId: mail.mailboxId, enabled: true });
+    const holder = async () =>
+      (
+        await getDb(ctx.db)
+          .select({ runId: emailTable.runId, status: emailTable.status })
+          .from(emailTable)
+          .where(eq(emailTable.orderMailId, mail.id))
+      )[0];
+    const attempts: string[] = [];
+    for (
+      let attempt = 1;
+      attempt <= MAIL_IMPORT_ATTEMPTS_PER_REVISION;
+      attempt++
+    ) {
+      expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+      const current = await holder();
+      expect(current?.status).toBe("researching");
+      expect(attempts).not.toContain(current?.runId);
+      attempts.push(current!.runId!);
+      await markRunFailed(ctx.db, {
+        runId: parseEntityId("run", current!.runId!),
+        failureCode: "agent_failed",
+      });
+    }
+    // Out of attempts, it stays with its last Run until new evidence.
+    expect(await holder()).toEqual({
+      runId: attempts.at(-1),
+      status: "unsettled",
+    });
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    expect(await holder()).toEqual({
+      runId: attempts.at(-1),
+      status: "unsettled",
+    });
+    expect(
+      await getDb(ctx.db)
+        .select({ id: run.id })
+        .from(run)
+        .where(eq(run.purpose, "mail_import")),
+    ).toHaveLength(MAIL_IMPORT_ATTEMPTS_PER_REVISION);
+  });
+
+  it.each([
+    {
+      provider: "openai",
+      model: "gpt-6-luna",
+      endpoint: "responses",
+    },
+    {
+      provider: "openai",
+      model: "gpt-6.1-sol",
+      endpoint: "responses",
+    },
+    {
+      provider: "anthropic",
+      model: "claude-sonnet-5-5",
+      endpoint: "v1/messages",
+    },
+  ] as const)(
+    "admits member-selected coordinator $model past a spent background budget",
+    async ({ provider, model, endpoint }) => {
+      const { party, mail } = await source();
+      const [admitted] = await startMailImport(ctx.db, {
+        ledgerPartyId: party.id,
+        userId: ctx.actor.userId,
+        messageIds: [mail.id],
+        expectedChecksums: [
+          { orderMailId: mail.id, checksum: mail.rawChecksum! },
+        ],
+      });
+      if (!admitted) throw new Error("Selected mail Run missing");
+      let transmissions = 0;
+      const paid = gatewayFetchThrough({
+        provider,
+        beforePaidRequest: paidRunPreflight(
+          ctx.db,
+          parseEntityId("run", admitted.runId),
+        ),
+        gateway: async () => {
+          transmissions += 1;
+          return Response.json({});
+        },
+      });
+      const url = `https://ai-gateway.invalid/${provider}/${endpoint}`;
+      const requestBody = (requestModel: string) =>
+        JSON.stringify(
+          provider === "anthropic"
+            ? { model: requestModel, max_tokens: 32, messages: [] }
+            : { model: requestModel, input: [] },
+        );
+      const request = (requestModel: string = model) =>
+        paid(url, { method: "POST", body: requestBody(requestModel) });
+      // Foreground coordinator work is not budgeted background spend.
+      await getDb(ctx.db)
+        .insert(aiUsage)
+        .values({
+          runId: parseEntityId("run", admitted.runId),
+          feature: "purchase_import_agent",
+          provider: "openai",
+          model: "gpt-6-luna",
+          operation: "agent.generation",
+          durationMs: 1,
+          chargedCost: 1,
+        });
+      await expect(request()).resolves.toBeInstanceOf(Response);
+      expect(transmissions).toBe(1);
+      await getDb(ctx.db)
+        .update(run)
+        .set({ status: "cancelled", failureCode: "user_cancelled" })
+        .where(eq(run.id, parseEntityId("run", admitted.runId)));
+      await expect(request()).rejects.toThrow(/executable/iu);
+      expect(transmissions).toBe(1);
+      const [previous] = await getDb(ctx.db)
+        .select({ shortcode: run.shortcode })
+        .from(run)
+        .where(eq(run.id, parseEntityId("run", admitted.runId)));
+      if (!previous) throw new Error("Selected Run missing");
+      const successor = await controlRun(ctx.db, ctx.actor, {
+        runPublicId: previous.shortcode,
+        action: "retry",
+      });
+      if (!("successorRunId" in successor))
+        throw new Error("Selected retry missing");
+      const [retryScope] = await getDb(ctx.db)
+        .select({
+          trigger: run.trigger,
+          cause: run.cause,
+          predecessorRunId: run.predecessorRunId,
+          input: run.input,
+        })
+        .from(run)
+        .where(eq(run.id, parseEntityId("run", successor.successorRunId)));
+      expect(retryScope?.predecessorRunId).toBe(admitted.runId);
+      expect(mailResearchRunInput.parse(retryScope?.input).sources).toEqual([
+        { orderMailId: mail.id, checksum: mail.rawChecksum },
+      ]);
+      const retryPaid = gatewayFetchThrough({
+        provider,
+        beforePaidRequest: paidRunPreflight(
+          ctx.db,
+          parseEntityId("run", successor.successorRunId),
+        ),
+        gateway: async () => {
+          transmissions += 1;
+          return Response.json({});
+        },
+      });
+      await expect(
+        retryPaid(url, {
+          method: "POST",
+          body: requestBody(model),
+        }),
+      ).resolves.toBeInstanceOf(Response);
+      expect(transmissions).toBe(2);
+    },
+  );
+
+  it("refuses a historical ownership block before admitting or dispatching mail", async () => {
+    const { party, mail } = await source();
+    await updateEmailStateWhere(
+      ctx.db,
+      {
+        status: "unsettled",
+        classificationVersion: "legacy-source-identity-unresolved/v1",
+      },
+      eq(emailTable.orderMailId, mail.id),
+    );
+    const before = await getDb(ctx.db).select().from(emailTable);
+    const retainedBefore = await getDb(ctx.db).select().from(orderMail);
+    await expect(
+      startMailImport(ctx.db, {
+        ledgerPartyId: party.id,
+        userId: ctx.actor.userId,
+        mailboxId: mail.mailboxId,
+        messageIds: [mail.id],
+      }),
+    ).rejects.toThrow(/historical.*ownership|original.*mapping/u);
+    expect(await dispatches()).toEqual([]);
+    expect(await getDb(ctx.db).select().from(run)).toEqual([]);
+    expect(await getDb(ctx.db).select().from(emailTable)).toEqual(before);
+    expect(await getDb(ctx.db).select().from(orderMail)).toEqual(
+      retainedBefore,
+    );
+  });
+  it("commits mail admission and dispatch intent atomically", async () => {
+    const { party, mail } = await source();
+    const input = {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      mailboxId: mail.mailboxId,
+      messageIds: [mail.id],
+    };
+    await expect(
+      withTransaction(ctx.db, async (tx) => {
+        await startMailImport(databaseForTransaction(tx), input);
+        expect(
+          (await tx.select().from(run)).filter(
+            (row) => row.dispatchEventId !== null,
+          ),
+        ).toHaveLength(1);
+        throw new Error("Synthetic admission rollback");
+      }),
+    ).rejects.toThrow("Synthetic admission rollback");
+    expect(await dispatches()).toEqual([]);
+    expect(await getDb(ctx.db).select().from(run)).toEqual([]);
+    await withTransaction(ctx.db, async (tx) => {
+      await startMailImport(databaseForTransaction(tx), input);
+      expect(
+        (await tx.select().from(run)).filter(
+          (row) => row.dispatchEventId !== null,
+        ),
+      ).toHaveLength(1);
+    });
+    expect(await dispatches()).toHaveLength(1);
+  });
+  it("admits a source set once, with durable message ownership and no browser prerequisite", async () => {
+    const { party, mail } = await source();
+    const input = {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      mailboxId: mail.mailboxId,
+      messageIds: [mail.id],
+    };
+    const first = await startMailImport(ctx.db, input);
+    expect(first).toHaveLength(1);
+    expect(await startMailImport(ctx.db, input)).toEqual(first);
+    const [result] = first;
+    if (!result) throw new Error("Research Run was not created");
+    expect(await dispatches()).toHaveLength(1);
+    const [saved] = await getDb(ctx.db)
+      .select()
+      .from(run)
+      .where(eq(run.id, parseEntityId("run", result.runId)));
+    expect(saved).toMatchObject({
+      vendorId: null,
+      vendorAccountId: null,
+      purpose: "mail_import",
+      status: "running",
+      endedAt: null,
+      coordinatorModel: coordinatorModelFor("mail_import"),
+    });
+    const [ledger] = await getDb(ctx.db)
+      .select()
+      .from(emailTable)
+      .where(eq(emailTable.orderMailId, mail.id));
+    expect(ledger).toMatchObject({
+      status: "researching",
+      runId: result.runId,
+    });
+    expect(await frozenSources(result.runId)).toMatchObject([
+      { orderMailId: mail.id, checksum: mail.rawChecksum },
+    ]);
+  });
+  it("refuses stale and foreign source admission without creating a Run", async () => {
+    const { party, mail } = await source();
+    const input = {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      mailboxId: mail.mailboxId,
+      messageIds: [mail.id],
+    };
+    await expect(
+      startMailImport(ctx.db, {
+        ...input,
+        expectedChecksums: [{ orderMailId: mail.id, checksum: "b".repeat(64) }],
+      }),
+    ).rejects.toThrow(/changed/);
+    await expect(
+      startMailImport(ctx.db, { ...input, userId: "synthetic-other-user" }),
+    ).rejects.toThrow(/member|owner/);
+    expect(await getDb(ctx.db).select().from(run)).toEqual([]);
+  });
+  it("reuses the active owner when scoped and broad discovery batches overlap", async () => {
+    const { party, mail } = await source();
+    const second = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId: mail.mailboxId,
+      messageId: "synthetic-second",
+      sender: mail.sender,
+      subject: "Shipping update",
+      receivedAt: mail.receivedAt,
+      checksum: "b".repeat(64),
+      content: mail.content,
+    });
+    if (!second) throw new Error("Second synthetic source did not persist");
+    const input = {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      mailboxId: mail.mailboxId,
+      messageIds: [mail.id],
+    };
+    const [first] = await startMailImport(ctx.db, input);
+    if (!first) throw new Error("First research Run was not created");
+    const overlapping = await startMailImport(ctx.db, {
+      ...input,
+      messageIds: [mail.id, second.id],
+    });
+    expect(overlapping).toHaveLength(2);
+    expect(overlapping).toContainEqual(first);
+    expect(await dispatches()).toHaveLength(2);
+    const [stillOwned] = await getDb(ctx.db)
+      .select()
+      .from(emailTable)
+      .where(eq(emailTable.orderMailId, mail.id));
+    expect(stillOwned?.runId).toBe(first.runId);
+    const fresh = overlapping.find((result) => result.runId !== first.runId);
+    if (!fresh) throw new Error("Fresh source was not admitted");
+    expect(await frozenSources(fresh.runId)).toMatchObject([
+      { orderMailId: second.id },
+    ]);
+  });
+});
+
+// Fresh mail must not wait behind the UUID-ordered recheck backlog, and a
+// wave of it must fill coordinator slots instead of trickling one by one.
+describe("newest-first pending admission", () => {
+  const ctx = withTestDb();
+  const mailbox = "synthetic-pending-mailbox";
+
+  async function member() {
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Pending admission member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mailbox,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId: mailbox, enabled: true });
+    return party;
+  }
+
+  /** `count` pending related Emails, received one day apart (index 1 is newest). */
+  async function pendingMail(
+    party: { id: Parameters<typeof retainedMailFixture>[1]["ledgerPartyId"] },
+    count: number,
+    text: (index: number) => string = (index) =>
+      `Synthetic pending receipt ${index}`,
+  ) {
+    const mails = [];
+    for (let index = 1; index <= count; index++) {
+      const mail = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId: mailbox,
+        messageId: `synthetic-pending-${index}`,
+        checksum: index.toString(16).padStart(64, "0"),
+        subject: text(index),
+        bodyText: text(index),
+        receivedAt: new Date(Date.UTC(2026, 8, 30 - index, 12)),
+      });
+      if (!mail) throw new Error("Synthetic pending mail did not persist");
+      mails.push(mail);
+    }
+    return mails;
+  }
+
+  const importRuns = async () =>
+    (
+      await getDb(ctx.db)
+        .select({ id: run.id, input: run.input, status: run.status })
+        .from(run)
+        .where(eq(run.purpose, "mail_import"))
+    ).map((row) => ({
+      id: row.id,
+      status: row.status,
+      sources: (
+        mailResearchRunInput.safeParse(row.input).data?.sources ?? []
+      ).map((source) => source.orderMailId),
+    }));
+
+  it("admits the newest pending Emails first and resumes the older rest once a slot frees", async () => {
+    const party = await member();
+    const mails = await pendingMail(party, 13);
+    // Three of the four coordinator slots are busy: one Run fits.
+    const busy = [];
+    for (let index = 0; index < 3; index++)
+      busy.push(
+        await insertWithShortcode(ctx.db, "run", {
+          ledgerPartyId: party.id,
+          actorUserId: ctx.actor.userId,
+          actorName: "Synthetic actor",
+          actorEmail: "synthetic@example.test",
+          actorLedgerPartyShortcode: party.shortcode,
+          actorLedgerPartyName: party.name,
+          actorLedgerPartyKind: party.kind,
+          trigger: "discovery",
+          purpose: "mail_import",
+          status: "running",
+          input: { kind: "mail_research", sources: [] },
+        }),
+      );
+    const first = await importPendingEmails(ctx.db);
+    expect(first).toMatchObject({
+      errors: [],
+      capacityReached: true,
+      pending: { done: false },
+      // The UUID recheck sweep has not started.
+      after: null,
+      resume: null,
+    });
+    const [admitted] = (await importRuns()).filter(
+      (row) => row.sources.length > 0,
+    );
+    expect(admitted?.sources).toHaveLength(8);
+    expect(new Set(admitted?.sources)).toEqual(
+      new Set(mails.slice(0, 8).map((mail) => mail.id)),
+    );
+    const [oldest] = await getDb(ctx.db)
+      .select({ runId: emailTable.runId, status: emailTable.status })
+      .from(emailTable)
+      .where(eq(emailTable.orderMailId, mails[12]!.id));
+    expect(oldest).toEqual({ runId: null, status: "pending" });
+
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(
+        inArray(
+          run.id,
+          busy.map((row) => row.id),
+        ),
+      );
+    const resumed = await importPendingEmails(ctx.db, {
+      pending: first.pending,
+    });
+    expect(resumed).toMatchObject({
+      errors: [],
+      capacityReached: false,
+      pending: { done: true },
+    });
+    const [later] = await getDb(ctx.db)
+      .select({ status: emailTable.status })
+      .from(emailTable)
+      .where(eq(emailTable.orderMailId, mails[12]!.id));
+    expect(later?.status).toBe("researching");
+  });
+
+  it("packs a wave of pending Emails into dense Runs and keeps one order's Emails together", async () => {
+    const party = await member();
+    // The newest and the oldest Email print the same order.
+    const mails = await pendingMail(party, 15, (index) =>
+      index === 1 || index === 15
+        ? `Your order #SYN-PACK-7 update ${index}`
+        : `Synthetic pending receipt ${index}`,
+    );
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    const runs = (await importRuns()).filter((row) => row.sources.length > 0);
+    expect(runs.map((row) => row.sources.length).sort((a, b) => a - b)).toEqual(
+      [7, 8],
+    );
+    const holder = runs.find((row) => row.sources.includes(mails[0]!.id));
+    expect(holder?.sources).toContain(mails[14]!.id);
+  });
+});

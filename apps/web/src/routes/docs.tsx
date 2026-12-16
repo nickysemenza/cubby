@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
+import { DocsLayout } from "~/domains/docs/ui/docs-layout";
 import { Page } from "~/entity/page/page";
-import { DocsLayout } from "~/features/docs/docs-layout";
 
 export const Route = createFileRoute("/docs")({
   component: DocsLayoutRoute,

@@ -1,6 +1,6 @@
 import { createFileRoute, Outlet, redirect } from "@tanstack/react-router";
 
-import { installFeatures } from "~/features/registry";
+import { installFeatures } from "~/domains/registry";
 import { ledgerParty } from "~/integrations/tanstack-query/generated/domains/ledgerParty.gen";
 
 export const Route = createFileRoute("/_authenticated")({

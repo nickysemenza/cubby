@@ -1,22 +1,22 @@
 import type { RawProductOutput } from "@cubby/schemas/product-raw-read";
 import type { FoodSummaryWithLinkedProducts } from "@cubby/schemas/usda";
 
-import type { USDAClient } from "~/server/clients/usda";
-import type { Database } from "~/server/db";
-import { expenseLineRoleClassifier } from "~/server/domains/expense/service/expense-line-role";
+import { expenseLineRoleClassifier } from "~/domains/expense/server/service/expense-line-role";
 import {
   findProductsByFoodIdentifier,
   getFoodLookupsForLinkedProducts,
-} from "~/server/domains/product/repo/lookup";
+} from "~/domains/product/server/repo/lookup";
 import {
   countProductsByFoodIdentifiers,
   findProductsByFoodIdentifiers,
-} from "~/server/domains/product/repo/lookup";
-import { createUpcLookupService } from "~/server/domains/product/service/upc-lookup";
-import { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
-import { AvailabilityService } from "~/server/domains/recipe/service/availability.service";
-import { parseIngredientLinesHybrid } from "~/server/domains/recipe/service/hybrid-ingredient-parser";
-import { USDAService } from "~/server/domains/usda-food/service/usda.service";
+} from "~/domains/product/server/repo/lookup";
+import { createUpcLookupService } from "~/domains/product/server/service/upc-lookup";
+import { RecipeCostingService } from "~/domains/recipe/server/repo/recipe-costing";
+import { AvailabilityService } from "~/domains/recipe/server/service/availability.service";
+import { parseIngredientLinesHybrid } from "~/domains/recipe/server/service/hybrid-ingredient-parser";
+import { USDAService } from "~/domains/usda-food/server/service/usda.service";
+import type { USDAClient } from "~/server/clients/usda";
+import type { Database } from "~/server/db";
 import { readPublicEntityRows } from "~/server/generic/derived/service/public-read";
 
 /** Loaded by async service use, rather than every authenticated request. */

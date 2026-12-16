@@ -861,12 +861,12 @@ export const { definition, readSchemas } = defineEntityModel({
   extensions: {
     ports: {
       repository: {
-        module: "~/server/domains/garden/repo/repository",
+        module: "~/domains/garden/server/repo/repository",
         export: "plantingRepository",
       },
       filters: null,
       timeline: {
-        module: "~/server/domains/garden/repo/timeline",
+        module: "~/domains/garden/server/repo/timeline",
         export: "plantingTimeline",
       },
     },

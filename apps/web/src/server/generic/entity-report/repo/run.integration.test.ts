@@ -3,6 +3,8 @@ import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { startPhotoInventoryRun } from "~/domains/photo-import/server/repo/run/photo-run";
+import { startImportRunFixture } from "~/domains/purchase-import/server/service/import-run.fixtures";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -11,8 +13,6 @@ import {
   runOperation,
   runStep,
 } from "~/server/db/schema";
-import { startPhotoInventoryRun } from "~/server/domains/photo-import/repo/run/photo-run";
-import { startImportRunFixture } from "~/server/domains/purchase-import/service/import-run.fixtures";
 import { seedRunFinding } from "~/server/testing/run-finding.fixtures";
 
 import {

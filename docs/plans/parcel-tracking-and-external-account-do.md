@@ -103,7 +103,7 @@ flowchart LR
    - `client.ts`: Typed stub lookup `externalAccountStub(env, provider, ledgerPartyId)` with `locationHint: "wnam"`.
 2. **Migrate Shop onto `ExternalAccountDurableObject`:**
    - Update [`apps/web/cloudflare.config.ts`](../../apps/web/cloudflare.config.ts): bind `EXTERNAL_ACCOUNT` (`ExternalAccountDurableObject`, SQLite), mark `ShopAccountDurableObject` with `state: "deleted"`, remove `SHOP_ACCOUNT` binding.
-   - Update [`apps/web/src/cf-server.ts`](../../apps/web/src/cf-server.ts), `worker-bindings.ts`, `cf-env.ts`, `durable-sql-rpc.ts`, and `apps/web/src/server/domains/shop/` (`account-store.ts`, `member-account.ts`, `shop.server.ts`, `sync.ts`) to use `EXTERNAL_ACCOUNT` keyed `shop:${ledgerPartyId}`.
+   - Update [`apps/web/src/server/worker/cf-server.ts`](../../apps/web/src/server/worker/cf-server.ts), `worker-bindings.ts`, `cf-env.ts`, `durable-sql-rpc.ts`, and `apps/web/src/domains/shop/server/` (`account-store.ts`, `member-account.ts`, `shop.server.ts`, `sync.ts`) to use `EXTERNAL_ACCOUNT` keyed `shop:${ledgerPartyId}`.
    - Update Shop worker tests (`durable-object.workers.test.ts` → `external-account-durable-object.workers.test.ts`) to cover both Shop OAuth/429 and Parcel quota/burst-alarm behavior.
 3. **Extend `WebFetchEgressDurableObject` (`/system/fetches`):**
    - [`packages/schemas/src/web-fetch.ts`](../../packages/schemas/src/web-fetch.ts): add `"tracking_api"` and `"shop_mcp"` to `webFetchCaller`.
@@ -148,13 +148,13 @@ flowchart LR
 1. **Contracts & Codegen:**
    - New `apps/web/src/domains/shipment/parcel.contract.ts` (`status`, `connect`, `setHouseholdDefault`, `syncNow`, `clearRateLimit`, `disconnect`, `registerShipment`), registered in the operation router.
    - Run `pnpm generate` to update TanStack Query clients, OpenAPI, and Apple generated contracts.
-2. **Surface 1 — Account Settings (`apps/web/src/features/account/parcel-connection.tsx`):**
-   - Mirrors [`shop-connection.tsx`](../../apps/web/src/features/account/shop-connection.tsx) using the shared `SourceSyncStrip`!
+2. **Surface 1 — Account Settings (`apps/web/src/domains/account/ui/parcel-connection.tsx`):**
+   - Mirrors [`shop-connection.tsx`](../../apps/web/src/domains/account/ui/shop-connection.tsx) using the shared `SourceSyncStrip`!
    - Paste API key + test & connect (`web.parcelapp.net` link), `Household default` toggle, `Facts` strip (Last sync, Active/Recent count vs 200 cap with warning badge at `>= 160` or `capReached`, hourly read `X/18`, daily add `X/15`), `Sync now`, `Clear rate limit`, `Disconnect`.
-3. **Surface 2 — `/system/sources` (`apps/web/src/features/system/sources/`):**
+3. **Surface 2 — `/system/sources` (`apps/web/src/domains/system/ui/sources/`):**
    - Wire `ExternalAccountDO(parcel:*)` and `ExternalAccountDO(shop:*)` into `ProviderGatesPanel` (`sources-observability.ts` server query + `maintenance.clearProviderGate`).
    - Add `ParcelSyncPanel` right below `ShopSyncTimeline` (connected accounts, upstream 429s, local deferrals, read/add quota meters, 200-cap warning banner, recent `ParcelSyncReceipt` table).
-4. **Surface 3 — `/system/fetches` (`apps/web/src/features/system/pages/fetches-page.tsx`):**
+4. **Surface 3 — `/system/fetches` (`apps/web/src/domains/system/ui/pages/fetches-page.tsx`):**
    - Automatically displays `"tracking api"` and `"shop mcp"` in the `CALLER_OPTIONS` filter dropdown via `webFetchCaller.options`, with redacted URLs, HTTP statuses, durations, and `<EntityRefLink />` pills for linked shipments.
 5. **Surface 4 — `shipment.operator` ([`report-shipment-operator.ts`](../../apps/web/src/domains/shipment/server/repo/report-shipment-operator.ts)):**
    - Render a `Tracking API` row alongside `trackingLinkRow` (both Web and Apple render it automatically via the shared `EntityReport` contract):

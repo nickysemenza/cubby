@@ -1,12 +1,12 @@
-import { APP_ORIGIN } from "~/lib/auth-constants";
-import type { HttpRouteHandlers } from "~/lib/http/route-handler";
 import {
   createPurchaseAgentOAuthState,
   ensurePurchaseAgentOAuthClient,
   purchaseAgentAuthorizeURL,
   purchaseAgentOAuthCookie,
   purchaseAgentConnectionRedirect,
-} from "~/server/domains/run/repo/agent-auth";
+} from "~/domains/run/server/repo/agent-auth";
+import { APP_ORIGIN } from "~/lib/auth-constants";
+import type { HttpRouteHandlers } from "~/lib/http/route-handler";
 import {
   createRequestContext,
   requireActor,

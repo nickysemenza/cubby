@@ -11,29 +11,22 @@ domains between `src/app/` and `src/features/` under different names.
 
 ## Decision
 
-Shipment uses `apps/web/src/domains/shipment/` as the first domain with
-colocated client and server code. Its lazy plugin and renderers live in
-`ui/`, its operations, services and repositories in `server/`, and its
-browser-safe labels and operation contracts at the domain root. The same
-import rules apply to both layouts. Shared wire schemas stay in
-`packages/schemas`. The generator discovers `*.contract.ts` files directly
-in `src/contracts/` and `src/domains/<name>/` and builds the full catalog for
-tests and MCP inspection. Runtime handlers and plugins still load on demand.
+Start in `apps/web/src/domains/<name>/`. A domain owns the code for a
+product concept or workflow. Include only the parts it uses.
 
-The remaining domains use the following layout.
-
-- **Domains.** `apps/web/src/server/domains/<entity>/` holds one manifest
-  entity, named exactly by its kebab-case manifest name. Child rows live with
-  their parent (meal preparations in `meal`, recipe sections in `recipe`, unit
-  mappings in `product`, growing guides in `plant`); `planting` and
-  `garden-entry` share `domains/garden/`. Cross-entity workflows are
-  sibling feature folders in `domains/` (`purchase-import`, `purchase-agent`,
-  `photo-import`, `calendar`, `usda-release`, `transaction-import`,
-  `household-contribution`, `mail`, `image-processing`, `garden`,
-  `dashboard`, `recommendation`). `run` holds only the generic Run
-  lifecycle; a purpose's behavior stays in its owning domain, and generic Run
-  code reaches it through the `workflows/runs/run-purposes.ts` composition
-  root, which the layer rule treats as an entry point.
+- **Domain code.** Put screens, lazy plugins and renderers in `ui/`.
+  Put operations, services, policies and repositories in `server/`. Put
+  browser-safe values and `*.contract.ts` files at the domain root.
+  For example, shipment owns both shipment and Parcel operations. A
+  server-only workflow such as purchase import has no UI directory.
+- **Contracts.** The generator discovers declarations directly under
+  `src/domains/<name>/` and `src/contracts/`. The latter holds platform
+  contracts, including generic entity operations. The full catalog supports
+  MCP inspection and wire tests. Handlers and plugins load on demand.
+  Shared wire schemas stay in `packages/schemas`.
+- **Workflows.** Keep the generic Run lifecycle in `domains/run/server/`.
+  Each purpose stays with its owner and registers through the
+  `workflows/runs/run-purposes.ts` composition root.
 - **Generic capabilities.** Entity-agnostic capabilities live in
   `apps/web/src/server/generic/<capability>/` (merge, removal, relatedness,
   data-quality, problems, entity-report, entity-graph, embedding, search,
@@ -45,13 +38,13 @@ The remaining domains use the following layout.
   `workflows/`, `observability/`, `mcp/`, `ai/`, `clients/`, `errors/`,
   `generated/`, `lib/`, `testing/`, plus `db.ts`, `cf-env.ts`, and
   `worker-bindings.ts`.
-- **Roles by path segment.** Inside a domain or capability the role is
+- **Roles by path segment.** Inside a domain’s `server/` or a generic capability the role is
   `repo`, `service`, or `operations`: a `<role>.ts` file (`repo.ts`,
   `service.ts`, `operations.server.ts`) when the role holds one module, a
   `<role>/` folder keeping the original file names when it holds more. Entity
   and capability folders contain only role entries, feature domains
   included. Tests sit beside their file.
-  Existing `.server.ts` suffixes stay; nothing keys on them.
+  The loader discovers `operations.server.ts` and `operations/*.server.ts`.
 - **Pure policy.** A domain may keep a `policy/` folder beside `repo/`. Policy
   takes typed plain data and returns decisions without a database handle,
   network, locks or an implicit clock. Repository code loads its inputs and
@@ -79,24 +72,21 @@ The remaining domains use the following layout.
   module-level registries. The timeline runtime passes its entity reader to
   the shared and custom timeline implementations; repository modules do not
   load the kernel runtime. On the client, `ui/` imports neither
-  `entity/` nor `features/`, and `entity/` does not import `features/`. The
-  rule has no baseline: the codebase is at zero violations.
-- **Client.** `src/app/` and `src/features/` merged into
-  `src/features/<domain>/` using the server's domain names; `src/entity/` is
+  `entity/` nor domain UI. Generic entity code cannot import domain UI.
+- **Client.** `src/entity/` is
   the generic entity platform (including `display/`, `fields/`, `model/`,
   `problems/`, `hooks/`, the entity-aware `table/`, `picker/`, `navigation/`,
   `preview/`, and `suggestions/`, and the developer screens in `platform/`);
   `src/ui/` is the entity-free kit. Per-entity slot fills (list columns,
-  actions, renderers, detail sections) live in their `features/<domain>/`
-  folder; `features/registry.tsx` composes them into the registry typed in
+  actions, renderers, detail sections) live in their `domains/<domain>/ui/`
+  folder; `domains/registry.tsx` composes them into the registry typed in
   `entity/feature-registry.ts`, and `installFeatures()` runs from the
   code-split `_authenticated` layout, the home route, and the command menu so
-  the tables stay out of the Worker's first-request chunk. Client and server
-  trees stay separate.
+  the tables stay out of the Worker's first-request chunk. Each domain keeps its server code out of the client bundle.
 - **Lazy import seams and acyclic server graph.** Server code uses static
   imports by default. `cubby/no-arbitrary-dynamic-import` (oxlint, zero
   baseline) confines `import()` and lazy `import.meta.glob()` under
-  `apps/web/src/server/` to explicit seam kinds (maintained in
+  platform and domain server directories to explicit seam kinds (maintained in
   `tools/oxlint/cubby/rules/no-arbitrary-dynamic-import.ts`): Cloudflare Worker
   entry points (`worker/{http,queue,email,scheduled}.ts`), Durable Object
   shells exported from `cf-server.ts`, HTTP/MCP/operation-runtime boundaries
@@ -130,7 +120,7 @@ The remaining domains use the following layout.
 
 - Moved `createServerFn` files would change their server-function IDs, so the
   three that exist (`lib/auth-guard.ts`, `lib/build-metadata.ts`,
-  `features/ai/server-functions/ai-smoke.ts`) kept their paths.
+  `domains/ai/ui/server-functions/ai-smoke.ts`) kept their paths.
 - Git history for moved files needs rename detection (`git log --follow`); the
   restructure's squash commit goes in `.git-blame-ignore-revs` right after it
   merges.

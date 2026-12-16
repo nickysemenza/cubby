@@ -33,7 +33,7 @@ import { entityRefKey, type Entity } from "@cubby/schemas/entity";
  * `allow-target-deleted` in `ENTITY_EDGE_SEMANTICS`: deleting a recipe
  * deliberately preserves the lines that use it as a sub-recipe
  * (`preserve-sub-recipe-pointer` in `DECLARED_EDGE_DELETE_POLICIES.recipe`,
- * `apps/web/src/server/domains/recipe/repo/crud.ts`) so parent recipes that used the
+ * `apps/web/src/domains/recipe/server/repo/crud.ts`) so parent recipes that used the
  * deleted recipe as a sub-recipe can still resolve the tombstone for
  * staleness detection and cascading recompute, instead of silently losing an
  * ingredient line. Auditing it as a violation would be flagging intended

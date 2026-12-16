@@ -10,12 +10,12 @@ import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { writeProductConversionCoverageProjection } from "~/domains/product/server/repo/conversion-coverage";
+import { loadWorkDiagnosticFacts } from "~/domains/work/server/repo/work-diagnostic-facts";
+import { diagnosticWorkSources } from "~/domains/work/server/service/work-diagnostics";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
-import { writeProductConversionCoverageProjection } from "~/server/domains/product/repo/conversion-coverage";
-import { loadWorkDiagnosticFacts } from "~/server/domains/work/repo/work-diagnostic-facts";
-import { diagnosticWorkSources } from "~/server/domains/work/service/work-diagnostics";
 import { resolveFilterTokens } from "~/server/entity-kernel/filter-tokens";
 import { createAppError } from "~/server/errors/app-error";
 import {

@@ -2,9 +2,9 @@ import { resolveDatabaseRuntime } from "~/server/db/database-runtime";
 import { testUserId } from "@cubby/schemas/testing";
 import type { Pool } from "pg";
 
-import { startPhotoInventoryRun } from "~/server/domains/photo-import/repo/run/photo-run";
+import { startPhotoInventoryRun } from "~/domains/photo-import/server/repo/run/photo-run";
 import { getDb } from "~/server/db/helpers/core";
-import { insertOperation } from "~/server/domains/run/repo/run-operation";
+import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { refreshSearchDocuments } from "~/server/generic/search/repo/search-document";
 
 import { seedBaseWorld } from "../factories/base-world";

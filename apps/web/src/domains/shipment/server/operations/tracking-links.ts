@@ -18,6 +18,8 @@ import type {
 import { getErrorMessage } from "@cubby/shared";
 import { and, eq } from "drizzle-orm";
 
+import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
+import { retainedTrackingLinks } from "~/domains/purchase-import/server/repo/mail-rule-evidence";
 import { datedDeliveryEstimate } from "~/domains/shipment/server/repo/estimate";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import {
@@ -55,8 +57,6 @@ import {
   email as emailTable,
   purchase as purchaseTable,
 } from "~/server/db/schema";
-import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
-import { retainedTrackingLinks } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 

@@ -1,0 +1,209 @@
+import type { ActorContext } from "@cubby/schemas/context";
+import { parseEntityId } from "@cubby/schemas/identifiers";
+import {
+  importExtractionOutcome,
+  isBrowserReviewHeld,
+  withoutBrowserReviewHold,
+} from "@cubby/schemas/purchase-import";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
+
+import { releaseHeldCaptureDecisions } from "~/domains/purchase-import/server/repo/capture-decisions";
+import {
+  normalizeOrderKey,
+  vendorOrderIdsSql,
+} from "~/domains/purchase-money/server/repo/order-identity";
+import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
+import type { Database } from "~/server/db";
+import { withMoneyLock } from "~/server/db/money-lock";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { sourceOrderObservation } from "~/server/db/schema";
+
+import type { CaptureMember } from "./grants";
+import { browserHoldSql } from "./purchase-state";
+
+/**
+ * The member's unreleased held observation of this receipt, or null: one held
+ * at the Vendor or any of its sibling retailers under one of the clip's keys,
+ * under any durable replay alias the held observation recorded (its page,
+ * canonical or locator URL, or an order key; see `replayAliases`), or for the
+ * same order number compared as `normalizeOrderKey` compares it (`#AB123`,
+ * `ab123` and `AB123` are one order, from any page URL or host). A receipt
+ * held numberless at one URL is thus still found when it returns numbered at
+ * its canonical or locator URL, or at a sibling. A re-clip of a held receipt
+ * waits for the member's release however its gates read now: only
+ * {@link releaseHeldReceipt} lifts a hold.
+ */
+export async function findUnreleasedHold(
+  db: Database,
+  member: CaptureMember,
+  receipt: {
+    vendorIds: readonly string[];
+    externalKey: string | null;
+    alternateExternalKeys?: readonly string[];
+    orderId: string | null;
+    aliases?: readonly string[];
+  },
+): Promise<string | null> {
+  const externalKeys = [
+    ...new Set(
+      [receipt.externalKey, ...(receipt.alternateExternalKeys ?? [])].filter(
+        (key): key is string => !!key,
+      ),
+    ),
+  ];
+  const aliases = [...new Set(receipt.aliases ?? [])];
+  const vendorIds = [...new Set(receipt.vendorIds)].map((id) =>
+    parseEntityId("vendor", id),
+  );
+  if (!vendorIds.length) return null;
+  const orderKey = receipt.orderId ? normalizeOrderKey(receipt.orderId) : "";
+  const orderSuffix = sql`substring(${sourceOrderObservation.orderKey} from position('/order/' in ${sourceOrderObservation.orderKey}) + 7)`;
+  const [row] = await repositoryQueries(db)
+    .select({ id: sourceOrderObservation.id })
+    .from(sourceOrderObservation)
+    .where(
+      and(
+        eq(sourceOrderObservation.ledgerPartyId, member.ledgerPartyId),
+        inArray(sourceOrderObservation.vendorId, vendorIds),
+        or(
+          externalKeys.length
+            ? inArray(sourceOrderObservation.sourceExternalKey, externalKeys)
+            : undefined,
+          aliases.length
+            ? sql`jsonb_exists_any(coalesce(${sourceOrderObservation.extraction} -> 'browserReviewHold' -> 'aliases', '[]'::jsonb), ARRAY[${sql.join(
+                aliases.map((alias) => sql`${alias}`),
+                sql`, `,
+              )}]::text[])`
+            : undefined,
+          orderKey
+            ? and(
+                sql`position('/order/' in ${sourceOrderObservation.orderKey}) > 0`,
+                vendorOrderIdsSql(orderSuffix, [orderKey]),
+              )
+            : undefined,
+          sql`false`,
+        ),
+        browserHoldSql(),
+      ),
+    )
+    .limit(1);
+  return row?.id ?? null;
+}
+
+const MAX_HOLD_ALIASES = 100;
+
+/** Combines aliases while preserving every `order:` key and the newest URLs. */
+function combineAliases(
+  existing: readonly string[],
+  incoming: readonly string[],
+): string[] {
+  const unique = [...new Set([...existing, ...incoming])];
+  if (unique.length <= MAX_HOLD_ALIASES) return unique;
+  const orderKeys = unique.filter((alias) => alias.startsWith("order:"));
+  const other = unique.filter((alias) => !alias.startsWith("order:"));
+  const keepOther = Math.max(0, MAX_HOLD_ALIASES - orderKeys.length);
+  return [
+    ...orderKeys.slice(0, MAX_HOLD_ALIASES),
+    ...(keepOther > 0 ? other.slice(-keepOther) : []),
+  ];
+}
+
+/**
+ * Merges newly observed replay aliases (e.g. a new URL where a numbered replay
+ * matched an existing hold) onto a held observation under a row lock so
+ * concurrent releases can never be reversed and concurrent merges never lose
+ * aliases.
+ */
+export async function mergeHeldReceiptAliases(
+  db: Database,
+  member: CaptureMember,
+  observationId: string,
+  aliases: readonly string[],
+): Promise<void> {
+  if (!aliases.length) return;
+  const q = repositoryQueries(db);
+  const [row] = await q
+    .select({
+      id: sourceOrderObservation.id,
+      extraction: sourceOrderObservation.extraction,
+    })
+    .from(sourceOrderObservation)
+    .where(
+      and(
+        eq(sourceOrderObservation.id, observationId),
+        eq(sourceOrderObservation.ledgerPartyId, member.ledgerPartyId),
+        browserHoldSql(),
+      ),
+    )
+    .for("update")
+    .limit(1);
+  if (!row || !isBrowserReviewHeld(row.extraction)) return;
+  const existing = row.extraction.browserReviewHold;
+  const existingAliases = existing?.aliases ?? [];
+  const merged = combineAliases(existingAliases, aliases);
+  if (
+    existing &&
+    merged.length === existingAliases.length &&
+    merged.every((value, idx) => value === existingAliases[idx])
+  )
+    return;
+  const detail =
+    existing?.detail ??
+    (row.extraction.status === "needs_review"
+      ? row.extraction.detail
+      : "Held by the Browser Companion.");
+  const nextExtraction = importExtractionOutcome.parse({
+    ...row.extraction,
+    browserReviewHold: { detail, aliases: merged },
+  });
+  await q
+    .update(sourceOrderObservation)
+    .set({ extraction: nextExtraction })
+    .where(and(eq(sourceOrderObservation.id, row.id), browserHoldSql()));
+}
+
+/**
+ * Release one of the member's held Browser Companion receipts, then settle it
+ * like any other capture. The only path by which a held receipt books money:
+ * reconcile, bank convergence and enrichment all skip it until then. The
+ * release drops the hold (an order held only by it reads as ready again; any
+ * arithmetic reason stays) and records the decisions, its VendorAccount
+ * among them, the capture parked while held. False when the observation is
+ * not the member's or is not held.
+ */
+export async function releaseHeldReceipt(
+  db: Database,
+  actor: ActorContext,
+  member: CaptureMember,
+  observationId: string,
+): Promise<
+  { released: false } | { released: true; purchaseId: string | null }
+> {
+  const released = await withMoneyLock(db, async (tx) => {
+    const q = repositoryQueries(tx);
+    const [row] = await q
+      .select()
+      .from(sourceOrderObservation)
+      .where(
+        and(
+          eq(sourceOrderObservation.id, observationId),
+          eq(sourceOrderObservation.ledgerPartyId, member.ledgerPartyId),
+        ),
+      )
+      .for("update");
+    if (!row || !isBrowserReviewHeld(row.extraction)) return null;
+    const extraction = importExtractionOutcome.parse(
+      withoutBrowserReviewHold(row.extraction),
+    );
+    const [updated] = await q
+      .update(sourceOrderObservation)
+      .set({ extraction })
+      .where(eq(sourceOrderObservation.id, row.id))
+      .returning();
+    await releaseHeldCaptureDecisions(tx, actor, updated!);
+    return updated!;
+  });
+  if (!released) return { released: false };
+  const [outcome] = await settleOrderEvidence(db, [released], { actor });
+  return { released: true, purchaseId: outcome?.purchaseId ?? null };
+}

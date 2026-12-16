@@ -9,12 +9,12 @@ import { getDb } from "~/server/db/helpers/core";
 import {
   createImageProcessingJob,
   saveImageDescriptionAnalysis,
-} from "~/server/domains/image-processing/repo/image-processing";
-import { IMAGE_IDENTIFICATION_PROCESSOR_REVISION } from "~/server/domains/image-processing/repo/processor-policy";
+} from "~/domains/image-processing/server/repo/image-processing";
+import { IMAGE_IDENTIFICATION_PROCESSOR_REVISION } from "~/domains/image-processing/server/repo/processor-policy";
 import {
   imageDescriptionInputFingerprint,
   preferredImageDescriptionPolicy,
-} from "~/server/domains/image-processing/repo/processor-policy";
+} from "~/domains/image-processing/server/repo/processor-policy";
 import {
   IMAGE_IDENTIFICATION_MODEL,
   IMAGE_IDENTIFICATION_PROMPT_REVISION,

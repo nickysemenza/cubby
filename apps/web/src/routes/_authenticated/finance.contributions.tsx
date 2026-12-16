@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
+import { HouseholdContributionLedger } from "~/domains/finance/ui/household-contribution-ledger";
 import { Page } from "~/entity/page/page";
-import { HouseholdContributionLedger } from "~/features/finance/household-contribution-ledger";
 import { householdContribution } from "~/integrations/tanstack-query/generated/domains/householdContribution.gen";
 import { pageTitle } from "~/lib/page-title";
 

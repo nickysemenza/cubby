@@ -4,5 +4,5 @@ export default defineConfig({
   dialect: "sqlite",
   driver: "durable-sqlite",
   schema: "../../packages/usda/src/release/sql-schema.ts",
-  out: "./src/server/domains/usda-release/repo/migrations",
+  out: "./src/domains/usda-release/server/repo/migrations",
 });

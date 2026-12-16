@@ -1,17 +1,17 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { dashboardContract } from "~/contracts/dashboard.contract";
 import { declaredReadPolicy, type OperationContract } from "~/contracts/define";
 import { entityDetailContract } from "~/contracts/entity-detail.contract";
 import { entityGraphContract } from "~/contracts/entity-graph.contract";
 import { entityReportContract } from "~/contracts/entity-report.contract";
-import { expenseContract } from "~/contracts/expense.contract";
-import { financialTransactionContract } from "~/contracts/finance.contract";
-import { inventoryContract } from "~/contracts/inventory.contract";
-import { locationContract } from "~/contracts/location.contract";
-import { mealContract } from "~/contracts/meal.contract";
-import { purchaseContract } from "~/contracts/purchase.contract";
-import { searchContract } from "~/contracts/search.contract";
+import { dashboardContract } from "~/domains/dashboard/dashboard.contract";
+import { expenseContract } from "~/domains/expense/expense.contract";
+import { financialTransactionContract } from "~/domains/finance/finance.contract";
+import { inventoryContract } from "~/domains/inventory/inventory.contract";
+import { locationContract } from "~/domains/location/location.contract";
+import { mealContract } from "~/domains/meal/meal.contract";
+import { purchaseContract } from "~/domains/purchase/purchase.contract";
+import { searchContract } from "~/domains/search/search.contract";
 
 import { inputReadPolicy } from "./read-policy";
 

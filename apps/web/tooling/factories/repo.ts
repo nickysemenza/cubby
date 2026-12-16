@@ -3,16 +3,16 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { createExpense } from "~/server/domains/expense/repo/crud";
-import { createFinancialAccount } from "~/server/domains/financial-account/repo/financial-account";
-import { createFinancialTransaction } from "~/server/domains/financial-transaction/repo/financial-transaction";
-import { createLedgerParty } from "~/server/domains/ledger-party/repo/ledger-party";
-import { createProductCategory } from "~/server/domains/product-category/repo/product-category";
-import { createProject } from "~/server/domains/project/repo/crud";
-import { createPurchase } from "~/server/domains/purchase/repo/purchase";
-import { createTask, createTaskRead } from "~/server/domains/task/repo/crud";
-import { createVendor } from "~/server/domains/vendor/repo/vendor";
-import { createVendorAccount } from "~/server/domains/vendor-account/repo/vendor-account";
+import { createExpense } from "~/domains/expense/server/repo/crud";
+import { createFinancialAccount } from "~/domains/financial-account/server/repo/financial-account";
+import { createFinancialTransaction } from "~/domains/financial-transaction/server/repo/financial-transaction";
+import { createLedgerParty } from "~/domains/ledger-party/server/repo/ledger-party";
+import { createProductCategory } from "~/domains/product-category/server/repo/product-category";
+import { createProject } from "~/domains/project/server/repo/crud";
+import { createPurchase } from "~/domains/purchase/server/repo/purchase";
+import { createTask, createTaskRead } from "~/domains/task/server/repo/crud";
+import { createVendor } from "~/domains/vendor/server/repo/vendor";
+import { createVendorAccount } from "~/domains/vendor-account/server/repo/vendor-account";
 
 import {
   type BuildOptions,

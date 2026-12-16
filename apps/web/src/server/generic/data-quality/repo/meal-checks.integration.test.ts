@@ -2,8 +2,8 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { saveMealFoods } from "~/domains/meal/server/repo/food";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
-import { saveMealFoods } from "~/server/domains/meal/repo/food";
 
 import { mealChecks } from "./checks/meal";
 

@@ -1,8 +1,8 @@
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { decideVendorIdentity } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
-import { decideVendorIdentity } from "~/server/domains/vendor/repo/vendor";
 
 import { findDuplicateVendors } from "./detectors-label-variants";
 

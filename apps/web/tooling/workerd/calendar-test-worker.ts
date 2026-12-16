@@ -1,4 +1,4 @@
-import { CalendarFeedDurableObject } from "~/server/domains/calendar/operations/durable-object";
+import { CalendarFeedDurableObject } from "~/domains/calendar/server/operations/durable-object";
 
 export { CalendarFeedDurableObject };
 
@@ -27,12 +27,12 @@ export { DatabaseFreshnessDurableObject } from "~/server/db/freshness/database-f
 export { AiResponseCacheDurableObject } from "~/server/ai/response-cache-durable-object";
 export { ChatGptPlanDurableObject } from "~/server/ai/chatgpt/durable-object";
 export { ExternalAccountDurableObject } from "~/server/worker/external-account-durable-object";
-export { UsdaReleaseDurableObject } from "~/server/domains/usda-release/operations/durable-object";
+export { UsdaReleaseDurableObject } from "~/domains/usda-release/server/operations/durable-object";
 
 export { AiGatewayEgressDurableObject } from "~/server/ai/gateway-egress-durable-object";
-export { PurchaseImportRunAgent } from "~/server/domains/purchase-import/operations/agent-host";
+export { PurchaseImportRunAgent } from "~/domains/purchase-import/server/operations/agent-host";
 
 export { DurableObjectSql } from "~/server/durable-sql-entrypoint";
-export { ImageProcessingDurableObject } from "~/server/domains/image-processing/operations/durable-object";
+export { ImageProcessingDurableObject } from "~/domains/image-processing/server/operations/durable-object";
 export { CronGateDurableObject } from "~/server/machinery/cron-gate/durable-object";
 export { WebFetchEgressDurableObject } from "~/server/generic/web-fetch/web-fetch-egress-durable-object";

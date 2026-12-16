@@ -1,9 +1,9 @@
-import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
+import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { moneyToMinor } from "@cubby/shared";
-import { transactionDollars } from "~/server/domains/financial-transaction/repo/transaction-money";
+import { transactionDollars } from "~/domains/financial-transaction/server/repo/transaction-money";
 import type { PurchaseId } from "@cubby/schemas/identifiers";
 import type { Database } from "~/server/db";
-import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import type { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 /** Seed a reconciled transaction and its synthetic settlement allocation. */

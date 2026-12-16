@@ -5,7 +5,7 @@ export const Route = createFileRoute("/api/research-pickup")({
     handlers: {
       POST: async ({ request }) => {
         const { handleResearchPickup } =
-          await import("~/server/domains/run/operations/research-pickup-handler");
+          await import("~/domains/run/server/operations/research-pickup-handler");
         return handleResearchPickup(request);
       },
     },

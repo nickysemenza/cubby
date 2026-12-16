@@ -16,10 +16,10 @@ import { z } from "zod";
 
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
+import { EntityPaletteActionsHost } from "~/domains/command-menu/ui/entity-palette-actions";
+import { installFeatures } from "~/domains/registry";
 import type { EntityActionDefinition } from "~/entity/actions/entity-action-definition";
 import { RelationScopeContext } from "~/entity/entity-detail/relation-scope";
-import { EntityPaletteActionsHost } from "~/features/command-menu/entity-palette-actions";
-import { installFeatures } from "~/features/registry";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 import type { CubbyRow as Row } from "~/ui/data-ink/table/table-features";
 

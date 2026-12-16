@@ -27,6 +27,25 @@ import { and, desc, eq, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
+  readRetainedMail,
+  readRetainedMailIdentity,
+  type RetainedMail,
+} from "~/domains/mail/server/repo/retained-mail";
+import { gmailExecutionPolicy } from "~/domains/purchase-import/server/repo/gmail/execution-policy";
+import { loadImportScope } from "~/domains/purchase-import/server/repo/import-scope";
+import { readEmailMailKeys } from "~/domains/purchase-import/server/repo/mail-rule-evidence";
+import { assertMailRunMembership } from "~/domains/purchase-import/server/repo/mail-run-membership";
+import { assertMailSourceIdentityReady } from "~/domains/purchase-import/server/repo/mail-source-identity";
+import { ORDER_SOURCE_DESCRIPTORS } from "~/domains/purchase-money/server/policy/order-source-descriptors";
+import {
+  dirtyEmailStatesForFulfillmentLink,
+  propagateShipmentPurchaseToShopOrders,
+  purchaseOwnerMatchesParty,
+  resolveShipmentPurchaseFromSources,
+} from "~/domains/purchase-money/server/repo/fulfillment-graph";
+import { closePacketReview } from "~/domains/run/server/repo/import-review-gaps";
+import { runPurposePolicy } from "~/domains/run/server/repo/purpose-policy";
+import {
   buildCaptureSearchText,
   extractEmailCaptureEvidence,
   putShipmentCaptureContent,
@@ -52,6 +71,8 @@ import {
   appendShipmentHeader,
   updateShipmentWhere,
 } from "~/domains/shipment/server/repo/shipment-mutations";
+import { shopShipmentCaptures } from "~/domains/shop/server/policy/shipments";
+import { resolveProductBrand } from "~/domains/vendor/server/repo/product-brand";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import {
@@ -76,27 +97,6 @@ import {
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
-import {
-  readRetainedMail,
-  readRetainedMailIdentity,
-  type RetainedMail,
-} from "~/server/domains/mail/repo/retained-mail";
-import { gmailExecutionPolicy } from "~/server/domains/purchase-import/repo/gmail/execution-policy";
-import { loadImportScope } from "~/server/domains/purchase-import/repo/import-scope";
-import { readEmailMailKeys } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
-import { assertMailRunMembership } from "~/server/domains/purchase-import/repo/mail-run-membership";
-import { assertMailSourceIdentityReady } from "~/server/domains/purchase-import/repo/mail-source-identity";
-import { ORDER_SOURCE_DESCRIPTORS } from "~/server/domains/purchase-money/policy/order-source-descriptors";
-import {
-  dirtyEmailStatesForFulfillmentLink,
-  propagateShipmentPurchaseToShopOrders,
-  purchaseOwnerMatchesParty,
-  resolveShipmentPurchaseFromSources,
-} from "~/server/domains/purchase-money/repo/fulfillment-graph";
-import { closePacketReview } from "~/server/domains/run/repo/import-review-gaps";
-import { runPurposePolicy } from "~/server/domains/run/repo/purpose-policy";
-import { shopShipmentCaptures } from "~/server/domains/shop/policy/shipments";
-import { resolveProductBrand } from "~/server/domains/vendor/repo/product-brand";
 import { resolveEntityIdentity } from "~/server/entity-kernel/repo/entity-identity";
 import {
   assertNotFuture,

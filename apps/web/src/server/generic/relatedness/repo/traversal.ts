@@ -8,6 +8,11 @@ import { getColumnTable } from "drizzle-orm";
 import { is, type SQL, sql } from "drizzle-orm";
 import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
 
+import { expenseProjectMembershipSql } from "~/domains/expense/server/repo/expense-derived-read";
+import {
+  effectiveExpenseProjectSql,
+  principalExpenseInheritanceSql,
+} from "~/domains/expense/server/repo/expense-inheritance";
 import {
   effectiveFieldMatchingRowsSql,
   effectiveFieldSql,
@@ -16,11 +21,6 @@ import {
 import { drizzleSchema as schema } from "~/server/db/drizzle-schema";
 import { INCOMING_EDGES } from "~/server/db/entity-incoming-edges";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { expenseProjectMembershipSql } from "~/server/domains/expense/repo/expense-derived-read";
-import {
-  effectiveExpenseProjectSql,
-  principalExpenseInheritanceSql,
-} from "~/server/domains/expense/repo/expense-inheritance";
 import { relationshipQueryTargets } from "~/server/generic/relatedness/repo/relationship-query";
 
 interface EdgeSpec {

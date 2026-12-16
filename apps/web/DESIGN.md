@@ -54,13 +54,13 @@ Each role has one job and domain hues stay ≥15° OKLCH apart from state hues:
 | 5. Domain     | `ui/domain/`     | `RecordPill`, `StateBadge`, `RecordList`, `KeyNumbers`, `ChipCluster`, `FilterChips`, `KindTag`, `MediaCover`, `IconTile`, facts and ledger                                                                  |
 | 6. Forms      | `ui/forms/`      | Fields, `Picker` / entity combobox, date spans, file drop, quantity and number inputs, chips input, sortable lists                                                                                           |
 
-Shared hooks live in `apps/web/src/lib/hooks/`. The month/fortnight/week event grid lives with its only consumer in `apps/web/src/features/calendar/event-calendar/` (it carries a CSS-grid ARIA `grid` with a continuous bar overlay per week row). Files under `ui/` never value-import from `~/features/`, `~/entity/` or `~/integrations/` (`cubby/domain-layers`).
+Shared hooks live in `apps/web/src/lib/hooks/`. The month/fortnight/week event grid lives with its only consumer in `apps/web/src/domains/calendar/ui/event-calendar/` (it carries a CSS-grid ARIA `grid` with a continuous bar overlay per week row). Files under `ui/` never value-import from `~/domains/<name>/ui/`, `~/entity/` or `~/integrations/` (`cubby/domain-layers`).
 
 ### Kitchen Sink
 
 Open **System → UI** (`/system/ui`) to browse the web component catalog. **Examples** uses synthetic records and local state. Reset restores the samples. Examples inherit the same colors and spacing as the app. Use the layer links or search by component name or file. The URL preserves theme, table density, stress data, reduced motion and capture settings.
 
-When adding a component under `src/ui/`, register its file in `src/features/system/ui-catalog/catalog.ts` and render it in the corresponding `layer-*.tsx`. For a file with nothing to render, add its path and reason to `NON_VISUAL_UI_FILES`. **Completeness** links files to their examples. The completeness unit test rejects missing, stale and duplicate entries. The Chromium preview test renders the whole catalog and exercises both themes, worst-case data and dense rows.
+When adding a component under `src/ui/`, register its file in `src/domains/system/ui/ui-catalog/catalog.ts` and render it in the corresponding `layer-*.tsx`. For a file with nothing to render, add its path and reason to `NON_VISUAL_UI_FILES`. **Completeness** links files to their examples. The completeness unit test rejects missing, stale and duplicate entries. The Chromium preview test renders the whole catalog and exercises both themes, worst-case data and dense rows.
 
 ### Primitive contract
 

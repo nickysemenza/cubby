@@ -16,19 +16,19 @@ import { isValid, parseISO } from "date-fns";
 import type { z } from "zod";
 
 import {
+  carrierWordingStatus,
+  DELIVERED_LABEL,
+  EXPECTED_LABEL,
+  labelledDay,
+} from "~/domains/purchase-import/server/repo/gmail/carrier-email-parsers";
+import { jsonLdSignals } from "~/domains/purchase-import/server/repo/gmail/structured-signals";
+import {
   isUnsafeTrackingTarget,
   redactTrackingUrl,
 } from "~/domains/shipment/server/repo/tracking-portals";
 import { TRACKING_PAGE_EXTRACTION_FEATURE } from "~/server/ai/policy/features";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { AiRunContext } from "~/server/ai/usage";
-import {
-  carrierWordingStatus,
-  DELIVERED_LABEL,
-  EXPECTED_LABEL,
-  labelledDay,
-} from "~/server/domains/purchase-import/repo/gmail/carrier-email-parsers";
-import { jsonLdSignals } from "~/server/domains/purchase-import/repo/gmail/structured-signals";
 import type { WebFetchEgressClient } from "~/server/generic/web-fetch/repo/egress-client";
 import type { BrowserRunBinding } from "~/server/generic/web-fetch/service/browser-run";
 import {

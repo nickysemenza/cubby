@@ -394,7 +394,7 @@ const { definition, readSchemas } = defineEntityModel({
         description:
           "Explicitly owned inventory moves to the surviving person and folds only when the complete raw slot and unit agree.",
         handler: {
-          module: "~/server/domains/ledger-party/repo/ledger-party",
+          module: "~/domains/ledger-party/server/repo/ledger-party",
           export: "ledgerPartyMergeEdgeHandlers",
           member: "moveInventoryOwnership",
         },
@@ -588,7 +588,7 @@ const { definition, readSchemas } = defineEntityModel({
         effect: "block",
         description: "Member-owned vendor accounts retain their owner.",
         before: {
-          module: "~/server/domains/ledger-party/repo/ledger-party",
+          module: "~/domains/ledger-party/server/repo/ledger-party",
           export: "beforeLedgerPartyDeletion",
         },
       },
@@ -816,7 +816,7 @@ const { definition, readSchemas } = defineEntityModel({
         effect: "move-dedupe",
         description: "Colliding weighted shares are summed.",
         handler: {
-          module: "~/server/domains/ledger-party/repo/ledger-party",
+          module: "~/domains/ledger-party/server/repo/ledger-party",
           export: "ledgerPartyMergeEdgeHandlers",
           member: "foldWeightedAttributions",
         },
@@ -845,7 +845,7 @@ const { definition, readSchemas } = defineEntityModel({
         description:
           "Colliding portions for one preparation and target meal are summed when their entered units match; confirmation survives only when every folded portion was confirmed.",
         handler: {
-          module: "~/server/domains/ledger-party/repo/ledger-party",
+          module: "~/domains/ledger-party/server/repo/ledger-party",
           export: "ledgerPartyMergeEdgeHandlers",
           member: "foldPortions",
         },
@@ -1176,11 +1176,11 @@ const { definition, readSchemas } = defineEntityModel({
   extensions: {
     ports: {
       reports: {
-        module: "~/server/domains/ledger-party/repo/report-bindings",
+        module: "~/domains/ledger-party/server/repo/report-bindings",
         export: "reportBindings",
       },
       repository: {
-        module: "~/server/domains/ledger-party/repo/ledger-party.repository",
+        module: "~/domains/ledger-party/server/repo/ledger-party.repository",
         export: "ledgerPartyRepository",
       },
     },

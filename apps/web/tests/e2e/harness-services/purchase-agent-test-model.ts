@@ -2,7 +2,7 @@ import type {
   ScriptStep,
   ScriptValue,
 } from "#web/tooling/e2e/purchase-agent-script.ts";
-import { parseSignal } from "#web/src/server/domains/purchase-agent/service/signals.ts";
+import { parseSignal } from "#web/src/domains/purchase-agent/server/service/signals.ts";
 
 type ResponsesFunctionCall = {
   type: "function_call";

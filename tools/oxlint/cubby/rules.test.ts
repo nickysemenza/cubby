@@ -80,6 +80,7 @@ beforeAll(() => {
   for (const [scope, root] of [
     ["global", tmpdir()],
     ["scoped", join(repoRoot, "apps/web/src/server")],
+    ["domain", join(repoRoot, "apps/web/src/domains/product/server")],
   ] as const) {
     const directory = realpathSync(mkdtempSync(join(root, ".lint-fixture-")));
     fixtureRoots.push(directory);
@@ -134,9 +135,13 @@ function lintScopedFixture(
   fixtureName: string,
   plugin = "cubby",
 ) {
-  return fixtureRuns
-    .get(`scoped:${fixtureName}`)!
-    .filter((diagnostic) => diagnostic.code === `${plugin}(${ruleName})`);
+  const matching = (scope: string) =>
+    fixtureRuns
+      .get(`${scope}:${fixtureName}`)!
+      .filter((diagnostic) => diagnostic.code === `${plugin}(${ruleName})`);
+  const platform = matching("scoped");
+  assert.equal(matching("domain").length, platform.length, fixtureName);
+  return platform;
 }
 
 test("inline display formats are rejected in handwritten app code", () => {

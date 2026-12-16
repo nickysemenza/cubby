@@ -6,11 +6,11 @@ export const Route = createFileRoute("/api/capture/runs/$shortcode/screenshot")(
       handlers: {
         POST: async (ctx) =>
           (
-            await import("~/server/domains/retailer-capture/operations/capture-routes")
+            await import("~/domains/retailer-capture/server/operations/capture-routes")
           ).captureHandlers.runScreenshot.POST(ctx),
         OPTIONS: async (ctx) =>
           (
-            await import("~/server/domains/retailer-capture/operations/capture-routes")
+            await import("~/domains/retailer-capture/server/operations/capture-routes")
           ).captureHandlers.runScreenshot.OPTIONS(ctx),
       },
     },

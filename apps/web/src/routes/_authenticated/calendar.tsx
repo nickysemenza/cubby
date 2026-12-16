@@ -2,23 +2,23 @@ import { CALENDAR_SHARED_MEMBER } from "@cubby/schemas/calendar";
 import { calendarSourceEntity } from "@cubby/schemas/calendar-kinds";
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 
-import { ensureEntityMetadata } from "~/entity/metadata";
-import { buildCalendarFilters } from "~/features/calendar/calendar-filters";
+import { buildCalendarFilters } from "~/domains/calendar/ui/calendar-filters";
 import {
   DEFAULT_CALENDAR_PERIOD,
   isLongCalendarPeriod,
-} from "~/features/calendar/calendar-period";
+} from "~/domains/calendar/ui/calendar-period";
 import {
   calendarRead,
   prefetchCalendarRead,
   visibleCalendarKinds,
-} from "~/features/calendar/calendar-read";
+} from "~/domains/calendar/ui/calendar-read";
 import {
   entityCalendarKinds,
   calendarSearchDefaults,
   calendarSearchSchema,
-} from "~/features/calendar/calendar-search";
-import { CalendarPage } from "~/features/calendar/pages/calendar-page";
+} from "~/domains/calendar/ui/calendar-search";
+import { CalendarPage } from "~/domains/calendar/ui/pages/calendar-page";
+import { ensureEntityMetadata } from "~/entity/metadata";
 import { matchesMediaQuery } from "~/lib/hooks/use-media-query";
 import { householdLocalDate } from "~/lib/household-date";
 import { pageTitle } from "~/lib/page-title";

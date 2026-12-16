@@ -2,8 +2,8 @@ import { searchTypeSchema } from "@cubby/schemas/search-types";
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 import { z } from "zod";
 
+import { SearchPage } from "~/domains/search/ui/search-page";
 import { Page } from "~/entity/page/page";
-import { SearchPage } from "~/features/search/search-page";
 import { pageTitle } from "~/lib/page-title";
 import { urlStringParam } from "~/lib/search-params";
 

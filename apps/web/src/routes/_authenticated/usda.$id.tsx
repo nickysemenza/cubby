@@ -1,10 +1,10 @@
 import { createFileRoute, notFound } from "@tanstack/react-router";
 
-import { DetailPagePending } from "~/entity/navigation/route-pending";
 import {
   USDAFoodDetailPage,
   USDAFoodNotFoundPage,
-} from "~/features/usda-food/pages/usda-food-detail-page";
+} from "~/domains/usda-food/ui/pages/usda-food-detail-page";
+import { DetailPagePending } from "~/entity/navigation/route-pending";
 import { usdaFood } from "~/integrations/tanstack-query/generated/domains/usdaFood.gen";
 import { pageTitle } from "~/lib/page-title";
 import { RouteErrorComponent } from "~/ui/primitives/route-error";

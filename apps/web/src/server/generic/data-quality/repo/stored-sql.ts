@@ -10,9 +10,9 @@ import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { researchChecks } from "@cubby/schemas/work-queue-policy";
 import { getTableName, sql, type SQL } from "drizzle-orm";
 
+import { historyHeldEmailSql } from "~/domains/email/server/repo/email-sql";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { historyHeldEmailSql } from "~/server/domains/email/repo/email-sql";
 import type { ScoredTable } from "~/server/generic/data-quality/repo/registry";
 
 import { storedEntryFor } from "./entry";

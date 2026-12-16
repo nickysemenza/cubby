@@ -1,8 +1,8 @@
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import type { WorkQueueInput, WorkQueueRow } from "@cubby/schemas/work-queue";
 
+import { workQueueComposition } from "~/domains/work/server/service/work-queue-composition";
 import type { Database } from "~/server/db";
-import { workQueueComposition } from "~/server/domains/work/service/work-queue-composition";
 import {
   readWorkCausesWith,
   type WorkQueueComposition,

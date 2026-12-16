@@ -376,11 +376,11 @@ export const { definition, readSchemas } = defineEntityModel({
   extensions: {
     ports: {
       repository: {
-        module: "~/server/domains/transaction-import/repo/entity-repositories",
+        module: "~/domains/transaction-import/server/repo/entity-repositories",
         export: "transactionImportRepository",
       },
       reports: {
-        module: "~/server/domains/transaction-import/repo/report-bindings",
+        module: "~/domains/transaction-import/server/repo/report-bindings",
         export: "reportBindings",
       },
     },

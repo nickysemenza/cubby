@@ -121,7 +121,7 @@ The low-level direct-commit API is different: Product/Inventory writes require
 explicit review intent and no unresolved concern; only skip-only groups may omit
 review. Agents propose groups and stop for human approval. These boundaries are
 owned by `assertPhotoGroupReviewIntent` / `commitPhotoGroup` in
-`apps/web/src/server/domains/photo-import/repo/run/writer.ts` and
+`apps/web/src/domains/photo-import/server/repo/run/writer.ts` and
 `resolvePhotoGroupConcern` / `approveRow` in the adjacent `proposals.ts`;
 `photo-import/operations/photo-import.server.ts` exposes their public operations.
 Replaying a committed approval returns its receipt without creating another

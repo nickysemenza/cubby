@@ -6,14 +6,14 @@ import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import {
+  createPurchaseEventRecord,
+  createPurchaseEventRecords,
+} from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import { sourceOrderObservation } from "~/server/db/schema";
-import {
-  createPurchaseEventRecord,
-  createPurchaseEventRecords,
-} from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { loadEntityProvenanceGraph } from "~/server/generic/field-explanation/operations/entity-provenance-graph";
 import { drainStoredDerived } from "~/server/testing/background-queue";

@@ -1,7 +1,7 @@
-import { resolveProductBrandName } from "~/server/domains/vendor/repo/product-brand";
+import { resolveProductBrandName } from "~/domains/vendor/server/repo/product-brand";
 import { saveMealFoodInput } from "@cubby/schemas/meal";
 import type { Page } from "@playwright/test";
-import { saveMealFood } from "~/server/domains/meal/repo/food";
+import { saveMealFood } from "~/domains/meal/server/repo/food";
 import { requireActor } from "~/server/http/request-context";
 import { createTestRequestContext } from "~/server/testing/request-context";
 import { householdLocalDate } from "~/lib/household-date";

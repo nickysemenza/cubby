@@ -1,0 +1,118 @@
+import { calendarContract } from "~/domains/calendar/calendar.contract";
+import {
+  getCalendarDetail,
+  getCalendarOverview,
+  getCalendarRange,
+  getCalendarSchedule,
+  getCalendarTimeline,
+} from "~/domains/calendar/server/repo/calendar";
+import {
+  calendarFeedOrigin,
+  calendarFeedStateFor,
+} from "~/domains/calendar/server/repo/client";
+import {
+  discoverGoogleCalendars,
+  listGoogleCalendars,
+  syncGoogleCalendars,
+  updateGoogleCalendar,
+} from "~/domains/calendar/server/repo/google-calendar-sync";
+import { createAppError } from "~/server/errors/app-error";
+import { readPublicEntityRows } from "~/server/generic/derived/service/public-read";
+import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
+
+/** The Durable Object retains protocol state and owns each awaited write's
+ * commit boundary; every action first resolves that per-origin client. */
+const calendarClient = (context: { headers: Headers }) =>
+  calendarFeedStateFor(
+    calendarFeedOrigin(context.headers) ?? "http://localhost:3000",
+  );
+
+export const calendarHandlers = implementOperationDomain(calendarContract, {
+  range: (context, input) =>
+    getCalendarRange(context.db, input, { signal: context.signal }),
+  overview: (context, input) =>
+    getCalendarOverview(context.db, input, { signal: context.signal }),
+  detail: (context, input) =>
+    getCalendarDetail(context.db, input, { signal: context.signal }),
+  timeline: (context, input) =>
+    getCalendarTimeline(context.db, input, { signal: context.signal }),
+  schedule: async (context, input) => {
+    const result = await getCalendarSchedule(context.db, input);
+    const [tasks, plantings] = await Promise.all([
+      readPublicEntityRows({
+        db: context.db,
+        entity: "task",
+        projection: "detail",
+        rows: result.tasks,
+      }),
+      readPublicEntityRows({
+        db: context.db,
+        entity: "planting",
+        projection: "detail",
+        rows: result.plantings,
+      }),
+    ]);
+    return { tasks, plantings };
+  },
+  getFeed: async (context) => ({
+    token: await (await calendarClient(context)).getToken(),
+  }),
+  getCredential: async (context) =>
+    (await calendarClient(context)).getCalendarCredential(
+      context.actorContext.userId,
+    ),
+  inspectFeed: async (context) => (await calendarClient(context)).inspect(),
+  clearUncertainWrite: async (context, input) => {
+    if (context.actorContext.runId)
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "Calendar verification requires a Member session.",
+      );
+    await (
+      await calendarClient(context)
+    ).clearUncertainWrite(input.collection, input.filename);
+    return { cleared: true as const };
+  },
+  listGoogleCalendars: (context) =>
+    listGoogleCalendars(context.db, context.actorContext.userId),
+  discoverGoogleCalendars: (context) =>
+    discoverGoogleCalendars(context.db, context.actorContext.userId),
+  updateGoogleCalendar: (context, input) =>
+    updateGoogleCalendar(context.db, context.actorContext.userId, input),
+  refreshStale: async (context, input) => {
+    const { changed } = await syncGoogleCalendars(context.db, {
+      trigger: "stale",
+      sourceIds: input.sourceIds,
+      userId: context.actorContext.userId,
+      budgetMs: 25_000,
+    });
+    return { changed };
+  },
+  syncGoogle: async (context, input) => {
+    const { results } = await syncGoogleCalendars(context.db, {
+      trigger: "manual",
+      full: input.full,
+      sourceIds: input.sourceIds,
+      // Always scoped to the viewer's own Google accounts: a named source on
+      // another member's account is skipped. Household-wide passes run only
+      // from the scheduler.
+      userId: context.actorContext.userId,
+      force: true,
+      budgetMs: 25_000,
+    });
+    return { results };
+  },
+  rotateFeed: async (context) => ({
+    token: await (await calendarClient(context)).rotate(),
+  }),
+  rotateCredential: async (context) =>
+    (await calendarClient(context)).rotateCalendarCredential(
+      context.actorContext.userId,
+    ),
+  revokeCredential: async (context) => {
+    await (
+      await calendarClient(context)
+    ).revokeCalendarCredential(context.actorContext.userId);
+    return { revoked: true };
+  },
+});

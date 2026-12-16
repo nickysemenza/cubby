@@ -84,6 +84,7 @@ jobs:
             rust:
               - 'crates/recipebridge/**'
               - 'crates/cubby-media/**'
+              - 'apps/web/src/domains/purchase-import/server/service/gmail/fixtures/synthetic-photographic-receipt.jpg'
               - 'crates/cubby-html/**'
               - 'crates/cubby-capture/**'
               - 'crates/cookbook-wasm/**'
@@ -99,8 +100,9 @@ jobs:
             chrome:
               - 'apps/chrome/**'
               - 'crates/cubby-capture/**'
-              - 'apps/web/src/server/domains/retailer-capture/**'
+              - 'apps/web/src/domains/retailer-capture/server/**'
               - 'packages/schemas/src/retailer-*.ts'
+              - 'packages/schemas/src/browser-*.ts'
               - 'packages/schemas/src/receipt-validator.ts'
               - 'packages/schemas/src/__fixtures__/receipt-vectors.json'
               - 'packages/shared/src/browser-domains.ts'
@@ -109,8 +111,8 @@ jobs:
               - 'packages/design-tokens/brand.css'
               - '.github/workflows/ci.yaml'
             purchase:
-              - 'apps/web/src/server/domains/purchase-import/**'
-              - 'apps/web/src/features/purchase/**'
+              - 'apps/web/src/domains/purchase-import/server/**'
+              - 'apps/web/src/domains/purchase/ui/**'
               - 'apps/web/tests/e2e/purchase-import*'
               - 'apps/web/tests/e2e/fixtures/purchases*'
               - 'apps/web/tooling/e2e/purchase-agent-*.ts'

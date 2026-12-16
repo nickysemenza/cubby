@@ -414,7 +414,7 @@ async function runQueueInvocation(
 
                     if (partitioned.r2Events.length > 0) {
                       const { handleR2EventNotifications } =
-                        await import("~/server/domains/image/service/r2-event-handler");
+                        await import("~/domains/image/server/service/r2-event-handler");
                       const wrote = await handleR2EventNotifications(
                         db,
                         partitioned.r2Events,

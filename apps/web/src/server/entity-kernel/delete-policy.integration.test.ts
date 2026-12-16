@@ -72,7 +72,16 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
+import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { attachExistingImageToEntity } from "~/domains/image/server/repo/image";
+import {
+  retainedMailFixture,
+  sourceOrderObservationFixture,
+} from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { writeOutcomeReceipts } from "~/domains/purchase-import/server/service/run-outcome.fixtures";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
+import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
 import {
   buildCheckInProposal,
   DEFAULT_SOURCE_PRECEDENCE,
@@ -134,15 +143,6 @@ import {
   coachingDailyState,
   coachingHistoryRecord,
 } from "~/server/db/schema";
-import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
-import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
-import { attachExistingImageToEntity } from "~/server/domains/image/repo/image";
-import {
-  retainedMailFixture,
-  sourceOrderObservationFixture,
-} from "~/server/domains/purchase-import/operations/order-import.fixtures";
-import { writeOutcomeReceipts } from "~/server/domains/purchase-import/service/run-outcome.fixtures";
-import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
 import {
   ENTITY_KERNEL_ENTITIES,
   type EntityKernelEntity,

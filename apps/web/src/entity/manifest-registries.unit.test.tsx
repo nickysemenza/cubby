@@ -3,6 +3,7 @@ import { entitySummary } from "@cubby/schemas/entity-summary";
 import { describe, expect, it } from "vite-plus/test";
 
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
+import { installFeatures } from "~/domains/registry";
 import { actionVerbs } from "~/entity/actions/action-verbs";
 import { entityActionCatalogDescriptors } from "~/entity/actions/entity-actions";
 import type { GenericDetailEntity } from "~/entity/entity-detail/detail-record";
@@ -11,7 +12,6 @@ import {
   ensureAllEntityWebPlugins,
   loadedEntityWebPlugins,
 } from "~/entity/plugin-registry";
-import { installFeatures } from "~/features/registry";
 
 import {
   detailFieldRenderersFor,

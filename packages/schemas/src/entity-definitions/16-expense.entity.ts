@@ -169,11 +169,11 @@ export const { definition, readSchemas } = defineEntityModel({
   names: { singular: "Expense", plural: "Expenses" },
   route: {
     listColumns: {
-      module: "~/features/expense/list-columns",
+      module: "~/domains/expense/ui/list-columns",
       export: "expenseListOverride",
     },
     listReadProjection: {
-      module: "~/features/expense/list-read",
+      module: "~/domains/expense/ui/list-read",
       export: "expenseListReadProjection",
     },
     basePath: "finance/expenses",
@@ -1635,11 +1635,11 @@ Rules:
   extensions: {
     ports: {
       reports: {
-        module: "~/server/domains/expense/repo/report-bindings",
+        module: "~/domains/expense/server/repo/report-bindings",
         export: "reportBindings",
       },
       repository: {
-        module: "~/server/domains/expense/repo/repository",
+        module: "~/domains/expense/server/repo/repository",
         export: "expenseRepository",
       },
       search: "document",

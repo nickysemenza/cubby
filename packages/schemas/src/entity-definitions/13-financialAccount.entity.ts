@@ -81,7 +81,7 @@ const { definition, readSchemas } = defineEntityModel({
   names: { singular: "Financial Account", plural: "Accounts" },
   route: {
     listColumns: {
-      module: "~/features/finance/list-columns",
+      module: "~/domains/finance/ui/list-columns",
       export: "financialAccountListOverride",
     },
     basePath: "financial-accounts",
@@ -832,11 +832,11 @@ const { definition, readSchemas } = defineEntityModel({
   extensions: {
     ports: {
       reports: {
-        module: "~/server/domains/financial-account/repo/report-bindings",
+        module: "~/domains/financial-account/server/repo/report-bindings",
         export: "reportBindings",
       },
       repository: {
-        module: "~/server/domains/financial-account/repo/financial-account",
+        module: "~/domains/financial-account/server/repo/financial-account",
         export: "financialAccountRepository",
       },
       search: "document",

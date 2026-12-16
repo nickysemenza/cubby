@@ -104,7 +104,7 @@ const { definition, readSchemas } = defineEntityModel({
         description:
           "A merged vendor's purchases re-point onto the surviving vendor; purchases that collide on the same order id are folded into one instead.",
         handler: {
-          module: "~/server/domains/vendor/repo/vendor",
+          module: "~/domains/vendor/server/repo/vendor",
           export: "vendorMergeEdgeHandlers",
           member: "foldPurchases",
         },
@@ -154,7 +154,7 @@ const { definition, readSchemas } = defineEntityModel({
         description:
           "A merged vendor's member account moves to the survivor; when the survivor already has one for that member, its purchases, runs and source claims re-point there, the later sync cursor is kept, and the duplicate account is retired.",
         handler: {
-          module: "~/server/domains/vendor/repo/vendor",
+          module: "~/domains/vendor/server/repo/vendor",
           export: "vendorMergeEdgeHandlers",
           member: "foldAccounts",
         },
@@ -284,7 +284,7 @@ const { definition, readSchemas } = defineEntityModel({
         description:
           "The survivor keeps every distinct Vendor image. A retired Vendor’s logo fills an empty logo slot or becomes an attachment.",
         handler: {
-          module: "~/server/domains/vendor/repo/vendor",
+          module: "~/domains/vendor/server/repo/vendor",
           export: "vendorMergeEdgeHandlers",
           member: "carryLogo",
         },
@@ -311,7 +311,7 @@ const { definition, readSchemas } = defineEntityModel({
         description:
           "Identifier sources that named this vendor stay registered and simply stop naming it; an unowned source issues no Product identifiers.",
         handler: {
-          module: "~/server/domains/product/repo/product-identifier-source",
+          module: "~/domains/product/server/repo/product-identifier-source",
           export: "detachVendorIdentifierSources",
         },
         before: {
@@ -325,7 +325,7 @@ const { definition, readSchemas } = defineEntityModel({
         description:
           "Identifier sources that named a merged vendor name the survivor; merging two Vendors that each issue Product identifiers is refused until one issuer is reconciled.",
         handler: {
-          module: "~/server/domains/vendor/repo/vendor",
+          module: "~/domains/vendor/server/repo/vendor",
           export: "vendorMergeEdgeHandlers",
           member: "moveIdentifierSources",
         },
@@ -2007,11 +2007,11 @@ const { definition, readSchemas } = defineEntityModel({
     ],
     ports: {
       reports: {
-        module: "~/server/domains/vendor/repo/report-bindings",
+        module: "~/domains/vendor/server/repo/report-bindings",
         export: "reportBindings",
       },
       repository: {
-        module: "~/server/domains/vendor/repo/vendor.repository",
+        module: "~/domains/vendor/server/repo/vendor.repository",
         export: "vendorRepository",
       },
       search: "document",

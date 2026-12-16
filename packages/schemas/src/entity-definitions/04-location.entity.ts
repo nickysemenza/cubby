@@ -86,11 +86,11 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "A deleted location's children are promoted to its nearest surviving ancestor rather than the deletion being blocked.",
           handler: {
-            module: "~/server/domains/location/repo/crud",
+            module: "~/domains/location/server/repo/crud",
             export: "promoteSurvivingChildren",
           },
           before: {
-            module: "~/server/domains/location/repo/crud",
+            module: "~/domains/location/server/repo/crud",
             export: "refuseHomeLocation",
           },
         },
@@ -190,11 +190,11 @@ export const { definition, readSchemas } = defineEntityModel(
     names: { singular: "Location", plural: "Locations" },
     route: {
       listColumns: {
-        module: "~/features/location/list-columns",
+        module: "~/domains/location/ui/list-columns",
         export: "locationListOverride",
       },
       listReadProjection: {
-        module: "~/features/location/list-read",
+        module: "~/domains/location/ui/list-read",
         export: "locationListReadProjection",
       },
       basePath: "locations",
@@ -1260,11 +1260,11 @@ Rules:
       ],
       ports: {
         reports: {
-          module: "~/server/domains/location/repo/report-bindings",
+          module: "~/domains/location/server/repo/report-bindings",
           export: "reportBindings",
         },
         repository: {
-          module: "~/server/domains/location/repo/repository",
+          module: "~/domains/location/server/repo/repository",
           export: "locationRepository",
         },
         search: "document",

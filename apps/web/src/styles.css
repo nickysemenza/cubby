@@ -870,7 +870,7 @@
   }
 }
 
-/* Calendar day cells (features/calendar/calendar-day-interaction.tsx).
+/* Calendar day cells (domains/calendar/ui/calendar-day-interaction.tsx).
    Grids spread `useCalendarDayCell` and get these states from attributes:
    the inspector's day carries a link-blue inset ring, a dragged range the
    same tint as selected text, and the focused cell a ring that never

@@ -57,7 +57,7 @@ const runFieldFillJob = lazyJob(
   "runFieldFillJob",
 );
 const discoverNutritionRepairs = lazyJob(
-  () => import("~/server/domains/work/repo/nutrition-repair-discovery"),
+  () => import("~/domains/work/server/repo/nutrition-repair-discovery"),
   "discoverNutritionRepairs",
 );
 const runRecordAnalysisJob = lazyJob(
@@ -65,76 +65,76 @@ const runRecordAnalysisJob = lazyJob(
   "runRecordAnalysisJob",
 );
 const calendarFeedStateFor = lazyJob(
-  () => import("~/server/domains/calendar/repo/client"),
+  () => import("~/domains/calendar/server/repo/client"),
   "calendarFeedStateFor",
 );
 const reconcileEmail = lazyJob(
-  () => import("~/server/domains/email/repo/reconcile-email"),
+  () => import("~/domains/email/server/repo/reconcile-email"),
   "reconcileEmail",
 );
 const snapUnsettledForeignPurchasesFx = lazyJob(
-  () => import("~/server/domains/fx/repo/fx-snap"),
+  () => import("~/domains/fx/server/repo/fx-snap"),
   "snapUnsettledForeignPurchasesFx",
 );
 const pruneImageProcessingEvents = lazyJob(
   () =>
-    import("~/server/domains/image-processing/repo/image-processing-history"),
+    import("~/domains/image-processing/server/repo/image-processing-history"),
   "pruneImageProcessingEvents",
 );
 const readImageEventPrunePage = lazyJob(
   () =>
-    import("~/server/domains/image-processing/repo/image-processing-history"),
+    import("~/domains/image-processing/server/repo/image-processing-history"),
   "readImageEventPrunePage",
 );
 const ringDueDeviceWork = lazyJob(
-  () => import("~/server/domains/image-processing/repo/image-processing-ring"),
+  () => import("~/domains/image-processing/server/repo/image-processing-ring"),
   "ringDueDeviceWork",
 );
 const dispatchDueCloudImageJobs = lazyJob(
-  () => import("~/server/domains/image-processing/service/dispatch"),
+  () => import("~/domains/image-processing/server/service/dispatch"),
   "dispatchDueCloudImageJobs",
 );
 const extractAndStoreImageMetadata = lazyJob(
   () =>
-    import("~/server/domains/image/service/image-metadata-extraction.service"),
+    import("~/domains/image/server/service/image-metadata-extraction.service"),
   "extractAndStoreImageMetadata",
 );
 const launchMaintenanceRun = lazyJob(
-  () => import("~/server/domains/maintenance/service/maintenance.service"),
+  () => import("~/domains/maintenance/server/service/maintenance.service"),
   "launchMaintenanceRun",
 );
 const markMealRecipeDecisionTotalsStaleForWrite = lazyJob(
-  () => import("~/server/domains/meal/repo/decision-totals"),
+  () => import("~/domains/meal/server/repo/decision-totals"),
   "markMealRecipeDecisionTotalsStaleForWrite",
 );
 const processMessageIntakeJob = lazyJob(
   () =>
-    import("~/server/domains/message-intake/operations/process-message-job"),
+    import("~/domains/message-intake/server/operations/process-message-job"),
   "processMessageIntakeJob",
 );
 const pruneReceiptsBefore = lazyJob(
-  () => import("~/server/domains/message-intake/repo/receipt-queries"),
+  () => import("~/domains/message-intake/server/repo/receipt-queries"),
   "pruneReceiptsBefore",
 );
 const runDirectProductCoverLookup = lazyJob(
-  () => import("~/server/domains/product/service/cover-lookup"),
+  () => import("~/domains/product/server/service/cover-lookup"),
   "runDirectProductCoverLookup",
 );
 const reconcileHistoricalMailDiscovery = lazyJob(
-  () => import("~/server/domains/purchase-import/operations/gmail/discovery"),
+  () => import("~/domains/purchase-import/server/operations/gmail/discovery"),
   "reconcileHistoricalMailDiscovery",
 );
 const startMailDiscovery = lazyJob(
-  () => import("~/server/domains/purchase-import/operations/gmail/discovery"),
+  () => import("~/domains/purchase-import/server/operations/gmail/discovery"),
   "startMailDiscovery",
 );
 const readMailImportSettings = lazyJob(
-  () => import("~/server/domains/purchase-import/repo/mail-import-settings"),
+  () => import("~/domains/purchase-import/server/repo/mail-import-settings"),
   "readMailImportSettings",
 );
 const admitRetainedMailClassification = lazyJob(
   () =>
-    import("~/server/domains/purchase-import/service/gmail/retained-classification-admission"),
+    import("~/domains/purchase-import/server/service/gmail/retained-classification-admission"),
   "admitRetainedMailClassification",
 );
 const registerShipmentWithParcel = lazyJob(
@@ -142,7 +142,7 @@ const registerShipmentWithParcel = lazyJob(
   "registerShipmentWithParcel",
 );
 const syncGoogleCalendars = lazyJob(
-  () => import("~/server/domains/calendar/repo/google-calendar-sync"),
+  () => import("~/domains/calendar/server/repo/google-calendar-sync"),
   "syncGoogleCalendars",
 );
 const runParcelSync = lazyJob(
@@ -154,12 +154,12 @@ const pollDueTrackingLinks = lazyJob(
   "pollDueTrackingLinks",
 );
 const runDirectShopDiscovery = lazyJob(
-  () => import("~/server/domains/shop/operations/sync"),
+  () => import("~/domains/shop/server/operations/sync"),
   "runDirectShopDiscovery",
 );
 const executeDrainStatementHistoryPage = lazyJob(
   () =>
-    import("~/server/domains/transaction-import/service/drain-statement-history"),
+    import("~/domains/transaction-import/server/service/drain-statement-history"),
   "executeDrainStatementHistoryPage",
 );
 const requestDerivedCatchUp = lazyJob(
@@ -439,7 +439,7 @@ async function runScheduledJob(
         // The Gmail provider module reaches the email repository; load it
         // with the job that uses it.
         const { gmailOAuthConfigured } =
-          await import("~/server/domains/purchase-import/repo/gmail/provider");
+          await import("~/domains/purchase-import/server/repo/gmail/provider");
         if (gmailOAuthConfigured()) {
           const txRunner = <T>(work: (tx: Database) => Promise<T>) =>
             withTransaction(db, async (tx) => work(databaseForTransaction(tx)));
@@ -465,7 +465,7 @@ async function runScheduledJob(
         break;
       case "calendar-sync": {
         const { googleCalendarOAuthConfigured } =
-          await import("~/server/domains/calendar/repo/google-calendar-client");
+          await import("~/domains/calendar/server/repo/google-calendar-client");
         if (googleCalendarOAuthConfigured()) {
           await syncGoogleCalendars(db, {
             trigger: "scheduled",
@@ -517,7 +517,7 @@ async function runScheduledJob(
         await enqueueBackgroundJob({ version: 4, kind: "derived_drain" });
         const { USDAClient } = await import("~/server/clients/usda");
         const { requestUsdaRelease } =
-          await import("~/server/domains/usda-release/service/client");
+          await import("~/domains/usda-release/server/service/client");
         await discoverNutritionRepairs(
           db,
           new USDAClient(requestUsdaRelease()),

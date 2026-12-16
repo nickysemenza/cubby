@@ -29,14 +29,13 @@ import { recordTrace, traceInput } from "@cubby/schemas/observability";
 import { ENTITY_ROOT_TAGS } from "~/contracts/cache-policy";
 import { defineContract, query } from "~/contracts/define";
 import {
+  entityRecordsInputSchema,
+  entityRecordsOutputSchema,
+} from "~/contracts/entity-records.schema";
+import {
   generatedEntityRelationListInputSchema,
   generatedEntityRelationListOutputSchema,
 } from "~/entity/generated/entity-relation-lists.gen";
-
-import {
-  entityRecordsInputSchema,
-  entityRecordsOutputSchema,
-} from "./entity-records.schema";
 
 export const entityGraphContract = defineContract(
   "entity",

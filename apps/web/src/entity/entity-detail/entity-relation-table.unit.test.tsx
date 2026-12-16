@@ -17,10 +17,10 @@ import {
   createEditorBrowserTestHarness as createBrowserTestHarness,
   createEditorTestQueryClient,
 } from "#web/tests/editor-metadata.fixtures.ts";
+import { installFeatures } from "~/domains/registry";
 import { createEntityMutationPort } from "~/entity/editing/use-entity-commands";
 import type { EntityListInputByEntity } from "~/entity/model/list-contracts";
 import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
-import { installFeatures } from "~/features/registry";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { entityList } from "~/integrations/tanstack-query/generated/domains/entityList.gen";
 import { QUERY_CLIENT_DEFAULT_OPTIONS } from "~/integrations/tanstack-query/query-policy";

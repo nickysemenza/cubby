@@ -1,11 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { Page } from "~/entity/page/page";
-import { CategorySpend } from "~/features/finance/category-spend";
+import { CategorySpend } from "~/domains/finance/ui/category-spend";
 import {
   FinanceAnomalies,
   financeAnomaliesQueryOptions,
-} from "~/features/finance/finance-anomalies";
+} from "~/domains/finance/ui/finance-anomalies";
+import { Page } from "~/entity/page/page";
 import { pageTitle } from "~/lib/page-title";
 import { Stack } from "~/ui/surfaces/stack";
 

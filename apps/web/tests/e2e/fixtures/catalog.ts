@@ -1,4 +1,4 @@
-import { resolveProductBrandName } from "~/server/domains/vendor/repo/product-brand";
+import { resolveProductBrandName } from "~/domains/vendor/server/repo/product-brand";
 
 import type { EntityOverrides } from "#web/tooling/factories/build.ts";
 import { taxonomyShortcode } from "#web/tooling/test/product-category-fixtures.ts";

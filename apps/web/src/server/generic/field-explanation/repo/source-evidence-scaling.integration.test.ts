@@ -4,6 +4,8 @@ import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { expect, it } from "vite-plus/test";
 
+import { attachPurchaseProducts } from "~/domains/purchase/server/repo/purchase-products";
+import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -13,8 +15,6 @@ import {
   orderMail,
   orderMailEvent,
 } from "~/server/db/schema";
-import { attachPurchaseProducts } from "~/server/domains/purchase/repo/purchase-products";
-import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { getConnectedRecords } from "~/server/generic/entity-links/repo/connected-records";
 import {
   createProductIdentityFixture,

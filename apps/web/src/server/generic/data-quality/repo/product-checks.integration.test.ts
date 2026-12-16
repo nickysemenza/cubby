@@ -5,22 +5,22 @@ import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   createExpense,
   updateExpense,
-} from "~/server/domains/expense/repo/crud";
+} from "~/domains/expense/server/repo/crud";
 import {
   attachExistingImageToEntity,
   updateImageIntegrity,
-} from "~/server/domains/image/repo/image";
-import { updateProduct } from "~/server/domains/product/repo/crud";
+} from "~/domains/image/server/repo/image";
+import { updateProduct } from "~/domains/product/server/repo/crud";
 import {
   attachProductComponents,
   detachProductComponents,
-} from "~/server/domains/product/repo/product-components";
-import { fetchProductPageMarkdownForProduct } from "~/server/domains/product/repo/public-urls";
-import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
+} from "~/domains/product/server/repo/product-components";
+import { fetchProductPageMarkdownForProduct } from "~/domains/product/server/repo/public-urls";
+import { readRecordWorkQueue } from "~/domains/work/server/service/work-queue-read";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { compileProblemFilters } from "~/server/generic/problems/repo/problem-filter-semantics";
 import {

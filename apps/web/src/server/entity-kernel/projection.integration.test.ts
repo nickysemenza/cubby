@@ -19,11 +19,11 @@ beforeEach(() => {
 });
 afterEach(() => backgroundQueue.restore());
 
+import { createLocation } from "~/domains/location/server/repo/crud";
 import { setCfEnv } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { searchDocument } from "~/server/db/schema";
-import { createLocation } from "~/server/domains/location/repo/crud";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { getSearchDocumentEmbeddingText } from "~/server/generic/search/repo/search-document";

@@ -679,8 +679,8 @@ export const authenticate = createAuthenticator({
   delegationHolds: async (context, delegation, resolvedParty) => {
     const [{ findActivePurchaseAgentGrant }, { loadRunScope }] =
       await Promise.all([
-        import("~/server/domains/run/repo/agent-auth"),
-        import("~/server/domains/run/repo/run-control"),
+        import("~/domains/run/server/repo/agent-auth"),
+        import("~/domains/run/server/repo/run-control"),
       ]);
     const actorUserId = context.actorContext.userId;
     const grant = await findActivePurchaseAgentGrant(

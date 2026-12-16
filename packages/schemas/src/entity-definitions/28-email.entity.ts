@@ -1512,15 +1512,15 @@ const { definition, readSchemas } = defineEntityModel({
   extensions: {
     ports: {
       reports: {
-        module: "~/server/domains/email/repo/report-bindings",
+        module: "~/domains/email/server/repo/report-bindings",
         export: "reportBindings",
       },
       fieldEnvelope: {
-        module: "~/server/domains/email/repo/field-envelope",
+        module: "~/domains/email/server/repo/field-envelope",
         export: "projectEmailFieldEnvelopes",
       },
       repository: {
-        module: "~/server/domains/email/repo/email",
+        module: "~/domains/email/server/repo/email",
         export: "emailRepository",
       },
     },

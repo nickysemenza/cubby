@@ -2,9 +2,9 @@ import type { AiUsageTelemetry } from "@cubby/schemas/telemetry";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { getDb } from "~/server/db/helpers/core";
 import { aiUsage } from "~/server/db/schema";
-import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 
 import { persistTelemetryMessages } from "./telemetry-repo";
 

@@ -3,13 +3,13 @@ import { parseShortcode } from "@cubby/shared";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 
-import { ClusterRecords } from "~/entity/machinery/needs-you";
-import { Page } from "~/entity/page/page";
 import {
   prefetchWorkPage,
   WorkPage,
   WorkQuestion,
-} from "~/features/activity/work-page";
+} from "~/domains/activity/ui/work-page";
+import { ClusterRecords } from "~/entity/machinery/needs-you";
+import { Page } from "~/entity/page/page";
 import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/_authenticated/work/")({

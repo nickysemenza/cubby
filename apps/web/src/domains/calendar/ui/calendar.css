@@ -1,0 +1,122 @@
+/* Calendar surface (domains/calendar/ui/unified-calendar.tsx).
+   Everything here is scoped to `[data-calendar-surface]`, so it reads only
+   semantic tokens (--primary, --border, --hairline-soft, --well, --card,
+   --muted-foreground, --foreground-strong) and a route that supplies its own
+   palette restyles the calendar without touching this file. Sizes the grid
+   measures in script (row and header heights, lanes) are never changed here:
+   only ink, rules and type. Unlayered, so it wins over the grids' utility
+   fills; selectors stay at three attributes so a day's state below still
+   beats the cell rules above it. */
+
+/* ---- Frame: one hairline around each grid, thinner rules inside. ---- */
+
+[data-calendar-surface] [data-slot="calendar-grid-frame"],
+[data-calendar-surface] [data-slot="calendar-long-period"] {
+  border-color: var(--border);
+  border-radius: 6px;
+  background-color: var(--card);
+}
+
+[data-calendar-surface] [data-slot="event-calendar-month-row"] {
+  border-bottom-color: var(--hairline-soft);
+}
+/* Fortnight's two weeks keep their band rule, in ink rather than black. */
+[data-calendar-surface]
+  [data-slot="event-calendar-month-row"].border-b-foreground {
+  border-bottom-color: color-mix(in oklab, var(--foreground) 32%, transparent);
+}
+[data-calendar-surface] [data-slot="event-calendar-month-cell"] {
+  border-inline-end-color: var(--hairline-soft);
+}
+
+/* ---- Weekday header: small caps on the card, not a filled band. ---- */
+
+[data-calendar-surface] [data-slot="event-calendar-month-header"] {
+  background-color: var(--card);
+  border-bottom-color: var(--border);
+}
+[data-calendar-surface]
+  [data-slot="event-calendar-month-header"]
+  > [role="columnheader"] {
+  padding-block: 5px 4px;
+  font-size: 10px;
+  line-height: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+[data-calendar-surface]
+  [data-slot="calendar-long-period"]
+  > [role="row"]:first-child {
+  background-color: var(--card);
+  letter-spacing: 0.04em;
+}
+
+/* ---- Day numbers: quiet by default; today is the one green mark. ---- */
+
+[data-calendar-surface] [data-slot="event-calendar-month-day-number"] {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--foreground-secondary, var(--foreground));
+}
+[data-calendar-surface]
+  [data-today]
+  [data-slot="event-calendar-month-day-number"] {
+  background-color: var(--primary);
+  color: var(--primary-foreground);
+  font-weight: 600;
+}
+[data-calendar-surface] [data-slot="event-calendar-month-cell"][data-today] {
+  background-color: color-mix(in oklab, var(--primary) 4%, transparent);
+}
+
+/* A month's leading and trailing days recede without a heavy fill. */
+[data-calendar-surface] [data-slot="event-calendar-month-cell"][data-outside] {
+  background-color: color-mix(in oklab, var(--well) 55%, transparent);
+}
+[data-calendar-surface]
+  [data-outside]
+  [data-slot="event-calendar-month-day-number"] {
+  color: var(--muted-foreground);
+}
+
+/* ---- Past single-day lines step back; what is ahead reads first. ---- */
+
+[data-calendar-surface]
+  [data-slot="event-calendar-month-cell-content"]
+  > [data-slot="event-calendar-event"][data-past]:not(:hover, :focus-visible) {
+  opacity: 0.72;
+}
+
+/* ---- Week rail: totals sit on a faint tray beside the week. ---- */
+
+[data-calendar-surface] [data-slot="event-calendar-month-week-rail"] {
+  border-inline-start-color: var(--hairline-soft);
+  background-color: color-mix(in oklab, var(--well) 45%, transparent);
+}
+
+/* ---- A day's state: the inspector's day and a dragged range, in the
+   accent; focus keeps the ring colour for contrast. ---- */
+
+[data-calendar-surface] [data-calendar-day][data-selected] {
+  background-color: color-mix(in oklab, var(--primary) 7%, var(--card));
+  box-shadow: inset 0 0 0 1px
+    color-mix(in oklab, var(--primary) 50%, transparent);
+}
+[data-calendar-surface] [data-calendar-day][data-in-range] {
+  background-color: color-mix(in oklab, var(--primary) 13%, var(--card));
+}
+
+/* ---- Day entries (calendar-day-entry.tsx). The inspector card and a
+   preview popover portal out of the surface, so these key on the entry's own
+   slot, which only the calendar draws. ---- */
+
+[data-slot="calendar-day-entry"][data-expanded] {
+  background-color: color-mix(in oklab, var(--well) 45%, transparent);
+}
+[data-slot="calendar-day-entry"][data-tentative]
+  > [data-calendar-entry-toggle]
+  > span:first-child {
+  opacity: 0.7;
+}

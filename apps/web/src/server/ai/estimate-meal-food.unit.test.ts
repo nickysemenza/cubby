@@ -15,7 +15,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { aiContract } from "~/contracts/ai.contract";
+import { aiContract } from "~/domains/ai/ai.contract";
 import * as directAnswer from "~/server/ai/direct-answer";
 import type { GatewayCallOptions } from "~/server/ai/gateway";
 import * as modelMedia from "~/server/ai/model-media";

@@ -1,7 +1,7 @@
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 import { z } from "zod";
 
-import { NewRecipePage } from "~/features/recipe/pages/new-recipe-page";
+import { NewRecipePage } from "~/domains/recipe/ui/pages/new-recipe-page";
 import { pageTitle } from "~/lib/page-title";
 import { urlStringParam } from "~/lib/search-params";
 

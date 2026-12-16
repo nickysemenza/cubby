@@ -1,9 +1,9 @@
 import { createFileRoute, redirect } from "@tanstack/react-router";
 
-import { getHomeAsOfWindow } from "~/features/home/home-as-of-window";
-import { householdPulseQueryOptions } from "~/features/home/household-pulse";
-import { TodayPage } from "~/features/home/today-page";
-import { installFeatures } from "~/features/registry";
+import { getHomeAsOfWindow } from "~/domains/home/ui/home-as-of-window";
+import { householdPulseQueryOptions } from "~/domains/home/ui/household-pulse";
+import { TodayPage } from "~/domains/home/ui/today-page";
+import { installFeatures } from "~/domains/registry";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";

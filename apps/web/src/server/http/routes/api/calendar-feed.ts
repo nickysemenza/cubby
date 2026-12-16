@@ -1,6 +1,6 @@
+import { externalCalendarFeedStateFor } from "~/domains/calendar/server/repo/client";
+import { createCalendarFeedHandler } from "~/domains/calendar/server/service/feed";
 import type { HttpRouteHandlers } from "~/lib/http/route-handler";
-import { externalCalendarFeedStateFor } from "~/server/domains/calendar/repo/client";
-import { createCalendarFeedHandler } from "~/server/domains/calendar/service/feed";
 
 /**
  * Published iCalendar feed: /api/calendar/<token>/<feed>.ics

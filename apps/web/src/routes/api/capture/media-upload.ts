@@ -5,11 +5,11 @@ export const Route = createFileRoute("/api/capture/media-upload")({
     handlers: {
       POST: async (ctx) =>
         (
-          await import("~/server/domains/retailer-capture/operations/capture-routes")
+          await import("~/domains/retailer-capture/server/operations/capture-routes")
         ).captureHandlers.mediaUpload.POST(ctx),
       OPTIONS: async (ctx) =>
         (
-          await import("~/server/domains/retailer-capture/operations/capture-routes")
+          await import("~/domains/retailer-capture/server/operations/capture-routes")
         ).captureHandlers.mediaUpload.OPTIONS(ctx),
     },
   },

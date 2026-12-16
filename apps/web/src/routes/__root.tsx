@@ -13,15 +13,15 @@ import { createClientOnlyFn } from "@tanstack/react-start";
 import * as React from "react";
 import { z } from "zod";
 
-import { BottomNav } from "~/entity/navigation/bottom-nav";
 import {
   loadCommandMenu,
   markCommandMenuOpen,
   preloadCommandMenu,
-} from "~/features/command-menu/command-menu-loader";
-import { AppFooter } from "~/features/shell/app-footer";
-import { AuthenticatedAppShell } from "~/features/shell/authenticated-app-shell";
-import { MainNav } from "~/features/shell/main-nav";
+} from "~/domains/command-menu/ui/command-menu-loader";
+import { AppFooter } from "~/domains/shell/ui/app-footer";
+import { AuthenticatedAppShell } from "~/domains/shell/ui/authenticated-app-shell";
+import { MainNav } from "~/domains/shell/ui/main-nav";
+import { BottomNav } from "~/entity/navigation/bottom-nav";
 import { authClient } from "~/lib/auth-client";
 import { getClientAuthed, getGuardSession } from "~/lib/auth-guard";
 import {

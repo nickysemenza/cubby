@@ -8,7 +8,7 @@ import {
   orderMailContentKey,
   putOrderMailContent,
   type OrderMailContentStorage,
-} from "~/server/domains/mail/repo/order-mail-content-storage";
+} from "~/domains/mail/server/repo/order-mail-content-storage";
 import { getFixtureDb, ensureMemberParty } from "./core";
 
 export function e2eMailContentStorage(

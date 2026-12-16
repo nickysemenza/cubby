@@ -23,6 +23,8 @@ import {
   createEditorBrowserTestHarness as createBrowserTestHarness,
   createEditorTestQueryClient,
 } from "#web/tests/editor-metadata.fixtures.ts";
+import { mealNameUpdate } from "~/domains/meal/ui/list-columns";
+import { installFeatures } from "~/domains/registry";
 import { entities } from "~/entity/entities";
 import { EmbeddedEntityList } from "~/entity/entity-list/generic-entity-list";
 import { identityListConfig } from "~/entity/entity-list/identity-list-config";
@@ -32,8 +34,6 @@ import { listOverrides } from "~/entity/list-columns/list-overrides.fixtures";
 import { entityListInputSchema } from "~/entity/model/list-contracts";
 import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
 import { listPage } from "~/entity/routing/list-page";
-import { mealNameUpdate } from "~/features/meal/list-columns";
-import { installFeatures } from "~/features/registry";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
 import { getEntityListItemSchema } from "~/server/entity-reads/list-contracts";

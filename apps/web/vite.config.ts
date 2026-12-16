@@ -144,7 +144,7 @@ const failOnUndefinedImport: NonNullable<
 };
 
 /**
- * Name Worker chunks after the module they wrap (`assets/server/domains/x/y.js`,
+ * Name Worker chunks after the module they wrap (`assets/domains/x/server/y.js`,
  * `assets/vendor/drizzle-orm/...`) instead of `[name]-[hash]`. A Worker version
  * deploys atomically, so it needs no cache-busting hashes, and stable names keep
  * Workers Issues fingerprints (and stack frames) the same across deploys.
@@ -345,7 +345,7 @@ const ENTRY_CLOSURE_BANS = [
   },
   {
     label: "entity feature plugin",
-    test: /[\\/]src[\\/](?:features[\\/][^\\/]+|domains[\\/][^\\/]+[\\/]ui)[\\/]plugin\.tsx?$/,
+    test: /[\\/]src[\\/]domains[\\/][^\\/]+[\\/]ui[\\/]plugin\.tsx?$/,
   },
   {
     label: "entity cover component (~/entity/components/entity-cover)",
@@ -361,7 +361,7 @@ const ENTRY_CLOSURE_BANS = [
   },
   {
     label: "docs markdown glob registry",
-    test: /[\\/]src[\\/]features[\\/]docs[\\/]docs-registry\.tsx$/,
+    test: /[\\/]src[\\/]domains[\\/]docs[\\/]ui[\\/]docs-registry\.tsx$/,
   },
   {
     label: "split route component",

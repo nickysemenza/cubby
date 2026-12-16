@@ -123,8 +123,8 @@ const LANES = [
     codexEffort: "high",
     prompt: `${COMMON}
 LANE: Security audit.
-Scope: apps/web/src/server (operation dispatch and middleware in server/operation-runtime, request context/auth/OAuth in server/http, MCP server in server/mcp, purchase agent in server/domains/purchase-agent and server/domains/purchase-import, AI endpoints in server/ai), the USDA release Durable Object in apps/web/src/server/domains/usda-release.
-Look for: missing auth checks on mutating operations or server routes (compare against the _authenticated guard pattern); SQL injection (raw sql\`\` with interpolation in server/domains/*/repo, server/generic/*/repo, server/entity-kernel or server/db); secrets committed or logged; SSRF in URL-fetching endpoints (recipe scraping/import takes user URLs); unvalidated external input reaching the DB or WASM; MCP tools that bypass auth; overly permissive CORS. Auth is better-auth with passkeys — check the guard actually covers all mutation surfaces including MCP and /api routes.`,
+Scope: apps/web/src/server (operation dispatch and middleware in server/operation-runtime, request context/auth/OAuth in server/http, MCP server in server/mcp, purchase agent in domains/purchase-agent/server and domains/purchase-import/server, AI endpoints in server/ai), the USDA release Durable Object in apps/web/src/domains/usda-release.
+Look for: missing auth checks on mutating operations or server routes (compare against the _authenticated guard pattern); SQL injection (raw sql\`\` with interpolation in domains/*/server/repo, server/generic/*/repo, server/entity-kernel or server/db); secrets committed or logged; SSRF in URL-fetching endpoints (recipe scraping/import takes user URLs); unvalidated external input reaching the DB or WASM; MCP tools that bypass auth; overly permissive CORS. Auth is better-auth with passkeys — check the guard actually covers all mutation surfaces including MCP and /api routes.`,
   },
   {
     key: "server-correctness",
@@ -134,7 +134,7 @@ Look for: missing auth checks on mutating operations or server routes (compare a
     codexEffort: "high",
     prompt: `${COMMON}
 LANE: Server-side correctness.
-Scope: apps/web/src/server/domains (each domain's repo, service and operations), server/generic, server/entity-kernel, server/db, server/workflows (background-tasks, runtime).
+Scope: apps/web/src/domains (each domain's repo, service and operations), server/generic, server/entity-kernel, server/db, server/workflows (background-tasks, runtime).
 Look for: transaction boundaries that leave data inconsistent on partial failure (mutations doing multi-table writes outside withTransaction); soft-delete filters (notDeleted) missing from queries so deleted rows leak; race conditions in queue/recompute paths; error swallowing that hides failures; incorrect cascade logic on delete; mutation side-effect paths that skip runMutationSideEffects (orphaned embeddings pattern — see server/generic/removal and domain repo delete cascades); off-by-one / wrong-operator query predicates; places where noUncheckedIndexedAccess is silenced with ! on genuinely-reachable undefined.`,
   },
   {
@@ -145,7 +145,7 @@ Look for: transaction boundaries that leave data inconsistent on partial failure
     codexEffort: "high",
     prompt: `${COMMON}
 LANE: Client/React correctness.
-Scope: apps/web/src/features (prioritize inventory, recipe, product), src/entity, src/ui.
+Scope: apps/web/src/domains (prioritize inventory, recipe, product), src/entity, src/ui.
 Look for: hook-dependency bugs (stale closures, missing deps that cause real staleness, inline object/array literals passed to hooks with deps — the AGENTS.md infinite-loop pattern); useQueries without combine; effects that set state from unstable deps; race conditions in async handlers (setState after unmount, double-submit); optimistic-update rollback bugs; SSR/hydration branching on session or non-deterministic values (Date, locale) — the hydration-gate rule; forms that lose user input. Skip pure style issues.`,
   },
   {
@@ -180,7 +180,7 @@ Look for: unwrap/expect/panic/indexing that could panic in prod paths; #[tracing
     codexEffort: "high",
     prompt: `${COMMON}
 LANE: Performance.
-Scope: apps/web/src/server (domain and generic repo queries, operations, services), apps/web/src/features list pages, apps/web/src/server/domains/usda-release.
+Scope: apps/web/src/server (domain and generic repo queries, operations, services), apps/web/src/domains list pages, apps/web/src/domains/usda-release.
 Known context: runs on Cloudflare Workers with strict cpu_ms limits and ~6-connection Hyperdrive limit; per-request pg.Pool max 5; Promise.all does NOT parallelize CPU on workerd; the workerd clock freezes during sync CPU so timing logs lie.
 Look for: N+1 query patterns in repos (loop of awaited queries where one IN query works); missing pagination on unbounded list queries; queries selecting * / heavy jsonb columns (Recipe.totals) on list endpoints that do not need them; sequential awaits that should be Promise.all (real I/O, not CPU); missing DB indexes for hot predicates visible in schema.ts vs query patterns; oversized client bundles (heavy imports at route top-level that should be lazy); React list pages rendering unvirtualized huge lists. Verify each with actual code reading.`,
   },

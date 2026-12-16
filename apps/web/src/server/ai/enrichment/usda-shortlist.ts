@@ -2,6 +2,7 @@ import type { EdibleState } from "@cubby/recipebridge";
 import type { UsdaFoodListRow } from "@cubby/schemas/usda";
 import { type DataType } from "@cubby/usda";
 
+import type { USDAService } from "~/domains/usda-food/server/service/usda.service";
 /**
  * USDA shortlist assembly for the AI food matcher.
  *
@@ -14,7 +15,6 @@ import { type DataType } from "@cubby/usda";
  */
 import { USDA_FOOD_SUGGEST_FEATURE } from "~/server/ai/policy/features";
 import type { UsdaShortlistEntry } from "~/server/ai/policy/prompts/ingredient-selection";
-import type { USDAService } from "~/server/domains/usda-food/service/usda.service";
 import { wasm } from "~/server/wasm";
 
 export interface UsdaLookupPort {

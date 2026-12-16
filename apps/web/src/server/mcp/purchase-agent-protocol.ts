@@ -236,7 +236,7 @@ export async function executePurchaseAgentMutation<T>(input: {
       // The admission check raised this before a domain write. The Email and
       // its claim are still locked. Commit the member hold with the refusal.
       const { resolveMail } =
-        await import("~/server/domains/purchase-import/operations/mail-tool");
+        await import("~/domains/purchase-import/server/operations/mail-tool");
       await resolveMail(
         transactionDb,
         {

@@ -59,7 +59,7 @@ export const productionWorker = defineWorker({
   name: "cubby",
   compatibilityDate: "2026-09-19",
   compatibilityFlags: ["nodejs_compat", "enable_request_signal"],
-  entrypoint: "src/cf-server.ts",
+  entrypoint: "src/server/worker/cf-server.ts",
   // The custom domain is the only production origin.
   workersDev: false,
   previewUrls: false,

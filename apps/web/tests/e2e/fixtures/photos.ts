@@ -1,4 +1,4 @@
-import { seedImageExecutionReceipts } from "~/server/domains/image-processing/repo/image-execution.fixtures";
+import { seedImageExecutionReceipts } from "~/domains/image-processing/server/repo/image-execution.fixtures";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { generateShortcode } from "@cubby/shared";
@@ -14,14 +14,14 @@ import * as schema from "~/server/db/schema";
 import {
   attachExistingImageToEntity,
   createUploadedImageRecord,
-} from "~/server/domains/image/repo/image";
+} from "~/domains/image/server/repo/image";
 import { getDb } from "~/server/db/helpers/core";
-import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { insertEntityFixtures } from "~/server/testing/repo.fixtures";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { requireActor } from "~/server/http/request-context";
 import { createTestRequestContext } from "~/server/testing/request-context";
-import { startPhotoInventoryRun } from "~/server/domains/photo-import/repo/run/photo-run";
+import { startPhotoInventoryRun } from "~/domains/photo-import/server/repo/run/photo-run";
 import {
   createFixtureGraph,
   getFixtureDb,

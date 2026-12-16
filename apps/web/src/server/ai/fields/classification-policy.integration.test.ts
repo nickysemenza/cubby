@@ -11,6 +11,19 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
+import { applyFinanceCategorySuggestion } from "~/domains/financial-transaction/server/repo/finance-suggestion-context";
+import {
+  insertPurchaseEventRows,
+  updatePurchaseEventWhere,
+} from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { createProductCategory } from "~/domains/product-category/server/repo/product-category";
+import { ensureRun } from "~/domains/run/server/repo/ensure-run";
+import {
+  prepareSuggestionClassification,
+  type SuggestionClassification,
+} from "~/domains/spending-category/server/repo/classification-field-policy";
+import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
+import { loadVendorSuggestionContext } from "~/domains/vendor/server/repo/vendor-suggestion-context";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
@@ -22,19 +35,6 @@ import {
   spendingCategory,
   vendor as vendorTable,
 } from "~/server/db/schema";
-import { applyFinanceCategorySuggestion } from "~/server/domains/financial-transaction/repo/finance-suggestion-context";
-import {
-  insertPurchaseEventRows,
-  updatePurchaseEventWhere,
-} from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
-import { createProductCategory } from "~/server/domains/product-category/repo/product-category";
-import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import {
-  prepareSuggestionClassification,
-  type SuggestionClassification,
-} from "~/server/domains/spending-category/repo/classification-field-policy";
-import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
-import { loadVendorSuggestionContext } from "~/server/domains/vendor/repo/vendor-suggestion-context";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import {
   createProductFixture,

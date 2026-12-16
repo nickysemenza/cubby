@@ -1,9 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { AI_USAGE_DEFAULT_DAYS } from "~/features/ai/ai-usage-page";
-import { executionMetricsQueryOptions } from "~/features/system/execution-metrics";
-import { infraSearchSchema } from "~/features/system/infra-search";
-import { InfraPage } from "~/features/system/pages/infra-page";
+import { AI_USAGE_DEFAULT_DAYS } from "~/domains/ai/ui/ai-usage-page";
+import { executionMetricsQueryOptions } from "~/domains/system/ui/execution-metrics";
+import { infraSearchSchema } from "~/domains/system/ui/infra-search";
+import { InfraPage } from "~/domains/system/ui/pages/infra-page";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { aiFunding } from "~/integrations/tanstack-query/generated/domains/aiFunding.gen";
 import { webFetch } from "~/integrations/tanstack-query/generated/domains/webFetch.gen";

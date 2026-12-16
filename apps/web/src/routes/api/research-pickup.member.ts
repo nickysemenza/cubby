@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 
 async function handler({ request }: { request: Request }) {
   const { handleMemberResearchPickup } =
-    await import("~/server/domains/run/operations/research-pickup-member");
+    await import("~/domains/run/server/operations/research-pickup-member");
   return handleMemberResearchPickup(request);
 }
 

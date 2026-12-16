@@ -34,12 +34,12 @@ import {
 import { registrableParcelCarrierCode } from "~/domains/shipment/server/repo/parcel-carrier-map";
 import { shipmentTrackingRegistrations } from "~/domains/shipment/server/repo/tracking-registrations";
 import { shipmentContract } from "~/domains/shipment/shipment.contract";
+import { shopShipmentLineItems } from "~/domains/shop/server/policy/shipments";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty } from "~/server/db/schema";
-import { shopShipmentLineItems } from "~/server/domains/shop/policy/shipments";
 import {
   formatDuration,
   isoText,

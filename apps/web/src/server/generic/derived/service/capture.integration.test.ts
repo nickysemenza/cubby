@@ -2,13 +2,13 @@ import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { derivedCaptureTables } from "~/server/db/derived-capture";
 import { entityStoredDerivedDeclarations } from "~/server/db/derived-declarations";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { getDb } from "~/server/db/helpers/core";
 import { entityLink, mealFoodEntry } from "~/server/db/schema";
-import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { derivedSink } from "~/server/generic/derived/repo/compute";
 import { loadStoredDerived } from "~/server/generic/derived/repo/read";
 import { withoutDerivedCapture } from "~/server/generic/derived/repo/write-capture";

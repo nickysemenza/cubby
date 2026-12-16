@@ -1628,11 +1628,11 @@ const { definition, readSchemas } = defineEntityModel({
   extensions: {
     ports: {
       reports: {
-        module: "~/server/domains/run/repo/report-bindings",
+        module: "~/domains/run/server/repo/report-bindings",
         export: "reportBindings",
       },
       repository: {
-        module: "~/server/domains/run/repo/run",
+        module: "~/domains/run/server/repo/run",
         export: "runRepository",
       },
     },

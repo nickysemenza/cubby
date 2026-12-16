@@ -19,8 +19,8 @@ import {
 import { z } from "zod";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
+import { installFeatures } from "~/domains/registry";
 import type { SearchProviderProps } from "~/entity/picker/with-search-hook";
-import { installFeatures } from "~/features/registry";
 
 import {
   BulkEditDialogBody,

@@ -127,7 +127,7 @@ export const noRecordSetQueryExpansionRule = defineRule({
           )
             continue;
           if (
-            relativeFilename.endsWith("domains/product/repo/crud.ts") &&
+            relativeFilename.endsWith("domains/product/server/repo/crud.ts") &&
             callee.object.type !== "Identifier"
           )
             continue;

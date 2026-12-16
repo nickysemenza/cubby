@@ -1,0 +1,241 @@
+import type { DiaryEntryRef } from "@cubby/schemas/diary";
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import {
+  type LedgerPartyShortcode,
+  mealFoodEntryId,
+  mealRecipeId,
+} from "@cubby/schemas/identifiers";
+import type { MealNutritionFood } from "@cubby/schemas/meal";
+import {
+  diaryEntryRefKey,
+  type IntakeRangeInput,
+  type IntakeRangeOut,
+  MAX_INTAKE_RANGE_DAYS,
+} from "@cubby/schemas/meal-entry-change";
+import { nutrientKey, type NutritionTotals } from "@cubby/schemas/nutrition";
+import { z } from "zod";
+
+import { compactEstimateValue } from "~/domains/diary/server/service/diary.service";
+import { getMealNutritionRows } from "~/domains/meal/server/repo/food";
+import type { RecipeCostingService } from "~/domains/recipe/server/repo/recipe-costing";
+import type { UsdaFoodBatchPort } from "~/domains/usda-food/server/repo/usda-helpers";
+import { shiftPlainDate } from "~/lib/household-date";
+import { createIntakeClock } from "~/lib/meal-intake";
+import type { Database } from "~/server/db";
+import { createAppError } from "~/server/errors/app-error";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { sha256CanonicalJson } from "~/server/lib/canonical-json";
+import { jsonCursor } from "~/server/lib/json-cursor";
+
+import { KIND_RANK, readRangeKeys } from "../repo/entry-range";
+import {
+  assembleMealNutrition,
+  hydrateMealNutritionRows,
+  nutritionRowsByDate,
+} from "./meal-nutrition.service";
+
+export const macroKeys = ["kcal", "protein", "carbs", "fat", "fiber"] as const;
+const totalsKeys = {
+  kcal: ["kcal"],
+  macros: macroKeys,
+  full: nutrientKey.options,
+} as const;
+
+/** Compact nutrients at one detail: null unknown, a number when exact. */
+export const compactTotals = (
+  totals: NutritionTotals,
+  detail: keyof typeof totalsKeys,
+) =>
+  Object.fromEntries(
+    totalsKeys[detail].map((key) => [
+      key,
+      compactEstimateValue(totals.nutrition[key]),
+    ]),
+  );
+
+/** The stable handle of one assembled food. */
+export const entryRefOf = (
+  food: MealNutritionFood,
+  ledgerPartyId: LedgerPartyShortcode,
+): DiaryEntryRef =>
+  food.sourceKind === "recipe"
+    ? {
+        entryKind: "recipePortion",
+        mealRecipeId: food.mealRecipeId,
+        mealId: food.meal.id,
+        ledgerPartyId,
+      }
+    : { entryKind: "food", mealId: food.meal.id, id: food.id };
+
+/** One assembled food as the compact MCP row every entry read shares. */
+export const compactEntry = (
+  food: MealNutritionFood,
+  ledgerPartyId: LedgerPartyShortcode,
+  detail: keyof typeof totalsKeys,
+) => ({
+  entry: entryRefOf(food, ledgerPartyId),
+  name: food.name,
+  sourceKind: food.sourceKind,
+  productId: food.sourceKind === "product" ? food.productId : null,
+  ingredientId: food.sourceKind === "ingredient" ? food.ingredientId : null,
+  recipeId: food.sourceKind === "recipe" ? food.recipeId : null,
+  sourceMealId: food.sourceKind === "recipe" ? food.sourceMealId : null,
+  amount: food.amount,
+  grams: food.grams,
+  isEstimate: food.isEstimate,
+  intakeState: food.intakeState,
+  intakeIntent: food.intakeIntent,
+  intakeSource: food.intakeSource,
+  nutritionProvenance: food.nutritionProvenance ?? null,
+  evidence: food.sourceKind === "recipe" ? null : (food.evidence ?? null),
+  nutrition: compactTotals(food.totals, detail),
+});
+
+// ---------------------------------------------------------------------------
+// Range read
+// ---------------------------------------------------------------------------
+
+const rangeCursor = jsonCursor(
+  z.object({
+    /** Digest of the inputs this walk started with. */
+    inputs: z.string(),
+    asOf: z.coerce.date<string | Date>(),
+    after: z.tuple([z.iso.date(), z.uuid(), z.int().min(0).max(1), z.uuid()]),
+  }),
+  { prefix: "intake.", invalid: "Invalid intake cursor" },
+);
+
+/**
+ * One person's entries across a range, oldest day first. Every page of a walk
+ * resolves intake states at the first page's instant; amounts and catalog
+ * values are current, since nutrition is always computed on read.
+ */
+export async function readIntakeRange(
+  db: Database,
+  usdaClient: UsdaFoodBatchPort,
+  input: IntakeRangeInput,
+  options?: {
+    asOf?: Date;
+    recipeCosting?: Pick<RecipeCostingService, "computeTotalsWithDecisions">;
+  },
+): Promise<IntakeRangeOut> {
+  if (input.from > input.to)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "The range's first day must not be after its last day.",
+    );
+  if (shiftPlainDate(input.from, MAX_INTAKE_RANGE_DAYS - 1) < input.to)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `Choose a range of at most ${MAX_INTAKE_RANGE_DAYS} days.`,
+    );
+  const inputs = await sha256CanonicalJson([
+    input.partyId,
+    input.from,
+    input.to,
+    [...new Set(input.sourceKinds)].sort(),
+  ]);
+  const resumed = (() => {
+    if (!input.cursor) return null;
+    try {
+      const cursor = rangeCursor.decode(input.cursor);
+      if (cursor.inputs === inputs) return cursor;
+    } catch (error) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Invalid intake cursor.",
+        error,
+      );
+    }
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "This cursor belongs to a different intake range. Start again without it.",
+    );
+  })();
+  const memberId = await resolveOrThrow(db, "ledgerParty", input.partyId);
+  const clock = createIntakeClock(resumed?.asOf ?? options?.asOf);
+  const keys = await readRangeKeys(
+    db,
+    input,
+    memberId,
+    resumed?.after ?? null,
+    input.limit + 1,
+  );
+  const page = keys.slice(0, input.limit);
+  const last = page.at(-1);
+  const rows = await getMealNutritionRows(db, {
+    dates: [...new Set(page.map(([date]) => date))],
+    memberId,
+  });
+  // Only the page's own rows are worth hydrating.
+  const wanted = new Set(
+    page.map(([, mealId, kind, childId]) => `${kind}:${mealId}:${childId}`),
+  );
+  const pageRows = {
+    meals: rows.meals,
+    foods: rows.foods.filter((row) =>
+      wanted.has(`${KIND_RANK.food}:${row.entry.mealId}:${row.entry.id}`),
+    ),
+    portions: rows.portions.filter((row) =>
+      wanted.has(
+        `${KIND_RANK.recipePortion}:${row.mealId}:${row.mealRecipeId}`,
+      ),
+    ),
+  };
+  const hydrated = await hydrateMealNutritionRows(
+    db,
+    pageRows,
+    usdaClient,
+    options?.recipeCosting,
+  );
+  const foodByKey = new Map<string, MealNutritionFood>();
+  for (const day of nutritionRowsByDate(pageRows).values())
+    for (const person of assembleMealNutrition(day, hydrated, clock).people)
+      for (const food of person.foods)
+        foodByKey.set(
+          diaryEntryRefKey(entryRefOf(food, person.eater.id)),
+          food,
+        );
+  const mealCode = new Map(
+    [...hydrated.mealsByInternalId].map(([id, row]) => [id, row.id]),
+  );
+  return {
+    partyId: input.partyId,
+    from: input.from,
+    to: input.to,
+    asOf: clock.asOf,
+    items: page.flatMap(([date, mealId, kind, childId]) => {
+      const code = mealCode.get(mealId);
+      if (!code) return [];
+      const food = foodByKey.get(
+        diaryEntryRefKey(
+          kind === KIND_RANK.food
+            ? {
+                entryKind: "food",
+                id: mealFoodEntryId.parse(childId),
+              }
+            : {
+                entryKind: "recipePortion",
+                mealRecipeId: mealRecipeId.parse(childId),
+                mealId: code,
+                ledgerPartyId: input.partyId,
+              },
+        ),
+      );
+      return food
+        ? [
+            {
+              date,
+              mealId: code,
+              mealType: fieldValueOf(food.meal.fields.mealType),
+              ...compactEntry(food, input.partyId, input.nutrition),
+            },
+          ]
+        : [];
+    }),
+    nextCursor:
+      keys.length > input.limit && last
+        ? rangeCursor.encode({ inputs, asOf: clock.asOf, after: last })
+        : null,
+  };
+}

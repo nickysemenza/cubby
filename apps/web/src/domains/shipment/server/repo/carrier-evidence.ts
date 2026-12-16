@@ -15,6 +15,7 @@ import {
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { ORDER_SOURCE_DESCRIPTORS } from "~/domains/purchase-money/server/policy/order-source-descriptors";
 import { extractEmailCaptureEvidence } from "~/domains/shipment/server/repo/capture-content-storage";
 import {
   carrierFamilyName,
@@ -25,6 +26,7 @@ import {
   trackingIdentityNumber,
   USPS_NUMBER,
 } from "~/domains/shipment/server/repo/carrier-recognition";
+import { vendorNamedSql } from "~/domains/vendor/server/repo/vendor-name-match";
 import type { Database } from "~/server/db/database";
 import { escapeLike, notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
@@ -36,8 +38,6 @@ import {
   shipmentObservation,
   shipmentObservationCapture,
 } from "~/server/db/retained-tables";
-import { ORDER_SOURCE_DESCRIPTORS } from "~/server/domains/purchase-money/policy/order-source-descriptors";
-import { vendorNamedSql } from "~/server/domains/vendor/repo/vendor-name-match";
 import { htmlWasm } from "~/server/wasm-html";
 
 const intermediaryName =

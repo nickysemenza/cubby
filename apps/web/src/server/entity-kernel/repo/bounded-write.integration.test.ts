@@ -5,10 +5,10 @@ import { buildKernelContext } from "tooling/scenarios/context";
 import { TEST_USER_ID, withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { createTask } from "~/domains/task/server/repo/crud";
 import { mock } from "~/lib/test/mock-schema";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
-import { createTask } from "~/server/domains/task/repo/crud";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import {
   getSearchDocumentEmbeddingText,
