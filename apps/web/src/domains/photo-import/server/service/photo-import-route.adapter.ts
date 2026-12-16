@@ -232,6 +232,7 @@ interface RuntimeCreateBinding {
   repository: {
     create?: (
       context: EntityKernelContext,
+      fields: readonly string[],
       input: CreateBody,
     ) => Promise<{ entityId: string; output: unknown }>;
   };
@@ -343,6 +344,7 @@ const createDestination = async (
   }
   const result = await binding.repository.create(
     context,
+    ["id"],
     createBodySchema.parse(binding.schemas.createInput.parse(body)),
   );
   const id = z.object({ id: z.string() }).parse(result.output).id;

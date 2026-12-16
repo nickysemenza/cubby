@@ -10,11 +10,7 @@ const imageShortcodes = bindShortcodeResolver("image");
 export const imageRepository = defineRepository("image", {
   schemas: imageSchemaBindings,
   scaffold: imageScaffold,
-  update: async (ctx, shortcode, data) => {
-    const entityId = await imageShortcodes.one(ctx.db, shortcode);
-    return { output: await updateImage(ctx.db, entityId, data), entityId };
-  },
-  updateRead: async (ctx, shortcode, data, fields) =>
+  update: async (ctx, fields, shortcode, data) =>
     updateImage.read(
       fields,
       ctx.db,

@@ -775,6 +775,6 @@ export const updateFinancialAccount = defineMutationWriter({
 export const financialAccountRepository = defineRepository("financialAccount", {
   schemas: financialAccountSchemaBindings,
   scaffold: financialAccountScaffold,
-  create: asActor(createFinancialAccount),
-  update: asActor(updateFinancialAccount),
+  create: asActor(createFinancialAccount.read),
+  update: asActor(updateFinancialAccount.read),
 });

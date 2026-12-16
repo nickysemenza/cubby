@@ -380,23 +380,17 @@ const buildUpdateOperation =
     } & MutationReadDemand<Read>,
   ) => {
     const schema = binding.schemas.updateInput;
-    const read = binding.repository.updateRead;
     const responseFields = readMode
       ? mutationReadFields(binding.entity, input.fields)
       : undefined;
     const run = binding.repository.update;
-    if (!schema || !run || !read)
+    if (!schema || !run)
       throw createAppError(
         "CONSTRAINT_VIOLATION",
         `${ENTITY_LABEL[binding.entity]} does not support update`,
       );
     const submitted = z.record(z.string(), z.unknown()).parse(input.data);
     const submittedFields = Object.keys(submitted);
-    const runUpdate = (
-      writeContext: EntityKernelContext,
-      id: Parameters<typeof run>[1],
-      data: Parameters<typeof run>[2],
-    ) => read(writeContext, id, data, ["id"]);
     const id = parseSchema<S["id"], string>(binding.schemas.id, input.id);
     const updateSchema = presentSchema<S["updateInput"]>(schema);
     const validatedData = parseSchema(
@@ -445,8 +439,9 @@ const buildUpdateOperation =
               id,
               validatedData,
             );
-            const result = await runUpdate(
+            const result = await run(
               writeContext,
+              ["id"],
               id,
               patches.size
                 ? parseSchema(updateSchema, {
@@ -657,22 +652,17 @@ const buildEntityOperations = <
       } & MutationReadDemand<Read>,
     ) => {
       const schema = binding.schemas.createInput;
-      const read = binding.repository.createRead;
       const responseFields = readMode
         ? mutationReadFields(binding.entity, input.fields)
         : undefined;
       const run = binding.repository.create;
-      if (!schema || !run || !read)
+      if (!schema || !run)
         throw createAppError(
           "CONSTRAINT_VIOLATION",
           `${ENTITY_LABEL[binding.entity]} does not support create`,
         );
       const submitted = z.record(z.string(), z.unknown()).parse(input.data);
       const submittedFields = Object.keys(submitted);
-      const runCreate = (
-        writeContext: EntityKernelContext,
-        data: Parameters<typeof run>[1],
-      ) => read(writeContext, data, ["id"]);
       const validatedData = parseSchema(
         presentSchema<S["createInput"]>(schema),
         normalizeRecordEmoji(binding.entity, input.data),
@@ -688,7 +678,7 @@ const buildEntityOperations = <
         (adoptStagedUploads) =>
           writeWithChange(context, binding, async (writeContext) => {
             await adoptStagedUploads(writeContext.db);
-            const result = await runCreate(writeContext, repositoryData);
+            const result = await run(writeContext, ["id"], repositoryData);
             await writeRecordEmoji(
               writeContext.db,
               writeContext.actorContext,

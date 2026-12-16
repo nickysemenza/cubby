@@ -62,10 +62,10 @@ const resolveOptionalPurchase = async (
 
 type CreateInput = Parameters<
   NonNullable<EntityRepository<"inventory">["create"]>
->[1];
+>[2];
 type UpdateInput = Parameters<
   NonNullable<EntityRepository<"inventory">["update"]>
->[2];
+>[3];
 const resolveCreate = async (ctx: EntityKernelContext, data: CreateInput) => {
   const [
     productId,
@@ -128,36 +128,14 @@ const resolveUpdate = async (ctx: EntityKernelContext, data: UpdateInput) => {
 export const inventoryRepository = defineRepository("inventory", {
   schemas: inventorySchemaBindings,
   scaffold: inventoryScaffold,
-  create: async (ctx, data) =>
-    createInventoryEntry(
-      ctx.db,
-      await resolveCreate(ctx, data),
-      ctx.actorContext,
-    ),
-  createRead: async (ctx, data, fields) =>
+  create: async (ctx, fields, data) =>
     createInventoryEntry.read(
       fields,
       ctx.db,
       await resolveCreate(ctx, data),
       ctx.actorContext,
     ),
-  update: async (ctx, shortcode, data) => {
-    const entityId = await inventoryShortcodes.one(ctx.db, shortcode);
-    const output = await updateInventoryEntry(
-      ctx.db,
-      entityId,
-      await resolveUpdate(ctx, data),
-      ctx.actorContext,
-    );
-    return {
-      output,
-      entityId:
-        output.id === shortcode
-          ? entityId
-          : await inventoryShortcodes.one(ctx.db, output.id),
-    };
-  },
-  updateRead: async (ctx, shortcode, data, fields) =>
+  update: async (ctx, fields, shortcode, data) =>
     updateInventoryEntry.read(
       fields,
       ctx.db,

@@ -781,6 +781,6 @@ export async function loadCategorySummaries(
 export const productCategoryRepository = defineRepository("productCategory", {
   schemas: productCategorySchemaBindings,
   scaffold: productCategoryScaffold,
-  create: asActor(createProductCategory),
-  update: asActor(updateProductCategory),
+  create: asActor(createProductCategory.read),
+  update: asActor(updateProductCategory.read),
 });

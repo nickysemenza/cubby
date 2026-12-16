@@ -25,8 +25,7 @@ import { entityFieldModels } from "@cubby/schemas/entity-fields";
  * - every read — a page, a selected projection, the single-record get and
  *   the declared totals — goes through the entity's `scaffold` port;
  * - lifecycle policies come from the declared edges for each enabled operation;
- * - a create/update that returns the bare output has its internal id
- *   resolved from the output's public id.
+ * - writes return the saved entity id with the requested response fields.
  *
  * The kernel owns the write transaction: create/update run inside
  * `writeWithProjections` and delete inside `executeDeleteWithEffects`, and a
@@ -61,7 +60,6 @@ import {
 import type { PgTable, PgUpdateSetSource } from "drizzle-orm/pg-core";
 import { type output as ZodOutput, type ZodSchema, type ZodType, z } from "zod";
 
-import type { ListReadRow } from "~/entity/model/list-read-fields";
 import {
   holdFieldsValues,
   settleFieldEdits,
@@ -84,7 +82,6 @@ import type {
   EntityLifecycleContract,
   EntityMergePort,
   EntityRepository,
-  EntityRepositoryWriteResult,
   EntitySortContract,
 } from "~/server/entity-kernel/adapter";
 import { deletedWithImages } from "~/server/entity-kernel/adapter";
@@ -105,10 +102,7 @@ import type { EntityListScaffold } from "~/server/generic/list/repo/list";
 import { type RemovableEntity } from "~/server/generic/removal/repo/core";
 import { executeDeleteWithEffects } from "~/server/generic/removal/repo/delete-effects";
 import type { DeleteHooks } from "~/server/generic/removal/repo/dispositions";
-import {
-  resolveLiveShortcode,
-  resolveOrThrow,
-} from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
   insertWithShortcode,
   type ShortcodeInsertValues,
@@ -683,49 +677,21 @@ const readerOf = (ctx: EntityKernelContext): ListReader => ({
   usdaClient: ctx.usdaClient,
 });
 
-/** A `(db, …args, actor)` repository write as a kernel method `(ctx, …args)`. */
-export const asActor = <
-  TArgs extends readonly unknown[],
-  TResult,
-  TRead extends {
-    entityId: string;
-    output: ListReadRow;
-    detachedImageKeys?: string[];
-    warnings?: readonly string[];
-  } = never,
->(
-  fn: ((db: Database, ...args: [...TArgs, ActorContext]) => TResult) & {
-    read?: (
+/** Bind a field-selecting writer to the kernel context and its actor. */
+export const asActor =
+  <TArgs extends unknown[], TResult>(
+    read: (
       fields: readonly string[],
       db: Database,
       ...args: [...TArgs, ActorContext]
-    ) => Promise<TRead>;
-  },
-) => {
-  const run = (ctx: EntityKernelContext, ...args: TArgs): TResult =>
-    fn(ctx.db, ...args, ctx.actorContext);
-  const read = fn.read;
-  return Object.assign(run, {
-    read: read
-      ? (fields: readonly string[], ctx: EntityKernelContext, ...args: TArgs) =>
-          read(fields, ctx.db, ...args, ctx.actorContext)
-      : undefined,
-  });
-};
+    ) => TResult,
+  ) =>
+  (ctx: EntityKernelContext, fields: readonly string[], ...args: TArgs) =>
+    read(fields, ctx.db, ...args, ctx.actorContext);
 
 type SchemasFor<E extends EntitySchemaBindingEntity> =
   EntitySchemaBindingMap[E];
-type Present<S> = ZodOutput<Extract<S, ZodSchema>>;
-
 type KernelEntity = keyof typeof generatedEntityKernelContractCases;
-
-/**
- * A create/update result: the full write result, or the bare public output
- * whose `id` (shortcode) the repository resolves to the internal id.
- */
-type Written<E extends KernelEntity> =
-  | EntityRepositoryWriteResult<E, SchemasFor<E>>
-  | ZodOutput<SchemasFor<E>["repositoryOutput"]>;
 
 /** What an entity-specific delete reports; ids default to the requested. */
 type DeleteOutcome = {
@@ -745,31 +711,9 @@ export type RepositorySpec<
   schemas: SchemasFor<E>;
   /** The entity's declared read: list pages, records, totals and facets. */
   scaffold: EntityListScaffold;
-  createRead?: EntityRepository<E, SchemasFor<E>>["createRead"];
-  updateRead?: EntityRepository<E, SchemasFor<E>>["updateRead"];
+  create?: EntityRepository<E, SchemasFor<E>>["create"];
+  update?: EntityRepository<E, SchemasFor<E>>["update"];
   updatePolicy?: { recordFields: readonly string[] };
-  create?: ((
-    ctx: EntityKernelContext,
-    data: Present<SchemasFor<E>["createInput"]>,
-  ) => Promise<Written<E>>) & {
-    read?: (
-      fields: readonly string[],
-      ctx: EntityKernelContext,
-      data: Present<SchemasFor<E>["createInput"]>,
-    ) => Promise<EntityRepositoryWriteResult<E, SchemasFor<E>, ListReadRow>>;
-  };
-  update?: ((
-    ctx: EntityKernelContext,
-    id: ZodOutput<SchemasFor<E>["id"]>,
-    data: Present<SchemasFor<E>["updateInput"]>,
-  ) => Promise<Written<E>>) & {
-    read?: (
-      fields: readonly string[],
-      ctx: EntityKernelContext,
-      id: ZodOutput<SchemasFor<E>["id"]>,
-      data: Present<SchemasFor<E>["updateInput"]>,
-    ) => Promise<EntityRepositoryWriteResult<E, SchemasFor<E>, ListReadRow>>;
-  };
   /**
    * An entity-specific delete. Omit it to delete by the declared
    * `lifecycle.delete` policy with `deleteHooks` and `afterDelete`.
@@ -815,15 +759,6 @@ const sortFor = (entity: string): EntitySortContract => {
   };
 };
 
-const publicIdSchema = z.object({ id: z.string() });
-const isWriteResult = <E extends KernelEntity>(
-  result: Written<E>,
-): result is EntityRepositoryWriteResult<E, SchemasFor<E>> =>
-  typeof result === "object" &&
-  result !== null &&
-  "output" in result &&
-  "entityId" in result;
-
 /**
  * Declare an entity's repository — and with it the kernel binding. See the
  * module header for what is derived from the declaration.
@@ -850,24 +785,6 @@ export function defineRepository<
   const lifecycle: EntityLifecycleContract = {
     delete: ownership.delete === null ? {} : declaredPolicy(entity, "delete"),
     ...(ownership.merge ? { merge: declaredPolicy(entity, "merge") } : {}),
-  };
-
-  const written = async (
-    ctx: EntityKernelContext,
-    result: Written<E>,
-  ): Promise<EntityRepositoryWriteResult<E, SchemasFor<E>>> => {
-    if (isWriteResult(result)) return result;
-    const { id } = publicIdSchema.parse(result);
-    return {
-      output: result,
-      // SAFETY: a kernel entity with a create/update contract is a shortcode
-      // entity (the compiler refuses a contract without one).
-      entityId: (await resolveOrThrow(
-        ctx.db,
-        entity as E & ShortcodeEntity,
-        id,
-      )) as EntityId<E>,
-    };
   };
 
   /** The delete inside the kernel's transaction, as kernel references. */
@@ -960,28 +877,8 @@ export function defineRepository<
   };
   // Only the actions the declaration grants reach the kernel; a readOnly
   // entity's spec may still carry methods its own workflows use.
-  if (declared("create") && create) {
-    repository.create = async (ctx, data) =>
-      written(ctx, await create(ctx, data));
-    const read = create.read;
-    repository.createRead =
-      spec.createRead ??
-      (read ? (ctx, data, fields) => read(fields, ctx, data) : undefined);
-    if (!repository.createRead)
-      throw new Error(`${entity}.create requires a final-output reader`);
-  }
-  if (declared("update") && update) {
-    repository.update = async (ctx, id, data) =>
-      written(ctx, await update(ctx, id, data));
-    const read = update.read;
-    repository.updateRead =
-      spec.updateRead ??
-      (read
-        ? (ctx, id, data, fields) => read(fields, ctx, id, data)
-        : undefined);
-    if (!repository.updateRead)
-      throw new Error(`${entity}.update requires a final-output reader`);
-  }
+  if (declared("create")) repository.create = create;
+  if (declared("update")) repository.update = update;
   if (declared("delete"))
     repository.delete = async (ctx, ids) => {
       // Every DB touch inside the delete goes through the transaction-bound

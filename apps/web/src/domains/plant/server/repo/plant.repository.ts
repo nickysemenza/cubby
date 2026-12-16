@@ -30,8 +30,8 @@ export const plantRepository = defineRepository("plant", {
   schemas: plantSchemaBindings,
   updatePolicy: { recordFields: [] },
   scaffold: plantScaffold,
-  create: asActor(createPlant),
-  update: asActor(updatePlant),
+  create: asActor(createPlant.read),
+  update: asActor(updatePlant.read),
   merge: {
     input: mergeInput,
     output: z.object({ plant: rawPlantOut, mergeSummary: plantMergeSummary }),

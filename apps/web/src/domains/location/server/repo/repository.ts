@@ -5,12 +5,7 @@ import { defineRepository } from "~/server/entity-kernel/repo/repository";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-import {
-  createLocationRecord,
-  deleteLocations,
-  locationScaffold,
-  updateLocation,
-} from "./crud";
+import { createLocationRecord, locationScaffold, updateLocation } from "./crud";
 
 const locationShortcodes = bindShortcodeResolver("location");
 
@@ -20,21 +15,7 @@ const locationShortcodes = bindShortcodeResolver("location");
 export const locationRepository = defineRepository("location", {
   schemas: locationSchemaBindings,
   scaffold: locationScaffold,
-  create: (ctx, data) =>
-    withTransactionDatabase(ctx.db, async (db) => {
-      const { output, entityId } = await createLocationRecord(
-        db,
-        data,
-        ctx.actorContext,
-      );
-      if (data.pendingImageIds?.length)
-        await registerLocationImageChange(db, {
-          locationId: entityId,
-          runId: ctx.actorContext.runId ?? undefined,
-        });
-      return { output, entityId };
-    }),
-  createRead: (ctx, data, fields) =>
+  create: (ctx, fields, data) =>
     withTransactionDatabase(ctx.db, async (db) => {
       const result = await createLocationRecord.read(
         fields,
@@ -49,34 +30,7 @@ export const locationRepository = defineRepository("location", {
         });
       return result;
     }),
-  update: async (ctx, shortcode, data) => {
-    const entityId = await locationShortcodes.one(ctx.db, shortcode);
-    const imagesChanged =
-      (data.pendingImageIds?.length ?? 0) > 0 ||
-      (data.removeImageIds?.length ?? 0) > 0;
-    // The description a removed last image leaves behind is cleared in the
-    // update's transaction; the vision refresh and embedding tasks publish
-    // only after its commit, so none of them reads the pre-update row.
-    return withTransactionDatabase(ctx.db, async (transactionDb) => {
-      const { location: updated, detachedImageKeys } = await updateLocation(
-        transactionDb,
-        entityId,
-        data,
-        ctx.actorContext,
-      );
-      if (imagesChanged)
-        await registerLocationImageChange(transactionDb, {
-          locationId: entityId,
-          runId: ctx.actorContext.runId ?? undefined,
-        });
-      return {
-        output: updated,
-        entityId,
-        detachedImageKeys,
-      };
-    });
-  },
-  updateRead: async (ctx, shortcode, data, fields) => {
+  update: async (ctx, fields, shortcode, data) => {
     const entityId = await locationShortcodes.one(ctx.db, shortcode);
     const imagesChanged =
       (data.pendingImageIds?.length ?? 0) > 0 ||
@@ -97,10 +51,6 @@ export const locationRepository = defineRepository("location", {
       return result;
     });
   },
-  delete: async (ctx, shortcodes) => {
-    const ids = await locationShortcodes.all(ctx.db, shortcodes);
-    const result = await deleteLocations(ctx.db, ids, ctx.actorContext);
-    await recordChange(ctx.db, { kind: "source", categories: ["location"] });
-    return result;
-  },
+  afterDelete: (ctx) =>
+    recordChange(ctx.db, { kind: "source", categories: ["location"] }),
 });

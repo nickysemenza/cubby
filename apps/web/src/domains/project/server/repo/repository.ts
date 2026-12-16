@@ -10,7 +10,7 @@ import { projectScaffold } from "./lookup";
 export const projectRepository = defineRepository("project", {
   schemas: projectSchemaBindings,
   scaffold: projectScaffold,
-  create: asActor(createProject),
-  update: asActor(updateProject),
-  delete: asActor(deleteProjects),
+  create: asActor(createProject.read),
+  update: asActor(updateProject.read),
+  delete: (ctx, ids) => deleteProjects(ctx.db, ids, ctx.actorContext),
 });

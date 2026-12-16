@@ -167,8 +167,8 @@ const crud = createEntityCrud({
 });
 export const ${key}Repository = defineRepository("${key}", {
   schemas: ${key}SchemaBindings, scaffold,
-  create: asActor(crud.createWriter(writers.create, writerResult)),
-  update: asActor(crud.updateWriter(writers.update, writerResult)),
+  create: asActor(crud.createWriter(writers.create, writerResult).read),
+  update: asActor(crud.updateWriter(writers.update, writerResult).read),
 });
 `,
       ),

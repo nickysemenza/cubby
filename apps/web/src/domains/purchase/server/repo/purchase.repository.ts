@@ -25,9 +25,8 @@ const purchaseShortcodes = bindShortcodeResolver("purchase");
 export const purchaseRepository = defineRepository("purchase", {
   schemas: purchaseSchemaBindings,
   scaffold: purchaseScaffold,
-  create: asActor(createPurchase),
-  update: (ctx, id, data) => updatePurchase(ctx.db, id, data, ctx.actorContext),
-  updateRead: (ctx, id, data, fields) =>
+  create: asActor(createPurchase.read),
+  update: (ctx, fields, id, data) =>
     updatePurchase.read(fields, ctx.db, id, data, ctx.actorContext),
   // Detached transactions re-project without the purchase.
   delete: async (ctx, ids) => {

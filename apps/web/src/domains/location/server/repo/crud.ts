@@ -106,7 +106,6 @@ import { publicFieldEnvelopeBatch } from "~/server/generic/derived/repo/public-r
 import { storedDerivedSql } from "~/server/generic/derived/repo/read";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { valuationLabel } from "~/server/generic/list/repo/list-display-labels";
-import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
 import {
   resolveAllPresent,
   resolveLiveShortcode,
@@ -605,21 +604,6 @@ export const promoteSurvivingChildren = async (
       .set({ parentId })
       .where(and(inArray(location.id, childIds), notDeleted(location)));
 };
-
-/**
- * Location deletes take uuids. Returns the R2 keys of images the cascade
- * reaped, for the caller to drop after this commit.
- */
-export const deleteLocations = (
-  db: Database,
-  ids: LocationId[],
-  actor: ActorContext,
-) =>
-  deleteByPolicy(db, {
-    entity: "location",
-    ids,
-    actor,
-  });
 
 // Sort and filter the published direct amount shown in compact rows. As in
 // knownStockValue, an empty shelf is worth zero and unpriced stock is unknown.

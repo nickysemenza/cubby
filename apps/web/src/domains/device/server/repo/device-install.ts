@@ -204,7 +204,7 @@ export const updateDeviceInstall = deviceInstallCrud.updateWriter(
 export const deviceInstallRepository = defineRepository("deviceInstall", {
   schemas: deviceInstallSchemaBindings,
   scaffold: deviceInstallScaffold,
-  create: asActor(createDeviceInstall),
-  update: asActor(updateDeviceInstall),
+  create: asActor(createDeviceInstall.read),
+  update: asActor(updateDeviceInstall.read),
   afterDelete: (ctx) => invalidateCompanionDevicesAfterCommit(ctx.db),
 });

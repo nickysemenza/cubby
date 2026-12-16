@@ -3,28 +3,14 @@ import { defineRepository } from "~/server/entity-kernel/repo/repository";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-import {
-  createRecipe,
-  deleteRecipes,
-  recipeScaffold,
-  updateRecipe,
-} from "./crud";
+import { createRecipe, recipeScaffold, updateRecipe } from "./crud";
 
 const recipeShortcodes = bindShortcodeResolver("recipe");
 
 export const recipeRepository = defineRepository("recipe", {
   schemas: recipeSchemaBindings,
   scaffold: recipeScaffold,
-  create: async (ctx, data) => {
-    const output = await createRecipe(ctx.db, data, ctx.actorContext);
-    const entityId = await recipeShortcodes.one(ctx.db, output.id);
-    await ctx.services.recipeCosting.dispatchRecompute([entityId], {
-      source: "recipe.create",
-      entity: { entityKind: "recipe", entityId },
-    });
-    return { output, entityId };
-  },
-  createRead: async (ctx, data, fields) => {
+  create: async (ctx, fields, data) => {
     const result = await createRecipe.read(
       fields,
       ctx.db,
@@ -37,21 +23,7 @@ export const recipeRepository = defineRepository("recipe", {
     });
     return result;
   },
-  update: async (ctx, shortcode, data) => {
-    const entityId = await recipeShortcodes.one(ctx.db, shortcode);
-    const { recipe: output, detachedImageKeys } = await updateRecipe(
-      ctx.db,
-      entityId,
-      data,
-      ctx.actorContext,
-    );
-    await ctx.services.recipeCosting.dispatchRecompute([entityId], {
-      source: "recipe.update",
-      entity: { entityKind: "recipe", entityId },
-    });
-    return { output, entityId, detachedImageKeys };
-  },
-  updateRead: async (ctx, shortcode, data, fields) => {
+  update: async (ctx, fields, shortcode, data) => {
     const entityId = await recipeShortcodes.one(ctx.db, shortcode);
     const result = await updateRecipe.read(
       fields,
@@ -66,10 +38,6 @@ export const recipeRepository = defineRepository("recipe", {
     });
     return result;
   },
-  delete: async (ctx, shortcodes) => {
-    const ids = await recipeShortcodes.all(ctx.db, shortcodes);
-    const result = await deleteRecipes(ctx.db, ids, ctx.actorContext);
-    await recordChange(ctx.db, { kind: "source", categories: ["recipe"] });
-    return result;
-  },
+  afterDelete: (ctx) =>
+    recordChange(ctx.db, { kind: "source", categories: ["recipe"] }),
 });
