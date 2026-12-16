@@ -23,7 +23,7 @@ import {
   ChartSwatch,
 } from "~/ui/data-ink/chart-card";
 import { EChart } from "~/ui/data-ink/echarts";
-import { CaloriesIcon } from "~/ui/icons/calories.gen";
+import { EnergyExpenditureIcon } from "~/ui/icons/energy-expenditure.gen";
 import { WeightIcon } from "~/ui/icons/weight.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { EmptyState } from "~/ui/primitives/empty-state";
@@ -695,7 +695,15 @@ export function WeightTrendChart({
 
   return (
     <ChartCard
-      title="Weight trend"
+      title={
+        <span className="inline-flex items-center gap-1.5">
+          <WeightIcon
+            className="size-3.5 shrink-0 text-muted-foreground"
+            aria-hidden
+          />
+          Weight trend
+        </span>
+      }
       meta={meta}
       rows={rows}
       rowsLabel="Daily weight trend and scale weigh-ins"
@@ -1456,7 +1464,15 @@ export function ExpenditureIntakeChart({
 
   return (
     <ChartCard
-      title="Adaptive expenditure & intake"
+      title={
+        <span className="inline-flex items-center gap-1.5">
+          <EnergyExpenditureIcon
+            className="size-3.5 shrink-0 text-muted-foreground"
+            aria-hidden
+          />
+          Adaptive expenditure & intake
+        </span>
+      }
       meta={metaContent}
       rows={rows}
       rowsLabel="Daily adaptive expenditure and logged intake"
@@ -1557,7 +1573,7 @@ export function ExpenditureIntakeChart({
       {!hasAnyEnergy ? (
         <EmptyState
           size="page"
-          icon={CaloriesIcon}
+          icon={EnergyExpenditureIcon}
           description="Adaptive expenditure updates once logged intake and weigh-ins span 7+ days. Untracked days stay blank and are never counted as 0 kcal."
           className="min-h-56 justify-center"
         >

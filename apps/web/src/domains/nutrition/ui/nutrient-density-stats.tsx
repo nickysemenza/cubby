@@ -13,8 +13,13 @@ import { formatCurrency } from "~/lib/number-format";
 import { costPerNutrient, proteinPer100Kcal } from "~/lib/nutrition-intel";
 import { safeConvertAmount } from "~/lib/recipe-costing";
 import { usdaNutrientBasis } from "~/lib/unit-mapping-utils";
+import { MoneyIcon } from "~/ui/icons/money.gen";
+import { ProteinIcon } from "~/ui/icons/protein.gen";
 import { Description } from "~/ui/primitives/description";
 import { Row } from "~/ui/surfaces/row";
+
+/** A glyph set in the text run, so the row keeps its baseline alignment. */
+const INLINE_GLYPH = "mr-1 inline size-3.5 align-[-0.125em]";
 
 /**
  * Basis-units-per-each — the amount a per-each `price` needs to become a
@@ -145,11 +150,13 @@ export function NutrientDensityStats({
     <Row gap="md" wrap align="baseline">
       {proteinDensity != null && (
         <Description>
+          <ProteinIcon className={INLINE_GLYPH} aria-hidden />
           {proteinDensity.toFixed(1)} g protein / 100 kcal
         </Description>
       )}
       {costPerGramProtein != null ? (
         <Description>
+          <MoneyIcon className={INLINE_GLYPH} aria-hidden />
           {formatCurrency(costPerGramProtein)} / g protein
         </Description>
       ) : price != null && getNutrientValueByKey(nutrients, "protein") === 0 ? (

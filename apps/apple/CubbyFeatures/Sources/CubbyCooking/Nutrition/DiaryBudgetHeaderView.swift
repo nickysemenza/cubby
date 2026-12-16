@@ -98,7 +98,10 @@ struct DiaryBudgetHeaderView: View {
     @ViewBuilder private func personBudget(_ progress: NutritionDayProgress) -> some View {
         let shown = showProjected ? progress.projected : progress.consumed
         budgetLayout {
-            Text(eyebrow(progress)).cubbyEyebrow()
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                NutritionMetricIcon(icon: DiaryNutrient.calories.icon)
+                Text(eyebrow(progress)).cubbyEyebrow()
+            }
             if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: CubbyTokens.Space.xs) }
             if progress.hasPlannedItems { plannedToggle }
         }
@@ -107,7 +110,7 @@ struct DiaryBudgetHeaderView: View {
             if let goal = DiaryNutrient.calories.goal(in: progress.target) {
                 NutrientProgressBar(
                     consumed: progress.consumed.calories, shown: shown.calories, goal: goal,
-                    fill: CubbyTokens.interaction)
+                    fill: DiaryNutrient.calories.fill)
             }
         } else {
             budgetLayout {
@@ -117,7 +120,7 @@ struct DiaryBudgetHeaderView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel(shown.spoken(.calories))
                 if !dynamicTypeSize.isAccessibilitySize { Spacer() }
-                CubbyButton("Set up program", icon: .target, role: .quiet, action: onEditTargets)
+                CubbyButton("Set up program", icon: .coaching, role: .quiet, action: onEditTargets)
             }
         }
         dayFacts(progress)
@@ -262,7 +265,7 @@ struct DiaryBudgetHeaderView: View {
             if let goal = DiaryNutrient.calories.goal(in: item.target) {
                 NutrientProgressBar(
                     consumed: item.consumed.calories, shown: item.projected.calories, goal: goal,
-                    fill: CubbyTokens.interaction)
+                    fill: DiaryNutrient.calories.fill)
             }
             WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                 Text(
@@ -291,11 +294,22 @@ extension DiaryNutrient {
     var fill: Color {
         switch self {
         case .calories: CubbyTokens.interaction
-        case .protein: CubbyTokens.positive
+        case .protein: CubbyTokens.categoryRamp[0]
         case .carbs: CubbyTokens.categoryRamp[1]
-        case .fat: CubbyTokens.warning
+        case .fat: CubbyTokens.categoryRamp[2]
         case .fiber: CubbyTokens.categoryRamp[3]
         }
+    }
+}
+
+struct NutritionMetricIcon: View {
+    let icon: CubbyIcon
+
+    var body: some View {
+        Image(icon)
+            .font(.caption2)
+            .foregroundStyle(CubbyTokens.graphiteSecondary)
+            .accessibilityHidden(true)
     }
 }
 
@@ -338,9 +352,12 @@ private struct DiaryMacroTiles: View {
         let goal = nutrient.goal(in: progress.target)
         let target = goal.map { MeasuredAmount(known: $0.target) }
         return VStack(alignment: .leading, spacing: 3) {
-            Text(nutrient.label)
-                .font(.caption)
-                .foregroundStyle(CubbyTokens.graphiteSecondary)
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                NutritionMetricIcon(icon: nutrient.icon)
+                Text(nutrient.label)
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
             Text(shown.label(nutrient))
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 .foregroundStyle(CubbyTokens.foreground)
@@ -441,9 +458,12 @@ struct DiaryMacroBarRow: View {
     }
 
     private var label: some View {
-        Text(nutrient.label)
-            .font(.caption.weight(.medium))
-            .foregroundStyle(CubbyTokens.foregroundSecondary)
+        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+            NutritionMetricIcon(icon: nutrient.icon)
+            Text(nutrient.label)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(CubbyTokens.foregroundSecondary)
+        }
     }
 
     private func figure(_ text: String) -> some View {

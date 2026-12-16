@@ -166,7 +166,10 @@ struct NutritionInsightsView: View {
     @ViewBuilder private func trendCard(_ insights: NutritionInsightsModel) -> some View {
         let trend = insights.trend(nutrient)
         Picker("Nutrient", selection: $nutrient) {
-            ForEach(DiaryNutrient.allCases) { Text($0.label).tag($0) }
+            ForEach(DiaryNutrient.allCases) { option in
+                Label(option.label, icon: option.icon)
+                    .tag(option)
+            }
         }
         .pickerStyle(.menu)
         .frame(minHeight: CubbyTokens.hitTarget)

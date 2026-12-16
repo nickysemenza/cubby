@@ -425,8 +425,12 @@ package struct CoachingCheckInSheet: View {
                 }
             }
 
-            LabeledContent("Previous target", value: CoachingFormat.kcal(proposal.previousTargetKcal))
-            LabeledContent("Proposed target") {
+            LabeledContent {
+                Text(CoachingFormat.kcal(proposal.previousTargetKcal))
+            } label: {
+                metricLabel("Previous target", icon: .calories)
+            }
+            LabeledContent {
                 HStack(spacing: CubbyTokens.Space.xs) {
                     Text(CoachingFormat.kcal(proposal.proposedTargetKcal))
                         .font(.cubbyData.weight(.semibold))
@@ -436,18 +440,29 @@ package struct CoachingCheckInSheet: View {
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                     }
                 }
+            } label: {
+                metricLabel("Proposed target", icon: .calories)
             }
 
             if let macros = proposal.proposedMacroTargets {
                 LabeledContent("Proposed daily avg macros") {
-                    Text(
-                        "P \(CoachingFormat.grams(macros.average.proteinG)) · C \(CoachingFormat.grams(macros.average.carbsG)) · F \(CoachingFormat.grams(macros.average.fatG))"
-                    )
+                    let protein = CoachingFormat.grams(macros.average.proteinG)
+                    let carbs = CoachingFormat.grams(macros.average.carbsG)
+                    let fat = CoachingFormat.grams(macros.average.fatG)
+                    WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
+                        metricLabel("P \(protein)", icon: .protein)
+                        metricLabel("C \(carbs)", icon: .carbs)
+                        metricLabel("F \(fat)", icon: .fat)
+                    }
                     .font(.caption.monospacedDigit())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(
+                        "P \(protein) · C \(carbs) · F \(fat)"
+                    )
                 }
             }
 
-            LabeledContent("Trend weight") {
+            LabeledContent {
                 HStack(spacing: CubbyTokens.Space.xs) {
                     Text(CoachingFormat.weight(proposal.trendWeightKg, unit: weightUnit))
                         .font(.cubbyData)
@@ -457,9 +472,11 @@ package struct CoachingCheckInSheet: View {
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                     }
                 }
+            } label: {
+                metricLabel("Trend weight", icon: .weight)
             }
 
-            LabeledContent("Adaptive expenditure") {
+            LabeledContent {
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(CoachingFormat.kcal(proposal.expenditureKcal)).font(.cubbyData)
                     if let margin = proposal.expenditureUncertaintyKcal {
@@ -468,6 +485,8 @@ package struct CoachingCheckInSheet: View {
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                     }
                 }
+            } label: {
+                metricLabel("Adaptive expenditure", icon: .energyExpenditure)
             }
 
             LabeledContent("14-day inputs") {
@@ -629,6 +648,13 @@ package struct CoachingCheckInSheet: View {
             Text(
                 "Decisions are recorded with the algorithm version and frozen proposal snapshot. Later historical corrections won't silently overwrite your accepted target."
             )
+        }
+    }
+
+    private func metricLabel(_ title: String, icon: CubbyIcon) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+            NutritionMetricIcon(icon: icon)
+            Text(title)
         }
     }
 

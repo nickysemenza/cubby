@@ -17,6 +17,7 @@ import {
 import {
   amountRange,
   headroomText,
+  MEAL_MEASURE_ICONS,
   MEAL_MEASURES,
   mealMeasureNotes,
   mealMeasureText,
@@ -28,10 +29,10 @@ const MACROS = ["kcal", "protein", "carbs", "fat", "fiber"] as const;
 
 const FILLS: Record<DiaryMacroKey, string> = {
   kcal: "bg-primary",
-  protein: "bg-domain-cook",
-  carbs: "bg-domain-garden",
-  fat: "bg-domain-plan",
-  fiber: "bg-domain-pantry",
+  protein: "bg-category-1",
+  carbs: "bg-category-2",
+  fat: "bg-category-3",
+  fiber: "bg-category-4",
 };
 
 /** A goal's standing when the headroom beside it leaves it open; unknown goals share one note. */
@@ -56,9 +57,13 @@ function BudgetTile({
   onToggle: () => void;
 }) {
   const { label } = MEAL_MEASURES[measure];
+  const MeasureIcon = MEAL_MEASURE_ICONS[measure];
   return (
     <div className="min-w-0">
-      <dt className="text-2xs font-medium text-muted-foreground">{label}</dt>
+      <dt className="flex items-center gap-1 text-2xs font-medium text-muted-foreground">
+        <MeasureIcon className="size-3 shrink-0" aria-hidden />
+        <span className="truncate">{label}</span>
+      </dt>
       <dd className="m-0">
         <button
           type="button"

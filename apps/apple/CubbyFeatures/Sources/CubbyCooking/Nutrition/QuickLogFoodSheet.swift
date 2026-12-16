@@ -8,6 +8,13 @@ import SwiftUI
 /// and Shared Portions sheets so diners immediately see how a log affects one or both budgets.
 struct BothBudgetsImpactCard: View {
     let impacts: [BudgetImpactPreview]
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var rowLayout: AnyLayout {
+        dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.sm))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm))
+    }
 
     var body: some View {
         if !impacts.isEmpty {
@@ -15,32 +22,38 @@ struct BothBudgetsImpactCard: View {
                 Text(impacts.count > 1 ? "Both budgets after saving" : "Budget after saving")
                     .cubbyEyebrow()
                 ForEach(impacts) { item in
-                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                    rowLayout {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.personName)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(CubbyTokens.foreground)
-                            Text("\(item.isReplacing ? "Portion" : "Adds") \(portionText(item))")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                                Text(item.isReplacing ? "Portion" : "Adds")
+                                metric(item.portion.label(.calories), nutrient: .calories)
+                                metric(item.portion.label(.protein), nutrient: .protein)
+                            }
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
                         }
-                        Spacer(minLength: CubbyTokens.Space.sm)
-                        VStack(alignment: .trailing, spacing: 2) {
+                        if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: CubbyTokens.Space.sm) }
+                        VStack(
+                            alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing, spacing: 2
+                        ) {
                             let calories = item.goalProgress(.calories)
-                            Text(
+                            metric(
                                 calories?.label(style: .calories)
-                                    ?? "\(item.resulting.label(.calories)) total"
+                                    ?? "\(item.resulting.label(.calories)) total", nutrient: .calories
                             )
                             .font(.subheadline.weight(.semibold).monospacedDigit())
                             .foregroundStyle(
                                 calories?.isOver == true ? CubbyTokens.urgency : CubbyTokens.foreground)
                             if let protein = item.goalProgress(.protein) {
-                                Text("Protein: \(protein.label(style: .grams))")
+                                metric("Protein: \(protein.label(style: .grams))", nutrient: .protein)
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(CubbyTokens.graphiteSecondary)
                             }
                         }
-                        .multilineTextAlignment(.trailing)
+                        .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
                     }
                     .padding(CubbyTokens.Space.sm)
                     .background(
@@ -54,8 +67,11 @@ struct BothBudgetsImpactCard: View {
         }
     }
 
-    private func portionText(_ item: BudgetImpactPreview) -> String {
-        "\(item.portion.label(.calories)) · P \(item.portion.label(.protein))"
+    private func metric(_ text: String, nutrient: DiaryNutrient) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+            NutritionMetricIcon(icon: nutrient.icon)
+            Text(text)
+        }
     }
 
     private func spoken(_ item: BudgetImpactPreview) -> String {
@@ -1146,11 +1162,11 @@ struct QuickLogFoodSheet: View {
     private var quickMacrosContent: some View {
         Section("Calories & macros") {
             TextField("Name (e.g. Protein shake, Restaurant bowl)", text: $manualName)
-            macroField("Calories (kcal)", text: $caloriesText)
-            macroField("Protein (g)", text: $proteinText)
-            macroField("Carbs (g)", text: $carbsText)
-            macroField("Fat (g)", text: $fatText)
-            macroField("Fiber (g, optional)", text: $fiberText)
+            macroField(.calories, title: "Calories (kcal)", text: $caloriesText)
+            macroField(.protein, title: "Protein (g)", text: $proteinText)
+            macroField(.carbs, title: "Carbs (g)", text: $carbsText)
+            macroField(.fat, title: "Fat (g)", text: $fatText)
+            macroField(.fiber, title: "Fiber (g, optional)", text: $fiberText)
 
             LabeledContent("Nutrition source", value: "Manual")
             if caloriesText.isEmpty,
@@ -1177,14 +1193,19 @@ struct QuickLogFoodSheet: View {
         }
     }
 
-    private func macroField(_ title: String, text: Binding<String>) -> some View {
-        LabeledContent(title) {
+    private func macroField(_ nutrient: DiaryNutrient, title: String, text: Binding<String>) -> some View {
+        LabeledContent {
             TextField("0", text: text)
                 .multilineTextAlignment(.trailing)
                 #if os(iOS)
                     .keyboardType(.decimalPad)
                 #endif
                 .frame(maxWidth: 110)
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                NutritionMetricIcon(icon: nutrient.icon)
+                Text(title)
+            }
         }
     }
 

@@ -475,9 +475,15 @@ private struct HealthMeasurementRow: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                    Text(HealthPresentation.measurementTitle(type))
-                        .font(.cubbyTitle)
-                        .foregroundStyle(CubbyTokens.foreground)
+                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                        Image(HealthPresentation.measurementIcon(type))
+                            .font(.caption)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            .accessibilityHidden(true)
+                        Text(HealthPresentation.measurementTitle(type))
+                            .font(.cubbyTitle)
+                            .foregroundStyle(CubbyTokens.foreground)
+                    }
                     Spacer(minLength: CubbyTokens.Space.sm)
                     if let count {
                         Text(count, format: .number)

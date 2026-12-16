@@ -48,6 +48,10 @@ import {
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import { KeyNumbers, type KeyNumber } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
+import { MoneyIcon } from "~/ui/icons/money.gen";
+import { NumberIcon } from "~/ui/icons/number.gen";
+import { ReceiptIcon } from "~/ui/icons/receipt.gen";
+import { RefundIcon } from "~/ui/icons/refund.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
@@ -557,6 +561,7 @@ export function SpendingWorkbench({
       {
         id: "net",
         label: "Net spend",
+        icon: MoneyIcon,
         value: formatPlotValue(netCents, "currency_cents"),
         money: true,
         context: netDelta ? (
@@ -572,6 +577,7 @@ export function SpendingWorkbench({
       {
         id: "gross",
         label: "Gross spend",
+        icon: ReceiptIcon,
         value: formatPlotValue(grossCents, "currency_cents"),
         money: true,
         context: "Positive charges before credits",
@@ -579,6 +585,7 @@ export function SpendingWorkbench({
       {
         id: "credits",
         label: "Credits & refunds",
+        icon: RefundIcon,
         value:
           creditsCents !== null && creditsCents > 0
             ? `−${formatPlotValue(creditsCents, "currency_cents")}`
@@ -591,6 +598,7 @@ export function SpendingWorkbench({
       {
         id: "expenses",
         label: "Expenses",
+        icon: NumberIcon,
         value: formatCount(expenseCount),
         tone: unpricedCount > 0 ? "warning" : undefined,
         context:

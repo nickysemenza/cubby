@@ -1,6 +1,7 @@
 import { cn } from "cn";
 import { type CSSProperties, type ReactNode, useId } from "react";
 
+import type { Icon } from "~/ui/icon";
 import { ChangedValue, type ValueChange } from "~/ui/machinery/value-change";
 import { Skeleton } from "~/ui/primitives/skeleton";
 
@@ -12,6 +13,8 @@ export interface KeyNumber {
   /** Stable key; defaults to `label`. */
   id?: string;
   label: string;
+  /** Optional semantic icon rendered muted beside the strip label. */
+  icon?: Icon;
   value: ReactNode;
   /** Semantic value and scope for change feedback. */
   change?: ValueChange;
@@ -191,6 +194,7 @@ const GLANCE_CELL_CLASS =
  * so no figure or qualifier is hidden. */
 function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
   const labelId = useId();
+  const IconComp = item.icon;
   return (
     <div
       className={cn(
@@ -204,13 +208,16 @@ function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
         id={labelId}
         title={item.label}
         className={cn(
-          "truncate text-xs/4.5 text-muted-foreground",
+          "flex items-center gap-1 text-xs/4.5 text-muted-foreground",
           // A drill-through label carries a quiet dotted rule at rest.
           item.onSelect &&
             "underline decoration-muted-foreground/40 decoration-dotted underline-offset-2 group-hover/number:text-foreground",
         )}
       >
-        {item.label}
+        {IconComp ? (
+          <IconComp className="size-3.5 shrink-0" aria-hidden />
+        ) : null}
+        <span className="truncate">{item.label}</span>
       </dt>
       <dd
         className={cn(

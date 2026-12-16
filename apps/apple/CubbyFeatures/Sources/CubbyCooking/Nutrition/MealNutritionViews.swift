@@ -151,7 +151,8 @@ struct MealNutritionPeopleView: View {
                     .foregroundStyle(.secondary)
             }
             if let totals = food.totals {
-                MacroGrid(totals: totals.macros, cost: totals.cost, estimated: food.isEstimate)
+                MacroGrid(
+                    totals: totals.macros, cost: totals.cost, estimated: food.isEstimate, showsIcons: false)
             } else if case .unrecognized(let raw) = food {
                 Text("Unsupported food response: \(String(describing: raw))")
                     .font(.caption).textSelection(.enabled)
@@ -239,13 +240,19 @@ private struct MacroGrid: View {
     var cost: MeasureEstimate?
     var prominent = false
     var estimated = false
+    var showsIcons = true
 
     var body: some View {
-        NutrientGrid(
-            facts: [
+        let facts =
+            [
                 fact(.calories, totals.calories), fact(.protein, totals.protein), fact(.carbs, totals.carbs),
                 fact(.fat, totals.fat),
-            ] + costFact, prominent: prominent)
+            ] + costFact
+        if showsIcons {
+            MacroSummaryGrid(facts: facts, prominent: prominent)
+        } else {
+            NutrientGrid(facts: facts, prominent: prominent)
+        }
     }
 
     private var costFact: [NutrientFact] {
@@ -258,5 +265,71 @@ private struct MacroGrid: View {
         NutrientFact(
             id: nutrient.manualKey, label: nutrient.label, amount: MeasuredAmount(estimate),
             style: nutrient.style, estimated: estimated)
+    }
+}
+
+/// The lead macro figures on meal and recipe summaries.
+struct MacroSummaryGrid: View {
+    let facts: [NutrientFact]
+    var prominent = false
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            column(wrapping: true)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
+                    ForEach(facts) { cell($0) }
+                }
+                Grid(
+                    alignment: .leading, horizontalSpacing: CubbyTokens.Space.md,
+                    verticalSpacing: CubbyTokens.Space.sm
+                ) {
+                    ForEach(Array(stride(from: 0, to: facts.count, by: 2)), id: \.self) { start in
+                        GridRow {
+                            ForEach(facts[start..<min(start + 2, facts.count)]) { cell($0) }
+                        }
+                    }
+                }
+                column(wrapping: false)
+                column(wrapping: true)
+            }
+        }
+    }
+
+    private func column(wrapping: Bool) -> some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            ForEach(facts) { cell($0, wrapping: wrapping) }
+        }
+    }
+
+    private func cell(_ fact: NutrientFact, wrapping: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                if let nutrient = DiaryNutrient.allCases.first(where: { $0.manualKey == fact.id }) {
+                    NutritionMetricIcon(icon: nutrient.icon)
+                } else if fact.id == "cost" {
+                    NutritionMetricIcon(icon: .money)
+                }
+                Text(fact.label).font(.caption).foregroundStyle(.secondary)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(fact.value)
+                    .font(
+                        prominent ? .title3.weight(.semibold).monospacedDigit() : .callout.monospacedDigit())
+                if let unit = fact.unit {
+                    Text(unit).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .lineLimit(wrapping ? nil : 1)
+            .fixedSize(horizontal: !wrapping, vertical: true)
+            if let note = fact.note {
+                Text(note).font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(fact.label): \(fact.spoken)")
     }
 }

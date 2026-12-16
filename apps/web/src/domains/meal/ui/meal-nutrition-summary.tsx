@@ -37,6 +37,7 @@ import {
   SpokenMeasure,
 } from "./meal-contributions";
 import {
+  MEAL_MEASURE_ICONS,
   MEAL_MEASURES,
   mealMeasureEstimate,
   mealMeasureNotes,
@@ -63,16 +64,20 @@ function Macros({
   return (
     <>
       <dl className="m-0 grid grid-cols-[repeat(auto-fit,minmax(5.5rem,1fr))] gap-x-4 gap-y-1">
-        {rows.map(({ measure, estimate }) => (
-          <div key={measure} className="min-w-0">
-            <dt className="text-2xs text-muted-foreground">
-              {MEAL_MEASURES[measure].label}
-            </dt>
-            <dd className="m-0 text-sm break-words tabular-nums">
-              <SpokenMeasure {...mealMeasureText(estimate, measure)} />
-            </dd>
-          </div>
-        ))}
+        {rows.map(({ measure, estimate }) => {
+          const MeasureIcon = MEAL_MEASURE_ICONS[measure];
+          return (
+            <div key={measure} className="min-w-0">
+              <dt className="flex items-center gap-1 text-2xs text-muted-foreground">
+                <MeasureIcon className="size-3 shrink-0" aria-hidden />
+                <span className="truncate">{MEAL_MEASURES[measure].label}</span>
+              </dt>
+              <dd className="m-0 text-sm break-words tabular-nums">
+                <SpokenMeasure {...mealMeasureText(estimate, measure)} />
+              </dd>
+            </div>
+          );
+        })}
       </dl>
       {notes.length > 0 ? (
         <p className="m-0 mt-0.5 text-2xs text-muted-foreground">

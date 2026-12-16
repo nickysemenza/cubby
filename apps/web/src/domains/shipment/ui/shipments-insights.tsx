@@ -16,6 +16,10 @@ import { householdDaysAgo, householdLocalDate } from "~/lib/household-date";
 import { formatPercent } from "~/lib/number-format";
 import { KeyNumbers, type KeyNumber } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
+import { ShipmentIcon } from "~/ui/icons/shipment.gen";
+import { TransitTimeIcon } from "~/ui/icons/transit-time.gen";
+import { UnknownIcon } from "~/ui/icons/unknown.gen";
+import { VendorIcon } from "~/ui/icons/vendor.gen";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -106,6 +110,7 @@ export function ShipmentsInsights() {
       {
         id: "total",
         label: "Shipments",
+        icon: ShipmentIcon,
         value: volumeQuery.data
           ? formatPlotValue(totalShipments, "count")
           : "—",
@@ -114,6 +119,7 @@ export function ShipmentsInsights() {
       {
         id: "top-carrier",
         label: "Top carrier",
+        icon: VendorIcon,
         value: topNamedCarrier?.label ?? "None named",
         context: topNamedCarrier
           ? `${formatPlotValue(topNamedCarrier.total, "count")} ${topNamedCarrier.total === 1 ? "shipment" : "shipments"}`
@@ -122,6 +128,7 @@ export function ShipmentsInsights() {
       {
         id: "unknown-carrier",
         label: "Carrier unknown",
+        icon: UnknownIcon,
         value: volumeQuery.data
           ? formatPlotValue(unknownCarrier?.total ?? 0, "count")
           : "—",
@@ -134,6 +141,7 @@ export function ShipmentsInsights() {
       {
         id: "verified-transit",
         label: "Verified transit",
+        icon: TransitTimeIcon,
         value: transitQuery.data
           ? formatPlotValue(verifiedTransitCount, "count")
           : "—",

@@ -48,6 +48,11 @@ import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { RecordList } from "~/ui/domain/record-list";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
+import { AiIcon } from "~/ui/icons/ai.gen";
+import { MoneyIcon } from "~/ui/icons/money.gen";
+import { PendingIcon } from "~/ui/icons/pending.gen";
+import { ProductCategoryIcon } from "~/ui/icons/product-category.gen";
+import { TrendIcon } from "~/ui/icons/trend.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
@@ -856,12 +861,14 @@ function UsageSummary({
             {
               id: "calls",
               label: "Calls",
+              icon: AiIcon,
               value: formatTokens(totals.calls),
               context: `${formatTokens(totals.inputTokens)} in / ${formatTokens(totals.outputTokens)} out`,
             },
             {
               id: "charged-cost",
               label: "Charged cost",
+              icon: MoneyIcon,
               money: true,
               value: formatAiCostSubtotal(
                 totals.chargedCost,
@@ -873,6 +880,7 @@ function UsageSummary({
             {
               id: "standard-cost",
               label: "Standard cost",
+              icon: ProductCategoryIcon,
               money: true,
               value: formatAiCostSubtotal(
                 totals.standardCost,
@@ -884,6 +892,7 @@ function UsageSummary({
             {
               id: "savings",
               label: "Savings",
+              icon: TrendIcon,
               money: true,
               tone: totals.savings > 0 ? "positive" : undefined,
               value:
@@ -895,6 +904,7 @@ function UsageSummary({
             {
               id: "provider-time",
               label: "Provider time",
+              icon: PendingIcon,
               value: formatDuration(totals.durationMs),
               context: `${formatTokens(totals.inputTokens + totals.outputTokens)} total tokens`,
             },

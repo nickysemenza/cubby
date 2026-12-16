@@ -559,7 +559,7 @@ package struct NutritionTrendView: View {
                         .font(.callout)
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                     if overview.member.isOwner {
-                        CubbyButton("Set up coaching program", icon: .target, role: .primary) {
+                        CubbyButton("Set up coaching program", icon: .coaching, role: .primary) {
                             showingProgramSheet = true
                         }
                     }
@@ -906,12 +906,12 @@ private struct TargetMacroGrid: View {
                     verticalSpacing: CubbyTokens.Space.sm
                 ) {
                     GridRow {
-                        cell("Calories", value: CoachingFormat.kcalNumber(target.kcal), unit: "kcal")
-                        cell("Protein", value: "\(target.proteinG)", unit: "g")
+                        cell(.calories, value: CoachingFormat.kcalNumber(target.kcal), unit: "kcal")
+                        cell(.protein, value: "\(target.proteinG)", unit: "g")
                     }
                     GridRow {
-                        cell("Carbs", value: "\(target.carbsG)", unit: "g")
-                        cell("Fat", value: "\(target.fatG)", unit: "g")
+                        cell(.carbs, value: "\(target.carbsG)", unit: "g")
+                        cell(.fat, value: "\(target.fatG)", unit: "g")
                     }
                 }
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) { cells }
@@ -920,17 +920,18 @@ private struct TargetMacroGrid: View {
     }
 
     @ViewBuilder private var cells: some View {
-        cell("Calories", value: CoachingFormat.kcalNumber(target.kcal), unit: "kcal")
-        cell("Protein", value: "\(target.proteinG)", unit: "g")
-        cell("Carbs", value: "\(target.carbsG)", unit: "g")
-        cell("Fat", value: "\(target.fatG)", unit: "g")
+        cell(.calories, value: CoachingFormat.kcalNumber(target.kcal), unit: "kcal")
+        cell(.protein, value: "\(target.proteinG)", unit: "g")
+        cell(.carbs, value: "\(target.carbsG)", unit: "g")
+        cell(.fat, value: "\(target.fatG)", unit: "g")
     }
 
-    private func cell(_ label: String, value: String, unit: String) -> some View {
+    private func cell(_ nutrient: DiaryNutrient, value: String, unit: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                NutritionMetricIcon(icon: nutrient.icon)
+                Text(nutrient.label).font(.caption).foregroundStyle(.secondary)
+            }
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(value)
                     .font(.title3.weight(.semibold).monospacedDigit())
@@ -942,6 +943,6 @@ private struct TargetMacroGrid: View {
             .fixedSize()
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(label): \(value) \(unit)")
+        .accessibilityLabel("\(nutrient.label): \(value) \(unit)")
     }
 }

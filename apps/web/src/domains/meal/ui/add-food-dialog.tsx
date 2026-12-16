@@ -31,6 +31,7 @@ import {
 } from "~/lib/unit-mapping-utils";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import type { PickerOption } from "~/ui/forms/picker-option";
+import type { Icon } from "~/ui/icon";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/primitives/description";
 import { Input } from "~/ui/primitives/input";
@@ -42,6 +43,7 @@ import {
   foodAmountUnits,
   nutritionDisplaySource,
 } from "./food-amount-editor";
+import { MEAL_MEASURE_ICONS } from "./meal-measurement";
 
 const MACRO_FIELDS = [
   { key: "kcal", label: "Calories (kcal)" },
@@ -507,12 +509,15 @@ function draftNutrients(
 }
 function FoodField({
   label,
+  icon: FieldIcon,
   value,
   onChange,
   numeric = true,
   placeholder,
 }: {
   label: string;
+  /** A macro field's glyph, muted before the label. */
+  icon?: Icon;
   value: string;
   onChange: (value: string) => void;
   numeric?: boolean;
@@ -521,7 +526,15 @@ function FoodField({
   const id = useId();
   return (
     <div className="grid gap-2 text-sm">
-      <label htmlFor={id}>{label}</label>
+      <label htmlFor={id} className="flex items-center gap-1.5">
+        {FieldIcon ? (
+          <FieldIcon
+            className="size-3.5 shrink-0 text-muted-foreground"
+            aria-hidden
+          />
+        ) : null}
+        {label}
+      </label>
       <Input
         id={id}
         className="min-h-11"
@@ -677,6 +690,7 @@ function ManualFields({
           <FoodField
             key={key}
             label={label}
+            icon={MEAL_MEASURE_ICONS[key]}
             value={draft.nutrients[key] ?? ""}
             onChange={(value) =>
               draft.setNutrients((current) => ({ ...current, [key]: value }))

@@ -9,6 +9,13 @@ import {
 
 import { formatCount } from "~/lib/number-format";
 import { compactCostText } from "~/lib/nutrition-format";
+import type { Icon } from "~/ui/icon";
+import { CaloriesIcon } from "~/ui/icons/calories.gen";
+import { CarbsIcon } from "~/ui/icons/carbs.gen";
+import { FatIcon } from "~/ui/icons/fat.gen";
+import { FiberIcon } from "~/ui/icons/fiber.gen";
+import { MoneyIcon } from "~/ui/icons/money.gen";
+import { ProteinIcon } from "~/ui/icons/protein.gen";
 
 export function alternativeCoverage(
   estimate: MeasureEstimate,
@@ -235,6 +242,16 @@ export const MEAL_MEASURES = {
 } as const;
 
 export type MealMeasure = keyof typeof MEAL_MEASURES;
+
+/** The glyph that leads each measure's label wherever macros are scanned. */
+export const MEAL_MEASURE_ICONS: Record<MealMeasure, Icon> = {
+  kcal: CaloriesIcon,
+  protein: ProteinIcon,
+  carbs: CarbsIcon,
+  fat: FatIcon,
+  fiber: FiberIcon,
+  cost: MoneyIcon,
+};
 
 export const mealMeasureEstimate = (
   totals: NutritionTotals,

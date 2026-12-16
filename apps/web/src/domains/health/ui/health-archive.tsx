@@ -5,8 +5,21 @@ import { type ReactNode, useState } from "react";
 import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
 import { formatInstant, formatRelative } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
+import type { Icon } from "~/ui/icon";
+import { ActiveEnergyIcon } from "~/ui/icons/active-energy.gen";
 import { ActivityIcon } from "~/ui/icons/activity.gen";
+import { BodyCompositionIcon } from "~/ui/icons/body-composition.gen";
 import { CaloriesIcon } from "~/ui/icons/calories.gen";
+import { CarbsIcon } from "~/ui/icons/carbs.gen";
+import { EnergyExpenditureIcon } from "~/ui/icons/energy-expenditure.gen";
+import { ExerciseIcon } from "~/ui/icons/exercise.gen";
+import { FatIcon } from "~/ui/icons/fat.gen";
+import { FiberIcon } from "~/ui/icons/fiber.gen";
+import { HeartRateVariabilityIcon } from "~/ui/icons/heart-rate-variability.gen";
+import { HeartRateIcon } from "~/ui/icons/heart-rate.gen";
+import { ProteinIcon } from "~/ui/icons/protein.gen";
+import { SleepIcon } from "~/ui/icons/sleep.gen";
+import { StepsIcon } from "~/ui/icons/steps.gen";
 import { WeightIcon } from "~/ui/icons/weight.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -46,6 +59,29 @@ function title(type: string) {
     type.replace(/^HK|TypeIdentifier$/g, "")
   );
 }
+function healthMeasurementIcon(type: string): Icon {
+  if (type.endsWith("BodyMass")) return WeightIcon;
+  if (type.endsWith("BodyFatPercentage")) return BodyCompositionIcon;
+  if (type.includes("Sleep")) return SleepIcon;
+  if (type.endsWith("StepCount") || type.includes("WalkingRunning")) {
+    return StepsIcon;
+  }
+  if (type.endsWith("ActiveEnergyBurned")) return ActiveEnergyIcon;
+  if (type.endsWith("BasalEnergyBurned")) return EnergyExpenditureIcon;
+  if (type.includes("HeartRateVariability")) return HeartRateVariabilityIcon;
+  if (type.includes("HeartRate")) return HeartRateIcon;
+  if (type.includes("ExerciseTime") || type.includes("Workout")) {
+    return ExerciseIcon;
+  }
+  if (type.endsWith("DietaryEnergyConsumed")) return CaloriesIcon;
+  if (type.endsWith("DietaryProtein")) return ProteinIcon;
+  if (type.endsWith("DietaryCarbohydrates")) return CarbsIcon;
+  if (type.endsWith("DietaryFatTotal")) return FatIcon;
+  if (type.endsWith("DietaryFiber")) return FiberIcon;
+  if (type.includes("Energy")) return CaloriesIcon;
+  return ActivityIcon;
+}
+
 const ephemeral = {
   gcTime: 0,
   staleTime: 0,
@@ -244,11 +280,7 @@ function ArchiveForMember({
                       : record?.checkedAt;
                   const stale =
                     checkedAt && Date.now() - Date.parse(checkedAt) > 86400000;
-                  const Icon = type.endsWith("BodyMass")
-                    ? WeightIcon
-                    : type.includes("Energy")
-                      ? CaloriesIcon
-                      : ActivityIcon;
+                  const Icon = healthMeasurementIcon(type);
                   return (
                     <button
                       type="button"
