@@ -33,6 +33,7 @@ export type PurchaseFinancialAggregate = {
   postedTransactionCount: number;
   outstandingTransactionCount: number;
   postedTotal: number;
+  brokenAllocation?: boolean;
   verifiedPostedTotal?: number;
   partialProofTotal?: number | null;
   projectedTotal: number;
@@ -66,6 +67,7 @@ export async function loadPurchaseFinancialAggregates(
       // transaction amount would credit a split charge in full to every purchase
       // it touched and report a mismatch on all of them.
       postedTotal: sql<number>`COALESCE(sum(${minorToDollarsSql(financialTransactionAllocation.amountMinor, "numeric")}) FILTER (WHERE ${financialTransaction.status} = ${postedTransaction}), 0)::double precision`,
+      brokenAllocation: sql<boolean>`bool_or(${allocationIntegrityDefectSql('"FinancialTransaction"')})`,
       verifiedPostedTotal: sql<number>`coalesce(sum(${financialTransactionAllocation.amountMinor}) FILTER (WHERE ${verifiedPosting}), 0)::double precision / 100`,
       partialProofTotal: sql<
         number | null
@@ -100,6 +102,7 @@ export async function loadPurchaseFinancialAggregates(
                   row.outstandingTransactionCount,
                 ),
                 postedTotal: Number(row.postedTotal),
+                brokenAllocation: row.brokenAllocation,
                 verifiedPostedTotal: Number(row.verifiedPostedTotal),
                 partialProofTotal: row.partialProofTotal,
                 projectedTotal: Number(row.projectedTotal),

@@ -7,8 +7,10 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { appendDecisions } from "~/server/ai/fields/repo/append-decisions";
 import { getDb } from "~/server/db/helpers/core";
 import {
+  decision,
   financialTransaction,
   sourceOrderObservation,
 } from "~/server/db/schema";
@@ -17,6 +19,7 @@ import {
   updateSeedBankTransaction,
 } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { orderEventKey } from "~/server/domains/purchase-money/policy/payment-keys";
 import { readPurchaseById } from "~/server/domains/purchase/repo/purchase";
 
 import { applyFinancialSettlementAllocation } from "./financial-settlement-allocation";
@@ -196,7 +199,7 @@ describe("shipment settlement", () => {
         { kind: "order", observationId: id },
         { actor: ctx.actor },
       );
-    return { book, invoice, statement, reconcile, intake };
+    return { book, invoice, statement, reconcile, intake, account };
   }
 
   it("projects, allocates each posted leg once, and recomputes after undo", async () => {
@@ -263,6 +266,146 @@ describe("shipment settlement", () => {
       expectedRemainder: 20,
       postedTotal: 40,
     });
+    await updateSeedBankTransaction(ctx.db, last.id, { status: "void" });
+    const replacement = await statement(20);
+    expect((await reconcile(replacement.id)).kind).toBe("allocated_existing");
+    expect((await read()).financialReconciliation).toMatchObject({
+      status: "match",
+      expectedRemainder: 0,
+    });
+  });
+
+  it("keeps a paired credit outside the original shipment proof", async () => {
+    const { book, statement, reconcile, invoice, intake, account } =
+      await fixture();
+    const purchase = await book();
+    await intake((await invoice(first, 40, "SYNTHETIC-A")).id);
+    expect((await reconcile((await statement(40)).id)).kind).toBe(
+      "allocated_existing",
+    );
+    const credit = await seedBankTransaction(ctx.db, {
+      accountId: account.id,
+      amount: -1000n,
+      kind: "refund",
+      status: "posted",
+      transactionDate: date,
+      postedDate: date,
+      merchant,
+    });
+    await createPurchaseEventRecord(ctx.db, "expense", {
+      purchaseId: purchase.id,
+      name: "Synthetic credit",
+      cost: -1000n,
+      date,
+      costType: "materials",
+      trade: "other",
+      lineBasis: "item_line",
+      lineKind: "other_adjustment",
+      economicRole: "vendor",
+      bookingTransactionCode: credit.shortcode,
+    });
+    await applyFinancialSettlementAllocation(
+      ctx.db,
+      {
+        transactionId: parseShortcodeFor(
+          "financialTransaction",
+          credit.shortcode,
+        ),
+        priorAllocations: [],
+        allocations: [
+          {
+            purchaseId: purchase.shortcode,
+            amount: -10,
+            confirmsMerchant: false,
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    const read = async () =>
+      (await readPurchaseById(ctx.db, purchase.id)).financialReconciliation;
+    expect(await read()).toMatchObject({
+      status: "partly_settled",
+      postedTotal: 30,
+      expectedRemainder: 20,
+    });
+    await intake((await invoice(second, 20, "SYNTHETIC-B")).id);
+    const last = await statement(20);
+    expect((await reconcile(last.id)).kind).toBe("allocated_existing");
+    expect((await reconcile(last.id)).kind).toBe("noop");
+    expect(await read()).toMatchObject({
+      status: "match",
+      postedTotal: 50,
+      expectedRemainder: 0,
+    });
+  });
+
+  it("does not reuse shipment lines behind a manually allocated posting", async () => {
+    const { book, statement, reconcile, invoice, intake, account } =
+      await fixture();
+    const purchase = await book();
+    const original = await seedBankTransaction(ctx.db, {
+      accountId: account.id,
+      amount: 2000n,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: date,
+      postedDate: date,
+      merchant,
+    });
+    await applyFinancialSettlementAllocation(
+      ctx.db,
+      {
+        transactionId: parseShortcodeFor(
+          "financialTransaction",
+          original.shortcode,
+        ),
+        priorAllocations: [],
+        allocations: [
+          {
+            purchaseId: purchase.shortcode,
+            amount: 20,
+            confirmsMerchant: false,
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    await intake((await invoice(second, 20, "SYNTHETIC-B")).id);
+    expect((await reconcile((await statement(20)).id)).kind).toBe("noop");
+    expect(
+      (await readPurchaseById(ctx.db, purchase.id)).financialReconciliation,
+    ).toMatchObject({ postedTotal: 20, expectedRemainder: 40 });
+  });
+
+  it("respects a member declining to attach a shipment", async () => {
+    const { book, invoice, intake } = await fixture();
+    await book();
+    const row = await invoice(first, 40, "SYNTHETIC-NONE");
+    await appendDecisions(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "none",
+        subject: orderEventKey(row),
+        field: "purchaseId",
+        value: null,
+      },
+    ]);
+    expect(await intake(row.id)).toMatchObject({
+      kind: "noop",
+      reason: "shipment_invoice_explicit_target",
+    });
+  });
+
+  it("reports a broken posting even if its allocated share equals the receipt", async () => {
+    const { book, statement, reconcile } = await fixture();
+    const purchase = await book();
+    const posting = await statement(60);
+    expect((await reconcile(posting.id)).kind).toBe("allocated_existing");
+    await updateSeedBankTransaction(ctx.db, posting.id, { amount: 8000n });
+    expect(
+      (await readPurchaseById(ctx.db, purchase.id)).financialReconciliation,
+    ).toMatchObject({ status: "mismatch", expectedRemainder: 60 });
   });
 
   it("defers bank-first and preserves a held clip when a second source arrives", async () => {
@@ -270,6 +413,18 @@ describe("shipment settlement", () => {
     const posting = await statement(40);
     expect((await reconcile(posting.id)).kind).toBe("noop");
     const purchase = await book();
+    const target = `purchase:${purchase.id}`;
+    await getDb(ctx.db)
+      .insert(decision)
+      .values({
+        channel: "identity",
+        subject: `financialTransaction:${posting.id}`,
+        other: target,
+        slot: target,
+        kind: "same",
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+      });
     const held = await invoice(first, 40, "SYNTHETIC-HELD", true);
     expect(await intake(held.id)).toMatchObject({
       kind: "noop",

@@ -233,7 +233,17 @@ export const partialSettlementProofTotalSql = (
   amountMinor: SQLWrapper,
   allocationUpdatedAt: SQLWrapper,
 ) => sql`(
-  SELECT max((history.changes #>> '{allocationAdded,to,incurredTotalMinor}')::numeric / 100)
+  SELECT coalesce((
+    SELECT sum(credit."amountMinor") / 100.0
+    FROM "FinancialTransactionAllocation" credit
+    JOIN "FinancialTransaction" refund ON refund.id = credit."transactionId"
+    WHERE credit."purchaseId" = ${purchaseId} AND ${notDeleted("credit")} AND ${notDeleted("refund")}
+      AND refund.status = ${POSTED_STATUS_SQL} AND refund.kind = ${financialTransactionKind.enum.refund}
+      AND credit."amountMinor" < 0 AND NOT ${allocationIntegrityDefectSql("refund")}
+      AND EXISTS (SELECT 1 FROM "Expense" returned WHERE returned."purchaseId" = credit."purchaseId"
+        AND ${notDeleted("returned")} AND ${sql.raw(actualExpenseSql("returned"))}
+        AND returned."bookingTransactionCode" = refund.shortcode AND returned."costMinor" = credit."amountMinor")
+  ),0) + max((history.changes #>> '{allocationAdded,to,incurredTotalMinor}')::numeric / 100)
   FROM "AuditLog" history
   JOIN "SourceOrderObservation" proof_source
     ON proof_source.id::text = history.changes #>> '{allocationAdded,to,observationId}'
@@ -277,10 +287,11 @@ const purchaseFinancialMismatchRaw = (purchaseId: SQL) => {
   return sql`
     ${settleableUnpricedExpenseCount(purchaseId)} = 0
     AND coalesce((
-      SELECT ${sqlCents(sql`amounts.projected`)} IS DISTINCT FROM ${sqlCents(incurred)}
+      SELECT amounts.broken OR ${sqlCents(sql`amounts.projected`)} IS DISTINCT FROM ${sqlCents(incurred)}
         AND NOT coalesce((${explainedPartialSql(incurred, sql`amounts.posted`, sql`amounts.projected`, sql`amounts.proof`)}), false)
       FROM (
         SELECT
+          bool_or(${allocationIntegrityDefectSql("ft")}) AS broken,
           sum(a."amountMinor") / 100.0 AS projected,
           coalesce(sum(a."amountMinor") FILTER (WHERE ft.status = ${POSTED_STATUS_SQL}
             AND NOT ${allocationIntegrityDefectSql("ft")}), 0) / 100.0 AS posted,
@@ -490,8 +501,13 @@ export function calculateFinancialReconciliation(
   const incurredMinor = cents(settleableExpenseTotal);
   const postedMinor = cents(verifiedPostedTotal);
   const expectedRemainder = priced ? (incurredMinor - postedMinor) / 100 : null;
-  const comparisonTotal =
-    outstandingTransactionCount > 0 ? projectedTotal : postedTotal;
+  const broken =
+    input.brokenAllocation || cents(verifiedPostedTotal) !== cents(postedTotal);
+  const comparisonTotal = broken
+    ? verifiedPostedTotal
+    : outstandingTransactionCount > 0
+      ? projectedTotal
+      : postedTotal;
   const delta =
     priced && transactionCount > 0
       ? round2(comparisonTotal - settleableExpenseTotal)
@@ -510,13 +526,15 @@ export function calculateFinancialReconciliation(
         ? incurredMinor === 0
           ? "unknown"
           : "pending"
-        : partlySettled
-          ? "partly_settled"
-          : cents(comparisonTotal) !== incurredMinor
-            ? "mismatch"
-            : outstandingTransactionCount > 0
-              ? "pending"
-              : "match",
+        : broken
+          ? "mismatch"
+          : partlySettled
+            ? "partly_settled"
+            : cents(comparisonTotal) !== incurredMinor
+              ? "mismatch"
+              : outstandingTransactionCount > 0
+                ? "pending"
+                : "match",
     expectedRemainder,
     transactionCount,
     postedTransactionCount,

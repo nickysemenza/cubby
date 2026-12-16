@@ -2063,6 +2063,7 @@ async function reconcileAnchoredBankCharge(
     purchaserId: LedgerPartyId | null;
     txDate: string;
     distinctPurchaseIds: ReadonlySet<string>;
+    samePurchaseIds: ReadonlySet<string>;
     actor: ActorContext;
   },
 ): Promise<ReconcilePurchaseOrderResult> {
@@ -2102,7 +2103,10 @@ async function reconcileAnchoredBankCharge(
   const target = owner.purchase;
   if (
     target.lifecycleDisposition === "cancelled" ||
-    distinctPurchaseIds.has(target.id)
+    distinctPurchaseIds.has(target.id) ||
+    (input.samePurchaseIds.size > 0 &&
+      (input.samePurchaseIds.size !== 1 ||
+        !input.samePurchaseIds.has(target.id)))
   )
     return waiting;
   const q = repositoryQueries(tx);
@@ -2238,7 +2242,20 @@ async function reconcileAnchoredBankCharge(
   ) =>
     candidate.sourceEvent === undefined ||
     candidate.sourceEvent === "confirmation";
-  const incurredTotalMinor = sumMinor(lines.map((line) => line.cost ?? 0n));
+  // The confirmation describes the original basket. Only a paired credit
+  // leaves that basket; a negative receipt discount still belongs to it.
+  const pairs = capacityRefundPairs(capacity.capacity);
+  const basket = lines.filter(
+    (line) =>
+      !isRefundPairedLine(
+        {
+          costMinor: line.cost,
+          bookingTransactionCode: line.bookingTransactionCode,
+        },
+        pairs,
+      ),
+  );
+  const incurredTotalMinor = sumMinor(basket.map((line) => line.cost ?? 0n));
   const orderTotalProven =
     lines.every(
       (line) => line.cost != null && line.economicRole === "vendor",
@@ -2294,7 +2311,7 @@ async function reconcileAnchoredBankCharge(
       !matchesPaymentCharge(proof.payment, charge)
     )
       return [];
-    const booked = uniqueShipmentLines(candidate.lines, lines);
+    const booked = uniqueShipmentLines(candidate.lines, basket);
     return booked ? [{ row, proof, booked }] : [];
   });
   const conflict = async (): Promise<ReconcilePurchaseOrderResult> => {
@@ -2353,8 +2370,20 @@ async function reconcileAnchoredBankCharge(
       return conflict();
 
     const prior = await q
-      .select({ changes: auditLog.changes })
+      .select({
+        changes: auditLog.changes,
+        transactionId: financialTransactionAllocation.transactionId,
+      })
       .from(auditLog)
+      .innerJoin(
+        financialTransactionAllocation,
+        and(
+          eq(financialTransactionAllocation.purchaseId, target.id),
+          notDeleted(financialTransactionAllocation),
+          sql`${financialTransactionAllocation.id}::text = ${auditLog.changes} #>> '{allocationAdded,to,allocationId}'`,
+          sql`${financialTransactionAllocation.updatedAt} <= ${auditLog.createdAt}`,
+        ),
+      )
       .where(
         and(
           eq(auditLog.entityKind, "purchase"),
@@ -2362,6 +2391,19 @@ async function reconcileAnchoredBankCharge(
           sql`(${auditLog.changes} #>> '{allocationAdded,to,tracking}') IS NOT NULL`,
         ),
       );
+    // A manually linked debit has no line proof. The remaining capacity
+    // cannot establish that a second posting covers different goods.
+    const explained = new Set<string>(prior.map((row) => row.transactionId));
+    if (
+      capacity.capacity.settlements.some(
+        (row) =>
+          row.amountMinor > 0n &&
+          !row.deleted &&
+          row.status !== "void" &&
+          !explained.has(row.transactionId),
+      )
+    )
+      return waiting;
     const lineIds = match.booked.map((line) => line.id);
     // Shipment evidence may describe another rendition of an already booked
     // line set. Monetary capacity alone cannot authorise a second charge.
@@ -2519,7 +2561,7 @@ async function reconcileBankTransactionTarget(
     identityDecisions;
   const orderRef =
     ft.kind === "purchase" ? statementOrderReference(ft.rawDescription) : null;
-  if (orderRef && samePurchaseIds.size === 0)
+  if (orderRef)
     return reconcileAnchoredBankCharge(tx, {
       ft,
       account,
@@ -2528,6 +2570,7 @@ async function reconcileBankTransactionTarget(
       purchaserId,
       txDate,
       distinctPurchaseIds,
+      samePurchaseIds,
       actor,
     });
 
@@ -2615,24 +2658,6 @@ async function reconcileBankTransactionTarget(
 
   if (confirmedSameTargets.length === 1) {
     const target = confirmedSameTargets[0]!;
-    if (orderRef) {
-      // includes-deleted: the later correction wins over an older identity answer.
-      const [removed] = await q
-        .select({ id: financialTransactionAllocation.id })
-        .from(financialTransactionAllocation)
-        .where(
-          and(
-            eq(financialTransactionAllocation.transactionId, ft.id),
-            eq(
-              financialTransactionAllocation.purchaseId,
-              parseEntityId("purchase", target.id),
-            ),
-          ),
-        )
-        .limit(1);
-      if (removed)
-        return { kind: "noop", reason: "settlement_allocation_removed" };
-    }
     return allocateBankTransactionToPurchase(tx, {
       ft,
       targetPurchaseId: parseEntityId("purchase", target.id),
@@ -8277,6 +8302,8 @@ async function reconcileOrderObservationTarget(
       ? shipmentCharge(ctx.candidate)
       : null;
   if (invoice) {
+    if (ctx.scopeDecisions.explicitPurchaseNone)
+      return { kind: "noop", reason: "shipment_invoice_explicit_target" };
     const owner = await findVendorOrderOwner(tx, {
       vendorId: ctx.effectiveVendorId,
       orderId: invoice.orderRef,

@@ -158,6 +158,7 @@ async function loadPurchaseQualityRecords(
       qft.kind, qft.status, qft."transactionDate", qft."postedDate",
       ${settlingKinds} AS "settlingKind",
       (${settlingKinds} AND qft.status <> ${financialTransactionStatus.enum.void}) AS settles,
+      ${allocationIntegrityDefectSql("qft")} AS broken,
       (qft.status = ${financialTransactionStatus.enum.posted} AND NOT ${allocationIntegrityDefectSql("qft")}) AS verified,
       (qft.kind <> ${financialTransactionKind.enum.refund}) AS charge
     FROM "FinancialTransactionAllocation" qa
@@ -230,6 +231,7 @@ async function loadPurchaseQualityRecords(
     OFFSET 0
   `);
   const settlements = sql`(SELECT qft."purchaseId",
+    bool_or(qft.settles AND qft.broken) AS broken,
     coalesce(bool_or(qft.settles), false) AS "hasSettlement",
     count(*) FILTER (WHERE qft.settles AND qft.status = ${financialTransactionStatus.enum.posted})::int AS "postedSettlementCount",
     coalesce(sum(qft."amountMinor") FILTER (WHERE qft.settles), 0)::double precision / 100 AS "comparisonTotal",
@@ -298,6 +300,7 @@ async function loadPurchaseQualityRecords(
       postedSettlementCount: sql<number>`coalesce(quality_settlements."postedSettlementCount", 0)`,
       hasSettlement: sql<boolean>`coalesce(quality_settlements."hasSettlement", false)`,
       comparisonTotal: sql<number>`coalesce(quality_settlements."comparisonTotal", 0)`,
+      brokenAllocation: sql<boolean>`coalesce(quality_settlements.broken,false)`,
       verifiedPostedTotal: sql<number>`coalesce(quality_settlements."verifiedPostedTotal", 0)`,
       partialProofTotal: sql<
         number | null
@@ -339,12 +342,13 @@ async function loadPurchaseQualityRecords(
     settlementMismatch:
       row.settleableUnpricedCount === 0 &&
       row.hasSettlement &&
-      cents(row.comparisonTotal) !== cents(row.settleableTotal) &&
-      !hasExplainedPartialSettlement(
-        row.settleableTotal,
-        row.verifiedPostedTotal,
-        row.comparisonTotal,
-        row.partialProofTotal,
-      ),
+      (row.brokenAllocation ||
+        (cents(row.comparisonTotal) !== cents(row.settleableTotal) &&
+          !hasExplainedPartialSettlement(
+            row.settleableTotal,
+            row.verifiedPostedTotal,
+            row.comparisonTotal,
+            row.partialProofTotal,
+          ))),
   }));
 }
