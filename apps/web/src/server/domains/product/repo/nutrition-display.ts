@@ -6,12 +6,12 @@ import {
   TIER1_NUTRIENTS,
   type FoodSummary,
   type NutrientKey,
-  type NutritionInfo,
 } from "@cubby/usda";
 
 import { productEvidence } from "~/lib/label-nutrition";
 import { usdaFoodSourceOf } from "~/lib/nutrition-provenance";
 import { roundTo } from "~/lib/round-to";
+import { unitMappingsFromFood, usdaServing } from "~/lib/unit-mapping-utils";
 
 const EMPTY_MESSAGE =
   "No nutrition on file — link a USDA food or enter the package label.";
@@ -30,11 +30,7 @@ const nutrientRowLabel = (key: NutrientKey) =>
  */
 export function buildNutritionDisplay(input: {
   labelNutrition: ProductLabelNutrition | null;
-  food:
-    | (Pick<FoodSummary, "fdc_id" | "foodInfo"> & {
-        nutritionInfo: NutritionInfo;
-      })
-    | null;
+  food: FoodSummary | null;
 }): ProductNutritionDisplay {
   const { labelNutrition: label, food } = input;
   const usda = usdaFoodSourceOf(food);
@@ -98,8 +94,10 @@ export function buildNutritionDisplay(input: {
         ];
   });
   if (rows.length > 0) {
+    const serving = food ? usdaServing(unitMappingsFromFood(food)) : null;
     return {
       source: "usda",
+      ...(serving ? { usdaServing: serving } : {}),
       title: "From USDA",
       basis: evidence.basis === "ml" ? "Per 100 mL" : "Per 100 g",
       sourceNote: null,

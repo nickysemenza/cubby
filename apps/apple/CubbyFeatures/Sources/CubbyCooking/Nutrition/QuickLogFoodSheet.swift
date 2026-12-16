@@ -174,7 +174,9 @@ struct QuickLogFoodSheet: View {
     }
 
     private var unitOptions: [String] {
-        if let selectedUsdaUnit { return [selectedUsdaUnit] }
+        if let selectedUsdaUnit {
+            return selectedHit?.usdaServingAmount == nil ? [selectedUsdaUnit] : [selectedUsdaUnit, "serving"]
+        }
         let activeUnit = usesMemberDrafts ? draftUnit(for: selectedPersonID) : amountUnit
         return Self.commonUnits.contains(activeUnit) || activeUnit.isEmpty
             ? Self.commonUnits : [activeUnit] + Self.commonUnits
@@ -307,6 +309,11 @@ struct QuickLogFoodSheet: View {
         }
         let unit = amountUnit.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !unit.isEmpty else { return nil }
+        // USDA snapshots store the resolved mass or volume. Preview and save use the same amount.
+        if unit == "serving", let basis = selectedUsdaUnit, let size = selectedHit?.usdaServingAmount {
+            let resolved = value * size
+            return resolved.isFinite && resolved > 0 ? (resolved, basis) : nil
+        }
         return (value, unit)
     }
 
@@ -710,6 +717,9 @@ struct QuickLogFoodSheet: View {
                             if usesMemberDrafts {
                                 setMemberDraft(personID: selectedPersonID, unit: $0, edited: true)
                             } else {
+                                if selectedHit?.usdaServingAmount != nil, $0 != amountUnit {
+                                    amountValueText = $0 == "serving" ? "1" : "100"
+                                }
                                 amountUnit = $0
                             }
                         }
@@ -725,17 +735,17 @@ struct QuickLogFoodSheet: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: CubbyTokens.Space.xs) {
                     ForEach(
-                        selectedUsdaUnit == nil
+                        selectedUsdaUnit == nil || selectedHit?.usdaServingAmount != nil
                             ? ["50", "100", "150", "200", "1", "2"] : ["50", "100", "150", "200"], id: \.self
                     ) { preset in
                         CubbyButton(
-                            selectedUsdaUnit == nil && ["1", "2"].contains(preset)
+                            ["1", "2"].contains(preset)
                                 ? "\(preset) \(preset == "1" ? "serving" : "servings")" : preset, role: .quiet
                         ) {
                             let unit =
-                                selectedUsdaUnit
-                                ?? ((preset == "1" || preset == "2")
-                                    ? "serving" : catalogNutrition?.ingredientComparison?.unit ?? "g")
+                                (preset == "1" || preset == "2")
+                                ? "serving"
+                                : selectedUsdaUnit ?? catalogNutrition?.ingredientComparison?.unit ?? "g"
                             if usesMemberDrafts {
                                 setMemberDraft(
                                     personID: selectedPersonID, valueText: preset, unit: unit, edited: true)
@@ -758,6 +768,9 @@ struct QuickLogFoodSheet: View {
             if let nutrition = catalogNutrition, !nutrition.facts.isEmpty {
                 Text(nutrition.facts.joined(separator: " · "))
                     .font(.footnote).foregroundStyle(.secondary)
+            }
+            if let value = selectedHit?.usdaServingAmount, let unit = selectedUsdaUnit {
+                LabeledContent("1 USDA serving", value: ValueFormat.amount(unit: unit, value: value))
             }
             nutritionMappingNotice
             Toggle("Rough estimate", isOn: $isEstimate)

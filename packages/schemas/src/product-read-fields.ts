@@ -191,6 +191,14 @@ export const productReadFacts = z.object({
  * label", "From USDA") or, for `none`, the empty-state message.
  */
 export const productNutritionDisplay = z.object({
+  /** Canonical USDA serving, separate from a stored package override. */
+  usdaServing: z
+    .object({
+      value: z.number().positive(),
+      unit: z.union([z.literal("g"), z.literal("ml")]),
+      source: z.string().nullish(),
+    })
+    .optional(),
   source: z.enum(["label", "usda", "none"]),
   title: z.string(),
   /** "Per serving · 44 g" or "Per 100 g"; empty for `none`. */

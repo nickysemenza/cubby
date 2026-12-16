@@ -30,6 +30,7 @@ final class NutritionDiaryModel {
         let title: String
         let subtitle: String?
         let kind: Kind
+        var usdaServingAmount: Double? = nil
 
         var badge: String {
             switch kind {
@@ -762,7 +763,8 @@ final class NutritionDiaryModel {
                         ? "USDA FoodData Central" : subtitleParts.joined(separator: " · "),
                     kind: .usdaFood(
                         fdcID: fdcID, basisUnit: FoodIdentityPresentation.usdaBasisUnit(row.raw),
-                        kcalPer100: kcal, proteinPer100: protein, carbsPer100: carbs, fatPer100: fat)))
+                        kcalPer100: kcal, proteinPer100: protein, carbsPer100: carbs, fatPer100: fat),
+                    usdaServingAmount: FoodIdentityPresentation.usdaServingAmount(row.raw)))
         }
         return results
     }

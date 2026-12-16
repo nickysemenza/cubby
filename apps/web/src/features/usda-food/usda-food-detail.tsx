@@ -11,6 +11,7 @@ import {
   getAllUnitMappingsFromProduct,
   servingBasisUnit,
   unitMappingsFromFood,
+  usdaServing,
 } from "~/lib/unit-mapping-utils";
 import type { IndexedSection } from "~/ui/data-ink/table/indexed-sections";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
@@ -135,14 +136,17 @@ export const USDAFoodDetail: React.FC<{
   ].filter((fact) => fact.value != null && fact.value !== "");
 
   const serving = brandedFoodInfo?.serving;
+  const resolved = usdaServing(mappings);
   const servingFacts: Fact[] = [
     {
       id: "serving-size",
-      label: "Serving size",
-      value:
-        serving?.serving_size && serving.serving_size_unit
-          ? `${serving.serving_size} ${serving.serving_size_unit}`
-          : undefined,
+      label:
+        resolved?.source === "USDA NLEA serving"
+          ? "USDA reference serving (NLEA)"
+          : "Serving size",
+      value: resolved
+        ? `${resolved.value} ${resolved.unit === "ml" ? "mL" : "g"}`
+        : undefined,
     },
     {
       id: "household-serving",

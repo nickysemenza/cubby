@@ -170,6 +170,10 @@ describe("nutrition repair review", () => {
     const food = foodSummary.parse({
       ...makeProduct("Berries", { nutrientsPer100: { "208": 43 } }).food,
       fdc_id: 123456,
+      portionInfoRaw: [
+        { amount: 1, modifier: "cup", gram_weight: 140 },
+        { amount: 1, modifier: "NLEA serving", gram_weight: 120 },
+      ],
       foodInfo: {
         description: "Blackberries, raw",
         data_type: "sr_legacy_food",
@@ -197,6 +201,8 @@ describe("nutrition repair review", () => {
     ).toBe(0);
     const match = (await discoverFoods(ctx.db, [row], lookup)).get(row.rowId)!;
     expect(match.fdcId).toBe(food.fdc_id);
+    expect(match.source).toContain("1 serving = 120 g · USDA reference (NLEA)");
+    expect(match.servingGrams).toBeUndefined();
     await stageNutritionRepair(
       ctx.db,
       { ingredientId: ing.id, products: [{ id: fruit.id, ...match }] },
@@ -212,6 +218,9 @@ describe("nutrition repair review", () => {
       lookup,
     );
     expect(preview.comparisons[0]?.after).toContain("43 kcal");
+    expect(
+      preview.comparisons.find((row) => row.basis === "1 serving")?.after,
+    ).toContain("120 g · 51.6 kcal");
     await expect(
       approveNutritionRepair(
         ctx.db,

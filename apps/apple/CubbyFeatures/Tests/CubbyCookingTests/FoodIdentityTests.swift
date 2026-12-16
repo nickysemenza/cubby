@@ -5,6 +5,17 @@ import Testing
 
 @MainActor
 struct FoodIdentityTests {
+    @Test func onlyCanonicalUsdaServingsDriveQuickLog() {
+        let raw: JSONValue = [
+            "inferredUnitMappings": [
+                ["a": ["unit": "medium", "value": 1], "b": ["unit": "g", "value": 90]],
+                ["a": ["unit": "serving", "value": 1], "b": ["unit": "g", "value": 120]],
+            ]
+        ]
+        #expect(FoodIdentityPresentation.usdaServingAmount(raw) == 120)
+        #expect(FoodIdentityPresentation.usdaServingAmount([:]) == nil)
+    }
+
     @Test func usdaUsesBrandedFoodInfoAndFallsBackToTheOwner() {
         let nameAndOwner: JSONValue = [
             "foodInfo": ["data_type": "branded_food"],
@@ -103,6 +114,17 @@ struct FoodIdentityTests {
                     ["a": ["value": 1, "unit": "each"], "b": ["value": 312, "unit": "g"]]
                 ]
             ]) == nil)
+    }
+
+    @Test func usdaPortionsUseTheSameWeightAsTheServingPicker() throws {
+        let nutrition = CatalogFoodNutrition(
+            source: "USDA", basis: "Per 100 g", facts: [], hasCalories: true,
+            servingWeight: 120, reference: nil, usdaPer100: ["kcal": 50], usdaUnit: "g", usdaServing: 120)
+        let one = try #require(nutrition.preview(quantity: 1, unit: "serving", estimated: false))
+        let grams = try #require(nutrition.preview(quantity: 120, unit: "g", estimated: false))
+        #expect(one[.calories].bounds == MeasuredBounds(60))
+        #expect(one == grams)
+        #expect(nutrition.preview(quantity: 1, unit: "each", estimated: false) == nil)
     }
 
     @Test func labelPortionsScaleTheSameServingForWeightAndCount() throws {

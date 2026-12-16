@@ -410,12 +410,68 @@ fn single_item_whole_each_mapping(product: &WProductInput) -> Option<WUnitMappin
     })
 }
 
-/// All mappings derivable from one USDA food: portions, optional medium→whole
-/// fallback, the (guarded) branded serving edge, and per-nutrient edges.
-fn mappings_from_food_inner(food: &WFoodInput, include_default_whole: bool) -> Vec<WUnitMapping> {
+// A named USDA reference is a fallback. Preserve the original NLEA unit
+// for saved quantities. Never promote a clove, cup, or medium fruit.
+fn food_serving(food: &WFoodInput) -> Option<WUnitMapping> {
+    if let Some(label) = food
+        .serving
+        .as_ref()
+        .and_then(|s| canonical_serving_mapping(food.fdc_id, s))
+    {
+        return Some(label);
+    }
+    let mut grams = None;
+    let mut nlea = false;
+    for p in &food.portions {
+        let Some(name) = p.modifier.as_deref() else {
+            continue;
+        };
+        let name = name
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase();
+        match name.as_str() {
+            "nlea serving" | "nlea servings" => nlea = true,
+            "serving" | "servings" => (),
+            _ => continue,
+        }
+        let value = p.gram_weight / p.amount;
+        if p.amount <= 0.0
+            || !value.is_finite()
+            || value <= 0.0
+            || grams.is_some_and(|old| old != value)
+        {
+            return None;
+        }
+        grams = Some(value);
+    }
+    Some(WUnitMapping {
+        a: amount(1.0, "serving"),
+        b: amount(grams?, "g"),
+        source: Some(
+            if nlea {
+                "USDA NLEA serving"
+            } else {
+                "USDA serving portion"
+            }
+            .to_string(),
+        ),
+        source_metadata: Some(WSourceMetadata::Food {
+            fdc_id: food.fdc_id,
+        }),
+    })
+}
+
+fn food_measures(
+    food: &WFoodInput,
+    include_default_whole: bool,
+    explicit_serving: bool,
+) -> impl Iterator<Item = WUnitMapping> + '_ {
     food.portions
         .iter()
         .map(|p| portion_mapping(p, food.fdc_id))
+        .filter(|m| !mentions_serving(m))
         .chain(
             include_default_whole
                 .then(|| default_whole_from_medium_portion(food))
@@ -424,21 +480,16 @@ fn mappings_from_food_inner(food: &WFoodInput, include_default_whole: bool) -> V
         .chain(
             food.serving
                 .as_ref()
-                .and_then(|s| serving_mapping(food.fdc_id, s)),
+                .and_then(|s| serving_mapping(food.fdc_id, s))
+                .filter(|m| !mentions_serving(m)),
         )
-        .chain(
-            food.serving
-                .as_ref()
-                .and_then(|s| canonical_serving_mapping(food.fdc_id, s)),
-        )
-        .chain(nutrition_mappings(food))
-        .collect()
+        .chain((!explicit_serving).then(|| food_serving(food)).flatten())
 }
 
-/// All mappings derivable from one USDA food: portions, the (guarded) branded
-/// serving edge, and per-nutrient edges — in that order, matching the TS port.
 pub fn mappings_from_food(food: &WFoodInput) -> Vec<WUnitMapping> {
-    mappings_from_food_inner(food, true)
+    food_measures(food, true, false)
+        .chain(nutrition_mappings(food))
+        .collect()
 }
 
 /// The synthetic `1 each = $price` costing edge. Price lives on the scalar
@@ -473,19 +524,10 @@ pub fn product_mappings(product: &WProductInput) -> Vec<WUnitMapping> {
         .iter()
         .cloned()
         .chain(single_item_whole_each_mapping(product))
-        .chain(
-            product
-                .food
-                .as_ref()
-                .map(|food| {
-                    let mut mappings = mappings_from_food_inner(food, include_default_whole);
-                    if explicit_serving {
-                        mappings.retain(|mapping| !mentions_serving(mapping));
-                    }
-                    mappings
-                })
-                .unwrap_or_default(),
-        )
+        .chain(product.food.iter().flat_map(|food| {
+            food_measures(food, include_default_whole, explicit_serving)
+                .chain(nutrition_mappings(food))
+        }))
         .chain(price_mapping(product.price, &product.id))
         .collect()
 }
@@ -578,28 +620,14 @@ pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> Produc
 
     let mut usda = Vec::new();
     if let Some(food) = product.food.as_ref() {
-        for p in &food.portions {
-            shared.push(portion_mapping(p, food.fdc_id).to_pair());
-        }
-        if !has_stored_whole && let Some(whole_fallback) = default_whole_from_medium_portion(food) {
-            shared.push(whole_fallback.to_pair());
-        }
-        if let Some(serving) = food
-            .serving
-            .as_ref()
-            .and_then(|s| serving_mapping(food.fdc_id, s))
-            && (!mentions_serving(&serving) || !product.unit_mappings.iter().any(mentions_serving))
-        {
-            shared.push(serving.to_pair());
-        }
-        if !product.unit_mappings.iter().any(mentions_serving)
-            && let Some(serving) = food
-                .serving
-                .as_ref()
-                .and_then(|s| canonical_serving_mapping(food.fdc_id, s))
-        {
-            shared.push(serving.to_pair());
-        }
+        shared.extend(
+            food_measures(
+                food,
+                !has_stored_whole,
+                product.unit_mappings.iter().any(mentions_serving),
+            )
+            .map(|m| m.to_pair()),
+        );
         usda.extend(nutrition_mappings(food).map(|m| m.to_pair()));
     }
 
@@ -925,6 +953,53 @@ mod tests {
     }
 
     #[test]
+    fn reference_servings_agree_in_product_and_costing_graphs() {
+        let mut product = promix_product("");
+        product.food = Some(food_with_portions(vec![
+            portion("medium", 90.0),
+            portion("NLEA serving", 120.0),
+        ]));
+        let mappings = product_mappings(&product);
+        for unit in ["serving", "NLEA serving"] {
+            assert_eq!(
+                convert(&mappings, Measure::new(unit, 1.0), MeasureKind::Weight)
+                    .unwrap()
+                    .value(),
+                120.0
+            );
+        }
+        let graph = make_graph(&product_non_price_mapping_pairs(&product).shared);
+        assert_eq!(
+            convert_measure_with_graph(&Measure::new("serving", 0.5), MeasureKind::Weight, &graph)
+                .unwrap()
+                .value(),
+            60.0
+        );
+        product
+            .food
+            .as_mut()
+            .unwrap()
+            .portions
+            .push(portion("serving", 130.0));
+        assert!(!product_mappings(&product).iter().any(mentions_serving));
+        assert!(food_serving(&food_with_portions(vec![portion("clove", 3.0)])).is_none());
+        let mut branded = promix_product("1 serving");
+        branded
+            .food
+            .as_mut()
+            .unwrap()
+            .portions
+            .push(portion("NLEA serving", 120.0));
+        assert_eq!(
+            food_serving(branded.food.as_ref().unwrap())
+                .unwrap()
+                .b
+                .value,
+            44.3
+        );
+    }
+
+    #[test]
     fn explicit_serving_wins_over_usda_size() {
         let mut product = promix_product("1 serving");
         product.unit_mappings.push(WUnitMapping {
@@ -977,18 +1052,18 @@ mod tests {
         assert!((price.value() - 79.98).abs() < 0.005);
     }
 
-    /// The empty-household-word branch: a bare count with no trailing noun ("2")
-    /// parses to `2 ⟨whole⟩` with an empty name, so the relabel has no household
-    /// word to use and falls back to the generic "serving" unit (never the
-    /// price-bearing "whole").
+    // "2" with no noun must not introduce a second serving weight or price path.
     #[test]
     fn bare_count_serving_with_no_word_falls_back_to_serving() {
         let mappings = product_mappings(&promix_product("2"));
-        let serving = mappings
-            .iter()
-            .find(|m| m.source.as_deref() == Some("USDA FDC serving"))
-            .expect("serving mapping present");
-        assert_eq!(serving.b.unit, "serving");
+        assert_eq!(mappings.iter().filter(|m| mentions_serving(m)).count(), 1);
+        assert_eq!(
+            convert(&mappings, Measure::new("serving", 1.0), MeasureKind::Weight)
+                .unwrap()
+                .value(),
+            44.3
+        );
+        assert!(convert(&mappings, Measure::new("serving", 1.0), MeasureKind::Money).is_none());
     }
 
     #[test]
