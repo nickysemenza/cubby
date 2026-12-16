@@ -816,24 +816,30 @@ async function sourceCauses(
   return descriptorsFromIdentities(source, identities, input);
 }
 
-async function readSourceCauseCounts(
+async function readCauseCounts(
   db: Database,
-  source: WorkSource,
+  sources: readonly WorkSource[],
   input: CauseInput,
   read: CauseRead,
   filters: CauseFilters,
-): Promise<CauseCounts | null> {
-  const scope = causeScope(input, read);
-  const prepared = await prepareCause(db, source, {
-    ...scope,
+): Promise<(CauseCounts | null)[]> {
+  const scope = {
+    ...causeScope(input, read),
     summarize: true,
-  });
-  if (!prepared) return null;
+  };
+  const prepared = await boundedAll(sources, (source) =>
+    prepareCause(db, source, scope),
+  );
+  if (prepared.every((candidate) => candidate === null)) return prepared;
+  const counts = prepared.map((candidate) =>
+    candidate ? countSourceCauses(candidate, filters) : sql`NULL`,
+  );
   const result = await getDb(db).execute(
-    sql`WITH ${membersCte} SELECT ${countSourceCauses(prepared, filters)} AS counts`,
+    sql`WITH ${membersCte} SELECT jsonb_build_array(${sql.join(counts, sql`, `)}) AS counts`,
     "objects",
   );
-  return z.object({ counts: causeStats }).parse(result[0]).counts;
+  return z.object({ counts: z.array(causeStats.nullable()) }).parse(result[0])
+    .counts;
 }
 
 type WorkCoverage = WorkCauseQueueOutput["coverage"];
@@ -977,38 +983,48 @@ async function readCauseSummary(
   );
   const causes: CountedCause[] = [];
   const incompleteSources: NonNullable<WorkCoverage["incompleteSources"]> = [];
-  for (const source of ordered) {
+  const readBatch = async (batch: readonly WorkSource[]) => {
+    let results: (CauseCounts | null)[];
     try {
-      const result = await readSourceCauseCounts(
-        db,
-        source,
-        input,
-        read,
-        filters,
-      );
+      results = await readCauseCounts(db, batch, input, read, filters);
+    } catch (error) {
+      if (!(error instanceof Error) || !workReadFailure(error)) throw error;
+      for (const source of batch) {
+        const partials = source.listCauses
+          ? [timeoutCause(source, undefined, input, "time_budget")]
+          : descriptorsFromIdentities(
+              source,
+              [source.causeIdentity],
+              input,
+            ).map((descriptor) =>
+              timeoutCause(source, descriptor, input, "time_budget"),
+            );
+        causes.push(...partials);
+      }
+      return;
+    }
+    for (const [index, source] of batch.entries()) {
       await acceptSourceCauses(
         db,
         composition,
-        result,
+        results[index] ?? null,
         source,
         input,
         read,
         causes,
         incompleteSources,
       );
-    } catch (error) {
-      if (!(error instanceof Error) || !workReadFailure(error)) throw error;
-      const partials = source.listCauses
-        ? [timeoutCause(source, undefined, input, "time_budget")]
-        : descriptorsFromIdentities(source, [source.causeIdentity], input).map(
-            (descriptor) =>
-              timeoutCause(source, descriptor, input, "time_budget"),
-          );
-      for (const partial of partials) {
-        if (!causes.some((cause) => cause.key === partial.key))
-          causes.push(partial);
-      }
     }
+  };
+  // Legacy preparation may use a savepoint on a transaction-bound caller.
+  // The declarative sources plan one bounded statement instead of one per domain.
+  const setBased = ordered.filter((source) => source.setBased);
+  const batchSize = 8;
+  for (let start = 0; start < setBased.length; start += batchSize) {
+    await readBatch(setBased.slice(start, start + batchSize));
+  }
+  for (const source of ordered) {
+    if (!source.setBased) await readBatch([source]);
   }
   const incompleteProjectIds = await composition
     .incompleteProjectIds?.()
