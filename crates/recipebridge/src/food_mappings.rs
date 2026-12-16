@@ -477,17 +477,15 @@ pub fn product_mappings(product: &WProductInput) -> Vec<WUnitMapping> {
             product
                 .food
                 .as_ref()
-                .map(|food| mappings_from_food_inner(food, include_default_whole))
+                .map(|food| {
+                    let mut mappings = mappings_from_food_inner(food, include_default_whole);
+                    if explicit_serving {
+                        mappings.retain(|mapping| !mentions_serving(mapping));
+                    }
+                    mappings
+                })
                 .unwrap_or_default(),
         )
-        .filter(|mapping| {
-            !explicit_serving
-                || !mentions_serving(mapping)
-                || !matches!(
-                    mapping.source.as_deref(),
-                    Some("USDA FDC serving" | "USDA label serving")
-                )
-        })
         .chain(price_mapping(product.price, &product.id))
         .collect()
 }
