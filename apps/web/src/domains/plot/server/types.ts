@@ -10,23 +10,6 @@ import type { AuthenticatedOperationContext } from "~/server/operation-runtime/o
 
 import type { TimeSpine } from "./spine";
 
-const PLOT_PALETTE_TOKENS = [
-  "var(--chart-1)",
-  "var(--chart-2)",
-  "var(--chart-3)",
-  "var(--chart-4)",
-  "var(--chart-5)",
-  "var(--chart-6)",
-  "var(--chart-7)",
-] as const;
-
-export function paletteTokenAt(index: number): string {
-  return PLOT_PALETTE_TOKENS[
-    ((index % PLOT_PALETTE_TOKENS.length) + PLOT_PALETTE_TOKENS.length) %
-      PLOT_PALETTE_TOKENS.length
-  ]!;
-}
-
 export interface PlotSourceContext {
   operationContext: AuthenticatedOperationContext;
   dateFrom: string;
@@ -40,11 +23,57 @@ export interface PlotSourceContext {
   requestId: string;
   descriptor: PlotMetricDescriptor;
   seriesIndex: number;
+  queryCache: Map<string, Promise<unknown>>;
 }
 
 export interface PlotSourceResult {
   series: PlotSeriesOut[];
   warnings: string[];
+}
+
+export type PlotSourceRunner = (
+  ctx: PlotSourceContext,
+) => Promise<PlotSourceResult>;
+
+export function memoizePlotQuery<T>(
+  ctx: PlotSourceContext,
+  key: string,
+  load: () => Promise<T>,
+): Promise<T> {
+  const cached = ctx.queryCache.get(key);
+  if (cached) return cached as Promise<T>;
+  const pending = Promise.resolve().then(load);
+  ctx.queryCache.set(key, pending);
+  return pending;
+}
+
+export function plotSeries(
+  ctx: PlotSourceContext,
+  fields: Pick<PlotSeriesOut, "values" | "total" | "count"> &
+    Partial<PlotSeriesOut>,
+): PlotSeriesOut {
+  const d = ctx.descriptor;
+  return {
+    id: ctx.requestId,
+    requestId: ctx.requestId,
+    metric: d.id,
+    label: d.label,
+    unit: d.unit,
+    missingPolicy: d.missingPolicy,
+    aggregation: d.defaultAggregation,
+    role: "named",
+    rank: ctx.seriesIndex,
+    additive: d.additive,
+    countNoun: d.countNoun,
+    semanticTone: null,
+    breakdownKey: null,
+    breakdownLabel: null,
+    emoji: null,
+    compareValues: null,
+    compareTotal: null,
+    drill: null,
+    ...fields,
+  };
 }
 
 export function sumNumbers(values: readonly (number | null)[]): number {

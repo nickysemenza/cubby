@@ -7,6 +7,7 @@ import {
   type PlotQueryInput,
   type PlotQueryOutput,
   type PlotSeriesOut,
+  type PlotSourceId,
 } from "@cubby/schemas/plot";
 
 import { archiveMember } from "~/domains/health/server/repo/archive";
@@ -18,11 +19,16 @@ import {
   runCoachingPlotSource,
   type LoadCoachingOverview,
 } from "./sources/coaching";
-import { runEntityPlotSource } from "./sources/entity";
+import { runEntityPlotSource } from "./sources/entity-measures";
 import { runExpensePlotSource } from "./sources/expense";
 import { runHealthPlotSource } from "./sources/health";
+import { runShipmentPlotSource } from "./sources/shipment";
 import { buildTimeSpine, computeCompareRange } from "./spine";
-import type { PlotSourceContext, PlotSourceResult } from "./types";
+import type {
+  PlotSourceContext,
+  PlotSourceResult,
+  PlotSourceRunner,
+} from "./types";
 
 async function runWithConcurrency<T, R>(
   items: readonly T[],
@@ -44,20 +50,6 @@ async function runWithConcurrency<T, R>(
   );
   await Promise.all(workers);
   return results;
-}
-
-function dispatchSource(
-  ctx: PlotSourceContext,
-  loadCoachingOverview: LoadCoachingOverview,
-): Promise<PlotSourceResult> {
-  const metric = ctx.request.metric;
-  if (metric.startsWith("spending_")) return runExpensePlotSource(ctx);
-  if (metric.startsWith("coaching_")) {
-    return runCoachingPlotSource(ctx, loadCoachingOverview);
-  }
-  if (metric.startsWith("health_")) return runHealthPlotSource(ctx);
-  if (metric.startsWith("ai_")) return runAiPlotSource(ctx);
-  return runEntityPlotSource(ctx);
 }
 
 function isAuthRefusal(error: unknown): boolean {
@@ -111,6 +103,7 @@ function findFirstPopulatedBucketIndex(
   series: readonly PlotSeriesOut[],
 ): number | null {
   for (let i = 0; i < bucketCount; i++) {
+    // Rollups can contain activity outside the displayed groups.
     for (const s of series) {
       const v = s.values[i];
       if (v === null || v === undefined || !Number.isFinite(v)) continue;
@@ -198,6 +191,15 @@ export async function executePlotQuery(
       : null;
 
   const warnings: string[] = [];
+  const queryCache = new Map<string, Promise<unknown>>();
+  const sources: Record<PlotSourceId, PlotSourceRunner> = {
+    entity: runEntityPlotSource,
+    expense: runExpensePlotSource,
+    shipment: runShipmentPlotSource,
+    health: runHealthPlotSource,
+    coaching: (ctx) => runCoachingPlotSource(ctx, deps.loadCoachingOverview),
+    ai: runAiPlotSource,
+  };
 
   const concurrency = context.actorContext.channel === "mcp" ? 1 : 2;
   let firstAuthError: unknown = null;
@@ -248,30 +250,40 @@ export async function executePlotQuery(
         }
       }
 
+      const compareUnsupported =
+        input.compare !== "none" && !descriptor.supportsCompare;
+      const compareWarnings = compareUnsupported
+        ? [`Metric ${req.metric} does not support compare=${input.compare}.`]
+        : [];
       const sourceCtx: PlotSourceContext = {
         operationContext: context,
         dateFrom: effectiveDateFrom,
         dateTo: effectiveDateTo,
         granularity: input.granularity,
-        compare: input.compare,
-        compareRange,
+        compare: compareUnsupported ? "none" : input.compare,
+        compareRange: compareUnsupported ? null : compareRange,
         spine,
-        compareSpine,
+        compareSpine: compareUnsupported ? null : compareSpine,
         request: req,
         requestId: req.seriesKey ?? `s${idx}`,
         descriptor,
         seriesIndex: idx,
+        queryCache,
       };
       try {
-        const res = await dispatchSource(sourceCtx, deps.loadCoachingOverview);
+        const res = await sources[descriptor.source](sourceCtx);
         succeededCount += 1;
-        return res;
+        return {
+          series: res.series,
+          warnings: [...compareWarnings, ...res.warnings],
+        };
       } catch (error) {
         if (isAuthRefusal(error)) {
           firstAuthError ??= error;
           return {
             series: [],
             warnings: [
+              ...compareWarnings,
               `Access denied for ${descriptor.label}: ${error instanceof Error ? error.message : "Health access required."}`,
             ],
           };

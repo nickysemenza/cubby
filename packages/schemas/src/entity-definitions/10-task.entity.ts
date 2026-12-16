@@ -1775,6 +1775,27 @@ export const { definition, readSchemas } = defineEntityModel({
       repository: "~/domains/task/server/repo/repository",
     },
   },
+  analytics: {
+    measures: [
+      {
+        id: "completed",
+        label: "Tasks completed",
+        shortLabel: "Tasks done",
+        domain: "household",
+        description:
+          "Completed tasks over time, optionally grouped by project.",
+        dateField: "completedOn",
+        value: "count",
+        defaultChart: "bar",
+        countNoun: ["task", "tasks"],
+        dimensions: [
+          { groupBy: "project", field: "projectId", filterId: "projectId" },
+        ],
+        filters: [{ key: "project", filterId: "projectId" }],
+        supportsCompare: true,
+      },
+    ],
+  },
 });
 
 export default defineEntity(

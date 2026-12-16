@@ -949,6 +949,22 @@ Rules:
         repository: "~/domains/meal/server/repo/repository",
       },
     },
+    analytics: {
+      measures: [
+        {
+          id: "count",
+          label: "Meals logged",
+          shortLabel: "Meals",
+          domain: "kitchen",
+          description: "Planned and cooked meals per bucket.",
+          dateField: "date",
+          value: "count",
+          defaultChart: "bar",
+          countNoun: ["meal", "meals"],
+          supportsCompare: true,
+        },
+      ],
+    },
   },
   mealReadSchemas,
 );

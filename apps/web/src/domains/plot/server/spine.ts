@@ -12,6 +12,8 @@ import {
   shiftPlainDate,
 } from "~/lib/household-date";
 
+import { round2 } from "./types";
+
 const MAX_BUCKETS: Record<PlotGranularity, number> = {
   day: 1826,
   week: 520,
@@ -168,6 +170,42 @@ export function buildTimeSpine(
     truncated,
     effectiveDateFrom,
     effectiveDateTo,
+  };
+}
+
+/** Aggregate populated days, keeping gaps and weighting the period by days. */
+export function bucketDaily(
+  dayMap: ReadonlyMap<string, number | null>,
+  spine: TimeSpine,
+  granularity: PlotGranularity,
+  mode: "avg" | "sum",
+  clamp = { dateFrom: spine.effectiveDateFrom, dateTo: spine.effectiveDateTo },
+): { values: (number | null)[]; sampleCount: number; total: number | null } {
+  const sums = Array<number>(spine.buckets.length).fill(0);
+  const counts = Array<number>(spine.buckets.length).fill(0);
+  let sampleCount = 0;
+  let periodSum = 0;
+  for (const [day, value] of dayMap) {
+    if (
+      day < clamp.dateFrom ||
+      day > clamp.dateTo ||
+      value === null ||
+      !Number.isFinite(value)
+    )
+      continue;
+    const index = spine.indexByKey.get(bucketKeyForDate(day, granularity));
+    if (index === undefined) continue;
+    sums[index]! += value;
+    counts[index]! += 1;
+    sampleCount++;
+    periodSum += value;
+  }
+  const aggregate = (sum: number, count: number) =>
+    count === 0 ? null : round2(mode === "avg" ? sum / count : sum);
+  return {
+    values: sums.map((sum, index) => aggregate(sum, counts[index]!)),
+    sampleCount,
+    total: aggregate(periodSum, sampleCount),
   };
 }
 

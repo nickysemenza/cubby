@@ -462,6 +462,22 @@ export const { definition, readSchemas } = defineEntityModel({
       repository: "~/domains/garden/server/repo/repository",
     },
   },
+  analytics: {
+    measures: [
+      {
+        id: "count",
+        label: "Garden log entries",
+        shortLabel: "Garden logs",
+        domain: "garden",
+        description: "Garden entries, harvests, and observations per bucket.",
+        dateField: "observedOn",
+        value: "count",
+        defaultChart: "bar",
+        countNoun: ["entry", "entries"],
+        supportsCompare: true,
+      },
+    ],
+  },
 });
 
 export default defineEntity(

@@ -21,6 +21,7 @@ import { buildFieldModelSchemas } from "./definition/field-model-schema";
 import { buildPresentationSchemas } from "./definition/presentation-schema";
 import { buildCapabilitiesSchemas } from "./definition/capabilities-schema";
 import { buildStorageFilterSchemas } from "./definition/storage-filter-schema";
+import { buildAnalyticsSchemas } from "./definition/analytics-schema";
 
 const buildMetadataSchemas = () => {
   const p = createSchemaPrimitives();
@@ -45,6 +46,7 @@ const buildMetadataSchemas = () => {
     entityTableStorageMetadataSchema,
     entityExtensionsMetadataSchema,
   } = buildStorageFilterSchemas(p);
+  const { entityAnalyticsMetadataSchema } = buildAnalyticsSchemas(p);
 
   const entityDeclarationMetadataSchema = z
     .strictObject({
@@ -103,6 +105,9 @@ const buildMetadataSchemas = () => {
           };
         }),
       capabilities: entityCapabilitiesMetadataSchema,
+      analytics: entityAnalyticsMetadataSchema
+        .optional()
+        .default({ measures: [] }),
       extensions: entityExtensionsMetadataSchema,
     })
     .transform(({ extensions, ...declaration }, ctx) => {

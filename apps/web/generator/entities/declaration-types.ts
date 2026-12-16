@@ -446,6 +446,8 @@ export type CompiledEntity = Readonly<{
   searchInputs: EntityDeclarationMetadata["search"]["inputs"];
   /** `capabilities.classificationPolicies`; validated cross-entity. */
   classificationPolicies: EntityDeclarationMetadata["capabilities"]["classificationPolicies"];
+  /** `analytics.measures`: entity-declared time-series measures compiled via `readGroupedQuery`. */
+  analytics: EntityDeclarationMetadata["analytics"];
 }>;
 
 export type { EntityArtifacts } from "../artifacts.ts";

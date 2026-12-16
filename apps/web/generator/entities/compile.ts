@@ -2908,6 +2908,7 @@ export const compileEntity = (
     searchKeywords: compileSearchKeywords(declaration, fieldModel, context),
     searchInputs: declaration.search.inputs,
     classificationPolicies: declaration.capabilities.classificationPolicies,
+    analytics: declaration.analytics,
   };
   if (hasGenericListOperation(compiled)) {
     if (!(readSchemas.list instanceof z.ZodObject))

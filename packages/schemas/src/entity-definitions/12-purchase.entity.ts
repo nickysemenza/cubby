@@ -2166,6 +2166,27 @@ export const { definition, readSchemas } = defineEntityModel({
       repository: "~/domains/purchase/server/repo/purchase.repository",
     },
   },
+  analytics: {
+    measures: [
+      {
+        id: "count",
+        label: "Purchases & orders",
+        shortLabel: "Purchases",
+        domain: "shipments",
+        description:
+          "Recorded purchases/orders over time, optionally grouped by vendor.",
+        dateField: "date",
+        value: "count",
+        defaultChart: "bar",
+        countNoun: ["purchase", "purchases"],
+        dimensions: [
+          { groupBy: "vendor", field: "vendorId", filterId: "vendorId" },
+        ],
+        filters: [{ key: "vendor", filterId: "vendorId" }],
+        supportsCompare: true,
+      },
+    ],
+  },
 });
 
 export default defineEntity(

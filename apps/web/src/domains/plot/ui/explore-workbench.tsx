@@ -17,9 +17,7 @@ import { useMemo, useState } from "react";
 import { z } from "zod";
 
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
-import { CHART_PALETTE_VARS } from "~/lib/chart-theme";
-import { householdDaysAgo, householdLocalDate } from "~/lib/household-date";
-import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
+import { resolvePlotSeriesStyle, useChartTokens } from "~/lib/chart-theme";
 import { Picker } from "~/ui/forms/picker";
 import { AddIcon } from "~/ui/icons/add.gen";
 import { CheckIcon } from "~/ui/icons/check.gen";
@@ -43,21 +41,27 @@ import {
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
-import { SunroomSheet } from "~/ui/surfaces/sunroom";
 
+import { AnalyticsRangeControls, QueryErrorSheet } from "./analytics-chrome";
 import type { ExploreSearch } from "./explore-search";
 import { PlotCanvas } from "./plot-canvas";
 import {
-  ALL_TIME_LOOKBACK_DAYS,
+  PlotEvidenceInspector,
+  usePlotEvidence,
+} from "./plot-evidence-inspector";
+import {
   ALL_TIME_SEARCH_VALUE,
   formatHumanDateRange,
   plotUnitLabel,
 } from "./plot-format";
 import { PLOT_DOMAIN_ICONS, PLOT_METRIC_ICONS } from "./plot-icons";
+import { shareLayoutUnavailableReason } from "./plot-layout";
 import type { PlotTrendlineMode } from "./plot-trendline";
+import { useAnalyticsWindow } from "./use-analytics-window";
 
-const DOMAIN_LABELS: Record<PlotDomain | "all", string> = {
-  all: "All",
+const MAX_SERIES = 6;
+
+const DOMAIN_LABELS: Record<PlotDomain, string> = {
   finance: "Finance",
   health: "Health",
   coaching: "Coaching",
@@ -67,15 +71,6 @@ const DOMAIN_LABELS: Record<PlotDomain | "all", string> = {
   garden: "Garden",
   system: "System",
 };
-
-const RANGE_PRESETS = [
-  { id: "30d", label: "30D", days: 30 },
-  { id: "90d", label: "90D", days: 90 },
-  { id: "180d", label: "6M", days: 180 },
-  { id: "ytd", label: "YTD", days: 0 },
-  { id: "365d", label: "1Y", days: 365 },
-  { id: "all", label: "All", days: 0 },
-] as const;
 
 const LAYOUT_OPTIONS: ReadonlyArray<{ id: PlotLayoutMode; label: string }> = [
   { id: "auto", label: "Auto" },
@@ -108,19 +103,30 @@ const GROUP_BY_LABELS: Record<PlotGroupBy, string> = {
   aiTransport: "Transport",
 };
 
+const DEFAULT_SERIES: PlotSeriesRequest[] = [
+  { metric: "expense.spending_net", groupBy: "spendingCategory", topN: 7 },
+];
+
 function parseSeriesParam(raw: string | undefined): PlotSeriesRequest[] | null {
   if (!raw) return null;
   try {
-    const parsed = JSON.parse(raw);
     const res = z
       .array(plotSeriesRequestSchema)
       .min(1)
-      .max(6)
-      .safeParse(parsed);
+      .max(MAX_SERIES)
+      .safeParse(JSON.parse(raw));
     return res.success ? res.data : null;
   } catch {
+    // SILENT: a hand-edited or stale `?series=` falls back to the preset.
     return null;
   }
+}
+
+/** A metric whose only meaningful reading is per part (sleep stages). */
+function defaultGroupBy(metric: PlotMetricDescriptor): PlotGroupBy | undefined {
+  return metric.supportedGroupBys.includes("sleepStage")
+    ? "sleepStage"
+    : undefined;
 }
 
 export function ExploreWorkbench({
@@ -130,16 +136,16 @@ export function ExploreWorkbench({
   search: ExploreSearch;
   onSearchChange: (next: ExploreSearch) => void;
 }) {
-  const [domainFilter, setDomainFilter] = useState<PlotDomain | "all">("all");
-  const [metricPickerOpen, setMetricPickerOpen] = useState(false);
-  const [metricSearch, setMetricSearch] = useState("");
+  const tokens = useChartTokens();
+  const evidence = usePlotEvidence();
 
   const catalogQuery = useQuery(plot.catalog.queryOptions(undefined));
   const metrics = useMemo(
     () => catalogQuery.data?.metrics ?? [],
     [catalogQuery.data?.metrics],
   );
-  const presets = catalogQuery.data?.presets ?? PLOT_PRESETS;
+  const presets: readonly PlotPreset[] =
+    catalogQuery.data?.presets ?? PLOT_PRESETS;
   const metricById = useMemo(
     () =>
       new Map<PlotMetricId, PlotMetricDescriptor>(
@@ -155,12 +161,20 @@ export function ExploreWorkbench({
     [presets, search.preset, search.series],
   );
 
-  const today = householdLocalDate();
-  const isAllTime = search.from === ALL_TIME_SEARCH_VALUE;
-  const dateTo = search.to ?? today;
-  const dateFrom = isAllTime
-    ? householdDaysAgo(ALL_TIME_LOOKBACK_DAYS)
-    : (search.from ?? householdDaysAgo((activePreset?.defaultDays ?? 365) - 1));
+  const analyticsWindow = useAnalyticsWindow({
+    value: { from: search.from, to: search.to },
+    onChange: (next) =>
+      onSearchChange({
+        ...search,
+        from: next.from,
+        to: next.to,
+        compare: next.from === ALL_TIME_SEARCH_VALUE ? "none" : search.compare,
+      }),
+    defaultRange: "1y",
+    fallbackDays: activePreset?.defaultDays,
+  });
+  const { isAllTime, dateFrom, dateTo } = analyticsWindow;
+
   const granularity: PlotGranularity =
     search.granularity ?? activePreset?.granularity ?? "month";
   const compare: PlotCompareMode = isAllTime
@@ -171,15 +185,17 @@ export function ExploreWorkbench({
   const trendline: PlotTrendlineMode =
     search.trendline ?? (layout === "lanes" ? "rolling" : "none");
 
-  const series: PlotSeriesRequest[] = useMemo(() => {
-    const fromUrl = parseSeriesParam(search.series);
-    if (fromUrl) return fromUrl;
-    if (activePreset) return [...activePreset.series];
-    return [{ metric: "spending_net", groupBy: "spendingCategory", topN: 7 }];
-  }, [activePreset, search.series]);
+  const series: PlotSeriesRequest[] = useMemo(
+    () =>
+      parseSeriesParam(search.series) ??
+      (activePreset
+        ? activePreset.series.map((s) => ({ ...s }))
+        : DEFAULT_SERIES),
+    [activePreset, search.series],
+  );
 
-  const queryInput = useMemo(
-    () => ({
+  const plotQuery = useQuery({
+    ...plot.query.queryOptions({
       dateFrom,
       dateTo,
       granularity,
@@ -187,11 +203,6 @@ export function ExploreWorkbench({
       trimLeadingEmpty: isAllTime || undefined,
       series,
     }),
-    [compare, dateFrom, dateTo, granularity, isAllTime, series],
-  );
-
-  const plotQuery = useQuery({
-    ...plot.query.queryOptions(queryInput),
     placeholderData: (prev) => prev,
   });
 
@@ -200,10 +211,11 @@ export function ExploreWorkbench({
   const displayedDateTo = plotQuery.data?.dateTo ?? dateTo;
 
   const applyPreset = (preset: PlotPreset) => {
+    evidence.close();
     onSearchChange({
       preset: preset.id,
-      from: householdDaysAgo(preset.defaultDays - 1),
-      to: today,
+      from: undefined,
+      to: undefined,
       granularity: preset.granularity,
       compare: preset.compare,
       layout: preset.layout,
@@ -213,11 +225,12 @@ export function ExploreWorkbench({
   };
 
   const updateSeries = (nextSeries: PlotSeriesRequest[]) => {
+    evidence.close();
     onSearchChange({
       ...search,
       preset: undefined,
-      from: dateFrom,
-      to: dateTo,
+      from: analyticsWindow.storedFrom,
+      to: search.to,
       granularity,
       compare,
       layout,
@@ -230,15 +243,15 @@ export function ExploreWorkbench({
     [series],
   );
 
-  const colorTokenByMetric = useMemo(() => {
+  /** Chip swatch: the first drawn series for that metric, styled by role/rank. */
+  const swatchByMetric = useMemo(() => {
     const map = new Map<PlotMetricId, string>();
     for (const s of plotQuery.data?.series ?? []) {
-      if (!map.has(s.metric) && s.colorToken) {
-        map.set(s.metric, s.colorToken);
-      }
+      if (s.role === "rollup" || map.has(s.metric)) continue;
+      map.set(s.metric, resolvePlotSeriesStyle(s, tokens).color);
     }
     return map;
-  }, [plotQuery.data?.series]);
+  }, [plotQuery.data?.series, tokens]);
 
   const toggleMetric = (metric: PlotMetricDescriptor) => {
     const existingIdx = series.findIndex((s) => s.metric === metric.id);
@@ -247,12 +260,11 @@ export function ExploreWorkbench({
       updateSeries(series.filter((_, i) => i !== existingIdx));
       return;
     }
-    if (series.length >= 6) return;
-    const next: PlotSeriesRequest = {
-      metric: metric.id,
-      groupBy: metric.id === "health_sleep_stages" ? "sleepStage" : undefined,
-    };
-    updateSeries([...series, next]);
+    if (series.length >= MAX_SERIES) return;
+    updateSeries([
+      ...series,
+      { metric: metric.id, groupBy: defaultGroupBy(metric) },
+    ]);
   };
 
   const removeSeriesAt = (idx: number) => {
@@ -274,398 +286,69 @@ export function ExploreWorkbench({
     );
   };
 
-  const filteredPresets = useMemo(
-    () =>
-      domainFilter === "all"
-        ? presets
-        : presets.filter((p) => p.domain === domainFilter),
-    [domainFilter, presets],
-  );
+  /** Donut needs additive parts of one measure; disabled (with reason) otherwise. */
+  const donutReason = useMemo(() => {
+    if (plotQuery.data)
+      return shareLayoutUnavailableReason(plotQuery.data.series);
+    if (series.length !== 1)
+      return "Shares need a single measure split into parts";
+    const desc = metricById.get(series[0]!.metric);
+    return desc && !desc.additive
+      ? "These values do not add up to a whole (averages or percentiles)"
+      : null;
+  }, [metricById, plotQuery.data, series]);
 
-  const metricsByDomain = useMemo(() => {
-    const q = metricSearch.trim().toLowerCase();
-    const map = new Map<PlotDomain, PlotMetricDescriptor[]>();
-    for (const m of metrics) {
-      if (q) {
-        const haystack =
-          `${m.label} ${m.shortLabel} ${DOMAIN_LABELS[m.domain]} ${plotUnitLabel(m.unit)}`.toLowerCase();
-        if (!haystack.includes(q)) continue;
-      }
-      const list = map.get(m.domain) ?? [];
-      list.push(m);
-      map.set(m.domain, list);
-    }
-    return [...map.entries()];
-  }, [metricSearch, metrics]);
+  const title =
+    !search.series && activePreset
+      ? activePreset.title
+      : series
+          .map((s) => metricById.get(s.metric)?.shortLabel ?? s.metric)
+          .join(" · ");
 
   return (
-    <Stack gap="md">
-      {/* Preset gallery strip */}
-      <SunroomSheet className="p-4">
-        <Stack gap="sm">
-          <Row justify="between" align="center" className="flex-wrap gap-2">
-            <Row gap="xs" className="flex-wrap">
-              {(Object.keys(DOMAIN_LABELS) as Array<PlotDomain | "all">).map(
-                (domain) => (
-                  <button
-                    key={domain}
-                    type="button"
-                    onClick={() => setDomainFilter(domain)}
-                    className={cn(
-                      "rounded-full px-2.5 py-1 text-xs font-medium transition-colors",
-                      domainFilter === domain
-                        ? "bg-foreground text-background"
-                        : "bg-well text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {DOMAIN_LABELS[domain]}
-                  </button>
-                ),
-              )}
-            </Row>
-            <span className="text-xs text-muted-foreground">
-              {filteredPresets.length} presets · URL-shareable
-            </span>
-          </Row>
-
-          <div className="flex gap-2 overflow-x-auto pb-1">
-            {filteredPresets.map((preset) => {
-              const isSelected =
-                activePreset?.id === preset.id && !search.series;
-              const DomainIcon = PLOT_DOMAIN_ICONS[preset.domain];
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => applyPreset(preset)}
-                  className={cn(
-                    "shrink-0 rounded-sheet border px-3 py-2 text-left transition-colors",
-                    isSelected
-                      ? "border-foreground/30 bg-well text-foreground-strong"
-                      : "border-hairline bg-card text-foreground hover:bg-well/60",
-                  )}
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-semibold">
-                    <DomainIcon
-                      className="size-3.5 shrink-0 text-muted-foreground"
-                      aria-hidden
-                    />
-                    <span>{preset.title}</span>
-                  </div>
-                  <div className="mt-0.5 max-w-[220px] truncate text-2xs text-muted-foreground">
-                    {preset.subtitle}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </Stack>
-      </SunroomSheet>
-
-      {/* Query builder toolbar */}
-      <SunroomSheet className="p-4">
-        <Stack gap="sm">
-          {/* Active series chips + floating metric picker popover */}
+    <PlotEvidenceInspector
+      selection={evidence.selection}
+      onClose={evidence.close}
+    >
+      <Stack gap="md">
+        {/* Quiet Ledger rail: one hairline strip directly on Canvas */}
+        <div className="flex flex-col gap-2 border-b border-border pb-3">
           <Row gap="xs" align="center" className="flex-wrap">
-            {series.map((s, idx) => {
-              const desc = metricById.get(s.metric);
-              const MetricIcon = PLOT_METRIC_ICONS[s.metric];
-              const supportedGroups = desc?.supportedGroupBys ?? [];
-              const chipKey = `${s.seriesKey ?? `${s.metric}:${s.groupBy ?? "total"}`}:${idx}`;
-              const swatchColor =
-                colorTokenByMetric.get(s.metric) ??
-                CHART_PALETTE_VARS[idx % CHART_PALETTE_VARS.length];
-              const groupLabel = s.groupBy
-                ? `by ${GROUP_BY_LABELS[s.groupBy]}`
-                : "Total";
-              return (
-                <div
-                  key={chipKey}
-                  className="inline-flex h-7 items-center gap-1.5 rounded-control border border-hairline bg-well ps-2 pe-1.5 text-xs"
-                >
-                  <span
-                    className="size-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: swatchColor }}
-                    aria-hidden
-                  />
-                  <MetricIcon
-                    className="size-3.5 shrink-0 text-muted-foreground"
-                    aria-hidden
-                  />
-                  <span className="font-medium text-foreground-strong">
-                    {desc?.shortLabel ?? s.metric}
-                  </span>
-                  {supportedGroups.length > 0 ? (
-                    <DropdownMenu>
-                      <DropdownMenuTrigger
-                        aria-label={`Group ${desc?.shortLabel ?? s.metric}`}
-                        className="inline-flex h-5 items-center gap-0.5 rounded-chip border border-hairline bg-sheet px-1.5 text-2xs font-medium text-muted-foreground transition-colors hover:border-hairline-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                      >
-                        <span>{groupLabel}</span>
-                        <ChevronDownIcon className="size-2.5" aria-hidden />
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start">
-                        <DropdownMenuItem
-                          onClick={() => setGroupByAt(idx, null)}
-                          className="justify-between"
-                        >
-                          <span>Total</span>
-                          {!s.groupBy ? (
-                            <CheckIcon
-                              className="size-3.5 text-link"
-                              weight="bold"
-                              aria-hidden
-                            />
-                          ) : null}
-                        </DropdownMenuItem>
-                        {supportedGroups.map((g) => (
-                          <DropdownMenuItem
-                            key={g}
-                            onClick={() => setGroupByAt(idx, g)}
-                            className="justify-between"
-                          >
-                            <span>by {GROUP_BY_LABELS[g]}</span>
-                            {s.groupBy === g ? (
-                              <CheckIcon
-                                className="size-3.5 text-link"
-                                weight="bold"
-                                aria-hidden
-                              />
-                            ) : null}
-                          </DropdownMenuItem>
-                        ))}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  ) : null}
-                  {series.length > 1 ? (
-                    <button
-                      type="button"
-                      onClick={() => removeSeriesAt(idx)}
-                      aria-label={`Remove ${desc?.shortLabel ?? s.metric}`}
-                      className="inline-flex size-4.5 items-center justify-center rounded-chip text-muted-foreground transition-colors hover:bg-sheet hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                    >
-                      <CloseIcon className="size-3" aria-hidden />
-                    </button>
-                  ) : null}
-                </div>
-              );
-            })}
-
-            <Popover
-              open={metricPickerOpen}
-              onOpenChange={(next) => {
-                setMetricPickerOpen(next);
-                if (!next) setMetricSearch("");
-              }}
-            >
-              <PopoverTrigger
-                render={
-                  <Button
-                    size="sm"
-                    variant={metricPickerOpen ? "outline" : "secondary"}
-                    className={cn(
-                      "gap-1",
-                      metricPickerOpen &&
-                        "border-link bg-link-surface text-link",
-                    )}
-                  />
+            <PresetPicker
+              presets={presets}
+              activePresetId={!search.series ? activePreset?.id : undefined}
+              onApply={applyPreset}
+            />
+            <span className="h-4 w-px bg-border" aria-hidden />
+            {series.map((s, idx) => (
+              <MetricChip
+                key={s.seriesKey ?? `${s.metric}:${s.groupBy ?? "total"}`}
+                request={s}
+                desc={metricById.get(s.metric)}
+                swatch={
+                  swatchByMetric.get(s.metric) ??
+                  tokens.palette[idx % tokens.palette.length] ??
+                  tokens.foreground
                 }
-              >
-                <AddIcon className="size-3.5" aria-hidden />
-                <span>Add metric</span>
-              </PopoverTrigger>
-              <PopoverContent
-                align="start"
-                sideOffset={6}
-                className="w-[min(calc(100vw-2rem),56rem)] gap-0 overflow-hidden p-0"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-canvas px-3 py-2">
-                  <div className="relative min-w-0 flex-1 sm:max-w-80">
-                    <SearchIcon
-                      className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-                      aria-hidden
-                    />
-                    <Input
-                      value={metricSearch}
-                      onChange={(e) => setMetricSearch(e.target.value)}
-                      placeholder="Filter metrics (protein, sleep, spend…)"
-                      aria-label="Filter metrics"
-                      className="h-7 ps-8 text-xs"
-                    />
-                  </div>
-                  <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                    {series.length} of 6 selected
-                  </span>
-                </div>
-
-                <div className="max-h-[min(60vh,28rem)] overflow-y-auto p-3">
-                  {metricsByDomain.length === 0 ? (
-                    <div className="py-6 text-center text-xs text-muted-foreground">
-                      No metrics match “{metricSearch.trim()}”.
-                    </div>
-                  ) : (
-                    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                      {metricsByDomain.map(([domain, list]) => {
-                        const DomainIcon = PLOT_DOMAIN_ICONS[domain];
-                        return (
-                          <div key={domain}>
-                            <div className="mb-1.5 flex items-center gap-1.5 text-2xs font-semibold tracking-wide text-muted-foreground uppercase">
-                              <DomainIcon
-                                className="size-3.5 shrink-0"
-                                aria-hidden
-                              />
-                              <span>{DOMAIN_LABELS[domain]}</span>
-                            </div>
-                            <div className="flex flex-col gap-0.5">
-                              {list.map((m) => {
-                                const MetricIcon = PLOT_METRIC_ICONS[m.id];
-                                const isSelected = activeMetricIds.has(m.id);
-                                const isDisabled =
-                                  (!isSelected && series.length >= 6) ||
-                                  (isSelected && series.length <= 1);
-                                return (
-                                  <button
-                                    key={m.id}
-                                    type="button"
-                                    aria-pressed={isSelected}
-                                    disabled={isDisabled}
-                                    onClick={() => toggleMetric(m)}
-                                    className={cn(
-                                      "flex w-full items-center justify-between gap-2 rounded-control px-2 py-1.5 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45",
-                                      isSelected
-                                        ? "bg-link-surface text-foreground-strong"
-                                        : "text-foreground hover:bg-well",
-                                    )}
-                                  >
-                                    <span className="flex min-w-0 items-center gap-2">
-                                      <MetricIcon
-                                        className={cn(
-                                          "size-4 shrink-0",
-                                          isSelected
-                                            ? "text-link"
-                                            : "text-muted-foreground",
-                                        )}
-                                        weight={isSelected ? "fill" : "regular"}
-                                        aria-hidden
-                                      />
-                                      <span className="truncate font-medium">
-                                        {m.label}
-                                      </span>
-                                    </span>
-                                    <span className="inline-flex shrink-0 items-center gap-1.5">
-                                      <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                                        {plotUnitLabel(m.unit)}
-                                      </span>
-                                      {isSelected ? (
-                                        <CheckIcon
-                                          className="size-3.5 text-link"
-                                          weight="bold"
-                                          aria-hidden
-                                        />
-                                      ) : null}
-                                    </span>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex items-center justify-between border-t border-border bg-canvas px-3 py-1.5 text-2xs text-muted-foreground">
-                  <span>Click any metric to toggle · stays open</span>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 px-2 text-2xs"
-                    onClick={() => setMetricPickerOpen(false)}
-                  >
-                    Done
-                  </Button>
-                </div>
-              </PopoverContent>
-            </Popover>
+                removable={series.length > 1}
+                onGroupBy={(g) => setGroupByAt(idx, g)}
+                onRemove={() => removeSeriesAt(idx)}
+              />
+            ))}
+            <MeasurePicker
+              metrics={metrics}
+              activeMetricIds={activeMetricIds}
+              selectedCount={series.length}
+              onToggle={toggleMetric}
+            />
           </Row>
 
-          {/* Window, granularity, compare, layout controls */}
-          <Row
-            justify="between"
-            align="center"
-            className="flex-wrap gap-3 pt-1"
-          >
-            <Row gap="xs" align="center" className="flex-wrap">
-              <Picker
-                mode="segmented"
-                compact
-                label="Explore date range"
-                value={
-                  isAllTime && dateTo === today
-                    ? "all"
-                    : dateTo === today
-                      ? (RANGE_PRESETS.find((r) => {
-                          if (r.id === "all") return false;
-                          const targetFrom =
-                            r.id === "ytd"
-                              ? `${today.slice(0, 4)}-01-01`
-                              : householdDaysAgo(r.days - 1);
-                          return dateFrom === targetFrom;
-                        })?.id ?? "")
-                      : ""
-                }
-                onValueChange={(id) => {
-                  const preset = RANGE_PRESETS.find((r) => r.id === id);
-                  if (!preset) return;
-                  if (preset.id === "all") {
-                    onSearchChange({
-                      ...search,
-                      from: ALL_TIME_SEARCH_VALUE,
-                      to: undefined,
-                      compare: "none",
-                    });
-                    return;
-                  }
-                  const targetFrom =
-                    preset.id === "ytd"
-                      ? `${today.slice(0, 4)}-01-01`
-                      : householdDaysAgo(preset.days - 1);
-                  onSearchChange({
-                    ...search,
-                    from: targetFrom,
-                    to: today,
-                  });
-                }}
-                options={RANGE_PRESETS.map((r) => ({
-                  value: r.id,
-                  label: r.label,
-                }))}
-              />
-
-              <Row gap="xs" align="center" className="flex-wrap">
-                <div className="w-[176px] sm:w-[152px]">
-                  <DatePickerInput
-                    value={displayedDateFrom}
-                    onChange={(val) =>
-                      val && onSearchChange({ ...search, from: val })
-                    }
-                    placeholder="From"
-                  />
-                </div>
-                <span className="text-xs text-muted-foreground">→</span>
-                <div className="w-[176px] sm:w-[152px]">
-                  <DatePickerInput
-                    value={dateTo}
-                    onChange={(val) =>
-                      val && onSearchChange({ ...search, to: val })
-                    }
-                    placeholder="To"
-                  />
-                </div>
-              </Row>
-            </Row>
-
+          <Row justify="between" align="center" className="flex-wrap gap-2">
+            <AnalyticsRangeControls
+              analyticsWindow={analyticsWindow}
+              label="Explore date range"
+              showDates
+            />
             <Row gap="xs" align="center" className="flex-wrap">
               <Picker
                 mode="segmented"
@@ -685,13 +368,16 @@ export function ExploreWorkbench({
                   { value: "month", label: "Month" },
                 ]}
               />
-
-              <div className="w-[164px] sm:w-[144px]">
+              <div className="w-[164px] sm:w-[136px]">
                 <Picker
                   mode="choose"
                   options={COMPARE_OPTIONS.map((c) => ({
                     value: c.id,
                     label: c.label,
+                    disabledReason:
+                      isAllTime && c.id !== "none"
+                        ? "All time has no prior period"
+                        : undefined,
                   }))}
                   value={compare}
                   onValueChange={(val) =>
@@ -703,13 +389,16 @@ export function ExploreWorkbench({
                   label="Comparison period"
                 />
               </div>
-
-              <div className="w-[164px] sm:w-[144px]">
+              <div className="w-[164px] sm:w-[136px]">
                 <Picker
                   mode="choose"
                   options={LAYOUT_OPTIONS.map((opt) => ({
                     value: opt.id,
                     label: opt.label,
+                    disabledReason:
+                      opt.id === "donut"
+                        ? (donutReason ?? undefined)
+                        : undefined,
                   }))}
                   value={layout}
                   onValueChange={(val) =>
@@ -723,59 +412,433 @@ export function ExploreWorkbench({
               </div>
             </Row>
           </Row>
-        </Stack>
-      </SunroomSheet>
+        </div>
 
-      {/* Main plot canvas */}
-      {plotQuery.isLoading && !plotQuery.data ? (
-        <Skeleton className="h-[400px] w-full rounded-sheet" />
-      ) : plotQuery.error ? (
-        <SunroomSheet className="p-6 text-sm text-destructive">
-          Failed to run plot query: {plotQuery.error.message}
-        </SunroomSheet>
-      ) : plotQuery.data ? (
-        <Stack gap="sm">
-          {plotQuery.data.warnings.length > 0 ? (
-            <Row gap="xs" className="flex-wrap">
-              {plotQuery.data.warnings.map((w) => (
-                <Badge key={w} variant="secondary">
-                  {w}
-                </Badge>
-              ))}
-            </Row>
-          ) : null}
-          <PlotCanvas
-            data={plotQuery.data}
-            layout={layout}
-            trendline={trendline}
-            onTrendlineChange={(next) =>
-              onSearchChange({
-                ...search,
-                trendline: next,
-              })
-            }
-            title={
-              !search.series && activePreset
-                ? activePreset.title
-                : series
-                    .map(
-                      (s) => metricById.get(s.metric)?.shortLabel ?? s.metric,
-                    )
-                    .join(" · ")
-            }
-            subtitle={`${formatHumanDateRange(displayedDateFrom, displayedDateTo)} · ${granularity} buckets${
-              plotQuery.data.compareRange
-                ? ` · vs ${formatHumanDateRange(plotQuery.data.compareRange.dateFrom, plotQuery.data.compareRange.dateTo)}`
-                : ""
-            }`}
-            height={380}
-            showNetLine={series.some(
-              (s) => s.metric === "spending_net" && s.groupBy,
-            )}
-            csvFilename={`cubby-explore-${displayedDateFrom}-${displayedDateTo}.csv`}
-          />
-        </Stack>
+        {plotQuery.isLoading && !plotQuery.data ? (
+          <Skeleton className="h-[400px] w-full rounded-sheet" />
+        ) : plotQuery.error ? (
+          <QueryErrorSheet label="this plot" error={plotQuery.error} />
+        ) : plotQuery.data ? (
+          <Stack gap="sm">
+            {plotQuery.data.warnings.length > 0 ? (
+              <Row gap="xs" className="flex-wrap">
+                {plotQuery.data.warnings.map((w) => (
+                  <Badge key={w} variant="secondary">
+                    {w}
+                  </Badge>
+                ))}
+              </Row>
+            ) : null}
+            <PlotCanvas
+              data={plotQuery.data}
+              layout={layout}
+              trendline={trendline}
+              onTrendlineChange={(next) =>
+                onSearchChange({ ...search, trendline: next })
+              }
+              title={title}
+              subtitle={`${formatHumanDateRange(displayedDateFrom, displayedDateTo)} · ${granularity} buckets${
+                plotQuery.data.compareRange
+                  ? ` · vs ${formatHumanDateRange(plotQuery.data.compareRange.dateFrom, plotQuery.data.compareRange.dateTo)}`
+                  : ""
+              }`}
+              height={380}
+              showNetLine={series.some(
+                (s) =>
+                  Boolean(s.groupBy) &&
+                  metricById.get(s.metric)?.unit === "currency_cents",
+              )}
+              onInspect={(target) =>
+                plotQuery.data && evidence.inspect(target, plotQuery.data)
+              }
+              csvFilename={`cubby-explore-${displayedDateFrom}-${displayedDateTo}.csv`}
+            />
+          </Stack>
+        ) : null}
+      </Stack>
+    </PlotEvidenceInspector>
+  );
+}
+
+function PresetPicker({
+  presets,
+  activePresetId,
+  onApply,
+}: {
+  presets: readonly PlotPreset[];
+  activePresetId: string | undefined;
+  onApply: (preset: PlotPreset) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [domain, setDomain] = useState<PlotDomain | "all">("all");
+  const domains = useMemo(
+    () => [...new Set(presets.map((p) => p.domain))],
+    [presets],
+  );
+  const visible =
+    domain === "all" ? presets : presets.filter((p) => p.domain === domain);
+  const active = presets.find((p) => p.id === activePresetId);
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={<Button size="sm" variant="outline" className="gap-1" />}
+      >
+        <span className="max-w-[16rem] truncate">
+          {active ? active.title : "Presets"}
+        </span>
+        <ChevronDownIcon className="size-3" aria-hidden />
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        sideOffset={6}
+        className="w-[min(calc(100vw-2rem),26rem)] gap-0 overflow-hidden p-0"
+      >
+        <fieldset
+          aria-label="Preset domain"
+          className="flex flex-wrap gap-1 border-b border-border px-3 py-2"
+        >
+          {(["all", ...domains] as const).map((d) => (
+            <button
+              key={d}
+              type="button"
+              aria-pressed={domain === d}
+              onClick={() => setDomain(d)}
+              className={cn(
+                "rounded-chip px-2 py-0.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                domain === d
+                  ? "bg-foreground-strong text-background"
+                  : "bg-well text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {d === "all" ? "All" : DOMAIN_LABELS[d]}
+            </button>
+          ))}
+        </fieldset>
+        <ul className="max-h-[min(60vh,24rem)] overflow-y-auto p-1">
+          {visible.map((preset) => {
+            const DomainIcon = PLOT_DOMAIN_ICONS[preset.domain];
+            const selected = preset.id === activePresetId;
+            return (
+              <li key={preset.id}>
+                <button
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => {
+                    onApply(preset);
+                    setOpen(false);
+                  }}
+                  className={cn(
+                    "flex w-full items-start gap-2 rounded-control px-2 py-1.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                    selected ? "bg-well" : "hover:bg-well",
+                  )}
+                >
+                  <DomainIcon
+                    className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                    aria-hidden
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-xs font-medium text-foreground-strong">
+                      {preset.title}
+                    </span>
+                    <span className="block truncate text-2xs text-muted-foreground">
+                      {preset.subtitle}
+                    </span>
+                  </span>
+                  {selected ? (
+                    <CheckIcon
+                      className="mt-0.5 size-3.5 shrink-0 text-link"
+                      weight="bold"
+                      aria-hidden
+                    />
+                  ) : null}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function MetricChip({
+  request,
+  desc,
+  swatch,
+  removable,
+  onGroupBy,
+  onRemove,
+}: {
+  request: PlotSeriesRequest;
+  desc: PlotMetricDescriptor | undefined;
+  swatch: string;
+  removable: boolean;
+  onGroupBy: (groupBy: PlotGroupBy | null) => void;
+  onRemove: () => void;
+}) {
+  const MetricIcon = PLOT_METRIC_ICONS[request.metric];
+  const supportedGroups = desc?.supportedGroupBys ?? [];
+  const name = desc?.shortLabel ?? request.metric;
+  return (
+    <div className="inline-flex h-7 items-center gap-1.5 rounded-chip border border-hairline bg-sheet ps-2 pe-1 text-xs">
+      <span
+        className="size-2 shrink-0 rounded-full"
+        style={{ backgroundColor: swatch }}
+        aria-hidden
+      />
+      <MetricIcon
+        className="size-3.5 shrink-0 text-muted-foreground"
+        aria-hidden
+      />
+      <span className="font-medium text-foreground-strong">{name}</span>
+      {supportedGroups.length > 0 ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            aria-label={`Group ${name}`}
+            className="inline-flex h-5 items-center gap-0.5 rounded-chip px-1 text-2xs font-medium text-muted-foreground transition-colors hover:bg-well hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          >
+            <span>
+              {request.groupBy
+                ? `by ${GROUP_BY_LABELS[request.groupBy]}`
+                : "Total"}
+            </span>
+            <ChevronDownIcon className="size-2.5" aria-hidden />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start">
+            <DropdownMenuItem
+              onClick={() => onGroupBy(null)}
+              className="justify-between"
+            >
+              <span>Total</span>
+              {!request.groupBy ? (
+                <CheckIcon
+                  className="size-3.5 text-link"
+                  weight="bold"
+                  aria-hidden
+                />
+              ) : null}
+            </DropdownMenuItem>
+            {supportedGroups.map((g) => (
+              <DropdownMenuItem
+                key={g}
+                onClick={() => onGroupBy(g)}
+                className="justify-between"
+              >
+                <span>by {GROUP_BY_LABELS[g]}</span>
+                {request.groupBy === g ? (
+                  <CheckIcon
+                    className="size-3.5 text-link"
+                    weight="bold"
+                    aria-hidden
+                  />
+                ) : null}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
       ) : null}
-    </Stack>
+      {removable ? (
+        <button
+          type="button"
+          onClick={onRemove}
+          aria-label={`Remove ${name}`}
+          className="inline-flex size-5 items-center justify-center rounded-chip text-muted-foreground transition-colors hover:bg-well hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          <CloseIcon className="size-3" aria-hidden />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/** `+ Measure`: searchable roster split into entity measures and domain providers. */
+function MeasurePicker({
+  metrics,
+  activeMetricIds,
+  selectedCount,
+  onToggle,
+}: {
+  metrics: readonly PlotMetricDescriptor[];
+  activeMetricIds: ReadonlySet<PlotMetricId>;
+  selectedCount: number;
+  onToggle: (metric: PlotMetricDescriptor) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+
+  const sections = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const matches = metrics.filter(
+      (m) =>
+        !q ||
+        `${m.label} ${m.shortLabel} ${DOMAIN_LABELS[m.domain]} ${plotUnitLabel(m.unit)}`
+          .toLowerCase()
+          .includes(q),
+    );
+    const byDomain = (list: readonly PlotMetricDescriptor[]) => {
+      const map = new Map<PlotDomain, PlotMetricDescriptor[]>();
+      for (const m of list) {
+        const bucket = map.get(m.domain) ?? [];
+        bucket.push(m);
+        map.set(m.domain, bucket);
+      }
+      return [...map.entries()];
+    };
+    return [
+      {
+        id: "providers",
+        title: "Domain providers",
+        hint: "Money, health, coaching, shipments, and AI usage",
+        groups: byDomain(matches.filter((m) => m.source !== "entity")),
+      },
+      {
+        id: "entity",
+        title: "Entity measures",
+        hint: "Counts declared on records",
+        groups: byDomain(matches.filter((m) => m.source === "entity")),
+      },
+    ].filter((section) => section.groups.length > 0);
+  }, [metrics, query]);
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) setQuery("");
+      }}
+    >
+      <PopoverTrigger
+        render={<Button size="sm" variant="ghost" className="gap-1" />}
+      >
+        <AddIcon className="size-3.5" aria-hidden />
+        <span>Measure</span>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        sideOffset={6}
+        className="w-[min(calc(100vw-2rem),48rem)] gap-0 overflow-hidden p-0"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
+          <div className="relative min-w-0 flex-1 sm:max-w-80">
+            <SearchIcon
+              className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+              aria-hidden
+            />
+            <Input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Find a measure (protein, sleep, spend…)"
+              aria-label="Find a measure"
+              className="h-7 ps-8 text-xs"
+            />
+          </div>
+          <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+            {selectedCount} of {MAX_SERIES} selected
+          </span>
+        </div>
+
+        <div className="max-h-[min(60vh,28rem)] space-y-4 overflow-y-auto p-3">
+          {sections.length === 0 ? (
+            <p className="py-6 text-center text-xs text-muted-foreground">
+              No measures match “{query.trim()}”.
+            </p>
+          ) : (
+            sections.map((section) => (
+              <section key={section.id} aria-label={section.title}>
+                <div className="mb-2 flex items-baseline gap-2 border-b border-border pb-1">
+                  <h3 className="text-xs font-semibold text-foreground-strong">
+                    {section.title}
+                  </h3>
+                  <span className="text-2xs text-muted-foreground">
+                    {section.hint}
+                  </span>
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  {section.groups.map(([domain, list]) => {
+                    const DomainIcon = PLOT_DOMAIN_ICONS[domain];
+                    return (
+                      <div key={domain}>
+                        <div className="mb-1 flex items-center gap-1.5 text-2xs font-medium text-muted-foreground">
+                          <DomainIcon
+                            className="size-3.5 shrink-0"
+                            aria-hidden
+                          />
+                          <span>{DOMAIN_LABELS[domain]}</span>
+                        </div>
+                        <div className="flex flex-col gap-0.5">
+                          {list.map((m) => (
+                            <MeasureOption
+                              key={m.id}
+                              metric={m}
+                              selected={activeMetricIds.has(m.id)}
+                              selectedCount={selectedCount}
+                              onToggle={onToggle}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            ))
+          )}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function MeasureOption({
+  metric,
+  selected,
+  selectedCount,
+  onToggle,
+}: {
+  metric: PlotMetricDescriptor;
+  selected: boolean;
+  selectedCount: number;
+  onToggle: (metric: PlotMetricDescriptor) => void;
+}) {
+  const MetricIcon = PLOT_METRIC_ICONS[metric.id];
+  const disabled =
+    (!selected && selectedCount >= MAX_SERIES) ||
+    (selected && selectedCount <= 1);
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      disabled={disabled}
+      title={metric.description}
+      onClick={() => onToggle(metric)}
+      className={cn(
+        "flex w-full items-center justify-between gap-2 rounded-control px-2 py-1.5 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45",
+        selected
+          ? "bg-link-surface text-foreground-strong"
+          : "text-foreground hover:bg-well",
+      )}
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        <MetricIcon
+          className={cn(
+            "size-4 shrink-0",
+            selected ? "text-link" : "text-muted-foreground",
+          )}
+          weight={selected ? "fill" : "regular"}
+          aria-hidden
+        />
+        <span className="truncate font-medium">{metric.label}</span>
+      </span>
+      <span className="inline-flex shrink-0 items-center gap-1.5">
+        <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+          {plotUnitLabel(metric.unit)}
+        </span>
+        {selected ? (
+          <CheckIcon className="size-3.5 text-link" weight="bold" aria-hidden />
+        ) : null}
+      </span>
+    </button>
   );
 }

@@ -1,22 +1,23 @@
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
+import type { PlotGranularity, PlotSeriesRequest } from "@cubby/schemas/plot";
 import { useQuery } from "@tanstack/react-query";
 import { useId, useMemo, useState } from "react";
 
 import {
+  AnalyticsRangeControls,
   AnalyticsToolbar,
   QueryErrorSheet,
 } from "~/domains/plot/ui/analytics-chrome";
 import { PlotCanvas } from "~/domains/plot/ui/plot-canvas";
 import {
-  ALL_TIME_LOOKBACK_DAYS,
-  ALL_TIME_SEARCH_VALUE,
   buildExploreSearch,
   formatHoursMinutes,
   formatPlotValue,
 } from "~/domains/plot/ui/plot-format";
+import { formatSeriesSampleCount } from "~/domains/plot/ui/plot-layout";
+import { useAnalyticsWindow } from "~/domains/plot/ui/use-analytics-window";
 import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
-import { householdDaysAgo, householdLocalDate } from "~/lib/household-date";
 import { KeyNumbers, type KeyNumber } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
 import { HeartRateVariabilityIcon } from "~/ui/icons/heart-rate-variability.gen";
@@ -27,14 +28,10 @@ import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
 
-const WINDOWS = [
-  { id: "14d", label: "14D", days: 14, granularity: "day" as const },
-  { id: "30d", label: "30D", days: 30, granularity: "day" as const },
-  { id: "60d", label: "60D", days: 60, granularity: "day" as const },
-  { id: "90d", label: "90D", days: 90, granularity: "day" as const },
-  { id: "365d", label: "1Y", days: 365, granularity: "week" as const },
-  { id: "all", label: "All", days: 0, granularity: "week" as const },
-] as const;
+/** Nightly bars up to a quarter; weekly averages beyond. */
+function healthGranularity(spanDays: number): PlotGranularity {
+  return spanDays <= 92 ? "day" : "week";
+}
 
 export function HealthSleepTrends({
   member: externalMember,
@@ -46,8 +43,11 @@ export function HealthSleepTrends({
   const [internalMember, setInternalMember] = useState<
     LedgerPartyShortcode | undefined
   >();
-  const [windowId, setWindowId] =
-    useState<(typeof WINDOWS)[number]["id"]>("30d");
+  const analyticsWindow = useAnalyticsWindow({
+    defaultRange: "30d",
+    granularityFor: healthGranularity,
+  });
+  const { dateFrom, dateTo, isAllTime, granularity } = analyticsWindow;
   const syncGroupId = useId();
 
   const member = hideMemberPicker ? externalMember : internalMember;
@@ -55,71 +55,58 @@ export function HealthSleepTrends({
     ...health.status.queryOptions({ member }),
     enabled: !hideMemberPicker,
   });
-  const activeWindow = WINDOWS.find((w) => w.id === windowId) ?? WINDOWS[1];
-  const isAllTime = activeWindow.id === "all";
-  const dateTo = householdLocalDate();
-  const dateFrom = isAllTime
-    ? householdDaysAgo(ALL_TIME_LOOKBACK_DAYS)
-    : householdDaysAgo(activeWindow.days - 1);
+  const memberFilters = member ? { member } : undefined;
+  const laneSeries: PlotSeriesRequest[] = useMemo(() => {
+    const filters = member ? { member } : undefined;
+    return [
+      { metric: "health.sleep_duration", filters },
+      { metric: "health.steps", filters },
+      { metric: "health.resting_hr", filters },
+      { metric: "health.hrv", filters },
+    ];
+  }, [member]);
 
   const sleepStagesQuery = useQuery(
     plot.query.queryOptions({
       dateFrom,
       dateTo,
-      granularity: activeWindow.granularity,
+      granularity,
       compare: "none",
       trimLeadingEmpty: isAllTime || undefined,
       series: [
         {
-          metric: "health_sleep_stages",
+          metric: "health.sleep_stages",
           groupBy: "sleepStage",
-          filters: member ? { member } : undefined,
+          filters: memberFilters,
         },
       ],
     }),
   );
 
-  // Query `health_sleep_duration` for the KPI average + sleep hero reference line,
+  // Query `health.sleep_duration` for the KPI average + sleep hero reference line,
   // but render only non-sleep metrics in the synced wellness lanes below.
   const lanesQuery = useQuery(
     plot.query.queryOptions({
       dateFrom,
       dateTo,
-      granularity: activeWindow.granularity,
+      granularity,
       compare: "none",
       trimLeadingEmpty: isAllTime || undefined,
-      series: [
-        {
-          metric: "health_sleep_duration",
-          filters: member ? { member } : undefined,
-        },
-        {
-          metric: "health_steps",
-          filters: member ? { member } : undefined,
-        },
-        {
-          metric: "health_resting_hr",
-          filters: member ? { member } : undefined,
-        },
-        {
-          metric: "health_hrv",
-          filters: member ? { member } : undefined,
-        },
-      ],
+      series: laneSeries,
     }),
   );
 
   const sleepDurationSeries = lanesQuery.data?.series.find(
-    (s) => s.metric === "health_sleep_duration",
+    (s) => s.metric === "health.sleep_duration",
   );
   const stepsSeries = lanesQuery.data?.series.find(
-    (s) => s.metric === "health_steps",
+    (s) => s.metric === "health.steps",
   );
   const rhrSeries = lanesQuery.data?.series.find(
-    (s) => s.metric === "health_resting_hr",
+    (s) => s.metric === "health.resting_hr",
   );
   const hrvSeries = lanesQuery.data?.series.find(
-    (s) => s.metric === "health_hrv",
+    (s) => s.metric === "health.hrv",
   );
 
   const nonSleepLanesData = useMemo(() => {
@@ -127,7 +114,7 @@ export function HealthSleepTrends({
     return {
       ...lanesQuery.data,
       series: lanesQuery.data.series.filter(
-        (s) => s.metric !== "health_sleep_duration",
+        (s) => s.metric !== "health.sleep_duration",
       ),
     };
   }, [lanesQuery.data]);
@@ -139,7 +126,10 @@ export function HealthSleepTrends({
         label: "Avg sleep",
         icon: SleepIcon,
         value: formatPlotValue(sleepDurationSeries?.total, "hours"),
-        context: `${sleepDurationSeries?.count ?? 0} nights recorded`,
+        context: `${formatSeriesSampleCount(
+          sleepDurationSeries ?? { countNoun: ["night", "nights"] },
+          sleepDurationSeries?.count ?? 0,
+        )} recorded`,
       },
       {
         id: "avg-steps",
@@ -166,16 +156,17 @@ export function HealthSleepTrends({
     [hrvSeries, rhrSeries, sleepDurationSeries, stepsSeries],
   );
 
+  // Explore opens on the same health lanes, member, and window shown here.
   const exploreSearch = useMemo(
     () =>
       buildExploreSearch({
-        preset: "health-weight-calories-sleep-spend",
-        from: isAllTime ? ALL_TIME_SEARCH_VALUE : dateFrom,
-        to: dateTo,
-        granularity: activeWindow.granularity,
+        from: analyticsWindow.storedFrom,
+        to: isAllTime ? undefined : dateTo,
+        granularity,
         layout: "lanes",
+        series: laneSeries,
       }),
-    [activeWindow.granularity, dateFrom, dateTo, isAllTime],
+    [analyticsWindow.storedFrom, dateTo, granularity, isAllTime, laneSeries],
   );
 
   const sleepAverageLine =
@@ -205,15 +196,9 @@ export function HealthSleepTrends({
           />
         ) : null}
 
-        <Picker
-          mode="segmented"
-          compact
+        <AnalyticsRangeControls
+          analyticsWindow={analyticsWindow}
           label="Health window"
-          value={windowId}
-          onValueChange={(val) =>
-            val && setWindowId(val as (typeof WINDOWS)[number]["id"])
-          }
-          options={WINDOWS.map((w) => ({ value: w.id, label: w.label }))}
         />
       </AnalyticsToolbar>
 
@@ -235,7 +220,7 @@ export function HealthSleepTrends({
           layout="breakdown"
           title="Sleep duration & stages"
           subtitle={
-            activeWindow.granularity === "week"
+            granularity === "week"
               ? "Weekly average stages · awake time shown below zero"
               : "Nightly stages · awake time shown below zero"
           }

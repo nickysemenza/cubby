@@ -1,22 +1,20 @@
 import { COST_TYPE_LABELS, type CostType } from "@cubby/schemas/expense-fields";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
-import type { PlotSeriesOut } from "@cubby/schemas/plot";
+import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
+import type {
+  PlotDrillFilter,
+  PlotDrillTarget,
+  PlotMetricId,
+} from "@cubby/schemas/plot";
 import type { ExpenseFilters } from "@cubby/schemas/project";
 import { and, eq, isNotNull, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
+import { executeExpenseDerivedBatch } from "~/domains/expense/server/repo/expense-derived-read";
+import { expenseAllocationScopeConditionSql } from "~/domains/expense/server/repo/expense-project-allocation";
 import {
-  executeExpenseDerivedBatch,
-  expenseSelectionForWhere,
-} from "~/domains/expense/server/repo/expense-derived-read";
-import {
-  expenseAllocationScopeConditionSql,
-  type ExpenseAllocationProjectScope,
-} from "~/domains/expense/server/repo/expense-project-allocation";
-import {
-  analyticsFilters,
-  expenseAllocationScope,
-  expenseScaffold,
+  prepareExpenseDerivedRead,
+  type PreparedExpenseDerivedRead,
 } from "~/domains/expense/server/repo/lookup";
 import {
   rootSpendingCategoryBucketFilter,
@@ -43,40 +41,32 @@ import {
 import { recordEmojiByCode } from "~/server/entity-kernel/repo/entity-emoji";
 
 import {
-  DIRECT_PARENT_BUCKET,
-  reconcileTopNCategories,
-  UNATTRIBUTED_VENDOR_BUCKET,
-  type CategoryBucketInput,
-} from "../money-reconcile";
-import { bucketKeyForDate, pairCompareValues, type TimeSpine } from "../spine";
+  foldSeries,
+  type BucketedFactGroup,
+  type BucketedFacts,
+} from "../fold";
 import {
-  paletteTokenAt,
+  DIRECT_PARENT_BUCKET,
+  UNATTRIBUTED_VENDOR_BUCKET,
+} from "../money-reconcile";
+import { bucketKeyForDate, type TimeSpine } from "../spine";
+import {
+  sumNumbers,
   type PlotSourceContext,
   type PlotSourceResult,
 } from "../types";
 
-type ExpenseMetricId =
-  | "spending_net"
-  | "spending_gross"
-  | "spending_credits"
-  | "spending_cumulative"
-  | "spending_count";
+type ExpenseMetricId = Extract<PlotMetricId, `expense.${string}`>;
+
+interface ExpenseFactGroup extends BucketedFactGroup {
+  count: number;
+  meta: { grossCents: number; creditsCents: number; unpricedCount: number };
+}
 
 interface ShareRow {
   bucketDay: string;
   groupKey: string | null;
   groupLabel: string | null;
-  grossCents: number;
-  creditsCents: number;
-  netCents: number;
-  count: number;
-  unpricedCount: number;
-}
-
-interface ParentDrillShareRow {
-  bucketDay: string;
-  spendingCategoryId: string | null;
-  basis: string;
   grossCents: number;
   creditsCents: number;
   netCents: number;
@@ -154,31 +144,89 @@ function metricValueFromRow(
   },
 ): number {
   switch (metric) {
-    case "spending_gross":
+    case "expense.spending_gross":
       return row.grossCents;
-    case "spending_credits":
+    case "expense.spending_credits":
       return row.creditsCents;
-    case "spending_count":
+    case "expense.spending_count":
       return row.count;
-    case "spending_net":
-    case "spending_cumulative":
+    case "expense.spending_net":
+    case "expense.spending_cumulative":
       return row.netCents;
   }
 }
 
-function buildDrillFilter(
-  groupBy: string,
-  key: string,
-): Record<string, string> | null {
-  if (groupBy === "spendingCategory") {
-    return rootSpendingCategoryBucketFilter(key) as Record<string, string>;
+const GROUP_FILTER_IDS = {
+  vendor: "purchaseId",
+  project: "projectId",
+  spendingCategory: "spendingCategoryId",
+  costType: "costType",
+  trade: "trade",
+} as const;
+
+function categoryDrillFilters(key: string): PlotDrillFilter[] {
+  const filter = rootSpendingCategoryBucketFilter(key);
+  return Object.entries(filter).map(([name, value]) =>
+    name === "spendingCategory"
+      ? { id: "spendingCategoryId", value: [value] }
+      : name === "includeSubSpendingCategories"
+        ? { id: name, value: value === "true" }
+        : { id: "lineKind", value: value.split(",") },
+  );
+}
+
+function expenseDrill(
+  ctx: PlotSourceContext,
+  groupFilters: PlotDrillFilter[] = [],
+): PlotDrillTarget {
+  const f = ctx.request.filters;
+  const filters = new Map<string, PlotDrillFilter>();
+  const add = (id: string, value: PlotDrillFilter["value"] | undefined) => {
+    if (value !== undefined) filters.set(id, { id, value });
+  };
+  const category = f?.spendingCategoryParent ?? f?.spendingCategory;
+  if (category) {
+    add("spendingCategoryId", [category]);
+    add("includeSubSpendingCategories", true);
   }
-  if (groupBy === "vendor") return { vendor: key };
-  if (groupBy === "project")
-    return { project: key, includeSubProjects: "true" };
-  if (groupBy === "costType") return { costType: key };
-  if (groupBy === "trade") return { trade: key };
-  return null;
+  if (f?.vendor) add("purchaseId", [f.vendor]);
+  if (f?.project) {
+    add("projectId", [f.project]);
+    add("includeSubProjects", true);
+  }
+  if (f?.costType) add("costType", f.costType.split(","));
+  if (f?.lineKind) add("lineKind", f.lineKind.split(","));
+  if (!f?.includeFuture) add("future", false);
+  for (const group of groupFilters) {
+    filters.set(group.id, group);
+    if (group.id === "projectId") add("includeSubProjects", false);
+  }
+
+  const groupBy = ctx.request.groupBy;
+  const pivotGroupBy =
+    groupBy === "vendor"
+      ? undefined
+      : GROUP_FILTER_IDS[groupBy as keyof typeof GROUP_FILTER_IDS];
+  return {
+    entity: "expense",
+    filters: [...filters.values()],
+    supportsPivot: true,
+    pivotGroupBy,
+    dateFilterId: "date",
+  };
+}
+
+function addShare(
+  bucket: ExpenseFactGroup,
+  index: number,
+  metric: ExpenseMetricId,
+  row: PeriodTotals,
+) {
+  bucket.values[index]! += metricValueFromRow(metric, row);
+  bucket.count += row.count;
+  bucket.meta.grossCents += row.grossCents;
+  bucket.meta.creditsCents += row.creditsCents;
+  bucket.meta.unpricedCount += row.unpricedCount;
 }
 
 async function queryParentDrillExpenseData(params: {
@@ -186,38 +234,26 @@ async function queryParentDrillExpenseData(params: {
   ctx: PlotSourceContext;
   metric: ExpenseMetricId;
   parentDrillCode: string;
-  where: SQL | undefined;
-  allocationScope: ExpenseAllocationProjectScope | undefined;
+  derivedRead: PreparedExpenseDerivedRead;
   scopeCond: SQL | undefined;
   bucketExpr: SQL<string>;
   spine: TimeSpine;
   indexForBucketDay: (bucketDay: string) => number | undefined;
-}): Promise<{
-  bucketTotals: number[];
-  bucketGross: number[];
-  bucketCredits: number[];
-  bucketCounts: number[];
-  bucketUnpriced: number[];
-  overall: PeriodTotals;
-  categories: CategoryBucketInput[];
-}> {
+}): Promise<BucketedFacts> {
   const {
     db,
+    ctx,
     metric,
     parentDrillCode,
-    where,
-    allocationScope,
+    derivedRead,
     scopeCond,
     bucketExpr,
     spine,
     indexForBucketDay,
   } = params;
+  const { where } = derivedRead;
   const bucketCount = spine.buckets.length;
   const bucketTotals = Array<number>(bucketCount).fill(0);
-  const bucketGross = Array<number>(bucketCount).fill(0);
-  const bucketCredits = Array<number>(bucketCount).fill(0);
-  const bucketCounts = Array<number>(bucketCount).fill(0);
-  const bucketUnpriced = Array<number>(bucketCount).fill(0);
 
   // Load live spendingCategory tree once (small lookup table) so any descendant
   // maps cleanly to its immediate child under `parentDrillCode` or `__direct_parent__`.
@@ -236,129 +272,76 @@ async function queryParentDrillExpenseData(params: {
   const parentRow = allCats.find((c) => c.shortcode === parentDrillCode);
 
   const { totalsRows, overallRow, detailRows } =
-    await executeExpenseDerivedBatch(
-      db,
-      {
-        scope: allocationScope,
-        where,
-        expenseIds: expenseSelectionForWhere(where),
-      },
-      (prepared) => ({
-        totalsRows: getDb(db)
-          .select({
-            bucketDay: bucketExpr,
-            ...centsAggFields(),
-          })
-          .from(expense)
-          .innerJoin(
-            prepared.allocations,
-            sql`allocation."expenseId" = ${expense.id}`,
-          )
-          .where(and(where, scopeCond, isNotNull(expense.date)))
-          .groupBy(bucketExpr),
-        overallRow: getDb(db)
-          .select(centsAggFields())
-          .from(expense)
-          .innerJoin(
-            prepared.allocations,
-            sql`allocation."expenseId" = ${expense.id}`,
-          )
-          .where(and(where, scopeCond, isNotNull(expense.date))),
-        detailRows: getDb(db)
-          .select({
-            bucketDay: bucketExpr,
-            spendingCategoryId: sql<
-              string | null
-            >`allocation."spendingCategoryId"::text`,
-            basis: sql<string>`allocation.basis`,
-            ...centsAggFields(),
-          })
-          .from(expense)
-          .innerJoin(
-            prepared.allocations,
-            sql`allocation."expenseId" = ${expense.id}`,
-          )
-          .where(and(where, scopeCond, isNotNull(expense.date)))
-          .groupBy(
-            bucketExpr,
-            sql`allocation."spendingCategoryId"`,
-            sql`allocation.basis`,
-          ),
-      }),
-    );
+    await executeExpenseDerivedBatch(db, derivedRead, (prepared) => ({
+      totalsRows: getDb(db)
+        .select({
+          bucketDay: bucketExpr,
+          ...centsAggFields(),
+        })
+        .from(expense)
+        .innerJoin(
+          prepared.allocations,
+          sql`allocation."expenseId" = ${expense.id}`,
+        )
+        .where(and(where, scopeCond, isNotNull(expense.date)))
+        .groupBy(bucketExpr),
+      overallRow: getDb(db)
+        .select(centsAggFields())
+        .from(expense)
+        .innerJoin(
+          prepared.allocations,
+          sql`allocation."expenseId" = ${expense.id}`,
+        )
+        .where(and(where, scopeCond, isNotNull(expense.date))),
+      detailRows: getDb(db)
+        .select({
+          bucketDay: bucketExpr,
+          spendingCategoryId: sql<
+            string | null
+          >`allocation."spendingCategoryId"::text`,
+          basis: sql<string>`allocation.basis`,
+          ...centsAggFields(),
+        })
+        .from(expense)
+        .innerJoin(
+          prepared.allocations,
+          sql`allocation."expenseId" = ${expense.id}`,
+        )
+        .where(and(where, scopeCond, isNotNull(expense.date)))
+        .groupBy(
+          bucketExpr,
+          sql`allocation."spendingCategoryId"`,
+          sql`allocation.basis`,
+        ),
+    }));
 
-  for (const r of totalsRows) {
-    const idx = indexForBucketDay(r.bucketDay);
-    if (idx === undefined) continue;
-    bucketTotals[idx] =
-      (bucketTotals[idx] ?? 0) + metricValueFromRow(metric, r);
-    bucketGross[idx] = (bucketGross[idx] ?? 0) + r.grossCents;
-    bucketCredits[idx] = (bucketCredits[idx] ?? 0) + r.creditsCents;
-    bucketCounts[idx] = (bucketCounts[idx] ?? 0) + r.count;
-    bucketUnpriced[idx] = (bucketUnpriced[idx] ?? 0) + r.unpricedCount;
-  }
-
-  const overall: PeriodTotals = overallRow[0] ?? {
-    grossCents: 0,
-    creditsCents: 0,
-    netCents: 0,
-    count: 0,
-    unpricedCount: 0,
-  };
-
-  const grouped = new Map<string, CategoryBucketInput>();
-  const ensureBucket = (
-    key: string,
-    label: string,
-    emoji: string | null,
-    drillFilter: Record<string, string> | null,
-  ) => {
-    let entry = grouped.get(key);
-    if (!entry) {
-      entry = {
-        key,
-        label,
-        emoji,
-        drillFilter,
-        valuesCents: Array<number>(bucketCount).fill(0),
-        count: 0,
-        unpricedCount: 0,
-      };
-      grouped.set(key, entry);
-    }
-    return entry;
-  };
-
+  const grouped = new Map<string, ExpenseFactGroup>();
   const parentId = parentRow ? (parentRow.id as string) : null;
-  for (const r of detailRows as ParentDrillShareRow[]) {
+  for (const r of detailRows) {
     const idx = indexForBucketDay(r.bucketDay);
     if (idx === undefined) continue;
 
     let key: string;
     let label: string;
     let emoji: string | null = null;
-    let drillFilter: Record<string, string> | null = null;
+    let filters: PlotDrillFilter[];
 
     if (r.basis === expenseLineKindSchema.enum.unclassified) {
       key = UNCLASSIFIED_BUCKET;
       label = "Unclassified";
-      drillFilter = rootSpendingCategoryBucketFilter(
-        UNCLASSIFIED_BUCKET,
-      ) as Record<string, string>;
+      filters = categoryDrillFilters(key);
     } else if (!r.spendingCategoryId || !byId.has(r.spendingCategoryId)) {
       key = UNCATEGORIZED_BUCKET;
       label = "Uncategorized";
-      drillFilter = rootSpendingCategoryBucketFilter(
-        UNCATEGORIZED_BUCKET,
-      ) as Record<string, string>;
-    } else if (parentId && r.spendingCategoryId === parentId) {
+      filters = categoryDrillFilters(key);
+    } else if (parentRow && r.spendingCategoryId === parentId) {
       key = DIRECT_PARENT_BUCKET;
-      label = `Direct ${parentRow!.name}`;
-      emoji = parentRow!.emoji ?? null;
-      drillFilter = {
-        spendingCategory: parentRow!.shortcode,
-        includeSubSpendingCategories: "false",
-      };
+      label = `Direct ${parentRow.name}`;
+      emoji = parentRow.emoji ?? null;
+      filters = [
+        { id: "spendingCategoryId", value: [parentRow.shortcode] },
+        { id: "includeSubSpendingCategories", value: false },
+      ];
     } else {
       let cursor = byId.get(r.spendingCategoryId)!;
       const visited = new Set<string>([cursor.id as string]);
@@ -374,28 +357,39 @@ async function queryParentDrillExpenseData(params: {
       key = cursor.shortcode;
       label = cursor.name;
       emoji = cursor.emoji ?? null;
-      drillFilter = {
-        spendingCategory: cursor.shortcode,
-        includeSubSpendingCategories: "true",
-      };
+      filters = categoryDrillFilters(key);
     }
 
-    const bucket = ensureBucket(key, label, emoji, drillFilter);
-    bucket.valuesCents[idx] =
-      (bucket.valuesCents[idx] ?? 0) + metricValueFromRow(metric, r);
-    bucket.count += r.count;
-    bucket.unpricedCount += r.unpricedCount;
+    let bucket = grouped.get(key);
+    if (!bucket) {
+      bucket = {
+        key,
+        label,
+        emoji,
+        values: Array<number>(bucketCount).fill(0),
+        count: 0,
+        meta: { grossCents: 0, creditsCents: 0, unpricedCount: 0 },
+        directParent: key === DIRECT_PARENT_BUCKET,
+        resolution:
+          key === UNCATEGORIZED_BUCKET || key === UNCLASSIFIED_BUCKET
+            ? "unresolved"
+            : undefined,
+        drill: expenseDrill(ctx, filters),
+      };
+      grouped.set(key, bucket);
+    }
+    addShare(bucket, idx, metric, r);
   }
 
-  return {
+  return periodFacts(
+    ctx,
+    metric,
     bucketTotals,
-    bucketGross,
-    bucketCredits,
-    bucketCounts,
-    bucketUnpriced,
-    overall,
-    categories: [...grouped.values()],
-  };
+    totalsRows,
+    overallRow[0],
+    grouped,
+    indexForBucketDay,
+  );
 }
 
 async function queryPeriodExpenseData(
@@ -404,24 +398,14 @@ async function queryPeriodExpenseData(
   dateFrom: string,
   dateTo: string,
   spine: TimeSpine,
-): Promise<{
-  bucketTotals: number[];
-  bucketGross: number[];
-  bucketCredits: number[];
-  bucketCounts: number[];
-  bucketUnpriced: number[];
-  overall: PeriodTotals;
-  categories: CategoryBucketInput[];
-}> {
-  const filters = buildExpenseFilters(ctx, dateFrom, dateTo);
-  const where = await expenseScaffold.prepareWhere(
+): Promise<BucketedFacts> {
+  const derivedRead = await prepareExpenseDerivedRead(
     db,
-    analyticsFilters(filters),
+    buildExpenseFilters(ctx, dateFrom, dateTo),
   );
-  const allocationScope: ExpenseAllocationProjectScope | undefined =
-    expenseAllocationScope(filters);
-  const scopeCond = allocationScope
-    ? expenseAllocationScopeConditionSql("allocation", allocationScope)
+  const { where, scope } = derivedRead;
+  const scopeCond = scope
+    ? expenseAllocationScopeConditionSql("allocation", scope)
     : undefined;
 
   const bucketExpr =
@@ -450,8 +434,7 @@ async function queryPeriodExpenseData(
       ctx,
       metric,
       parentDrillCode,
-      where,
-      allocationScope,
+      derivedRead,
       scopeCond,
       bucketExpr,
       spine,
@@ -461,19 +444,9 @@ async function queryPeriodExpenseData(
 
   const bucketCount = spine.buckets.length;
   const bucketTotals = Array<number>(bucketCount).fill(0);
-  const bucketGross = Array<number>(bucketCount).fill(0);
-  const bucketCredits = Array<number>(bucketCount).fill(0);
-  const bucketCounts = Array<number>(bucketCount).fill(0);
-  const bucketUnpriced = Array<number>(bucketCount).fill(0);
 
   // Standard (non-parent-drill) query: single batch read for totals + optional grouping.
   const charge = alias(purchase, "plotCharge");
-  const derivedInput = {
-    scope: allocationScope,
-    where,
-    expenseIds: expenseSelectionForWhere(where),
-  };
-
   let totalsRows: Array<PeriodTotals & { bucketDay: string }>;
   let overallRow: PeriodTotals[];
   let groupedRows: ShareRow[] = [];
@@ -481,7 +454,7 @@ async function queryPeriodExpenseData(
   if (!groupBy) {
     const batch = await executeExpenseDerivedBatch(
       db,
-      derivedInput,
+      derivedRead,
       (prepared) => ({
         totalsRows: getDb(db)
           .select({
@@ -510,7 +483,7 @@ async function queryPeriodExpenseData(
   } else {
     const batch = await executeExpenseDerivedBatch(
       db,
-      derivedInput,
+      derivedRead,
       (prepared) => {
         const totalsQuery = getDb(db)
           .select({
@@ -543,7 +516,7 @@ async function queryPeriodExpenseData(
         } else if (groupBy === "vendor") {
           keyExpr = sql<
             string | null
-          >`coalesce(${vendor.shortcode}, '__unattributed_vendor__')`;
+          >`coalesce(${vendor.shortcode}, ${UNATTRIBUTED_VENDOR_BUCKET})`;
           labelExpr = sql<string | null>`coalesce(${vendor.name}, 'No vendor')`;
         } else if (groupBy === "project") {
           keyExpr = sql<
@@ -624,42 +597,11 @@ async function queryPeriodExpenseData(
     );
     totalsRows = batch.totalsRows;
     overallRow = batch.overallRow;
-    groupedRows = batch.groupedRows as ShareRow[];
+    groupedRows = batch.groupedRows;
   }
 
-  for (const r of totalsRows) {
-    const idx = indexForBucketDay(r.bucketDay);
-    if (idx === undefined) continue;
-    bucketTotals[idx] =
-      (bucketTotals[idx] ?? 0) + metricValueFromRow(metric, r);
-    bucketGross[idx] = (bucketGross[idx] ?? 0) + r.grossCents;
-    bucketCredits[idx] = (bucketCredits[idx] ?? 0) + r.creditsCents;
-    bucketCounts[idx] = (bucketCounts[idx] ?? 0) + r.count;
-    bucketUnpriced[idx] = (bucketUnpriced[idx] ?? 0) + r.unpricedCount;
-  }
-
-  const overall: PeriodTotals = overallRow[0] ?? {
-    grossCents: 0,
-    creditsCents: 0,
-    netCents: 0,
-    count: 0,
-    unpricedCount: 0,
-  };
-
-  if (!groupBy) {
-    return {
-      bucketTotals,
-      bucketGross,
-      bucketCredits,
-      bucketCounts,
-      bucketUnpriced,
-      overall,
-      categories: [],
-    };
-  }
-
-  const grouped = new Map<string, CategoryBucketInput>();
-  for (const r of groupedRows as ShareRow[]) {
+  const grouped = new Map<string, ExpenseFactGroup>();
+  for (const r of groupedRows) {
     const idx = indexForBucketDay(r.bucketDay);
     if (idx === undefined || !r.groupKey) continue;
     let entry = grouped.get(r.groupKey);
@@ -670,23 +612,34 @@ async function queryPeriodExpenseData(
         Object.prototype.hasOwnProperty.call(COST_TYPE_LABELS, r.groupKey)
           ? COST_TYPE_LABELS[r.groupKey as CostType]
           : rawLabel;
+      const key = r.groupKey;
+      const unresolved =
+        key.startsWith("__") ||
+        key === UNCATEGORIZED_BUCKET ||
+        key === UNCLASSIFIED_BUCKET;
+      const groupFilters: PlotDrillFilter[] =
+        groupBy === "spendingCategory"
+          ? ctx.request.filters?.spendingCategory && !unresolved
+            ? []
+            : categoryDrillFilters(key)
+          : [
+              {
+                id: GROUP_FILTER_IDS[groupBy as keyof typeof GROUP_FILTER_IDS],
+                value: [unresolved ? FILTER_NONE : key],
+              },
+            ];
       entry = {
-        key: r.groupKey,
+        key,
         label,
-        emoji: null,
-        drillFilter: r.groupKey.startsWith("__")
-          ? null
-          : buildDrillFilter(groupBy, r.groupKey),
-        valuesCents: Array<number>(bucketCount).fill(0),
+        values: Array<number>(bucketCount).fill(0),
         count: 0,
-        unpricedCount: 0,
+        meta: { grossCents: 0, creditsCents: 0, unpricedCount: 0 },
+        resolution: unresolved ? "unresolved" : undefined,
+        drill: expenseDrill(ctx, groupFilters),
       };
-      grouped.set(r.groupKey, entry);
+      grouped.set(key, entry);
     }
-    entry.valuesCents[idx] =
-      (entry.valuesCents[idx] ?? 0) + metricValueFromRow(metric, r);
-    entry.count += r.count;
-    entry.unpricedCount += r.unpricedCount;
+    addShare(entry, idx, metric, r);
   }
 
   if (groupBy === "spendingCategory" || groupBy === "project") {
@@ -696,14 +649,48 @@ async function queryPeriodExpenseData(
     }
   }
 
-  return {
+  return periodFacts(
+    ctx,
+    metric,
     bucketTotals,
-    bucketGross,
-    bucketCredits,
-    bucketCounts,
-    bucketUnpriced,
-    overall,
-    categories: [...grouped.values()],
+    totalsRows,
+    overallRow[0],
+    grouped,
+    indexForBucketDay,
+  );
+}
+
+function periodFacts(
+  ctx: PlotSourceContext,
+  metric: ExpenseMetricId,
+  bucketTotals: number[],
+  totals: readonly (PeriodTotals & { bucketDay: string })[],
+  overall: PeriodTotals | undefined,
+  groups: ReadonlyMap<string, ExpenseFactGroup>,
+  indexForBucketDay: (day: string) => number | undefined,
+): BucketedFacts {
+  for (const row of totals) {
+    const index = indexForBucketDay(row.bucketDay);
+    if (index !== undefined)
+      bucketTotals[index]! += metricValueFromRow(metric, row);
+  }
+  return {
+    bucketTotals:
+      metric === "expense.spending_cumulative"
+        ? cumulativeValues(bucketTotals)
+        : bucketTotals,
+    total:
+      metric === "expense.spending_count"
+        ? (overall?.count ?? 0)
+        : sumNumbers(bucketTotals),
+    count: overall?.count ?? 0,
+    meta: {
+      grossCents: overall?.grossCents ?? 0,
+      creditsCents: overall?.creditsCents ?? 0,
+      unpricedCount: overall?.unpricedCount ?? 0,
+    },
+    groups: [...groups.values()],
+    drill: expenseDrill(ctx),
   };
 }
 
@@ -719,7 +706,6 @@ export async function runExpensePlotSource(
   ctx: PlotSourceContext,
 ): Promise<PlotSourceResult> {
   const db = ctx.operationContext.db;
-  const metric = ctx.request.metric as ExpenseMetricId;
   const current = await queryPeriodExpenseData(
     db,
     ctx,
@@ -739,252 +725,14 @@ export async function runExpensePlotSource(
         )
       : null;
 
-  const groupBy = ctx.request.groupBy ?? null;
-
-  if (!groupBy || metric === "spending_cumulative") {
-    const rawValues =
-      metric === "spending_cumulative"
-        ? cumulativeValues(current.bucketTotals)
-        : current.bucketTotals;
-    const rawCompare = previous
-      ? metric === "spending_cumulative"
-        ? cumulativeValues(previous.bucketTotals)
-        : previous.bucketTotals
-      : null;
-
-    const total =
-      metric === "spending_cumulative"
-        ? (rawValues.at(-1) ?? 0)
-        : metric === "spending_count"
-          ? current.overall.count
-          : rawValues.reduce((sum, v) => sum + v, 0);
-
-    const compareTotal = previous
-      ? metric === "spending_cumulative"
-        ? (rawCompare?.at(-1) ?? 0)
-        : metric === "spending_count"
-          ? previous.overall.count
-          : (rawCompare?.reduce((sum, v) => sum + v, 0) ?? 0)
-      : null;
-
-    const colorToken =
-      metric === "spending_credits"
-        ? "var(--chart-positive)"
-        : paletteTokenAt(ctx.seriesIndex);
-
-    return {
-      series: [
-        {
-          id: ctx.requestId,
-          requestId: ctx.requestId,
-          metric,
-          label: ctx.descriptor.label,
-          unit: ctx.descriptor.unit,
-          missingPolicy: ctx.descriptor.missingPolicy,
-          aggregation: ctx.descriptor.defaultAggregation,
-          breakdownKey: null,
-          breakdownLabel: null,
-          emoji: null,
-          colorToken,
-          pattern: null,
-          isRemainder: false,
-          values: rawValues,
-          compareValues: rawCompare
-            ? pairCompareValues(rawCompare, ctx.spine.buckets.length)
-            : null,
-          total,
-          compareTotal,
-          count: current.overall.count,
-          drillFilter: null,
-          meta: {
-            grossCents: current.overall.grossCents,
-            creditsCents: current.overall.creditsCents,
-            unpricedCount: current.overall.unpricedCount,
-          },
-        },
-      ],
-      warnings: [],
-    };
-  }
-
-  // Grouped breakdown: reconcile Top-N + exact Other + reserved unresolved buckets.
-  const topN = ctx.request.topN ?? 7;
-  const reconciled = reconcileTopNCategories({
-    categories: current.categories,
-    bucketTotalsCents: current.bucketTotals,
-    topN,
-  });
-
-  const previousByKey = new Map(
-    (previous?.categories ?? []).map((c) => [c.key, c]),
-  );
-
-  // Build final series list, preserving prior-only reserved buckets (so
-  // Uncategorized/Unclassified/Direct parent never silently fold into Other)
-  // and computing exact reconciled prior-period Other = priorTotal - matched.
-  const bucketCount = ctx.spine.buckets.length;
-  const reconciledItems = [...reconciled.series];
-  const presentKeys = new Set(reconciledItems.map((s) => s.key));
-
-  if (previous) {
-    for (const reservedKey of [
-      DIRECT_PARENT_BUCKET,
-      UNCATEGORIZED_BUCKET,
-      UNCLASSIFIED_BUCKET,
-      UNATTRIBUTED_VENDOR_BUCKET,
-    ]) {
-      if (presentKeys.has(reservedKey)) continue;
-      const prevReserved = previousByKey.get(reservedKey);
-      if (!prevReserved || prevReserved.valuesCents.every((v) => v === 0)) {
-        continue;
-      }
-      const isUnresolved =
-        reservedKey === UNCATEGORIZED_BUCKET ||
-        reservedKey === UNCLASSIFIED_BUCKET ||
-        reservedKey === UNATTRIBUTED_VENDOR_BUCKET;
-      reconciledItems.push({
-        key: prevReserved.key,
-        label: prevReserved.label,
-        emoji: prevReserved.emoji,
-        drillFilter: prevReserved.drillFilter,
-        valuesCents: Array<number>(bucketCount).fill(0),
-        totalCents: 0,
-        count: 0,
-        unpricedCount: 0,
-        isRemainder: isUnresolved,
-        isUnresolved,
-      });
-      presentKeys.add(reservedKey);
-    }
-  }
-
-  const matchedNonOtherKeys = new Set(
-    reconciledItems
-      .filter((item) => !(item.isRemainder && !item.isUnresolved))
-      .map((item) => item.key),
-  );
-
-  const canPairCompareBuckets =
-    previous !== null && previous.bucketTotals.length === bucketCount;
-  const alignedPriorTotal =
-    previous && canPairCompareBuckets ? previous.bucketTotals : null;
-
-  const priorOtherValues =
-    previous && alignedPriorTotal
-      ? Array.from({ length: bucketCount }, (_, i) => {
-          let matchedSum = 0;
-          for (const key of matchedNonOtherKeys) {
-            const prevCat = previousByKey.get(key);
-            if (prevCat) {
-              matchedSum += prevCat.valuesCents[i] ?? 0;
-            }
-          }
-          return (alignedPriorTotal[i] ?? 0) - matchedSum;
-        })
-      : null;
-
-  const fullPriorTotalCents = previous
-    ? previous.bucketTotals.reduce((sum, v) => sum + v, 0)
-    : 0;
-  const fullPriorOtherTotalCents = previous
-    ? (() => {
-        let matchedSum = 0;
-        for (const key of matchedNonOtherKeys) {
-          const prevCat = previousByKey.get(key);
-          if (prevCat) {
-            matchedSum += prevCat.valuesCents.reduce((s, v) => s + v, 0);
-          }
-        }
-        return fullPriorTotalCents - matchedSum;
-      })()
-    : 0;
-
-  // If current had <= topN categories (no current Other row), but prior had
-  // activity in omitted categories, emit a reconciled prior-only Other row so
-  // the table's Prior column sums exactly to the KPI prior net.
-  const hasOtherRow = reconciledItems.some(
-    (item) => item.isRemainder && !item.isUnresolved,
-  );
-  if (
-    !hasOtherRow &&
-    previous &&
-    (fullPriorOtherTotalCents !== 0 ||
-      (priorOtherValues?.some((v) => v !== 0) ?? false))
-  ) {
-    const insertAt = reconciledItems.findIndex((item) => item.isUnresolved);
-    const priorOnlyOther = {
-      key: "__other__",
-      label: "Other (prior only)",
-      emoji: null,
-      drillFilter: null,
-      valuesCents: Array<number>(bucketCount).fill(0),
-      totalCents: 0,
-      count: null,
-      unpricedCount: 0,
-      isRemainder: true,
-      isUnresolved: false,
-    };
-    if (insertAt >= 0) {
-      reconciledItems.splice(insertAt, 0, priorOnlyOther);
-    } else {
-      reconciledItems.push(priorOnlyOther);
-    }
-  }
-
-  let colorCounter = ctx.seriesIndex;
-  const series: PlotSeriesOut[] = reconciledItems.map((item) => {
-    const isUnresolved = item.isUnresolved;
-    const colorToken = isUnresolved
-      ? "var(--chart-gap)"
-      : item.isRemainder
-        ? "var(--chart-remainder)"
-        : paletteTokenAt(colorCounter++);
-
-    let compareValues: (number | null)[] | null = null;
-    let compareTotal: number | null = null;
-    if (previous) {
-      if (item.isRemainder && !isUnresolved) {
-        compareValues = priorOtherValues;
-        compareTotal = fullPriorOtherTotalCents;
-      } else {
-        const prevMatch = previousByKey.get(item.key);
-        compareValues = canPairCompareBuckets
-          ? prevMatch
-            ? [...prevMatch.valuesCents]
-            : Array<number | null>(bucketCount).fill(0)
-          : null;
-        compareTotal = prevMatch
-          ? prevMatch.valuesCents.reduce((sum, v) => sum + v, 0)
-          : 0;
-      }
-    }
-
-    return {
-      id: `${ctx.requestId}:${item.key}`,
-      requestId: ctx.requestId,
-      metric,
-      label: item.label,
-      unit: ctx.descriptor.unit,
-      missingPolicy: ctx.descriptor.missingPolicy,
-      aggregation: ctx.descriptor.defaultAggregation,
-      breakdownKey: item.key,
-      breakdownLabel: item.label,
-      emoji: item.emoji,
-      colorToken,
-      pattern: isUnresolved ? "hatch" : null,
-      isRemainder: item.isRemainder,
-      values: item.valuesCents,
-      compareValues,
-      total: item.totalCents,
-      compareTotal,
-      count: item.count,
-      drillFilter: item.drillFilter,
-      meta: {
-        unpricedCount: item.unpricedCount,
-        positiveShareDenominatorCents: reconciled.positiveGrossTotalCents,
-      },
-    };
-  });
-
-  return { series, warnings: [] };
+  return {
+    series: foldSeries(ctx, current, {
+      previous,
+      reconcile: "exact",
+      emitRollup: true,
+      semanticTone:
+        ctx.request.metric === "expense.spending_credits" ? "positive" : null,
+    }),
+    warnings: [],
+  };
 }

@@ -476,7 +476,7 @@ describe("NutritionTrend", () => {
       dayCompleteness: "uncertain",
     } as const;
     client.setQueryData(
-      coaching.getOverview.queryKey({ memberId: second, rangeDays: 14 }),
+      coaching.getOverview.queryKey({ memberId: second, rangeDays: 90 }),
       {
         ...sharedOverview,
         expenditureStatus: "initial_baseline",
@@ -646,7 +646,7 @@ describe("NutritionTrend", () => {
     ).toBeNull();
     expect(screen.queryByText("Independent switch readiness")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "14D" }));
+    fireEvent.click(screen.getByRole("button", { name: "90D" }));
     const baselineSummary = screen.getByRole("region", {
       name: "Member Two nutrition trend summary",
     });
