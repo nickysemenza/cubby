@@ -1001,6 +1001,15 @@ export const rowSetSql = (
   };
 };
 
+export const projectedReferenceColumn = (entity: Entity, key: string) => {
+  const choices: readonly GeneratedGroupChoice[] =
+    generatedEntityListFields[entity].grouping;
+  const value = choices.find((choice) => choice.key === key)?.value;
+  return value?.kind === "projectedRecord"
+    ? (value.referenceColumn ?? "id")
+    : "id";
+};
+
 /**
  * The ORDER BY of a declared derived field or a `related:<view>` roster
  * column, or null for a field this compiler does not own. A rejected field (a
@@ -1041,15 +1050,7 @@ export const derivedOrderBy = (
     case "via":
       return order([relatedScalarSql(entity, field, table)]);
     case "value": {
-      const choices: readonly GeneratedGroupChoice[] =
-        generatedEntityListFields[entity].grouping;
-      const value = choices.find(
-        (choice) => choice.key === sort.orderBy,
-      )?.value;
-      if (
-        value?.kind === "projectedRecord" &&
-        value.referenceColumn === "shortcode"
-      ) {
+      if (projectedReferenceColumn(entity, sort.orderBy) === "shortcode") {
         const group = groupSql(
           entity,
           { key: sort.orderBy },

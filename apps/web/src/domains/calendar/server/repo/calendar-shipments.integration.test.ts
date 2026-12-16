@@ -93,6 +93,7 @@ describe("shipment calendar date selection", () => {
         endDate: day,
         stage: kind === "delivered" ? "delivered" : "eta",
         status: kind,
+        reportOnly: kind === "out_for_delivery" && !hasEstimate,
         etaWindow: hasEstimate ? window : null,
         etaBounds: hasEstimate ? { from: null, until: day } : null,
       });

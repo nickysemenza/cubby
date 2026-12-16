@@ -295,6 +295,7 @@ export type CalendarShipmentDateRow = {
   etaWindow: string | null;
   etaBounds: ShipmentEstimateBounds | null;
   deliveryReported: boolean;
+  reportOnly: boolean;
 };
 
 const calendarStateRow = stateRow.extend({
@@ -379,6 +380,7 @@ export async function loadCalendarShipmentDates(
           etaWindow: null,
           etaBounds: null,
           deliveryReported: row.deliveredDay === null,
+          reportOnly: false,
         });
       }
     } else if (state.status !== null && state.lifecycle === "active") {
@@ -403,6 +405,7 @@ export async function loadCalendarShipmentDates(
         etaWindow: useScan ? null : state.etaWindow,
         etaBounds: useScan ? null : state.etaBounds,
         deliveryReported: false,
+        reportOnly: useScan,
       });
     }
   }

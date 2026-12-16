@@ -359,7 +359,7 @@ const calendarKindRegistry = {
     card: (item, today) => {
       const isEta = item.stage === "eta";
       const isOutForDelivery = item.statusLabel === "Out for delivery";
-      const reportOnly = isOutForDelivery && !item.etaBounds && !item.etaWindow;
+      const reportOnly = item.reportOnly;
       const isPastEta =
         isEta &&
         !reportOnly &&

@@ -554,6 +554,14 @@ describe("Shipment retained evidence", () => {
         "purchaseId",
         "carrierId",
       ]);
+      const facet = await shipmentScaffold.countBy(ctx.db, {}, "vendorId");
+      expect(
+        facet?.kind === "values" &&
+          facet.options.some(
+            (option) =>
+              option.value === merchant.shortcode && option.count === 1,
+          ),
+      ).toBe(match);
       const listed = await shipmentScaffold.read(ctx.db, {
         filters: {
           vendorId: [merchant.shortcode],
@@ -2353,24 +2361,37 @@ describe("Shipment retained evidence", () => {
     },
   );
 
-  it("matches the exact X Delivery link in a split order", async () => {
-    const carrier = await createRepoIdentity(ctx, "vendor", {
-      name: "X Delivery",
-    });
-    const trackingNumber = "XLX00000000000001";
-    const href = "https://track.xdelivery.ai/" + trackingNumber;
-    const assess = (link: string) =>
-      assessCarrierPacket(
-        ctx.db,
-        { trackingNumber, extraTrackingNumbers: [] },
-        { texts: [], links: [{ href: link, text: "Delivered" }] },
+  it.each([
+    [
+      "X Delivery",
+      "XLX00000000000001",
+      "https://track.xdelivery.ai/XLX00000000000001",
+    ],
+    [
+      "Roadrunner Transportation Systems",
+      "000000001",
+      "https://tools.rrts.com/LTLTrack/?searchValues=000000001",
+    ],
+  ])(
+    "matches the exact %s link in a split order",
+    async (name, trackingNumber, href) => {
+      const carrier = await createRepoIdentity(ctx, "vendor", { name });
+      const assess = (link: string) =>
+        assessCarrierPacket(
+          ctx.db,
+          { trackingNumber, extraTrackingNumbers: [] },
+          { texts: [], links: [{ href: link, text: "Delivered" }] },
+        );
+      expect((await assess(href)).primary.carrier?.code).toBe(
+        carrier.output.id,
       );
-    expect((await assess(href)).primary.carrier?.code).toBe(carrier.output.id);
-    expect((await assess(href + "2")).primary.carrier).toBeNull();
-    expect(
-      (await assess(href.replace(".ai/", ".ai.example/"))).primary.carrier,
-    ).toBeNull();
-  });
+      expect((await assess(href + "2")).primary.carrier).toBeNull();
+      expect(
+        (await assess(href.replace(/(https:\/\/[^/]+)/, "$1.example"))).primary
+          .carrier,
+      ).toBeNull();
+    },
+  );
 
   it("uses a retained Prestige parcel link even when tracking is pending", async () => {
     const prestige = await createRepoIdentity(ctx, "vendor", {

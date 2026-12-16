@@ -122,6 +122,7 @@ export async function loadCalendarShipmentItems(
         id: parseShortcodeFor("shipment", row.id),
         title: row.displayName,
         stage: meta.stage,
+        ...(meta.reportOnly && { reportOnly: true }),
         carrierId: row.carrierId,
         carrierName: row.carrierName,
         carrierImage: null,

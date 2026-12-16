@@ -672,7 +672,12 @@ function prestigeTrackingNumber(url: URL | null): string | null {
 function carrierTrackingLink(
   href: string,
   number: string,
-): ShipmentCarrierFamily | "Prestige" | "X Delivery" | null {
+):
+  | ShipmentCarrierFamily
+  | "Prestige"
+  | "X Delivery"
+  | "Roadrunner Transportation Systems"
+  | null {
   const url = trackingUrl(href);
   if (!url) return null;
   const wanted = normalizeTrackingNumber(number);
@@ -683,6 +688,14 @@ function carrierTrackingLink(
     url.pathname === `/${wanted}`
   )
     return "X Delivery";
+  if (
+    url.hostname === "tools.rrts.com" &&
+    url.pathname === "/LTLTrack/" &&
+    /^\d{9}$/.test(wanted) &&
+    url.searchParams.getAll("searchValues").length === 1 &&
+    url.searchParams.get("searchValues") === wanted
+  )
+    return "Roadrunner Transportation Systems";
   const host = url.hostname.replace(/^www\./, "").toLowerCase();
   const keys =
     host === "ups.com" && /^\/track\/?$/.test(url.pathname)
@@ -758,9 +771,12 @@ function sourceCarrierClaims(
             .trim();
           if (
             !name ||
-            (!carrierAfterTracking &&
-              !attribution?.[1] &&
+            ((carrierAfterTracking || !attribution?.[1]) &&
               !readsAsCarrierName(name)) ||
+            (carrierAfterTracking &&
+              /^(?:today|tomorrow|yesterday|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b/i.test(
+                name,
+              )) ||
             /^(?:broker|merchant|seller|label provider)\s*:/i.test(name) ||
             intermediaryName.test(name)
           )
