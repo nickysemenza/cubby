@@ -201,6 +201,9 @@ fn amount(value: f64, unit: impl Into<String>) -> WAmount {
 /// ingredient parser. `None` when any field is null or unparseable.
 fn serving_mapping(fdc_id: u32, serving: &WFoodServing) -> Option<WUnitMapping> {
     let serving_size = serving.serving_size?;
+    if !serving_size.is_finite() || serving_size <= 0.0 {
+        return None;
+    }
     let unit_raw = serving.serving_size_unit.as_deref()?;
     let household = serving.household_serving_fulltext.as_deref()?;
 
@@ -229,6 +232,31 @@ fn serving_mapping(fdc_id: u32, serving: &WFoodServing) -> Option<WUnitMapping> 
         source: Some("USDA FDC serving".to_string()),
         source_metadata: Some(WSourceMetadata::Food { fdc_id }),
     })
+}
+
+/// A label's stated mass or volume defines one serving independently of the
+/// household description ("2 scoops", "1/2 cup", or absent).
+fn canonical_serving_mapping(fdc_id: u32, serving: &WFoodServing) -> Option<WUnitMapping> {
+    let value = serving.serving_size?;
+    if !value.is_finite() || value <= 0.0 {
+        return None;
+    }
+    let unit = usda_serving_size_unit(serving.serving_size_unit.as_deref()?)?;
+    if unit != "g" && unit != "ml" {
+        return None;
+    }
+    Some(WUnitMapping {
+        a: amount(1.0, "serving"),
+        b: amount(value, unit),
+        source: Some("USDA label serving".to_string()),
+        source_metadata: Some(WSourceMetadata::Food { fdc_id }),
+    })
+}
+
+fn mentions_serving(mapping: &WUnitMapping) -> bool {
+    [&mapping.a.unit, &mapping.b.unit]
+        .iter()
+        .any(|unit| singular(unit.trim()).eq_ignore_ascii_case("serving"))
 }
 
 /// USDA portion row → weight mapping.
@@ -398,6 +426,11 @@ fn mappings_from_food_inner(food: &WFoodInput, include_default_whole: bool) -> V
                 .as_ref()
                 .and_then(|s| serving_mapping(food.fdc_id, s)),
         )
+        .chain(
+            food.serving
+                .as_ref()
+                .and_then(|s| canonical_serving_mapping(food.fdc_id, s)),
+        )
         .chain(nutrition_mappings(food))
         .collect()
 }
@@ -434,6 +467,7 @@ fn price_mapping(price: Option<f64>, product_id: &str) -> Option<WUnitMapping> {
 /// metadata), single-unit `1 Each` bridge, food-derived edges, then price.
 pub fn product_mappings(product: &WProductInput) -> Vec<WUnitMapping> {
     let include_default_whole = !has_explicit_whole_mapping(product);
+    let explicit_serving = product.unit_mappings.iter().any(mentions_serving);
     product
         .unit_mappings
         .iter()
@@ -443,7 +477,13 @@ pub fn product_mappings(product: &WProductInput) -> Vec<WUnitMapping> {
             product
                 .food
                 .as_ref()
-                .map(|food| mappings_from_food_inner(food, include_default_whole))
+                .map(|food| {
+                    let mut mappings = mappings_from_food_inner(food, include_default_whole);
+                    if explicit_serving {
+                        mappings.retain(|mapping| !mentions_serving(mapping));
+                    }
+                    mappings
+                })
                 .unwrap_or_default(),
         )
         .chain(price_mapping(product.price, &product.id))
@@ -548,6 +588,15 @@ pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> Produc
             .serving
             .as_ref()
             .and_then(|s| serving_mapping(food.fdc_id, s))
+            && (!mentions_serving(&serving) || !product.unit_mappings.iter().any(mentions_serving))
+        {
+            shared.push(serving.to_pair());
+        }
+        if !product.unit_mappings.iter().any(mentions_serving)
+            && let Some(serving) = food
+                .serving
+                .as_ref()
+                .and_then(|s| canonical_serving_mapping(food.fdc_id, s))
         {
             shared.push(serving.to_pair());
         }
@@ -853,6 +902,65 @@ mod tests {
         let grams = convert(&mappings, Measure::new("scoop", 1.0), MeasureKind::Weight)
             .expect("scoop→g path");
         assert!((grams.value() - 22.15).abs() < 0.5);
+    }
+
+    #[test]
+    fn one_serving_uses_the_stated_size_with_or_without_household_text() {
+        for household in [Some("2 SCOOPS"), Some("0.5 cup"), None] {
+            let mut product = promix_product("");
+            product
+                .food
+                .as_mut()
+                .unwrap()
+                .serving
+                .as_mut()
+                .unwrap()
+                .household_serving_fulltext = household.map(str::to_string);
+            let mappings = product_mappings(&product);
+            let grams = convert(&mappings, Measure::new("serving", 1.0), MeasureKind::Weight)
+                .expect("stated serving size");
+            assert!((grams.value() - 44.3).abs() < 0.001);
+            assert!(convert(&mappings, Measure::new("serving", 1.0), MeasureKind::Money).is_none());
+        }
+    }
+
+    #[test]
+    fn explicit_serving_wins_over_usda_size() {
+        let mut product = promix_product("1 serving");
+        product.unit_mappings.push(WUnitMapping {
+            a: amount(1.0, "serving"),
+            b: amount(30.0, "g"),
+            source: Some("Package label".to_string()),
+            source_metadata: None,
+        });
+        let mappings = product_mappings(&product);
+        let grams = convert(&mappings, Measure::new("serving", 1.0), MeasureKind::Weight)
+            .expect("explicit serving size");
+        assert!((grams.value() - 30.0).abs() < 0.001);
+        let pairs = product_non_price_mapping_pairs(&product);
+        let graph = make_graph(&pairs.shared);
+        let grams =
+            convert_measure_with_graph(&Measure::new("serving", 1.0), MeasureKind::Weight, &graph)
+                .expect("costing serving size");
+        assert!((grams.value() - 30.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn canonical_serving_accepts_volume_and_rejects_invalid_sizes() {
+        let mut food = food_with_serving_unit(Some("MLT"));
+        assert_eq!(
+            canonical_serving_mapping(food.fdc_id, food.serving.as_ref().unwrap())
+                .unwrap()
+                .b
+                .unit,
+            "ml"
+        );
+        for value in [0.0, -1.0, f64::INFINITY, f64::NAN] {
+            food.serving.as_mut().unwrap().serving_size = Some(value);
+            assert!(
+                canonical_serving_mapping(food.fdc_id, food.serving.as_ref().unwrap()).is_none()
+            );
+        }
     }
 
     #[test]

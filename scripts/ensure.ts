@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // One artifact entrypoint; Nx owns cached generation/builds and restoration.
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -65,35 +65,7 @@ if (target === "generate") {
     console.log("generate: skipped (CUBBY_SKIP_POSTINSTALL_GENERATE)");
   } else {
     const nxFlags = mode === "--force" ? ["--skip-nx-cache"] : [];
-    runNx(
-      "run-many",
-      "--projects=cubby-checks",
-      "--targets=gen-content,gen-apple",
-      "--nxBail",
-      ...nxFlags,
-    );
-    // Cache restoration writes expected files but cannot remove retired outputs.
-    const { ARTIFACT_MANIFEST, removeExtraArtifacts } =
-      await import("../apps/web/generator/artifacts.ts");
-    const { APPLE_ARTIFACT_MANIFEST } =
-      await import("../apps/web/generator/http-api/native-ir.ts");
-    const { CONTENT_ARTIFACT_MANIFEST } =
-      await import("../apps/web/generator/gen-content.ts");
-    const manifests = [
-      ARTIFACT_MANIFEST,
-      APPLE_ARTIFACT_MANIFEST,
-      CONTENT_ARTIFACT_MANIFEST,
-    ].map((file) => join(ROOT, file));
-    if (manifests.every((file) => existsSync(file))) {
-      const paths: string[] = manifests.flatMap((file) =>
-        JSON.parse(readFileSync(file, "utf8")),
-      );
-      for (const path of await removeExtraArtifacts(
-        ROOT,
-        paths.map((relativePath) => ({ relativePath })),
-      ))
-        console.log(`generate: removed stale ${path}`);
-    }
+    runNx("run", "cubby-checks:generate", ...nxFlags);
   }
 } else if (target === "wasm") {
   const { prepareWasm } = await import("./wasm.ts");

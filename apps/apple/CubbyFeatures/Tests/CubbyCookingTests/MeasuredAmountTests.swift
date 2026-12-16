@@ -179,6 +179,42 @@ struct MeasuredAmountTests {
 
     // MARK: Ingredient comparison
 
+    @Test func packageServingPreviewUsesTheServerRangeAndItsOwnEndpointSources() throws {
+        let comparison = try #require(
+            IngredientNutritionComparison([
+                "unit": "g",
+                "per100": ["kcal": ["status": "complete", "lower": 400, "upper": 450]],
+                "products": [
+                    ["productId": "product-a", "name": "Oat clusters", "lowerFor": ["kcal"]],
+                    ["productId": "product-b", "name": "Honey clusters", "upperFor": ["kcal"]],
+                ],
+                "serving": [
+                    "nutrition": [
+                        "kcal": [
+                            "status": "complete", "lower": 240, "upper": 260,
+                            "coverage": [
+                                "covered": 1, "total": 1, "alternativesCovered": 2, "alternativesTotal": 2,
+                                "mean": 250, "lowerProductId": "product-b", "upperProductId": "product-a",
+                            ],
+                        ]
+                    ],
+                    "products": [
+                        ["productId": "product-a", "upperFor": ["kcal"]],
+                        ["productId": "product-b", "lowerFor": ["kcal"]],
+                    ],
+                ],
+            ]))
+        let serving = try #require(comparison.comparison(for: "servings"))
+        let evidence = try #require(serving.evidence("kcal", quantity: 2))
+        #expect(evidence.bounds == MeasuredBounds(lower: 480, upper: 520))
+        #expect(evidence.mean == 500)
+        #expect(evidence.lowest.flatMap(\.packages).map(\.id) == ["product-b"])
+        #expect(evidence.highest.flatMap(\.packages).map(\.id) == ["product-a"])
+        let preview = try #require(comparison.preview(quantity: 1, unit: "serving", estimated: false))
+        #expect(preview[.calories].bounds == MeasuredBounds(lower: 240, upper: 260))
+        #expect(comparison.preview(quantity: 1, unit: "each", estimated: false) == nil)
+    }
+
     @Test func ingredientProductsBoundOneAmountInsteadOfAddingUp() throws {
         let comparison = try #require(
             IngredientNutritionComparison([

@@ -56,6 +56,7 @@ import {
 import { SunroomSheet } from "~/ui/surfaces/sunroom";
 
 import { MemberPi } from "./member-pi";
+import { NutritionRepair } from "./nutrition-repair";
 import { OrderExportImport } from "./order-export-import";
 import { RetailerSessions } from "./retailer-sessions";
 
@@ -380,7 +381,12 @@ function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
     setSelectedKey(null);
   };
   const approve = () => {
-    if (!current || decision.pendingKey) return;
+    if (
+      !current ||
+      decision.pendingKey ||
+      current.clusterKey.startsWith("nutrition-repair:")
+    )
+      return;
     const action = inlineActions(current)[0];
     if (action) decision.apply(current, action);
   };
@@ -658,6 +664,7 @@ function DecisionSheet({
   onSkip: () => void;
   onOpenRecord: () => void;
 }) {
+  const repair = item.clusterKey.startsWith("nutrition-repair:");
   const actions = inlineActions(item);
   const answered = decision.answered.has(item.id);
   const pending = decision.pendingKey === item.id;
@@ -701,6 +708,13 @@ function DecisionSheet({
         ) : null}
       </div>
       <NeedsYouDetail item={item} className="text-sm" />
+      {repair ? (
+        <NutritionRepair
+          key={item.id}
+          questionId={item.id}
+          onDone={() => decision.markAnswered(item.id)}
+        />
+      ) : null}
       {item.aiSuggestion ? (
         <AiSuggestionNote
           className="text-sm"
@@ -716,15 +730,15 @@ function DecisionSheet({
             <Button
               key={action.id}
               size="sm"
-              variant={index === 0 ? "default" : "outline"}
+              variant={!repair && index === 0 ? "default" : "outline"}
               disabled={pending}
-              aria-keyshortcuts={index === 0 ? "A" : undefined}
+              aria-keyshortcuts={!repair && index === 0 ? "A" : undefined}
               data-suggested={
                 action.id === item.aiSuggestion?.actionId ? "true" : undefined
               }
               onClick={() => decision.apply(item, action)}
             >
-              {index === 0 ? (
+              {!repair && index === 0 ? (
                 <Kbd className="bg-primary-foreground/20 text-primary-foreground">
                   A
                 </Kbd>

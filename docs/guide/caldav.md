@@ -135,6 +135,6 @@ to handle clients that omit `If-Match`; there is no environment switch.
 ## Validation
 
 Focused parser and canonical write tests live in the existing suites. Run
-`pnpm --filter @cubby/web test:calendar` manually for the small workerd/SQLite
-smoke suite. It is not appended to normal tests, hooks, or hosted CI. Verify
+`pnpm --dir apps/web exec vp test run --project workers` manually for the small workerd/SQLite
+smoke suite. CI also runs it in the Vitest matrix. Verify
 Calendar.app on disposable data after protocol/setup changes.

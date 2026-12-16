@@ -270,15 +270,9 @@ export const removeExtraArtifactsInScope = async (
   root: string,
   artifacts: readonly Pick<EntityArtifacts, "relativePath">[],
   globPatterns: readonly string[],
-  preserve: ReadonlySet<string> = new Set(),
 ) => {
-  const expected = new Set([
-    ...artifacts.map(({ relativePath }) => relativePath),
-    ...preserve,
-  ]);
-  const directories = new Set(
-    artifacts.map(({ relativePath }) => dirname(relativePath)),
-  );
+  const expected = new Set(artifacts.map(({ relativePath }) => relativePath));
+  const directories = new Set([...expected].map(dirname));
   const collectGlobDirs = async (pattern: string): Promise<string[]> => {
     const dirs: string[] = [];
     for await (const path of glob(pattern, { cwd: root }))
@@ -331,14 +325,15 @@ export const removeExtraArtifacts = async (
 ) =>
   removeExtraArtifactsInScope(root, artifacts, [
     "apps/web/src/**/*.gen.ts",
-    "apps/web/src/routes/_authenticated/*.tsx",
-    "packages/schemas/src/*.gen.ts",
+    "apps/web/src/routes/_authenticated/{,*/}*.tsx",
+    "packages/schemas/src/**/*.gen.ts",
     "apps/apple/CubbyKit/Sources/**/*.gen.swift",
+    "apps/apple/Generated/**/*.swift",
   ]);
 
 /**
  * Lists every artifact one generation produced. It is an Nx output, so a cache
- * hit restores it with the artifacts, and `ensure.ts` prunes generated files it
+ * hit restores it with the artifacts, and generation prunes generated files it
  * does not list: a replayed cache entry writes its files but never deletes a
  * newer revision's extra ones.
  */

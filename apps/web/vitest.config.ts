@@ -18,15 +18,13 @@ import {
 } from "./tooling/test/vitest-sequencer.ts";
 import { testWorker } from "./tooling/workerd/workers-test.cloudflare.config.ts";
 
-// Generated output and the @cubby/recipebridge WASM are never committed; bring
-// them current before any module graph (or TanStack's route scan) reads them.
-// Each is a marker or Nx cache hit when its inputs are unchanged. Inside an
-// Nx task `ensure.ts` skips the build but still prunes generated files a cache
-// restore left behind. Vitest evaluates this file more than once per run.
+// Direct Vitest runs (including editor tests) and Knip load this config
+// independently. Prepare generated files and the @cubby/recipebridge WASM
+// before the icon scan below or any test imports. Nx tasks declare these inputs
+// as prerequisites. Vitest can evaluate this file more than once per run.
 if (
   process.env.CUBBY_VITEST_ENSURED === undefined &&
-  (process.env.NX_TASK_TARGET_PROJECT === undefined ||
-    process.env.CI !== "true")
+  process.env.NX_TASK_TARGET_PROJECT === undefined
 ) {
   for (const target of ["wasm", "generate"])
     try {
@@ -162,7 +160,7 @@ function wantsIntegrationTier(name: string): boolean {
  * instance, which is slower to start than the jsdom `ui` project and would
  * slow the fast tier noticeably if it ran by default. Keep it opt-in the same
  * way `integration` is — but ALSO opt in for a direct `.preview.test.tsx`
- * file argument (`pnpm test:file src/....preview.test.tsx`), matching the
+ * file argument (`pnpm --dir apps/web exec vp test run src/....preview.test.tsx`), matching the
  * other projects' `include` globs, which vitest still resolves by path even
  * when this project is otherwise filtered out.
  */

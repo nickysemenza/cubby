@@ -122,6 +122,14 @@ Pending Suggestions open scoped review from their affected records. Financial
 Account proposals follow that account. Planned Purchases are deferred across
 families. A Purchase row's amount sums its live Expenses, including credits.
 
+## Package and nutrition proposals
+
+Daily maintenance checks ingredients used directly in recipes with recent meal portions. It can suggest a single bag, pouch or box weight from a product title and reuse a Nutrition Facts reading from a linked label photo. It skips ambiguous sizes and competing readings. The scan opens up to three reviews per day and skips ingredients with an open or closed nutrition review.
+
+For other researched products, use `product_enrichment.stage_nutrition_repair` with the ingredient, each product and its source. Supply a single package mass, a measured label with serving grams, or a missing serving weight. Keep the retail package separate from the serving. An existing USDA label serving in grams or milliliters already supports serving entry.
+
+In **Work → Decide** on the web, select products to compare the ingredient before and after. The review lists up to ten directly linked recipes and ten recent portions that could change. Check substitutions before assuming a particular meal will change. Approval saves only checked products and closes the group. Skip keeps the proposal available for later. Dismiss closes it without changing any product.
+
 ## Problems and declared actions
 
 Problems exposes declared repairs for cross-record integrity diagnostics and

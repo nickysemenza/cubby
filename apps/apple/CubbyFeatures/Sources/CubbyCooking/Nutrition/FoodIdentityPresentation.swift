@@ -67,7 +67,10 @@ enum FoodIdentityPresentation {
         }?["amount"]?.doubleValue
         let brand = raw.recordValue("brandName")?.stringValue ?? ingredientProduct?["brandName"]?.stringValue
         let usda = display?["usda"]
+        let servingWeight = packageServingWeight(raw)
+        let labelNutrients = raw.recordValue("labelNutrition")?["nutrients"]
         let facts = [
+            servingWeight.map { "1 serving = \(ValueFormat.amount(unit: "g", value: $0))" },
             brand, usda?["description"]?.stringValue, usda?["dataTypeLabel"]?.stringValue,
             kcal.map { value in
                 ["\(NutritionFormat.kcal(value)) kcal", basis].compactMap { $0 }.joined(separator: " · ")
@@ -75,8 +78,31 @@ enum FoodIdentityPresentation {
         ].compactMap { $0 }.filter { !$0.isEmpty }
         return .init(
             source: source, basis: basis, facts: facts, hasCalories: kcal != nil,
-            servingWeight: raw.recordValue("labelNutrition")?["servingGrams"]?.doubleValue,
-            reference: reference)
+            servingWeight: servingWeight,
+            reference: reference,
+            labelServingNutrients: labelNutrients?.objectValue?.compactMapValues(\.doubleValue))
+    }
+
+    static func packageServingWeight(_ raw: JSONValue) -> Double? {
+        if let grams = raw.recordValue("labelNutrition")?["servingGrams"]?.doubleValue,
+            grams.isFinite, grams > 0
+        {
+            return grams
+        }
+        for mapping in raw.recordValue("unitMappings")?.arrayValue ?? [] {
+            for (portion, mass) in [(mapping["a"], mapping["b"]), (mapping["b"], mapping["a"])] {
+                guard let portion, let mass,
+                    ["serving", "servings"].contains(portion["unit"]?.stringValue?.lowercased() ?? ""),
+                    mass["unit"]?.stringValue == "g",
+                    let count = portion["value"]?.doubleValue, count.isFinite, count > 0,
+                    let grams = mass["value"]?.doubleValue, grams.isFinite, grams > 0,
+                    portion["upperValue"] == nil || portion["upperValue"] == .null,
+                    mass["upperValue"] == nil || mass["upperValue"] == .null
+                else { continue }
+                return grams / count
+            }
+        }
+        return nil
     }
 
     static func day(_ value: String) -> String {
@@ -171,6 +197,23 @@ struct CatalogFoodNutrition {
     let servingWeight: Double?
     let reference: RecordSelection?
     var ingredientComparison: IngredientNutritionComparison?
+    var labelServingNutrients: [String: Double]?
+
+    func preview(quantity: Double, unit: String, estimated: Bool) -> MacroRollup? {
+        if let ingredientComparison {
+            return ingredientComparison.preview(quantity: quantity, unit: unit, estimated: estimated)
+        }
+        guard quantity.isFinite, quantity > 0, let labelServingNutrients,
+            !labelServingNutrients.isEmpty, let servingWeight, servingWeight > 0
+        else { return nil }
+        let factor: Double
+        switch unit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "serving", "servings": factor = quantity
+        case "g": factor = quantity / servingWeight
+        default: return nil
+        }
+        return MacroRollup(manual: labelServingNutrients, isEstimate: estimated).scaled(by: factor)
+    }
 }
 
 extension NutritionDiaryModel {

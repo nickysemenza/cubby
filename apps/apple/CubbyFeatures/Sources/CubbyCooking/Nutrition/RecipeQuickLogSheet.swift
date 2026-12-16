@@ -33,9 +33,13 @@ struct RecipeQuickLogSheet: View {
     @State private var slot: DiaryMealSlot?
     @State private var personID: String?
     @State private var logForBoth = false
-    private enum BatchChoice: Hashable {
+    enum BatchChoice: Hashable {
         case existing(String)
         case new
+
+        init(preparationID: String?) {
+            self = preparationID.map(Self.existing) ?? .new
+        }
     }
 
     @State private var batchChoice: BatchChoice?
@@ -102,7 +106,7 @@ struct RecipeQuickLogSheet: View {
     }
 
     private var choice: BatchChoice {
-        batchChoice ?? preparations.first.map { .existing($0.id) } ?? .new
+        batchChoice ?? BatchChoice(preparationID: preparations.first?.id)
     }
 
     private var preparation: Preparation? {

@@ -117,7 +117,7 @@ jobs:
           postinstall-generate: "false"
       - name: Generate Apple inputs
         if: *run-apple
-        run: pnpm exec nx run cubby-checks:gen-apple --outputStyle=stream
+        run: pnpm exec nx run cubby-checks:generate --outputStyle=stream
       - name: Upload Apple generated inputs
         if: *run-apple
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -147,12 +147,9 @@ jobs:
           wasm: toolchain
           postinstall-generate: "false"
       # Independent failures stay red but do not hide the remaining diagnostics.
-      - name: Generated contracts
+      - name: Generate contracts, Apple Swift and content
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: pnpm exec nx run cubby-checks:generate --outputStyle=stream
-      - name: Generated Apple Swift
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: pnpm exec nx run cubby-checks:gen-apple --outputStyle=stream
       - name: Check generated Apple directories
         run: node apps/apple/tooling/apple-release.ts hash-generated
       - name: Design tokens

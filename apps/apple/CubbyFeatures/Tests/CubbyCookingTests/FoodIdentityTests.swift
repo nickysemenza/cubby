@@ -85,6 +85,44 @@ struct FoodIdentityTests {
         #expect(usda.sourceLabel == "USDA")
     }
 
+    @Test func servingUsesLabelOrExplicitServingMappingAndNeverPackageCount() {
+        #expect(
+            FoodIdentityPresentation.packageServingWeight([
+                "labelNutrition": ["servingGrams": 62]
+            ]) == 62)
+        #expect(
+            FoodIdentityPresentation.packageServingWeight([
+                "unitMappings": [
+                    ["a": ["value": 2, "unit": "serving"], "b": ["value": 128, "unit": "g"]],
+                    ["a": ["value": 1, "unit": "each"], "b": ["value": 312, "unit": "g"]],
+                ]
+            ]) == 64)
+        #expect(
+            FoodIdentityPresentation.packageServingWeight([
+                "unitMappings": [
+                    ["a": ["value": 1, "unit": "each"], "b": ["value": 312, "unit": "g"]]
+                ]
+            ]) == nil)
+    }
+
+    @Test func labelPortionsScaleTheSameServingForWeightAndCount() throws {
+        let nutrition = CatalogFoodNutrition(
+            source: "Label", basis: "Per serving", facts: [], hasCalories: true,
+            servingWeight: 60, reference: nil, labelServingNutrients: ["kcal": 240, "protein": 12])
+        let one = try #require(nutrition.preview(quantity: 1, unit: "serving", estimated: false))
+        let half = try #require(nutrition.preview(quantity: 30, unit: "g", estimated: false))
+        #expect(one[.calories].bounds == MeasuredBounds(240))
+        #expect(half[.calories].bounds == MeasuredBounds(120))
+        #expect(one[.fat].bounds == nil)
+        #expect(nutrition.preview(quantity: 1, unit: "each", estimated: false) == nil)
+    }
+
+    @Test func recipePortionsDefaultToLeftoversWhenAPreparationExists() {
+        let choice = RecipeQuickLogSheet.BatchChoice(preparationID: "example-preparation")
+        #expect(choice == .existing("example-preparation"))
+        #expect(RecipeQuickLogSheet.BatchChoice(preparationID: nil) == .new)
+    }
+
     @Test func sameDayEditImpactShowsTheDateOnce() {
         let day = "2026-01-03"
         #expect(FoodIdentityPresentation.dateSpan(first: day, last: day) == FoodIdentityPresentation.day(day))

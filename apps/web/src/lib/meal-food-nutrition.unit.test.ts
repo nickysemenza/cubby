@@ -13,6 +13,39 @@ import { aggregateTotals } from "./nutrition-estimates";
 import { makeProduct } from "./recipe-costing.fixtures";
 
 describe("food logging amounts", () => {
+  it("uses a USDA label serving without requiring household text", () => {
+    const product = makeProduct("Example cereal", {
+      nutrientsPer100: { "208": 400, "203": 10 },
+      mappings: [
+        { a: { value: 1, unit: "each" }, b: { value: 300, unit: "g" } },
+      ],
+    });
+    product.food!.brandedFoodInfo = {
+      brand_owner: null,
+      brand_name: null,
+      branded_food_category: null,
+      gtin_upc: "00000000000000",
+      ingredients: null,
+      serving: {
+        serving_size: 30,
+        serving_size_unit: "g",
+        household_serving_fulltext: null,
+      },
+    };
+    const result = calculateFoodAmount(
+      { value: 1, unit: "serving" },
+      { kind: "product", product },
+    );
+    expect(result.grams).toBe(30);
+    expect(result.totals.nutrition.kcal).toMatchObject({ lower: 120 });
+    expect(productServingGrams(product)).toBe(30);
+    const packageResult = calculateFoodAmount(
+      { value: 1, unit: "each" },
+      { kind: "product", product },
+    );
+    expect(packageResult.grams).toBe(300);
+  });
+
   it("resolves a canonical serving from the current label before stored mappings", () => {
     const product = makeProduct("Example cereal", {
       labelNutrition: {

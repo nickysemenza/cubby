@@ -32,10 +32,43 @@ import {
   query,
   subscription,
 } from "~/contracts/define";
+import {
+  nutritionRepair,
+  repairSelection,
+  repairPreview,
+} from "~/contracts/nutrition-repair";
 
 export const productContract = defineContract(
   "product",
   {
+    stageNutritionRepair: mutation({
+      exposure: "capability",
+      description:
+        "Stage sourced missing package weights, servings or measured label nutrients for one ingredient in Work. Never applies the changes. Include each exact product and its evidence.",
+      input: nutritionRepair,
+      output: z.object({ staged: z.boolean() }),
+      invalidates: ["product", "problems"],
+    }),
+    nutritionRepairPreview: query({
+      exposure: "internal",
+      readPolicy: "strong",
+      description:
+        "Review exact product changes and possible meal impact before approval.",
+      input: repairSelection,
+      output: repairPreview,
+      cache: { tags: [["product"], ["ingredient"], ["workQueue"], ["meal"]] },
+    }),
+    approveNutritionRepair: mutation({
+      exposure: "internal",
+      description:
+        "Apply the selected products of a reviewed nutrition proposal.",
+      input: repairSelection.extend({
+        selected: z.array(productShortcode).min(1).max(20),
+        revision: z.string().length(64),
+      }),
+      output: z.object({ applied: z.number() }),
+      invalidates: ["product", "ingredient", "meal", "recipe", "problems"],
+    }),
     createWithInventory: mutation({
       note: "entity.commands creates the Product and its Inventory; image.attach_file adds the photo",
       input: productCreateWithInventoryInput,
