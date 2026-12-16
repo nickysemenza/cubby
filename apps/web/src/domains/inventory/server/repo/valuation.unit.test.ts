@@ -81,6 +81,16 @@ describe("inventory acquisition valuation", () => {
     ]);
   });
 
+  it("uses the kit share only when no paid price for the component is known", () => {
+    expect(priceInventoryGroup([item], good, [], 40, 6)[0]).toMatchObject({
+      value: 6,
+      evidence: { basis: "kit_share", replacementValue: 40 },
+    });
+    expect(
+      priceInventoryGroup([item], good, [{ ...receipt, cost: 0 }], 40, 6)[0],
+    ).toMatchObject({ value: 0, evidence: { basis: "average_paid" } });
+  });
+
   it("preserves free receipts and distinguishes missing prices from missing conversions", () => {
     const [free, unmapped] = priceInventoryGroup(
       [

@@ -30,7 +30,11 @@ import { moneyNullable } from "./money";
 import { generatedInventoryItemFieldSchemas } from "./generated/entity-field-schemas.inventory.gen";
 import { inventoryOwnershipSelection } from "./inventory-ownership";
 
-const inventoryValuationBasis = z.enum(["receipt", "average_paid"]);
+const inventoryValuationBasis = z.enum([
+  "receipt",
+  "average_paid",
+  "kit_share",
+]);
 export type InventoryValuationBasis = z.infer<typeof inventoryValuationBasis>;
 
 /** Evidence written alongside the scalar value in the existing derived result. */

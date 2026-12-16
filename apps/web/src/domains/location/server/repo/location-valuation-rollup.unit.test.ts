@@ -136,6 +136,7 @@ describe("rollupLocationValuations", () => {
       [
         { ...item("bin", 0), valuationBasis: "receipt", replacementValue: 0 },
         { ...item("bin", 14), valuationBasis: "average_paid" },
+        { ...item("bin", 6), valuationBasis: "kit_share" },
         {
           ...fixture("room", 25),
           valuationBasis: "receipt",
@@ -145,10 +146,11 @@ describe("rollupLocationValuations", () => {
       [loc("room"), loc("bin", "room")],
     );
     expect(valuations.get(testEntityId("location", "room"))?.basis).toEqual({
-      direct: { receipt: 0, averagePaid: 0 },
+      direct: { receipt: 0, averagePaid: 0, kitShare: 0 },
       total: {
         receipt: 1,
         averagePaid: 1,
+        kitShare: 1,
         replacement: { value: 0, count: 1 },
       },
     });

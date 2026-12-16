@@ -88,6 +88,7 @@ export type LocationValuation = z.infer<typeof locationValuation>;
 const locationValuationBasisCounts = z.object({
   receipt: z.number().int().nonnegative(),
   averagePaid: z.number().int().nonnegative(),
+  kitShare: z.number().int().nonnegative(),
   replacement: z
     .object({ value: z.number(), count: z.number().int().positive() })
     .optional(),

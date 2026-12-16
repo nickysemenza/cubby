@@ -112,7 +112,9 @@ export async function locationContentsValuationReport(
       : []),
     ...(pricingNote ? [{ kind: "note" as const, text: pricingNote }] : []),
     ...(basis.success &&
-    (basis.data.total.receipt > 0 || basis.data.total.averagePaid > 0)
+    (basis.data.total.receipt > 0 ||
+      basis.data.total.averagePaid > 0 ||
+      basis.data.total.kitShare > 0)
       ? [
           {
             kind: "note" as const,
@@ -123,6 +125,9 @@ export async function locationContentsValuationReport(
                   : null,
                 basis.data.total.averagePaid > 0
                   ? `${countLabel(basis.data.total.averagePaid, "item")} estimated from the average paid for the same product`
+                  : null,
+                basis.data.total.kitShare > 0
+                  ? `${countLabel(basis.data.total.kitShare, "item")} estimated from a share of the purchased kit’s cost`
                   : null,
               ]
                 .filter(Boolean)

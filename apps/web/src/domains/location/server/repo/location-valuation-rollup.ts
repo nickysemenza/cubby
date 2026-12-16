@@ -24,6 +24,7 @@ interface DirectAgg {
   priced: number;
   receipt: number;
   averagePaid: number;
+  kitShare: number;
   replacement: number;
   replacementCount: number;
   missingPricing: number;
@@ -48,6 +49,7 @@ const emptyAgg = (): DirectAgg => ({
   priced: 0,
   receipt: 0,
   averagePaid: 0,
+  kitShare: 0,
   replacement: 0,
   replacementCount: 0,
   missingPricing: 0,
@@ -111,6 +113,7 @@ export function rollupLocationValuations(
       agg.priced += 1;
       if (e.valuationBasis === "receipt") agg.receipt += 1;
       if (e.valuationBasis === "average_paid") agg.averagePaid += 1;
+      if (e.valuationBasis === "kit_share") agg.kitShare++;
     } else if (e.valuationGap === "conversion") {
       agg.missingConversion += 1;
     } else if (e.valuationGap === "unknown") {
@@ -161,6 +164,7 @@ export function rollupLocationValuations(
     let tPriced = d.priced;
     let tReceipt = d.receipt;
     let tAveragePaid = d.averagePaid;
+    let tKitShare = d.kitShare;
     let replacement = d.replacement;
     let replacementCount = d.replacementCount;
     let tMissing = d.missingPricing;
@@ -182,6 +186,7 @@ export function rollupLocationValuations(
         tPriced += ct.total.priced;
         tReceipt += ct.basis.total.receipt;
         tAveragePaid += ct.basis.total.averagePaid;
+        tKitShare += ct.basis.total.kitShare;
         replacement += ct.basis.total.replacement?.value ?? 0;
         replacementCount += ct.basis.total.replacement?.count ?? 0;
         tMissing += ct.total.missingPricing;
@@ -200,6 +205,7 @@ export function rollupLocationValuations(
         direct: {
           receipt: d.receipt,
           averagePaid: d.averagePaid,
+          kitShare: d.kitShare,
           ...(d.replacementCount
             ? {
                 replacement: {
@@ -212,6 +218,7 @@ export function rollupLocationValuations(
         total: {
           receipt: tReceipt,
           averagePaid: tAveragePaid,
+          kitShare: tKitShare,
           ...(replacementCount
             ? {
                 replacement: {

@@ -15,7 +15,10 @@ import type { z } from "zod";
 
 import { loadPrimaryGtins } from "~/domains/product/server/repo/gtin";
 import { foodLookupParamFromProduct } from "~/domains/product/server/repo/helpers";
-import { loadInventoryPaidLines } from "~/domains/product/server/repo/pricing";
+import {
+  loadInventoryPaidLines,
+  loadExactEffectivePrices,
+} from "~/domains/product/server/repo/pricing";
 import { getProductUnitMappingsByProductIds } from "~/domains/product/server/repo/unit-mappings";
 import {
   batchEnrichWithFood,
@@ -109,6 +112,7 @@ export const priceInventoryGroup = (
   good: Omit<Parameters<typeof getAllUnitMappingsFromProduct>[0], "price">,
   paidLines: readonly PaidLine[],
   replacementPrice: number | null,
+  kitShare: number | null = null,
 ): ValuationFacts[] => {
   const physical = {
     ...good,
@@ -172,7 +176,9 @@ export const priceInventoryGroup = (
       (claimed.get(source.id) ?? 0) <= source.quantity * (1 + 1e-9)
         ? source
         : null;
-    const price = exact ? exact.cost / exact.quantity : averagePrice;
+    const price = exact
+      ? exact.cost / exact.quantity
+      : (averagePrice ?? kitShare);
     return inventoryAcquisitionValuationFacts.parse({
       value: price === null || each === null ? null : round2(each * price),
       evidence: {
@@ -183,7 +189,9 @@ export const priceInventoryGroup = (
             ? null
             : exact
               ? "receipt"
-              : "average_paid",
+              : averagePrice !== null
+                ? "average_paid"
+                : "kit_share",
         sourceExpense: exact?.shortcode ?? null,
         gap: price === null ? "price" : each === null ? "conversion" : null,
         replacementValue: replacementValues[index] ?? null,
@@ -211,6 +219,17 @@ export const loadInventoryValuationFacts = async (
     .from(product)
     .where(and(inArray(product.id, ids), notDeleted(product)));
   const paidLines = await loadInventoryPaidLines(db, ids);
+  // Without a priced line for the product itself, the existing expense
+  // projection can only supply a kit share. Exclude manual replacement prices.
+  const directlyPriced = new Set(
+    paidLines.filter(pricedLine).map((line) => line.productId),
+  );
+  const kitShares = await loadExactEffectivePrices(
+    db,
+    products
+      .filter((p) => !directlyPriced.has(p.id))
+      .map(({ id }) => ({ id, price: null })),
+  );
   const mappings = await getProductUnitMappingsByProductIds(db, ids);
   const gtins =
     usdaClient && !isTransaction(db) ? await loadPrimaryGtins(db, ids) : null;
@@ -240,6 +259,7 @@ export const loadInventoryValuationFacts = async (
       },
       paidByProduct[good.id] ?? [],
       good.price,
+      kitShares.get(good.id) ?? null,
     );
     group.forEach((row, index) => {
       facts.set(row.id, results[index]!);

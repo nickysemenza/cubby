@@ -572,7 +572,7 @@ export const { definition, readSchemas } = defineEntityModel(
           },
           validation: readOnly(
             inventoryValuation.describe(
-              "Published acquisition value from the linked receipt or average paid for this product; may be awaiting background recomputation",
+              "Published acquisition value from the linked receipt, average paid for this product or allocated kit cost. May be awaiting background recomputation",
             ),
           ),
         },
@@ -694,20 +694,6 @@ export const { definition, readSchemas } = defineEntityModel(
                 table: "EntityExternalId",
                 match: { entityId: "productId" },
                 where: { entityKind: "product" },
-              },
-              {
-                table: "Expense",
-                match: { productId: "productId" },
-                columns: ["purchaseId"],
-              },
-              {
-                table: "Purchase",
-                match: { id: "id" },
-                columns: ["lifecycleDisposition", "deletedAt"],
-                path: [
-                  { table: "Expense", from: "purchaseId", to: "productId" },
-                  { table: "InventoryEntry", from: "productId", to: "id" },
-                ],
               },
               {
                 table: "ProductUnitMapping",
