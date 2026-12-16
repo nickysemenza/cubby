@@ -13,6 +13,12 @@ and [session authority](../../../docs/guide/work-queue.md#session-authority).
 
 For existing captures, account verification, file preview and outcome checks, follow [Retailer intake](../../../docs/guide/work-queue.md#retailer-intake).
 
+Include exact Product creation, line links and verified parcel contents in the
+initial grouped dry run. Resolve verified variants during import so later edits
+do not disable receipt Undo. An empty catalog lookup alone proves neither a new
+variant nor a match. Use `shipments.associate` with `parcelItem` only when the
+parcel evidence uniquely identifies the approved quantity-one line.
+
 ## Choose the original
 
 | Source                                   | Procedure                                                                                                                                                                                                                                                                                                                                          |

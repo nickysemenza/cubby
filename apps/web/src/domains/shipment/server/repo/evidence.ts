@@ -17,7 +17,17 @@ import {
   type RecordShipmentEvidenceInput,
 } from "@cubby/schemas/shipment-evidence";
 import { type ShipmentExtraTrackingNumberRemovals } from "@cubby/schemas/shipment-fields";
-import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm";
 import { z } from "zod";
 
 import { readEmailAcceptedSourceOrders } from "~/domains/email/server/repo/email-purchase-associations";
@@ -48,8 +58,11 @@ import {
   shipmentSourceCapture,
   shipmentSourcePackage,
   shipmentObservationCapture,
+  shipmentItem,
   email,
+  expense,
   ledgerParty,
+  product,
   purchase,
   vendor,
 } from "~/server/db/schema";
@@ -60,7 +73,9 @@ import {
 } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { setShipmentItemMemberships } from "~/server/generic/entity-links/repo/entity-media";
 import { finalizeMerge, mergeNotes } from "~/server/generic/merge/repo/core";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import {
   deduplicateShipmentTrackingReferences,
@@ -610,6 +625,135 @@ export async function editShipmentObservation(
   });
 }
 
+type ParcelItemInput = NonNullable<
+  z.infer<typeof associateShipmentInput>["parcelItem"]
+>;
+
+async function associateParcelItem(
+  db: Database,
+  row: typeof shipment.$inferSelect,
+  purchaseId: PurchaseId | null,
+  item: ParcelItemInput,
+  actor: ActorContext,
+) {
+  const q = getDb(db);
+  // Read the saved codes even after a soft deletion. Removal only undoes
+  // this exact membership, without restoring or editing the linked records.
+  const [first, second] = await q
+    .select({
+      expenseCode: expense.shortcode,
+      productCode: product.shortcode,
+      quantity: shipmentItem.quantity,
+    })
+    .from(shipmentItem)
+    .leftJoin(expense, eq(expense.id, shipmentItem.expenseId))
+    .leftJoin(product, eq(product.id, shipmentItem.productId))
+    .where(eq(shipmentItem.shipmentId, row.id))
+    .limit(2);
+  const exact =
+    !second &&
+    first?.expenseCode === item.expenseId &&
+    first.productCode === item.productId &&
+    first.quantity === 1;
+  const removing = item.action === "remove";
+  if (removing) {
+    if (!first && row.purchaseId === purchaseId) return false;
+    if (
+      !exact ||
+      !row.purchaseId ||
+      (purchaseId && row.purchaseId !== purchaseId)
+    )
+      return constraintViolation(
+        "The Shipment's Purchase or parcel items changed. Read the current Shipment before removing the item.",
+      );
+  } else {
+    if (
+      !purchaseId ||
+      (row.purchaseId !== purchaseId &&
+        (row.purchaseId || row.purchaseAssociationReviewed))
+    )
+      return constraintViolation(
+        "Set or correct the Shipment's Purchase association explicitly before adding parcel items to a reviewed or differently associated Shipment.",
+      );
+    if (first && (!exact || row.purchaseId !== purchaseId))
+      return constraintViolation(
+        "The Shipment already has parcel items. Read the current Shipment before making changes.",
+      );
+    const expenseId = await resolveOrThrow(db, "expense", item.expenseId);
+    const productId = await resolveOrThrow(db, "product", item.productId);
+    const [line] = await q
+      .select({ purchaseId: expense.purchaseId })
+      .from(expense)
+      .innerJoin(product, eq(product.id, expense.productId))
+      .where(
+        and(
+          eq(expense.id, expenseId),
+          eq(product.id, productId),
+          eq(expense.productQuantity, 1),
+          notDeleted(expense),
+          notDeleted(product),
+        ),
+      )
+      .for("share")
+      .limit(1);
+    if (!line?.purchaseId || (purchaseId && line.purchaseId !== purchaseId))
+      return constraintViolation(
+        "The parcel line must be a live quantity-one Expense for the selected Purchase and Product. Read the current line again.",
+      );
+
+    const [otherParcel] = await q
+      .select({ id: shipmentItem.id })
+      .from(shipmentItem)
+      .innerJoin(shipment, eq(shipment.id, shipmentItem.shipmentId))
+      .where(
+        and(
+          ne(shipment.id, row.id),
+          notDeleted(shipment),
+          or(
+            eq(shipmentItem.expenseId, expenseId),
+            and(
+              eq(shipment.purchaseId, purchaseId),
+              eq(shipmentItem.productId, productId),
+              isNull(shipmentItem.expenseId),
+            ),
+          ),
+        ),
+      )
+      .limit(1);
+    if (otherParcel)
+      return constraintViolation(
+        "Another Shipment already lists this Expense or an unscoped item for this Product on the same Purchase.",
+      );
+    if (exact) return false;
+  }
+
+  await setShipmentItemMemberships(db, {
+    shipmentId: parseShortcodeFor("shipment", row.shortcode),
+    items: removing
+      ? []
+      : [{ expenseId: item.expenseId, productId: item.productId, quantity: 1 }],
+  });
+  const membership = {
+    expenseId: item.expenseId,
+    productId: item.productId,
+    quantity: 1,
+  };
+  await logAuditEntries(db, actor, [
+    {
+      entityKind: "shipment",
+      entityId: row.id,
+      action: "update",
+      changes: {
+        parcelItem: {
+          from: removing ? membership : null,
+          to: removing ? null : membership,
+        },
+      },
+    },
+  ]);
+  return true;
+}
+
 export async function associateShipment(
   db: Database,
   raw: unknown,
@@ -619,6 +763,15 @@ export async function associateShipment(
   if (actor.agentId?.startsWith("pi:") && !check)
     return constraintViolation("The Run has no approved Shipment assignment.");
   const input = associateShipmentInput.parse(raw);
+  if (
+    input.parcelItem &&
+    (actor.runId ||
+      actor.channel === "system" ||
+      actor.agentId?.startsWith("pi:"))
+  )
+    return constraintViolation(
+      "Parcel item association requires an interactive member decision.",
+    );
   return withMoneyLock(db, async (tdb) => {
     await lockShipmentWrites(tdb);
     const row = await canonicalShipment(tdb, input.shipmentId);
@@ -678,12 +831,46 @@ export async function associateShipment(
       await check([row.id, purchaseId, ...verified]);
     }
     await assertShipmentAssociation(tdb, row.id, purchaseId);
-    await updateShipmentWhere(
-      tdb,
-      { purchaseId, purchaseAssociationReviewed: !actor.runId },
-      eq(shipment.id, row.id),
-      actor,
-    );
+    if (input.parcelItem) {
+      const changed = await associateParcelItem(
+        tdb,
+        row,
+        purchaseId,
+        input.parcelItem,
+        actor,
+      );
+      if (!changed)
+        return { shipmentId: parseShortcodeFor("shipment", row.shortcode) };
+    } else if (row.purchaseId !== purchaseId) {
+      const [orphan] = await getDb(tdb)
+        .select({ id: shipmentItem.id })
+        .from(shipmentItem)
+        .innerJoin(expense, eq(expense.id, shipmentItem.expenseId))
+        .where(
+          and(
+            eq(shipmentItem.shipmentId, row.id),
+            purchaseId
+              ? sql`${expense.purchaseId} IS DISTINCT FROM ${purchaseId}`
+              : undefined,
+          ),
+        )
+        .limit(1);
+      if (orphan)
+        return constraintViolation(
+          "Correct the Shipment's expense-bound parcel items before changing its Purchase association.",
+        );
+    }
+    if (
+      !input.parcelItem ||
+      row.purchaseId !== purchaseId ||
+      !row.purchaseAssociationReviewed
+    )
+      await updateShipmentWhere(
+        tdb,
+        { purchaseId, purchaseAssociationReviewed: !actor.runId },
+        eq(shipment.id, row.id),
+        actor,
+      );
     await recordChange(tdb, { kind: "source", categories: ["shipment"] });
     return { shipmentId: parseShortcodeFor("shipment", row.shortcode) };
   });

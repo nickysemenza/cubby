@@ -44,10 +44,10 @@ export const shipmentContract = defineContract(
     }),
     associate: mutation({
       description:
-        "Explicitly attach, detach or correct a Shipment's Purchase association. No financial or inventory effects.",
+        "Explicitly attach, detach or correct a Shipment's Purchase association. Interactive members can supply parcelItem with the exact expenseId and productId to scope an empty parcel to one quantity-one Purchase line. Use action remove on that exact item, keeping purchaseId to retain the association or passing null to detach it. No financial or inventory effects.",
       input: associateShipmentInput,
       output: shipmentReferenceOut,
-      invalidates: ["shipment", "purchase"],
+      invalidates: ["shipment", "purchase", "image"],
     }),
     merge: mutation({
       description:

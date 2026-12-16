@@ -1,10 +1,12 @@
 import { parseEntityId, type PurchaseId } from "@cubby/schemas/identifiers";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, notExists, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { withMoneyLock } from "~/server/db/money-lock";
 import {
+  auditLog,
   entityExternalId,
   expense,
   product,
@@ -15,6 +17,16 @@ import {
 /** A Shop title's trailing variant suffix: `"Name — Blue"`. */
 const VARIANT_SUFFIX = /\s+[—–]\s+.*$/u;
 
+type ShopParcelItemsInput = {
+  shipmentCode: string;
+  purchaseId: PurchaseId | null;
+  items: readonly {
+    variantId: string | null;
+    title: string | null;
+    quantity: number | null;
+  }[];
+};
+
 /**
  * Seed a Shop parcel's ShipmentItems from its fulfillment line items, matched
  * by Shopify variant identity, else by the linked Purchase's line names: an
@@ -23,33 +35,51 @@ const VARIANT_SUFFIX = /\s+[—–]\s+.*$/u;
  * Shipment whose items a member (or an earlier sync) already set is left alone.
  * Returns how many ShipmentItems it inserted.
  */
-export async function attachShopParcelItems(
+export function attachShopParcelItems(
   db: Database,
-  input: {
-    shipmentCode: string;
-    purchaseId: PurchaseId | null;
-    items: readonly {
-      variantId: string | null;
-      title: string | null;
-      quantity: number | null;
-    }[];
-  },
+  input: ShopParcelItemsInput,
+) {
+  return withMoneyLock(db, (tx) => attachShopParcelItemsLocked(tx, input));
+}
+
+async function attachShopParcelItemsLocked(
+  db: Database,
+  input: ShopParcelItemsInput,
 ) {
   const q = getDb(db);
   const [target] = await q
     .select({ id: shipment.id })
     .from(shipment)
     .where(
-      and(eq(shipment.shortcode, input.shipmentCode), notDeleted(shipment)),
+      and(
+        eq(shipment.shortcode, input.shipmentCode),
+        notDeleted(shipment),
+        input.purchaseId
+          ? eq(shipment.purchaseId, input.purchaseId)
+          : undefined,
+        sql`(NOT ${shipment.purchaseAssociationReviewed} OR ${shipment.purchaseId} IS NOT NULL)`,
+        notExists(
+          q
+            .select({ id: shipmentItem.id })
+            .from(shipmentItem)
+            .where(eq(shipmentItem.shipmentId, shipment.id)),
+        ),
+        // Preserve an explicit removal even when the Purchase stays linked.
+        notExists(
+          q
+            .select({ id: auditLog.id })
+            .from(auditLog)
+            .where(
+              and(
+                eq(auditLog.entityId, shipment.id),
+                sql`${auditLog.changes}->'parcelItem'->'to' = 'null'::jsonb`,
+              ),
+            ),
+        ),
+      ),
     )
     .limit(1);
   if (!target) return 0;
-  const [existing] = await q
-    .select({ id: shipmentItem.id })
-    .from(shipmentItem)
-    .where(eq(shipmentItem.shipmentId, target.id))
-    .limit(1);
-  if (existing) return 0;
   const lines = input.purchaseId
     ? await q
         .select({
