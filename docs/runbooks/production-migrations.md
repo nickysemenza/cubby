@@ -141,8 +141,7 @@ staged sequence covers it. Tables the same migration creates are exempt.
 `apps/web/tooling/checks/migration-contraction.ts` enforces this in the
 `scripts` Vitest project; run it directly with
 `node apps/web/tooling/checks/migration-contraction.ts`. It records the
-author's review and infers no compatibility. Migrations merged before it are
-immutable and exempt (`CHECKED_AFTER`).
+author's review and infers no compatibility.
 
 ## Foreign-key indexes
 
@@ -194,9 +193,13 @@ writes for reconciliation before removing an investigation branch.
 
 Neon is the only persistent application database; dev and CI databases are
 synthetic and disposable. Fresh databases apply
-`20261204095830_0000_baseline/migration.sql`, including derived DDL, optional
+`20261216172925_0000_baseline/migration.sql`, including derived DDL, optional
 Neon diagnostics and fresh-install system records. `db:check` compares
 the resulting catalog with `schema.ts` plus desired-state derived DDL.
+
+Compression is a database setting. Neon already uses LZ4. Verify
+`SHOW default_toast_compression` when provisioning a replacement database.
+Local and CI clusters use the PostgreSQL default, pglz.
 
 `baseline.json` pins the baseline SQL hash and the count and SHA-256 fingerprint
 of the complete retired ledger. The fingerprint hashes the ordered
@@ -223,7 +226,7 @@ original migrations from the preceding revision before deploying the consolidati
 
 Each migration lives in `<UTC timestamp>_<name>/migration.sql`, whose bytes are
 immutable once merged. The format-9 snapshot graph starts at
-`20261204095830_0000_baseline/snapshot.json`. Keep every later
+`20261216172925_0000_baseline/snapshot.json`. Keep every later
 snapshot because v1 reconstructs state from the complete graph.
 
 The runner validates applied SQL hashes before Drizzle adds `name` and
