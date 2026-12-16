@@ -71,6 +71,11 @@ export function PrimitiveSelectField({
       {...props}
       options={options}
       nullable={field.nullable}
+      noneLabel={
+        field.resolution?.reset[field.key] === null && !field.resolution.none
+          ? "Inherit"
+          : undefined
+      }
       disabled={fieldOptions.disabled}
       suggestion={
         suggestField ? (

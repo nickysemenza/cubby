@@ -76,6 +76,8 @@ export type ComboboxItem<TId extends string = string> = {
   /** True while a stored id is still resolving to its record; the closed
    * field shows a quiet loading label instead of the id. */
   pending?: boolean;
+  /** Missing or unreadable records cannot be opened. */
+  unavailable?: boolean;
   /** Optional categorical swatch used by enum/status pickers. */
   color?: string;
   /** Alternate searchable names. */

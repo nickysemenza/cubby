@@ -4,7 +4,7 @@ import {
   defineRepository,
 } from "~/server/entity-kernel/repo/repository";
 
-import { createProject, deleteProjects, updateProject } from "./crud";
+import { createProject, updateProject } from "./crud";
 import { projectScaffold } from "./lookup";
 
 export const projectRepository = defineRepository("project", {
@@ -12,5 +12,4 @@ export const projectRepository = defineRepository("project", {
   scaffold: projectScaffold,
   create: asActor(createProject.read),
   update: asActor(updateProject.read),
-  delete: (ctx, ids) => deleteProjects(ctx.db, ids, ctx.actorContext),
 });

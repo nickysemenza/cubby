@@ -160,10 +160,7 @@ import {
   repointEdge,
   resolveMergeTargets,
 } from "~/server/generic/merge/repo/core";
-import {
-  applyMergePolicy,
-  policyDelete,
-} from "~/server/generic/removal/repo/dispositions";
+import { applyMergePolicy } from "~/server/generic/removal/repo/dispositions";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
@@ -1917,12 +1914,6 @@ export const mergeVendors = async (
     mergeSummary: { keepId: output.id, ...planSummary! },
   };
 };
-
-/**
- * A vendor delete is its declared policy: live purchases, accounts and import
- * provenance block it; its logo attachment goes with it (ADR 0006).
- */
-export const deleteVendors = policyDelete("vendor");
 
 interface VendorMergeEdgeContext {
   tx: DrizzleTransaction;

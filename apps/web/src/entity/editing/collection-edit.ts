@@ -32,7 +32,7 @@ export type CollectionDraft = z.infer<typeof collectionEditSchema>;
 type CollectionMetadata = NonNullable<
   EntityFieldModel["fields"][number]["collection"]
 >;
-export type CollectionDescriptor = Omit<CollectionMetadata, "key"> & {
+type CollectionDescriptor = Omit<CollectionMetadata, "key"> & {
   readonly key: Exclude<CollectionMetadata["key"], "value">;
 };
 

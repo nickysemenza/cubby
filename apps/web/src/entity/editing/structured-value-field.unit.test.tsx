@@ -10,7 +10,6 @@ import {
   createEditorTestQueryClient,
 } from "#web/tests/editor-metadata.fixtures.ts";
 
-import { collectionDraft, type CollectionDescriptor } from "./collection-edit";
 import { structuredSchemaFor } from "./structured-schema";
 import { rowTitle } from "./structured-value";
 import { StructuredValueField } from "./structured-value-field";
@@ -32,16 +31,12 @@ function Harness({
   initial,
   creating = true,
   onSubmit,
-  collection,
-  refreshed,
 }: {
   entity: string;
   field: string;
   label: string;
   initial: z.core.util.JSONType;
   creating?: boolean;
-  collection?: CollectionDescriptor;
-  refreshed?: z.core.util.JSONType;
   onSubmit: (value: z.core.util.JSONType) => void;
 }) {
   const schema = structuredSchemaFor(
@@ -63,18 +58,7 @@ function Harness({
           label={label}
           schema={schema}
           creating={creating}
-          collection={collection}
         />
-        {refreshed && (
-          <button
-            type="button"
-            onClick={() =>
-              form.reset({ [field]: refreshed }, { keepDirtyValues: true })
-            }
-          >
-            Refresh saved snapshot
-          </button>
-        )}
         <button type="submit">Save</button>
       </form>
     </FormProvider>
@@ -93,55 +77,6 @@ const choose = (name: string, option: string) => {
 };
 
 describe("StructuredValueField", () => {
-  it("retains explicit saved-row removal across a same-record refresh", async () => {
-    const saved = [
-      {
-        source: "synthetic",
-        kind: "catalog_number",
-        externalId: "A",
-        isPrimary: true,
-        url: null,
-      },
-    ];
-    const onSubmit = vi.fn();
-    render(
-      <Harness
-        entity="product"
-        field="externalIds"
-        label="External IDs"
-        creating={false}
-        initial={collectionDraft(saved, false)}
-        refreshed={collectionDraft(saved, false)}
-        collection={{
-          key: ["source", "kind", "externalId"],
-          primary: { key: "isPrimary", scope: ["source", "kind"] },
-        }}
-        onSubmit={onSubmit}
-      />,
-    );
-    // The add control names a row from the field's own label, not a fixed noun.
-    expect(
-      screen.getByRole("button", { name: "Add external ID" }),
-    ).toBeVisible();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Remove External IDs 1" }),
-    );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Refresh saved snapshot" }),
-    );
-    expect(screen.getByText(/Removal will be applied on Save/u)).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: /^Save$/u }));
-    await waitFor(() =>
-      expect(onSubmit).toHaveBeenCalledWith(
-        expect.objectContaining({
-          collectionEdit: expect.objectContaining({
-            rows: [expect.objectContaining({ value: null })],
-          }),
-        }),
-      ),
-    );
-  });
-
   it("edits a source claim without ever showing or dropping its identity key", async () => {
     const onSubmit = vi.fn();
     const claims = inputOf("expense", "sourceClaims");

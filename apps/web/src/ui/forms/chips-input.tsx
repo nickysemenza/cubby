@@ -25,6 +25,7 @@ export interface ChipsInputProps {
   onChange: (values: string[]) => void;
   className?: string;
   placeholder?: string;
+  commitOnBlur?: boolean;
   disabled?: boolean;
   "aria-label"?: string;
   "aria-invalid"?: boolean;
@@ -99,6 +100,7 @@ export const ChipsInput: FC<ChipsInputProps> = ({
   onChange,
   className,
   placeholder = "Add value...",
+  commitOnBlur,
   disabled,
   "aria-label": ariaLabel,
   "aria-invalid": ariaInvalid,
@@ -218,6 +220,12 @@ export const ChipsInput: FC<ChipsInputProps> = ({
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (commitOnBlur && e.key === "Escape" && inputValue.trim() && !listOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      addTag(inputValue);
+      return;
+    }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       if (suggestions.length === 0) return;
       e.preventDefault();
@@ -246,11 +254,27 @@ export const ChipsInput: FC<ChipsInputProps> = ({
   };
 
   return (
-    <Stack ref={containerRef} gap="sm" className={className}>
+    <Stack
+      ref={containerRef}
+      gap="sm"
+      className={className}
+      onBlur={(event) => {
+        if (
+          !commitOnBlur ||
+          !inputValue.trim() ||
+          containerRef.current?.contains(event.relatedTarget)
+        )
+          return;
+        addTags([inputValue]);
+        setInputValue("");
+        closeSuggestions();
+      }}
+    >
       {tags.length > 0 && (
         <Row wrap gap="xs">
           {tags.map((tag, index) => {
             const warning = chipWarning?.(tag);
+            const labelId = `${listboxId}-chip-${index}`;
             const warningId = `${listboxId}-warning-${index}`;
             return (
               <Badge
@@ -260,6 +284,7 @@ export const ChipsInput: FC<ChipsInputProps> = ({
                 className={cn(
                   // Free-form user-entered chips — opt out of the mono-uppercase stamp.
                   "gap-1 pe-0.5 font-sans font-normal tracking-normal normal-case",
+                  "max-w-full has-[[data-entity-pill]]:h-auto has-[[data-entity-pill]]:border-transparent has-[[data-entity-pill]]:bg-transparent has-[[data-entity-pill]]:p-0",
                   warning && "border-warning/60",
                   chipClassName?.(tag),
                 )}
@@ -268,7 +293,9 @@ export const ChipsInput: FC<ChipsInputProps> = ({
                 {warning ? (
                   <WarningIcon aria-hidden className="size-3" />
                 ) : null}
-                {renderChip ? renderChip(tag) : <span>{tag}</span>}
+                <span id={labelId} className="min-w-0">
+                  {renderChip ? renderChip(tag) : tag}
+                </span>
                 {warning ? (
                   <span id={warningId} className="sr-only">
                     {warning}
@@ -277,7 +304,9 @@ export const ChipsInput: FC<ChipsInputProps> = ({
                 <RemoveButton
                   type="button"
                   data-chip-remove=""
-                  aria-label={`Remove ${tag}`}
+                  id={`${listboxId}-remove-${index}`}
+                  aria-label="Remove"
+                  aria-labelledby={`${listboxId}-remove-${index} ${labelId}`}
                   aria-describedby={warning ? warningId : undefined}
                   disabled={disabled}
                   onClick={() => removeTag(index)}

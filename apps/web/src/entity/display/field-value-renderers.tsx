@@ -18,6 +18,7 @@ import type { ReactNode } from "react";
 import { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { ProjectSiteList } from "~/entity/components/project-sites";
 import { ReferencePreview } from "~/entity/components/reference-preview";
 import { NotApplicableField } from "~/entity/fields/field-applicability";
 import { getEntityFilters } from "~/entity/filter-manifest";
@@ -850,6 +851,13 @@ export function renderFieldScalar(
   value: ScalarDisplayValue,
   surface: DisplaySurface,
 ): ReactNode {
+  if (
+    entity === "project" &&
+    field.key === "locations" &&
+    value.kind === "list" &&
+    value.raw.length
+  )
+    return <ProjectSiteList names={value.raw} />;
   const format = field.display.format;
   return format === null && isProseField(field.key, field.control)
     ? renderProseValue(value, surface)

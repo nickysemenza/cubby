@@ -1,6 +1,6 @@
 import { type Control, Controller, type FieldValues } from "react-hook-form";
 
-import { ChipsInput } from "~/ui/forms/chips-input";
+import { ChipsInput, type ChipsInputProps } from "~/ui/forms/chips-input";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
 
 /**
@@ -16,12 +16,16 @@ export function AliasesField<TFieldValues extends FieldValues>({
   name = "aliases",
   placeholder = name === "aliases" ? "Alias name" : undefined,
   title = "Aliases",
+  renderChip,
+  commitOnBlur,
 }: {
   form: { control: Control<TFieldValues> };
   /** Form path holding the `string[]`. Defaults to `aliases`. */
   name?: string;
   placeholder?: string;
   title?: string;
+  commitOnBlur?: boolean;
+  renderChip?: ChipsInputProps["renderChip"];
 }) {
   return (
     <Controller
@@ -37,6 +41,8 @@ export function AliasesField<TFieldValues extends FieldValues>({
         >
           {({ controlId, describedBy }) => (
             <ChipsInput
+              renderChip={renderChip}
+              commitOnBlur={commitOnBlur}
               id={controlId}
               aria-invalid={fieldState.invalid}
               aria-describedby={describedBy}

@@ -896,15 +896,24 @@ export function renderIntentFieldCore({
         `Field ${entity}.${field.key} has no specialized intent renderer for "${presentation.control.renderer}"`,
       );
     }
-    const provenance = editorProvenance(field.provenance);
+    const provenance =
+      presentation.control.renderer === "external-ids"
+        ? null
+        : editorProvenance(field.provenance);
     const provenanceId = provenance
       ? `${idPrefix}-${field.key}-provenance`
       : undefined;
     const Provenance = extensions.FieldProvenance;
+    const label =
+      entity === "project" && field.key === "locations"
+        ? "Sites"
+        : field.key === "blockedByIds"
+          ? "Blocked by"
+          : field.label;
     const rendererNode = (
       <Renderer
         entity={entity}
-        field={field}
+        field={label === field.label ? field : { ...field, label }}
         form={form}
         idPrefix={idPrefix}
         mode={mode}
@@ -916,7 +925,8 @@ export function renderIntentFieldCore({
         key={field.key}
         data-slot="editor-field"
         className="space-y-1"
-        aria-label={field.label}
+        data-control={presentation.control.renderer}
+        aria-label={label}
         aria-describedby={provenanceId}
       >
         {extensions.suspendSpecializedInParent ? (

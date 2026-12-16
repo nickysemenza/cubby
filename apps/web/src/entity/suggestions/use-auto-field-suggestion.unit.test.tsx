@@ -239,6 +239,57 @@ describe("useAutoFieldSuggestion", () => {
     expect(form.getValues("projectMode")).toBe("inherit");
   });
 
+  it("never offers to confirm the saved owner over a new draft owner", async () => {
+    const field = "ownerLedgerPartyId";
+    let form!: UseFormReturn<FieldValues>;
+    render(
+      <Harness
+        entity="inventory"
+        mode="edit"
+        fieldKeys={[field]}
+        textFields={[]}
+        operations={operationsReturning(() => ({ suggestions: {} }))}
+        record={{
+          fields: {
+            [field]: {
+              current: {
+                assignment: { kind: "inherit" },
+                controls: {
+                  kind: "editable",
+                  canSetNone: true,
+                  canConfirm: true,
+                  reset: { kind: "unavailable" },
+                },
+              },
+              result: {
+                kind: "live",
+                decision: {
+                  outcome: { kind: "value", value: "PTY-OLD" },
+                  provenance: { kind: "default", source: null },
+                },
+              },
+            },
+          },
+        }}
+        onReady={(ready) => {
+          form = ready;
+        }}
+      />,
+      { wrapper: harness.wrapper },
+    );
+    const input = screen.getByLabelText(field);
+    fireEvent.click(screen.getByRole("button", { name: "Why this value" }));
+    await screen.findByRole("button", { name: "Keep this value" });
+    fireEvent.change(input, { target: { value: "PTY-NEW" } });
+    await waitFor(() =>
+      expect(form.getValues("ownershipMode")).toBe("explicit"),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Keep this value" }),
+    ).toBeNull();
+    expect(form.getValues(field)).toBe("PTY-NEW");
+  });
+
   it("drops stale resolution intent after a manual field edit", async () => {
     let form!: UseFormReturn<FieldValues>;
     render(
