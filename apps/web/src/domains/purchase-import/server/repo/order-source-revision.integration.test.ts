@@ -189,7 +189,7 @@ describe("order source retraction and revision", () => {
           { actor: ctx.actor },
         );
     };
-    return { mail, state, charge, converge, party };
+    return { mail, state, charge, converge, party, vendor };
   }
   // Ids differ between worlds; the booked money must not.
   const booked = (
@@ -438,6 +438,61 @@ describe("order source retraction and revision", () => {
       expect(await w.state()).toEqual(before);
     },
   );
+
+  it("reverses a priced vendor receipt with tax before a payment arrives", async () => {
+    const w = await world(null);
+    const candidate: ExtractedOrderCandidate = {
+      ...confirmation,
+      printedGrandTotal: 43,
+      payments: [],
+      lines: [
+        ...confirmation.lines,
+        { title: "Estimated tax", lineKind: "tax", amount: 3 },
+      ],
+    };
+    const source = {
+      kind: "vendor_export" as const,
+      externalKey: "synthetic:receipt",
+      checksum: await sha256Hex(JSON.stringify(candidate)),
+    };
+    const submit = () =>
+      memberImport(ctx.db, ctx.actor, {
+        key: "receipt",
+        orders: [
+          {
+            stableOrderId: "receipt",
+            vendorId: w.vendor.shortcode,
+            source,
+            extraction: { status: "ready", candidate },
+          },
+        ],
+      });
+    const { committed } = await submit();
+    expect(committed.items[0]?.outcome).toBe("created");
+    const purchaseId = parseShortcodeFor(
+      "purchase",
+      committed.items[0]!.purchaseId,
+    );
+    await submit();
+    const preview = await previewImportUndo(
+      ctx.db,
+      ctx.actor,
+      w.party.id,
+      purchaseId,
+    );
+    expect(preview).toMatchObject({ lineCount: 3, totalMinor: "4300" });
+    await undoImport(ctx.db, ctx.actor, w.party.id, {
+      ...preview!,
+      purchaseId,
+    });
+    await submit();
+    await w.converge();
+    expect(booked(await w.state())).toEqual({
+      purchases: [],
+      expenses: [],
+      allocations: [],
+    });
+  });
 
   it("keeps a member-deleted Purchase deleted through replay and revision", async () => {
     const w = await world(35);

@@ -1,62 +1,46 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { it, expect, vi } from "vite-plus/test";
+import { it, expect } from "vite-plus/test";
 
+import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import { ImportUndo } from "./import-undo";
 
-const { remove, navigate } = vi.hoisted(() => ({
-  remove: vi.fn(),
-  navigate: vi.fn(),
-}));
-vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
-vi.mock("~/entity/entities", () => ({
-  entityDetailLink: (entity: string, id: string) => ({ entity, id }),
-}));
-vi.mock("~/integrations/tanstack-query/generated/domains/run.gen", () => ({
-  run: {
-    importUndoPreview: {
-      queryOptions: () => ({
-        queryKey: ["preview"],
-        queryFn: () => ({
-          operationId: "op",
-          runId: "RUN-AAAA",
-          lineCount: 2,
-          totalMinor: "1234",
-        }),
-      }),
-    },
-    undoPrepared: { mutationOptions: () => ({ mutationFn: remove }) },
-  },
-}));
-
 it("shows the exact impact and only removes the original booking on confirmation", async () => {
   const harness = createBrowserTestHarness();
-  const client = new QueryClient();
+  const calls: unknown[] = [];
+  const restore = overrideOperationDispatch(async (operation, input) => {
+    if (operation === "run.importUndoPreview")
+      return {
+        ok: true,
+        data: {
+          operationId: "op",
+          runId: "RUN-4K7M",
+          lineCount: 2,
+          totalMinor: "1234",
+        },
+      };
+    if (operation !== "run.undoPrepared")
+      throw new Error(`Unexpected operation: ${operation}`);
+    calls.push(input);
+    return { ok: true, data: { removed: 2 } };
+  });
   try {
-    const view = render(
-      <QueryClientProvider client={client}>
-        <ImportUndo id="PUR-AAAA" />
-      </QueryClientProvider>,
-    );
+    render(<ImportUndo id="PUR-4K7M" />, { wrapper: harness.wrapper });
     fireEvent.click(await screen.findByText("Undo receipt import"));
     expect(screen.getByText(/2 expenses.*12.34/)).toBeTruthy();
     fireEvent.click(screen.getByText("Keep purchase"));
-    expect(remove).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
     fireEvent.click(screen.getByText("Undo receipt import"));
     fireEvent.click(screen.getByText("Remove purchase"));
     await waitFor(() =>
-      expect(navigate).toHaveBeenCalledWith({ entity: "run", id: "RUN-AAAA" }),
+      expect(harness.router.state.location.pathname).toBe("/runs/RUN-4K7M"),
     );
-    expect(remove.mock.calls[0]?.[0]).toEqual({
-      purchaseId: "PUR-AAAA",
-      operationId: "op",
-      runId: "RUN-AAAA",
-    });
-    view.unmount();
+    expect(calls).toEqual([
+      { purchaseId: "PUR-4K7M", operationId: "op", runId: "RUN-4K7M" },
+    ]);
   } finally {
-    client.clear();
+    restore();
     harness.dispose();
   }
 });
