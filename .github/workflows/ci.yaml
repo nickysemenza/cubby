@@ -256,9 +256,10 @@ jobs:
       - name: Setup Chromium
         if: ${{ matrix.suite == 'Playwright' || matrix.shard == 1 }}
         uses: ./.github/actions/setup-playwright
-      # Only the browser shards serve the built Worker; Vitest projects do not.
-      - name: Restore or build web app
-        if: ${{ matrix.suite == 'Playwright' }}
+      # e2e already depends on build-cf. Only fresh-tests needs to restore
+      # the build before disabling remote cache for the test graph.
+      - name: Restore web build for fresh tests
+        if: ${{ matrix.suite == 'Playwright' && inputs.fresh-tests && !inputs.fresh }}
         run: pnpm exec nx run @cubby/web:build-cf --outputStyle=stream
       - name: Run Vitest shard
         if: ${{ matrix.suite == 'Vitest' }}
@@ -522,8 +523,6 @@ jobs:
         with:
           wasm: toolchain
           postinstall-generate: "false"
-      - name: Restore or build web app
-        run: pnpm exec nx run @cubby/web:build-cf --outputStyle=stream
       - uses: ./.github/actions/setup-playwright
       - name: Run Playwright purchase import tests
         run: pnpm exec nx run @cubby/web:e2e-purchase-import --outputStyle=stream

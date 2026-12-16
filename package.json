@@ -34,7 +34,7 @@
     "format:check": "NX_DAEMON=false nx run cubby-checks:format --outputStyle=stream",
     "format": "vp fmt .",
     "verify:local": "pnpm check:clean && NX_DAEMON=false nx run-many -t generate,types,lint,format,knip,vitest-ci,db-check,e2e,rust,check --parallel=1 --nxBail --outputStyle=static-failures-only && pnpm check:clean",
-    "verify:local:full": "pnpm check:clean && NX_DAEMON=false NX_SKIP_NX_CACHE=true nx run-many -t generate,types,lint,format,knip,vitest-ci,db-check,e2e,rust,check --parallel=1 --nxBail --outputStyle=static-failures-only && pnpm check:clean",
+    "verify:local:full": "NX_SKIP_NX_CACHE=true pnpm verify:local",
     "test": "NX_DAEMON=false nx run-many -t test --outputStyle=static-failures-only",
     "test:postgres": "pnpm --filter @cubby/web test:postgres",
     "knip:production": "knip --production --no-gitignore --include files,dependencies --treat-config-hints-as-errors --cache",
