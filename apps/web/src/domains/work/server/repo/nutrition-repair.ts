@@ -16,6 +16,7 @@ import {
 import { updateProduct } from "~/domains/product/server/repo/crud";
 import { loadAllGtins } from "~/domains/product/server/repo/gtin";
 import { loadStoredNutritionProducts } from "~/domains/product/server/repo/nutrition-facts";
+import { getProductUsdaSuggestionSource } from "~/domains/product/server/repo/usda-suggestion-source";
 import {
   calculateFoodAmount,
   productServingGrams,
@@ -32,9 +33,15 @@ import { createAppError } from "~/server/errors/app-error";
 import { nutritionImpact } from "./nutrition-impact";
 import { labelEvidence } from "./nutrition-label-evidence";
 import type { FoodLookup } from "./nutrition-usda";
-import { matchesFood, servingText } from "./nutrition-usda";
+import {
+  BRANDED_REVIEW_PREFIX,
+  matchesBrandedLabel,
+  matchesBrandedVariant,
+  matchesFood,
+  servingText,
+} from "./nutrition-usda";
 
-type Repair = z.output<typeof nutritionRepair>;
+export type Repair = z.output<typeof nutritionRepair>;
 type Choice = z.output<typeof repairSelection>;
 const stored = z.object({
   proposal: nutritionRepair,
@@ -87,6 +94,21 @@ async function inputs(db: Database, proposal: Repair, usda?: FoodLookup) {
     string,
     NonNullable<(typeof foods)[number]["food"]>
   >();
+  const deliberate = new Set<string>();
+  const brandedEvidence = [];
+  const verifiedBranded = links.filter((change) =>
+    change.source.startsWith(BRANDED_REVIEW_PREFIX),
+  );
+  const packageLabels = await (verifiedBranded.length
+    ? labelEvidence(
+        db,
+        foods
+          .filter((food) =>
+            verifiedBranded.some((change) => change.id === food.id),
+          )
+          .map((food) => food.rowId),
+      )
+    : Promise.resolve(null));
   if (links.length) {
     const gtins = await loadAllGtins(
       db,
@@ -105,14 +127,27 @@ async function inputs(db: Database, proposal: Repair, usda?: FoodLookup) {
         identities.find((t) => t.id === target.rowId)?.fdc ||
         !summary ||
         summary.fdc_id !== c.fdcId ||
-        !matchesFood(
-          summary,
-          gtins.get(target.rowId) ?? [],
-          target.name,
-          ing.name,
-        )
+        !Object.keys(summary.nutritionInfo.nutrientsPer100).length
       )
         throw stale();
+      const barcodes = gtins.get(target.rowId) ?? [];
+      if (c.source.startsWith(BRANDED_REVIEW_PREFIX)) {
+        const label = packageLabels?.get(target.rowId);
+        const identity = await getProductUsdaSuggestionSource(db, target.rowId);
+        if (
+          !identity ||
+          identity.gtins.length ||
+          barcodes.length ||
+          !label ||
+          !matchesBrandedVariant(summary, identity.name, identity.brandName) ||
+          !matchesBrandedLabel(summary, label)
+        )
+          throw stale();
+        deliberate.add(target.id);
+        brandedEvidence.push([target.id, label]);
+      } else if (!matchesFood(summary, barcodes, target.name, ing.name)) {
+        throw stale();
+      }
       matches.set(target.id, summary);
     }
   }
@@ -148,12 +183,18 @@ async function inputs(db: Database, proposal: Repair, usda?: FoodLookup) {
     }
   }
   const stamp = await sha256Hex(
-    JSON.stringify([ing.updatedAt, identities, foods, ...matches.values()]),
+    JSON.stringify([
+      ing.updatedAt,
+      identities,
+      foods,
+      ...matches.values(),
+      ...brandedEvidence,
+    ]),
   );
   const foodStamp = matches.size
     ? await sha256Hex(JSON.stringify([ing.updatedAt, identities, foods]))
     : stamp;
-  return { ing, foods, stamp, matches, foodStamp };
+  return { ing, foods, stamp, matches, foodStamp, deliberate };
 }
 
 type Food = Awaited<ReturnType<typeof inputs>>["foods"][number];
@@ -402,7 +443,10 @@ async function review(db: Database, choice: Choice, usda?: FoodLookup) {
     if (!food) throw stale();
     return { id: food.id, name: food.name, change };
   });
-  const chosen = new Set(choice.selected ?? products.map((p) => p.id));
+  const chosen = new Set(
+    choice.selected ??
+      products.filter((p) => !current.deliberate.has(p.id)).map((p) => p.id),
+  );
   const writes = current.foods.flatMap((food) => {
     const change = products.find((p) => p.id === food.id)?.change;
     if (!change || !chosen.has(food.id)) return [];
@@ -455,11 +499,13 @@ async function review(db: Database, choice: Choice, usda?: FoodLookup) {
       format(result.totals.nutrition.protein, "g protein"),
     ].join(" · ");
   }
-  const impact = await nutritionImpact(
-    db,
-    current.ing.id,
-    writes.map((w) => w.food.rowId),
-  );
+  const impact = writes.length
+    ? await nutritionImpact(
+        db,
+        current.ing.id,
+        writes.map((w) => w.food.rowId),
+      )
+    : { recipes: [], portions: [] };
   const comparisons = writes.flatMap(({ food }) => {
     const updated = after.find((f) => f.id === food.id)!;
     const change = proposal.products.find((p) => p.id === food.id)!;
@@ -478,7 +524,11 @@ async function review(db: Database, choice: Choice, usda?: FoodLookup) {
         before: describe(food, 100, unit),
         after: describe(updated, 100, unit),
       },
-      { basis: "1 serving", before: serving(food), after: serving(updated) },
+      {
+        basis: "1 serving",
+        before: serving(food),
+        after: serving(updated),
+      },
     ];
     const pack = change.packageAmount;
     if (pack)
@@ -497,6 +547,7 @@ async function review(db: Database, choice: Choice, usda?: FoodLookup) {
   const revision = await sha256Hex(
     JSON.stringify([
       row.dedupeKey,
+      current.stamp,
       writes.map((w) => w.food.id),
       comparisons,
       impact,

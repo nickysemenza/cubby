@@ -1,0 +1,85 @@
+import { foodSummaryCompact } from "@cubby/schemas/usda-food";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  matchesBrandedLabel,
+  matchesBrandedVariant,
+  matchesFood,
+} from "./nutrition-usda";
+
+const flakes = foodSummaryCompact.parse({
+  fdc_id: 123456,
+  foodInfo: { data_type: "branded_food", description: "Cinnamon Flakes" },
+  legacyFoodInfo: null,
+  brandedFoodInfo: {
+    gtin_upc: "012345678905",
+    brand_name: "Example Foods",
+    brand_owner: null,
+    branded_food_category: null,
+    ingredients: null,
+    serving: {
+      serving_size: 40,
+      serving_size_unit: "g",
+      household_serving_fulltext: "1 cup",
+    },
+  },
+  nutritionInfo: { nutrientsPer100: { "208": 400, "203": 10, "307": 125 } },
+  portionInfoRaw: [],
+});
+
+describe("nutrition repair USDA evidence", () => {
+  it("requires the same brand and complete variant", () => {
+    expect(
+      matchesBrandedVariant(
+        flakes,
+        "Example Foods Cinnamon Flakes",
+        "Example Foods",
+      ),
+    ).toBe(true);
+    expect(
+      matchesBrandedVariant(flakes, "Cinnamon Flakes", "Example Market"),
+    ).toBe(false);
+    expect(
+      matchesBrandedVariant(
+        flakes,
+        "Cinnamon Flakes Gluten Free",
+        "Example Foods",
+      ),
+    ).toBe(false);
+    expect(matchesFood(flakes, [], "Cinnamon Flakes", "Cereal")).toBe(false);
+  });
+
+  it("checks the label's gram serving and nutrient values", () => {
+    const label = {
+      servingGrams: 40,
+      nutrients: { kcal: 160, protein: 4, sodium: 50 },
+      source: "Example package",
+    };
+    expect(matchesBrandedLabel(flakes, label)).toBe(true);
+    expect(matchesBrandedLabel(flakes, { ...label, servingGrams: 30 })).toBe(
+      false,
+    );
+    expect(
+      matchesBrandedLabel(flakes, {
+        ...label,
+        nutrients: { kcal: 160, protein: 4, sodium: 75 },
+      }),
+    ).toBe(false);
+    expect(
+      matchesBrandedLabel(flakes, { ...label, nutrients: { kcal: 160 } }),
+    ).toBe(false);
+  });
+
+  it("limits Foundation references to the exact compatible raw form", () => {
+    const bananas = {
+      ...flakes,
+      brandedFoodInfo: null,
+      foodInfo: {
+        data_type: "foundation_food",
+        description: "Bananas, raw",
+      } as const,
+    };
+    expect(matchesFood(bananas, [], "Fresh bananas", "Banana")).toBe(true);
+    expect(matchesFood(bananas, [], "Dried bananas", "Banana")).toBe(false);
+  });
+});

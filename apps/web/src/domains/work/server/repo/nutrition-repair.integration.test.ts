@@ -30,7 +30,10 @@ import {
   previewNutritionRepair,
   approveNutritionRepair,
 } from "./nutrition-repair";
-import { discoverNutritionRepairs } from "./nutrition-repair-discovery";
+import {
+  discoverNutritionRepairs,
+  previewNutritionCatalogPage,
+} from "./nutrition-repair-discovery";
 import { discoverFoods } from "./nutrition-usda";
 
 describe("nutrition repair review", () => {
@@ -39,6 +42,50 @@ describe("nutrition repair review", () => {
     listFoods: async () => ({ data: [], count: 0 }),
   };
   const ctx = withTestDb();
+  it("previews inactive products with a resumable catalog cursor without opening Work", async () => {
+    const ing = await createIngredientFixture(
+      ctx.db,
+      { name: "Example grain" },
+      ctx.actor,
+    );
+    for (const name of [
+      "Example grain pouch 400 g",
+      "Example grain box 300 g",
+    ]) {
+      await createProductFixture(
+        ctx.db,
+        makeProductInput({ name, ingredientId: ing.id }),
+        ctx.actor,
+      );
+    }
+    const catalog = {
+      ...usda,
+      suggestForProduct: async () => ({ candidates: [] }),
+    };
+    const first = await previewNutritionCatalogPage(ctx.db, catalog, {
+      limit: 1,
+    });
+    expect(first.considered).toBe(1);
+    expect(first.ingredients[0]?.products[0]).toMatchObject({
+      use: "inactive",
+      change: { packageAmount: { unit: "g" } },
+    });
+    expect(first.nextCursor).not.toBeNull();
+    const second = await previewNutritionCatalogPage(ctx.db, catalog, {
+      limit: 1,
+      after: first.nextCursor!,
+    });
+    expect(second.considered).toBe(1);
+    expect(second.ingredients[0]?.products[0]?.id).not.toBe(
+      first.ingredients[0]?.products[0]?.id,
+    );
+    expect(second.nextCursor).toBeNull();
+    const questions = await readNeedsYouQuestions(ctx.db, {
+      clusterKey: "nutrition-repair:" + ing.id,
+    });
+    expect(questions).toMatchObject({ items: [] });
+  });
+
   it("keeps packages without meal history out of daily review", async () => {
     const ing = await createIngredientFixture(
       ctx.db,
