@@ -1,3 +1,4 @@
+import type { ParcelCarrierCode } from "@cubby/schemas/parcel";
 import type { ShipmentEvidenceSource } from "@cubby/schemas/shipment-evidence";
 import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import {
@@ -116,6 +117,22 @@ export const shipmentSellerIdSql = sql`CASE
       WHERE (
           (mail.sender IN ('shipment-tracking@amazon.com','order-update@amazon.com','ship-confirm@amazon.com')
             AND c."searchText" ~ '[0-9]{3}-[0-9]{7}-[0-9]{7}')
+          -- Parcel carries the order number here. Require a current confirmation
+          -- from the same member. Containment uses Email's partial GIN index,
+          -- equality excludes notices spanning multiple orders.
+          OR (c.source->>'kind' = ${"carrier_api" satisfies ShipmentEvidenceSource["kind"]} AND c.source->>'provider' = ${"parcel" satisfies Extract<ShipmentEvidenceSource, { kind: "carrier_api" }>["provider"]}
+            AND c.source->>'carrierCode' = ${"amzlus" satisfies ParcelCarrierCode}
+            AND ${outer(shipment.orderId)} ~ '^[0-9]{3}-[0-9]{7}-[0-9]{7}$'
+            AND c.source->>'trackingNumber' = ${outer(shipment.orderId)}
+            AND EXISTS (
+              SELECT 1 FROM "Email" receipt
+              WHERE ${notDeleted("receipt")} AND receipt."mailKeysChecksum" = receipt.checksum
+                AND jsonb_typeof(receipt."orderKeys") = 'array'
+                AND receipt."orderKeys" @> jsonb_build_array(${outer(shipment.orderId)})
+                AND receipt."orderKeys" = jsonb_build_array(${outer(shipment.orderId)})
+                AND c.source->>'externalAccountKey' = 'parcel:' || receipt."ledgerPartyId"::text
+                AND lower(trim(coalesce(substring(receipt.sender from '<([^>]+)>'),receipt.sender))) = 'auto-confirm@amazon.com'
+            ))
           OR (mail.sender = 'auto-confirm@amazon.com' AND e.checksum = c.checksum
             AND e.subject ~* '^(Your stuff arrived: Get your pickup code|Amazon@.+: [0-9]+ packages? (has|have) arrived)$'
             AND length(${outer(shipment.trackingNumber)}) >= 8
