@@ -1,7 +1,11 @@
-import type { CoachingDailyStateOut } from "@cubby/schemas/coaching";
+import type {
+  CoachingDailyStateOut,
+  CoachingOverviewOut,
+  GetCoachingOverviewInput,
+} from "@cubby/schemas/coaching";
+import type { ActorContext } from "@cubby/schemas/context";
 import type { PlotSeriesOut } from "@cubby/schemas/plot";
 
-import { createDefaultCoachingService } from "~/domains/coaching/server/service/coaching.service";
 import { plainDateDaysBetween } from "~/lib/household-date";
 
 import { bucketKeyForDate, type TimeSpine } from "../spine";
@@ -12,6 +16,11 @@ import {
   type PlotSourceContext,
   type PlotSourceResult,
 } from "../types";
+
+export type LoadCoachingOverview = (
+  actor: ActorContext,
+  input: GetCoachingOverviewInput,
+) => Promise<CoachingOverviewOut>;
 
 type CoachingMetricId =
   | "coaching_trend_weight"
@@ -35,23 +44,28 @@ function extractDailyValue(
     case "coaching_expenditure":
       return day.expenditureKcal;
     case "coaching_intake":
-      return day.dayCompleteness === "complete" || day.dayCompleteness === "fasting"
+      return day.dayCompleteness === "complete" ||
+        day.dayCompleteness === "fasting"
         ? day.intakeKcal
         : null;
     case "coaching_protein":
-      return day.dayCompleteness === "complete" || day.dayCompleteness === "fasting"
+      return day.dayCompleteness === "complete" ||
+        day.dayCompleteness === "fasting"
         ? day.intakeProteinG
         : null;
     case "coaching_carbs":
-      return day.dayCompleteness === "complete" || day.dayCompleteness === "fasting"
+      return day.dayCompleteness === "complete" ||
+        day.dayCompleteness === "fasting"
         ? day.intakeCarbsG
         : null;
     case "coaching_fat":
-      return day.dayCompleteness === "complete" || day.dayCompleteness === "fasting"
+      return day.dayCompleteness === "complete" ||
+        day.dayCompleteness === "fasting"
         ? day.intakeFatG
         : null;
     case "coaching_fiber":
-      return day.dayCompleteness === "complete" || day.dayCompleteness === "fasting"
+      return day.dayCompleteness === "complete" ||
+        day.dayCompleteness === "fasting"
         ? day.intakeFiberG
         : null;
   }
@@ -88,12 +102,9 @@ function projectToSpine(
 
 export async function runCoachingPlotSource(
   ctx: PlotSourceContext,
+  loadOverview: LoadCoachingOverview,
 ): Promise<PlotSourceResult> {
   const metric = ctx.request.metric as CoachingMetricId;
-  const service = createDefaultCoachingService(
-    ctx.operationContext.db,
-    ctx.operationContext.usdaClient,
-  );
   const warnings: string[] = [];
 
   const requestedDays = Math.max(
@@ -107,7 +118,7 @@ export async function runCoachingPlotSource(
     );
   }
 
-  const overview = await service.getOverview(ctx.operationContext.actorContext, {
+  const overview = await loadOverview(ctx.operationContext.actorContext, {
     memberId: ctx.request.filters?.member,
     asOfDate: ctx.dateTo,
     rangeDays: clampedDays,
@@ -128,11 +139,13 @@ export async function runCoachingPlotSource(
       365,
       Math.max(
         7,
-        plainDateDaysBetween(ctx.compareRange.dateFrom, ctx.compareRange.dateTo) +
-          1,
+        plainDateDaysBetween(
+          ctx.compareRange.dateFrom,
+          ctx.compareRange.dateTo,
+        ) + 1,
       ),
     );
-    const compareOverview = await service.getOverview(
+    const compareOverview = await loadOverview(
       ctx.operationContext.actorContext,
       {
         memberId: ctx.request.filters?.member,
@@ -147,7 +160,9 @@ export async function runCoachingPlotSource(
       ctx.granularity,
     );
     compareValues = Array.from({ length: ctx.spine.buckets.length }, (_, i) =>
-      i < prevProjected.values.length ? (prevProjected.values[i] ?? null) : null,
+      i < prevProjected.values.length
+        ? (prevProjected.values[i] ?? null)
+        : null,
     );
     compareTotal = averageNumbers(prevProjected.values);
   }
@@ -158,7 +173,7 @@ export async function runCoachingPlotSource(
     metric,
     label: ctx.descriptor.label,
     unit: ctx.descriptor.unit,
-    missingPolicy: "null",
+    missingPolicy: "gap",
     aggregation: "avg",
     breakdownKey: null,
     breakdownLabel: null,

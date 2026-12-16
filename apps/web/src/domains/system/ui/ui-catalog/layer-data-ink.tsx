@@ -1,17 +1,17 @@
 import type { QuantityPresentation } from "@cubby/schemas/availability";
 import type { NutritionEstimate } from "@cubby/schemas/nutrition";
 import { TIER1_NUTRIENT_KEYS } from "@cubby/schemas/usda-food";
+import type { EChartsCoreOption } from "echarts/core";
 import { useEffect, useId, useMemo, useState } from "react";
 
 import RTable from "~/entity/table/table";
-import { formatPlainDate } from "~/lib/date-format";
-import type { EChartsCoreOption } from "echarts/core";
 import {
   formatCurrencyAxisTick,
   orchardAxisStyle,
   orchardBaseOption,
   useChartTokens,
 } from "~/lib/chart-theme";
+import { formatPlainDate } from "~/lib/date-format";
 import {
   buildWeightPresentation,
   computeDualCost,
@@ -19,6 +19,11 @@ import {
 } from "~/lib/quantity-presentation";
 import { AiCost } from "~/ui/data-ink/ai-cost";
 import { Calendar } from "~/ui/data-ink/calendar";
+import {
+  ChartCard,
+  type ChartRowsDatum,
+  ChartSwatch,
+} from "~/ui/data-ink/chart-card";
 import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
 import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
 import { CrossTabTable } from "~/ui/data-ink/cross-tab-table";
@@ -36,6 +41,7 @@ import {
   DualCostCell,
   DualCostSummaryInline,
 } from "~/ui/data-ink/dual-cost-display";
+import { EChart } from "~/ui/data-ink/echarts";
 import { InspectableValue } from "~/ui/data-ink/inspectable-value";
 import {
   CategoryDonut,
@@ -45,12 +51,6 @@ import {
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { MiddleTruncate } from "~/ui/data-ink/middle-truncate";
 import { NetworkChart } from "~/ui/data-ink/network-chart";
-import {
-  ChartCard,
-  type ChartRowsDatum,
-  ChartSwatch,
-} from "~/ui/data-ink/chart-card";
-import { EChart } from "~/ui/data-ink/echarts";
 import NutritionBars from "~/ui/data-ink/nutrition-bars";
 import {
   PackageBuyDisplay,

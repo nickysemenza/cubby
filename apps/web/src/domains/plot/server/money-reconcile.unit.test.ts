@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   UNCATEGORIZED_BUCKET,
@@ -58,7 +58,10 @@ describe("money top-N & remainder reconciliation", () => {
           key: DIRECT_PARENT_BUCKET,
           label: "Direct Parent",
           emoji: null,
-          drillFilter: { spendingCategory: "SPC-ROOT", includeSubSpendingCategories: "false" },
+          drillFilter: {
+            spendingCategory: "SPC-ROOT",
+            includeSubSpendingCategories: "false",
+          },
           valuesCents: [500, 200, 100],
           count: 2,
           unpricedCount: 0,

@@ -14,6 +14,7 @@ import {
   AriaComponent,
   AxisPointerComponent,
   DataZoomComponent,
+  GraphicComponent,
   GridComponent,
   LegendComponent,
   MarkAreaComponent,
@@ -23,7 +24,11 @@ import {
   VisualMapComponent,
 } from "echarts/components";
 import * as echarts from "echarts/core";
-import type { ECElementEvent, EChartsCoreOption, EChartsType } from "echarts/core";
+import type {
+  ECElementEvent,
+  EChartsCoreOption,
+  EChartsType,
+} from "echarts/core";
 import { CanvasRenderer } from "echarts/renderers";
 import { useEffect, useRef } from "react";
 
@@ -39,6 +44,7 @@ echarts.use([
   HeatmapChart,
   CustomChart,
   GridComponent,
+  GraphicComponent,
   TooltipComponent,
   LegendComponent,
   AxisPointerComponent,
@@ -63,7 +69,12 @@ export interface EChartProps {
   /** Invoked when a chart mark (bar, slice, node, link, point) is clicked. */
   onClick?: (event: EChartClickEvent) => void;
   /** Invoked when a dataZoom window changes. */
-  onDataZoom?: (event: { start?: number; end?: number; startValue?: unknown; endValue?: unknown }) => void;
+  onDataZoom?: (event: {
+    start?: number;
+    end?: number;
+    startValue?: unknown;
+    endValue?: unknown;
+  }) => void;
   /** Render pointer cursor over interactive marks. */
   interactive?: boolean;
 }

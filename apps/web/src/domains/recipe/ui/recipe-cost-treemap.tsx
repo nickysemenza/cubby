@@ -117,7 +117,11 @@ function Treemap({ data }: { data: TreemapNode }) {
         ...orchardBaseOption(tokens).tooltip,
         trigger: "item",
         formatter: (params: unknown) => {
-          const raw = (params as { data?: { label?: string; value?: number; percentage?: number } })?.data;
+          const raw = (
+            params as {
+              data?: { label?: string; value?: number; percentage?: number };
+            }
+          )?.data;
           if (!raw?.label) return "";
           const pct = formatPercent((raw.percentage ?? 0) / 100, {
             maximumFractionDigits: 1,

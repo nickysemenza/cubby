@@ -1,8 +1,17 @@
+import { createDefaultCoachingService } from "~/domains/coaching/server/service/coaching.service";
 import { plotContract } from "~/domains/plot/plot.contract";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
-import { executePlotQuery, getPlotCatalog } from "~/server/plot/engine";
+
+import { executePlotQuery, getPlotCatalog } from "./engine";
 
 export const plotHandlers = implementOperationDomain(plotContract, {
   catalog: (context, input) => getPlotCatalog(context, input),
-  query: (context, input) => executePlotQuery(context, input),
+  query: (context, input) =>
+    executePlotQuery(context, input, {
+      loadCoachingOverview: (actor, req) =>
+        createDefaultCoachingService(
+          context.db,
+          context.usdaClient,
+        ).getOverview(actor, req),
+    }),
 });

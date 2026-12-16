@@ -26,6 +26,7 @@ import { FinanceIcon } from "~/ui/icons/finance.gen";
 import { GardenIcon } from "~/ui/icons/garden.gen";
 import { GraphIcon } from "~/ui/icons/graph.gen";
 import { HouseIcon } from "~/ui/icons/house.gen";
+import { InsightsIcon } from "~/ui/icons/insights.gen";
 import { LabelsIcon } from "~/ui/icons/labels.gen";
 import { LayoutIcon } from "~/ui/icons/layout.gen";
 import { PantryIcon } from "~/ui/icons/pantry.gen";
@@ -147,13 +148,21 @@ export const sidebarSections: NavGroup[] = SIDEBAR_SECTIONS.map((section) => {
     }
     children.push(destinationItem(destination, section.domain));
   }
+  if (section.id === "top")
+    children.push({
+      to: "/explore",
+      label: "Explore",
+      icon: InsightsIcon,
+      domain: null,
+      aliases: ["Plot", "Charts", "Analytics", "Compare"],
+    });
   if (section.id === "plan")
     children.push({
       to: "/health",
       label: "Health",
       icon: ActivityIcon,
       domain: section.domain,
-      aliases: ["Apple Health", "Measurements", "Nutrition trends"],
+      aliases: ["Apple Health", "Measurements", "Nutrition trends", "Sleep"],
     });
   return {
     id: section.id,

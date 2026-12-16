@@ -130,10 +130,19 @@ export function MoneyFlowSankey({
         formatter: (params: unknown) => {
           const item = params as {
             dataType?: string;
-            data?: { source?: string; target?: string; name?: string; value?: number };
+            data?: {
+              source?: string;
+              target?: string;
+              name?: string;
+              value?: number;
+            };
             value?: number;
           };
-          if (item.dataType === "edge" && item.data?.source && item.data.target) {
+          if (
+            item.dataType === "edge" &&
+            item.data?.source &&
+            item.data.target
+          ) {
             const src = labels.get(item.data.source) ?? item.data.source;
             const tgt = labels.get(item.data.target) ?? item.data.target;
             return `${escapeTooltipHtml(src)} → ${escapeTooltipHtml(tgt)} — <strong style="font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatCurrency(Number(item.data.value ?? item.value ?? 0)))}</strong>`;
@@ -227,7 +236,11 @@ export function MoneyFlowSankey({
                     const raw = event.data as
                       | { source?: string; target?: string; name?: string }
                       | undefined;
-                    if (event.dataType === "edge" && raw?.source && raw.target) {
+                    if (
+                      event.dataType === "edge" &&
+                      raw?.source &&
+                      raw.target
+                    ) {
                       const filter = view.linkFilter.get(
                         `${raw.source}\u0000${raw.target}`,
                       );

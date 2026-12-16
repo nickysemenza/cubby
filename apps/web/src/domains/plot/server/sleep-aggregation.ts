@@ -35,7 +35,7 @@ const STAGE_PRIORITY: Record<SleepStageKey, number> = {
 
 const VALID_STAGES = new Set<string>(Object.keys(STAGE_PRIORITY));
 
-export function normalizeSleepStage(label: string | null): SleepStageKey | null {
+function normalizeSleepStage(label: string | null): SleepStageKey | null {
   if (!label) return null;
   if (VALID_STAGES.has(label)) return label as SleepStageKey;
   return null;
@@ -66,7 +66,8 @@ export function aggregateSleepByWakeDate(
   _timeZone = HOUSEHOLD_TIMEZONE,
 ): Map<string, SleepNightSummary> {
   // Build ordered wake-date boundaries: wake date D covers [18:00 on D-1, 18:00 on D).
-  const nights: Array<{ wakeDate: string; startMs: number; endMs: number }> = [];
+  const nights: Array<{ wakeDate: string; startMs: number; endMs: number }> =
+    [];
   for (
     let day = range.dateFrom;
     day <= range.dateTo;
@@ -94,7 +95,11 @@ export function aggregateSleepByWakeDate(
     if (!stage) continue;
     const rawStart = sample.start.getTime();
     const rawEnd = sample.end.getTime();
-    if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd) || rawEnd <= rawStart) {
+    if (
+      !Number.isFinite(rawStart) ||
+      !Number.isFinite(rawEnd) ||
+      rawEnd <= rawStart
+    ) {
       continue;
     }
     if (rawEnd <= windowStart || rawStart >= windowEnd) continue;
@@ -167,7 +172,8 @@ export function aggregateSleepByWakeDate(
     const core = toHours(msByStage.asleepCore);
     const unspec = toHours(msByStage.asleepUnspecified);
     const awake = toHours(msByStage.awake);
-    const totalAsleepHours = Math.round((rem + deep + core + unspec) * 100) / 100;
+    const totalAsleepHours =
+      Math.round((rem + deep + core + unspec) * 100) / 100;
 
     results.set(wakeDate, {
       wakeDate,

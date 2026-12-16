@@ -10,7 +10,7 @@ import type { AuthenticatedOperationContext } from "~/server/operation-runtime/o
 
 import type { TimeSpine } from "./spine";
 
-export const PLOT_PALETTE_TOKENS = [
+const PLOT_PALETTE_TOKENS = [
   "var(--chart-1)",
   "var(--chart-2)",
   "var(--chart-3)",
@@ -48,7 +48,9 @@ export interface PlotSourceResult {
   warnings: string[];
 }
 
-export function averageNumbers(values: readonly (number | null)[]): number | null {
+export function averageNumbers(
+  values: readonly (number | null)[],
+): number | null {
   let sum = 0;
   let count = 0;
   for (const v of values) {

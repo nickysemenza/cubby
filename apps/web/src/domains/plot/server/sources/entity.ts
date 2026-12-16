@@ -1,6 +1,16 @@
 import type { PlotSeriesOut } from "@cubby/schemas/plot";
 import type { ShipmentObservationInput } from "@cubby/schemas/shipment-evidence";
-import { and, eq, gte, inArray, isNotNull, isNull, lt, lte, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  lte,
+  sql,
+} from "drizzle-orm";
 
 import {
   reconcileShipmentTimeline,
@@ -97,7 +107,10 @@ function foldGroupedCounts(
       isRemainder: false,
       values: g.values,
       compareValues: prev
-        ? Array.from({ length: ctx.spine.buckets.length }, (_, i) => prev[i] ?? 0)
+        ? Array.from(
+            { length: ctx.spine.buckets.length },
+            (_, i) => prev[i] ?? 0,
+          )
         : null,
       total: g.total,
       compareTotal: prev ? prev.reduce((s, v) => s + v, 0) : null,
@@ -207,7 +220,10 @@ async function queryShipmentFacts(
         vendorName: vendor.name,
       })
       .from(purchase)
-      .innerJoin(vendor, and(eq(purchase.vendorId, vendor.id), notDeleted(vendor)))
+      .innerJoin(
+        vendor,
+        and(eq(purchase.vendorId, vendor.id), notDeleted(vendor)),
+      )
       .where(and(inArray(purchase.id, purchaseIds), notDeleted(purchase)));
     for (const p of pRows) {
       purchaseVendorById.set(p.purchaseId as string, {
@@ -250,7 +266,7 @@ async function queryShipmentFacts(
 
     const status = deliveredDay
       ? "delivered"
-      : latestEvent?.kind ?? "created";
+      : (latestEvent?.kind ?? "created");
     const pVendor = r.purchaseId
       ? purchaseVendorById.get(r.purchaseId as string)
       : undefined;
@@ -425,7 +441,7 @@ async function runShipmentsPlot(
           metric,
           label: ctx.descriptor.label,
           unit: "hours",
-          missingPolicy: "null",
+          missingPolicy: "gap",
           aggregation: agg,
           breakdownKey: null,
           breakdownLabel: null,
@@ -480,7 +496,7 @@ async function runShipmentsPlot(
       metric,
       label: entry.label,
       unit: "hours",
-      missingPolicy: "null",
+      missingPolicy: "gap",
       aggregation: agg,
       breakdownKey: key,
       breakdownLabel: entry.label,
@@ -504,7 +520,9 @@ async function querySimpleEntityCounts(
   db: Database,
   metric: Exclude<
     EntityMetricId,
-    "shipments_count" | "shipments_transit_p50_hours" | "shipments_transit_p90_hours"
+    | "shipments_count"
+    | "shipments_transit_p50_hours"
+    | "shipments_transit_p90_hours"
   >,
   dateFrom: string,
   dateTo: string,
@@ -551,7 +569,10 @@ async function querySimpleEntityCounts(
           count: sql<number>`count(*)::int`.mapWith(Number),
         })
         .from(purchase)
-        .innerJoin(vendor, and(eq(purchase.vendorId, vendor.id), notDeleted(vendor)))
+        .innerJoin(
+          vendor,
+          and(eq(purchase.vendorId, vendor.id), notDeleted(vendor)),
+        )
         .where(
           and(
             notDeleted(purchase),
@@ -612,7 +633,10 @@ async function querySimpleEntityCounts(
           count: sql<number>`count(*)::int`.mapWith(Number),
         })
         .from(task)
-        .leftJoin(project, and(eq(task.projectId, project.id), notDeleted(project)))
+        .leftJoin(
+          project,
+          and(eq(task.projectId, project.id), notDeleted(project)),
+        )
         .where(
           and(
             notDeleted(task),
@@ -684,7 +708,10 @@ async function querySimpleEntityCounts(
       and(
         notDeleted(inventoryEntry),
         gte(inventoryEntry.createdAt, householdDateTime(dateFrom)),
-        lt(inventoryEntry.createdAt, householdDateTime(shiftPlainDate(dateTo, 1))),
+        lt(
+          inventoryEntry.createdAt,
+          householdDateTime(shiftPlainDate(dateTo, 1)),
+        ),
       ),
     )
     .groupBy(dayExpr);

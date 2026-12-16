@@ -18,10 +18,7 @@ export async function runAiPlotSource(
 ): Promise<PlotSourceResult> {
   const metric = ctx.request.metric as AiMetricId;
   const today = householdLocalDate();
-  const daysBack = Math.max(
-    1,
-    plainDateDaysBetween(ctx.dateFrom, today) + 2,
-  );
+  const daysBack = Math.max(1, plainDateDaysBetween(ctx.dateFrom, today) + 2);
   const rows = await summarizeAiUsage(
     ctx.operationContext.db,
     daysBack,
@@ -31,7 +28,10 @@ export async function runAiPlotSource(
   const groupBy = ctx.request.groupBy ?? null;
   const bucketCount = ctx.spine.buckets.length;
   const totalValues = Array<number>(bucketCount).fill(0);
-  const groups = new Map<string, { label: string; values: number[]; calls: number }>();
+  const groups = new Map<
+    string,
+    { label: string; values: number[]; calls: number }
+  >();
   let totalCalls = 0;
 
   for (const row of rows) {
@@ -75,7 +75,9 @@ export async function runAiPlotSource(
   }
 
   const formatVal = (v: number) =>
-    metric === "ai_calls_count" ? Math.round(v) : Math.round(v * 10_000) / 10_000;
+    metric === "ai_calls_count"
+      ? Math.round(v)
+      : Math.round(v * 10_000) / 10_000;
 
   if (!groupBy) {
     const rounded = totalValues.map(formatVal);

@@ -282,9 +282,7 @@ export function CashFlowChart({
         value,
         color: segment.color,
         pattern: segment.pattern,
-        onSelect: segment.target
-          ? () => onOpen(segment.target!)
-          : undefined,
+        onSelect: segment.target ? () => onOpen(segment.target!) : undefined,
       }))}
       rowsLabel="Cash flow segments"
       polarity="cashflow"

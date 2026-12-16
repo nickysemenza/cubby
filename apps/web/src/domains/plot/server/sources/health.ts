@@ -238,14 +238,23 @@ export async function runHealthPlotSource(
   const metric = ctx.request.metric as HealthMetricId;
 
   if (metric === "health_sleep_duration" || metric === "health_sleep_stages") {
-    const nights = await querySleepRange(db, member.id, ctx.dateFrom, ctx.dateTo);
+    const nights = await querySleepRange(
+      db,
+      member.id,
+      ctx.dateFrom,
+      ctx.dateTo,
+    );
 
     if (metric === "health_sleep_duration") {
       const dayMap = new Map<string, number>();
       for (const [wakeDate, summary] of nights) {
         dayMap.set(wakeDate, summary.totalAsleepHours);
       }
-      const projected = projectDayMapToSpine(dayMap, ctx.spine, ctx.granularity);
+      const projected = projectDayMapToSpine(
+        dayMap,
+        ctx.spine,
+        ctx.granularity,
+      );
 
       let compareValues: (number | null)[] | null = null;
       let compareTotal: number | null = null;
@@ -265,10 +274,12 @@ export async function runHealthPlotSource(
           ctx.compareSpine,
           ctx.granularity,
         );
-        compareValues = Array.from({ length: ctx.spine.buckets.length }, (_, i) =>
-          i < prevProjected.values.length
-            ? (prevProjected.values[i] ?? null)
-            : null,
+        compareValues = Array.from(
+          { length: ctx.spine.buckets.length },
+          (_, i) =>
+            i < prevProjected.values.length
+              ? (prevProjected.values[i] ?? null)
+              : null,
         );
         compareTotal = averageNumbers(prevProjected.values);
       }
@@ -281,7 +292,7 @@ export async function runHealthPlotSource(
             metric,
             label: ctx.descriptor.label,
             unit: "hours",
-            missingPolicy: "null",
+            missingPolicy: "gap",
             aggregation: "avg",
             breakdownKey: null,
             breakdownLabel: null,
@@ -314,14 +325,18 @@ export async function runHealthPlotSource(
       }
       if (meta.optionalIfZero && !hasPositive) continue;
 
-      const projected = projectDayMapToSpine(dayMap, ctx.spine, ctx.granularity);
+      const projected = projectDayMapToSpine(
+        dayMap,
+        ctx.spine,
+        ctx.granularity,
+      );
       stageSeries.push({
         id: `${ctx.requestId}:${meta.key}`,
         requestId: ctx.requestId,
         metric,
         label: meta.label,
         unit: "hours",
-        missingPolicy: "null",
+        missingPolicy: "gap",
         aggregation: "avg",
         breakdownKey: meta.key,
         breakdownLabel: meta.label,
@@ -369,7 +384,9 @@ export async function runHealthPlotSource(
       ctx.granularity,
     );
     compareValues = Array.from({ length: ctx.spine.buckets.length }, (_, i) =>
-      i < prevProjected.values.length ? (prevProjected.values[i] ?? null) : null,
+      i < prevProjected.values.length
+        ? (prevProjected.values[i] ?? null)
+        : null,
     );
     compareTotal = averageNumbers(prevProjected.values);
   }
@@ -382,7 +399,7 @@ export async function runHealthPlotSource(
         metric,
         label: ctx.descriptor.label,
         unit: ctx.descriptor.unit,
-        missingPolicy: "null",
+        missingPolicy: "gap",
         aggregation: "avg",
         breakdownKey: null,
         breakdownLabel: null,

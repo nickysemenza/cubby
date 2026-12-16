@@ -26,7 +26,10 @@ import {
   UNCLASSIFIED_BUCKET,
 } from "~/domains/expense/server/repo/spending-category-root";
 import type { Database } from "~/server/db";
-import { actualExpense, plannedExpense } from "~/server/db/computed/expense-aggregate-sql";
+import {
+  actualExpense,
+  plannedExpense,
+} from "~/server/db/computed/expense-aggregate-sql";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -44,7 +47,11 @@ import {
   type CategoryBucketInput,
 } from "../money-reconcile";
 import { bucketKeyForDate, type TimeSpine } from "../spine";
-import { paletteTokenAt, type PlotSourceContext, type PlotSourceResult } from "../types";
+import {
+  paletteTokenAt,
+  type PlotSourceContext,
+  type PlotSourceResult,
+} from "../types";
 
 type ExpenseMetricId =
   | "spending_net"
@@ -116,24 +123,33 @@ function buildExpenseFilters(
 }
 
 const centsAggFields = () => ({
-  grossCents: sql<number>`coalesce(sum(allocation."attributedCents"::bigint) filter (where allocation."attributedCents"::bigint > 0 and (${actualExpense()} or ${plannedExpense()})), 0)::bigint`.mapWith(
-    Number,
-  ),
-  creditsCents: sql<number>`coalesce(-sum(allocation."attributedCents"::bigint) filter (where allocation."attributedCents"::bigint < 0), 0)::bigint`.mapWith(
-    Number,
-  ),
-  netCents: sql<number>`coalesce(sum(allocation."attributedCents"::bigint), 0)::bigint`.mapWith(
-    Number,
-  ),
+  grossCents:
+    sql<number>`coalesce(sum(allocation."attributedCents"::bigint) filter (where allocation."attributedCents"::bigint > 0 and (${actualExpense()} or ${plannedExpense()})), 0)::bigint`.mapWith(
+      Number,
+    ),
+  creditsCents:
+    sql<number>`coalesce(-sum(allocation."attributedCents"::bigint) filter (where allocation."attributedCents"::bigint < 0), 0)::bigint`.mapWith(
+      Number,
+    ),
+  netCents:
+    sql<number>`coalesce(sum(allocation."attributedCents"::bigint), 0)::bigint`.mapWith(
+      Number,
+    ),
   count: sql<number>`count(distinct ${expense.id})::int`.mapWith(Number),
-  unpricedCount: sql<number>`count(distinct ${expense.id}) filter (where ${expense.cost} IS NULL)::int`.mapWith(
-    Number,
-  ),
+  unpricedCount:
+    sql<number>`count(distinct ${expense.id}) filter (where ${expense.cost} IS NULL)::int`.mapWith(
+      Number,
+    ),
 });
 
 function metricValueFromRow(
   metric: ExpenseMetricId,
-  row: { grossCents: number; creditsCents: number; netCents: number; count: number },
+  row: {
+    grossCents: number;
+    creditsCents: number;
+    netCents: number;
+    count: number;
+  },
 ): number {
   switch (metric) {
     case "spending_gross":
@@ -156,10 +172,228 @@ function buildDrillFilter(
     return rootSpendingCategoryBucketFilter(key) as Record<string, string>;
   }
   if (groupBy === "vendor") return { vendor: key };
-  if (groupBy === "project") return { project: key, includeSubProjects: "true" };
+  if (groupBy === "project")
+    return { project: key, includeSubProjects: "true" };
   if (groupBy === "costType") return { costType: key };
   if (groupBy === "trade") return { trade: key };
   return null;
+}
+
+async function queryParentDrillExpenseData(params: {
+  db: Database;
+  ctx: PlotSourceContext;
+  metric: ExpenseMetricId;
+  parentDrillCode: string;
+  where: SQL | undefined;
+  allocationScope: ExpenseAllocationProjectScope | undefined;
+  scopeCond: SQL | undefined;
+  bucketExpr: SQL<string>;
+  spine: TimeSpine;
+  indexForBucketDay: (bucketDay: string) => number | undefined;
+}): Promise<{
+  bucketTotals: number[];
+  bucketGross: number[];
+  bucketCredits: number[];
+  bucketCounts: number[];
+  bucketUnpriced: number[];
+  overall: PeriodTotals;
+  categories: CategoryBucketInput[];
+}> {
+  const {
+    db,
+    metric,
+    parentDrillCode,
+    where,
+    allocationScope,
+    scopeCond,
+    bucketExpr,
+    spine,
+    indexForBucketDay,
+  } = params;
+  const bucketCount = spine.buckets.length;
+  const bucketTotals = Array<number>(bucketCount).fill(0);
+  const bucketGross = Array<number>(bucketCount).fill(0);
+  const bucketCredits = Array<number>(bucketCount).fill(0);
+  const bucketCounts = Array<number>(bucketCount).fill(0);
+  const bucketUnpriced = Array<number>(bucketCount).fill(0);
+
+  // Load live spendingCategory tree once (small lookup table) so any descendant
+  // maps cleanly to its immediate child under `parentDrillCode` or `__direct_parent__`.
+  const allCats = await getDb(db)
+    .select({
+      id: spendingCategory.id,
+      shortcode: spendingCategory.shortcode,
+      name: spendingCategory.name,
+      emoji: spendingCategory.emoji,
+      parentId: spendingCategory.parentId,
+    })
+    .from(spendingCategory)
+    .where(notDeleted(spendingCategory));
+
+  const byId = new Map(allCats.map((c) => [c.id as string, c]));
+  const parentRow = allCats.find((c) => c.shortcode === parentDrillCode);
+
+  const { totalsRows, overallRow, detailRows } =
+    await executeExpenseDerivedBatch(
+      db,
+      {
+        scope: allocationScope,
+        where,
+        expenseIds: expenseSelectionForWhere(where),
+      },
+      (prepared) => ({
+        totalsRows: getDb(db)
+          .select({
+            bucketDay: bucketExpr,
+            ...centsAggFields(),
+          })
+          .from(expense)
+          .innerJoin(
+            prepared.allocations,
+            sql`allocation."expenseId" = ${expense.id}`,
+          )
+          .where(and(where, scopeCond, isNotNull(expense.date)))
+          .groupBy(bucketExpr),
+        overallRow: getDb(db)
+          .select(centsAggFields())
+          .from(expense)
+          .innerJoin(
+            prepared.allocations,
+            sql`allocation."expenseId" = ${expense.id}`,
+          )
+          .where(and(where, scopeCond, isNotNull(expense.date))),
+        detailRows: getDb(db)
+          .select({
+            bucketDay: bucketExpr,
+            spendingCategoryId: sql<
+              string | null
+            >`allocation."spendingCategoryId"::text`,
+            basis: sql<string>`allocation.basis`,
+            ...centsAggFields(),
+          })
+          .from(expense)
+          .innerJoin(
+            prepared.allocations,
+            sql`allocation."expenseId" = ${expense.id}`,
+          )
+          .where(and(where, scopeCond, isNotNull(expense.date)))
+          .groupBy(
+            bucketExpr,
+            sql`allocation."spendingCategoryId"`,
+            sql`allocation.basis`,
+          ),
+      }),
+    );
+
+  for (const r of totalsRows) {
+    const idx = indexForBucketDay(r.bucketDay);
+    if (idx === undefined) continue;
+    bucketTotals[idx] =
+      (bucketTotals[idx] ?? 0) + metricValueFromRow(metric, r);
+    bucketGross[idx] = (bucketGross[idx] ?? 0) + r.grossCents;
+    bucketCredits[idx] = (bucketCredits[idx] ?? 0) + r.creditsCents;
+    bucketCounts[idx] = (bucketCounts[idx] ?? 0) + r.count;
+    bucketUnpriced[idx] = (bucketUnpriced[idx] ?? 0) + r.unpricedCount;
+  }
+
+  const overall: PeriodTotals = overallRow[0] ?? {
+    grossCents: 0,
+    creditsCents: 0,
+    netCents: 0,
+    count: 0,
+    unpricedCount: 0,
+  };
+
+  const grouped = new Map<string, CategoryBucketInput>();
+  const ensureBucket = (
+    key: string,
+    label: string,
+    emoji: string | null,
+    drillFilter: Record<string, string> | null,
+  ) => {
+    let entry = grouped.get(key);
+    if (!entry) {
+      entry = {
+        key,
+        label,
+        emoji,
+        drillFilter,
+        valuesCents: Array<number>(bucketCount).fill(0),
+        count: 0,
+        unpricedCount: 0,
+      };
+      grouped.set(key, entry);
+    }
+    return entry;
+  };
+
+  const parentId = parentRow ? (parentRow.id as string) : null;
+  for (const r of detailRows as ParentDrillShareRow[]) {
+    const idx = indexForBucketDay(r.bucketDay);
+    if (idx === undefined) continue;
+
+    let key: string;
+    let label: string;
+    let emoji: string | null = null;
+    let drillFilter: Record<string, string> | null = null;
+
+    if (r.basis === expenseLineKindSchema.enum.unclassified) {
+      key = UNCLASSIFIED_BUCKET;
+      label = "Unclassified";
+      drillFilter = rootSpendingCategoryBucketFilter(
+        UNCLASSIFIED_BUCKET,
+      ) as Record<string, string>;
+    } else if (!r.spendingCategoryId || !byId.has(r.spendingCategoryId)) {
+      key = UNCATEGORIZED_BUCKET;
+      label = "Uncategorized";
+      drillFilter = rootSpendingCategoryBucketFilter(
+        UNCATEGORIZED_BUCKET,
+      ) as Record<string, string>;
+    } else if (parentId && r.spendingCategoryId === parentId) {
+      key = DIRECT_PARENT_BUCKET;
+      label = `Direct ${parentRow!.name}`;
+      emoji = parentRow!.emoji ?? null;
+      drillFilter = {
+        spendingCategory: parentRow!.shortcode,
+        includeSubSpendingCategories: "false",
+      };
+    } else {
+      let cursor = byId.get(r.spendingCategoryId)!;
+      const visited = new Set<string>([cursor.id as string]);
+      while (
+        cursor.parentId &&
+        (cursor.parentId as string) !== parentId &&
+        byId.has(cursor.parentId as string) &&
+        !visited.has(cursor.parentId as string)
+      ) {
+        visited.add(cursor.parentId as string);
+        cursor = byId.get(cursor.parentId as string)!;
+      }
+      key = cursor.shortcode;
+      label = cursor.name;
+      emoji = cursor.emoji ?? null;
+      drillFilter = {
+        spendingCategory: cursor.shortcode,
+        includeSubSpendingCategories: "true",
+      };
+    }
+
+    const bucket = ensureBucket(key, label, emoji, drillFilter);
+    bucket.valuesCents[idx] =
+      (bucket.valuesCents[idx] ?? 0) + metricValueFromRow(metric, r);
+    bucket.count += r.count;
+    bucket.unpricedCount += r.unpricedCount;
+  }
+
+  return {
+    bucketTotals,
+    bucketGross,
+    bucketCredits,
+    bucketCounts,
+    bucketUnpriced,
+    overall,
+    categories: [...grouped.values()],
+  };
 }
 
 async function queryPeriodExpenseData(
@@ -178,7 +412,10 @@ async function queryPeriodExpenseData(
   categories: CategoryBucketInput[];
 }> {
   const filters = buildExpenseFilters(ctx, dateFrom, dateTo);
-  const where = await expenseScaffold.prepareWhere(db, analyticsFilters(filters));
+  const where = await expenseScaffold.prepareWhere(
+    db,
+    analyticsFilters(filters),
+  );
   const allocationScope: ExpenseAllocationProjectScope | undefined =
     expenseAllocationScope(filters);
   const scopeCond = allocationScope
@@ -193,16 +430,9 @@ async function queryPeriodExpenseData(
   const groupBy = ctx.request.groupBy ?? null;
   const parentDrillCode =
     groupBy === "spendingCategory"
-      ? ctx.request.filters?.spendingCategoryParent ?? null
+      ? (ctx.request.filters?.spendingCategoryParent ?? null)
       : null;
   const metric = ctx.request.metric as ExpenseMetricId;
-
-  const bucketCount = spine.buckets.length;
-  const bucketTotals = Array<number>(bucketCount).fill(0);
-  const bucketGross = Array<number>(bucketCount).fill(0);
-  const bucketCredits = Array<number>(bucketCount).fill(0);
-  const bucketCounts = Array<number>(bucketCount).fill(0);
-  const bucketUnpriced = Array<number>(bucketCount).fill(0);
 
   const indexForBucketDay = (bucketDay: string): number | undefined => {
     const key =
@@ -213,287 +443,174 @@ async function queryPeriodExpenseData(
   };
 
   if (parentDrillCode) {
-    // Load live spendingCategory tree once (small lookup table) so any descendant
-    // maps cleanly to its immediate child under `parentDrillCode` or `__direct_parent__`.
-    const allCats = await getDb(db)
-      .select({
-        id: spendingCategory.id,
-        shortcode: spendingCategory.shortcode,
-        name: spendingCategory.name,
-        emoji: spendingCategory.emoji,
-        parentId: spendingCategory.parentId,
-      })
-      .from(spendingCategory)
-      .where(notDeleted(spendingCategory));
+    return queryParentDrillExpenseData({
+      db,
+      ctx,
+      metric,
+      parentDrillCode,
+      where,
+      allocationScope,
+      scopeCond,
+      bucketExpr,
+      spine,
+      indexForBucketDay,
+    });
+  }
 
-    const byId = new Map(allCats.map((c) => [c.id as string, c]));
-    const parentRow = allCats.find((c) => c.shortcode === parentDrillCode);
+  const bucketCount = spine.buckets.length;
+  const bucketTotals = Array<number>(bucketCount).fill(0);
+  const bucketGross = Array<number>(bucketCount).fill(0);
+  const bucketCredits = Array<number>(bucketCount).fill(0);
+  const bucketCounts = Array<number>(bucketCount).fill(0);
+  const bucketUnpriced = Array<number>(bucketCount).fill(0);
 
-    const { totalsRows, overallRow, detailRows } = await executeExpenseDerivedBatch(
+  // Standard (non-parent-drill) query: single batch read for totals + optional grouping.
+  const charge = alias(purchase, "plotCharge");
+  const { totalsRows, overallRow, groupedRows } =
+    await executeExpenseDerivedBatch(
       db,
       {
         scope: allocationScope,
         where,
         expenseIds: expenseSelectionForWhere(where),
       },
-      (prepared) => ({
-        totalsRows: getDb(db)
+      (prepared) => {
+        const totalsQuery = getDb(db)
           .select({
             bucketDay: bucketExpr,
             ...centsAggFields(),
           })
           .from(expense)
-          .innerJoin(prepared.allocations, sql`allocation."expenseId" = ${expense.id}`)
+          .innerJoin(
+            prepared.allocations,
+            sql`allocation."expenseId" = ${expense.id}`,
+          )
           .where(and(where, scopeCond, isNotNull(expense.date)))
-          .groupBy(bucketExpr),
-        overallRow: getDb(db)
+          .groupBy(bucketExpr);
+
+        const overallQuery = getDb(db)
           .select(centsAggFields())
           .from(expense)
-          .innerJoin(prepared.allocations, sql`allocation."expenseId" = ${expense.id}`)
-          .where(and(where, scopeCond, isNotNull(expense.date))),
-        detailRows: getDb(db)
+          .innerJoin(
+            prepared.allocations,
+            sql`allocation."expenseId" = ${expense.id}`,
+          )
+          .where(and(where, scopeCond, isNotNull(expense.date)));
+
+        if (!groupBy) {
+          return {
+            totalsRows: totalsQuery,
+            overallRow: overallQuery,
+            groupedRows: getDb(db)
+              .select({
+                bucketDay: bucketExpr,
+                groupKey: sql<string | null>`NULL::text`,
+                groupLabel: sql<string | null>`NULL::text`,
+                ...centsAggFields(),
+              })
+              .from(expense)
+              .innerJoin(
+                prepared.allocations,
+                sql`allocation."expenseId" = ${expense.id}`,
+              )
+              .where(sql`false`),
+          };
+        }
+
+        let keyExpr: SQL<string | null>;
+        let labelExpr: SQL<string | null>;
+
+        if (groupBy === "spendingCategory") {
+          keyExpr = rootSpendingCategoryKeySql;
+          labelExpr = rootSpendingCategoryLabelSql;
+        } else if (groupBy === "vendor") {
+          keyExpr = sql<
+            string | null
+          >`coalesce(${vendor.shortcode}, '__unattributed_vendor__')`;
+          labelExpr = sql<string | null>`coalesce(${vendor.name}, 'No vendor')`;
+        } else if (groupBy === "project") {
+          keyExpr = sql<
+            string | null
+          >`coalesce(${project.shortcode}, '__unattributed_project__')`;
+          labelExpr = sql<
+            string | null
+          >`coalesce(${project.name}, 'No project')`;
+        } else if (groupBy === "costType") {
+          keyExpr = sql<
+            string | null
+          >`coalesce(allocation."costType", ${"__unspecified__"})`;
+          labelExpr = sql<
+            string | null
+          >`coalesce(allocation."costType", ${"Unspecified"})`;
+        } else {
+          keyExpr = sql<
+            string | null
+          >`coalesce(allocation.trade, '__unallocated__')`;
+          labelExpr = sql<
+            string | null
+          >`coalesce(allocation.trade, 'Unallocated')`;
+        }
+
+        const base = getDb(db)
           .select({
             bucketDay: bucketExpr,
-            spendingCategoryId: sql<string | null>`allocation."spendingCategoryId"::text`,
-            basis: sql<string>`allocation.basis`,
+            groupKey: keyExpr,
+            groupLabel: labelExpr,
             ...centsAggFields(),
           })
           .from(expense)
-          .innerJoin(prepared.allocations, sql`allocation."expenseId" = ${expense.id}`)
-          .where(and(where, scopeCond, isNotNull(expense.date)))
-          .groupBy(bucketExpr, sql`allocation."spendingCategoryId"`, sql`allocation.basis`),
-      }),
-    );
+          .innerJoin(
+            prepared.allocations,
+            sql`allocation."expenseId" = ${expense.id}`,
+          )
+          .$dynamic();
 
-    for (const r of totalsRows) {
-      const idx = indexForBucketDay(r.bucketDay);
-      if (idx === undefined) continue;
-      bucketTotals[idx] = (bucketTotals[idx] ?? 0) + metricValueFromRow(metric, r);
-      bucketGross[idx] = (bucketGross[idx] ?? 0) + r.grossCents;
-      bucketCredits[idx] = (bucketCredits[idx] ?? 0) + r.creditsCents;
-      bucketCounts[idx] = (bucketCounts[idx] ?? 0) + r.count;
-      bucketUnpriced[idx] = (bucketUnpriced[idx] ?? 0) + r.unpricedCount;
-    }
+        const joined =
+          groupBy === "spendingCategory"
+            ? base
+                .leftJoin(
+                  rootSpendingCategoryJoins.roots.table,
+                  rootSpendingCategoryJoins.roots.on,
+                )
+                .leftJoin(
+                  rootSpendingCategoryJoins.root.table,
+                  rootSpendingCategoryJoins.root.on,
+                )
+            : groupBy === "vendor"
+              ? base
+                  .leftJoin(
+                    charge,
+                    and(eq(expense.purchaseId, charge.id), notDeleted(charge)),
+                  )
+                  .leftJoin(
+                    vendor,
+                    and(eq(charge.vendorId, vendor.id), notDeleted(vendor)),
+                  )
+              : groupBy === "project"
+                ? base.leftJoin(
+                    project,
+                    and(
+                      sql`${project.id} = allocation."projectId"`,
+                      notDeleted(project),
+                    ),
+                  )
+                : base;
 
-    const overall: PeriodTotals = overallRow[0] ?? {
-      grossCents: 0,
-      creditsCents: 0,
-      netCents: 0,
-      count: 0,
-      unpricedCount: 0,
-    };
-
-    const grouped = new Map<string, CategoryBucketInput>();
-    const ensureBucket = (
-      key: string,
-      label: string,
-      emoji: string | null,
-      drillFilter: Record<string, string> | null,
-    ) => {
-      let entry = grouped.get(key);
-      if (!entry) {
-        entry = {
-          key,
-          label,
-          emoji,
-          drillFilter,
-          valuesCents: Array<number>(bucketCount).fill(0),
-          count: 0,
-          unpricedCount: 0,
-        };
-        grouped.set(key, entry);
-      }
-      return entry;
-    };
-
-    const parentId = parentRow ? (parentRow.id as string) : null;
-    for (const r of detailRows as ParentDrillShareRow[]) {
-      const idx = indexForBucketDay(r.bucketDay);
-      if (idx === undefined) continue;
-
-      let key: string;
-      let label: string;
-      let emoji: string | null = null;
-      let drillFilter: Record<string, string> | null = null;
-
-      if (r.basis === expenseLineKindSchema.enum.unclassified) {
-        key = UNCLASSIFIED_BUCKET;
-        label = "Unclassified";
-        drillFilter = rootSpendingCategoryBucketFilter(UNCLASSIFIED_BUCKET) as Record<
-          string,
-          string
-        >;
-      } else if (!r.spendingCategoryId || !byId.has(r.spendingCategoryId)) {
-        key = UNCATEGORIZED_BUCKET;
-        label = "Uncategorized";
-        drillFilter = rootSpendingCategoryBucketFilter(UNCATEGORIZED_BUCKET) as Record<
-          string,
-          string
-        >;
-      } else if (parentId && r.spendingCategoryId === parentId) {
-        key = DIRECT_PARENT_BUCKET;
-        label = `Direct ${parentRow!.name}`;
-        emoji = parentRow!.emoji ?? null;
-        drillFilter = {
-          spendingCategory: parentRow!.shortcode,
-          includeSubSpendingCategories: "false",
-        };
-      } else {
-        // Walk up to the immediate child of parentId.
-        let cursor = byId.get(r.spendingCategoryId)!;
-        const visited = new Set<string>([cursor.id as string]);
-        while (
-          cursor.parentId &&
-          (cursor.parentId as string) !== parentId &&
-          byId.has(cursor.parentId as string) &&
-          !visited.has(cursor.parentId as string)
-        ) {
-          visited.add(cursor.parentId as string);
-          cursor = byId.get(cursor.parentId as string)!;
-        }
-        key = cursor.shortcode;
-        label = cursor.name;
-        emoji = cursor.emoji ?? null;
-        drillFilter = {
-          spendingCategory: cursor.shortcode,
-          includeSubSpendingCategories: "true",
-        };
-      }
-
-      const bucket = ensureBucket(key, label, emoji, drillFilter);
-      bucket.valuesCents[idx] =
-        (bucket.valuesCents[idx] ?? 0) + metricValueFromRow(metric, r);
-      bucket.count += r.count;
-      bucket.unpricedCount += r.unpricedCount;
-    }
-
-    return {
-      bucketTotals,
-      bucketGross,
-      bucketCredits,
-      bucketCounts,
-      bucketUnpriced,
-      overall,
-      categories: [...grouped.values()],
-    };
-  }
-
-  // Standard (non-parent-drill) query: single batch read for totals + optional grouping.
-  const charge = alias(purchase, "plotCharge");
-  const { totalsRows, overallRow, groupedRows } = await executeExpenseDerivedBatch(
-    db,
-    {
-      scope: allocationScope,
-      where,
-      expenseIds: expenseSelectionForWhere(where),
-    },
-    (prepared) => {
-      const totalsQuery = getDb(db)
-        .select({
-          bucketDay: bucketExpr,
-          ...centsAggFields(),
-        })
-        .from(expense)
-        .innerJoin(prepared.allocations, sql`allocation."expenseId" = ${expense.id}`)
-        .where(and(where, scopeCond, isNotNull(expense.date)))
-        .groupBy(bucketExpr);
-
-      const overallQuery = getDb(db)
-        .select(centsAggFields())
-        .from(expense)
-        .innerJoin(prepared.allocations, sql`allocation."expenseId" = ${expense.id}`)
-        .where(and(where, scopeCond, isNotNull(expense.date)));
-
-      if (!groupBy) {
         return {
           totalsRows: totalsQuery,
           overallRow: overallQuery,
-          groupedRows: getDb(db)
-            .select({
-              bucketDay: bucketExpr,
-              groupKey: sql<string | null>`NULL::text`,
-              groupLabel: sql<string | null>`NULL::text`,
-              ...centsAggFields(),
-            })
-            .from(expense)
-            .innerJoin(prepared.allocations, sql`allocation."expenseId" = ${expense.id}`)
-            .where(sql`false`),
+          groupedRows: joined
+            .where(and(where, scopeCond, isNotNull(expense.date)))
+            .groupBy(bucketExpr, keyExpr, labelExpr),
         };
-      }
-
-      let keyExpr: SQL<string | null>;
-      let labelExpr: SQL<string | null>;
-
-      if (groupBy === "spendingCategory") {
-        keyExpr = rootSpendingCategoryKeySql;
-        labelExpr = rootSpendingCategoryLabelSql;
-      } else if (groupBy === "vendor") {
-        keyExpr = sql<string | null>`coalesce(${vendor.shortcode}, '__unattributed_vendor__')`;
-        labelExpr = sql<string | null>`coalesce(${vendor.name}, 'No vendor')`;
-      } else if (groupBy === "project") {
-        keyExpr = sql<string | null>`coalesce(${project.shortcode}, '__unattributed_project__')`;
-        labelExpr = sql<string | null>`coalesce(${project.name}, 'No project')`;
-      } else if (groupBy === "costType") {
-        keyExpr = sql<string | null>`coalesce(allocation."costType", 'unspecified')`;
-        labelExpr = sql<string | null>`coalesce(allocation."costType", 'Unspecified')`;
-      } else {
-        keyExpr = sql<string | null>`coalesce(allocation.trade, '__unallocated__')`;
-        labelExpr = sql<string | null>`coalesce(allocation.trade, 'Unallocated')`;
-      }
-
-      const base = getDb(db)
-        .select({
-          bucketDay: bucketExpr,
-          groupKey: keyExpr,
-          groupLabel: labelExpr,
-          ...centsAggFields(),
-        })
-        .from(expense)
-        .innerJoin(prepared.allocations, sql`allocation."expenseId" = ${expense.id}`)
-        .$dynamic();
-
-      const joined =
-        groupBy === "spendingCategory"
-          ? base
-              .leftJoin(
-                rootSpendingCategoryJoins.roots.table,
-                rootSpendingCategoryJoins.roots.on,
-              )
-              .leftJoin(
-                rootSpendingCategoryJoins.root.table,
-                rootSpendingCategoryJoins.root.on,
-              )
-          : groupBy === "vendor"
-            ? base
-                .leftJoin(
-                  charge,
-                  and(eq(expense.purchaseId, charge.id), notDeleted(charge)),
-                )
-                .leftJoin(
-                  vendor,
-                  and(eq(charge.vendorId, vendor.id), notDeleted(vendor)),
-                )
-            : groupBy === "project"
-              ? base.leftJoin(
-                  project,
-                  and(sql`${project.id} = allocation."projectId"`, notDeleted(project)),
-                )
-              : base;
-
-      return {
-        totalsRows: totalsQuery,
-        overallRow: overallQuery,
-        groupedRows: joined
-          .where(and(where, scopeCond, isNotNull(expense.date)))
-          .groupBy(bucketExpr, keyExpr, labelExpr),
-      };
-    },
-  );
+      },
+    );
 
   for (const r of totalsRows) {
     const idx = indexForBucketDay(r.bucketDay);
     if (idx === undefined) continue;
-    bucketTotals[idx] = (bucketTotals[idx] ?? 0) + metricValueFromRow(metric, r);
+    bucketTotals[idx] =
+      (bucketTotals[idx] ?? 0) + metricValueFromRow(metric, r);
     bucketGross[idx] = (bucketGross[idx] ?? 0) + r.grossCents;
     bucketCredits[idx] = (bucketCredits[idx] ?? 0) + r.creditsCents;
     bucketCounts[idx] = (bucketCounts[idx] ?? 0) + r.count;

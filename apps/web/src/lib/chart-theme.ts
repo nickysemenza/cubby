@@ -67,7 +67,7 @@ export const CHART_PALETTE_VARS = [
   "var(--chart-8)",
 ] as const;
 
-export const CHART_SEQ_VARS = [
+const CHART_SEQ_VARS = [
   "var(--chart-seq-1)",
   "var(--chart-seq-2)",
   "var(--chart-seq-3)",
@@ -111,7 +111,8 @@ function getProbeCanvasCtx(): CanvasRenderingContext2D | null {
   return probeCanvasCtx;
 }
 
-const SRGB_RE = /^rgba?\(\s*\d+(?:\.\d+)?\s*,\s*\d+(?:\.\d+)?\s*,\s*\d+(?:\.\d+)?(?:\s*,\s*[\d.]+)?\s*\)$/u;
+const SRGB_RE =
+  /^rgba?\(\s*\d+(?:\.\d+)?\s*,\s*\d+(?:\.\d+)?\s*,\s*\d+(?:\.\d+)?(?:\s*,\s*[\d.]+)?\s*\)$/u;
 
 /**
  * Convert a CSS color expression (including `var(...)`, `oklch(...)`, and
@@ -142,7 +143,8 @@ function resolveColorUncached(cssColor: string): string {
         const b = data[2] ?? 0;
         const a = data[3] ?? 255;
         if (a === 255) return `rgb(${r}, ${g}, ${b})`;
-        if (a > 0) return `rgba(${r}, ${g}, ${b}, ${Number((a / 255).toFixed(3))})`;
+        if (a > 0)
+          return `rgba(${r}, ${g}, ${b}, ${Number((a / 255).toFixed(3))})`;
       }
     }
   }
@@ -161,7 +163,7 @@ function readFontToken(varName: string, fallback: string): string {
   return value || fallback;
 }
 
-export function resolveChartTokens(epoch = 0): ChartTokens {
+function resolveChartTokens(epoch = 0): ChartTokens {
   const cache = new Map<string, string>();
   const resolveColor = (cssColor: string): string => {
     const cached = cache.get(cssColor);
@@ -182,8 +184,14 @@ export function resolveChartTokens(epoch = 0): ChartTokens {
     positive: resolveColor("var(--chart-positive)"),
     destructive: resolveColor("var(--chart-negative)"),
     neutral: resolveColor("var(--chart-neutral)"),
-    fontSans: readFontToken("--font-sans", "system-ui, -apple-system, sans-serif"),
-    fontMono: readFontToken("--font-mono", "ui-monospace, SFMono-Regular, monospace"),
+    fontSans: readFontToken(
+      "--font-sans",
+      "system-ui, -apple-system, sans-serif",
+    ),
+    fontMono: readFontToken(
+      "--font-mono",
+      "ui-monospace, SFMono-Regular, monospace",
+    ),
     palette: CHART_PALETTE_VARS.map(resolveColor),
     seq: CHART_SEQ_VARS.map(resolveColor),
     resolveColor,
@@ -198,7 +206,8 @@ export function useChartTokens(): ChartTokens {
   const [epoch, setEpoch] = useState(0);
 
   useEffect(() => {
-    if (typeof window === "undefined" || typeof document === "undefined") return;
+    if (typeof window === "undefined" || typeof document === "undefined")
+      return;
     const bump = () => setEpoch((n) => n + 1);
     const observer = new MutationObserver(bump);
     observer.observe(document.documentElement, {
@@ -287,8 +296,7 @@ export function orchardTooltipOption(tokens: ChartTokens) {
       fontFamily: tokens.fontSans,
       fontSize: 12,
     },
-    extraCssText:
-      "border-radius: 8px; box-shadow: var(--shadow-overlay);",
+    extraCssText: "border-radius: 8px; box-shadow: var(--shadow-overlay);",
   };
 }
 
@@ -340,7 +348,10 @@ export function escapeTooltipHtml(value: string): string {
     .replaceAll("'", "&#39;");
 }
 
-export function tooltipSwatchHtml(color: string, pattern?: SunroomPattern): string {
+export function tooltipSwatchHtml(
+  color: string,
+  pattern?: SunroomPattern,
+): string {
   const safeColor = escapeTooltipHtml(color);
   if (pattern === "hatch") {
     return `<span style="display:inline-block;width:10px;height:10px;border-radius:3px;flex-shrink:0;background-color:var(--card);background-image:repeating-linear-gradient(-45deg,${safeColor} 0 2px,transparent 2px 5px);box-shadow:inset 0 0 0 1px ${safeColor};"></span>`;

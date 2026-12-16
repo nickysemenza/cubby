@@ -245,7 +245,10 @@ function lineSwatchHtml(
   return `<span style="display:inline-block;width:14px;border-top:2px ${style} ${escapeTooltipHtml(color)};flex-shrink:0;"></span>`;
 }
 
-function dotSwatchHtml(color: string, kind: MeasurementDotKind = "measured"): string {
+function dotSwatchHtml(
+  color: string,
+  kind: MeasurementDotKind = "measured",
+): string {
   const safe = escapeTooltipHtml(color);
   if (kind === "fasting") {
     return `<span style="display:inline-block;width:8px;height:8px;transform:rotate(45deg);border-radius:1px;background:${safe};flex-shrink:0;"></span>`;
@@ -439,7 +442,9 @@ export function WeightTrendChart({
     const trendColor = tokens.resolveColor(TREND_COLOR);
     const scaleColor = tokens.resolveColor(SCALE_COLOR);
     const benchColor = tokens.resolveColor(BENCHMARK_COLOR);
-    const paddedTrend = allDates.map((d, i) => trendPoints[i] ?? { x: d, y: null });
+    const paddedTrend = allDates.map(
+      (d, i) => trendPoints[i] ?? { x: d, y: null },
+    );
     const { active, paused } = splitTrendSeries(paddedTrend, carriedDates);
 
     const chartSeries: unknown[] = [];
@@ -1309,7 +1314,9 @@ export function ExpenditureIntakeChart({
             );
           }
           if (day) {
-            const details: string[] = [COMPLETENESS_LABELS[day.dayCompleteness]];
+            const details: string[] = [
+              COMPLETENESS_LABELS[day.dayCompleteness],
+            ];
             if (day.expenditureStatus === "active") {
               details.push(CONFIDENCE_LABELS[day.confidence]);
               if (day.expenditureUncertaintyKcal != null) {

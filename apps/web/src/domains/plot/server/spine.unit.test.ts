@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   bucketKeyForDate,
@@ -16,7 +16,12 @@ describe("plot time spine", () => {
   });
 
   it("builds monthly buckets with exact start/end bounds and partial flag", () => {
-    const spine = buildTimeSpine("2026-01-15", "2026-03-10", "month", "2026-03-10");
+    const spine = buildTimeSpine(
+      "2026-01-15",
+      "2026-03-10",
+      "month",
+      "2026-03-10",
+    );
     expect(spine.truncated).toBe(false);
     expect(spine.buckets.map((b) => b.key)).toEqual([
       "2026-01",
@@ -33,12 +38,16 @@ describe("plot time spine", () => {
   });
 
   it("computes previous_period and leap-safe prior_year comparison windows", () => {
-    expect(computeCompareRange("2026-03-01", "2026-03-31", "previous_period")).toEqual({
+    expect(
+      computeCompareRange("2026-03-01", "2026-03-31", "previous_period"),
+    ).toEqual({
       dateFrom: "2026-01-29",
       dateTo: "2026-02-28",
     });
     // Leap day clamps cleanly to Feb 28 in non-leap prior year
-    expect(computeCompareRange("2024-02-01", "2024-02-29", "prior_year")).toEqual({
+    expect(
+      computeCompareRange("2024-02-01", "2024-02-29", "prior_year"),
+    ).toEqual({
       dateFrom: "2023-02-01",
       dateTo: "2023-02-28",
     });

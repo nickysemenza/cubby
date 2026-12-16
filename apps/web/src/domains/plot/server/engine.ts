@@ -1,3 +1,4 @@
+import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import {
   PLOT_METRIC_BY_ID,
   PLOT_METRICS,
@@ -7,13 +8,15 @@ import {
   type PlotQueryOutput,
   type PlotSeriesOut,
 } from "@cubby/schemas/plot";
-import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 
 import { archiveMember } from "~/domains/health/server/repo/archive";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
 import { runAiPlotSource } from "./sources/ai";
-import { runCoachingPlotSource } from "./sources/coaching";
+import {
+  runCoachingPlotSource,
+  type LoadCoachingOverview,
+} from "./sources/coaching";
 import { runEntityPlotSource } from "./sources/entity";
 import { runExpensePlotSource } from "./sources/expense";
 import { runHealthPlotSource } from "./sources/health";
@@ -35,18 +38,22 @@ async function runWithConcurrency<T, R>(
     }
   };
 
-  const workers = Array.from(
-    { length: Math.min(limit, items.length) },
-    () => runner(),
+  const workers = Array.from({ length: Math.min(limit, items.length) }, () =>
+    runner(),
   );
   await Promise.all(workers);
   return results;
 }
 
-function dispatchSource(ctx: PlotSourceContext): Promise<PlotSourceResult> {
+function dispatchSource(
+  ctx: PlotSourceContext,
+  loadCoachingOverview: LoadCoachingOverview,
+): Promise<PlotSourceResult> {
   const metric = ctx.request.metric;
   if (metric.startsWith("spending_")) return runExpensePlotSource(ctx);
-  if (metric.startsWith("coaching_")) return runCoachingPlotSource(ctx);
+  if (metric.startsWith("coaching_")) {
+    return runCoachingPlotSource(ctx, loadCoachingOverview);
+  }
   if (metric.startsWith("health_")) return runHealthPlotSource(ctx);
   if (metric.startsWith("ai_")) return runAiPlotSource(ctx);
   return runEntityPlotSource(ctx);
@@ -99,6 +106,7 @@ export async function getPlotCatalog(
 export async function executePlotQuery(
   context: AuthenticatedOperationContext,
   input: PlotQueryInput,
+  deps: { loadCoachingOverview: LoadCoachingOverview },
 ): Promise<PlotQueryOutput> {
   const spine = buildTimeSpine(input.dateFrom, input.dateTo, input.granularity);
   const compareRange = computeCompareRange(
@@ -135,10 +143,7 @@ export async function executePlotQuery(
         };
       }
 
-      if (
-        req.groupBy &&
-        !descriptor.supportedGroupBys.includes(req.groupBy)
-      ) {
+      if (req.groupBy && !descriptor.supportedGroupBys.includes(req.groupBy)) {
         return {
           series: [],
           warnings: [
@@ -161,7 +166,7 @@ export async function executePlotQuery(
         descriptor,
         seriesIndex: idx,
       };
-      return dispatchSource(sourceCtx);
+      return dispatchSource(sourceCtx, deps.loadCoachingOverview);
     },
   );
 

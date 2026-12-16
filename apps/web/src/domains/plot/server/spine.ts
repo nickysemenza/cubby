@@ -28,12 +28,12 @@ export function weekStartPlainDate(plainDate: string): string {
 }
 
 /** Return `YYYY-MM-DD` of the last day of the month for `YYYY-MM`. */
-export function monthEndPlainDate(monthKey: string): string {
+function monthEndPlainDate(monthKey: string): string {
   return format(endOfMonth(parseISO(`${monthKey}-01`)), "yyyy-MM-dd");
 }
 
 /** Advance a `YYYY-MM` month key by `deltaMonths`. */
-export function shiftMonthKey(monthKey: string, deltaMonths: number): string {
+function shiftMonthKey(monthKey: string, deltaMonths: number): string {
   const [y, m] = monthKey.split("-").map(Number);
   const total = y! * 12 + (m! - 1) + deltaMonths;
   const nextY = Math.floor(total / 12);

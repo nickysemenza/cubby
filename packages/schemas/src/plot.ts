@@ -10,7 +10,7 @@ import {
 export const plotGranularitySchema = z.enum(["day", "week", "month"]);
 export type PlotGranularity = z.infer<typeof plotGranularitySchema>;
 
-export const plotDomainSchema = z.enum([
+const plotDomainSchema = z.enum([
   "finance",
   "health",
   "coaching",
@@ -22,13 +22,13 @@ export const plotDomainSchema = z.enum([
 ]);
 export type PlotDomain = z.infer<typeof plotDomainSchema>;
 
-export const plotUnitSchema = z.enum([
+const plotUnitSchema = z.enum([
   "currency_cents",
   "count",
   "hours",
   "minutes",
   "kcal",
-  "kg",
+  "kilograms",
   "grams",
   "bpm",
   "ms",
@@ -39,10 +39,9 @@ export const plotUnitSchema = z.enum([
 export type PlotUnit = z.infer<typeof plotUnitSchema>;
 
 /** Missing-data policy is intentionally separate from aggregation. */
-export const plotMissingPolicySchema = z.enum(["zero", "null"]);
-export type PlotMissingPolicy = z.infer<typeof plotMissingPolicySchema>;
+const plotMissingPolicySchema = z.enum(["zero", "gap"]);
 
-export const plotAggregationSchema = z.enum([
+const plotAggregationSchema = z.enum([
   "sum",
   "avg",
   "min",
@@ -51,7 +50,6 @@ export const plotAggregationSchema = z.enum([
   "p50",
   "p90",
 ]);
-export type PlotAggregation = z.infer<typeof plotAggregationSchema>;
 
 export const plotCompareModeSchema = z.enum([
   "none",
@@ -71,7 +69,7 @@ export const plotLayoutModeSchema = z.enum([
 ]);
 export type PlotLayoutMode = z.infer<typeof plotLayoutModeSchema>;
 
-export const plotMetricIdSchema = z.enum([
+const plotMetricIdSchema = z.enum([
   // Finance (backed exclusively by expense.analyze)
   "spending_net",
   "spending_gross",
@@ -113,7 +111,7 @@ export const plotMetricIdSchema = z.enum([
 ]);
 export type PlotMetricId = z.infer<typeof plotMetricIdSchema>;
 
-export const plotGroupBySchema = z.enum([
+const plotGroupBySchema = z.enum([
   "spendingCategory",
   "vendor",
   "project",
@@ -129,7 +127,7 @@ export const plotGroupBySchema = z.enum([
 ]);
 export type PlotGroupBy = z.infer<typeof plotGroupBySchema>;
 
-export const plotSeriesFiltersSchema = z
+const plotSeriesFiltersSchema = z
   .object({
     /** When set with `groupBy: "spendingCategory"`, drills into direct children + direct parent spend. */
     spendingCategoryParent: spendingCategoryShortcode.optional(),
@@ -143,7 +141,6 @@ export const plotSeriesFiltersSchema = z
     member: ledgerPartyShortcode.optional(),
   })
   .optional();
-export type PlotSeriesFilters = z.infer<typeof plotSeriesFiltersSchema>;
 
 export const plotSeriesRequestSchema = z.object({
   seriesKey: z.string().min(1).max(64).optional(),
@@ -177,7 +174,7 @@ export const plotQueryInputSchema = z
   });
 export type PlotQueryInput = z.infer<typeof plotQueryInputSchema>;
 
-export const plotBucketSchema = z.object({
+const plotBucketSchema = z.object({
   key: z.string(),
   label: z.string(),
   start: plainDateSchema,
@@ -186,7 +183,7 @@ export const plotBucketSchema = z.object({
 });
 export type PlotBucket = z.infer<typeof plotBucketSchema>;
 
-export const plotSeriesMetaSchema = z
+const plotSeriesMetaSchema = z
   .object({
     grossCents: z.number().int().optional(),
     creditsCents: z.number().int().optional(),
@@ -196,7 +193,7 @@ export const plotSeriesMetaSchema = z
   })
   .optional();
 
-export const plotSeriesOutSchema = z.object({
+const plotSeriesOutSchema = z.object({
   id: z.string(),
   requestId: z.string(),
   metric: plotMetricIdSchema,
@@ -237,7 +234,7 @@ export const plotQueryOutputSchema = z.object({
 });
 export type PlotQueryOutput = z.infer<typeof plotQueryOutputSchema>;
 
-export const plotMetricDescriptorSchema = z.object({
+const plotMetricDescriptorSchema = z.object({
   id: plotMetricIdSchema,
   label: z.string(),
   shortLabel: z.string(),
@@ -254,7 +251,7 @@ export const plotMetricDescriptorSchema = z.object({
 });
 export type PlotMetricDescriptor = z.infer<typeof plotMetricDescriptorSchema>;
 
-export const plotPresetSchema = z.object({
+const plotPresetSchema = z.object({
   id: z.string(),
   title: z.string(),
   subtitle: z.string(),
@@ -372,9 +369,10 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     label: "Trend weight",
     shortLabel: "Trend wt",
     domain: "coaching",
-    description: "Adaptive smoothed trend weight from live coaching replay (kg).",
-    unit: "kg",
-    missingPolicy: "null",
+    description:
+      "Adaptive smoothed trend weight from live coaching replay (kg).",
+    unit: "kilograms",
+    missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "line",
     supportedGranularities: ["day", "week", "month"],
@@ -388,8 +386,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     shortLabel: "Scale wt",
     domain: "coaching",
     description: "Measured scale weigh-ins (kg). Missing days remain blank.",
-    unit: "kg",
-    missingPolicy: "null",
+    unit: "kilograms",
+    missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "line",
     supportedGranularities: ["day", "week", "month"],
@@ -404,7 +402,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     domain: "coaching",
     description: "Estimated daily energy expenditure (kcal/day).",
     unit: "kcal",
-    missingPolicy: "null",
+    missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "line",
     supportedGranularities: ["day", "week", "month"],
@@ -419,7 +417,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     domain: "coaching",
     description: "Complete and fasting daily calorie intake (kcal/day).",
     unit: "kcal",
-    missingPolicy: "null",
+    missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
@@ -434,7 +432,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     domain: "coaching",
     description: "Daily logged protein (grams).",
     unit: "grams",
-    missingPolicy: "null",
+    missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
@@ -449,7 +447,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     domain: "coaching",
     description: "Daily logged carbohydrates (grams).",
     unit: "grams",
-    missingPolicy: "null",
+    missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
@@ -464,7 +462,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     domain: "coaching",
     description: "Daily logged fat (grams).",
     unit: "grams",
-    missingPolicy: "null",
+    missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
@@ -479,7 +477,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     domain: "coaching",
     description: "Daily logged fiber (grams).",
     unit: "grams",
-    missingPolicy: "null",
+    missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
@@ -496,7 +494,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     description:
       "Total measured asleep duration per wake date (18:00–18:00 local window, overlapping interval union, hours).",
     unit: "hours",
-    missingPolicy: "null",
+    missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
@@ -512,7 +510,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     description:
       "Measured REM, Deep, Core, Unspecified asleep, and Awake duration per wake date (hours, conflict-resolved union).",
     unit: "hours",
-    missingPolicy: "null",
+    missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "stacked_bar",
     supportedGranularities: ["day", "week", "month"],
@@ -527,7 +525,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     domain: "health",
     description: "Daily step count from HealthKit (missing days stay blank).",
     unit: "steps",
-    missingPolicy: "null",
+    missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
@@ -542,7 +540,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     domain: "health",
     description: "Daily active energy burned (kcal, unit-normalized).",
     unit: "kcal",
-    missingPolicy: "null",
+    missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
@@ -557,7 +555,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     domain: "health",
     description: "Daily average resting heart rate (bpm).",
     unit: "bpm",
-    missingPolicy: "null",
+    missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "line",
     supportedGranularities: ["day", "week", "month"],
@@ -572,7 +570,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     domain: "health",
     description: "Daily average HRV SDNN (ms).",
     unit: "ms",
-    missingPolicy: "null",
+    missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "line",
     supportedGranularities: ["day", "week", "month"],
@@ -587,7 +585,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     domain: "health",
     description: "Apple Exercise Time per day (minutes).",
     unit: "minutes",
-    missingPolicy: "null",
+    missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
@@ -602,7 +600,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     domain: "health",
     description: "Body fat percentage from HealthKit (0–100%).",
     unit: "percent",
-    missingPolicy: "null",
+    missingPolicy: "gap",
     defaultAggregation: "avg",
     defaultChart: "line",
     supportedGranularities: ["day", "week", "month"],
@@ -616,7 +614,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     label: "Shipments",
     shortLabel: "Shipments",
     domain: "shipments",
-    description: "Shipments by activity/delivery date, optionally grouped by carrier, status, or vendor.",
+    description:
+      "Shipments by activity/delivery date, optionally grouped by carrier, status, or vendor.",
     unit: "count",
     missingPolicy: "zero",
     defaultAggregation: "count",
@@ -634,7 +633,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     description:
       "Median hours from verified carrier possession to verified delivery (evidence-backed observations only).",
     unit: "hours",
-    missingPolicy: "null",
+    missingPolicy: "gap",
     defaultAggregation: "p50",
     defaultChart: "bar",
     supportedGranularities: ["week", "month"],
@@ -650,7 +649,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     description:
       "90th-percentile hours from verified carrier possession to verified delivery.",
     unit: "hours",
-    missingPolicy: "null",
+    missingPolicy: "gap",
     defaultAggregation: "p90",
     defaultChart: "bar",
     supportedGranularities: ["week", "month"],
@@ -663,7 +662,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     label: "Purchases & orders",
     shortLabel: "Purchases",
     domain: "shipments",
-    description: "Recorded purchases/orders over time, optionally grouped by vendor.",
+    description:
+      "Recorded purchases/orders over time, optionally grouped by vendor.",
     unit: "count",
     missingPolicy: "zero",
     defaultAggregation: "count",
@@ -783,8 +783,10 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
   },
 ];
 
-export const PLOT_METRIC_BY_ID: ReadonlyMap<PlotMetricId, PlotMetricDescriptor> =
-  new Map(PLOT_METRICS.map((m) => [m.id, m]));
+export const PLOT_METRIC_BY_ID: ReadonlyMap<
+  PlotMetricId,
+  PlotMetricDescriptor
+> = new Map(PLOT_METRICS.map((m) => [m.id, m]));
 
 /** Code-defined preset gallery across every household domain (zero DB dashboards). */
 export const PLOT_PRESETS: readonly PlotPreset[] = [
@@ -887,10 +889,7 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
     granularity: "day",
     layout: "overlay",
     compare: "none",
-    series: [
-      { metric: "coaching_expenditure" },
-      { metric: "coaching_intake" },
-    ],
+    series: [{ metric: "coaching_expenditure" }, { metric: "coaching_intake" }],
   },
   {
     id: "health-macros",

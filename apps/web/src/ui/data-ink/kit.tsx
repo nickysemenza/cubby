@@ -408,7 +408,7 @@ export function RankedBarBreakdown<T extends RankedBarRow>({
 
 // ── CategoryDonut ────────────────────────────────────────────────────────────
 
-export interface CategoryDonutDatum {
+interface CategoryDonutDatum {
   id: string;
   label: string;
   value: number;
@@ -651,7 +651,7 @@ export function CategoryDonut({
 
 // ── SpendTrend ───────────────────────────────────────────────────────────────
 
-export interface SpendTrendSeries {
+interface SpendTrendSeries {
   id: string;
   color?: string;
   dashed?: boolean;

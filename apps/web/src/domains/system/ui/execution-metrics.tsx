@@ -307,7 +307,11 @@ function NeonTimeline({
           type: "bar",
           stack: "wakes",
           barMaxWidth: 24,
-          itemStyle: { color: daytimeColor, borderColor: tokens.card, borderWidth: 1 },
+          itemStyle: {
+            color: daytimeColor,
+            borderColor: tokens.card,
+            borderWidth: 1,
+          },
           data: chartData.map((d) => d.daytime),
         },
         {
@@ -315,7 +319,11 @@ function NeonTimeline({
           type: "bar",
           stack: "wakes",
           barMaxWidth: 24,
-          itemStyle: { color: quietInteractiveColor, borderColor: tokens.card, borderWidth: 1 },
+          itemStyle: {
+            color: quietInteractiveColor,
+            borderColor: tokens.card,
+            borderWidth: 1,
+          },
           data: chartData.map((d) => d.quietInteractive),
         },
         {
@@ -323,7 +331,11 @@ function NeonTimeline({
           type: "bar",
           stack: "wakes",
           barMaxWidth: 24,
-          itemStyle: { color: quietRoutineColor, borderColor: tokens.card, borderWidth: 1 },
+          itemStyle: {
+            color: quietRoutineColor,
+            borderColor: tokens.card,
+            borderWidth: 1,
+          },
           data: chartData.map((d) => d.quietRoutine),
         },
       ],

@@ -12,10 +12,6 @@ const RESERVED_BUCKETS = new Set<string>([
   DIRECT_PARENT_BUCKET,
 ]);
 
-export function dollarsToCents(dollars: number): number {
-  return Math.round(dollars * 100);
-}
-
 export interface CategoryBucketInput {
   key: string;
   label: string;
@@ -117,7 +113,9 @@ export function reconcileTopNCategories(input: {
 
   const unresolvedOrdered = [UNCATEGORIZED_BUCKET, UNCLASSIFIED_BUCKET]
     .map((key) => reserved.find((r) => r.key === key))
-    .filter((r): r is CategoryBucketInput & { totalCents: number } => r != null);
+    .filter(
+      (r): r is CategoryBucketInput & { totalCents: number } => r != null,
+    );
 
   // Compute exact Other per bucket = total - sum(keptNamed) - sum(reserved).
   if (foldedNamed.length > 0) {
