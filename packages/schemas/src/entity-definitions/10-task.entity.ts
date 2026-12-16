@@ -114,6 +114,7 @@ export const { definition, readSchemas } = defineEntityModel({
   presentation: {
     searchFacts: ["due", "status"],
     edit: {
+      // Keep Trade in the main group so quick-add can set it before a project exists.
       sections: [
         {
           id: "connections",
@@ -122,7 +123,6 @@ export const { definition, readSchemas } = defineEntityModel({
             "projectId",
             "subjectProductId",
             "parentTaskId",
-            "trade",
             "blockedByIds",
           ],
         },
