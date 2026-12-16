@@ -2545,6 +2545,57 @@ function activityRow(
   if (record.completenessScore != null)
     status.textContent += ` · ${Math.round(record.completenessScore * (record.completenessScore <= 1 ? 100 : 1))}% complete`;
   meta.append(status);
+  const grantId = state.config?.config.grant.id;
+  const resumeParcel = record.entityShortcode;
+  // Older builds recorded the pause only in the activity explanation.
+  if (
+    grantId &&
+    !state.paused &&
+    resumeParcel &&
+    record.key === "evidence:" + resumeParcel &&
+    (record.pausedCarrier || record.detail.startsWith("Tracking paused."))
+  ) {
+    const retry = element("button", {
+      className: "secondary",
+      text: "Retry parcel",
+    });
+    retry.type = "button";
+    const feedback = element("span", { className: "muted" });
+    feedback.setAttribute("role", "status");
+    const retryParcel = async () => {
+      retry.disabled = true;
+      const enabled = await enabledCarriers(grantId);
+      if (
+        !enabled.length ||
+        (record.pausedCarrier && !enabled.includes(record.pausedCarrier))
+      ) {
+        feedback.textContent =
+          "Enable the carrier in settings after verification.";
+        retry.disabled = false;
+        return;
+      }
+      feedback.textContent = "Checking this parcel…";
+      const count = await sendToWorker<number | null>({
+        type: "check-now",
+        grantId,
+        resumeParcel,
+      }).catch(() => null);
+      feedback.textContent =
+        count === null
+          ? "Couldn’t reach Capture."
+          : count
+            ? "See the new check in Recent activity."
+            : "No retry started. Check that tracking is enabled and this parcel still needs verification.";
+      retry.disabled = !!count;
+    };
+    retry.addEventListener("click", () => {
+      void retryParcel().catch(() => {
+        retry.disabled = false;
+        feedback.textContent = "Couldn’t read tracking settings.";
+      });
+    });
+    meta.append(retry, feedback);
+  }
   row.append(heading, meta);
   if (record.enrichment)
     row.append(
@@ -5025,7 +5076,12 @@ function renderRecent(state: ExtensionState, session: SessionState) {
   ]
     .sort((a, b) => (b.at || 0) - (a.at || 0))
     .slice(0, 20);
-  const signature = JSON.stringify([origin, rows]);
+  const signature = JSON.stringify([
+    origin,
+    state.config?.config.grant.id,
+    state.paused,
+    rows,
+  ]);
   if (signature === lastActivitySignature) return;
   lastActivitySignature = signature;
   byId("history-count").textContent = String(rows.length);

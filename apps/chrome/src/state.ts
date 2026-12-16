@@ -39,6 +39,7 @@ export type Connection = {
 };
 
 export type ActivityRecord = {
+  pausedCarrier?: "ups" | "usps" | "fedex";
   /** `order:<host>:<order key>` for orders, otherwise a unique id. */
   key: string;
   kind: "order" | "clip" | "background";

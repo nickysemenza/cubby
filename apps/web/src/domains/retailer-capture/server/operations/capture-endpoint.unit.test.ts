@@ -686,8 +686,13 @@ describe("capture browser evidence protocol", () => {
     const browserEvidence = vi.fn<
       NonNullable<CaptureEndpointDeps["browserEvidence"]>
     >(async () => ({ action: "claim", version: 1, claim: null }));
+    const claimAgentCommand = vi.fn(async () => ({
+      command: null,
+      pendingCount: 0,
+    }));
     const { commandsNext, evidence } = createCaptureHandlers({
       ...deps,
+      claimAgentCommand,
       browserEvidence,
     });
     const call = async (body: unknown, headers: Record<string, string> = {}) =>
@@ -755,6 +760,28 @@ describe("capture browser evidence protocol", () => {
       ).status,
     ).toBe(403);
     expect(browserEvidence).toHaveBeenCalledTimes(1);
+    claimAgentCommand.mockClear();
+    const retry = {
+      action: "claim",
+      version: 1,
+      carriers: ["ups"],
+      resumeParcel: "RUN-AAAA",
+    };
+    expect(
+      (
+        await call(
+          { evidence: retry, parcelReview: true },
+          { [BROWSER_GRANT_HEADER]: GRANT_ID },
+        )
+      ).status,
+    ).toBe(200);
+    expect(claimAgentCommand).not.toHaveBeenCalled();
+    expect(browserEvidence).toHaveBeenLastCalledWith(
+      expect.anything(),
+      retry,
+      undefined,
+      true,
+    );
     browserEvidence.mockResolvedValueOnce({
       action: "claim",
       version: 1,
