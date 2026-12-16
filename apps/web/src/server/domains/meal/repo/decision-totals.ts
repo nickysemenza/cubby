@@ -12,6 +12,7 @@
  * change, when their recipe's totals change, and when a substitute ingredient
  * or product named in their decisions changes.
  */
+import { entitySchema } from "@cubby/schemas/entity";
 import type { RecipeId } from "@cubby/schemas/identifiers";
 import {
   NUTRITION_TOTALS_CALCULATION_VERSION,
@@ -89,58 +90,47 @@ export const markMealRecipeDecisionTotalsStaleForWrite = async (
   const previousProductIds =
     write.table === "ProductUnitMapping"
       ? (write.previous?.productId ?? [])
-      : [];
+      : write.table === "EntityExternalId"
+        ? (write.previous?.entityId ?? [])
+        : [];
+  const products =
+    write.table === "Product"
+      ? sql`SELECT unnest(${uuidArrayParam(write.ids)}) AS id`
+      : write.table === "ProductUnitMapping"
+        ? sql`SELECT "productId" AS id FROM "ProductUnitMapping"
+            WHERE id = ANY(${uuidArrayParam(write.ids)})
+            UNION SELECT unnest(${uuidArrayParam(previousProductIds)}) AS id`
+        : write.table === "EntityExternalId"
+          ? sql`SELECT "entityId" AS id FROM "EntityExternalId"
+              WHERE "entityKind" = ${entitySchema.enum.product} AND id = ANY(${uuidArrayParam(write.ids)})
+              UNION SELECT unnest(${uuidArrayParam(previousProductIds)}) AS id`
+          : null;
+  if (write.table !== "Ingredient" && products == null) return 0;
   if (
     !broad &&
-    write.ids.length === 0 &&
-    previousIngredientIds.length === 0 &&
-    previousProductIds.length === 0
+    !write.ids.length &&
+    !previousProductIds.length &&
+    !previousIngredientIds.length
   )
     return 0;
-  const baseIngredientIds =
-    write.table === "Ingredient"
-      ? sql`SELECT id FROM "Ingredient" WHERE id = ANY(${uuidArrayParam(write.ids)})`
-      : write.table === "Product"
-        ? sql`SELECT p."ingredientId" AS id FROM "Product" p
-            WHERE p.id = ANY(${uuidArrayParam(write.ids)})
-              AND p."ingredientId" IS NOT NULL
-            UNION
-            SELECT unnest(${uuidArrayParam(previousIngredientIds)}) AS id`
-        : write.table === "ProductUnitMapping"
-          ? previousProductIds.length > 0
-            ? sql`SELECT p."ingredientId" AS id FROM "ProductUnitMapping" m
-                JOIN "Product" p ON p.id = m."productId"
-                WHERE m.id = ANY(${uuidArrayParam(write.ids)})
-                  AND p."ingredientId" IS NOT NULL
-                UNION
-                SELECT p."ingredientId" AS id FROM "Product" p
-                WHERE p.id = ANY(${uuidArrayParam(previousProductIds)})
-                  AND p."ingredientId" IS NOT NULL`
-            : sql`SELECT p."ingredientId" AS id FROM "ProductUnitMapping" m
-                JOIN "Product" p ON p.id = m."productId"
-                WHERE m.id = ANY(${uuidArrayParam(write.ids)})
-                  AND p."ingredientId" IS NOT NULL`
-          : null;
-  if (!baseIngredientIds) return 0;
-  const pickedProductCodes =
-    write.table === "Product"
-      ? sql`SELECT lower(p.shortcode) AS code FROM "Product" p
-            WHERE p.id = ANY(${uuidArrayParam(write.ids)})`
-      : write.table === "ProductUnitMapping"
-        ? sql`SELECT lower(p.shortcode) AS code FROM "Product" p
-              WHERE p.id = ANY(${uuidArrayParam(previousProductIds)})
-                 OR p.id IN (SELECT m."productId" FROM "ProductUnitMapping" m
-                             WHERE m.id = ANY(${uuidArrayParam(write.ids)}))`
-        : sql`SELECT NULL::text AS code WHERE false`;
+
+  const baseIngredientIds = products
+    ? sql`SELECT p."ingredientId" AS id FROM "Product" p JOIN products ON products.id = p.id
+          WHERE p."ingredientId" IS NOT NULL
+          UNION SELECT unnest(${uuidArrayParam(previousIngredientIds)}) AS id`
+    : sql`SELECT unnest(${uuidArrayParam(write.ids)}) AS id`;
   const result = await getDb(db).execute<{ id: string }>(sql`
-    WITH base AS MATERIALIZED (${baseIngredientIds}),
+    WITH products AS MATERIALIZED (${products ?? sql`SELECT NULL::uuid AS id WHERE false`}),
+      base AS MATERIALIZED (${baseIngredientIds}),
       codes AS MATERIALIZED (
         SELECT lower(i.shortcode) AS code FROM "Ingredient" i
         JOIN base ON base.id = i.id
         UNION
         SELECT lower(d.shortcode) AS code FROM "Ingredient" d
         JOIN base ON base.id = d."derivedFromIngredientId"
-      ), picked_products AS MATERIALIZED (${pickedProductCodes})
+      ), picked_products AS MATERIALIZED (
+        SELECT lower(p.shortcode) AS code FROM "Product" p JOIN products ON products.id = p.id
+      )
     UPDATE "MealRecipe" mr
     SET "decisionTotalsComputedAt" = NULL
     -- Touch pending rows too. A second invalidation must supersede in-flight work.

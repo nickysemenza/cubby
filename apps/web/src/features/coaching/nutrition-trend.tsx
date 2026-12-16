@@ -517,6 +517,16 @@ function CoachingMemberContent({
         </Alert>
       )}
 
+      {overview.nutritionStale && (
+        <Alert variant="default">
+          <AlertTitle>Trend may be stale</AlertTitle>
+          <AlertDescription>
+            Linked food totals are awaiting refresh. Check-in proposals resume
+            when those totals are current.
+          </AlertDescription>
+        </Alert>
+      )}
+
       {needsOwnerAttention && (
         <Alert variant="default">
           <AlertTitle>

@@ -29,9 +29,7 @@ export function estimateQualification(
   estimate: MeasureEstimate,
 ): string | undefined {
   if (estimate.status === "pending") {
-    return estimate.reason === "totals_stale"
-      ? "Stale · recalculating"
-      : "Pending";
+    return estimate.reason === "totals_stale" ? "Stale" : "Pending";
   }
   if (estimate.status === "unavailable") {
     switch (estimate.reason) {

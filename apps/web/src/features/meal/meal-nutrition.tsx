@@ -63,6 +63,11 @@ export function MealNutritionEstimates({
   const more = TIER1_NUTRIENT_KEYS.filter((key) => !DEFAULT_NUTRIENTS.has(key));
   return (
     <div className="space-y-2">
+      {totals.stale && (
+        <p className="text-xs text-muted-foreground">
+          Stale · linked food totals may change
+        </p>
+      )}
       <NutrientRows totals={totals} keys={KEY_NUTRIENT_KEYS} />
       <Disclosure summary="More nutrients" keepFolded className="text-xs">
         <div className="border-t pt-2">

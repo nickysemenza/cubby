@@ -135,7 +135,7 @@ describe("effective planned recipe totals", () => {
       totals: adjustedTotals,
       computedAt: null,
     });
-    expect(needsLiveDecisionTotals(entry)).toBe(true);
+    expect(needsLiveDecisionTotals(entry)).toBe(false);
     const rolled = rollupMealTotals([
       {
         ...entry,
@@ -144,7 +144,8 @@ describe("effective planned recipe totals", () => {
         recipe: { ...entry.recipe, deletedAt: null },
       },
     ]);
-    expect(rolled.nutrition.kcal.status).toBe("pending");
+    expect(rolled.stale).toBe(true);
+    expect(rolled.nutrition.kcal).toMatchObject({ lower: 600 });
   });
 
   it("rolls up decision-adjusted totals into meal totals", () => {

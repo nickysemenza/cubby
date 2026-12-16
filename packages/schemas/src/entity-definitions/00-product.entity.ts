@@ -871,7 +871,9 @@ Rules:
           },
           control: entitySelect({
             width: "half",
-            suggest: { basis: ["name", "model", "notes"] },
+            // Product fields need independent, held-out calibration for the
+            // specific field and variant before Cubby can apply them on its own.
+            suggest: { basis: ["name", "model", "notes"], apply: "review" },
           }),
           display: {
             columnGroup: "Catalog",
@@ -1075,6 +1077,7 @@ Rules:
                 "notes",
                 "classificationEvidence",
               ],
+              apply: "review",
             },
           }),
           display: {
@@ -1131,6 +1134,7 @@ Rules:
           control: entitySelect({
             suggest: {
               basis: ["name", "brandId", "categoryId", "notes"],
+              apply: "review",
             },
           }),
           display: {
@@ -1152,6 +1156,7 @@ Rules:
           control: entitySelect({
             suggest: {
               basis: ["name", "brandId", "categoryId", "notes"],
+              apply: "review",
             },
           }),
           display: { list: false },

@@ -1,0 +1,216 @@
+import { eq, sql } from "drizzle-orm";
+import { withTestDb } from "tooling/test/test-setup";
+import { describe, expect, it } from "vite-plus/test";
+
+import { getDb } from "~/server/db/helpers/core";
+import { auditLog, product } from "~/server/db/schema";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity } from "~/server/entity-kernel/execute";
+import { encodeAuditCursor } from "~/server/generic/audit-log/repo/audit-log";
+import { systemPrincipal } from "~/server/http/authenticate";
+import { requireActor } from "~/server/http/request-context";
+import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
+import { createTestRequestContext } from "~/server/testing/request-context";
+
+import { insertFieldsFixture } from "./fields.fixtures";
+import { runFieldFillJob } from "./fill-job";
+import { readFieldGuess } from "./repo/field-origin";
+import { FIELDS_SCOPE, recordScopeKey } from "./repo/provenance-keys";
+
+describe("Product field review and correction", () => {
+  const ctx = withTestDb();
+
+  async function fixture() {
+    const show = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Field Jacket",
+    });
+    const original = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Field Gear",
+    });
+    const guessed = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Trail Gear",
+    });
+    return { show, original, guessed };
+  }
+
+  async function seedCubbyBrand(
+    rowId: string,
+    from: string | null,
+    to: string,
+    revision?: string,
+  ) {
+    const [receipt] = await getDb(ctx.db)
+      .insert(auditLog)
+      .values({
+        entityKind: "product",
+        entityId: rowId,
+        action: "update",
+        userId: ctx.actor.userId,
+        channel: "system",
+        createdAt: sql`clock_timestamp()`,
+        changes: { brandId: { from, to } },
+        provenance: {
+          scope: { kind: FIELDS_SCOPE, key: recordScopeKey("product", rowId) },
+          version: revision ? 8 : 7,
+          inputs: revision ? [{ kind: "field_write_revision", revision }] : [],
+        },
+      })
+      .returning();
+    return encodeAuditCursor(receipt!);
+  }
+
+  async function request(operation: string, input: unknown) {
+    const session = requireActor(
+      createTestRequestContext(ctx.db, {
+        auth: { userId: ctx.actor.userId },
+      }),
+    );
+    const http = createOperationDispatch({
+      authenticate: async () =>
+        systemPrincipal(session, {
+          channel: "cli",
+          credential: "api-key",
+        }),
+    }).handleOperationRequest;
+    const response = await http(
+      new Request(`https://cubby.example/api/operations/${operation}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ operation, input }),
+      }),
+    );
+    return response.json();
+  }
+
+  const undo = (id: string, suggestionId: string) =>
+    request("fieldAuthority.apply", {
+      entity: "product",
+      id,
+      field: "brandId",
+      action: "clear",
+      suggestionId,
+    });
+
+  it("offers even a maximally confident field answer for explicit review", async () => {
+    const { show, guessed } = await fixture();
+    const outcomes = await runFieldFillJob(
+      ctx.db,
+      {
+        entity: "product",
+        recordId: show.id,
+        fields: ["brandId"],
+      },
+      {
+        produce: async () => ({
+          proposal: {
+            value: guessed.id,
+            label: null,
+            confidence: 1,
+            runnerUp: null,
+          },
+          outcome: "synthetic",
+        }),
+      },
+    );
+    expect(outcomes).toEqual([
+      expect.objectContaining({ field: "brandId", result: "review" }),
+    ]);
+    expect(
+      await readFieldGuess(ctx.db, "product", show.id, "brandId"),
+    ).toMatchObject({
+      value: guessed.shortcode,
+    });
+    await getDb(ctx.db)
+      .update(product)
+      .set({ model: "New variant" })
+      .where(eq(product.id, show.id));
+    expect(
+      await readFieldGuess(ctx.db, "product", show.id, "brandId"),
+    ).toBeNull();
+    await executeEntity(
+      entityKernelContextSchema.parse(
+        createTestRequestContext(ctx.db, {
+          auth: { userId: ctx.actor.userId },
+        }),
+      ),
+      {
+        action: "update",
+        entity: "product",
+        id: show.shortcode,
+        data: { brandId: guessed.shortcode },
+      },
+    );
+    expect(
+      await readFieldGuess(ctx.db, "product", show.id, "brandId"),
+    ).toBeNull();
+  });
+
+  it("restores the audited prior value through the Product writer and refuses replay", async () => {
+    const { show, original, guessed } = await fixture();
+    await getDb(ctx.db)
+      .update(product)
+      .set({ brandId: guessed.id })
+      .where(eq(product.id, show.id));
+    const receipt = await seedCubbyBrand(show.id, original.id, guessed.id);
+    expect(await undo(show.shortcode, receipt)).toMatchObject({
+      ok: true,
+      data: { holder: "person" },
+    });
+    const [row] = await getDb(ctx.db)
+      .select()
+      .from(product)
+      .where(eq(product.id, show.id));
+    expect(row?.brandId).toBe(original.id);
+    expect(await undo(show.shortcode, receipt)).toMatchObject({
+      code: "CONFLICT",
+      reason: "FIELD_DECISION_STALE",
+    });
+  });
+
+  it("rejects an old inverse even after the field returns to the same value", async () => {
+    const { show, original, guessed } = await fixture();
+    await getDb(ctx.db)
+      .update(product)
+      .set({ brandId: guessed.id })
+      .where(eq(product.id, show.id));
+    const receipt = await seedCubbyBrand(show.id, null, guessed.id, "1");
+    await seedCubbyBrand(show.id, guessed.id, original.id, "2");
+    await seedCubbyBrand(show.id, original.id, guessed.id, "3");
+    expect(await undo(show.shortcode, receipt)).toMatchObject({
+      code: "CONFLICT",
+      reason: "FIELD_DECISION_STALE",
+    });
+    const [row] = await getDb(ctx.db)
+      .select()
+      .from(product)
+      .where(eq(product.id, show.id));
+    expect(row?.brandId).toBe(guessed.id);
+  });
+
+  it("keeps a later explicit member decision even when it confirms the guessed value", async () => {
+    const { show, guessed } = await fixture();
+    await getDb(ctx.db)
+      .update(product)
+      .set({ brandId: guessed.id })
+      .where(eq(product.id, show.id));
+    const receipt = await seedCubbyBrand(show.id, null, guessed.id, "1");
+    expect(
+      await request("fieldAuthority.apply", {
+        entity: "product",
+        id: show.shortcode,
+        field: "brandId",
+        action: "keep",
+        suggestionId: receipt,
+      }),
+    ).toMatchObject({ ok: true, data: { holder: "person" } });
+    expect(await undo(show.shortcode, receipt)).toMatchObject({
+      code: "CONFLICT",
+      reason: "FIELD_DECISION_STALE",
+    });
+    const [row] = await getDb(ctx.db)
+      .select()
+      .from(product)
+      .where(eq(product.id, show.id));
+    expect(row?.brandId).toBe(guessed.id);
+  });
+});

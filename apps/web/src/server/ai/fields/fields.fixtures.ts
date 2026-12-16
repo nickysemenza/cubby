@@ -185,38 +185,3 @@ export async function setFieldsFixture(
     );
   });
 }
-
-/** A local field producer runs the real `fields` job and write, without inference. */
-export async function applyFieldAnswerFixture(
-  db: Database,
-  input: {
-    entity: string;
-    recordId: string;
-    field: string;
-    value: string | string[];
-    confidence?: number;
-    runnerUp?: { value: string; confidence: number };
-  },
-) {
-  const { runFieldFillJob } = await import("./fill-job");
-  await runFieldFillJob(
-    db,
-    { entity: input.entity, recordId: input.recordId, fields: [input.field] },
-    {
-      produce: async (request) => ({
-        proposal:
-          request.recordId === input.recordId && request.field === input.field
-            ? {
-                value: input.value,
-                label: null,
-                confidence: input.confidence ?? 0.99,
-                runnerUp: input.runnerUp
-                  ? { ...input.runnerUp, label: null }
-                  : null,
-              }
-            : null,
-        outcome: "synthetic",
-      }),
-    },
-  );
-}

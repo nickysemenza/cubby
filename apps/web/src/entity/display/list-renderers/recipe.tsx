@@ -101,6 +101,10 @@ const estimateColumn =
             cell: (info) => {
               const recipe = info.row.original;
               const estimate = getEstimate(recipe);
+              const totalsResult = recipe.fields.totals?.result;
+              const stale =
+                totalsResult?.kind === "cached" &&
+                totalsResult.freshness === "stale";
               if (!estimate || estimate.status === "pending")
                 return totalsLookStuck(recipe) ? (
                   <StuckTotalsCell
@@ -146,6 +150,11 @@ const estimateColumn =
                       </span>
                     ) : null}
                   </span>
+                  {stale && (
+                    <span className="text-2xs font-normal text-muted-foreground">
+                      Stale
+                    </span>
+                  )}
                   {perText && perItem ? (
                     <span className="text-2xs text-muted-foreground">
                       <span aria-hidden>· </span>

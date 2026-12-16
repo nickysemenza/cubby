@@ -300,13 +300,14 @@ describe("diary food identity reads", () => {
       ...amountToColumns({ value: 1, unit: "serving" }),
       intakeIntent: "logged",
     });
-    const { recipeSuggestions } = await diarySuggestions(context(), {
-      ledgerPartyId: world.first.code,
-      mealType: "dinner",
-      date: today,
-      limit: 5,
-    });
-    expect(recipeSuggestions[0]).toMatchObject({
+    const read = () =>
+      diarySuggestions(context(), {
+        ledgerPartyId: world.first.code,
+        mealType: "dinner",
+        date: today,
+        limit: 5,
+      });
+    expect((await read()).recipeSuggestions[0]).toMatchObject({
       servings: 4,
       servingsUpper: 6,
       yieldGrams: 800,
@@ -315,6 +316,19 @@ describe("diary food identity reads", () => {
       kcalPerServingUpper: 300,
       recentPreparation: { remainingServings: 3, remainingServingsUpper: 5 },
     });
+
+    await getDb(ctx.db)
+      .update(recipe)
+      .set({ totalsComputedAt: null })
+      .where(eq(recipe.id, dish.id));
+    const [stale] = (await read()).recipeSuggestions;
+    expect(stale).toMatchObject({
+      servings: 4,
+      servingsUpper: 6,
+      kcalPerServing: null,
+      recentPreparation: { remainingServings: 3, remainingServingsUpper: 5 },
+    });
+    expect(stale?.kcalPerServingUpper).toBeUndefined();
   });
 
   /** One recipe using grain outright, one offering it, one using the first. */

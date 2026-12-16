@@ -39,9 +39,10 @@ describe("stored nutrition totals", () => {
     const value = totals(4);
     const legacy = { cost: value.cost, nutrition: value.nutrition };
     const stored = toStoredTotals(value);
-    const stale = { status: "pending", reason: "totals_stale" };
+    const stale = { ...value, stale: true };
     expect(totalsForRead(legacy, freshAt)).toEqual(value);
-    expect(totalsForRead(stored, null).cost).toEqual(stale);
+    expect(totalsForRead(stored, null)).toEqual(stale);
+    expect(aggregateTotals([scaleTotals(stale, 1)])).toEqual(stale);
     expect(totalsForRead(stored, freshAt)).toEqual(value);
     expect(totalsForRead(null, freshAt).cost).toEqual({
       status: "pending",

@@ -88,10 +88,12 @@ export const scaleNutrition = (
   );
 
 export const scaleTotals = (
-  totals: StoredNutritionTotals,
+  totals: StoredNutritionTotals & Pick<NutritionTotals, "stale">,
   factor: number,
-): NutritionTotals =>
-  fromWTotals(wasm.scale_nutrition_totals(toWTotals(totals), factor));
+): NutritionTotals => ({
+  ...fromWTotals(wasm.scale_nutrition_totals(toWTotals(totals), factor)),
+  ...(totals.stale ? { stale: true } : {}),
+});
 
 export const aggregateEstimates = (
   entries: readonly MeasureEstimate[],
@@ -99,16 +101,18 @@ export const aggregateEstimates = (
   fromWMeasureEstimate(wasm.aggregate_estimates([...entries]));
 
 export const aggregateTotals = (
-  entries: readonly StoredNutritionTotals[],
-): NutritionTotals =>
-  fromWTotals(
+  entries: readonly (StoredNutritionTotals & Pick<NutritionTotals, "stale">)[],
+): NutritionTotals => ({
+  ...fromWTotals(
     wasm.aggregate_nutrition_totals(entries.map(toWTotals)),
     entries.length === 0 ? "empty" : "no_data",
-  );
+  ),
+  ...(entries.some((entry) => entry.stale) ? { stale: true } : {}),
+});
 
-export type PendingTotalsReason = "totals_missing" | "totals_stale";
+type PendingTotalsReason = "totals_missing" | "totals_stale";
 
-export const pendingTotals = (reason: PendingTotalsReason): NutritionTotals => {
+const pendingTotals = (reason: PendingTotalsReason): NutritionTotals => {
   const estimate = { status: "pending" as const, reason };
   return withMacros({
     cost: estimate,
@@ -124,11 +128,14 @@ export const hasCurrentNutritionTotals = (
 
 /** Keep published numbers available while a new engine version backfills.
  * Version freshness remains available to catch-up jobs and the costing inspector.
- * A missing timestamp still means an explicitly invalidated projection. */
+ * An invalidated projection keeps its last result, with an explicit stale cue. */
 export const totalsForRead = (
   totals: StoredNutritionTotals | null,
   totalsComputedAt: Date | null,
 ): NutritionTotals =>
-  totals != null && totalsComputedAt != null
-    ? withMacros(totals)
-    : pendingTotals(totals == null ? "totals_missing" : "totals_stale");
+  totals == null
+    ? pendingTotals("totals_missing")
+    : {
+        ...withMacros(totals),
+        ...(!totalsComputedAt ? { stale: true } : {}),
+      };

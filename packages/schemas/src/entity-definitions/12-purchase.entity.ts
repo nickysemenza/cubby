@@ -1363,7 +1363,7 @@ export const { definition, readSchemas } = defineEntityModel({
           valueOptions: [
             {
               value: "unknown",
-              label: "No evidence",
+              label: "Unknown",
               stage: "waiting",
               color: "neutral-status",
               glyph: "unknown",
@@ -1371,6 +1371,12 @@ export const { definition, readSchemas } = defineEntityModel({
             {
               value: "pending",
               label: "Pending",
+              stage: "waiting",
+              color: "warning",
+            },
+            {
+              value: "partly_settled",
+              label: "Partly settled",
               stage: "waiting",
               color: "warning",
             },
@@ -1402,7 +1408,7 @@ export const { definition, readSchemas } = defineEntityModel({
         explanation: {
           ruleId: "purchase.financial-reconciliation",
           description:
-            "Financial reconciliation compares the purchase total with confirmed settlement allocations; it does not change purchase spend.",
+            "Expected settlement is the incurred Expense total less verified posted allocations.",
           readPath: "financialReconciliation",
           sourceDependencies: [
             { path: "statedTotal", label: "Stated purchase total" },

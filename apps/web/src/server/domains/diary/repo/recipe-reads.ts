@@ -67,16 +67,17 @@ function recipeFacts(row: {
 }): DiaryRecipeFacts {
   const servings = resolveRecipeServingBounds(row);
   const yieldGrams = recipeYieldGramRange(row.yield);
-  const kcal = batchTotalsFor(row.totals, row.totalsComputedAt, 1).nutrition
-    .kcal;
-  // A partial subtotal must not read as a low-calorie dish.
-  const lower =
-    servings && kcal.status === "complete"
-      ? kcal.lower / (servings.upper ?? servings.lower)
-      : null;
-  const upper =
-    servings && kcal.status === "complete"
-      ? (kcal.upper ?? kcal.lower) / servings.lower
+  const {
+    nutrition: { kcal },
+    stale,
+  } = batchTotalsFor(row.totals, row.totalsComputedAt, 1);
+  // Quick Log needs a current, complete estimate to suggest calories.
+  const estimate =
+    servings && !stale && kcal.status === "complete"
+      ? {
+          lower: kcal.lower / (servings.upper ?? servings.lower),
+          upper: (kcal.upper ?? kcal.lower) / servings.lower,
+        }
       : null;
   return {
     recipeId: parseShortcodeFor("recipe", row.shortcode),
@@ -85,8 +86,10 @@ function recipeFacts(row: {
     ...(servings?.upper != null ? { servingsUpper: servings.upper } : {}),
     yieldGrams: yieldGrams?.lower ?? null,
     ...(yieldGrams?.upper != null ? { yieldGramsUpper: yieldGrams.upper } : {}),
-    kcalPerServing: lower,
-    ...(upper != null && upper !== lower ? { kcalPerServingUpper: upper } : {}),
+    kcalPerServing: estimate?.lower ?? null,
+    ...(estimate && estimate.upper !== estimate.lower
+      ? { kcalPerServingUpper: estimate.upper }
+      : {}),
   };
 }
 

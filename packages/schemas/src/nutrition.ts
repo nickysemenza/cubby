@@ -130,6 +130,8 @@ export type MacroSummary = z.infer<typeof macroSummary>;
 
 export const nutritionTotals = nutritionTotalsValues.extend({
   macros: macroSummary,
+  /** Linked inputs have changed since these figures were calculated. */
+  stale: z.boolean().optional(),
 });
 export type NutritionTotals = z.infer<typeof nutritionTotals>;
 

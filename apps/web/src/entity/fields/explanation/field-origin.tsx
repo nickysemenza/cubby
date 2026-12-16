@@ -101,14 +101,16 @@ export function FieldOriginLine({
       ) : !empty ? null : origin.guess ? (
         <p className="text-muted-foreground">
           Not set. Cubby's guess is{" "}
-          <span className="text-foreground">{guess}</span>,{" "}
-          {percent(origin.guess.confidence)} sure.
+          <span className="text-foreground">{guess}</span>
+          {entity === "product"
+            ? ". Review it in the field editor."
+            : `, ${percent(origin.guess.confidence)} sure.`}
           {origin.apply === "auto"
             ? ` It saves on its own at ${percent(HIGH_CONFIDENCE_PROBABILITY)}.`
             : null}
         </p>
       ) : null}
-      {saved && canAct && origin.holder === "cubby" ? (
+      {saved && canAct && origin.holder === "cubby" && entity !== "product" ? (
         <div className="flex flex-wrap gap-2">
           <Button
             variant="link"

@@ -21,7 +21,7 @@ import type {
 
 import {
   aggregateTotals,
-  pendingTotals,
+  totalsForRead,
   scaleTotals,
 } from "~/lib/nutrition-estimates";
 import { hasNutritionAffectingDecisions } from "~/lib/recipe-decisions";
@@ -33,9 +33,7 @@ const scaledRecipeTotals = (
   totalsComputedAt: Date | null,
   scale: number,
 ): NutritionTotals => {
-  if (!totals) return pendingTotals("totals_missing");
-  if (!totalsComputedAt) return pendingTotals("totals_stale");
-  return scaleTotals(totals, scale);
+  return scaleTotals(totalsForRead(totals, totalsComputedAt), scale);
 };
 
 /** A planned occurrence's stored totals inputs: its decisions' and its recipe's. */
@@ -70,17 +68,14 @@ export const effectiveMealRecipeTotals = (
 
 /**
  * True when a reader should compute an occurrence's adjusted totals live.
- * A published calculation for these decisions remains visible during version
- * catch-up.
+ * A published calculation for these decisions remains visible during catch-up.
+ * Editing the decisions clears the old calculation.
  */
 export const needsLiveDecisionTotals = (
-  entry: Pick<
-    MealRecipeTotalsSource,
-    "decisions" | "decisionTotals" | "decisionTotalsComputedAt"
-  >,
+  entry: Pick<MealRecipeTotalsSource, "decisions" | "decisionTotals">,
 ): boolean =>
   hasNutritionAffectingDecisions(entry.decisions) &&
-  (entry.decisionTotals == null || entry.decisionTotalsComputedAt == null);
+  entry.decisionTotals == null;
 
 const scaledMealRecipeTotals = (
   entry: MealRecipeTotalsSource & { scale: number },

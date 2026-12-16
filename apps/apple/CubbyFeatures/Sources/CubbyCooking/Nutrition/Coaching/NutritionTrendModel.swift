@@ -15,7 +15,7 @@ package final class NutritionTrendModel {
     package private(set) var healthStatus: HealthStatus?
     package private(set) var programHistory: [CoachingProgramOut] = []
     package private(set) var checkInsHistory: [CoachingCheckInOut] = []
-    package private(set) var isRecomputing = false
+    package var isRecomputing: Bool { recomputeID != nil }
     package private(set) var recomputeNotice: String?
     package private(set) var recomputeError: String?
 
@@ -25,6 +25,7 @@ package final class NutritionTrendModel {
     private var client: CubbyClient
     private var generation = 0
     private var request: Task<Void, Never>?
+    private var recomputeID: UUID?
 
     package init(client: CubbyClient, initialMemberId: String? = nil) {
         self.client = client
@@ -50,7 +51,7 @@ package final class NutritionTrendModel {
         state = .loading
         isLoading = false
         refreshError = nil
-        isRecomputing = false
+        recomputeID = nil
         recomputeNotice = nil
         recomputeError = nil
     }
@@ -67,6 +68,7 @@ package final class NutritionTrendModel {
         programHistory = []
         checkInsHistory = []
         refreshError = nil
+        recomputeID = nil
         recomputeNotice = nil
         recomputeError = nil
         await refresh()
@@ -161,27 +163,27 @@ package final class NutritionTrendModel {
 
     package func recomputeHistory() async {
         guard !isRecomputing, let overview = loadedOverview, overview.member.isOwner else { return }
-        isRecomputing = true
+        let id = UUID()
+        recomputeID = id
         recomputeNotice = nil
         recomputeError = nil
         let memberId = overview.member.id
-        let activeGeneration = generation
         let activeClient = client
         defer {
-            if activeGeneration == generation {
-                isRecomputing = false
+            if recomputeID == id {
+                recomputeID = nil
             }
         }
         do {
             let result = try await activeClient.recomputeCoaching(
                 RecomputeCoachingInput(memberId: memberId)
             )
-            guard activeGeneration == generation, !Task.isCancelled else { return }
+            guard recomputeID == id, !Task.isCancelled else { return }
             recomputeNotice =
                 "Recomputed \(result.recomputedDays) day\(result.recomputedDays == 1 ? "" : "s") (\(CoachingFormat.dateRange(from: result.from, to: result.to))). Accepted check-in targets were preserved."
             await refresh()
         } catch {
-            guard activeGeneration == generation, !Task.isCancelled else { return }
+            guard recomputeID == id, !Task.isCancelled else { return }
             recomputeError = error.userMessage
         }
     }

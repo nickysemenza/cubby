@@ -469,11 +469,7 @@ package struct NutritionPersonOption: Identifiable, Hashable, Sendable {
 }
 
 struct RecentFrequentFood: Identifiable, Hashable, Sendable {
-    enum Source: Hashable, Sendable {
-        case product(id: String)
-        case ingredient(id: String)
-        case manual(nutrients: [String: Double])
-    }
+    typealias Source = DiaryLogDraft.Source
 
     let id: String
     let name: String
@@ -484,6 +480,18 @@ struct RecentFrequentFood: Identifiable, Hashable, Sendable {
     let count: Int
     let lastDate: String
     let isEstimate: Bool
+
+    func draft(for personID: String) -> DiaryLogDraft {
+        let amount = lastAmount.map { DiaryAmount(value: $0.value, unit: $0.unit) }
+        let fallback: DiaryAmount?
+        switch source {
+        case .product, .ingredient: fallback = DiaryAmount(value: 1, unit: "serving")
+        case .manual: fallback = nil
+        }
+        return DiaryLogDraft(
+            id: id, name: name, source: source, personID: personID, amount: amount ?? fallback,
+            isEstimate: isEstimate, fdcID: fdcID)
+    }
 
     static func == (lhs: RecentFrequentFood, rhs: RecentFrequentFood) -> Bool {
         lhs.id == rhs.id && lhs.count == rhs.count && lhs.lastDate == rhs.lastDate

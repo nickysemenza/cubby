@@ -173,7 +173,12 @@ export const calculateFoodAmount = (
     nutrient_targets: nutrientTargets(),
   });
   return {
-    totals: fromWTotals(result.totals),
+    totals: {
+      ...fromWTotals(result.totals),
+      ...(source.kind === "recipe" && source.batch.stale
+        ? { stale: true }
+        : {}),
+    },
     grams: result.grams ?? null,
     weight: fromWMeasureEstimate(result.weight),
     batchShare: fromWMeasureEstimate(result.batch_share),

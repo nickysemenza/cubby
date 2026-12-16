@@ -6,7 +6,7 @@ import {
 } from "node:crypto";
 import { createServer } from "node:http";
 
-import { userId } from "@cubby/schemas/identifiers";
+import { runShortcode, userId } from "@cubby/schemas/identifiers";
 import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -448,10 +448,18 @@ describe("restricted public manual pickup", () => {
     const previous = cases.find((row) => row.status === "manual")!;
     const current = cases.find((row) => row.status === "pending")!;
     expect(
-      await handBackPublicManualPickup(ctx.db, ctx.actor.userId, previous.run),
+      await handBackPublicManualPickup(
+        ctx.db,
+        ctx.actor.userId,
+        runShortcode.parse(previous.run),
+      ),
     ).toBe(false);
     expect(
-      await handBackPublicManualPickup(ctx.db, ctx.actor.userId, current.run),
+      await handBackPublicManualPickup(
+        ctx.db,
+        ctx.actor.userId,
+        runShortcode.parse(current.run),
+      ),
     ).toBe(true);
     expect(
       (

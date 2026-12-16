@@ -232,6 +232,7 @@ const RECIPE_TOTAL_TABLES = new Set([
   "Recipe",
   "RecipeSection",
   "RecipeSectionIngredient",
+  "RecipeSectionIngredientOption",
 ]);
 
 type SingletonSweepPool =

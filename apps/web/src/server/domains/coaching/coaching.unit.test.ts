@@ -1153,6 +1153,7 @@ describe("coaching incremental replay", () => {
     const versions = new Map<string, number>();
     const kcalByDate = new Map<string, number>();
     const kcalEstimates = new Map<string, MeasureEstimate>();
+    const staleRecipeDays = new Set<string>();
     const weights = new Map<string, number>();
     /** Days with one more eaten food whose amount has no calorie conversion. */
     const unmeasured = new Set<string>();
@@ -1188,6 +1189,7 @@ describe("coaching incremental replay", () => {
               nutrition: { ...person!.totals.nutrition, kcal: kcalEstimate },
             });
           }
+          if (staleRecipeDays.has(date)) day.people[0]!.totals.stale = true;
           if (unmeasured.has(date)) {
             const [person] = day.people;
             const unknown = withMacros({
@@ -1209,7 +1211,13 @@ describe("coaching incremental replay", () => {
         new Map(
           [...versions]
             .filter(([d]) => d >= from && d <= to)
-            .map(([d, v]) => [d, { stamp: `v${v}`, cacheable: true }]),
+            .map(([d, v]) => [
+              d,
+              {
+                stamp: `v${v}`,
+                cacheable: !staleRecipeDays.has(d),
+              },
+            ]),
         ),
       getEvidenceStart: async () => {
         const all = [...versions.keys(), ...weights.keys()].sort();
@@ -1229,6 +1237,7 @@ describe("coaching incremental replay", () => {
       versions,
       kcalByDate,
       kcalEstimates,
+      staleRecipeDays,
       weights,
       unmeasured,
       hydrations,
@@ -1459,6 +1468,62 @@ describe("coaching incremental replay", () => {
     const before = warm.series.find((s) => s.date === "2026-05-29")!;
     const after = reweighed.series.find((s) => s.date === "2026-05-29")!;
     expect(after.trendWeightKg).not.toBe(before.trendWeightKg);
+  });
+
+  it("retains a warm trend during linked refresh and matches full replay after correction and undo", async () => {
+    const fx = makeReplayFixture({ from: "2026-02-01", to: "2026-05-31" });
+    const read = () =>
+      fx.service.getOverview(fx.owner, {
+        asOfDate: "2026-05-31",
+        rangeDays: 30,
+      });
+    const before = await read();
+    const oldDate = "2026-02-01";
+    const originalKcal = fx.kcalByDate.get(oldDate)!;
+    fx.hydrations.length = 0;
+
+    fx.staleRecipeDays.add(oldDate);
+    fx.versions.set(oldDate, 2);
+    const held = await read();
+    expect(held.nutritionStale).toBe(true);
+    expect(held.series).toEqual(before.series);
+    expect(fx.hydrations).toEqual([{ from: oldDate, to: oldDate }]);
+
+    const editedDate = "2026-05-20";
+    const editedDateKcal = fx.kcalByDate.get(editedDate)!;
+    fx.hydrations.length = 0;
+    fx.versions.set(editedDate, 2);
+    fx.kcalByDate.set(editedDate, 900);
+    const edited = await read();
+    expect(edited.nutritionStale).toBe(true);
+    expect(
+      edited.series.find((day) => day.date === editedDate)?.intakeKcal,
+    ).toBe(900);
+    expect(fx.hydrations).toEqual([
+      { from: oldDate, to: oldDate },
+      { from: editedDate, to: editedDate },
+    ]);
+
+    fx.hydrations.length = 0;
+    fx.staleRecipeDays.clear();
+    fx.versions.set(oldDate, 3);
+    fx.kcalByDate.set(oldDate, 900);
+    const corrected = await read();
+    expect(corrected.nutritionStale).toBeUndefined();
+    expect(fx.hydrations).toEqual([{ from: oldDate, to: oldDate }]);
+    fx.store.diaryCache.clear();
+    expect(await read()).toEqual(corrected);
+
+    fx.versions.set(oldDate, 4);
+    fx.versions.set(editedDate, 3);
+    fx.kcalByDate.set(oldDate, originalKcal);
+    fx.kcalByDate.set(editedDate, editedDateKcal);
+    fx.hydrations.length = 0;
+    expect(await read()).toEqual(before);
+    expect(fx.hydrations).toEqual([
+      { from: oldDate, to: oldDate },
+      { from: editedDate, to: editedDate },
+    ]);
   });
 
   it("rebuilds cached days on an explicit recompute and writes only changed states", async () => {

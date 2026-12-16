@@ -11,11 +11,11 @@ import {
 
 /** Eligible original evidence, independent of its USD ledger valuation. */
 export const foreignReceiptSourceSql = (
-  original: SQL,
+  extraction: SQL,
 ): SQL<boolean> => sql<boolean>`(
-  ${original} #>> '{extraction,candidate,currency}' <> 'USD'
-  AND ${original} #>> '{extraction,candidate,currency}' ~ '^[A-Z]{3}$'
-  AND COALESCE(${original} #>> '{extraction,candidate,sourceEvent}', '') NOT IN (${mailEvent.enum.refunded}, ${mailEvent.enum.cancelled})
+  ${extraction} #>> '{candidate,currency}' <> 'USD'
+  AND ${extraction} #>> '{candidate,currency}' ~ '^[A-Z]{3}$'
+  AND COALESCE(${extraction} #>> '{candidate,sourceEvent}', '') NOT IN (${mailEvent.enum.refunded}, ${mailEvent.enum.cancelled})
 )`;
 
 /** A USD order that printed its total and item names but no item prices. */
@@ -48,9 +48,7 @@ const acceptedExpenseLineSql = (
   AND (accepted.extraction#>'{candidate,lines}')->accepted."lineIndex"->>${"lineKind"}=${row.lineKind}
   AND ${source})`;
 
-const foreignReceiptLineSql = foreignReceiptSourceSql(
-  sql`accepted."originalOrder"`,
-);
+const foreignReceiptLineSql = foreignReceiptSourceSql(sql`accepted.extraction`);
 
 /** An unpriced itemization line whose money its Purchase's allocation
  * aggregate already carries at the printed grand total. */

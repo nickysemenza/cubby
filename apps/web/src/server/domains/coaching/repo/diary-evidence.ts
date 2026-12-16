@@ -5,6 +5,7 @@ import { sql } from "drizzle-orm";
 
 import { HOUSEHOLD_TIMEZONE } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
+import { mealRecipeAffectingDecisionsSql } from "~/server/db/helpers/meal-recipe-totals";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { productUnitMappings } from "~/server/db/tables/food";
@@ -14,8 +15,9 @@ import { productUnitMappings } from "~/server/db/tables/food";
  *
  * Include the rows read by Diary, including linked products of an Ingredient
  * or its derived source, and the release used to resolve their USDA links.
- * Recipe portions read stored Recipe and occurrence totals. Pending totals
- * and live decision costing are never cached.
+ * Recipe portions use the freshness of their effective Recipe or occurrence
+ * totals. Hydration can combine retained totals with current Diary edits.
+ * Pending totals and live decision costing are never cached.
  */
 export interface DiaryDayStamp {
   stamp: string;
@@ -88,10 +90,12 @@ export async function getDiaryDayStamps(
       SELECT m."date",
              concat_ws(':', 'r', pr.id, m.xmin, m.ctid, pr.xmin, pr.ctid,
                mr.xmin, mr.ctid, r.xmin, r.ctid) AS part,
-             (r.totals ->> 'calculationVersion' IS DISTINCT FROM ${String(NUTRITION_TOTALS_CALCULATION_VERSION)} OR r."totalsComputedAt" IS NULL OR
-              (mr."decisions" IS NOT NULL AND mr."decisions" <> '{}'::jsonb AND
-               (mr."decisionTotals" ->> 'calculationVersion' IS DISTINCT FROM ${String(NUTRITION_TOTALS_CALCULATION_VERSION)} OR
-                mr."decisionTotalsComputedAt" IS NULL))) AS uncacheable
+             CASE WHEN ${mealRecipeAffectingDecisionsSql(sql`mr.decisions`)}
+               THEN mr."decisionTotalsComputedAt" IS NULL OR
+                 mr."decisionTotals" ->> 'calculationVersion' IS DISTINCT FROM ${String(NUTRITION_TOTALS_CALCULATION_VERSION)}
+               ELSE r."totalsComputedAt" IS NULL OR
+                 r.totals ->> 'calculationVersion' IS DISTINCT FROM ${String(NUTRITION_TOTALS_CALCULATION_VERSION)}
+             END AS uncacheable
         FROM "MealRecipePortion" pr
         JOIN "Meal" m ON m.id = pr."mealId" AND ${notDeleted("m")}
         JOIN "MealRecipe" mr ON mr.id = pr."mealRecipeId" AND ${notDeleted("mr")}
@@ -104,7 +108,10 @@ export async function getDiaryDayStamps(
     GROUP BY x."date"
   `);
   for (const row of result.rows) {
-    out.set(row.date, { stamp: row.stamp, cacheable: !row.uncacheable });
+    out.set(row.date, {
+      stamp: row.stamp,
+      cacheable: !row.uncacheable,
+    });
   }
   return out;
 }

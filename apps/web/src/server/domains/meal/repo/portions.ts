@@ -43,7 +43,7 @@ import {
 import {
   aggregateTotals,
   aggregateEstimates,
-  pendingTotals,
+  totalsForRead,
   scaleTotals,
 } from "~/lib/nutrition-estimates";
 import {
@@ -128,9 +128,7 @@ export const batchTotalsFor = (
   totalsComputedAt: Date | null,
   scale: number,
 ): NutritionTotals => {
-  if (!totals) return pendingTotals("totals_missing");
-  if (!totalsComputedAt) return pendingTotals("totals_stale");
-  return scaleTotals(totals, scale);
+  return scaleTotals(totalsForRead(totals, totalsComputedAt), scale);
 };
 
 /** One unscaled batch of a live recipe as an amount source. */
