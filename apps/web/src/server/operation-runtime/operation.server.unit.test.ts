@@ -228,6 +228,47 @@ describe("executeOperation", () => {
     );
   });
 
+  it("uses a parsed meal key for receipts and leaves attachment keys local", async () => {
+    const run = vi.fn(async () => ({ ok: true }));
+    const write = (principal: Principal, id: string, headers = new Headers()) =>
+      executeOperation({
+        operation: { id, kind: "mutation" },
+        type: "mutation",
+        input: { idempotencyKey: "draft-1" },
+        inputSchema: z.object({ idempotencyKey: z.string() }),
+        outputSchema: z.object({ ok: z.boolean() }),
+        request: { principal, headers, signal: new AbortController().signal },
+        run,
+      });
+    const conflicting = browserPrincipal();
+    await expect(
+      write(
+        conflicting,
+        "meal.testLog",
+        new Headers({ "idempotency-key": "other" }),
+      ),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { reason: "RUN_OPERATION_REPLAY_CONFLICT" },
+    });
+    expect(conflicting.responseHeaders.has("cubby-operation-id")).toBe(false);
+
+    // As above, only the receipt path tries to access the unavailable DB.
+    const keyed = browserPrincipal();
+    await expect(write(keyed, "meal.testLog")).resolves.toMatchObject({
+      ok: false,
+    });
+    expect(keyed.responseHeaders.get("cubby-operation-id")).toBe("draft-1");
+    expect(run).not.toHaveBeenCalled();
+
+    const attachment = browserPrincipal();
+    await expect(write(attachment, "image.testAttach")).resolves.toMatchObject({
+      ok: true,
+    });
+    expect(attachment.responseHeaders.has("cubby-operation-id")).toBe(false);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
   it("keeps a default query strong when request context carries the fresh marker decision", async () => {
     const run = vi.fn(async () => ({ ok: true }));
 

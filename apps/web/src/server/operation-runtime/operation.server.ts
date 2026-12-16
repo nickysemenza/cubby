@@ -642,6 +642,17 @@ function isOutputSchemaResolver<
 }
 
 const operationEntityInputSchema = z.object({ entity: z.string() });
+// MCP hosts cannot always set a per-call header. Only opt in domains where
+// this parsed field names a session receipt. Images use attachment-local keys.
+const receiptInput = z.object({
+  idempotencyKey: z
+    .string()
+    .regex(/^[ -~]+$/u)
+    .trim()
+    .min(1)
+    .max(200)
+    .optional(),
+});
 const reportSlotInputSchema = z.object({ slot: z.string() });
 const reportSlotsInputSchema = z.object({ slots: z.array(z.string()) });
 
@@ -780,6 +791,23 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
         noteRequestOperation(definition.id, state.entity);
         throwIfOperationAborted(options.request.signal);
 
+        const headerKey =
+          context.headers.get("idempotency-key") ??
+          options.request.headers.get("idempotency-key");
+        const inputKey =
+          options.type === "mutation" &&
+          /^(?:meal|diary)\./u.test(definition.id) &&
+          input != null &&
+          typeof input === "object" &&
+          "idempotencyKey" in input
+            ? receiptInput.parse(input).idempotencyKey
+            : undefined;
+        if (inputKey && headerKey !== null && inputKey !== headerKey.trim())
+          throw createAppError(
+            "RUN_OPERATION_REPLAY_CONFLICT",
+            "Supply the same operation key in the input and Idempotency-Key header.",
+          );
+        const supplied = inputKey ?? headerKey;
         state.stage = "run";
         // A Mail settlement preview reads the financial evidence without opening a Run.
         const mailPreview =
@@ -791,12 +819,6 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
             async () => (await selected.currentParty())?.id ?? null,
             () => options.run(selected, input, signal),
           );
-        // Only an authenticated non-delegated write that supplies an
-        // Idempotency-Key gets a replay receipt; unkeyed writes have nothing
-        // to replay against, and delegated runs own their own ledger.
-        const supplied =
-          context.headers.get("idempotency-key") ??
-          options.request.headers.get("idempotency-key");
         // Operations that return one-time plaintext credentials (such as a
         // Browser Companion connection code) must never persist their output
         // in the replay ledger, preserving the hash-only storage guarantee.
