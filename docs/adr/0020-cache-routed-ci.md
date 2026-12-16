@@ -20,8 +20,10 @@ Mac (63 hits and 50 rebuilds that day) and never matched the Linux probe's key
 
 ## Decision
 
-- Validation and four shards each of Vitest and Playwright start alongside
-  `Select checks`. The Nx remote cache replays unchanged tasks.
+- Validation, four Vitest jobs and four Playwright shards start alongside
+  `Select checks`. Vitest splits integration tests across three runners.
+  The fourth runs the remaining projects together so Chromium and workerd
+  each start once. The Nx remote cache replays unchanged tasks.
 - `Select checks` filters Rust and Chrome with `dorny/paths-filter` against
   the PR base or the push's `before` commit. Manual runs start every lane.
 - PRs and pushes to main generate Apple files, check the generated directories

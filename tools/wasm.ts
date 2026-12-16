@@ -1,29 +1,38 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { ROOT, command, rustFingerprint } from "./rust-fingerprint.ts";
 
-// Without these, generated packages/wasm is absent and every check that follows
-// its importers reports them as broken or unused.
-function requireWasmToolchain() {
-  const missing = ["cargo", "rustc", "wasm-pack"].filter(
-    (tool) => spawnSync(tool, ["--version"], { stdio: "ignore" }).error,
-  );
-  if (missing.length > 0)
-    throw new Error(
-      `WASM toolchain not found on PATH: ${missing.join(", ")}. cargo and rustc must be rustup's proxies (Homebrew: /opt/homebrew/opt/rustup/bin).\nPATH=${process.env.PATH}`,
-    );
-}
-
-const wasmCrates = [
-  "recipebridge",
-  "cubby-media",
-  "cubby-html",
-  "cubby-capture",
+// Both wasm-pack and Cargo's fingerprint read these inputs.
+const wasmBuilds: readonly {
+  crate: string;
+  output: string;
+  directory?: string;
+  feature?: string;
+  target?: string;
+}[] = [
+  { crate: "recipebridge", output: "recipebridge", feature: "wasm" },
+  { crate: "cubby-media", output: "media", feature: "wasm" },
+  { crate: "cubby-html", output: "html", feature: "wasm" },
+  { crate: "cubby-capture", output: "capture", feature: "wasm" },
+  // Manifest V3 loads the same capture crate as a web module.
+  {
+    crate: "cubby-capture",
+    output: "capture-web",
+    feature: "wasm",
+    target: "web",
+  },
+  {
+    crate: "recipebridge-cookbook",
+    output: "cookbook",
+    directory: "cookbook-wasm",
+  },
 ];
 
-export function prepareWasm(mode: string) {
-  requireWasmToolchain();
+export function prepareWasm(mode: string, group: "wasm" | "capture-web") {
+  const builds = wasmBuilds.filter(({ output }) =>
+    group === "capture-web" ? output === group : output !== "capture-web",
+  );
   // wasm-pack accepts only --release; workspace member profiles are ignored.
   // Fingerprinting and building use these same settings.
   process.env.CARGO_TARGET_DIR ??= join(homedir(), ".cache/cubby/cargo-target");
@@ -44,31 +53,21 @@ export function prepareWasm(mode: string) {
     console.log(
       rustFingerprint(
         join(ROOT, "Cargo.toml"),
-        [...wasmCrates, "recipebridge-cookbook"],
+        builds.map(({ crate }) => crate),
         tools,
-        wasmCrates.map((name) => `${name}/wasm`),
+        builds.flatMap(({ crate, feature }) =>
+          feature ? [`${crate}/${feature}`] : [],
+        ),
       ),
     );
   } else if (mode === "--build") {
-    for (const [output, source, flags] of [
-      // Unified core WASM shared by browser and Cloudflare Worker.
-      ["recipebridge", "crates/recipebridge", ["--", "--features", "wasm"]],
-      // Worker-only image codecs (`cubby-media`).
-      ["media", "crates/cubby-media", ["--", "--features", "wasm"]],
-      // Worker-only HTML compaction and recipe scraping (`cubby-html`).
-      ["html", "crates/cubby-html", ["--", "--features", "wasm"]],
-      // Post-DOM capture logic (`cubby-capture`) for the Worker and Node.
-      ["capture", "crates/cubby-capture", ["--", "--features", "wasm"]],
-      // The same crate for the Chrome extension's MV3 service worker, which
-      // loads it with `fetch` + `WebAssembly.instantiateStreaming`.
-      [
-        "capture-web",
-        "crates/cubby-capture",
-        ["--target", "web", "--", "--features", "wasm"],
-      ],
-      // Browser cookbook Web Worker only.
-      ["cookbook", "crates/cookbook-wasm", []],
-    ] as const) {
+    for (const {
+      crate,
+      directory = crate,
+      output,
+      feature,
+      target,
+    } of builds) {
       // `--log-level warn` drops wasm-pack's info banner, which names the
       // absolute output directory. Nx replays a cached task's log in every
       // checkout, so that path would point at whichever worktree built it.
@@ -83,8 +82,9 @@ export function prepareWasm(mode: string) {
           "--no-pack",
           "--out-dir",
           join(ROOT, "packages/wasm", output),
-          join(ROOT, source),
-          ...flags,
+          join(ROOT, "crates", directory),
+          ...(target ? ["--target", target] : []),
+          ...(feature ? ["--", "--features", feature] : []),
         ],
         { cwd: ROOT, stdio: "inherit" },
       );

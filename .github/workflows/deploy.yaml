@@ -288,7 +288,7 @@ jobs:
           CUBBY_CAPTURE_VERSION: ${{ steps.plan.outputs.version }}
           CUBBY_CAPTURE_UPDATER: "1"
         run: |
-          node tools/ensure.ts wasm --build
+          node tools/ensure.ts capture-web --build
           pkg_json="$(node apps/chrome/scripts/package.ts --release --json)"
           zip_path="$(echo "$pkg_json" | jq -r '.zip')"
           asset_name="$(echo "$pkg_json" | jq -r '.assetName')"

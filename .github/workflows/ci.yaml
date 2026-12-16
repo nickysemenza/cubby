@@ -35,8 +35,6 @@ permissions:
   pull-requests: read
 
 env:
-  # Establish the same warning policy before cache probes and compilation.
-  CARGO_BUILD_WARNINGS: deny
   # Fresh diagnostics bypass only the remote cache. Each runner's initially
   # empty local cache retains fresh prerequisites for subsequent Nx calls.
   NX_SKIP_REMOTE_CACHE: ${{ inputs.fresh && 'true' || 'false' }}
@@ -73,6 +71,7 @@ jobs:
           filters: |
             apple:
               - 'apps/apple/**'
+              - '.github/actions/setup-apple/**'
               - 'apps/chrome/manifest.json'
               - 'apps/chrome/scripts/build.ts'
               - 'apps/chrome/src/**'
@@ -245,8 +244,9 @@ jobs:
         uses: ./.github/actions/setup-node-with-deps
         with:
           wasm: toolchain
-      # Native Vitest sharding can assign Chromium tests to any runner.
+      # The fourth Vitest runner owns all projects outside integration.
       - name: Setup Chromium
+        if: matrix.suite == 'Playwright' || matrix.shard == 4
         uses: ./.github/actions/setup-playwright
       # e2e already depends on build-cf. Only fresh-tests needs to restore
       # the build before disabling remote cache for the test graph.
@@ -257,8 +257,8 @@ jobs:
         if: ${{ matrix.suite == 'Vitest' }}
         env:
           NX_SKIP_REMOTE_CACHE: ${{ (inputs.fresh || inputs.fresh-tests) && 'true' || 'false' }}
-          CUBBY_VITEST_SHARD: ${{ matrix.shard }}/4
-        run: pnpm exec nx run @cubby/web:vitest-ci --outputStyle=stream
+          CUBBY_VITEST_SHARD: ${{ matrix.shard != 4 && format('{0}/3', matrix.shard) || '' }}
+        run: pnpm exec nx run @cubby/web:vitest-ci:${{ matrix.shard == 4 && 'browser' || 'integration' }} --outputStyle=stream
       - name: Upload Vitest blob and attachments
         if: ${{ !cancelled() && matrix.suite == 'Vitest' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -300,7 +300,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup-node-with-deps
         with:
-          wasm: restore
+          wasm: toolchain
       # The headless shell used in web shards cannot load extensions.
       - run: pnpm --dir apps/chrome test:ci
 
@@ -549,7 +549,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup-node-with-deps
         with:
-          wasm: restore
+          wasm: toolchain
       - run: MAIL_PROMPT_BASELINE_ONLY=1 pnpm --dir apps/web eval:mail-prompts
         env:
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}

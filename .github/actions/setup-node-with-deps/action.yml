@@ -1,12 +1,8 @@
 name: "Setup Node.js with Dependencies"
-description: "Sets up Node.js and pnpm, installs dependencies, and optionally restores packages/wasm"
+description: "Sets up Node.js and pnpm, installs dependencies, and optionally installs wasm-pack"
 inputs:
   wasm:
-    description: >-
-      How to obtain packages/wasm. "restore" installs wasm-pack and replays the
-      Nx `wasm` target from the shared Nx cache (building with Rust on a miss).
-      "toolchain" installs wasm-pack only so a downstream Nx target can resolve
-      and restore `wasm` inside its own dependency graph. "false" skips both.
+    description: Install wasm-pack for downstream builds when set to "toolchain".
     required: false
     default: "false"
   ignore-scripts:
@@ -81,25 +77,8 @@ runs:
         }
       shell: bash
 
-    # The Nx `wasm` target's key fingerprints the local crates and wasm-pack,
-    # so a pass from any runner or Mac in the shared Nx cache restores
-    # packages/wasm; a miss builds it here (tools/ensure.ts wasm --build).
     - name: Install wasm-pack
-      if: inputs.wasm == 'restore' || inputs.wasm == 'toolchain'
+      if: inputs.wasm == 'toolchain'
       uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
       with:
         tool: wasm-pack
-    - name: Restore or build packages/wasm
-      if: inputs.wasm == 'restore'
-      shell: bash
-      run: |
-        # The shared Nx cache can fail transiently mid-request after /healthz
-        # passed; retry once, then fall back to the local cache instead of
-        # failing the job on a remote-cache hiccup.
-        pnpm exec nx run cubby-checks:wasm --outputStyle=stream || {
-          sleep 5
-          pnpm exec nx run cubby-checks:wasm --outputStyle=stream || {
-            echo "::warning::Shared Nx cache failed while restoring wasm; falling back to local cache."
-            NX_SKIP_REMOTE_CACHE=true pnpm exec nx run cubby-checks:wasm --outputStyle=stream
-          }
-        }

@@ -90,7 +90,8 @@ beforeAll(() => {
         (scope === "global" ||
           file.startsWith("require-soft-delete-filter-") ||
           file === "no-ordinary-dialog-relative.txt" ||
-          file === "no-inline-display-format.txt"),
+          file === "no-inline-display-format.txt" ||
+          file === "no-swallowed-catch.txt"),
     );
     const paths = files.map((file) => {
       const path = join(directory, fixtureFilename(file));
@@ -154,6 +155,17 @@ test("inline display formats are rejected in handwritten app code", () => {
     [1, 2, 3, 4, 9, 10, 11, 12],
   );
   assert.deepEqual(lintFixture(rule, fixture), []);
+});
+
+test("swallowed catch checks honor comments scoped to each catch", () => {
+  const diagnostics = lintScopedFixture(
+    "no-swallowed-catch",
+    "no-swallowed-catch.txt",
+  );
+  assert.deepEqual(
+    diagnostics.map((diagnostic) => diagnostic.labels[0]?.span.line),
+    [6, 12],
+  );
 });
 
 test("raw enum values in Drizzle SQL are rejected", () => {

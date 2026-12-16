@@ -90,8 +90,10 @@ export const runBuildCheck = (scope: string | undefined) => {
   // `checkApple` and CI already ran codegen before invoking `build-check`.
   process.env.CUBBY_GENERATE_DONE = "1";
 
+  // Host tests and Safari checks run serially against the same Xcode project.
+  // Reuse its package graph and keep app products in their own directory.
+  const derived = scope === "app" ? DERIVED : join(APPLE, "DerivedData-Host");
   if (scope === "safari") {
-    const derived = join(APPLE, "DerivedData-Safari");
     for (const platform of ["macOS", "iOS"]) {
       const mac = platform === "macOS";
       const scheme = `CubbySafariExtension-${platform}`;
@@ -106,7 +108,6 @@ export const runBuildCheck = (scope: string | undefined) => {
   }
 
   const host = scope === "host";
-  const derived = host ? join(APPLE, "DerivedData-Host") : DERIVED;
   build(
     host ? "Cubby-Host-Tests" : "Cubby-iOS-Check",
     host,

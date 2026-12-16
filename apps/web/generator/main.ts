@@ -5,7 +5,7 @@ import type {
 } from "./entities/declarations.ts";
 import {
   CONTRACT_SNAPSHOT,
-  removeExtraArtifactsInScope,
+  removeExtraRoutes,
   writeArtifacts,
 } from "./artifacts.ts";
 
@@ -69,11 +69,9 @@ const validateConnectedViews = async (entities: readonly CompiledEntity[]) => {
 };
 
 /**
- * `pnpm generate` writes every generated output; none is committed. The
- * stages run in order because each later stage imports the earlier stages'
- * files from disk (declarations import the shortcode registry; contracts
- * runtime-import `~/entity/generated/*.gen.ts`), so the later stages load
- * only after the earlier ones are written.
+ * Build the contract snapshot. Later stages import generated TypeScript
+ * from earlier stages, so bootstrap those modules and the route inputs on
+ * disk. The publisher owns the remaining outputs.
  */
 const main = async () => {
   const unknownArguments = process.argv.slice(2);
@@ -88,8 +86,13 @@ const main = async () => {
 
   const written: EntityArtifacts[] = [];
   const changed: string[] = [];
-  const settle = async (artifacts: readonly EntityArtifacts[]) => {
-    changed.push(...(await writeArtifacts(ROOT, artifacts)));
+  const bootstrap = async (artifacts: readonly EntityArtifacts[]) => {
+    const sourceModules = artifacts.filter(
+      ({ relativePath }) =>
+        relativePath.startsWith("apps/web/src/") ||
+        relativePath.startsWith("packages/schemas/src/"),
+    );
+    changed.push(...(await writeArtifacts(ROOT, sourceModules)));
     written.push(...artifacts);
   };
 
@@ -136,7 +139,7 @@ const main = async () => {
     ...declaredLinkEdges,
   ];
   const { renderIconArtifacts } = await import("./icons.ts");
-  await settle([
+  await bootstrap([
     ...renderIconArtifacts(),
     ...renderEntityArtifacts(entities),
     renderOverrideComparisonArtifact(declarations, entities),
@@ -163,7 +166,7 @@ const main = async () => {
       softDeletedTables.add(exportName);
   }
   validateEntityTables(entities, externalTableExports);
-  await settle([
+  await bootstrap([
     renderEntityTableRelationsArtifact(entities, softDeletedTables),
     ...renderDeclaredEdges(edges, entities, tableExportsByName),
     renderChildEdgesArtifact(entities, retainedTables),
@@ -188,34 +191,28 @@ const main = async () => {
     await import("./http-api/native-artifacts.ts");
   const { renderMcpToolArtifacts } = await import("./operations/mcp-tools.ts");
   const operations = await renderOperationArtifacts();
-  await settle(operations.artifacts);
-  await settle(await renderMcpToolArtifacts());
-  await settle(
-    await renderDirectNativeArtifacts(
+  await bootstrap(operations.artifacts);
+  await bootstrap(await renderMcpToolArtifacts());
+  written.push(
+    ...(await renderDirectNativeArtifacts(
       kernelHttpActionsFor(entities),
       operations.operationIds,
       entities,
-    ),
+    )),
   );
 
   // TanStack scans the filesystem before the final manifest reconciliation.
   // Retired routes must disappear before they can enter the cached route tree.
-  const removed = await removeExtraArtifactsInScope(
-    ROOT,
-    written.filter(({ relativePath }) =>
-      relativePath.startsWith("apps/web/src/routes/"),
-    ),
-    ["apps/web/src/routes/_authenticated/{,*/}*.tsx"],
-  );
+  const removed = await removeExtraRoutes(ROOT, written);
   written.push(...(await writeRouteTree(ROOT)));
   await writeArtifacts(ROOT, [
     { relativePath: CONTRACT_SNAPSHOT, source: JSON.stringify(written) },
   ]);
   console.log(
     changed.length === 0 && removed.length === 0
-      ? "Generated artifacts are unchanged."
+      ? "Contract bootstrap files are unchanged."
       : [
-          `Generated ${changed.length} changed artifacts.`,
+          `Updated ${changed.length} contract bootstrap files.`,
           ...removed.map((path) => `Removed ${path}`),
         ].join("\n"),
   );

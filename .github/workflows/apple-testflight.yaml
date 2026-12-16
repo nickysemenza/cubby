@@ -134,7 +134,7 @@ jobs:
         uses: ./.github/actions/setup-node-with-deps
         with:
           workspace-filter: "cubby @cubby/chrome..."
-          wasm: restore
+          wasm: toolchain
       - name: Generate Apple inputs
         if: steps.preflight.outputs.needs_generate == 'true'
         run: pnpm generate

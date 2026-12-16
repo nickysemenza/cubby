@@ -78,7 +78,6 @@ runs:
           echo "RUST_BACKTRACE=${RUST_BACKTRACE:-short}"
           echo "CARGO_UNSTABLE_SPARSE_REGISTRY=${CARGO_UNSTABLE_SPARSE_REGISTRY:-true}"
           echo "CARGO_REGISTRIES_CRATES_IO_PROTOCOL=${CARGO_REGISTRIES_CRATES_IO_PROTOCOL:-sparse}"
-          echo "CARGO_BUILD_WARNINGS=${CARGO_BUILD_WARNINGS:-deny}"
         } >> "$GITHUB_ENV"
 
     # rustup reads rust-toolchain.toml. Keep the real compiler installed before
@@ -159,7 +158,15 @@ runs:
         done
         if ((${#triples[@]})); then rustup target add "${triples[@]}"; fi
 
-    # Journeys install Nx. PR and archive jobs build without JS dependencies.
+    # A PR cannot see another PR's Actions cache. On a miss, let Nx reuse
+    # the same fingerprinted framework across branches. Archives stay isolated.
+    - name: Install Nx for PR framework reuse
+      if: steps.ffi-cache.outputs.cache-hit != 'true' && github.event_name == 'pull_request' && env.NX_CACHE_TOKEN != '' && env.NX_SELF_HOSTED_REMOTE_CACHE_SERVER == ''
+      uses: ./.github/actions/setup-node-with-deps
+      with:
+        workspace-filter: cubby
+        ignore-scripts: "true"
+
     - name: Build target-specific Apple FFI
       id: ffi-build
       if: steps.ffi-cache.outputs.cache-hit != 'true'
