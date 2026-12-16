@@ -79,7 +79,7 @@ export async function seedFixturePack(
       );
     if (pack === "core") {
       const legacy = await pool.query(`SELECT EXISTS (
-        SELECT 1 FROM "Product" UNION ALL SELECT 1 FROM "Task" UNION ALL SELECT 1 FROM "Vendor"
+        SELECT 1 FROM "Product" UNION ALL SELECT 1 FROM "Task" UNION ALL SELECT 1 FROM "Vendor" WHERE "systemKey" IS DISTINCT FROM 'generic-unbranded'
       ) AS present`);
       if (legacy.rows[0]?.present)
         throw new Error(

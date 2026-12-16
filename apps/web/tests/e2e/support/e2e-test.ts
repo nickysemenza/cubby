@@ -2,7 +2,7 @@ import { test as base, expect } from "@playwright/test";
 import { attachRecorder } from "playwright-recorder-plus";
 import { withDerivedRefresh } from "./derived-refresh";
 import { disableBrowserSentry } from "./browser-bootstrap";
-import { getFixtureDb } from "../fixtures/core";
+import { closeFixtureDb, getFixtureDb } from "../fixtures/core";
 
 import { retryStaleKeepAlive } from "#web/tooling/e2e/stale-keep-alive.ts";
 import {
@@ -50,7 +50,11 @@ const test = base.extend<TestFixtures, WorkerFixtures>({
       try {
         await provide(runtime);
       } finally {
-        await runtime.close();
+        try {
+          await closeFixtureDb();
+        } finally {
+          await runtime.close();
+        }
       }
     },
     { auto: true, scope: "worker", timeout: 120_000 },

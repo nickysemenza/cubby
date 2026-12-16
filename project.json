@@ -141,11 +141,6 @@
       ],
       "outputs": ["{workspaceRoot}/apps/apple/App/SafariExtension/dist"]
     },
-    // On a cold runner two wasm-pack processes race to install the same target.
-    "wasm-target": {
-      "command": "rustup target add wasm32-unknown-unknown",
-      "cache": false
-    },
     "wasm": {
       "executor": "nx:noop",
       "dependsOn": [
@@ -156,11 +151,10 @@
         "wasm-cookbook"
       ]
     },
-    // wasm-pack's cargo install fallback shares a temporary bindgen directory.
-    // Serialize these targets so a cold tool cache can safely populate it.
+    // wasm-pack installs the missing Rust target and bindgen on a cold runner.
+    // Serialize builds so concurrent installs cannot race.
     "wasm-recipebridge": {
       "command": "node tools/ensure.ts wasm --build recipebridge",
-      "dependsOn": ["wasm-target"],
       "cache": true,
       "parallelism": false,
       "inputs": [
@@ -171,7 +165,6 @@
     },
     "wasm-media": {
       "command": "node tools/ensure.ts wasm --build media",
-      "dependsOn": ["wasm-target"],
       "cache": true,
       "parallelism": false,
       "inputs": [
@@ -182,7 +175,6 @@
     },
     "wasm-html": {
       "command": "node tools/ensure.ts wasm --build html",
-      "dependsOn": ["wasm-target"],
       "cache": true,
       "parallelism": false,
       "inputs": [
@@ -193,7 +185,6 @@
     },
     "wasm-capture": {
       "command": "node tools/ensure.ts wasm --build capture",
-      "dependsOn": ["wasm-target"],
       "cache": true,
       "parallelism": false,
       "inputs": [
@@ -204,7 +195,6 @@
     },
     "wasm-cookbook": {
       "command": "node tools/ensure.ts wasm --build cookbook",
-      "dependsOn": ["wasm-target"],
       "cache": true,
       "parallelism": false,
       "inputs": [
@@ -217,7 +207,6 @@
     // so Safari generation never waits on image codecs or the cookbook.
     "capture-web": {
       "command": "node tools/ensure.ts capture-web --build",
-      "dependsOn": ["wasm-target"],
       "cache": true,
       "parallelism": false,
       "inputs": [

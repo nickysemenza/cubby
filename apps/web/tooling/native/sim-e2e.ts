@@ -1,3 +1,4 @@
+import { DEV_DB_ADDRESS } from "./sim-db-guard.ts";
 import { registerSeedWasm } from "../scenarios/seed-wasm";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { createPostgresPool } from "../db/postgres-pool";
@@ -41,7 +42,7 @@ const rawFlags = process.argv.slice(2).filter((argument) => argument !== "--");
 if (rawFlags.includes("--help") || rawFlags.includes("-h")) {
   console.log(`pnpm test:e2e:sim -- [mode] [modifiers]
 
-Each run creates a fresh cubby_sim_<hex> database on localhost:55432, builds
+Each run creates a fresh cubby_sim_<hex> database on ${DEV_DB_ADDRESS}, builds
 the web Worker through Nx (a cache hit when current), and drops the database
 after.
 
@@ -60,7 +61,6 @@ Modes (one per run; no mode = search/detail smoke in the iOS simulator):
 Environment:
   CUBBY_SIM_DEVICE           simulator name or UDID to prefer
   CUBBY_E2E_AGENT_DEVICE     JSON {command,targetArgs} returned by T3 device_open
-  CUBBY_SIM_DB_EXTERNAL=1    skip starting PostgreSQL (already running)
   R2_*, BETTER_AUTH_SECRET and DATABASE_URL are set to local simulation values.
 
 Artifacts: artifacts/<lane>/<cubby_sim_hex>/ (run-manifest.json, logs, video).`);

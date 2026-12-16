@@ -23,7 +23,7 @@
         "runtime": "git ls-files --others --ignored --exclude-standard -- ':(glob)**/.env*' | git hash-object --stdin-paths"
       },
       // Built from Rust inputs and toolchain the file key cannot see.
-      { "dependentTasksOutputFiles": "packages/wasm/**/*" },
+      { "dependentTasksOutputFiles": "packages/wasm/**/*", "transitive": true },
       // Switches the built Worker to its development preview configuration.
       { "env": "CUBBY_DEV_PREVIEW_BUILD" },
       { "env": "NODE_ENV" },
@@ -134,7 +134,8 @@
         // Defines import.meta.env.CUBBY_LOCAL_TELEMETRY (vite.config.ts).
         { "env": "CUBBY_DEV_TELEMETRY" },
         {
-          "dependentTasksOutputFiles": "packages/wasm/**/*"
+          "dependentTasksOutputFiles": "packages/wasm/**/*",
+          "transitive": true
         }
       ],
       "outputs": [

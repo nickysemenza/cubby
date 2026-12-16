@@ -8,8 +8,8 @@ import {
   type DevSession as Session,
 } from "./state";
 import { localSimulatorServer } from "cubby/tooling/simulator-server";
-import { devContainerBackend } from "../dev-services/dev-container.ts";
-import { resolveOwnedDevProfile } from "../dev-services/shared-postgres.ts";
+import { startPostgres } from "../dev-services/postgres.ts";
+import { migrateDev } from "../db/local-database.ts";
 import { execFileSync, type ChildProcess } from "node:child_process";
 import {
   mkdirSync,
@@ -248,9 +248,9 @@ const links = (profile: DevProfile) => ({
   explorerURL: `${profile.origin}/cdn-cgi/local/explorer`,
   inspectorURL: `http://localhost:${profile.inspectorPort}`,
 });
-function printLinks(session: Session): void {
+function printLinks(session: Session, profile: DevProfile): void {
   console.log(
-    `[dev] ${session.profile}: ${session.origin}\n[dev] Login: ${session.origin}/__dev/login\n[dev] Explorer: ${session.explorerURL}\n[dev] Inspector: ${session.inspectorURL}\n[dev] Postgres: localhost:55432/${session.database}\n[dev] Discovery: ${session.stateDir}/session.json`,
+    `[dev] ${session.profile}: ${session.origin}\n[dev] Login: ${session.origin}/__dev/login\n[dev] Explorer: ${session.explorerURL}\n[dev] Inspector: ${session.inspectorURL}\n[dev] Postgres: ${new URL(profile.databaseUrl).host}/${session.database}\n[dev] Discovery: ${session.stateDir}/session.json`,
   );
 }
 
@@ -271,7 +271,7 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
         "Stop the current development session before changing between HMR and built preview",
       );
     await readiness(previous);
-    printLinks(previous);
+    printLinks(previous, profile);
     return;
   }
   if (previous) await stop(profile);
@@ -304,7 +304,10 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
     phases: {},
   };
   writeSession(profile, session);
-  const phase = (name: string, operation: Effect.Effect<unknown>) =>
+  const phase = <R>(
+    name: string,
+    operation: Effect.Effect<unknown, never, R>,
+  ) =>
     Effect.gen(function* () {
       const started = performance.now();
       yield* operation;
@@ -338,10 +341,8 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
       Effect.gen(function* () {
         let logs = "";
         const runtime = yield* ownedChild(
-          "pnpm",
+          "vp",
           [
-            "exec",
-            "vp",
             preview ? "preview" : "dev",
             "--port",
             String(profile.port),
@@ -384,7 +385,7 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
                 pollUntil(() => workerHealthy(profile), {
                   label: "Worker health",
                   timeoutMs: 180_000,
-                  intervalMs: 500,
+                  intervalMs: 100,
                   retryOnError: true,
                   signal,
                 }),
@@ -423,7 +424,7 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
         }
         session.readiness = "ready";
         writeSession(profile, session);
-        printLinks(session);
+        printLinks(session, profile);
         console.log(
           `[dev] Startup phases (ms): ${JSON.stringify(session.phases)}`,
         );
@@ -436,18 +437,25 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
       }),
     );
   const supervise = Effect.gen(function* () {
+    const database = Effect.gen(function* () {
+      const server = yield* Effect.acquireRelease(
+        Effect.promise(() =>
+          startPostgres(
+            path.join(profile.stateDir, ".postgres"),
+            Number(new URL(profile.databaseUrl).port),
+          ),
+        ),
+        (server) => Effect.promise(() => server.stop()),
+      );
+      yield* Effect.promise(() => migrateDev(server.url, profile));
+    });
     yield* phase(
       "database",
-      step(process.execPath, [
-        "apps/web/tooling/dev-services/dev-db.ts",
-        "ready",
-      ]),
+      Effect.all(
+        [database, step(process.execPath, ["tools/ensure.ts", "web"])],
+        { concurrency: "unbounded" },
+      ),
     );
-    profile = yield* Effect.promise(() =>
-      resolveOwnedDevProfile(root, selectedEnvironment),
-    );
-    const address = new URL(profile.databaseUrl).host;
-    process.env.CUBBY_DEV_DB_ADDRESS = address;
     if (preview) yield* phase("build", build);
     for (let attempt = 0; yield* launch(attempt); attempt++) {
       const port = yield* Effect.promise(() =>
@@ -460,7 +468,6 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
       selectedEnvironment.CUBBY_DEV_INSPECTOR_PORT = String(inspectorPort);
       profile = resolveDevProfile(root, {
         ...selectedEnvironment,
-        ...(address ? { CUBBY_DEV_DB_ADDRESS: address } : {}),
       });
       Object.assign(session, links(profile), {
         runtimePid: undefined,
@@ -479,7 +486,7 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
   const onSignal = () => interrupt.abort();
   process.once("SIGINT", onSignal);
   process.once("SIGTERM", onSignal);
-  const exit = await Effect.runPromiseExit(supervise, {
+  const exit = await Effect.runPromiseExit(Effect.scoped(supervise), {
     signal: interrupt.signal,
   });
   process.removeListener("SIGINT", onSignal);
@@ -514,11 +521,7 @@ async function diagnostics(
     checks.diagnostic = String(error);
   }
   if (command === "doctor") {
-    for (const tool of [
-      "node",
-      "pnpm",
-      devContainerBackend() === "docker" ? "docker" : "container",
-    ]) {
+    for (const tool of ["node", "pnpm"]) {
       try {
         execFileSync(tool, ["--version"], { stdio: "ignore" });
         checks.tools[tool] = true;
@@ -572,19 +575,10 @@ async function main(): Promise<void> {
   if (command === "down") return stop(profile);
   if (command === "reset") {
     await stop(profile);
-    await runOrThrow(
-      process.execPath,
-      [
-        "apps/web/tooling/dev-services/dev-db.ts",
-        "reset",
-        ...(args.includes("--reseed") ? ["--reseed"] : []),
-      ],
-      {
-        cwd: profile.repoRoot,
-        env: devProcessEnvironment(profile),
-        stdio: "inherit",
-      },
-    );
+    const postgres = path.join(profile.stateDir, ".postgres");
+    if (existsSync(path.join(postgres, "data", "postmaster.pid")))
+      throw new Error("PostgreSQL has not stopped. Database retained.");
+    rmSync(postgres, { recursive: true, force: true });
     rmSync(path.join(profile.stateDir, "cloudflare"), {
       recursive: true,
       force: true,

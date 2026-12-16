@@ -27,7 +27,7 @@ export interface DevProfile {
 /** The release id of the synthetic USDA release (`apps/web/tooling/dev/usda-synthetic-release.ts`). */
 export const SYNTHETIC_USDA_RELEASE = "2000-01";
 
-export const DEV_DATABASE_ENV_KEYS = [
+const DEV_DATABASE_ENV_KEYS = [
   "DATABASE_URL",
   "E2E_DATABASE_URL",
   "WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE",
@@ -42,7 +42,7 @@ function assertDatabaseOverrides(
 ): void {
   for (const key of DEV_DATABASE_ENV_KEYS) {
     const value = inherited[key];
-    if (value && value.replace("@127.0.0.1:", "@localhost:") !== databaseUrl)
+    if (value && value.replace("@localhost:", "@127.0.0.1:") !== databaseUrl)
       throw new Error(
         `Refusing inherited ${key}: local development targets this checkout's database; unset the override`,
       );
@@ -183,12 +183,9 @@ export function resolveDevProfile(
     throw new Error(
       "CUBBY_DEV_DB_NAME must be cubby_dev or cubby_dev_<a-z0-9_>",
     );
-  // Preparation entry points verify this candidate against the owned container.
-  const address = inherited.CUBBY_DEV_DB_ADDRESS ?? "localhost:55432";
-  if (!/^(?:localhost:55432|192\.168\.\d{1,3}\.\d{1,3}:5432)$/u.test(address))
-    throw new Error(
-      "CUBBY_DEV_DB_ADDRESS must be the shared container's 192.168.x.x:5432",
-    );
+  // Derive the same endpoint for the supervisor, Worker and local clients.
+  // The server must bind it successfully before migrations can run.
+  const address = `127.0.0.1:${16000 + (Number.parseInt(id, 16) % 16000)}`;
   const databaseUrl = `postgresql://postgres:password@${address}/${name}`;
   assertDatabaseOverrides(inherited, databaseUrl);
   const port = Number(inherited.PORT ?? 3000);

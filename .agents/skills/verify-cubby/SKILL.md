@@ -17,7 +17,7 @@ Start an isolated local Worker and PostgreSQL database from the repository root.
 CUBBY_DEV_INSTANCE=verify pnpm dev
 ```
 
-`pnpm dev` starts or reuses the shared `cubby-dev-pg` container on `localhost:55432`, creates a checkout-isolated database `cubby_dev_<hash>`, ensures WASM and generated contracts, runs Drizzle migrations, starts Vite with Cloudflare workerd on `http://localhost:3000` (or the next free port), seeds the synthetic household via `POST /__dev/seed`, and loads synthetic USDA release `2000-01`.
+`pnpm dev` starts a private PostgreSQL 17 process for this session, opens the checkout database `cubby_dev_<hash>`, ensures WASM and generated contracts, runs Drizzle migrations, starts Vite with Cloudflare workerd on `http://localhost:3000` (or the next free port), checks the synthetic fixtures and restores missing local images via `POST /__dev/seed`, and loads synthetic USDA release `2000-01`.
 
 Wait until stdout prints `[dev] Startup phases (ms):` and the session file `.cubby-dev/<instance>/session.json` reports `"readiness": "ready"`. Read the chosen `origin` URL from that manifest.
 
@@ -46,7 +46,7 @@ Production runs at `https://cubby.nickysemenza.com`. Nothing launches locally. T
 ### Isolation rules
 
 - Local web isolates per checkout and per `CUBBY_DEV_INSTANCE`. Never drive two browser runs against one mutable dev instance at the same time.
-- Playwright (`pnpm test:e2e`) isolates every worker with its own IntegreSQL database, local object storage, and workerd runtime.
+- Playwright (`pnpm test:e2e`) isolates every worker with its own disposable PostgreSQL database, local object storage, and workerd runtime.
 - Native lanes (`pnpm test:e2e:local`, `pnpm test:e2e:sim`, `mac-import-e2e.ts`) share host UI and acquire `apps/web/tooling/dev-services/harness-lock.ts`. Run them sequentially.
 
 ## Doctor
@@ -127,6 +127,5 @@ Tear down only what this verification run created. Never kill processes by gener
    To discard the synthetic verification database and local Worker state after a dirty run, run `CUBBY_DEV_INSTANCE=verify pnpm dev reset`.
 
 2. Close any T3 preview tab opened for verification with `t3_preview_close({ tabId })`.
-3. If Playwright or integration tests left background database services running, run `pnpm test:services:down`.
-4. Release a T3 `device_open` simulator session you opened with `device_close` once its checks finish; leave sessions other threads opened alone. Never run `agent-device close` or stop a shared daemon. If you slimmed a simulator solely for one check and need stock services back, run `simslim off <udid>`.
-5. Confirm proof files still exist under `/tmp/cubby-verify/<run-id>/` after cleanup finishes.
+3. Release a T3 `device_open` simulator session you opened with `device_close` once its checks finish; leave sessions other threads opened alone. Never run `agent-device close` or stop a shared daemon. If you slimmed a simulator solely for one check and need stock services back, run `simslim off <udid>`.
+4. Confirm proof files still exist under `/tmp/cubby-verify/<run-id>/` after cleanup finishes.

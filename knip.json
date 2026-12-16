@@ -66,10 +66,8 @@
         "tooling/ai/live-gateway.ts!",
         "tooling/checks/migration-contraction.ts!",
         "tooling/db/db-check.ts!",
-        "tooling/dev/corpus-template.ts!",
         "tooling/dev/preview/main.tsx!",
         "tooling/dev/worker.ts!",
-        "tooling/e2e/e2e-db-watchdog.ts!",
         "tooling/local-providers/local-offline-peers.ts!",
         "tooling/native/mac-import-e2e.ts!",
         "tooling/test/integration-teardown.ts!",
@@ -134,7 +132,7 @@
   },
   // System tools, never npm dependencies: the Apple test-service runtime, the
   // Mac import harness's screenshots, and the Rust toolchain's wasm-pack.
-  "ignoreBinaries": ["container", "rustup", "screencapture", "wasm-pack"],
+  "ignoreBinaries": ["screencapture", "wasm-pack"],
   // wasm-pack output; packages/design-tokens is CSS and JSON with no code.
   "ignoreWorkspaces": ["packages/wasm", "packages/design-tokens"],
   // With no direct `typescript`/`tsrs` dependency (`tsrs` comes from `vite-plus`),

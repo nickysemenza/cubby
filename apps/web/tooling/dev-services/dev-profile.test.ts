@@ -53,7 +53,7 @@ test("explicit database selection stays local and rejects a conflicting override
     () =>
       resolveDevProfile("/tmp/cubby", {
         DATABASE_URL:
-          "postgresql://postgres:password@localhost:55432/cubby_dev_other",
+          "postgresql://postgres:password@localhost:15432/cubby_dev_other",
       }),
     /Refusing/u,
   );

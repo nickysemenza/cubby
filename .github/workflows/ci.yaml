@@ -70,6 +70,10 @@ jobs:
         with:
           filters: |
             apple:
+              - 'tools/{ensure,wasm,rust-fingerprint}.ts'
+              - 'project.json'
+              - 'Cargo.{toml,lock}'
+              - 'rust-toolchain.toml'
               - 'apps/apple/**'
               - '.github/actions/setup-apple/**'
               - 'apps/chrome/manifest.json'
@@ -95,6 +99,10 @@ jobs:
               # Nx configuration and ignore files change every task's key.
               - '{nx.json,.gitignore,.nxignore}'
             chrome:
+              - 'tools/{ensure,wasm,rust-fingerprint}.ts'
+              - 'project.json'
+              - 'Cargo.{toml,lock}'
+              - 'rust-toolchain.toml'
               - 'apps/chrome/**'
               - 'crates/cubby-capture/**'
               - 'apps/web/src/domains/retailer-capture/server/**'
@@ -193,7 +201,7 @@ jobs:
             --no-progress \
             --root-dir "$GITHUB_WORKSPACE"
 
-  # Each GitHub test shard owns fresh database services.
+  # Each GitHub test shard owns a fresh PostgreSQL service.
   lanes:
     name: ${{ matrix.suite }} (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
@@ -214,28 +222,14 @@ jobs:
           POSTGRES_INITDB_ARGS: >-
             --set=jit=off --set=default_toast_compression=lz4 --set=fsync=off
             --set=synchronous_commit=off --set=full_page_writes=off
-        # Loopback only: 55432 is inside Linux's ephemeral port range, and on
-        # all interfaces an outgoing connection's source port can hold it.
         ports:
-          - 5432:5432
-          - 127.0.0.1:55432:5432
+          - 127.0.0.1:5432:5432
         options: >-
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-interval 2s --health-timeout 5s
           --health-retries 10 --health-start-period 3s
-      # The pinned distroless image has no /bin/sh for Docker shell health
-      # checks; its server retries PostgreSQL startup before serving requests.
-      integresql:
-        image: ghcr.io/allaboutapps/integresql@sha256:66b7433399f1907bad9e4b7cc7bd528ed4ebfccddecb8fd65da4af4d06a68c5a
-        env:
-          PGHOST: postgres
-          PGUSER: postgres
-          PGPASSWORD: password
-        ports:
-          - 5000:5000
-    # Each job owns fresh services and one host marker namespace.
     env: &web-lane-env
-      CUBBY_TEMPLATE_SERVICE_ID: ${{ github.run_id }}:${{ github.run_attempt }}:${{ github.job }}
+      CUBBY_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/postgres
       NODE_OPTIONS: "--max-old-space-size=4096"
       BETTER_AUTH_SECRET: ci-secret-TbGFDRAbhlR8e3RaXsfHR9CQ7r4nIc9
     steps:
@@ -356,9 +350,9 @@ jobs:
       - uses: ./.github/actions/setup-apple
         id: apple
         with:
-          # Reuse the macOS TestFlight framework cache on host-only PRs.
+          # Use unoptimized FFI for host tests. TestFlight still builds dist.
           ffi-targets: ${{ github.event_name == 'workflow_dispatch' && 'sim,mac' || 'mac' }}
-          ffi-profile: ${{ github.event_name == 'workflow_dispatch' && 'release' || 'dist' }}
+          ffi-profile: ${{ github.event_name == 'workflow_dispatch' && 'release' || 'ci' }}
           build-cache: "true"
       - name: Run CubbyKit and CubbyDesignSystem host tests
         run: bash apps/apple/tooling/build-timing.sh "Host tests" bash apps/apple/tooling/apple-check.sh host
