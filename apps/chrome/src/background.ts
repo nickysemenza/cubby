@@ -518,6 +518,7 @@ async function onPageSettled(
       intent: "save",
       trigger: "passive",
       connection,
+      expectedGrantId: binding.grantId,
       expectedHost: hostOf(url),
       expectedOrderId: orderId,
       stillValid: () => passiveStillValid(binding, tabId, url, orderId),
@@ -1058,6 +1059,7 @@ async function startPopupInvestigate(request: {
   focusOrderIds?: string[];
   focusPurchaseShortcodes?: string[];
   targetLabel: string;
+  imageUrl?: string;
 }): Promise<
   { ok: true; run: InvestigateResponse } | { ok: false; message: string }
 > {
@@ -1097,6 +1099,7 @@ async function startPopupInvestigate(request: {
   const res = await cubby<InvestigateResponse>(connection, "investigate", {
     method: "POST",
     body,
+    expectedGrantId: initiatingGrantId,
   }).catch(() => null);
   if (!res) return { ok: false, message: "Cubby unreachable." };
   if (res.revoked) return { ok: false, message: "This browser was disabled." };
@@ -1106,11 +1109,18 @@ async function startPopupInvestigate(request: {
       ok: false,
       message: res.body.message ?? "Couldn’t start investigation.",
     };
+  const safeImageUrl =
+    request.imageUrl && isHttpsUrl(request.imageUrl)
+      ? bareUrl(request.imageUrl)
+      : null;
   await upsertActiveRun(
     {
       runShortcode: res.body.runShortcode,
       runUrl: res.body.runUrl,
       targetLabel: request.targetLabel,
+      targetKind: request.targetKind,
+      targetShortcode: request.shortcode,
+      ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
       startedAt: Date.now(),
     },
     initiatingGrantId,
@@ -1134,6 +1144,7 @@ async function readPopupRunStatus(
   const res = await cubby<RunStatusResponse>(
     connection,
     `runs/${encodeURIComponent(runShortcode)}`,
+    { expectedGrantId: initiatingGrantId },
   ).catch(() => null);
   if (!res?.ok) return null;
   if (res.body.status === "running" && !paused) {
@@ -1473,6 +1484,7 @@ async function runPopupStatementDiff(request: {
   const res = await cubby<StatementDiffResponse>(connection, "statement-diff", {
     method: "POST",
     body,
+    expectedGrantId: initiatingGrantId,
     timeout: 15_000,
   }).catch(() => null);
   if (!res) return { ok: false, message: "Cubby unreachable." };

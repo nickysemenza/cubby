@@ -359,4 +359,62 @@ describe("statement-diff", () => {
       "FTX-BK33",
     ]);
   });
+
+  it("matches mirrored duplicate charges cleanly even when an unrelated merchant shares the same date and amount", () => {
+    const out = diffStatementTransactions({
+      accountKind: "credit_card",
+      signMode: "auto",
+      rows: [
+        {
+          date: "2026-12-10",
+          description: "SYNTHETIC CAFE",
+          amount: 5.0,
+          pending: false,
+        },
+        {
+          date: "2026-12-10",
+          description: "SYNTHETIC CAFE",
+          amount: 5.0,
+          pending: false,
+        },
+        {
+          date: "2026-12-10",
+          description: "HARDWARE STORE",
+          amount: 5.0,
+          pending: false,
+        },
+      ],
+      cubbyRows: [
+        cubbyRow({
+          id: "tx-cafe-1",
+          shortcode: "FTX-CF22",
+          amountMinor: 500n,
+          merchant: "Synthetic Cafe",
+          rawDescription: "SYNTHETIC CAFE",
+          status: "posted",
+        }),
+        cubbyRow({
+          id: "tx-cafe-2",
+          shortcode: "FTX-CF33",
+          amountMinor: 500n,
+          merchant: "Synthetic Cafe",
+          rawDescription: "SYNTHETIC CAFE",
+          status: "posted",
+        }),
+        cubbyRow({
+          id: "tx-hw-1",
+          shortcode: "FTX-HW44",
+          amountMinor: 500n,
+          merchant: "Hardware Store",
+          rawDescription: "HARDWARE STORE",
+          status: "posted",
+        }),
+      ],
+    });
+    expect(out.matched).toHaveLength(3);
+    expect(out.ambiguous).toHaveLength(0);
+    expect(
+      new Set(out.matched.map((m) => m.matchedTransactionShortcode)),
+    ).toEqual(new Set(["FTX-CF22", "FTX-CF33", "FTX-HW44"]));
+  });
 });

@@ -1027,8 +1027,9 @@ async function computeOrderListDiff(
       recordedCount++;
       const only = matches[0]!;
       const isHeld = held.has(key) || only.state.hasHeldEvidence;
-      if (isHeld) heldCount++;
-      if (
+      if (isHeld) {
+        heldCount++;
+      } else if (
         matches.length === 1 &&
         (!only.state.itemized ||
           only.state.unlinkedItemCount > 0 ||

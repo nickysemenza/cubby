@@ -655,6 +655,33 @@ body[data-surface="sidepanel"] details {
   text-overflow: ellipsis;
 }
 
+.run-summary-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.run-thumb {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--brand-radius-sheet);
+  object-fit: contain;
+  background: var(--brand-surface);
+  border: 1px solid var(--brand-hairline);
+  padding: 2px;
+  flex: none;
+}
+
+.run-tab-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  object-fit: cover;
+  background: var(--brand-surface);
+  border: 1px solid var(--brand-hairline);
+  flex: none;
+}
+
 .run-tab-dot {
   width: 6px;
   height: 6px;
@@ -1201,6 +1228,7 @@ button.secondary:hover:not(:disabled),
   color: var(--brand-link);
   text-decoration: none;
   font-weight: 560;
+  white-space: nowrap;
 }
 
 .entity-link:hover,

@@ -478,6 +478,10 @@ export type ActiveRun = {
   runShortcode: string;
   runUrl: string;
   targetLabel: string;
+  targetKind?: "purchase" | "vendor_account" | "product";
+  targetShortcode?: string;
+  /** Optional HTTPS thumbnail from the page the Run started on. */
+  imageUrl?: string | null;
   startedAt: number;
   /** True once Cubby reports completed, failed, or cancelled (no longer blocks updates). */
   terminal?: boolean;

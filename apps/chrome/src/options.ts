@@ -283,6 +283,8 @@ let pageRevision = 0;
 let liveRunStatus: RunStatusResponse | null = null;
 const liveRunStatusByCode = new Map<string, RunStatusResponse>();
 const lastRunProposalStatusByCode = new Map<string, string | null>();
+const lastRunAppliedCountByCode = new Map<string, number>();
+let runPollConsecutiveFailures = 0;
 let runPollTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** The tab the popup describes: the active tab, unless it is this page. */
@@ -491,6 +493,7 @@ async function loadContext(info: PageInfo, rev = pageRevision) {
   }
   const response = await cubby<PageContext>(connection, "context", {
     body: contextRequest(info.detected),
+    expectedGrantId: state.config?.config.grant.id ?? null,
   }).catch(() => null);
   if (rev !== pageRevision) return;
   const postState = await readState();
@@ -592,6 +595,7 @@ async function pollActiveRunOnce() {
     if (!activeCodes.has(code)) {
       liveRunStatusByCode.delete(code);
       lastRunProposalStatusByCode.delete(code);
+      lastRunAppliedCountByCode.delete(code);
     }
   }
   const toPoll = session.activeRuns.filter(
@@ -606,9 +610,15 @@ async function pollActiveRunOnce() {
     ),
   );
   let anyRunning = false;
+  let anyTransientFailure = false;
   let shouldRefreshPage = false;
-  for (const status of results) {
-    if (!status) continue;
+  for (let idx = 0; idx < toPoll.length; idx++) {
+    const runItem = toPoll[idx]!;
+    const status = results[idx];
+    if (!status) {
+      if (!runItem.terminal) anyTransientFailure = true;
+      continue;
+    }
     liveRunStatusByCode.set(status.runShortcode, status);
     if (status.runShortcode === activeRun.runShortcode) {
       liveRunStatus = status;
@@ -620,14 +630,28 @@ async function pollActiveRunOnce() {
     const prevProposalStatus = lastRunProposalStatusByCode.get(
       status.runShortcode,
     );
+    const appliedCount = (status.pendingProposal?.actions ?? []).filter(
+      (a) => a.outcomeStatus === "applied",
+    ).length;
+    const prevAppliedCount =
+      lastRunAppliedCountByCode.get(status.runShortcode) ?? 0;
     if (
-      prevProposalStatus !== undefined &&
-      prevProposalStatus !== nextProposalStatus &&
-      isRefreshedProposalStatus(nextProposalStatus)
+      appliedCount > prevAppliedCount ||
+      (prevProposalStatus !== undefined &&
+        prevProposalStatus !== nextProposalStatus &&
+        isRefreshedProposalStatus(nextProposalStatus))
     ) {
       shouldRefreshPage = true;
     }
     lastRunProposalStatusByCode.set(status.runShortcode, nextProposalStatus);
+    lastRunAppliedCountByCode.set(status.runShortcode, appliedCount);
+  }
+  if (anyRunning) {
+    runPollConsecutiveFailures = 0;
+  } else if (anyTransientFailure) {
+    runPollConsecutiveFailures += 1;
+  } else {
+    runPollConsecutiveFailures = 0;
   }
   await render();
   if (shouldRefreshPage) {
@@ -635,6 +659,12 @@ async function pollActiveRunOnce() {
   }
   if (anyRunning) {
     runPollTimer = setTimeout(() => void pollActiveRunOnce(), 2_500);
+  } else if (anyTransientFailure && runPollConsecutiveFailures <= 5) {
+    const delay = Math.min(
+      15_000,
+      2_500 * 2 ** (runPollConsecutiveFailures - 1),
+    );
+    runPollTimer = setTimeout(() => void pollActiveRunOnce(), delay);
   }
 }
 
@@ -687,6 +717,11 @@ function resetMemberCachesOnConnectionChange(currentConnKey: string | null) {
   liveRunStatus = null;
   liveRunStatusByCode.clear();
   lastRunProposalStatusByCode.clear();
+  lastRunAppliedCountByCode.clear();
+  runPollConsecutiveFailures = 0;
+  busyActionKey = null;
+  statementManualOverrideUrl = null;
+  recipeMealDrafts.clear();
   if (!currentConnKey || (page && page.connKey !== currentConnKey)) {
     ++pageRevision;
     page = null;
@@ -697,6 +732,27 @@ function resetMemberCachesOnConnectionChange(currentConnKey: string | null) {
 }
 
 let configSyncFailed = false;
+
+function connectionStatusText(options: {
+  connection: ExtensionState["connection"];
+  config: NonNullable<ExtensionState["config"]>["config"] | null;
+  paused: boolean;
+  isDisabled: boolean;
+  needsSignIn: boolean;
+}): string {
+  const { connection, config, paused, isDisabled, needsSignIn } = options;
+  if (!connection) {
+    return ALLOW_LOCAL_ORIGINS ? "Select a Cubby server" : "Not configured";
+  }
+  if (isDisabled) {
+    return "Disabled: " + (connection.refusal ?? "Disabled in Cubby");
+  }
+  if (connection.signedOut) return "Sign in to Cubby";
+  if (!config) {
+    return needsSignIn ? "Sign in to Cubby" : "Connection unavailable";
+  }
+  return paused ? "Connected · Paused" : "Connected";
+}
 
 let revision = 0;
 async function render() {
@@ -750,21 +806,13 @@ async function render() {
     resetMemberCachesOnConnectionChange(currentConnKey);
   }
   searchSection.hidden = !usable || !config;
-  connectionStatus.textContent = !connection
-    ? ALLOW_LOCAL_ORIGINS
-      ? "Select a Cubby server"
-      : "Not configured"
-    : isDisabled
-      ? "Disabled: " + (connection.refusal ?? "Disabled in Cubby")
-      : connection.signedOut
-        ? "Sign in to Cubby"
-        : !config
-          ? needsSignIn
-            ? "Sign in to Cubby"
-            : "Connection unavailable"
-          : state.paused
-            ? "Connected · Paused"
-            : "Connected";
+  connectionStatus.textContent = connectionStatusText({
+    connection,
+    config,
+    paused: state.paused,
+    isDisabled,
+    needsSignIn,
+  });
   account.hidden = !usable || !config;
   account.textContent = config
     ? [connection?.deviceLabel ?? config.grant.deviceLabel, config.member.name]
@@ -774,8 +822,11 @@ async function render() {
 
   await renderAccess(state);
   if (version !== revision) return;
+  latestSessionActiveRuns = session.activeRuns;
   renderActiveRun(state, session);
   renderCurrent(state);
+  byId("statement-toggle-row").hidden =
+    !usable || !config || state.paused || !page || page.denied;
   renderDebugDrawer(state);
   renderRecent(state);
   renderUpdater();
@@ -1458,7 +1509,11 @@ function buildRunActionBar(options: {
     );
     actions.append(openPanelBtn);
   }
-  if (reversibleIds.length > 0 && proposal?.proposalId) {
+  const showGlobalUndo =
+    reversibleIds.length > 0 &&
+    Boolean(proposal?.proposalId) &&
+    (!isSidePanel || reversibleIds.length > 1);
+  if (showGlobalUndo && proposal?.proposalId) {
     const pid = proposal.proposalId;
     const undoAllBtn = element("button", {
       className: "secondary",
@@ -1551,8 +1606,16 @@ function buildRunSwitcher(
         : itemStatus?.status === "completed" || item.terminal
           ? "run-tab-dot done"
           : "run-tab-dot live";
+    tabBtn.append(element("span", { className: dotCls }));
+    if (item.imageUrl && isHttpsUrl(item.imageUrl)) {
+      const tabThumb = element("img", { className: "run-tab-thumb" });
+      tabThumb.alt = "";
+      tabThumb.referrerPolicy = "no-referrer";
+      tabThumb.src = item.imageUrl;
+      tabThumb.addEventListener("error", () => tabThumb.remove());
+      tabBtn.append(tabThumb);
+    }
     tabBtn.append(
-      element("span", { className: dotCls }),
       element("span", {
         className: "run-tab-label",
         text: item.targetLabel || item.runShortcode,
@@ -1573,6 +1636,26 @@ function buildRunSwitcher(
     switcher.append(tabBtn);
   }
   return switcher;
+}
+
+function buildRunSummaryElement(
+  run: SessionState["activeRuns"][number],
+  subtitle: string,
+): HTMLElement {
+  if (run.imageUrl && isHttpsUrl(run.imageUrl)) {
+    const summaryRow = element("div", { className: "run-summary-row" });
+    const runThumb = element("img", { className: "run-thumb" });
+    runThumb.alt = "";
+    runThumb.referrerPolicy = "no-referrer";
+    runThumb.src = run.imageUrl;
+    runThumb.addEventListener("error", () => runThumb.remove());
+    summaryRow.append(
+      runThumb,
+      element("p", { className: "run-summary", text: subtitle }),
+    );
+    return summaryRow;
+  }
+  return element("p", { className: "run-summary", text: subtitle });
 }
 
 function renderActiveRun(state: ExtensionState, session: SessionState) {
@@ -1679,7 +1762,7 @@ function renderActiveRun(state: ExtensionState, session: SessionState) {
     : proposal
       ? proposal.summary
       : status?.summary || status?.stage || `Checking ${run.targetLabel}…`;
-  card.append(element("p", { className: "run-summary", text: subtitle }));
+  card.append(buildRunSummaryElement(run, subtitle));
 
   const iv = status?.pendingIntervention ?? null;
   if (iv && status?.status === "running") {
@@ -2176,22 +2259,50 @@ let memoryOutcome: {
   shortcode: string | null;
 } | null = null;
 let quickActionPendingUrl: string | null = null;
+let busyActionKey: string | null = null;
+let statementManualOverrideUrl: string | null = null;
+let latestSessionActiveRuns: SessionState["activeRuns"] = [];
+const recipeMealDrafts = new Map<
+  string,
+  { date: string; mealType: string; servings: string }
+>();
+
+function isTargetRunActive(
+  targetKind: "purchase" | "vendor_account" | "product",
+  shortcode: string,
+): boolean {
+  return latestSessionActiveRuns.some((run) => {
+    if (
+      run.terminal ||
+      run.targetKind !== targetKind ||
+      run.targetShortcode !== shortcode
+    ) {
+      return false;
+    }
+    const status = liveRunStatusByCode.get(run.runShortcode);
+    return !status || status.status === "running";
+  });
+}
 
 function launchInvestigate(options: {
   targetKind: "purchase" | "vendor_account" | "product";
   shortcode: string;
   url?: string;
+  imageUrl?: string;
   focusOrderIds?: string[];
   focusPurchaseShortcodes?: string[];
   targetLabel: string;
   button: HTMLButtonElement;
   info: PageInfo;
 }) {
+  const actionKey = `investigate:${options.targetKind}:${options.shortcode}`;
+  if (busyActionKey === actionKey) return;
   // Open Chrome's Side Panel synchronously inside the user gesture so the
   // member watches Pi's live steps and approvals without switching tabs.
   openSidePanel(options.info.tab.windowId);
   const reqSeq = ++actionOutcomeSeq;
   const reqConnKey = options.info.connKey;
+  busyActionKey = actionKey;
   options.button.disabled = true;
   memoryOutcome = {
     url: options.info.url,
@@ -2208,6 +2319,7 @@ function launchInvestigate(options: {
     targetKind: options.targetKind,
     shortcode: options.shortcode,
     ...(options.url ? { url: options.url } : {}),
+    ...(options.imageUrl ? { imageUrl: options.imageUrl } : {}),
     ...(options.info.tab.id !== undefined
       ? { tabId: options.info.tab.id }
       : {}),
@@ -2221,6 +2333,7 @@ function launchInvestigate(options: {
   })
     .catch(() => null)
     .then(async (res) => {
+      if (busyActionKey === actionKey) busyActionKey = null;
       options.button.disabled = false;
       if (reqSeq !== actionOutcomeSeq || lastSearchConnectionKey !== reqConnKey)
         return;
@@ -2256,8 +2369,11 @@ function runDirectClip(options: {
   button: HTMLButtonElement;
 }) {
   if (options.info.tab.id === undefined) return;
+  const actionKey = `clip:${options.destination}:${options.intent ?? ""}:${options.info.url}`;
+  if (busyActionKey === actionKey) return;
   const reqSeq = ++actionOutcomeSeq;
   const reqConnKey = options.info.connKey;
+  busyActionKey = actionKey;
   options.button.disabled = true;
   memoryOutcome = {
     url: options.info.url,
@@ -2280,6 +2396,7 @@ function runDirectClip(options: {
   })
     .catch(() => null)
     .then(async (outcome) => {
+      if (busyActionKey === actionKey) busyActionKey = null;
       if (reqSeq !== actionOutcomeSeq || lastSearchConnectionKey !== reqConnKey)
         return;
       memoryOutcome = outcome?.ok
@@ -2475,6 +2592,109 @@ function renderFuzzyMatch(options: {
   );
 }
 
+function purchaseEnrichLabel(
+  purchase: NonNullable<PageContext["purchase"]>,
+): string {
+  if (purchase.unlinkedItemCount > 0 && purchase.missingCoverCount > 0) {
+    return "Enrich order";
+  }
+  if (purchase.unlinkedItemCount > 0) return "Link products";
+  if (purchase.missingCoverCount > 0) return "Add missing photos";
+  return "Enrich order";
+}
+
+function buildPurchaseActions(
+  origin: string,
+  info: PageInfo,
+  purchase: NonNullable<PageContext["purchase"]>,
+): { actions: HTMLElement; linksPurchaseDirectly: boolean } {
+  const actions = element("div", { className: "actions memory-actions" });
+  const entityHref = new URL("/" + purchase.shortcode, origin).href;
+  let linksPurchaseDirectly = false;
+  let piLabel = "Repair with Pi";
+
+  if (purchase.recommendedAction === "review") {
+    const reviewHref = purchase.hasHeldEvidence
+      ? new URL("/work?tab=engineering", origin).href
+      : entityHref;
+    linksPurchaseDirectly = !purchase.hasHeldEvidence;
+    actions.append(
+      link(
+        reviewHref,
+        purchase.hasHeldEvidence
+          ? "Review receipt in Cubby ↗"
+          : "Review in Cubby ↗",
+        "button-link",
+      ),
+    );
+    piLabel = "Investigate with Pi";
+  } else if (purchase.recommendedAction === "itemize") {
+    const itemize = element("button", { text: "Itemize order" });
+    itemize.type = "button";
+    itemize.id = "memory-action";
+    itemize.disabled = busyActionKey === `clip:order:itemize:${info.url}`;
+    itemize.addEventListener("click", () =>
+      runDirectClip({
+        info,
+        destination: "order",
+        intent: "itemize",
+        targets: { targetPurchaseId: purchase.shortcode },
+        busyText: "Itemizing…",
+        button: itemize,
+      }),
+    );
+    actions.append(itemize);
+  } else if (purchase.recommendedAction === "enrich") {
+    const enrich = element("button", { text: purchaseEnrichLabel(purchase) });
+    enrich.type = "button";
+    enrich.id = "memory-action";
+    enrich.disabled =
+      info.tab.id === undefined ||
+      busyActionKey === `clip:order:enrich:${info.url}`;
+    enrich.addEventListener("click", () =>
+      runDirectClip({
+        info,
+        destination: "order",
+        intent: "enrich",
+        targets: { targetPurchaseId: purchase.shortcode },
+        busyText: "Enriching order…",
+        button: enrich,
+      }),
+    );
+    actions.append(enrich);
+  } else {
+    linksPurchaseDirectly = true;
+    actions.append(link(entityHref, "Open in Cubby ↗", "button-link"));
+    piLabel = "Check with Pi";
+  }
+
+  const investigateKey = `investigate:purchase:${purchase.shortcode}`;
+  const investigate = element("button", {
+    text: piLabel,
+    ...(actions.childElementCount > 0 ? { className: "secondary" } : {}),
+  });
+  investigate.type = "button";
+  investigate.id = "memory-investigate";
+  investigate.disabled =
+    busyActionKey === investigateKey ||
+    isTargetRunActive("purchase", purchase.shortcode);
+  investigate.addEventListener("click", () => {
+    const safePageUrl =
+      info.detected?.pageUrl ?? bareUrl(info.url) ?? undefined;
+    launchInvestigate({
+      targetKind: "purchase",
+      shortcode: purchase.shortcode,
+      ...(safePageUrl ? { url: safePageUrl } : {}),
+      ...(info.detected?.image ? { imageUrl: info.detected.image } : {}),
+      targetLabel: purchase.title || purchase.shortcode,
+      button: investigate,
+      info,
+    });
+  });
+  actions.append(investigate);
+  return { actions, linksPurchaseDirectly };
+}
+
 function renderPurchaseMemory(
   memory: HTMLElement,
   origin: string,
@@ -2491,6 +2711,14 @@ function renderPurchaseMemory(
       text: STAGE_LABELS[purchase.stage],
     }),
   );
+  if (purchase.hasHeldEvidence) {
+    badges.append(
+      element("span", {
+        className: "pill warn",
+        text: "Receipt held for review",
+      }),
+    );
+  }
   top.append(
     badges,
     element("strong", { className: "memory-code", text: purchase.shortcode }),
@@ -2526,46 +2754,25 @@ function renderPurchaseMemory(
   if (gaps)
     memory.append(element("p", { className: "memory-gaps", text: gaps }));
 
-  const actions = element("div", { className: "actions memory-actions" });
-  const href = new URL("/" + purchase.shortcode, origin).href;
-  if (purchase.recommendedAction === "itemize") {
-    const itemize = element("button", { text: "Itemize order" });
-    itemize.type = "button";
-    itemize.id = "memory-action";
-    itemize.addEventListener("click", () =>
-      runDirectClip({
-        info,
-        destination: "order",
-        intent: "itemize",
-        targets: { targetPurchaseId: purchase.shortcode },
-        busyText: "Itemizing…",
-        button: itemize,
-      }),
-    );
-    actions.append(itemize);
-  } else if (purchase.recommendedAction === "review") {
-    actions.append(link(href, "Review in Cubby ↗", "button-link"));
-  }
-  const investigate = element("button", {
-    text: "Check order",
-    ...(actions.childElementCount > 0 ? { className: "secondary" } : {}),
-  });
-  investigate.type = "button";
-  investigate.id = "memory-investigate";
-  investigate.addEventListener("click", () => {
-    const safePageUrl =
-      info.detected?.pageUrl ?? bareUrl(info.url) ?? undefined;
-    launchInvestigate({
-      targetKind: "purchase",
-      shortcode: purchase.shortcode,
-      ...(safePageUrl ? { url: safePageUrl } : {}),
-      targetLabel: purchase.title || purchase.shortcode,
-      button: investigate,
-      info,
-    });
-  });
-  actions.append(investigate);
-  memory.append(actions, entityLinks(origin, purchase.shortcode));
+  const { actions, linksPurchaseDirectly } = buildPurchaseActions(
+    origin,
+    info,
+    purchase,
+  );
+  const footerLinks = linksPurchaseDirectly
+    ? (() => {
+        const wrap = element("span", { className: "entity-links" });
+        wrap.append(
+          link(
+            "cubby://entity/" + purchase.shortcode,
+            "App",
+            "entity-link app-link",
+          ),
+        );
+        return wrap;
+      })()
+    : entityLinks(origin, purchase.shortcode);
+  memory.append(actions, footerLinks);
 }
 
 function renderOrderListMemory(
@@ -2668,7 +2875,7 @@ function renderOrderListMemory(
       for (const code of shown) {
         chips.append(
           link(
-            new URL(`/lookup/${encodeURIComponent(code)}`, origin).href,
+            new URL(`/${encodeURIComponent(code)}`, origin).href,
             code,
             "order-diff-chip link",
           ),
@@ -2692,11 +2899,15 @@ function renderOrderListMemory(
   if (vendorAcct) {
     const actions = element("div", { className: "actions memory-actions" });
     const hasWork = diff.missingCount > 0 || diff.gapCount > 0;
+    const investigateKey = `investigate:vendor_account:${vendorAcct.shortcode}`;
     const investigate = element("button", {
       text: hasWork ? "Fix visible orders" : "Review order history",
     });
     investigate.type = "button";
     investigate.id = "memory-investigate";
+    investigate.disabled =
+      busyActionKey === investigateKey ||
+      isTargetRunActive("vendor_account", vendorAcct.shortcode);
     investigate.addEventListener("click", () => {
       const safePageUrl =
         info.detected?.pageUrl ?? bareUrl(info.url) ?? undefined;
@@ -2716,10 +2927,29 @@ function renderOrderListMemory(
       });
     });
     actions.append(investigate);
+    if (diff.heldCount > 0) {
+      actions.append(
+        link(
+          new URL("/work?tab=engineering", origin).href,
+          "Review held orders ↗",
+          "button-link secondary",
+        ),
+      );
+    }
     memory.append(
       actions,
       entityLinks(origin, vendorAcct.shortcode, "Open account"),
     );
+  } else if (diff.heldCount > 0) {
+    const actions = element("div", { className: "actions memory-actions" });
+    actions.append(
+      link(
+        new URL("/work?tab=engineering", origin).href,
+        "Review held orders ↗",
+        "button-link",
+      ),
+    );
+    memory.append(actions);
   }
 }
 
@@ -2839,9 +3069,13 @@ function renderProductMemory(
   memory.append(facts);
 
   const actions = element("div", { className: "actions memory-actions" });
+  const investigateKey = `investigate:product:${product.shortcode}`;
   const investigate = element("button", { text: "Enrich Product" });
   investigate.type = "button";
   investigate.id = "memory-investigate";
+  investigate.disabled =
+    busyActionKey === investigateKey ||
+    isTargetRunActive("product", product.shortcode);
   investigate.addEventListener("click", () => {
     const safePageUrl =
       info.detected?.pageUrl ?? bareUrl(info.url) ?? undefined;
@@ -2849,18 +3083,40 @@ function renderProductMemory(
       targetKind: "product",
       shortcode: product.shortcode,
       ...(safePageUrl ? { url: safePageUrl } : {}),
+      ...(info.detected?.image ? { imageUrl: info.detected.image } : {}),
       targetLabel: product.name,
       button: investigate,
       info,
     });
   });
-  actions.append(
-    investigate,
-    element("span", {
-      className: "action-hint",
-      text: "Checks specs, identifiers & cover",
-    }),
-  );
+  actions.append(investigate);
+  if (!product.hasCover && info.detected?.image && info.tab.id !== undefined) {
+    const addCover = element("button", {
+      className: "secondary",
+      text: "Add cover photo",
+    });
+    addCover.type = "button";
+    addCover.id = "memory-action";
+    addCover.disabled = busyActionKey === `clip:product:enrich:${info.url}`;
+    addCover.addEventListener("click", () =>
+      runDirectClip({
+        info,
+        destination: "product",
+        intent: "enrich",
+        targets: { targetProductId: product.shortcode },
+        busyText: "Adding cover photo…",
+        button: addCover,
+      }),
+    );
+    actions.append(addCover);
+  } else {
+    actions.append(
+      element("span", {
+        className: "action-hint",
+        text: "Checks specs, identifiers & cover",
+      }),
+    );
+  }
   memory.append(actions, entityLinks(origin, product.shortcode, "Open"));
 }
 
@@ -2954,10 +3210,12 @@ function renderRecipeMemory(
     String(nowLocal.getMonth() + 1).padStart(2, "0"),
     String(nowLocal.getDate()).padStart(2, "0"),
   ].join("-");
+  const draftKey = `${info.url}|${recipe.shortcode}`;
+  const savedDraft = recipeMealDrafts.get(draftKey);
   const planRow = element("div", { className: "meal-plan-row" });
   const dateInput = element("input");
   dateInput.type = "date";
-  dateInput.value = todayIso;
+  dateInput.value = savedDraft?.date || todayIso;
   dateInput.ariaLabel = "Meal date";
   const mealSelect = element("select");
   mealSelect.ariaLabel = "Meal type";
@@ -2971,6 +3229,7 @@ function renderRecipeMemory(
     opt.value = val;
     mealSelect.append(opt);
   }
+  if (savedDraft?.mealType) mealSelect.value = savedDraft.mealType;
   const servingsInput = element("input");
   servingsInput.type = "number";
   servingsInput.min = "0.5";
@@ -2980,22 +3239,33 @@ function renderRecipeMemory(
   servingsInput.placeholder = recipe.servings
     ? `${recipe.servings} srv`
     : "Servings";
-  if (recipe.servings) servingsInput.value = String(recipe.servings);
+  if (savedDraft !== undefined) {
+    servingsInput.value = savedDraft.servings;
+  } else if (recipe.servings) {
+    servingsInput.value = String(recipe.servings);
+  }
   planRow.append(dateInput, mealSelect, servingsInput);
   memory.append(planRow);
 
   const actions = element("div", { className: "actions memory-actions" });
   const mealBtn = element("button", { text: "Add to tonight’s dinner" });
   mealBtn.type = "button";
-  const syncMealBtnLabel = () => {
+  const saveDraftAndSync = () => {
+    recipeMealDrafts.set(draftKey, {
+      date: dateInput.value,
+      mealType: mealSelect.value,
+      servings: servingsInput.value,
+    });
     const isTonightDinner =
       dateInput.value === todayIso && mealSelect.value === "dinner";
     mealBtn.textContent = isTonightDinner
       ? "Add to tonight’s dinner"
       : `Add to ${mealSelect.value}`;
   };
-  dateInput.addEventListener("change", syncMealBtnLabel);
-  mealSelect.addEventListener("change", syncMealBtnLabel);
+  dateInput.addEventListener("change", saveDraftAndSync);
+  mealSelect.addEventListener("change", saveDraftAndSync);
+  servingsInput.addEventListener("input", saveDraftAndSync);
+  saveDraftAndSync();
   mealBtn.disabled = quickActionPendingUrl === info.url;
   mealBtn.addEventListener("click", () => {
     if (quickActionPendingUrl === info.url) return;
@@ -3207,6 +3477,68 @@ function renderSimilar(origin: string, info: PageInfo) {
   box.append(list);
 }
 
+function effectivePageKind(info: PageInfo): PageKind {
+  const detected = info.detected;
+  if (!detected) return "page";
+  if (detected.kind !== "page") return detected.kind;
+  if (info.context?.product || info.context?.fuzzyProduct) return "product";
+  if (info.context?.recipe || info.context?.fuzzyRecipe) return "recipe";
+  if (info.context?.orderListDiff) return "order_list";
+  if (info.context?.purchase || info.context?.orderStatus) return "order";
+  return detected.kind;
+}
+
+const STATEMENT_PAGE_CUES = [
+  "statement",
+  "transactions",
+  "activity",
+  "billing",
+  "cardmember",
+  "creditcard",
+  "credit-card",
+  "checking",
+  "bank",
+  "chase",
+  "amex",
+  "americanexpress",
+  "citi",
+  "capitalone",
+  "wellsfargo",
+  "bankofamerica",
+  "discover",
+  "schwab",
+  "fidelity",
+  "mercury",
+  "brex",
+  "monarch",
+  "applecard",
+] as const;
+
+function isStatementLikePage(info: PageInfo): boolean {
+  if (info.detected?.challenge) return false;
+  const kind = effectivePageKind(info);
+  if (
+    kind === "product" ||
+    kind === "recipe" ||
+    kind === "order" ||
+    kind === "order_list" ||
+    kind === "pdf"
+  ) {
+    return false;
+  }
+  let hostAndPath = "";
+  try {
+    const parsed = new URL(info.url);
+    hostAndPath = `${parsed.hostname}${parsed.pathname}`.toLowerCase();
+  } catch {
+    hostAndPath = info.url.toLowerCase();
+  }
+  const title = (info.detected?.title ?? info.tab.title ?? "").toLowerCase();
+  return STATEMENT_PAGE_CUES.some(
+    (cue) => hostAndPath.includes(cue) || title.includes(cue),
+  );
+}
+
 let headerKey = "";
 /**
  * Persistent page identity header (48x48 photo + title + kind + store).
@@ -3220,22 +3552,21 @@ function renderPageHeader(info: PageInfo) {
     header.hidden = true;
     return;
   }
+  const kind = effectivePageKind(info);
   header.hidden = false;
-  byId("clip-kind").textContent = KIND_LABELS[detected.kind];
+  byId("clip-kind").textContent = KIND_LABELS[kind];
   byId("clip-title").textContent = detected.title || displayDomain(info.url);
   byId("page-store").textContent =
     info.context?.vendor?.vendorName || displayDomain(info.url);
 
-  const nextImageKey = `${info.url}|${detected.image ?? ""}`;
+  const nextImageKey = `${info.url}|${kind}|${detected.image ?? ""}`;
   if (headerKey !== nextImageKey) {
     headerKey = nextImageKey;
     const slot = byId("clip-image-slot");
     slot.replaceChildren();
     if (
       detected.image &&
-      (detected.kind === "product" ||
-        detected.kind === "recipe" ||
-        detected.kind === "order")
+      (kind === "product" || kind === "recipe" || kind === "order")
     ) {
       const image = element("img", { className: "clip-thumb" });
       image.alt = "";
@@ -3248,14 +3579,13 @@ function renderPageHeader(info: PageInfo) {
 }
 
 let clipKey = "";
-/** The primary save action for an unseen page (shown only after context resolves unmatched/failed). */
+/** The primary save action for an unseen page (shown only after context resolves unmatched). */
 function renderClipper(state: ExtensionState, info: PageInfo) {
   const clipper = byId("clipper");
   const detected = info.detected;
   const config = state.config?.config;
   const matched = hasContextMatch(info.context);
-  const readyForSave =
-    info.contextState === "unmatched" || info.contextState === "failed";
+  const readyForSave = info.contextState === "unmatched";
   if (
     !detected ||
     !config ||
@@ -3388,6 +3718,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
           " ",
           entityLinks(state.connection.origin, response.entity.shortcode),
         );
+      void loadContext(info).then(() => render());
     });
   });
 }
@@ -3454,6 +3785,29 @@ function renderCurrent(state: ExtensionState) {
   }
   renderPageHeader(info);
   byId("context-loading").hidden = info.contextState !== "loading";
+  if (info.contextState === "failed") {
+    byId("memory").hidden = true;
+    byId("clipper").hidden = true;
+    byId("similar").hidden = true;
+    result.replaceChildren();
+    result.classList.add("problem");
+    const row = element("div", { className: "row-actions" });
+    row.append(element("span", { text: "Couldn’t check Cubby memory." }));
+    const retryBtn = element("button", {
+      className: "secondary",
+      text: "Retry check",
+    });
+    retryBtn.type = "button";
+    retryBtn.addEventListener("click", () => {
+      retryBtn.disabled = true;
+      void loadContext(info).then(() => render());
+    });
+    row.append(retryBtn);
+    result.append(row);
+    renderProjectSaveDrawer(state, info);
+    renderStatementDiffDrawer(state, info);
+    return;
+  }
   renderMemory(connection.origin, info);
   renderClipper(state, info);
   renderProjectSaveDrawer(state, info);
@@ -3476,6 +3830,7 @@ let projectSaveContext: {
   origin: string;
   installationId: string;
   connKey: string | null;
+  url: string;
   safeUrl: string;
   title: string;
   productShortcode?: string;
@@ -3586,7 +3941,8 @@ function wireProjectSaveListenersOnce() {
       .then((res) => {
         if (
           reqSeq !== projectSaveSubmitSeq ||
-          projectSaveContext?.connKey !== reqConnKey
+          projectSaveContext?.connKey !== reqConnKey ||
+          ctx.url !== page?.url
         ) {
           return;
         }
@@ -3616,13 +3972,19 @@ function renderProjectSaveDrawer(state: ExtensionState, info: PageInfo) {
   const connection = state.connection;
   const detected = info.detected;
   const safeUrl = detected?.pageUrl ?? bareUrl(info.url);
+  const kind = effectivePageKind(info);
   if (
     !connection ||
     connection.refusedAt ||
     connection.signedOut ||
     !detected ||
     !safeUrl ||
-    !isHttpsUrl(safeUrl)
+    !isHttpsUrl(safeUrl) ||
+    detected.challenge ||
+    kind === "order" ||
+    kind === "order_list" ||
+    kind === "pdf" ||
+    isStatementLikePage(info)
   ) {
     projectSaveContext = null;
     drawer.hidden = true;
@@ -3633,6 +3995,7 @@ function renderProjectSaveDrawer(state: ExtensionState, info: PageInfo) {
     origin: connection.origin,
     installationId: connection.installationId,
     connKey: info.connKey,
+    url: info.url,
     safeUrl,
     title: (detected.title || displayDomain(safeUrl)).slice(0, 280),
     ...(info.context?.product?.shortcode
@@ -3880,7 +4243,8 @@ function wireStatementListenersOnce() {
       .then((res) => {
         if (
           reqSeq !== statementCompareSeq ||
-          statementContext?.connKey !== reqConnKey
+          statementContext?.connKey !== reqConnKey ||
+          ctx.url !== page?.url
         ) {
           return;
         }
@@ -3988,13 +4352,16 @@ function renderStatementDiffDrawer(state: ExtensionState, info: PageInfo) {
   const drawer = byId<HTMLDetailsElement>("statement-diff-drawer");
   const connection = state.connection;
   const safeUrl = info.detected?.pageUrl ?? bareUrl(info.url);
+  const showDrawer =
+    isStatementLikePage(info) || statementManualOverrideUrl === info.url;
   if (
     !connection ||
     connection.refusedAt ||
     connection.signedOut ||
     info.tab.id === undefined ||
     !safeUrl ||
-    !isHttpsUrl(safeUrl)
+    !isHttpsUrl(safeUrl) ||
+    !showDrawer
   ) {
     statementContext = null;
     drawer.hidden = true;
@@ -4309,6 +4676,17 @@ byId("updater-reset").addEventListener("click", () => {
         renderUpdater();
       }
     });
+});
+
+byId("statement-manual-toggle").addEventListener("click", () => {
+  if (!page || page.denied) return;
+  statementManualOverrideUrl = page.url;
+  const drawer = byId<HTMLDetailsElement>("statement-diff-drawer");
+  void render().then(() => {
+    drawer.hidden = false;
+    drawer.open = true;
+    drawer.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  });
 });
 
 byId("disconnect").addEventListener("click", () => {

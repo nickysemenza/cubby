@@ -95,6 +95,7 @@ export type WorkerRequest =
       focusOrderIds?: string[];
       focusPurchaseShortcodes?: string[];
       targetLabel: string;
+      imageUrl?: string;
     }
   | { type: "run-status"; runShortcode: string }
   | {

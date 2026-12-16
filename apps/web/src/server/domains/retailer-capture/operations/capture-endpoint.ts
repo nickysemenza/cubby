@@ -83,6 +83,7 @@ import { ClipRefusal } from "./clip-handler";
 export const PINNED_CHROME_EXTENSION_ORIGIN =
   "chrome-extension://cpeohldannbiblflkbicnleahmbofmbk";
 export const BROWSER_INSTANCE_HEADER = "x-cubby-browser-instance";
+export const BROWSER_GRANT_HEADER = "x-cubby-browser-grant";
 const BROWSER_LABEL_HEADER = "x-cubby-browser-label";
 
 /** A JSON request other than a clip; anything larger is refused unread. */
@@ -240,7 +241,7 @@ function corsHeaders(request: Request): Headers {
     );
     headers.set(
       "Access-Control-Allow-Headers",
-      `content-type, if-none-match, ${BROWSER_INSTANCE_HEADER}, ${BROWSER_LABEL_HEADER}`,
+      `content-type, if-none-match, ${BROWSER_INSTANCE_HEADER}, ${BROWSER_GRANT_HEADER}, ${BROWSER_LABEL_HEADER}`,
     );
     headers.set("Access-Control-Expose-Headers", "ETag");
     headers.set("Access-Control-Max-Age", "600");
@@ -261,25 +262,33 @@ function originAllowed(request: Request): boolean {
   const origin = request.headers.get("origin");
   if (origin !== null) return isAllowedCorsOrigin(request, origin);
   const isRead = request.method === "GET" || request.method === "HEAD";
+  if (!isRead) return false;
   const secFetchSite = request.headers.get("sec-fetch-site");
   if (secFetchSite !== null) {
     if (secFetchSite === "same-origin") return true;
-    if (
-      isRead &&
+    return (
       secFetchSite === "none" &&
       request.headers.get("sec-fetch-mode") === "cors" &&
       presentedInstanceId(request.headers) !== null
-    ) {
-      return true;
-    }
-    return false;
+    );
   }
-  return isRead;
+  return true;
 }
 
 function presentedInstanceId(headers: Headers): string | null {
   const raw = headers.get(BROWSER_INSTANCE_HEADER)?.trim() ?? "";
   return z.uuid().safeParse(raw).success ? raw : null;
+}
+
+function presentedExpectedGrantId(
+  headers: Headers,
+): { ok: true; grantId: string | null } | { ok: false } {
+  const raw = headers.get(BROWSER_GRANT_HEADER);
+  if (raw === null || !raw.trim()) return { ok: true, grantId: null };
+  const trimmed = raw.trim();
+  return z.uuid().safeParse(trimmed).success
+    ? { ok: true, grantId: trimmed }
+    : { ok: false };
 }
 
 function presentedBrowserLabel(headers: Headers): string | undefined {
@@ -508,7 +517,28 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
             headers,
           ),
         };
-      case "active":
+      case "active": {
+        const expected = presentedExpectedGrantId(request.headers);
+        if (!expected.ok) {
+          return {
+            ok: false,
+            refusal: refuse(
+              "invalid_payload",
+              "Invalid browser grant header.",
+              headers,
+            ),
+          };
+        }
+        if (expected.grantId && expected.grantId !== lookup.grant.id) {
+          return {
+            ok: false,
+            refusal: refuse(
+              "conflict",
+              "Signed-in Cubby account changed; retry after syncing.",
+              headers,
+            ),
+          };
+        }
         return {
           ok: true,
           grant: {
@@ -518,6 +548,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
             memberName: lookup.memberName,
           },
         };
+      }
     }
   }
 
