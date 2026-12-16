@@ -24,6 +24,7 @@ import {
   carrierCandidates,
   readBrowserCarrierTarget,
 } from "~/domains/shipment/server/repo/browser-carrier-target";
+import { prioritizeShippedOrders } from "~/domains/shipment/server/repo/recent-orders";
 import type { Database } from "~/server/db";
 import { browserCompanionGrant } from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -539,23 +540,23 @@ async function discoverOrders(
     tx,
     candidates.map((row) => row.id),
   );
-  for (const { id, orderNumber } of candidates) {
+  const incomplete = candidates.flatMap(({ id, orderNumber }) => {
     const state = states.get(id);
-    if (!orderNumber || !state || orderStatusOf(state) !== "unitemized")
-      continue;
+    return orderNumber && state && orderStatusOf(state) === "unitemized"
+      ? [orderNumber]
+      : [];
+  });
+  const waits = await missingOrderWaits(tx, grant.member, account);
+  const orders = await prioritizeShippedOrders(tx, [
+    ...incomplete,
+    ...waits.flatMap(({ orderNumber }) =>
+      browserEvidenceOrderRetailer(orderNumber) === retailer
+        ? [orderNumber]
+        : [],
+    ),
+  ]);
+  for (const orderNumber of orders)
     if (await requestOrder(orderNumber)) return true;
-  }
-  for (const { orderNumber } of await missingOrderWaits(
-    tx,
-    grant.member,
-    account,
-  )) {
-    if (
-      browserEvidenceOrderRetailer(orderNumber) === retailer &&
-      (await requestOrder(orderNumber))
-    )
-      return true;
-  }
   return false;
   async function requestOrder(orderNumber: string) {
     const approved = await approveBrowserEvidence(

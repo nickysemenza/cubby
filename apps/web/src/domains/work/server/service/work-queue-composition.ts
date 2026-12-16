@@ -11,7 +11,11 @@ import { plannedPurchaseWorkDeferral } from "~/domains/purchase/server/repo/work
 import { purchaseMissingItemsWorkSource } from "~/domains/purchase/server/repo/work-sources";
 import { recipeTotalsWorkSource } from "~/domains/recipe/server/repo/work-sources";
 import { runWorkSources } from "~/domains/run/server/repo/work-sources";
-import { shipmentCarrierWorkSource } from "~/domains/shipment/server/repo/work-sources";
+import {
+  shipmentCarrierWorkSource,
+  shipmentOrderWorkSource,
+  shippedProductPhotoSource,
+} from "~/domains/shipment/server/repo/work-sources";
 import { overdueTaskWorkSource } from "~/domains/task/server/repo/work-sources";
 import { transactionImportWorkSources } from "~/domains/transaction-import/server/repo/work-sources";
 import { vendorWorkSources } from "~/domains/vendor/server/repo/work-sources";
@@ -32,6 +36,8 @@ export const workQueueComposition = async (): Promise<WorkQueueComposition> => {
       transferWorkSource,
       purchaseMissingItemsWorkSource,
       shipmentCarrierWorkSource,
+      shipmentOrderWorkSource,
+      shippedProductPhotoSource,
       recipeTotalsWorkSource,
       overdueTaskWorkSource,
       overdueProjectWorkSource,

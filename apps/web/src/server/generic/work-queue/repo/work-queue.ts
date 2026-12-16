@@ -1067,7 +1067,7 @@ function causePosition(input: CauseInput, read: CauseRead) {
     throw new Error("This cursor belongs to another Work cause or filter.");
   const position = (amount: SQL, date: SQL, key: SQL) => sql`(
     ${input.order === "valuable" ? sql`coalesce(-(${amount})::float8, 'Infinity'::float8),` : sql``}
-    coalesce((${date})::date, 'infinity'::date), ${key}::text
+    ${input.order === "newest" ? sql`coalesce(date '2000-01-01' - (${date})::date, 2147483647)` : sql`coalesce((${date})::date, 'infinity'::date)`}, ${key}::text
   )`;
   return {
     scope,

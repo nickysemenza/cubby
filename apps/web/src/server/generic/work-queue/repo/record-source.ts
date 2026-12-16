@@ -17,7 +17,7 @@ type RecordSource = Pick<WorkSource, "id" | "family" | "inputLabel"> & {
   read: (scope: WorkScope) => {
     from: PgTable | SQL;
     eligible: SQL | undefined;
-    columns: Pick<WorkCandidateColumns, "name" | "date" | "amount"> & {
+    columns: Pick<WorkCandidateColumns, "name" | "date" | "amount" | "key"> & {
       id: SQL;
     } & ({ shared: true } | { owners: SQL; exclusiveOwner?: SQL });
     ctes?: readonly WorkCte[];
