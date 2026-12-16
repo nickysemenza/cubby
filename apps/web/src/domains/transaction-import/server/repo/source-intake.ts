@@ -8,7 +8,7 @@ import {
   databaseForTransaction,
   withTransaction,
 } from "~/server/db/helpers/core";
-import { withMoneyLock } from "~/server/db/money-lock";
+import { withMoneyScope } from "~/server/db/money-lock";
 
 import {
   verifySessionStatement,
@@ -18,6 +18,7 @@ import {
   prepareRows,
   lockAndLoadSourceIntake,
   applySourceIntake,
+  sourceIntakeMoneyScopes,
 } from "./source-intake-stages";
 
 export async function recordSourceTransactionRecords(
@@ -26,21 +27,28 @@ export async function recordSourceTransactionRecords(
   actor: ActorContext,
 ) {
   const prepared = await prepareRows(input);
-  const result = await withMoneyLock(db, async (database) =>
+  const { dryRun } = input;
+  const intake = (database: Database) =>
     withTransaction(database, async (tx) => {
       const transaction = databaseForTransaction(tx);
       const session = await verifySessionStatement(transaction, actor, input);
-      const loaded = await lockAndLoadSourceIntake(tx, input, prepared);
+      const loaded = await lockAndLoadSourceIntake(tx, input, prepared, {
+        lock: !dryRun,
+      });
       // Event heads persist the deterministic account match, so history
       // reads can filter by `accountId` in SQL instead of re-matching rows.
       const accounts = await loadLiveEnrichedAccounts(transaction);
       const plan = planSourceIntake(input, prepared, { ...loaded, accounts });
-      if (input.dryRun) return plan.receipt;
+      if (dryRun) return plan.receipt;
       const receipt = await applySourceIntake(tx, actor, plan);
       if (session) await retainSessionStatementReceipt(transaction, session);
       return receipt;
-    }),
-  );
+    });
+  // A dry run previews without the money lock. A commit takes only its
+  // source's money scope and re-reads every owner under it.
+  const result = dryRun
+    ? await intake(db)
+    : await withMoneyScope(db, sourceIntakeMoneyScopes(input), intake);
   const { occurrenceCodes: _occurrenceCodes, ...receipt } = result;
   return receipt;
 }

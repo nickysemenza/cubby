@@ -1,6 +1,7 @@
 import type { UnparsedError } from "~/lib/error-utils";
 import {
   findPgError,
+  isLockContention,
   isTransactionTimeout,
   isTransientConnectionError,
 } from "~/server/errors/db-errors";
@@ -27,7 +28,8 @@ export function databaseBudgetExpired(error: UnparsedError): boolean {
 }
 
 /**
- * A retryable failure: a `WorkRetryableError`, a lock wait (55P03), an
+ * A retryable failure: a `WorkRetryableError`, lock contention (a lock wait
+ * `55P03` or a broken lock cycle `40P01`), an
  * expired statement or transaction budget, or a dropped connection.
  */
 export function isTransientWorkFailure(error: UnparsedError): boolean {
@@ -35,7 +37,7 @@ export function isTransientWorkFailure(error: UnparsedError): boolean {
     causes(error).some(
       (cause) =>
         cause instanceof WorkRetryableError ||
-        findPgError(cause)?.code === "55P03" ||
+        isLockContention(cause) ||
         databaseBudgetExpired(cause),
     ) || isTransientConnectionError(error)
   );

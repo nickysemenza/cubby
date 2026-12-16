@@ -161,7 +161,7 @@ import { rankOf } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { mapImages } from "~/server/db/helpers/transform";
-import { acquireMoneyLock } from "~/server/db/money-lock";
+import { acquireMoneyScope } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
 import {
   cookbook,
@@ -210,6 +210,7 @@ import {
   unitPriceLabel,
 } from "~/server/generic/list/repo/list-display-labels";
 import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
   resolveAllPresent,
   resolveLiveShortcodes,
@@ -2036,10 +2037,21 @@ export async function updateProduct<TOutput>(
       await applyPrimaryBarcode(tx, id, incomingGtin);
   };
 
+  // Resolve the requested Brand before locking: an unknown code refuses
+  // without waiting, and the live Brand joins the lock scope.
+  const requestedBrandId =
+    productData.brandId == null
+      ? null
+      : await resolveOrThrow(db, "vendor", productData.brandId);
   try {
     const updatedProduct = await withTransaction(db, async (tx) => {
-      // The money lock comes before every record lock, as in a Vendor merge.
-      await acquireMoneyLock(tx);
+      // The money scope comes before every record lock. A Vendor or Product
+      // merge holds `cubby:money` exclusively, so it never interleaves with
+      // this shared hold; concurrent edits wait only on the same Product.
+      await acquireMoneyScope(tx, [
+        `product:${id}`,
+        ...(requestedBrandId ? [`vendor:${requestedBrandId}`] : []),
+      ]);
       // Vendor merge locks identities before their Products. Match that order
       // even when an edit resubmits the Product's current Brand.
       const resolvedBrandId =

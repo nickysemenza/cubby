@@ -26,7 +26,7 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { requestedRows } from "~/server/db/helpers/requested";
-import { acquireMoneyLock } from "~/server/db/money-lock";
+import { acquireMoneyScope } from "~/server/db/money-lock";
 import {
   sourceTransactionRecord,
   transactionImport,
@@ -184,15 +184,31 @@ async function appendIntake(
   return insertManyWithShortcode(tx, "sourceTransactionRecord", observations);
 }
 
-/** Intake changes evidence/head state only. Unknown revision order never changes accepted money. */
+/**
+ * The money scope one intake commits under. Intake changes only its source's
+ * evidence and heads, so intakes of one source serialize on that source while
+ * acceptance, merges and account restructuring (exclusive `cubby:money`)
+ * exclude it whole. Accounts are not scope keys: intake only stamps a missing
+ * `accountId` on its own heads, which no scoped writer reads.
+ */
+export const sourceIntakeMoneyScopes = (
+  input: RecordSourceTransactionRecordsInput,
+) => [`source:${input.import.source}`];
+
+/**
+ * Intake changes evidence/head state only. Unknown revision order never
+ * changes accepted money. A dry run (`lock: false`) reads the same state
+ * without the money scope or row locks, so a preview never waits on writers.
+ */
 export async function lockAndLoadSourceIntake(
   tx: DrizzleTransaction,
   input: RecordSourceTransactionRecordsInput,
   prepared: PreparedRow[],
+  { lock = true }: { lock?: boolean } = {},
 ): Promise<SourceIntakeLoaded> {
   const query = unwrapDb(tx);
   const { source } = input.import;
-  await acquireMoneyLock(tx);
+  if (lock) await acquireMoneyScope(tx, sourceIntakeMoneyScopes(input));
   const [existingBatch] = await query
     .select()
     .from(transactionImport)
@@ -337,7 +353,6 @@ export async function lockAndLoadSourceIntake(
       aliasOwnerIds.includes(owner.id) ||
       memberOwnerIds.includes(owner.id),
   );
-  await acquireMoneyLock(tx);
   const targetIds = [
     ...new Set(
       relevant.flatMap((owner) =>
@@ -345,8 +360,8 @@ export async function lockAndLoadSourceIntake(
       ),
     ),
   ];
-  const locked = relevant.length
-    ? await query
+  const lockedQuery = relevant.length
+    ? query
         .select()
         .from(sourceTransactionRecord)
         .where(
@@ -367,7 +382,9 @@ export async function lockAndLoadSourceIntake(
           ),
         )
         .orderBy(sourceTransactionRecord.id)
-        .for("update")
+    : null;
+  const locked = lockedQuery
+    ? await (lock ? lockedQuery.for("update") : lockedQuery)
     : [];
   for (const owner of locked) {
     if (

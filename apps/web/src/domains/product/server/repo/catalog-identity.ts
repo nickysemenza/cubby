@@ -25,7 +25,7 @@ import {
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { withMoneyLock } from "~/server/db/money-lock";
+import { withMoneyScope } from "~/server/db/money-lock";
 import {
   repositoryQueries,
   repositoryTransaction,
@@ -152,71 +152,76 @@ export async function fillCatalogGtin(
   },
   actor: ActorContext,
 ): Promise<CatalogGtinWrite> {
-  return withMoneyLock<CatalogGtinWrite>(db, async (tx) => {
-    await repositoryTransaction(tx, (locked) =>
-      lockProductIdentifierParents(locked, [
-        { entityId: input.productId, entityKind: "product" },
-      ]),
-    );
-    const { rows } = await repositoryQueries(tx).execute<{ id: string }>(
-      sql`SELECT item.id FROM "Product" item WHERE item.id = ${input.productId} AND ${notDeleted("item")}`,
-    );
-    if (rows.length === 0)
-      return { status: "unchanged", reason: "product_deleted" };
-    const held = (await loadPrimaryGtins(tx, [input.productId])).get(
-      input.productId,
-    );
-    if (held === input.gtin)
-      return { status: "unchanged", reason: "gtin_present" };
-    if (held)
-      return {
-        status: "conflict",
-        recorded: { productId: input.productId, gtin: held },
-        catalog: { gtin: input.gtin, sourceUrl: input.sourceUrl },
-      };
-    if (input.requestId) {
-      const claim = await repositoryQueries(tx).execute<{ held: number }>(
-        sql`SELECT 1 as held FROM "ProductCatalogLookup" WHERE "productId"=${input.productId} AND "requestId"=${input.requestId} FOR UPDATE`,
+  // Only this Product changes; a merge holds `cubby:money` exclusively.
+  return withMoneyScope<CatalogGtinWrite>(
+    db,
+    [`product:${input.productId}`],
+    async (tx) => {
+      await repositoryTransaction(tx, (locked) =>
+        lockProductIdentifierParents(locked, [
+          { entityId: input.productId, entityKind: "product" },
+        ]),
       );
-      if (!claim.rows.length)
+      const { rows } = await repositoryQueries(tx).execute<{ id: string }>(
+        sql`SELECT item.id FROM "Product" item WHERE item.id = ${input.productId} AND ${notDeleted("item")}`,
+      );
+      if (rows.length === 0)
+        return { status: "unchanged", reason: "product_deleted" };
+      const held = (await loadPrimaryGtins(tx, [input.productId])).get(
+        input.productId,
+      );
+      if (held === input.gtin)
+        return { status: "unchanged", reason: "gtin_present" };
+      if (held)
+        return {
+          status: "conflict",
+          recorded: { productId: input.productId, gtin: held },
+          catalog: { gtin: input.gtin, sourceUrl: input.sourceUrl },
+        };
+      if (input.requestId) {
+        const claim = await repositoryQueries(tx).execute<{ held: number }>(
+          sql`SELECT 1 as held FROM "ProductCatalogLookup" WHERE "productId"=${input.productId} AND "requestId"=${input.requestId} FOR UPDATE`,
+        );
+        if (!claim.rows.length)
+          return { status: "unchanged", reason: "binding_changed" };
+      }
+      const [current] = await loadCatalogIdentityCandidates(tx, [
+        input.productId,
+      ]);
+      if (
+        !current?.identityGap ||
+        JSON.stringify(current.facts) !== JSON.stringify(input.expected)
+      )
         return { status: "unchanged", reason: "binding_changed" };
-    }
-    const [current] = await loadCatalogIdentityCandidates(tx, [
-      input.productId,
-    ]);
-    if (
-      !current?.identityGap ||
-      JSON.stringify(current.facts) !== JSON.stringify(input.expected)
-    )
-      return { status: "unchanged", reason: "binding_changed" };
-    const pair = {
-      source: GTIN_SOURCE,
-      externalId: input.gtin,
-      kind: externalIdKind.enum.gtin_14,
-    };
-    const owner = (await findProductsByExternalIds(tx, [pair]))
-      .get(externalIdKey(pair))
-      ?.find((hit) => hit.id !== input.productId);
-    if (owner)
-      return {
-        status: "conflict",
-        recorded: { productId: owner.id, gtin: input.gtin },
-        catalog: { gtin: input.gtin, sourceUrl: input.sourceUrl },
+      const pair = {
+        source: GTIN_SOURCE,
+        externalId: input.gtin,
+        kind: externalIdKind.enum.gtin_14,
       };
-    await updateProduct(
-      tx,
-      input.productId,
-      {
-        externalIds: [
-          {
-            op: "add",
-            key: pair,
-            ...(input.sourceUrl ? { value: { url: input.sourceUrl } } : {}),
-          },
-        ],
-      },
-      actor,
-    );
-    return { status: "filled", gtin: input.gtin };
-  });
+      const owner = (await findProductsByExternalIds(tx, [pair]))
+        .get(externalIdKey(pair))
+        ?.find((hit) => hit.id !== input.productId);
+      if (owner)
+        return {
+          status: "conflict",
+          recorded: { productId: owner.id, gtin: input.gtin },
+          catalog: { gtin: input.gtin, sourceUrl: input.sourceUrl },
+        };
+      await updateProduct(
+        tx,
+        input.productId,
+        {
+          externalIds: [
+            {
+              op: "add",
+              key: pair,
+              ...(input.sourceUrl ? { value: { url: input.sourceUrl } } : {}),
+            },
+          ],
+        },
+        actor,
+      );
+      return { status: "filled", gtin: input.gtin };
+    },
+  );
 }
