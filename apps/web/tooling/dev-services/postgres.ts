@@ -88,7 +88,7 @@ if (import.meta.main && process.send) {
       "-l",
       log,
       "-o",
-      `-h 127.0.0.1 -p ${port} -c unix_socket_directories= -c jit=off -c default_toast_compression=lz4 -c max_connections=300 -c shared_preload_libraries=pg_stat_statements`,
+      `-h 127.0.0.1 -p ${port} -c unix_socket_directories= -c jit=off -c max_connections=300 -c shared_preload_libraries=pg_stat_statements`,
     );
   } catch (error) {
     if (existsSync(log)) console.error(readFileSync(log, "utf8").slice(-1000));

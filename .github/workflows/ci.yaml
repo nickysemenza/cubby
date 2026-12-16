@@ -218,9 +218,9 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_DB: cubby
-          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_PASSWORD: password
           POSTGRES_INITDB_ARGS: >-
-            --set=jit=off --set=default_toast_compression=lz4 --set=fsync=off
+            --set=jit=off --set=fsync=off
             --set=synchronous_commit=off --set=full_page_writes=off
         ports:
           - 127.0.0.1:5432:5432
@@ -229,7 +229,7 @@ jobs:
           --health-interval 2s --health-timeout 5s
           --health-retries 10 --health-start-period 3s
     env: &web-lane-env
-      CUBBY_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/postgres
+      CUBBY_TEST_DATABASE_URL: postgresql://postgres:password@127.0.0.1:5432/postgres
       NODE_OPTIONS: "--max-old-space-size=4096"
       BETTER_AUTH_SECRET: ci-secret-TbGFDRAbhlR8e3RaXsfHR9CQ7r4nIc9
     steps:

@@ -331,6 +331,7 @@ export async function migrateDatabase(
   options: {
     migrationsFolder?: string;
     through?: string;
+    target?: "production" | "local";
     /** The pause between whole-transaction attempts after lock contention. */
     lockRetryDelayMs?: number;
   } = {},
@@ -404,6 +405,14 @@ export async function migrateDatabase(
         for (const migration of pending) {
           for (const source of migration.sql) {
             if (lateIndexDrops.includes(source)) continue;
+            // Local clusters use PostgreSQL's default pglz. The bundled Linux
+            // server lacks LZ4. Keep the vector drop and original receipt hash.
+            if (
+              options.target !== "production" &&
+              migration.name === "20261215235952_lz4_toast_and_drop_vector" &&
+              source.includes("SET default_toast_compression")
+            )
+              continue;
             const statement = source.replace(/\bCONCURRENTLY\b/gi, "");
             if (source.includes("-- cubby:outside-transaction")) {
               const { rows } = await tx.execute<{ name: string }>(sql`
@@ -479,6 +488,7 @@ async function main(): Promise<void> {
   );
   try {
     await migrateDatabase(drizzle({ client: pool, paramsInErrors: true }), {
+      target: "production",
       through: values.through,
     });
     console.log(
