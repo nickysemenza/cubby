@@ -5,6 +5,7 @@ import type { MessageIntakeEntityRef } from "@cubby/schemas/message-intake";
 import type { RecordShipmentEvidenceInput } from "@cubby/schemas/shipment-evidence";
 import { getErrorMessage } from "@cubby/shared";
 
+import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import type { Database } from "~/server/db";
 import type { SmsShipmentParse } from "~/server/domains/message-intake/repo/sms-shipment-parser";
 import {
@@ -12,7 +13,6 @@ import {
   trackinglessShipmentCandidates,
   withTrackinglessShipmentLock,
 } from "~/server/domains/message-intake/repo/trackingless-match";
-import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
 

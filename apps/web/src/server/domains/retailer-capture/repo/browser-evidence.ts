@@ -18,16 +18,16 @@ import { browserHostMatchesDomain } from "@cubby/shared/browser-domains";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, asc, eq, isNull, sql, type SQL } from "drizzle-orm";
 
+import {
+  carrierCandidates,
+  readBrowserCarrierTarget,
+} from "~/domains/shipment/server/repo/browser-carrier-target";
 import type { Database } from "~/server/db";
 import { browserCompanionGrant } from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { purchase, run } from "~/server/db/schema";
-import {
-  carrierCandidates,
-  readBrowserCarrierTarget,
-} from "~/server/domains/shipment/repo/browser-carrier-target";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
 

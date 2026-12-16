@@ -9,7 +9,7 @@ import { registerFeaturePluginLoader } from "./plugin-loader";
 /*
  * Thin cross-entity composition root. Per-entity detail slots, list slots,
  * field renderers, actions, summaries, and editor extensions live in lazy
- * `features/<entity>/plugin.tsx` modules loaded via `plugin-loader.ts` alongside
+ * feature or domain UI modules loaded via `plugin-loader.ts` alongside
  * each entity's metadata.
  */
 

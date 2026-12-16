@@ -6,6 +6,10 @@ import {
 
 import { observabilityContract } from "~/contracts/observability.contract";
 import {
+  PARCEL_QUOTAS,
+  readParcelMeta,
+} from "~/domains/shipment/server/service/parcel/client";
+import {
   calendarFeedOrigin,
   externalCalendarFeedStateFor,
 } from "~/server/domains/calendar/repo/client";
@@ -19,10 +23,6 @@ import {
   readSourcesOverview,
   type ParcelAccountSnapshot,
 } from "~/server/domains/observability/repo/sources";
-import {
-  PARCEL_QUOTAS,
-  readParcelMeta,
-} from "~/server/domains/shipment/service/parcel/client";
 import { externalAccountStub } from "~/server/generic/external-account/client";
 import type { ExternalAccountQuotaStatus } from "~/server/generic/external-account/rpc";
 import { readAllProviderGates } from "~/server/machinery/cron-gate/read-all";

@@ -11,6 +11,7 @@ import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -20,7 +21,6 @@ import {
 } from "~/server/db/schema";
 import { writeEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
-import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 
 import {
   memberImportWorld,

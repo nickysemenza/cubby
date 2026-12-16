@@ -1,0 +1,340 @@
+import type { ActorContext } from "@cubby/schemas/context";
+import { type ShipmentUpdateData } from "@cubby/schemas/entities/shipment";
+import { shipmentRawOut as rawShipmentOut } from "@cubby/schemas/entity-contracts/shipment";
+import { entityFieldModels } from "@cubby/schemas/entity-fields";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type PurchaseId,
+  type ShipmentId,
+  type ShortcodeFor,
+} from "@cubby/schemas/identifiers";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
+
+import {
+  shipmentDisplayName,
+  shipmentPlaceholders,
+} from "~/domains/shipment/labels";
+import { loadShipmentDeliveryStates } from "~/domains/shipment/server/repo/delivery-state";
+import { editShipmentReferences } from "~/domains/shipment/server/repo/evidence";
+import { shipmentSearch } from "~/domains/shipment/server/repo/search-read-shipment";
+import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
+import {
+  shipmentRepositoryReadSchema,
+  shipmentSchemaBindings,
+} from "~/entity/generated/entity-schema-bindings.shipment.gen";
+import { formatCalendarDay } from "~/lib/date-format";
+import type { Database, DrizzleTransaction } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
+import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { outer, related } from "~/server/db/helpers/related";
+import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
+import {
+  product,
+  purchase,
+  shipment,
+  shipmentItem,
+  vendor,
+} from "~/server/db/schema";
+import {
+  loadProductsByPurchaseIds,
+  type ProductPill,
+} from "~/server/domains/purchase/repo/purchase-product-pills";
+import { loadEmailsByShipmentIds } from "~/server/domains/shop/repo/shop-order-emails";
+import {
+  createEntityCrud,
+  defineRepository,
+  asActor,
+  defineMutationWriter,
+  type MutationReceipt,
+} from "~/server/entity-kernel/repo/repository";
+import { createAppError } from "~/server/errors/app-error";
+import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
+import { listScaffold } from "~/server/generic/list/repo/list";
+import { policyDelete } from "~/server/generic/removal/repo/dispositions";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+
+const loadShipmentProducts = async (
+  db: Database | DrizzleTransaction,
+  ids: readonly string[],
+): Promise<Map<ShipmentId, ProductPill[]>> => {
+  const shipmentIds = ids.map((id) => parseEntityId("shipment", id));
+  const out = new Map<ShipmentId, ProductPill[]>();
+  if (shipmentIds.length === 0) return out;
+
+  const q = unwrapDb(db);
+  const [rows, parcelRows] = await Promise.all([
+    q
+      .select({ id: shipment.id, purchaseId: shipment.purchaseId })
+      .from(shipment)
+      .where(inArray(shipment.id, shipmentIds)),
+    q
+      .select({
+        shipmentId: shipmentItem.shipmentId,
+        shortcode: product.shortcode,
+        name: product.name,
+      })
+      .from(shipmentItem)
+      .innerJoin(product, eq(product.id, shipmentItem.productId))
+      .where(
+        and(inArray(shipmentItem.shipmentId, shipmentIds), notDeleted(product)),
+      )
+      .orderBy(asc(shipmentItem.createdAt), asc(shipmentItem.id)),
+  ]);
+
+  const byParcel = new Map<ShipmentId, ProductPill[]>();
+  for (const row of parcelRows) {
+    const list = byParcel.get(row.shipmentId) ?? [];
+    list.push({
+      id: parseShortcodeFor("product", row.shortcode),
+      name: row.name,
+    });
+    byParcel.set(row.shipmentId, list);
+  }
+
+  const fallbackPurchaseIds = rows.flatMap((row): PurchaseId[] =>
+    row.purchaseId && !byParcel.has(row.id) ? [row.purchaseId] : [],
+  );
+  const byPurchase = await loadProductsByPurchaseIds(db, fallbackPurchaseIds);
+  for (const row of rows) {
+    const parcel = byParcel.get(row.id);
+    out.set(
+      row.id,
+      parcel ?? (row.purchaseId ? (byPurchase.get(row.purchaseId) ?? []) : []),
+    );
+  }
+  return out;
+};
+
+const loadShipmentDisplayNames = async (
+  db: Database | DrizzleTransaction,
+  ids: readonly string[],
+  productsByShipment: ReadonlyMap<ShipmentId, readonly ProductPill[]>,
+): Promise<Map<ShipmentId, string>> => {
+  const shipmentIds = ids.map((id) => parseEntityId("shipment", id));
+  const out = new Map<ShipmentId, string>();
+  if (shipmentIds.length === 0) return out;
+  const seller = alias(vendor, "seller");
+  const carrier = alias(vendor, "carrier");
+  const rows = await unwrapDb(db)
+    .select({
+      id: shipment.id,
+      name: shipment.name,
+      trackingNumber: shipment.trackingNumber,
+      vendorName: seller.name,
+      carrierName: carrier.name,
+    })
+    .from(shipment)
+    .leftJoin(
+      purchase,
+      and(eq(purchase.id, shipment.purchaseId), notDeleted(purchase)),
+    )
+    .leftJoin(seller, and(eq(seller.id, purchase.vendorId), notDeleted(seller)))
+    .leftJoin(
+      carrier,
+      and(eq(carrier.id, shipment.carrierId), notDeleted(carrier)),
+    )
+    .where(inArray(shipment.id, shipmentIds));
+  for (const row of rows) {
+    out.set(
+      row.id,
+      shipmentDisplayName({
+        name: row.name,
+        vendorName: row.vendorName,
+        carrierName: row.carrierName,
+        trackingNumber: row.trackingNumber,
+        productNames: (productsByShipment.get(row.id) ?? []).map((p) => p.name),
+      }),
+    );
+  }
+  return out;
+};
+
+const shipmentVendorNameSql = related(
+  purchase,
+  (p) => sql`${p.id} = ${outer(shipment.purchaseId)}`,
+)
+  .join(vendor, (v, p) => sql`${v.id} = ${p.vendorId}`)
+  .value<string>((v) => v.name);
+
+const shipmentCarrierNameSql = related(
+  vendor,
+  (c) => sql`${c.id} = ${outer(shipment.carrierId)}`,
+).value<string>((c) => c.name);
+
+const shipmentTitleSql = sql`COALESCE(
+  NULLIF(
+    CASE
+      WHEN NULLIF(btrim(${outer(shipment.name)}), '') IS NOT NULL
+        AND lower(btrim(${outer(shipment.name)})) <> ALL(${textArrayParam(shipmentPlaceholders)})
+        AND (NULLIF(btrim(${outer(shipment.trackingNumber)}), '') IS NULL OR position(btrim(${outer(shipment.trackingNumber)}) IN btrim(${outer(shipment.name)})) = 0)
+        AND NOT ${related(
+          vendor,
+          (c) => sql`${c.id} = ${outer(shipment.carrierId)}`,
+        )
+          .where(
+            (c) =>
+              sql`lower(btrim(${outer(shipment.name)})) IN (lower(${c.name}), lower(${c.name}) || ' package')`,
+          )
+          .exists()}
+      THEN btrim(${outer(shipment.name)})
+    END,
+    ''
+  ),
+  ${shipmentVendorNameSql},
+  ${shipmentCarrierNameSql} || ' package',
+  'Package'
+)`;
+
+export const shipmentScaffold = listScaffold("shipment", shipment, {
+  readSchema: shipmentRepositoryReadSchema,
+  read: {
+    title: shipmentTitleSql,
+    search: shipmentSearch,
+    media: true,
+    references: {
+      purchaseId: {
+        kind: "lookup",
+        missing: "null",
+        includeDeleted: true,
+      },
+      carrierId: {
+        kind: "lookup",
+        missing: "null",
+        includeDeleted: true,
+      },
+    },
+    bindings: (bind) => {
+      const products = bind.ids(({ db, ids }) => loadShipmentProducts(db, ids));
+      const displayNames = bind.ids(async (page) => {
+        const loadedProducts = await products.load(page);
+        return loadShipmentDisplayNames(page.db, page.ids, loadedProducts);
+      });
+      const emails = bind.ids(({ db, ids }) =>
+        loadEmailsByShipmentIds(
+          db,
+          ids.map((id) => parseEntityId("shipment", id)),
+        ),
+      );
+      const delivery = bind.ids(({ db, ids }) =>
+        loadShipmentDeliveryStates(db, ids),
+      );
+      return [
+        displayNames.fields(
+          rawShipmentOut.pick({ displayName: true }),
+          (row, loaded) => ({
+            displayName:
+              loaded.get(row.id) ?? shipmentDisplayName({ name: row.name }),
+          }),
+        ),
+        products.fields(
+          rawShipmentOut.pick({ products: true }),
+          (row, loaded) => ({
+            products: loaded.get(row.id) ?? [],
+          }),
+        ),
+        emails.fields(rawShipmentOut.pick({ emails: true }), (row, loaded) => ({
+          emails: loaded.get(row.id) ?? [],
+        })),
+        delivery.fields(
+          rawShipmentOut.pick({
+            deliveryStatus: true,
+            expectedDeliveryDate: true,
+            expectedDeliveryWindow: true,
+          }),
+          (row, loaded) => {
+            const state = loaded.get(row.id);
+            const activeEta =
+              state &&
+              state.status !== "delivered" &&
+              state.lifecycle === "active"
+                ? state.etaDay
+                : null;
+            const dateWindow =
+              state?.etaBounds &&
+              state.etaBounds.from !== state.etaBounds.until;
+            return {
+              deliveryStatus: state?.status ?? null,
+              expectedDeliveryDate: activeEta,
+              expectedDeliveryWindow: activeEta
+                ? dateWindow
+                  ? state.etaWindow
+                  : [formatCalendarDay(activeEta, "monthDay"), state?.etaWindow]
+                      .filter(Boolean)
+                      .join(" · ")
+                : null,
+            };
+          },
+        ),
+      ];
+    },
+  },
+});
+
+const reader = createEntityCrud({
+  table: shipment,
+  entity: "shipment",
+  scaffold: shipmentScaffold,
+  output: rawShipmentOut,
+  toUpdate: (data: Pick<ShipmentUpdateData, "purpose">) =>
+    buildPartialUpdateValues(data),
+  auditUpdateFields: [...entityFieldModels.shipment.audit],
+});
+
+const updateShipment = defineMutationWriter({
+  entity: "shipment",
+  read: async (
+    receipt: MutationReceipt<"shipment">,
+    db: Database,
+    _code: ShortcodeFor<"shipment">,
+    _data: ShipmentUpdateData,
+    _actor: ActorContext,
+  ) => ({
+    output: await reader.getByID(db, receipt.entityId),
+    entityId: receipt.entityId,
+  }),
+  write: async (
+    readOutput,
+    db: Database,
+    code: ShortcodeFor<"shipment">,
+    data: ShipmentUpdateData,
+    actor: ActorContext,
+  ) =>
+    withTransactionDatabase(db, async (tx) => {
+      const { carrierId, extraTrackingNumbers, ...otherFields } = data;
+      // Use the Shipment identity writer before ordinary CRUD locks the record.
+      if (carrierId !== undefined || extraTrackingNumbers !== undefined)
+        await editShipmentReferences(
+          tx,
+          { shipmentId: code, carrierId, extraTrackingNumbers },
+          actor,
+        );
+      const id = await resolveOrThrow(tx, "shipment", code);
+      await updateShipmentWhere(tx, otherFields, eq(shipment.id, id), actor);
+      return readOutput({ entityId: id });
+    }),
+});
+
+export const shipmentRepository = defineRepository("shipment", {
+  schemas: shipmentSchemaBindings,
+  lifecycle: { delete: DECLARED_EDGE_DELETE_POLICIES.shipment },
+  scaffold: shipmentScaffold,
+  delete: async (ctx, ids) => {
+    if (ctx.actorContext.runId || ctx.actorContext.channel === "system")
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Retiring a Shipment requires an interactive member decision.",
+      );
+    return policyDelete("shipment", DECLARED_EDGE_DELETE_POLICIES.shipment)(
+      ctx.db,
+      ids,
+      ctx.actorContext,
+    );
+  },
+  update: asActor(updateShipment),
+  updatePolicy: {
+    recordFields: ["carrierId", "extraTrackingNumbers", "purpose"],
+  },
+});

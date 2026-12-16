@@ -1,3 +1,4 @@
+import { shipmentCarrierWorkSource } from "~/domains/shipment/server/repo/work-sources";
 import { emailWorkSources } from "~/server/domains/email/repo/work-sources";
 import { plannedExpenseWorkSource } from "~/server/domains/expense/repo/work-sources";
 import { moneyProblemWorkSources } from "~/server/domains/financial-transaction/repo/work-sources";
@@ -11,7 +12,6 @@ import { plannedPurchaseWorkDeferral } from "~/server/domains/purchase/repo/work
 import { purchaseMissingItemsWorkSource } from "~/server/domains/purchase/repo/work-sources";
 import { recipeTotalsWorkSource } from "~/server/domains/recipe/repo/work-sources";
 import { runWorkSources } from "~/server/domains/run/repo/work-sources";
-import { shipmentCarrierWorkSource } from "~/server/domains/shipment/repo/work-sources";
 import { overdueTaskWorkSource } from "~/server/domains/task/repo/work-sources";
 import { transactionImportWorkSources } from "~/server/domains/transaction-import/repo/work-sources";
 import { vendorWorkSources } from "~/server/domains/vendor/repo/work-sources";

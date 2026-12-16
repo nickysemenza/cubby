@@ -1,3 +1,4 @@
+import { isServerModule } from "../../../tooling/web-paths.ts";
 import type { EdgeDefinition } from "@cubby/schemas/entity-definitions/edges";
 import { renderEdgePolicyChecks } from "../edges.ts";
 import {
@@ -98,7 +99,7 @@ export const renderKernelBindingsArtifacts = (
   // Keep every export check, rooted in the program that owns its module.
   const portChecks = (server: boolean): EntityArtifacts => {
     const refs = portExportChecks.filter(
-      (ref) => ref.module.startsWith("~/server/") === server,
+      (ref) => isServerModule(ref.module) === server,
     );
     const aliases = new Map(
       [...new Set(refs.map((ref) => ref.module))]

@@ -315,7 +315,7 @@ const { definition, readSchemas } = defineEntityModel({
           export: "detachVendorIdentifierSources",
         },
         before: {
-          module: "~/server/domains/shipment/repo/carrier-references",
+          module: "~/domains/shipment/server/repo/carrier-references",
           export: "assertShipmentCarrierDeletionAllowed",
         },
       },

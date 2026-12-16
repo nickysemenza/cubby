@@ -83,6 +83,7 @@ import {
 } from "drizzle-orm";
 import type { z } from "zod";
 
+import { shipmentScaffold } from "~/domains/shipment/server/repo/entity-repository";
 import { shiftPlainDate } from "~/lib/household-date";
 import { aggregateEstimates } from "~/lib/nutrition-estimates";
 import { effectiveTaskDueDate } from "~/lib/task-dates";
@@ -117,13 +118,12 @@ import {
   readPlantingsByIds,
 } from "~/server/domains/garden/repo/garden";
 import { mealScaffold } from "~/server/domains/meal/repo/crud";
-import { projectScaffold } from "~/server/domains/project/repo/lookup";
 // Purchase field reads below resolve through the read ports this scaffold
 // registers; without the import, they depend on module load order.
 import "~/server/domains/purchase/repo/purchase";
+import { projectScaffold } from "~/server/domains/project/repo/lookup";
 import { loadProjectDateWindows } from "~/server/domains/project/repo/subtree";
 import { loadPurchaseSpending } from "~/server/domains/purchase/repo/purchase-spending";
-import { shipmentScaffold } from "~/server/domains/shipment/repo/entity-repository";
 import { readTasksByIds } from "~/server/domains/task/repo/crud";
 import { effectiveTaskDueDateSql } from "~/server/domains/task/repo/helpers";
 import { taskScaffold } from "~/server/domains/task/repo/lookup";

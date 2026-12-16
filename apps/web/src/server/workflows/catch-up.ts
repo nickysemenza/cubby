@@ -4,6 +4,7 @@ import { createLogger } from "@cubby/worker-tracing";
 import { and, asc, eq, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
 
+import { convergeShipmentsPage } from "~/domains/shipment/server/repo/evidence";
 import {
   getPurchaseImportRunAgentNamespace,
   isCloudflareRuntime,
@@ -31,7 +32,6 @@ import {
 import { retireSettledCoordinators } from "~/server/domains/purchase-import/repo/run-retirement";
 import { dirtyUnsettledEmailsForLinkedShipmentsPage } from "~/server/domains/purchase-money/repo/fulfillment-graph";
 import { expireBrowserEvidenceApprovals } from "~/server/domains/retailer-capture/repo/browser-evidence";
-import { convergeShipmentsPage } from "~/server/domains/shipment/repo/evidence";
 import { relinkUnlinkedShopOrdersPage } from "~/server/domains/shop/operations/order-intake";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,

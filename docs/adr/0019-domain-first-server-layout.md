@@ -11,6 +11,17 @@ domains between `src/app/` and `src/features/` under different names.
 
 ## Decision
 
+Shipment uses `apps/web/src/domains/shipment/` as the first domain with
+colocated client and server code. Its lazy plugin and renderers live in
+`ui/`, its operations, services and repositories in `server/`, and its
+browser-safe labels and operation contracts at the domain root. The same
+import rules apply to both layouts. Shared wire schemas stay in
+`packages/schemas`. The generator discovers `*.contract.ts` files directly
+in `src/contracts/` and `src/domains/<name>/` and builds the full catalog for
+tests and MCP inspection. Runtime handlers and plugins still load on demand.
+
+The remaining domains use the following layout.
+
 - **Domains.** `apps/web/src/server/domains/<entity>/` holds one manifest
   entity, named exactly by its kebab-case manifest name. Child rows live with
   their parent (meal preparations in `meal`, recipe sections in `recipe`, unit
@@ -108,8 +119,7 @@ domains between `src/app/` and `src/features/` under different names.
 - **Naming and shape guards.** Under `apps/web/{src,tests,generator}`, TS/TSX
   files and all folders are kebab-case,
   except TanStack route files (their `$param` names are URL contract). No
-  `index.ts` re-export barrels under `apps/web/src` apart from the
-  operation-contract registry `contracts/index.ts` (`cubby/no-domain-barrel`). Naming and responsibility placement remain review
+  `index.ts` re-export barrels under `apps/web/src` (`cubby/no-domain-barrel`). Naming and responsibility placement remain review
   concerns. The cross-repository simplification retires source-layout tests and
   file-count ceilings: coherent ownership and deleted duplication matter more
   than mechanically splitting files or folders to meet a number.

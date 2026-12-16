@@ -4,6 +4,7 @@ import type {
 } from "@cubby/schemas/message-intake";
 import { sha256Hex } from "@cubby/shared/sha256";
 
+import { canonical } from "~/domains/shipment/server/repo/evidence-intake";
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import {
@@ -28,7 +29,6 @@ import {
   recordSmsShipment,
   smsShipmentEvidence,
 } from "~/server/domains/message-intake/service/shipment-handler";
-import { canonical } from "~/server/domains/shipment/repo/evidence-intake";
 
 export type MessageIntakeMember = { userId: string; ledgerPartyId: string };
 

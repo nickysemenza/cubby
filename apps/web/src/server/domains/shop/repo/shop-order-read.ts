@@ -9,6 +9,7 @@ import {
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { loadShopOrderEffectiveDeliveryStatuses } from "~/domains/shipment/server/repo/delivery-state";
 import {
   shopOrderRepositoryReadSchema,
   shopOrderSchemaBindings,
@@ -31,7 +32,6 @@ import {
   type ProductPill,
   type ShipmentPill,
 } from "~/server/domains/purchase/repo/purchase-product-pills";
-import { loadShopOrderEffectiveDeliveryStatuses } from "~/server/domains/shipment/repo/delivery-state";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
 import { listScaffold } from "~/server/generic/list/repo/list";

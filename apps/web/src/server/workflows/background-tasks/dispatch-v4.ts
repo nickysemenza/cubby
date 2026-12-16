@@ -138,7 +138,7 @@ const admitRetainedMailClassification = lazyJob(
   "admitRetainedMailClassification",
 );
 const registerShipmentWithParcel = lazyJob(
-  () => import("~/server/domains/shipment/operations/parcel-sync"),
+  () => import("~/domains/shipment/server/operations/parcel-sync"),
   "registerShipmentWithParcel",
 );
 const syncGoogleCalendars = lazyJob(
@@ -146,11 +146,11 @@ const syncGoogleCalendars = lazyJob(
   "syncGoogleCalendars",
 );
 const runParcelSync = lazyJob(
-  () => import("~/server/domains/shipment/operations/parcel-sync"),
+  () => import("~/domains/shipment/server/operations/parcel-sync"),
   "runParcelSync",
 );
 const pollDueTrackingLinks = lazyJob(
-  () => import("~/server/domains/shipment/operations/tracking-links"),
+  () => import("~/domains/shipment/server/operations/tracking-links"),
   "pollDueTrackingLinks",
 );
 const runDirectShopDiscovery = lazyJob(
