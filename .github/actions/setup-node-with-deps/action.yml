@@ -9,19 +9,12 @@ inputs:
       and restore `wasm` inside its own dependency graph. "false" skips both.
     required: false
     default: "false"
-  generate:
+  install-mode:
     description: >-
-      "false" skips install and postinstall scripts, for jobs that only
-      read existing reports or artifacts.
+      normal runs all install scripts, defer-generation leaves generation to
+      the Nx graph, and ignore-scripts skips all lifecycle scripts.
     required: false
-    default: "true"
-  postinstall-generate:
-    description: >-
-      "false" skips postinstall codegen while still running dependency build
-      scripts (esbuild, ffmpeg-static), for jobs whose next Nx target depends on
-      `cubby-checks:generate`.
-    required: false
-    default: "true"
+    default: normal
   workspace-filter:
     description: "Optional space-separated pnpm workspace filters for a narrower install"
     required: false
@@ -30,7 +23,7 @@ inputs:
 runs:
   using: "composite"
   steps:
-    # The one remote-cache seam (docs/ci.md): the workflow exposes the
+    # The one remote-cache seam (docs/adr/0020-cache-routed-ci.md): the workflow exposes the
     # NX_CACHE_URL/NX_CACHE_TOKEN secrets, and Nx reads them under its own
     # names. A fork PR receives no secrets, so both stay unset and Nx uses
     # only its local cache.
@@ -66,17 +59,19 @@ runs:
         cache: false
 
     # A cold registry install beats restoring and saving a store cache, which
-    # also evicts other entries from the 10 GB Actions cache (docs/ci.md).
+    # also evicts other entries from the 10 GB Actions cache (docs/adr/0020-cache-routed-ci.md).
     - name: Install dependencies
       env:
         WORKSPACE_FILTER: ${{ inputs.workspace-filter }}
-        SKIP_INSTALL_SCRIPTS: ${{ inputs.generate == 'false' && '1' || '' }}
-        CUBBY_SKIP_POSTINSTALL_GENERATE: ${{ (inputs.generate == 'false' || inputs.postinstall-generate == 'false') && '1' || '' }}
+        INSTALL_MODE: ${{ inputs.install-mode }}
       run: |
         install_args=(--frozen-lockfile --prefer-offline)
-        if [[ -n "$SKIP_INSTALL_SCRIPTS" ]]; then
-          install_args+=(--ignore-scripts)
-        fi
+        case "$INSTALL_MODE" in
+          normal) ;;
+          defer-generation) export CUBBY_SKIP_POSTINSTALL_GENERATE=1 ;;
+          ignore-scripts) install_args+=(--ignore-scripts) ;;
+          *) echo "::error::Unknown install mode $INSTALL_MODE"; exit 1 ;;
+        esac
         if [[ -n "$WORKSPACE_FILTER" ]]; then
           read -r -a workspace_filters <<< "$WORKSPACE_FILTER"
           for workspace_filter in "${workspace_filters[@]}"; do

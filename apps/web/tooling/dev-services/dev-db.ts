@@ -1,7 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveDevProfile, DEV_DATABASE_ENV_KEYS } from "./dev-profile.ts";
-import { spawnToExit } from "cubby/tooling/run";
+import { runOrThrow, spawnToExit } from "cubby/tooling/run";
 
 import {
   enableStatementStatistics,
@@ -17,7 +17,7 @@ import { devContainerBackend } from "./dev-container.ts";
  * `pnpm dev` iteration on the shared local PostgreSQL
  * (apps/web/tooling/dev-services/shared-postgres.ts), one `cubby_dev_<id>` database per
  * checkout. `up` is idempotent; a recreated container starts empty and `ready`
-rebuilds the database.
+ * rebuilds the database.
  */
 let profile = resolveDevProfile(
   path.resolve(import.meta.dirname, "../../../.."),
@@ -70,6 +70,11 @@ function runInWebWorkspace(
 
 /** Each checkout's selected database is created on first use. */
 async function ensureDatabase(reseed = false): Promise<void> {
+  // Prepare the seed runtime before loading any of its application imports.
+  await runOrThrow(process.execPath, ["scripts/ensure.ts", "web"], {
+    cwd: profile.repoRoot,
+    stdio: "inherit",
+  });
   const code = await spawnToExit(
     "node",
     [

@@ -437,26 +437,17 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
     );
   const supervise = Effect.gen(function* () {
     yield* phase(
-      "postgres",
-      step(process.execPath, ["apps/web/tooling/dev-services/dev-db.ts", "up"]),
-    );
-    profile = yield* Effect.promise(() =>
-      resolveOwnedDevProfile(root, selectedEnvironment),
-    );
-    const address = new URL(profile.databaseUrl).host;
-    process.env.CUBBY_DEV_DB_ADDRESS = address;
-    yield* phase("wasm", step(process.execPath, ["scripts/ensure.ts", "wasm"]));
-    yield* phase(
-      "generator",
-      step(process.execPath, ["scripts/ensure.ts", "generate"]),
-    );
-    yield* phase(
       "database",
       step(process.execPath, [
         "apps/web/tooling/dev-services/dev-db.ts",
         "ready",
       ]),
     );
+    profile = yield* Effect.promise(() =>
+      resolveOwnedDevProfile(root, selectedEnvironment),
+    );
+    const address = new URL(profile.databaseUrl).host;
+    process.env.CUBBY_DEV_DB_ADDRESS = address;
     if (preview) yield* phase("build", build);
     for (let attempt = 0; yield* launch(attempt); attempt++) {
       const port = yield* Effect.promise(() =>

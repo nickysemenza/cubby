@@ -306,13 +306,18 @@ const versionAtCommit = (cwd: string, before: string): string | null => {
 };
 
 async function main(command: string | undefined) {
+  if (command === "generated-outputs") {
+    console.log(`hash=${hashAppleGeneratedArtifacts(process.cwd())}`);
+    console.log(["paths<<EOF", ...APPLE_GENERATED_DIRS, "EOF"].join("\n"));
+    return;
+  }
   if (command === "hash-generated") {
     console.log(hashAppleGeneratedArtifacts(process.cwd()));
     return;
   }
   if (command !== "plan" && command !== "guard")
     throw new Error(
-      "usage: node apps/apple/tooling/apple-release.ts plan|guard|hash-generated",
+      "usage: node apps/apple/tooling/apple-release.ts plan|guard|hash-generated|generated-outputs",
     );
   const local = !process.env.GITHUB_ACTIONS;
   const github = restGitHub(

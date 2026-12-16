@@ -129,10 +129,12 @@ async function prepareSentrySourcemaps(): Promise<void> {
 
 async function buildCloudflare() {
   if (
-    process.env.NX_TASK_TARGET_PROJECT === undefined ||
-    process.env.CI !== "true"
-  )
-    run(process.execPath, ["../../scripts/ensure.ts", "wasm"]);
+    process.env.NX_TASK_TARGET_PROJECT === undefined &&
+    process.env.CUBBY_VITE_ENSURED === undefined
+  ) {
+    run(process.execPath, ["../../scripts/ensure.ts", "web"]);
+    process.env.CUBBY_VITE_ENSURED = "1";
+  }
   rmSync(path.join(webRoot, ".cloudflare/output"), {
     recursive: true,
     force: true,
