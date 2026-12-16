@@ -1,7 +1,7 @@
 {
   "$schema": "../../node_modules/nx/schemas/project-schema.json",
   "name": "@cubby/web",
-  "implicitDependencies": ["recipebridge"],
+  "implicitDependencies": ["cubby-rust"],
   "namedInputs": {
     // Runtime identity comes from gate; web-only settings and artifacts add
     // the inputs the browser/database/Worker lanes actually consume.

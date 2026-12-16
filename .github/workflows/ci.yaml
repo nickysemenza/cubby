@@ -82,13 +82,8 @@ jobs:
               - 'packages/schemas/src/values/browser-capture.ts'
               - 'packages/schemas/src/values/sha256.ts'
             rust:
-              - 'crates/recipebridge/**'
-              - 'crates/cubby-media/**'
+              - 'crates/**'
               - 'apps/web/src/domains/purchase-import/server/service/gmail/fixtures/synthetic-photographic-receipt.jpg'
-              - 'crates/cubby-html/**'
-              - 'crates/cubby-capture/**'
-              - 'crates/cookbook-wasm/**'
-              - 'crates/cubby-ffi/**'
               - 'Cargo.{toml,lock}'
               - 'rust-toolchain.toml'
               - '.cargo/**'
@@ -327,12 +322,11 @@ jobs:
         with:
           workspaces: ". -> target"
           # Root workspace profiles are not part of rust-cache's member manifest hash.
-          # Retire immutable empty entries saved when Nx replayed the Rust targets.
+          # Retire immutable empty entries saved when Nx replayed Rust checks.
           prefix-key: rust-gate-v3
           key: ${{ hashFiles('Cargo.toml') }}
           cache-on-failure: false
-      # One crate at a time: they share the workspace target directory.
-      - run: pnpm exec nx run-many -t rust --parallel=1 --outputStyle=stream
+      - run: pnpm exec nx run cubby-rust:rust --outputStyle=stream
 
   # PRs run package tests on macOS. Manual CI also compiles the iOS app,
   # extensions and test targets on the same runner.
