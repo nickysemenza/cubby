@@ -10,7 +10,6 @@ import { plainDateDaysBetween } from "~/lib/household-date";
 
 import { bucketKeyForDate, type TimeSpine } from "../spine";
 import {
-  averageNumbers,
   paletteTokenAt,
   round2,
   type PlotSourceContext,
@@ -74,14 +73,24 @@ function extractDailyValue(
 function projectToSpine(
   states: readonly CoachingDailyStateOut[],
   metric: CoachingMetricId,
+  dateFrom: string,
+  dateTo: string,
   spine: TimeSpine,
   granularity: PlotSourceContext["granularity"],
-): { values: (number | null)[]; sampleCount: number } {
+): {
+  values: (number | null)[];
+  sampleCount: number;
+  periodMean: number | null;
+} {
   const sums = Array<number>(spine.buckets.length).fill(0);
   const counts = Array<number>(spine.buckets.length).fill(0);
   let sampleCount = 0;
+  let totalRawSum = 0;
 
   for (const state of states) {
+    // Strictly clamp to the requested window so the 7-day minimum coaching
+    // replay never leaks earlier days into the first week/month bucket.
+    if (state.date < dateFrom || state.date > dateTo) continue;
     const val = extractDailyValue(metric, state);
     if (val === null || !Number.isFinite(val)) continue;
     const key = bucketKeyForDate(state.date, granularity);
@@ -89,6 +98,7 @@ function projectToSpine(
     if (idx === undefined) continue;
     sums[idx] = (sums[idx] ?? 0) + val;
     counts[idx] = (counts[idx] ?? 0) + 1;
+    totalRawSum += val;
     sampleCount += 1;
   }
 
@@ -97,7 +107,11 @@ function projectToSpine(
     return c > 0 ? round2(sum / c) : null;
   });
 
-  return { values, sampleCount };
+  return {
+    values,
+    sampleCount,
+    periodMean: sampleCount > 0 ? round2(totalRawSum / sampleCount) : null,
+  };
 }
 
 export async function runCoachingPlotSource(
@@ -127,6 +141,8 @@ export async function runCoachingPlotSource(
   const currentProjected = projectToSpine(
     overview.series,
     metric,
+    ctx.dateFrom,
+    ctx.dateTo,
     ctx.spine,
     ctx.granularity,
   );
@@ -156,6 +172,8 @@ export async function runCoachingPlotSource(
     const prevProjected = projectToSpine(
       compareOverview.series,
       metric,
+      ctx.compareRange.dateFrom,
+      ctx.compareRange.dateTo,
       ctx.compareSpine,
       ctx.granularity,
     );
@@ -164,7 +182,7 @@ export async function runCoachingPlotSource(
         ? (prevProjected.values[i] ?? null)
         : null,
     );
-    compareTotal = averageNumbers(prevProjected.values);
+    compareTotal = prevProjected.periodMean;
   }
 
   const series: PlotSeriesOut = {
@@ -183,7 +201,7 @@ export async function runCoachingPlotSource(
     isRemainder: false,
     values: currentProjected.values,
     compareValues,
-    total: averageNumbers(currentProjected.values),
+    total: currentProjected.periodMean,
     compareTotal,
     count: currentProjected.sampleCount,
     drillFilter: null,

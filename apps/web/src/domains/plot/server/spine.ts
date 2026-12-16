@@ -68,12 +68,16 @@ export interface TimeSpine {
   buckets: PlotBucket[];
   indexByKey: Map<string, number>;
   truncated: boolean;
+  /** Effective inclusive query bounds matching the returned buckets. */
+  effectiveDateFrom: string;
+  effectiveDateTo: string;
 }
 
 /**
  * Single canonical household-timezone bucket spine replacing duplicate date
  * bucketing loops across domains. Marks the active incomplete bucket with
- * `isPartial: true`.
+ * `isPartial: true`. When a range exceeds `MAX_BUCKETS[granularity]`, keeps
+ * the latest buckets and returns clamped `effectiveDateFrom`/`effectiveDateTo`.
  */
 export function buildTimeSpine(
   dateFrom: string,
@@ -82,19 +86,19 @@ export function buildTimeSpine(
   today = householdLocalDate(),
 ): TimeSpine {
   const max = MAX_BUCKETS[granularity];
-  const multiYear = dateFrom.slice(0, 4) !== dateTo.slice(0, 4);
-  const buckets: PlotBucket[] = [];
-  const indexByKey = new Map<string, number>();
+  const allBuckets: PlotBucket[] = [];
   let truncated = false;
 
   if (granularity === "day") {
-    for (let day = dateFrom; day <= dateTo; day = shiftPlainDate(day, 1)) {
-      if (buckets.length >= max) {
-        truncated = true;
-        break;
-      }
-      indexByKey.set(day, buckets.length);
-      buckets.push({
+    const totalDays = plainDateDaysBetween(dateFrom, dateTo) + 1;
+    let startDay = dateFrom;
+    if (totalDays > max) {
+      truncated = true;
+      startDay = shiftPlainDate(dateTo, -(max - 1));
+    }
+    const multiYear = startDay.slice(0, 4) !== dateTo.slice(0, 4);
+    for (let day = startDay; day <= dateTo; day = shiftPlainDate(day, 1)) {
+      allBuckets.push({
         key: day,
         label: formatBucketLabel(day, "day", multiYear),
         start: day,
@@ -105,70 +109,135 @@ export function buildTimeSpine(
   } else if (granularity === "week") {
     const firstWeek = weekStartPlainDate(dateFrom);
     const lastWeek = weekStartPlainDate(dateTo);
-    for (let w = firstWeek; w <= lastWeek; w = shiftPlainDate(w, 7)) {
-      if (buckets.length >= max) {
-        truncated = true;
-        break;
-      }
+    const totalWeeks =
+      Math.floor(plainDateDaysBetween(firstWeek, lastWeek) / 7) + 1;
+    let startWeek = firstWeek;
+    if (totalWeeks > max) {
+      truncated = true;
+      startWeek = shiftPlainDate(lastWeek, -(max - 1) * 7);
+    }
+    const multiYear = startWeek.slice(0, 4) !== dateTo.slice(0, 4);
+    for (let w = startWeek; w <= lastWeek; w = shiftPlainDate(w, 7)) {
       const end = shiftPlainDate(w, 6);
-      indexByKey.set(w, buckets.length);
-      buckets.push({
+      allBuckets.push({
         key: w,
         label: formatBucketLabel(w, "week", multiYear),
         start: w,
         end,
-        isPartial: w <= today && today < end,
+        isPartial: w <= today && today <= end,
       });
     }
   } else {
     const firstMonth = dateFrom.slice(0, 7);
     const lastMonth = dateTo.slice(0, 7);
-    for (let m = firstMonth; m <= lastMonth; m = shiftMonthKey(m, 1)) {
-      if (buckets.length >= max) {
-        truncated = true;
-        break;
-      }
+    const [fy, fm] = firstMonth.split("-").map(Number);
+    const [ly, lm] = lastMonth.split("-").map(Number);
+    const totalMonths = ly! * 12 + lm! - (fy! * 12 + fm!) + 1;
+    let startMonth = firstMonth;
+    if (totalMonths > max) {
+      truncated = true;
+      startMonth = shiftMonthKey(lastMonth, -(max - 1));
+    }
+    const multiYear = startMonth.slice(0, 4) !== lastMonth.slice(0, 4);
+    for (let m = startMonth; m <= lastMonth; m = shiftMonthKey(m, 1)) {
       const start = `${m}-01`;
       const end = monthEndPlainDate(m);
-      indexByKey.set(m, buckets.length);
-      buckets.push({
+      allBuckets.push({
         key: m,
         label: formatBucketLabel(m, "month", multiYear),
         start,
         end,
-        isPartial: start <= today && today < end,
+        isPartial: start <= today && today <= end,
       });
     }
   }
 
-  return { buckets, indexByKey, truncated };
+  const indexByKey = new Map<string, number>();
+  for (let i = 0; i < allBuckets.length; i++) {
+    indexByKey.set(allBuckets[i]!.key, i);
+  }
+
+  const firstStart = allBuckets[0]?.start ?? dateFrom;
+  const lastEnd = allBuckets.at(-1)?.end ?? dateTo;
+  const effectiveDateFrom = firstStart > dateFrom ? firstStart : dateFrom;
+  const effectiveDateTo = lastEnd < dateTo ? lastEnd : dateTo;
+
+  return {
+    buckets: allBuckets,
+    indexByKey,
+    truncated,
+    effectiveDateFrom,
+    effectiveDateTo,
+  };
 }
 
-/** Compute the comparison window for `previous_period` or `prior_year`. */
+function shiftPlainDateByMonths(
+  plain: string,
+  deltaMonths: number,
+  preserveMonthEnd: boolean,
+): string {
+  const monthKey = plain.slice(0, 7);
+  const targetMonth = shiftMonthKey(monthKey, deltaMonths);
+  const targetMonthEnd = monthEndPlainDate(targetMonth);
+  if (preserveMonthEnd && plain === monthEndPlainDate(monthKey)) {
+    return targetMonthEnd;
+  }
+  const day = Number(plain.slice(8, 10));
+  const maxDay = Number(targetMonthEnd.slice(8, 10));
+  const clamped = Math.min(day, maxDay);
+  return `${targetMonth}-${String(clamped).padStart(2, "0")}`;
+}
+
+/**
+ * Compute a bucket-aligned comparison window for `previous_period` or
+ * `prior_year` so compare buckets align 1:1 with the current spine.
+ */
 export function computeCompareRange(
   dateFrom: string,
   dateTo: string,
   compare: PlotCompareMode,
+  granularity: PlotGranularity = "day",
 ): { dateFrom: string; dateTo: string } | null {
   if (compare === "none") return null;
+
   if (compare === "previous_period") {
+    if (granularity === "month") {
+      const [fy, fm] = dateFrom.slice(0, 7).split("-").map(Number);
+      const [ty, tm] = dateTo.slice(0, 7).split("-").map(Number);
+      const monthSpan = ty! * 12 + tm! - (fy! * 12 + fm!) + 1;
+      return {
+        dateFrom: shiftPlainDateByMonths(dateFrom, -monthSpan, false),
+        dateTo: shiftPlainDateByMonths(dateTo, -monthSpan, true),
+      };
+    }
+    if (granularity === "week") {
+      const firstWeek = weekStartPlainDate(dateFrom);
+      const lastWeek = weekStartPlainDate(dateTo);
+      const weekSpan =
+        Math.floor(plainDateDaysBetween(firstWeek, lastWeek) / 7) + 1;
+      const shiftDays = weekSpan * 7;
+      return {
+        dateFrom: shiftPlainDate(dateFrom, -shiftDays),
+        dateTo: shiftPlainDate(dateTo, -shiftDays),
+      };
+    }
     const spanDays = plainDateDaysBetween(dateFrom, dateTo) + 1;
     return {
       dateFrom: shiftPlainDate(dateFrom, -spanDays),
       dateTo: shiftPlainDate(dateFrom, -1),
     };
   }
-  // prior_year: shift calendar year by -1, clamping Feb 29 -> Feb 28
-  const shiftYear = (plain: string) => {
-    const [y, m, d] = plain.split("-").map(Number);
-    const prevY = y! - 1;
-    const prevMonth = `${String(prevY).padStart(4, "0")}-${String(m!).padStart(2, "0")}`;
-    const maxDay = Number(monthEndPlainDate(prevMonth).slice(8, 10));
-    const clampedD = Math.min(d!, maxDay);
-    return `${prevMonth}-${String(clampedD).padStart(2, "0")}`;
-  };
+
+  // prior_year: for week granularity shift by 52 whole ISO weeks (364 days)
+  // so Monday-Sunday buckets stay 1:1; for month/day shift by -12 months.
+  if (granularity === "week") {
+    return {
+      dateFrom: shiftPlainDate(dateFrom, -364),
+      dateTo: shiftPlainDate(dateTo, -364),
+    };
+  }
   return {
-    dateFrom: shiftYear(dateFrom),
-    dateTo: shiftYear(dateTo),
+    dateFrom: shiftPlainDateByMonths(dateFrom, -12, false),
+    dateTo: shiftPlainDateByMonths(dateTo, -12, true),
   };
 }

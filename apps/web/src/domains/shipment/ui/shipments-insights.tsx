@@ -35,7 +35,7 @@ export function ShipmentsInsights() {
       dateFrom,
       dateTo,
       granularity: activeWindow.granularity,
-      compare: "previous_period",
+      compare: "none",
       series: [{ metric: "shipments_count", groupBy: "carrier", topN: 7 }],
     }),
   );
@@ -48,7 +48,6 @@ export function ShipmentsInsights() {
       compare: "none",
       series: [
         { metric: "shipments_transit_p50_hours", groupBy: "carrier", topN: 6 },
-        { metric: "shipments_transit_p90_hours", groupBy: "carrier", topN: 6 },
       ],
     }),
   );
@@ -118,7 +117,7 @@ export function ShipmentsInsights() {
           </div>
           <div className="mt-0.5 font-mono text-xs text-muted-foreground tabular-nums">
             {topCarrier
-              ? `${formatPlotValue(topCarrier.total, "count")} deliveries`
+              ? `${formatPlotValue(topCarrier.total, "count")} shipments`
               : ""}
           </div>
         </SunroomSheet>
@@ -129,9 +128,10 @@ export function ShipmentsInsights() {
           <div className="mt-1 font-mono text-2xl font-semibold text-foreground-strong tabular-nums">
             {transitQuery.data
               ? formatPlotValue(
-                  transitQuery.data.series
-                    .filter((s) => s.metric === "shipments_transit_p50_hours")
-                    .reduce((sum, s) => sum + (s.count ?? 0), 0),
+                  transitQuery.data.series.reduce(
+                    (sum, s) => sum + (s.count ?? 0),
+                    0,
+                  ),
                   "count",
                 )
               : "—"}
@@ -143,7 +143,14 @@ export function ShipmentsInsights() {
       </div>
 
       {/* Volume stacked by carrier */}
-      {volumeQuery.isLoading && !volumeQuery.data ? (
+      {volumeQuery.error ? (
+        <SunroomSheet className="border-destructive/40 p-4 text-sm text-destructive">
+          Could not load shipment volume:{" "}
+          {volumeQuery.error instanceof Error
+            ? volumeQuery.error.message
+            : "Unknown error"}
+        </SunroomSheet>
+      ) : volumeQuery.isLoading && !volumeQuery.data ? (
         <Skeleton className="rounded-card h-[340px] w-full" />
       ) : volumeQuery.data ? (
         <div className="grid gap-4 lg:grid-cols-3">
@@ -162,7 +169,7 @@ export function ShipmentsInsights() {
               data={volumeQuery.data}
               layout="donut"
               title="Carrier share"
-              subtitle="Share of deliveries across the window"
+              subtitle="Share of shipments across the window"
               height={320}
               csvFilename={`cubby-shipments-share-${dateFrom}-${dateTo}.csv`}
             />
@@ -170,17 +177,19 @@ export function ShipmentsInsights() {
         </div>
       ) : null}
 
-      {/* Evidence-backed transit times (p50 & p90) */}
-      {transitQuery.isLoading && !transitQuery.data ? (
+      {/* Evidence-backed transit times (p50) */}
+      {transitQuery.error ? (
+        <SunroomSheet className="border-destructive/40 p-4 text-sm text-destructive">
+          Could not load carrier transit times:{" "}
+          {transitQuery.error instanceof Error
+            ? transitQuery.error.message
+            : "Unknown error"}
+        </SunroomSheet>
+      ) : transitQuery.isLoading && !transitQuery.data ? (
         <Skeleton className="rounded-card h-[280px] w-full" />
       ) : transitQuery.data ? (
         <PlotCanvas
-          data={{
-            ...transitQuery.data,
-            series: transitQuery.data.series.filter(
-              (s) => s.metric === "shipments_transit_p50_hours",
-            ),
-          }}
+          data={transitQuery.data}
           layout="overlay"
           title="Median carrier transit time (p50 hours)"
           subtitle="Evidence-backed carrier possession to verified delivery only (estimates excluded)"

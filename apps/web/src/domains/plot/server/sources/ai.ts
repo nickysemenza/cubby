@@ -6,7 +6,6 @@ import { summarizeAiUsage } from "~/server/ai/repo/ai-usage";
 import { bucketKeyForDate } from "../spine";
 import {
   paletteTokenAt,
-  round2,
   type PlotSourceContext,
   type PlotSourceResult,
 } from "../types";
@@ -148,9 +147,10 @@ export async function runAiPlotSource(
   }));
 
   if (remainder.length > 0) {
-    const otherVals = Array.from({ length: bucketCount }, (_, i) =>
-      formatVal(remainder.reduce((sum, g) => sum + (g.values[i] ?? 0), 0)),
+    const rawOtherVals = Array.from({ length: bucketCount }, (_, i) =>
+      remainder.reduce((sum, g) => sum + (g.values[i] ?? 0), 0),
     );
+    const otherVals = rawOtherVals.map(formatVal);
     out.push({
       id: `${ctx.requestId}:__other__`,
       requestId: ctx.requestId,
@@ -167,7 +167,7 @@ export async function runAiPlotSource(
       isRemainder: true,
       values: otherVals,
       compareValues: null,
-      total: round2(otherVals.reduce((s, v) => s + v, 0)),
+      total: formatVal(rawOtherVals.reduce((s, v) => s + v, 0)),
       compareTotal: null,
       count: remainder.reduce((s, g) => s + g.calls, 0),
       drillFilter: null,

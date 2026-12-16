@@ -6,6 +6,6 @@ import { createFileRoute, redirect } from "@tanstack/react-router";
  */
 export const Route = createFileRoute("/_authenticated/finance/insights")({
   beforeLoad: () => {
-    throw redirect({ to: "/finance/spending" });
+    throw redirect({ to: "/finance/spending", search: { tab: "anomalies" } });
   },
 });

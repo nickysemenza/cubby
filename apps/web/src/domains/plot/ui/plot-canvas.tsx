@@ -8,6 +8,7 @@ import { useId, useMemo, useState } from "react";
 
 import {
   echartsDecal,
+  escapeTooltipHtml,
   orchardAxisStyle,
   orchardTooltipOption,
   useChartTokens,
@@ -81,7 +82,7 @@ function buildTooltipFormatter(
       value?: number | { value?: number | null } | null;
       color?: string;
     }>;
-    const header = items[0]?.axisValueLabel ?? "";
+    const header = escapeTooltipHtml(items[0]?.axisValueLabel ?? "");
     const lines = items
       .map((item) => {
         const v =
@@ -89,12 +90,15 @@ function buildTooltipFormatter(
             ? item.value.value
             : item.value;
         if (v === null || v === undefined || !Number.isFinite(v)) return null;
+        const swatchColor = escapeTooltipHtml(
+          typeof item.color === "string" ? item.color : tokens.mutedForeground,
+        );
         return `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:2px">
           <span style="display:flex;align-items:center;gap:6px">
-            <span style="width:8px;height:8px;border-radius:2px;background:${item.color ?? tokens.mutedForeground};display:inline-block"></span>
-            <span>${item.seriesName ?? ""}</span>
+            <span style="width:8px;height:8px;border-radius:2px;background:${swatchColor};display:inline-block"></span>
+            <span>${escapeTooltipHtml(item.seriesName ?? "")}</span>
           </span>
-          <span style="font-family:${tokens.fontMono};font-weight:600">${formatVal(v)}</span>
+          <span style="font-family:${tokens.fontMono};font-weight:600">${escapeTooltipHtml(formatVal(v))}</span>
         </div>`;
       })
       .filter(Boolean)
@@ -130,13 +134,37 @@ function resolveEffectiveLayout(
   requested: PlotLayoutMode,
   series: readonly PlotSeriesOut[],
 ): Exclude<PlotLayoutMode, "auto"> {
-  if (requested !== "auto") return requested;
-  if (series.length === 0) return "overlay";
-  const hasBreakdown = series.some((s) => s.breakdownKey !== null);
-  if (hasBreakdown) return "breakdown";
+  if (series.length === 0) {
+    return requested === "auto" ? "overlay" : requested;
+  }
   const units = new Set(series.map((s) => s.unit));
-  if (series.length >= 3 || units.size > 2) return "lanes";
-  return "overlay";
+  const requests = new Set(series.map((s) => s.requestId));
+  const canStackAsSingleBreakdown = units.size === 1 && requests.size === 1;
+
+  if (requested === "auto") {
+    const hasBreakdown = series.some((s) => s.breakdownKey !== null);
+    if (hasBreakdown && canStackAsSingleBreakdown) return "breakdown";
+    if (
+      units.size > 2 ||
+      series.length >= 3 ||
+      (hasBreakdown && !canStackAsSingleBreakdown)
+    ) {
+      return "lanes";
+    }
+    return "overlay";
+  }
+
+  // Never stack unlike units or independent requests onto one breakdown/donut axis.
+  if ((requested === "breakdown" || requested === "donut") && units.size > 1) {
+    return "lanes";
+  }
+  if (requested === "breakdown" && requests.size > 1) {
+    return "lanes";
+  }
+  if (requested === "overlay" && units.size > 2) {
+    return "lanes";
+  }
+  return requested;
 }
 
 function pearsonCorrelation(
@@ -252,7 +280,7 @@ export function PlotCanvas({
             percent?: number;
           }) => {
             const val = formatPlotValue(params.value ?? 0, primaryUnit);
-            return `<div style="font-weight:600;margin-bottom:2px">${params.name ?? ""}</div><div>${val} (${formatNumber(params.percent ?? 0, 1)}%)</div>`;
+            return `<div style="font-weight:600;margin-bottom:2px">${escapeTooltipHtml(params.name ?? "")}</div><div>${escapeTooltipHtml(val)} (${formatNumber(params.percent ?? 0, 1)}%)</div>`;
           },
         },
         series: [
@@ -319,9 +347,9 @@ export function PlotCanvas({
           trigger: "item",
           formatter: (params: { name?: string; value?: [number, number] }) => {
             const [x, y] = params.value ?? [0, 0];
-            return `<div style="font-weight:600;margin-bottom:4px">${params.name ?? ""}</div>
-              <div>${sX.label}: <b>${formatPlotValue(x, sX.unit)}</b></div>
-              <div>${sY.label}: <b>${formatPlotValue(y, sY.unit)}</b></div>`;
+            return `<div style="font-weight:600;margin-bottom:4px">${escapeTooltipHtml(params.name ?? "")}</div>
+              <div>${escapeTooltipHtml(sX.label)}: <b>${escapeTooltipHtml(formatPlotValue(x, sX.unit))}</b></div>
+              <div>${escapeTooltipHtml(sY.label)}: <b>${escapeTooltipHtml(formatPlotValue(y, sY.unit))}</b></div>`;
           },
         },
         xAxis: {
@@ -367,6 +395,7 @@ export function PlotCanvas({
         );
         const color = tokens.resolveColor(s.colorToken);
         return {
+          id: s.id,
           name: s.label,
           type: "line",
           smooth: 0.18,
@@ -421,6 +450,7 @@ export function PlotCanvas({
 
         if (isTrends) {
           return {
+            id: s.id,
             name,
             type: "line",
             smooth: 0.15,
@@ -439,6 +469,7 @@ export function PlotCanvas({
 
         if (isPercent) {
           return {
+            id: s.id,
             name,
             type: "bar",
             stack: "pct",
@@ -460,6 +491,7 @@ export function PlotCanvas({
 
         // Signed stacking: positive values stack above 0, negative values stack below 0.
         return {
+          id: s.id,
           name,
           type: "bar",
           stack: "total",
@@ -565,6 +597,7 @@ export function PlotCanvas({
       eSeries.push(
         useBar
           ? {
+              id: s.id,
               name: s.label,
               type: "bar",
               yAxisIndex,
@@ -581,6 +614,7 @@ export function PlotCanvas({
               })),
             }
           : {
+              id: s.id,
               name: s.label,
               type: "line",
               yAxisIndex,
@@ -600,6 +634,7 @@ export function PlotCanvas({
 
       if (s.compareValues) {
         eSeries.push({
+          id: `${s.id}__compare`,
           name: `${s.label} (${data.compare === "prior_year" ? "prior yr" : "prior"})`,
           type: "line",
           yAxisIndex,
@@ -618,6 +653,8 @@ export function PlotCanvas({
       }
     }
 
+    const seriesById = new Map(data.series.map((s) => [s.id, s]));
+
     return {
       animationDuration: 240,
       grid: chartGrid({
@@ -632,31 +669,35 @@ export function PlotCanvas({
         formatter: (raw: unknown) => {
           const items = (Array.isArray(raw) ? raw : [raw]) as Array<{
             axisValueLabel?: string;
+            seriesId?: string;
             seriesName?: string;
             value?: number | { value?: number | null } | null;
             color?: string;
             seriesIndex?: number;
           }>;
-          const header = items[0]?.axisValueLabel ?? "";
+          const header = escapeTooltipHtml(items[0]?.axisValueLabel ?? "");
           const lines = items
             .map((item) => {
               const v =
                 typeof item.value === "object" && item.value !== null
                   ? item.value.value
                   : item.value;
-              if (v === null || v === undefined) return null;
-              const matchSeries = data.series.find(
-                (s) =>
-                  s.label === item.seriesName ||
-                  item.seriesName?.startsWith(`${s.label} (`),
-              );
+              if (v === null || v === undefined || !Number.isFinite(v))
+                return null;
+              const baseId = item.seriesId?.replace(/__compare$/, "");
+              const matchSeries = baseId ? seriesById.get(baseId) : undefined;
               const unit = matchSeries?.unit ?? primaryUnit;
+              const swatchColor = escapeTooltipHtml(
+                typeof item.color === "string"
+                  ? item.color
+                  : tokens.mutedForeground,
+              );
               return `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:2px">
                 <span style="display:flex;align-items:center;gap:6px">
-                  <span style="width:8px;height:8px;border-radius:2px;background:${item.color ?? tokens.mutedForeground};display:inline-block"></span>
-                  <span>${item.seriesName ?? ""}</span>
+                  <span style="width:8px;height:8px;border-radius:2px;background:${swatchColor};display:inline-block"></span>
+                  <span>${escapeTooltipHtml(item.seriesName ?? "")}</span>
                 </span>
-                <span style="font-family:${tokens.fontMono};font-weight:600">${formatPlotValue(v, unit)}</span>
+                <span style="font-family:${tokens.fontMono};font-weight:600">${escapeTooltipHtml(formatPlotValue(v, unit))}</span>
               </div>`;
             })
             .filter(Boolean)
@@ -679,20 +720,120 @@ export function PlotCanvas({
     tokens,
   ]);
 
+  const laneOptions = useMemo<EChartsCoreOption[]>(() => {
+    if (effectiveLayout !== "lanes") return [];
+    const labels = data.buckets.map((b) =>
+      b.isPartial ? `${b.label} *` : b.label,
+    );
+    const axis = chartAxisBase(tokens);
+    return data.series.map((s, idx) => {
+      const color = tokens.resolveColor(s.colorToken);
+      const isLast = idx === data.series.length - 1;
+      const useBar =
+        s.unit === "currency_cents" ||
+        s.unit === "count" ||
+        s.unit === "steps" ||
+        s.unit === "hours" ||
+        s.unit === "minutes" ||
+        s.unit === "usd";
+      return {
+        animationDuration: 220,
+        grid: chartGrid({
+          left: 56,
+          right: 16,
+          top: 10,
+          bottom: isLast ? 24 : 8,
+        }),
+        tooltip: {
+          ...chartTooltip(tokens),
+          trigger: "axis",
+          formatter: buildTooltipFormatter(tokens, (v) =>
+            formatPlotValue(v, s.unit),
+          ),
+        },
+        xAxis: {
+          ...axis.xAxis,
+          type: "category",
+          data: labels,
+          axisLabel: {
+            ...axis.xAxis.axisLabel,
+            show: isLast,
+          },
+        },
+        yAxis: {
+          ...axis.yAxis,
+          type: "value",
+          splitNumber: 3,
+          axisLabel: {
+            ...axis.yAxis.axisLabel,
+            formatter: (v: number) => formatPlotAxisTick(v, s.unit),
+          },
+        },
+        series: [
+          useBar
+            ? {
+                id: s.id,
+                name: s.label,
+                type: "bar",
+                barMaxWidth: 28,
+                itemStyle: { color, borderRadius: [2, 2, 0, 0] },
+                data: s.values,
+              }
+            : {
+                id: s.id,
+                name: s.label,
+                type: "line",
+                smooth: 0.18,
+                showSymbol: false,
+                connectNulls: false,
+                lineStyle: { color, width: 2 },
+                itemStyle: { color },
+                areaStyle: { color, opacity: 0.1 },
+                data: s.values,
+              },
+          ...(s.compareValues
+            ? [
+                {
+                  id: `${s.id}__compare`,
+                  name: `${s.label} (${data.compare === "prior_year" ? "prior yr" : "prior"})`,
+                  type: "line",
+                  smooth: 0.18,
+                  showSymbol: false,
+                  lineStyle: {
+                    color,
+                    width: 1.5,
+                    type: "dashed",
+                    opacity: 0.6,
+                  },
+                  data: s.compareValues,
+                },
+              ]
+            : []),
+        ],
+      };
+    });
+  }, [data.buckets, data.compare, data.series, effectiveLayout, tokens]);
+
   const handleMainClick = (event: EChartClickEvent) => {
     if (!onSeriesClick) return;
     if (effectiveLayout === "donut") {
-      const target = data.series.find(
-        (s) => (s.emoji ? `${s.emoji} ${s.label}` : s.label) === event.name,
-      );
+      const sliceSeriesId =
+        typeof event.data === "object" &&
+        event.data !== null &&
+        "seriesId" in event.data &&
+        typeof (event.data as { seriesId?: unknown }).seriesId === "string"
+          ? (event.data as { seriesId: string }).seriesId
+          : null;
+      const target = sliceSeriesId
+        ? data.series.find((s) => s.id === sliceSeriesId)
+        : undefined;
       if (target) onSeriesClick({ series: target, bucketIndex: null });
       return;
     }
-    const target = data.series.find(
-      (s) =>
-        s.label === event.seriesName ||
-        (s.emoji ? `${s.emoji} ${s.label}` : s.label) === event.seriesName,
-    );
+    const baseSeriesId = event.seriesId?.replace(/__compare$/, "");
+    const target = baseSeriesId
+      ? data.series.find((s) => s.id === baseSeriesId)
+      : undefined;
     if (target) {
       onSeriesClick({
         series: target,
@@ -717,10 +858,6 @@ export function PlotCanvas({
 
   // Synced Timeline Lanes layout (Concept C): one aligned ECharts lane per series, connected via `echarts.connect`.
   if (effectiveLayout === "lanes") {
-    const labels = data.buckets.map((b) =>
-      b.isPartial ? `${b.label} *` : b.label,
-    );
-    const axis = chartAxisBase(tokens);
     return (
       <Stack gap="sm">
         <Row justify="between" align="center" className="flex-wrap gap-2">
@@ -758,88 +895,9 @@ export function PlotCanvas({
         ) : (
           <Stack gap="xs">
             {data.series.map((s, idx) => {
-              const color = tokens.resolveColor(s.colorToken);
               const isLast = idx === data.series.length - 1;
               const delta = formatPlotDelta(s.total, s.compareTotal, s.unit);
-              const useBar =
-                s.unit === "currency_cents" ||
-                s.unit === "count" ||
-                s.unit === "steps" ||
-                s.unit === "hours" ||
-                s.unit === "minutes" ||
-                s.unit === "usd";
-              const laneOption: EChartsCoreOption = {
-                animationDuration: 220,
-                grid: chartGrid({
-                  left: 56,
-                  right: 16,
-                  top: 10,
-                  bottom: isLast ? 24 : 8,
-                }),
-                tooltip: {
-                  ...chartTooltip(tokens),
-                  trigger: "axis",
-                  formatter: buildTooltipFormatter(tokens, (v) =>
-                    formatPlotValue(v, s.unit),
-                  ),
-                },
-                xAxis: {
-                  ...axis.xAxis,
-                  type: "category",
-                  data: labels,
-                  axisLabel: {
-                    ...axis.xAxis.axisLabel,
-                    show: isLast,
-                  },
-                },
-                yAxis: {
-                  ...axis.yAxis,
-                  type: "value",
-                  splitNumber: 3,
-                  axisLabel: {
-                    ...axis.yAxis.axisLabel,
-                    formatter: (v: number) => formatPlotAxisTick(v, s.unit),
-                  },
-                },
-                series: [
-                  useBar
-                    ? {
-                        name: s.label,
-                        type: "bar",
-                        barMaxWidth: 28,
-                        itemStyle: { color, borderRadius: [2, 2, 0, 0] },
-                        data: s.values,
-                      }
-                    : {
-                        name: s.label,
-                        type: "line",
-                        smooth: 0.18,
-                        showSymbol: false,
-                        connectNulls: false,
-                        lineStyle: { color, width: 2 },
-                        itemStyle: { color },
-                        areaStyle: { color, opacity: 0.1 },
-                        data: s.values,
-                      },
-                  ...(s.compareValues
-                    ? [
-                        {
-                          name: `${s.label} (prior)`,
-                          type: "line",
-                          smooth: 0.18,
-                          showSymbol: false,
-                          lineStyle: {
-                            color,
-                            width: 1.5,
-                            type: "dashed",
-                            opacity: 0.6,
-                          },
-                          data: s.compareValues,
-                        },
-                      ]
-                    : []),
-                ],
-              };
+              const laneOption = laneOptions[idx]!;
 
               return (
                 <SunroomSheet key={s.id} className="px-4 py-3">
@@ -913,9 +971,21 @@ export function PlotCanvas({
               {
                 id: "amount",
                 label: primaryUnit === "currency_cents" ? "$" : "#",
+                ariaLabel:
+                  primaryUnit === "currency_cents"
+                    ? "Show dollar amounts"
+                    : "Show raw values",
               },
-              { id: "percent", label: "%" },
-              { id: "trends", label: "Trends" },
+              {
+                id: "percent",
+                label: "%",
+                ariaLabel: "Show percent share",
+              },
+              {
+                id: "trends",
+                label: "Trends",
+                ariaLabel: "Show trend lines",
+              },
             ] as const
           ).map((mode) => (
             <button
@@ -923,6 +993,7 @@ export function PlotCanvas({
               type="button"
               onClick={() => setBreakdownMode(mode.id)}
               aria-pressed={breakdownMode === mode.id}
+              aria-label={mode.ariaLabel}
               className={cn(
                 "rounded-[5px] px-2 py-0.5 font-medium transition-colors",
                 breakdownMode === mode.id
@@ -955,27 +1026,37 @@ export function PlotCanvas({
 
   const legend = (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-2 text-xs text-muted-foreground">
-      {data.series.map((s) => (
-        <button
-          key={s.id}
-          type="button"
-          onClick={
-            onSeriesClick
-              ? () => onSeriesClick({ series: s, bucketIndex: null })
-              : undefined
-          }
-          className={cn(
-            "inline-flex items-center gap-1.5 text-left",
-            onSeriesClick && "cursor-pointer hover:text-foreground-strong",
-          )}
-        >
-          <ChartSwatch color={s.colorToken} pattern={s.pattern ?? undefined} />
-          <span>{s.emoji ? `${s.emoji} ${s.label}` : s.label}</span>
-          <span className="font-mono text-foreground tabular-nums">
-            {formatPlotValue(s.total, s.unit, true)}
+      {data.series.map((s) => {
+        const content = (
+          <>
+            <ChartSwatch
+              color={s.colorToken}
+              pattern={s.pattern ?? undefined}
+            />
+            <span>{s.emoji ? `${s.emoji} ${s.label}` : s.label}</span>
+            <span className="font-mono text-foreground tabular-nums">
+              {formatPlotValue(s.total, s.unit, true)}
+            </span>
+          </>
+        );
+        return onSeriesClick ? (
+          <button
+            key={s.id}
+            type="button"
+            onClick={() => onSeriesClick({ series: s, bucketIndex: null })}
+            className="inline-flex cursor-pointer items-center gap-1.5 text-left hover:text-foreground-strong"
+          >
+            {content}
+          </button>
+        ) : (
+          <span
+            key={s.id}
+            className="inline-flex items-center gap-1.5 text-left"
+          >
+            {content}
           </span>
-        </button>
-      ))}
+        );
+      })}
       {scatterR !== null ? (
         <span className="ml-auto font-mono text-xs text-foreground">
           Pearson r = {formatNumber(scatterR, 2)}

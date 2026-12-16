@@ -167,8 +167,8 @@ export function ExploreWorkbench({
       from: householdDaysAgo(preset.defaultDays - 1),
       to: today,
       granularity: preset.granularity,
-      compare: preset.compare === "none" ? undefined : preset.compare,
-      layout: preset.layout === "auto" ? undefined : preset.layout,
+      compare: preset.compare,
+      layout: preset.layout,
       series: undefined,
     });
   };
@@ -180,8 +180,8 @@ export function ExploreWorkbench({
       from: dateFrom,
       to: dateTo,
       granularity,
-      compare: compare === "none" ? undefined : compare,
-      layout: layout === "auto" ? undefined : layout,
+      compare,
+      layout,
       series: JSON.stringify(nextSeries),
     });
   };
@@ -484,10 +484,7 @@ export function ExploreWorkbench({
                   onValueChange={(val) =>
                     onSearchChange({
                       ...search,
-                      compare:
-                        !val || val === "none"
-                          ? undefined
-                          : (val as PlotCompareMode),
+                      compare: (val || "none") as PlotCompareMode,
                     })
                   }
                   label="Comparison period"
@@ -505,10 +502,7 @@ export function ExploreWorkbench({
                   onValueChange={(val) =>
                     onSearchChange({
                       ...search,
-                      layout:
-                        !val || val === "auto"
-                          ? undefined
-                          : (val as PlotLayoutMode),
+                      layout: (val || "auto") as PlotLayoutMode,
                     })
                   }
                   label="Chart layout"

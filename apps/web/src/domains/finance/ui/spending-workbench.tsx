@@ -4,7 +4,10 @@ import type {
   PlotGranularity,
   PlotSeriesOut,
 } from "@cubby/schemas/plot";
-import type { ExpenseFilters } from "@cubby/schemas/project";
+import {
+  expenseFiltersSchema,
+  type ExpenseFilters,
+} from "@cubby/schemas/project";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
@@ -57,14 +60,276 @@ const RANGE_PRESETS = [
 
 const expenseList = entityListFor("expense");
 
+const FILTER_NONE = "__none__";
+
 interface InspectorSelection {
   label: string;
   emoji: string | null;
   colorToken: string;
   dateFrom: string;
   dateTo: string;
-  drillFilter: Record<string, string> | null;
+  drillFilter: Record<string, string>;
   totalCents: number | null;
+}
+
+function clampBucketRange(
+  bucket: { start: string; end: string } | undefined,
+  windowFrom: string,
+  windowTo: string,
+): { from: string; to: string } {
+  if (!bucket) return { from: windowFrom, to: windowTo };
+  const from = bucket.start > windowFrom ? bucket.start : windowFrom;
+  const to = bucket.end < windowTo ? bucket.end : windowTo;
+  return { from, to: to >= from ? to : from };
+}
+
+type FlatFilterValue = string | number | boolean | string[] | null | undefined;
+
+function buildTypedExpenseFilters(
+  selection: InspectorSelection,
+): Record<string, FlatFilterValue> {
+  const raw: Record<string, FlatFilterValue> = {
+    dateFrom: selection.dateFrom,
+    dateTo: selection.dateTo,
+    future: false,
+  };
+  const drill = selection.drillFilter;
+  if (drill.spendingCategory) {
+    if (drill.spendingCategory === FILTER_NONE) {
+      raw.spendingCategoryPresenceFilter = "none";
+    } else {
+      raw.spendingCategoryId = drill.spendingCategory;
+      raw.includeSubSpendingCategories =
+        drill.includeSubSpendingCategories !== "false";
+    }
+  }
+  if (drill.lineKind) {
+    const kinds = drill.lineKind
+      .split(",")
+      .map((k) => k.trim())
+      .filter(Boolean);
+    if (kinds.length > 0) {
+      raw.lineKind = kinds;
+    }
+  }
+  if (drill.vendor) {
+    if (drill.vendor === FILTER_NONE) {
+      raw.purchaseIdPresenceFilter = "none";
+    } else {
+      raw.vendorId = drill.vendor;
+    }
+  }
+  if (drill.costType) {
+    if (drill.costType === FILTER_NONE) {
+      raw.costTypePresenceFilter = "none";
+    } else {
+      raw.costType = [drill.costType];
+    }
+  }
+  if (drill.trade) {
+    if (drill.trade === FILTER_NONE) {
+      raw.tradePresenceFilter = "none";
+    } else {
+      raw.trade = [drill.trade];
+    }
+  }
+  if (drill.project) {
+    raw.projectId = drill.project;
+    raw.includeSubProjects = drill.includeSubProjects !== "false";
+  }
+  // Runtime-validate against the canonical ExpenseFilters schema, then omit
+  // nested-only fields (`projectScope`) so the flat list-query record stays typed.
+  const { projectScope: _unused, ...flat } = expenseFiltersSchema.parse(raw);
+  return flat;
+}
+
+function QueryErrorSheet({ label, error }: { label: string; error: unknown }) {
+  return (
+    <SunroomSheet className="border-destructive/40 p-4 text-sm text-destructive">
+      Could not load {label}:{" "}
+      {error instanceof Error ? error.message : "Unknown error"}
+    </SunroomSheet>
+  );
+}
+
+function SpendingControlBar({
+  search,
+  onSearchChange,
+  today,
+  dateFrom,
+  dateTo,
+  granularity,
+  compare,
+  parentCode,
+  onClearParent,
+}: {
+  search: SpendingSearch;
+  onSearchChange: (next: SpendingSearch) => void;
+  today: string;
+  dateFrom: string;
+  dateTo: string;
+  granularity: PlotGranularity;
+  compare: PlotCompareMode;
+  parentCode: SpendingCategoryShortcode | undefined;
+  onClearParent: () => void;
+}) {
+  return (
+    <SunroomSheet className="p-4">
+      <Row justify="between" align="center" className="flex-wrap gap-3">
+        <Row gap="xs" align="center" className="flex-wrap">
+          <div className="inline-flex rounded-well border border-hairline bg-well p-0.5 text-xs">
+            {RANGE_PRESETS.map((r) => {
+              const targetFrom =
+                r.id === "ytd"
+                  ? `${today.slice(0, 4)}-01-01`
+                  : householdDaysAgo(r.days - 1);
+              const active = dateFrom === targetFrom && dateTo === today;
+              return (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() =>
+                    onSearchChange({
+                      ...search,
+                      from: targetFrom,
+                      to: today,
+                      granularity: r.granularity,
+                    })
+                  }
+                  className={cn(
+                    "rounded-[5px] px-2.5 py-1 font-medium transition-colors",
+                    active
+                      ? "bg-card text-foreground-strong shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {r.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="w-[144px]">
+            <DatePickerInput
+              value={dateFrom}
+              onChange={(val) =>
+                val && onSearchChange({ ...search, from: val })
+              }
+              placeholder="From"
+            />
+          </div>
+          <span className="text-xs text-muted-foreground">→</span>
+          <div className="w-[144px]">
+            <DatePickerInput
+              value={dateTo}
+              onChange={(val) => val && onSearchChange({ ...search, to: val })}
+              placeholder="To"
+            />
+          </div>
+        </Row>
+
+        <Row gap="xs" align="center" className="flex-wrap">
+          <div className="inline-flex rounded-well border border-hairline bg-well p-0.5 text-xs">
+            {(["month", "week", "day"] as const).map((g) => (
+              <button
+                key={g}
+                type="button"
+                onClick={() => onSearchChange({ ...search, granularity: g })}
+                className={cn(
+                  "rounded-[5px] px-2 py-0.5 font-medium capitalize transition-colors",
+                  granularity === g
+                    ? "bg-card text-foreground-strong shadow-xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {g}
+              </button>
+            ))}
+          </div>
+
+          <div className="w-[144px]">
+            <Picker
+              mode="choose"
+              options={[
+                { value: "none", label: "No compare" },
+                { value: "previous_period", label: "vs Prior period" },
+                { value: "prior_year", label: "vs Prior year" },
+              ]}
+              value={compare}
+              onValueChange={(val) =>
+                val &&
+                onSearchChange({
+                  ...search,
+                  compare: val as PlotCompareMode,
+                })
+              }
+              label="Compare spending against"
+            />
+          </div>
+
+          <Link
+            to="/explore"
+            search={buildExploreSearch(
+              parentCode
+                ? {
+                    from: dateFrom,
+                    to: dateTo,
+                    granularity,
+                    compare,
+                    layout: "breakdown",
+                    series: [
+                      {
+                        metric: "spending_net",
+                        groupBy: "spendingCategory",
+                        topN: 7,
+                        filters: { spendingCategoryParent: parentCode },
+                      },
+                    ],
+                  }
+                : {
+                    preset: "finance-spending-by-category",
+                    from: dateFrom,
+                    to: dateTo,
+                    granularity,
+                    compare,
+                  },
+            )}
+            className={buttonVariants({ size: "sm", variant: "secondary" })}
+          >
+            Open in Explore →
+          </Link>
+        </Row>
+      </Row>
+
+      {parentCode ? (
+        <Row
+          gap="xs"
+          align="center"
+          className="mt-3 border-t border-hairline-soft pt-2.5 text-xs"
+        >
+          <button
+            type="button"
+            onClick={onClearParent}
+            className="font-medium text-muted-foreground hover:text-foreground-strong"
+          >
+            All categories
+          </button>
+          <span className="text-muted-foreground">/</span>
+          <Badge variant="secondary">
+            {search.parentLabel ?? "Subcategories"}
+          </Badge>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="ml-auto h-6 px-2 text-xs"
+            onClick={onClearParent}
+          >
+            ← Back to all categories
+          </Button>
+        </Row>
+      ) : null}
+    </SunroomSheet>
+  );
 }
 
 export function SpendingWorkbench({
@@ -207,6 +472,17 @@ export function SpendingWorkbench({
     [categorySeries],
   );
 
+  const mergeParentFilter = (
+    filter: Record<string, string>,
+  ): Record<string, string> => {
+    if (!parentCode || filter.spendingCategory) return filter;
+    return {
+      ...filter,
+      spendingCategory: parentCode,
+      includeSubSpendingCategories: "true",
+    };
+  };
+
   const openLedger = (
     filter: Record<string, string>,
     from = dateFrom,
@@ -226,16 +502,18 @@ export function SpendingWorkbench({
   const handleInspectSeries = (
     s: PlotSeriesOut,
     bucketIndex: number | null,
+    buckets = heroQuery.data?.buckets,
   ) => {
-    const bucket =
-      bucketIndex !== null ? heroQuery.data?.buckets[bucketIndex] : undefined;
+    if (!s.drillFilter) return;
+    const bucket = bucketIndex !== null ? buckets?.[bucketIndex] : undefined;
+    const clamped = clampBucketRange(bucket, dateFrom, dateTo);
     setInspector({
       label: bucket ? `${s.label} · ${bucket.label}` : s.label,
       emoji: s.emoji,
       colorToken: s.colorToken,
-      dateFrom: bucket?.start ?? dateFrom,
-      dateTo: bucket?.end ?? dateTo,
-      drillFilter: s.drillFilter,
+      dateFrom: clamped.from,
+      dateTo: clamped.to,
+      drillFilter: mergeParentFilter(s.drillFilter),
       totalCents:
         bucketIndex !== null ? (s.values[bucketIndex] ?? null) : s.total,
     });
@@ -269,160 +547,24 @@ export function SpendingWorkbench({
   return (
     <Stack gap="md">
       {/* Control bar */}
-      <SunroomSheet className="p-4">
-        <Row justify="between" align="center" className="flex-wrap gap-3">
-          <Row gap="xs" align="center" className="flex-wrap">
-            <div className="inline-flex rounded-well border border-hairline bg-well p-0.5 text-xs">
-              {RANGE_PRESETS.map((r) => {
-                const targetFrom =
-                  r.id === "ytd"
-                    ? `${today.slice(0, 4)}-01-01`
-                    : householdDaysAgo(r.days - 1);
-                const active = dateFrom === targetFrom && dateTo === today;
-                return (
-                  <button
-                    key={r.id}
-                    type="button"
-                    onClick={() =>
-                      onSearchChange({
-                        ...search,
-                        from: targetFrom,
-                        to: today,
-                        granularity: r.granularity,
-                      })
-                    }
-                    className={cn(
-                      "rounded-[5px] px-2.5 py-1 font-medium transition-colors",
-                      active
-                        ? "bg-card text-foreground-strong shadow-xs"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {r.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="w-[144px]">
-              <DatePickerInput
-                value={dateFrom}
-                onChange={(val) =>
-                  val && onSearchChange({ ...search, from: val })
-                }
-                placeholder="From"
-              />
-            </div>
-            <span className="text-xs text-muted-foreground">→</span>
-            <div className="w-[144px]">
-              <DatePickerInput
-                value={dateTo}
-                onChange={(val) =>
-                  val && onSearchChange({ ...search, to: val })
-                }
-                placeholder="To"
-              />
-            </div>
-          </Row>
-
-          <Row gap="xs" align="center" className="flex-wrap">
-            <div className="inline-flex rounded-well border border-hairline bg-well p-0.5 text-xs">
-              {(["month", "week", "day"] as const).map((g) => (
-                <button
-                  key={g}
-                  type="button"
-                  onClick={() => onSearchChange({ ...search, granularity: g })}
-                  className={cn(
-                    "rounded-[5px] px-2 py-0.5 font-medium capitalize transition-colors",
-                    granularity === g
-                      ? "bg-card text-foreground-strong shadow-xs"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {g}
-                </button>
-              ))}
-            </div>
-
-            <div className="w-[144px]">
-              <Picker
-                mode="choose"
-                options={[
-                  { value: "none", label: "No compare" },
-                  { value: "previous_period", label: "vs Prior period" },
-                  { value: "prior_year", label: "vs Prior year" },
-                ]}
-                value={compare}
-                onValueChange={(val) =>
-                  val &&
-                  onSearchChange({
-                    ...search,
-                    compare: val as PlotCompareMode,
-                  })
-                }
-                label="Compare spending against"
-              />
-            </div>
-
-            <Link
-              to="/explore"
-              search={buildExploreSearch({
-                preset: "finance-spending-by-category",
-                from: dateFrom,
-                to: dateTo,
-                granularity,
-                compare,
-              })}
-              className={buttonVariants({ size: "sm", variant: "secondary" })}
-            >
-              Open in Explore →
-            </Link>
-          </Row>
-        </Row>
-
-        {/* Active parent-category drill breadcrumb */}
-        {parentCode ? (
-          <Row
-            gap="xs"
-            align="center"
-            className="mt-3 border-t border-hairline-soft pt-2.5 text-xs"
-          >
-            <button
-              type="button"
-              onClick={() => {
-                setInspector(null);
-                onSearchChange({
-                  ...search,
-                  parent: undefined,
-                  parentLabel: undefined,
-                });
-              }}
-              className="font-medium text-muted-foreground hover:text-foreground-strong"
-            >
-              All categories
-            </button>
-            <span className="text-muted-foreground">/</span>
-            <Badge variant="secondary">
-              {search.parentLabel ?? "Subcategories"}
-            </Badge>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="ml-auto h-6 px-2 text-xs"
-              onClick={() => {
-                setInspector(null);
-                onSearchChange({
-                  ...search,
-                  parent: undefined,
-                  parentLabel: undefined,
-                });
-              }}
-            >
-              ← Back to all categories
-            </Button>
-          </Row>
-        ) : null}
-      </SunroomSheet>
+      <SpendingControlBar
+        search={search}
+        onSearchChange={onSearchChange}
+        today={today}
+        dateFrom={dateFrom}
+        dateTo={dateTo}
+        granularity={granularity}
+        compare={compare}
+        parentCode={parentCode}
+        onClearParent={() => {
+          setInspector(null);
+          onSearchChange({
+            ...search,
+            parent: undefined,
+            parentLabel: undefined,
+          });
+        }}
+      />
 
       {/* 4-card KPI strip */}
       <SpendingKpiStrip
@@ -457,7 +599,12 @@ export function SpendingWorkbench({
         {/* 1. Hero Categories over time + Delta Table + Split-Ledger Inspector */}
         <TabsContent value="categories" className="mt-4">
           <Stack gap="md">
-            {heroQuery.isLoading && !categoryPlotData ? (
+            {heroQuery.error ? (
+              <QueryErrorSheet
+                label="spending breakdown"
+                error={heroQuery.error}
+              />
+            ) : heroQuery.isLoading && !categoryPlotData ? (
               <Skeleton className="rounded-card h-[380px] w-full" />
             ) : categoryPlotData ? (
               <PlotCanvas
@@ -491,7 +638,7 @@ export function SpendingWorkbench({
                 onClose={() => setInspector(null)}
                 onOpenFullLedger={() =>
                   openLedger(
-                    inspector.drillFilter ?? {},
+                    inspector.drillFilter,
                     inspector.dateFrom,
                     inspector.dateTo,
                   )
@@ -515,7 +662,12 @@ export function SpendingWorkbench({
 
         {/* 2. Vendors */}
         <TabsContent value="vendors" className="mt-4">
-          {vendorsQuery.isLoading && !vendorsQuery.data ? (
+          {vendorsQuery.error ? (
+            <QueryErrorSheet
+              label="vendor spending"
+              error={vendorsQuery.error}
+            />
+          ) : vendorsQuery.isLoading && !vendorsQuery.data ? (
             <Skeleton className="rounded-card h-[360px] w-full" />
           ) : vendorsQuery.data ? (
             <PlotCanvas
@@ -531,10 +683,11 @@ export function SpendingWorkbench({
                   bucketIndex !== null
                     ? vendorsQuery.data?.buckets[bucketIndex]
                     : undefined;
+                const clamped = clampBucketRange(bucket, dateFrom, dateTo);
                 openLedger(
-                  series.drillFilter,
-                  bucket?.start ?? dateFrom,
-                  bucket?.end ?? dateTo,
+                  mergeParentFilter(series.drillFilter),
+                  clamped.from,
+                  clamped.to,
                 );
               }}
               csvFilename={`cubby-spending-vendors-${dateFrom}-${dateTo}.csv`}
@@ -544,7 +697,9 @@ export function SpendingWorkbench({
 
         {/* 3. YTD Pace */}
         <TabsContent value="ytd" className="mt-4">
-          {ytdQuery.isLoading && !ytdQuery.data ? (
+          {ytdQuery.error ? (
+            <QueryErrorSheet label="YTD pace" error={ytdQuery.error} />
+          ) : ytdQuery.isLoading && !ytdQuery.data ? (
             <Skeleton className="rounded-card h-[360px] w-full" />
           ) : ytdQuery.data ? (
             <PlotCanvas
@@ -560,36 +715,62 @@ export function SpendingWorkbench({
 
         {/* 4. Distribution (Donuts) */}
         <TabsContent value="distribution" className="mt-4">
-          <div className="grid gap-4 lg:grid-cols-2">
-            {categoryPlotData ? (
-              <PlotCanvas
-                data={categoryPlotData}
-                layout="donut"
-                title="Category share"
-                subtitle="Share of positive net spending"
-                height={340}
-                onSeriesClick={({ series }) =>
-                  handleInspectSeries(series, null)
+          <Stack gap="md">
+            <div className="grid gap-4 lg:grid-cols-2">
+              {heroQuery.error ? (
+                <QueryErrorSheet
+                  label="category distribution"
+                  error={heroQuery.error}
+                />
+              ) : categoryPlotData ? (
+                <PlotCanvas
+                  data={categoryPlotData}
+                  layout="donut"
+                  title="Category share"
+                  subtitle="Share of positive net spending · click a slice to inspect"
+                  height={340}
+                  onSeriesClick={({ series }) =>
+                    handleInspectSeries(series, null)
+                  }
+                />
+              ) : (
+                <Skeleton className="rounded-card h-[340px] w-full" />
+              )}
+              {costTypeQuery.error ? (
+                <QueryErrorSheet
+                  label="cost type distribution"
+                  error={costTypeQuery.error}
+                />
+              ) : costTypeQuery.data ? (
+                <PlotCanvas
+                  data={costTypeQuery.data}
+                  layout="donut"
+                  title="Cost type share"
+                  subtitle="Materials, tools, and services · click a slice to open in Ledger"
+                  height={340}
+                  onSeriesClick={({ series }) =>
+                    series.drillFilter &&
+                    openLedger(mergeParentFilter(series.drillFilter))
+                  }
+                />
+              ) : (
+                <Skeleton className="rounded-card h-[340px] w-full" />
+              )}
+            </div>
+            {inspector ? (
+              <SpendingLedgerInspector
+                selection={inspector}
+                onClose={() => setInspector(null)}
+                onOpenFullLedger={() =>
+                  openLedger(
+                    inspector.drillFilter,
+                    inspector.dateFrom,
+                    inspector.dateTo,
+                  )
                 }
               />
-            ) : (
-              <Skeleton className="rounded-card h-[340px] w-full" />
-            )}
-            {costTypeQuery.data ? (
-              <PlotCanvas
-                data={costTypeQuery.data}
-                layout="donut"
-                title="Cost type share"
-                subtitle="Materials, tools, and services"
-                height={340}
-                onSeriesClick={({ series }) =>
-                  series.drillFilter && openLedger(series.drillFilter)
-                }
-              />
-            ) : (
-              <Skeleton className="rounded-card h-[340px] w-full" />
-            )}
-          </div>
+            ) : null}
+          </Stack>
         </TabsContent>
 
         {/* 5. Money Flow Sankey */}
@@ -844,35 +1025,21 @@ function SpendingLedgerInspector({
   onClose: () => void;
   onOpenFullLedger: () => void;
 }) {
-  const filters = useMemo(() => {
-    const f: Record<string, unknown> = {
-      dateFrom: selection.dateFrom,
-      dateTo: selection.dateTo,
-      future: false,
-    };
-    const drill = selection.drillFilter ?? {};
-    if (drill.spendingCategory) {
-      f.spendingCategoryId = drill.spendingCategory;
-      if (drill.includeSubSpendingCategories === "false") {
-        f.includeSubSpendingCategories = false;
-      } else {
-        f.includeSubSpendingCategories = true;
-      }
-    }
-    if (drill.lineKind) f.lineKind = drill.lineKind;
-    if (drill.vendor) f.vendorId = drill.vendor;
-    return f;
-  }, [selection]);
+  const filters = useMemo(
+    () => buildTypedExpenseFilters(selection),
+    [selection],
+  );
 
   const query = useQuery(
     expenseList.queryOptions({
       pagination: { pageIndex: 0, pageSize: 20 },
       sort: [{ orderBy: "date", direction: "desc" }],
-      filters: filters as never,
+      filters,
     }),
   );
 
   const items = query.data?.items ?? [];
+  const totalCount = query.data?.meta.totalCount ?? null;
 
   return (
     <SunroomSheet className="border-foreground/15 p-4">
@@ -902,53 +1069,66 @@ function SpendingLedgerInspector({
         </Row>
       </Row>
 
-      {query.isLoading ? (
+      {query.error ? (
+        <p className="py-3 text-xs text-destructive">
+          Could not load matching expenses:{" "}
+          {query.error instanceof Error ? query.error.message : "Unknown error"}
+        </p>
+      ) : query.isLoading ? (
         <Skeleton className="h-[140px] w-full" />
       ) : items.length === 0 ? (
         <p className="py-4 text-center text-xs text-muted-foreground">
           No individual expense rows matched this filter directly.
         </p>
       ) : (
-        <div className="max-h-[300px] overflow-auto rounded-well border border-hairline">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Date</TableHead>
-                <TableHead>Expense</TableHead>
-                <TableHead>Vendor</TableHead>
-                <TableHead className="text-right">Cost</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {items.map((row) => (
-                <TableRow key={row.id}>
-                  <TableCell className="font-mono text-xs whitespace-nowrap text-muted-foreground">
-                    {row.date ?? "—"}
-                  </TableCell>
-                  <TableCell>
-                    <EntityRefLink
-                      entity="expense"
-                      id={row.id}
-                      name={row.name}
-                    />
-                  </TableCell>
-                  <TableCell className="text-xs text-muted-foreground">
-                    {row.vendorId ? (
-                      <EntityRefLink entity="vendor" id={row.vendorId} />
-                    ) : (
-                      "—"
-                    )}
-                  </TableCell>
-                  <TableCell className="text-right font-mono text-xs tabular-nums">
-                    {row.cost !== null && row.cost !== undefined
-                      ? formatCurrency(row.cost)
-                      : "—"}
-                  </TableCell>
+        <Stack gap="xs">
+          <div className="max-h-[300px] overflow-auto rounded-well border border-hairline">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Date</TableHead>
+                  <TableHead>Expense</TableHead>
+                  <TableHead>Vendor</TableHead>
+                  <TableHead className="text-right">Row cost</TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
+              </TableHeader>
+              <TableBody>
+                {items.map((row) => (
+                  <TableRow key={row.id}>
+                    <TableCell className="font-mono text-xs whitespace-nowrap text-muted-foreground">
+                      {row.date ?? "—"}
+                    </TableCell>
+                    <TableCell>
+                      <EntityRefLink
+                        entity="expense"
+                        id={row.id}
+                        name={row.name}
+                      />
+                    </TableCell>
+                    <TableCell className="text-xs text-muted-foreground">
+                      {row.vendorId ? (
+                        <EntityRefLink entity="vendor" id={row.vendorId} />
+                      ) : (
+                        "—"
+                      )}
+                    </TableCell>
+                    <TableCell className="text-right font-mono text-xs tabular-nums">
+                      {row.cost !== null && row.cost !== undefined
+                        ? formatCurrency(row.cost)
+                        : "—"}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Showing {items.length}
+            {totalCount !== null ? ` of ${totalCount}` : ""} matching expenses ·
+            split expenses show full row cost while chart bars reflect
+            attributed category share.
+          </p>
+        </Stack>
       )}
     </SunroomSheet>
   );

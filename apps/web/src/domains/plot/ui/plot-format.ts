@@ -129,10 +129,18 @@ export function formatPlotDelta(
 }
 
 function escapeCsvCell(raw: string): string {
-  if (raw.includes(",") || raw.includes('"') || raw.includes("\n")) {
-    return `"${raw.replaceAll('"', '""')}"`;
+  // Neutralize spreadsheet formula prefixes (`=`, `+`, `-`, `@`, tab, CR) on
+  // imported vendor/category text so CSV exports cannot trigger formula injection.
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  if (
+    safe.includes(",") ||
+    safe.includes('"') ||
+    safe.includes("\n") ||
+    safe.includes("\r")
+  ) {
+    return `"${safe.replaceAll('"', '""')}"`;
   }
-  return raw;
+  return safe;
 }
 
 /** Export any `PlotQueryOutput` to a RFC-4180 CSV download in the browser. */
@@ -166,7 +174,8 @@ export function downloadPlotCsv(
   anchor.href = url;
   anchor.download = filename;
   anchor.click();
-  URL.revokeObjectURL(url);
+  // Delay revocation slightly so Safari/Firefox can start reading the blob URL.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 /** Encode compact URL search parameters for `/explore` deep-links. */

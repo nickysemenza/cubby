@@ -48,21 +48,6 @@ export interface PlotSourceResult {
   warnings: string[];
 }
 
-export function averageNumbers(
-  values: readonly (number | null)[],
-): number | null {
-  let sum = 0;
-  let count = 0;
-  for (const v of values) {
-    if (v !== null && Number.isFinite(v)) {
-      sum += v;
-      count += 1;
-    }
-  }
-  if (count === 0) return null;
-  return Math.round((sum / count) * 100) / 100;
-}
-
 export function sumNumbers(values: readonly (number | null)[]): number {
   let sum = 0;
   for (const v of values) {

@@ -177,7 +177,13 @@ export function HealthSleepTrends() {
       </div>
 
       {/* Sleep duration & stages */}
-      {sleepStagesQuery.isLoading && !sleepStagesQuery.data ? (
+      {sleepStagesQuery.error ? (
+        <SunroomSheet className="border-destructive/40 p-4 text-sm text-destructive">
+          {sleepStagesQuery.error instanceof Error
+            ? sleepStagesQuery.error.message
+            : "Could not load sleep data. Health archive access may be required."}
+        </SunroomSheet>
+      ) : sleepStagesQuery.isLoading && !sleepStagesQuery.data ? (
         <Skeleton className="rounded-card h-[320px] w-full" />
       ) : sleepStagesQuery.data ? (
         <PlotCanvas
@@ -191,7 +197,13 @@ export function HealthSleepTrends() {
       ) : null}
 
       {/* Synced wellness lanes */}
-      {lanesQuery.isLoading && !lanesQuery.data ? (
+      {lanesQuery.error && !sleepStagesQuery.error ? (
+        <SunroomSheet className="border-destructive/40 p-4 text-sm text-destructive">
+          {lanesQuery.error instanceof Error
+            ? lanesQuery.error.message
+            : "Could not load wellness trends."}
+        </SunroomSheet>
+      ) : lanesQuery.isLoading && !lanesQuery.data ? (
         <Skeleton className="rounded-card h-[460px] w-full" />
       ) : lanesQuery.data ? (
         <PlotCanvas

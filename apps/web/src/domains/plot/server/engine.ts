@@ -10,6 +10,7 @@ import {
 } from "@cubby/schemas/plot";
 
 import { archiveMember } from "~/domains/health/server/repo/archive";
+import { AppError } from "~/server/errors/app-error";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
 import { runAiPlotSource } from "./sources/ai";
@@ -59,6 +60,13 @@ function dispatchSource(
   return runEntityPlotSource(ctx);
 }
 
+function isAuthRefusal(error: unknown): boolean {
+  return (
+    error instanceof AppError &&
+    (error.code === "FORBIDDEN" || error.code === "UNAUTHORIZED")
+  );
+}
+
 /**
  * Check whether the caller has Health read access without throwing on denied
  * callers (e.g., an MCP client without a HealthClientGrant still sees Finance,
@@ -71,8 +79,9 @@ async function checkHealthAuthorized(
   try {
     await archiveMember(context, member);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if (isAuthRefusal(error)) return false;
+    throw error;
   }
 }
 
@@ -109,27 +118,40 @@ export async function executePlotQuery(
   deps: { loadCoachingOverview: LoadCoachingOverview },
 ): Promise<PlotQueryOutput> {
   const spine = buildTimeSpine(input.dateFrom, input.dateTo, input.granularity);
-  const compareRange = computeCompareRange(
-    input.dateFrom,
-    input.dateTo,
+  const effectiveDateFrom = spine.effectiveDateFrom;
+  const effectiveDateTo = spine.effectiveDateTo;
+
+  const rawCompareRange = computeCompareRange(
+    effectiveDateFrom,
+    effectiveDateTo,
     input.compare,
+    input.granularity,
   );
-  const compareSpine = compareRange
+  const compareSpine = rawCompareRange
     ? buildTimeSpine(
-        compareRange.dateFrom,
-        compareRange.dateTo,
+        rawCompareRange.dateFrom,
+        rawCompareRange.dateTo,
         input.granularity,
       )
     : null;
+  const compareRange =
+    rawCompareRange && compareSpine
+      ? {
+          dateFrom: compareSpine.effectiveDateFrom,
+          dateTo: compareSpine.effectiveDateTo,
+        }
+      : null;
 
   const warnings: string[] = [];
   if (spine.truncated) {
     warnings.push(
-      `Time range truncated to ${spine.buckets.length} ${input.granularity} buckets.`,
+      `Time range truncated to latest ${spine.buckets.length} ${input.granularity} buckets (${effectiveDateFrom} – ${effectiveDateTo}).`,
     );
   }
 
   const concurrency = context.actorContext.channel === "mcp" ? 1 : 2;
+  let firstAuthError: unknown = null;
+  let succeededCount = 0;
 
   const results = await runWithConcurrency(
     input.series,
@@ -143,6 +165,15 @@ export async function executePlotQuery(
         };
       }
 
+      if (!descriptor.supportedGranularities.includes(input.granularity)) {
+        return {
+          series: [],
+          warnings: [
+            `Metric ${req.metric} does not support granularity=${input.granularity} (supported: ${descriptor.supportedGranularities.join(", ")}).`,
+          ],
+        };
+      }
+
       if (req.groupBy && !descriptor.supportedGroupBys.includes(req.groupBy)) {
         return {
           series: [],
@@ -152,10 +183,25 @@ export async function executePlotQuery(
         };
       }
 
+      if (req.filters) {
+        const unsupported = Object.entries(req.filters)
+          .filter(([, value]) => value !== undefined)
+          .map(([key]) => key)
+          .filter((key) => !descriptor.supportedFilters.includes(key as never));
+        if (unsupported.length > 0) {
+          return {
+            series: [],
+            warnings: [
+              `Metric ${req.metric} does not support filter(s): ${unsupported.join(", ")}.`,
+            ],
+          };
+        }
+      }
+
       const sourceCtx: PlotSourceContext = {
         operationContext: context,
-        dateFrom: input.dateFrom,
-        dateTo: input.dateTo,
+        dateFrom: effectiveDateFrom,
+        dateTo: effectiveDateTo,
         granularity: input.granularity,
         compare: input.compare,
         compareRange,
@@ -166,9 +212,28 @@ export async function executePlotQuery(
         descriptor,
         seriesIndex: idx,
       };
-      return dispatchSource(sourceCtx, deps.loadCoachingOverview);
+      try {
+        const res = await dispatchSource(sourceCtx, deps.loadCoachingOverview);
+        succeededCount += 1;
+        return res;
+      } catch (error) {
+        if (isAuthRefusal(error)) {
+          firstAuthError ??= error;
+          return {
+            series: [],
+            warnings: [
+              `Access denied for ${descriptor.label}: ${error instanceof Error ? error.message : "Health access required."}`,
+            ],
+          };
+        }
+        throw error;
+      }
     },
   );
+
+  if (succeededCount === 0 && firstAuthError) {
+    throw firstAuthError;
+  }
 
   const series: PlotSeriesOut[] = [];
   for (const res of results) {
@@ -177,8 +242,8 @@ export async function executePlotQuery(
   }
 
   return {
-    dateFrom: input.dateFrom,
-    dateTo: input.dateTo,
+    dateFrom: effectiveDateFrom,
+    dateTo: effectiveDateTo,
     granularity: input.granularity,
     compare: input.compare,
     compareRange,

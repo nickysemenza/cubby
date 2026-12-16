@@ -127,6 +127,19 @@ const plotGroupBySchema = z.enum([
 ]);
 export type PlotGroupBy = z.infer<typeof plotGroupBySchema>;
 
+const plotFilterKeySchema = z.enum([
+  "spendingCategoryParent",
+  "spendingCategory",
+  "vendor",
+  "project",
+  "carrier",
+  "costType",
+  "lineKind",
+  "includeFuture",
+  "member",
+]);
+type PlotFilterKey = z.infer<typeof plotFilterKeySchema>;
+
 const plotSeriesFiltersSchema = z
   .object({
     /** When set with `groupBy: "spendingCategory"`, drills into direct children + direct parent spend. */
@@ -151,9 +164,32 @@ export const plotSeriesRequestSchema = z.object({
 });
 export type PlotSeriesRequest = z.infer<typeof plotSeriesRequestSchema>;
 
+function isValidCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split("-").map(Number);
+  if (!y || !m || !d || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
+function calendarDaysBetween(from: string, to: string): number {
+  const [fy, fm, fd] = from.split("-").map(Number);
+  const [ty, tm, td] = to.split("-").map(Number);
+  return Math.round(
+    (Date.UTC(ty!, tm! - 1, td!) - Date.UTC(fy!, fm! - 1, fd!)) / 86_400_000,
+  );
+}
+
+const MAX_PLOT_SPAN_DAYS = 3660;
+
 const plainDateSchema = z
   .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/, "Expected YYYY-MM-DD date");
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "Expected YYYY-MM-DD date")
+  .refine(isValidCalendarDate, "Expected a valid calendar date");
 
 export const plotQueryInputSchema = z
   .object({
@@ -169,6 +205,16 @@ export const plotQueryInputSchema = z
         code: z.ZodIssueCode.custom,
         path: ["dateTo"],
         message: "dateTo must be on or after dateFrom",
+      });
+      return;
+    }
+    if (
+      calendarDaysBetween(input.dateFrom, input.dateTo) > MAX_PLOT_SPAN_DAYS
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["dateTo"],
+        message: `Date range cannot exceed ${MAX_PLOT_SPAN_DAYS} days`,
       });
     }
   });
@@ -246,6 +292,7 @@ const plotMetricDescriptorSchema = z.object({
   defaultChart: z.enum(["bar", "stacked_bar", "line", "area"]),
   supportedGranularities: z.array(plotGranularitySchema),
   supportedGroupBys: z.array(plotGroupBySchema),
+  supportedFilters: z.array(plotFilterKeySchema),
   requiresHealthAccess: z.boolean(),
   supportsCompare: z.boolean(),
 });
@@ -278,6 +325,21 @@ export const plotCatalogOutputSchema = z.object({
 });
 export type PlotCatalogOutput = z.infer<typeof plotCatalogOutputSchema>;
 
+const FINANCE_FILTERS: PlotFilterKey[] = [
+  "spendingCategoryParent",
+  "spendingCategory",
+  "vendor",
+  "project",
+  "costType",
+  "lineKind",
+  "includeFuture",
+];
+const MEMBER_FILTERS: PlotFilterKey[] = ["member"];
+const SHIPMENT_FILTERS: PlotFilterKey[] = ["carrier"];
+const PURCHASE_FILTERS: PlotFilterKey[] = ["vendor"];
+const TASK_FILTERS: PlotFilterKey[] = ["project"];
+const NO_FILTERS: PlotFilterKey[] = [];
+
 /** Canonical typed metric catalog shared across Web, Apple, and MCP. */
 export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
   // Finance
@@ -300,6 +362,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
       "costType",
       "trade",
     ],
+    supportedFilters: FINANCE_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: true,
   },
@@ -315,6 +378,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: ["spendingCategory", "vendor", "project", "costType"],
+    supportedFilters: FINANCE_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: true,
   },
@@ -330,6 +394,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: ["spendingCategory", "vendor", "project"],
+    supportedFilters: FINANCE_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: true,
   },
@@ -345,6 +410,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "area",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
+    supportedFilters: FINANCE_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: true,
   },
@@ -359,7 +425,8 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultAggregation: "count",
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
-    supportedGroupBys: ["spendingCategory", "vendor", "project", "costType"],
+    supportedGroupBys: [],
+    supportedFilters: FINANCE_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: true,
   },
@@ -377,6 +444,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "line",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
+    supportedFilters: MEMBER_FILTERS,
     requiresHealthAccess: true,
     supportsCompare: true,
   },
@@ -392,6 +460,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "line",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
+    supportedFilters: MEMBER_FILTERS,
     requiresHealthAccess: true,
     supportsCompare: true,
   },
@@ -407,6 +476,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "line",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
+    supportedFilters: MEMBER_FILTERS,
     requiresHealthAccess: true,
     supportsCompare: true,
   },
@@ -422,6 +492,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
+    supportedFilters: MEMBER_FILTERS,
     requiresHealthAccess: true,
     supportsCompare: true,
   },
@@ -437,6 +508,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
+    supportedFilters: MEMBER_FILTERS,
     requiresHealthAccess: true,
     supportsCompare: false,
   },
@@ -452,6 +524,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
+    supportedFilters: MEMBER_FILTERS,
     requiresHealthAccess: true,
     supportsCompare: false,
   },
@@ -467,6 +540,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
+    supportedFilters: MEMBER_FILTERS,
     requiresHealthAccess: true,
     supportsCompare: false,
   },
@@ -482,6 +556,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
+    supportedFilters: MEMBER_FILTERS,
     requiresHealthAccess: true,
     supportsCompare: false,
   },
@@ -499,6 +574,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
+    supportedFilters: MEMBER_FILTERS,
     requiresHealthAccess: true,
     supportsCompare: true,
   },
@@ -515,6 +591,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "stacked_bar",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: ["sleepStage"],
+    supportedFilters: MEMBER_FILTERS,
     requiresHealthAccess: true,
     supportsCompare: false,
   },
@@ -530,6 +607,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
+    supportedFilters: MEMBER_FILTERS,
     requiresHealthAccess: true,
     supportsCompare: true,
   },
@@ -545,6 +623,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
+    supportedFilters: MEMBER_FILTERS,
     requiresHealthAccess: true,
     supportsCompare: true,
   },
@@ -560,6 +639,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "line",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
+    supportedFilters: MEMBER_FILTERS,
     requiresHealthAccess: true,
     supportsCompare: true,
   },
@@ -575,6 +655,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "line",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
+    supportedFilters: MEMBER_FILTERS,
     requiresHealthAccess: true,
     supportsCompare: true,
   },
@@ -590,6 +671,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
+    supportedFilters: MEMBER_FILTERS,
     requiresHealthAccess: true,
     supportsCompare: true,
   },
@@ -605,6 +687,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "line",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
+    supportedFilters: MEMBER_FILTERS,
     requiresHealthAccess: true,
     supportsCompare: false,
   },
@@ -622,6 +705,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "stacked_bar",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: ["carrier", "shipmentStatus", "vendor"],
+    supportedFilters: SHIPMENT_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: true,
   },
@@ -638,6 +722,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "bar",
     supportedGranularities: ["week", "month"],
     supportedGroupBys: ["carrier"],
+    supportedFilters: SHIPMENT_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: false,
   },
@@ -654,6 +739,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "bar",
     supportedGranularities: ["week", "month"],
     supportedGroupBys: ["carrier"],
+    supportedFilters: SHIPMENT_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: false,
   },
@@ -670,6 +756,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: ["vendor"],
+    supportedFilters: PURCHASE_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: true,
   },
@@ -686,6 +773,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
+    supportedFilters: NO_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: true,
   },
@@ -701,6 +789,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: ["project"],
+    supportedFilters: TASK_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: true,
   },
@@ -716,6 +805,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
+    supportedFilters: NO_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: true,
   },
@@ -731,6 +821,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: [],
+    supportedFilters: NO_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: true,
   },
@@ -748,6 +839,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "stacked_bar",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: ["aiFeature", "aiModel", "aiProvider", "aiTransport"],
+    supportedFilters: NO_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: false,
   },
@@ -763,6 +855,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: ["aiFeature", "aiModel", "aiProvider", "aiTransport"],
+    supportedFilters: NO_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: false,
   },
@@ -778,6 +871,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     defaultChart: "bar",
     supportedGranularities: ["day", "week", "month"],
     supportedGroupBys: ["aiFeature", "aiModel", "aiProvider"],
+    supportedFilters: NO_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: false,
   },

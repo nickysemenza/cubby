@@ -172,8 +172,9 @@ export function aggregateSleepByWakeDate(
     const core = toHours(msByStage.asleepCore);
     const unspec = toHours(msByStage.asleepUnspecified);
     const awake = toHours(msByStage.awake);
-    const totalAsleepHours =
-      Math.round((rem + deep + core + unspec) * 100) / 100;
+    // Compute total asleep from raw milliseconds before rounding so multiple
+    // short asleep segments never round down to 0h prematurely.
+    const totalAsleepHours = toHours(asleepMs);
 
     results.set(wakeDate, {
       wakeDate,

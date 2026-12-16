@@ -22,7 +22,6 @@ import {
 } from "../sleep-aggregation";
 import { bucketKeyForDate, type TimeSpine } from "../spine";
 import {
-  averageNumbers,
   paletteTokenAt,
   round2,
   type PlotSourceContext,
@@ -166,10 +165,9 @@ async function queryQuantityRange(
     .select({
       day: dayExpr,
       unit: origin.unit,
-      value: (spec.cumulative
-        ? sql<number>`sum(${reading.value})`
-        : sql<number>`avg(${reading.value})`
-      ).mapWith(Number),
+      source: origin.source,
+      sum: sql<number>`sum(${reading.value})`.mapWith(Number),
+      count: sql<number>`count(${reading.value})::int`.mapWith(Number),
     })
     .from(reading)
     .innerJoin(stream, eq(stream.id, reading.streamId))
@@ -183,20 +181,51 @@ async function queryQuantityRange(
         isNotNull(reading.value),
       ),
     )
-    .groupBy(sql`1, 2`, ...(spec.cumulative ? [origin.source] : []))
-    .orderBy(sql`1 asc, 3 desc`);
+    .groupBy(sql`1, 2, 3`);
 
-  // For cumulative metrics (steps, active energy, exercise minutes), keep the
-  // highest single source per day (after unit normalization) to avoid Watch + Phone
-  // double counting, matching `healthSeries` in `archive.ts`.
   const byDay = new Map<string, number>();
-  for (const row of rows) {
-    const normalized = spec.normalize(row.value, row.unit);
-    if (normalized === null || !Number.isFinite(normalized)) continue;
-    const existing = byDay.get(row.day);
-    if (existing === undefined || (spec.cumulative && normalized > existing)) {
-      byDay.set(row.day, normalized);
+
+  if (spec.cumulative) {
+    // Cumulative metrics (steps, active energy, exercise minutes): sum normalized
+    // readings per (day, source), then keep the highest single source per day to
+    // avoid Watch + iPhone double counting, matching `healthSeries` in `archive.ts`.
+    const byDaySource = new Map<string, Map<string, number>>();
+    for (const row of rows) {
+      const normalized = spec.normalize(row.sum, row.unit);
+      if (normalized === null || !Number.isFinite(normalized)) continue;
+      let perSource = byDaySource.get(row.day);
+      if (!perSource) {
+        perSource = new Map();
+        byDaySource.set(row.day, perSource);
+      }
+      perSource.set(row.source, (perSource.get(row.source) ?? 0) + normalized);
     }
+    for (const [day, perSource] of byDaySource) {
+      let best = -Infinity;
+      for (const val of perSource.values()) {
+        if (val > best) best = val;
+      }
+      if (Number.isFinite(best)) byDay.set(day, best);
+    }
+    return byDay;
+  }
+
+  // Non-cumulative metrics (HRV, resting HR, body fat): normalize each (day, unit,
+  // source) mean before combining with exact per-unit sample counts so mixed units
+  // (e.g. HRV in `s` and `ms`) average accurately instead of dropping secondary units.
+  const accum = new Map<string, { weightedSum: number; count: number }>();
+  for (const row of rows) {
+    if (row.count <= 0) continue;
+    const rawMean = row.sum / row.count;
+    const normalizedMean = spec.normalize(rawMean, row.unit);
+    if (normalizedMean === null || !Number.isFinite(normalizedMean)) continue;
+    const existing = accum.get(row.day) ?? { weightedSum: 0, count: 0 };
+    existing.weightedSum += normalizedMean * row.count;
+    existing.count += row.count;
+    accum.set(row.day, existing);
+  }
+  for (const [day, { weightedSum, count }] of accum) {
+    if (count > 0) byDay.set(day, weightedSum / count);
   }
   return byDay;
 }
@@ -205,10 +234,15 @@ function projectDayMapToSpine(
   dayMap: ReadonlyMap<string, number>,
   spine: TimeSpine,
   granularity: PlotSourceContext["granularity"],
-): { values: (number | null)[]; sampleCount: number } {
+): {
+  values: (number | null)[];
+  sampleCount: number;
+  periodMean: number | null;
+} {
   const sums = Array<number>(spine.buckets.length).fill(0);
   const counts = Array<number>(spine.buckets.length).fill(0);
   let sampleCount = 0;
+  let totalRawSum = 0;
 
   for (const [day, val] of dayMap) {
     const key = bucketKeyForDate(day, granularity);
@@ -216,6 +250,7 @@ function projectDayMapToSpine(
     if (idx === undefined) continue;
     sums[idx] = (sums[idx] ?? 0) + val;
     counts[idx] = (counts[idx] ?? 0) + 1;
+    totalRawSum += val;
     sampleCount += 1;
   }
 
@@ -224,7 +259,11 @@ function projectDayMapToSpine(
     return c > 0 ? round2(sum / c) : null;
   });
 
-  return { values, sampleCount };
+  return {
+    values,
+    sampleCount,
+    periodMean: sampleCount > 0 ? round2(totalRawSum / sampleCount) : null,
+  };
 }
 
 export async function runHealthPlotSource(
@@ -281,7 +320,7 @@ export async function runHealthPlotSource(
               ? (prevProjected.values[i] ?? null)
               : null,
         );
-        compareTotal = averageNumbers(prevProjected.values);
+        compareTotal = prevProjected.periodMean;
       }
 
       return {
@@ -302,7 +341,7 @@ export async function runHealthPlotSource(
             isRemainder: false,
             values: projected.values,
             compareValues,
-            total: averageNumbers(projected.values),
+            total: projected.periodMean,
             compareTotal,
             count: projected.sampleCount,
             drillFilter: null,
@@ -346,7 +385,7 @@ export async function runHealthPlotSource(
         isRemainder: false,
         values: projected.values,
         compareValues: null,
-        total: averageNumbers(projected.values),
+        total: projected.periodMean,
         compareTotal: null,
         count: projected.sampleCount,
         drillFilter: null,
@@ -388,7 +427,7 @@ export async function runHealthPlotSource(
         ? (prevProjected.values[i] ?? null)
         : null,
     );
-    compareTotal = averageNumbers(prevProjected.values);
+    compareTotal = prevProjected.periodMean;
   }
 
   return {
@@ -409,7 +448,7 @@ export async function runHealthPlotSource(
         isRemainder: false,
         values: projected.values,
         compareValues,
-        total: averageNumbers(projected.values),
+        total: projected.periodMean,
         compareTotal,
         count: projected.sampleCount,
         drillFilter: null,

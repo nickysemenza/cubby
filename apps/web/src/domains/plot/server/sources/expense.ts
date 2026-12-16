@@ -466,14 +466,49 @@ async function queryPeriodExpenseData(
 
   // Standard (non-parent-drill) query: single batch read for totals + optional grouping.
   const charge = alias(purchase, "plotCharge");
-  const { totalsRows, overallRow, groupedRows } =
-    await executeExpenseDerivedBatch(
+  const derivedInput = {
+    scope: allocationScope,
+    where,
+    expenseIds: expenseSelectionForWhere(where),
+  };
+
+  let totalsRows: Array<PeriodTotals & { bucketDay: string }>;
+  let overallRow: PeriodTotals[];
+  let groupedRows: ShareRow[] = [];
+
+  if (!groupBy) {
+    const batch = await executeExpenseDerivedBatch(
       db,
-      {
-        scope: allocationScope,
-        where,
-        expenseIds: expenseSelectionForWhere(where),
-      },
+      derivedInput,
+      (prepared) => ({
+        totalsRows: getDb(db)
+          .select({
+            bucketDay: bucketExpr,
+            ...centsAggFields(),
+          })
+          .from(expense)
+          .innerJoin(
+            prepared.allocations,
+            sql`allocation."expenseId" = ${expense.id}`,
+          )
+          .where(and(where, scopeCond, isNotNull(expense.date)))
+          .groupBy(sql`1`),
+        overallRow: getDb(db)
+          .select(centsAggFields())
+          .from(expense)
+          .innerJoin(
+            prepared.allocations,
+            sql`allocation."expenseId" = ${expense.id}`,
+          )
+          .where(and(where, scopeCond, isNotNull(expense.date))),
+      }),
+    );
+    totalsRows = batch.totalsRows;
+    overallRow = batch.overallRow;
+  } else {
+    const batch = await executeExpenseDerivedBatch(
+      db,
+      derivedInput,
       (prepared) => {
         const totalsQuery = getDb(db)
           .select({
@@ -486,7 +521,7 @@ async function queryPeriodExpenseData(
             sql`allocation."expenseId" = ${expense.id}`,
           )
           .where(and(where, scopeCond, isNotNull(expense.date)))
-          .groupBy(bucketExpr);
+          .groupBy(sql`1`);
 
         const overallQuery = getDb(db)
           .select(centsAggFields())
@@ -496,26 +531,6 @@ async function queryPeriodExpenseData(
             sql`allocation."expenseId" = ${expense.id}`,
           )
           .where(and(where, scopeCond, isNotNull(expense.date)));
-
-        if (!groupBy) {
-          return {
-            totalsRows: totalsQuery,
-            overallRow: overallQuery,
-            groupedRows: getDb(db)
-              .select({
-                bucketDay: bucketExpr,
-                groupKey: sql<string | null>`NULL::text`,
-                groupLabel: sql<string | null>`NULL::text`,
-                ...centsAggFields(),
-              })
-              .from(expense)
-              .innerJoin(
-                prepared.allocations,
-                sql`allocation."expenseId" = ${expense.id}`,
-              )
-              .where(sql`false`),
-          };
-        }
 
         let keyExpr: SQL<string | null>;
         let labelExpr: SQL<string | null>;
@@ -601,10 +616,14 @@ async function queryPeriodExpenseData(
           overallRow: overallQuery,
           groupedRows: joined
             .where(and(where, scopeCond, isNotNull(expense.date)))
-            .groupBy(bucketExpr, keyExpr, labelExpr),
+            .groupBy(sql`1, 2, 3`),
         };
       },
     );
+    totalsRows = batch.totalsRows;
+    overallRow = batch.overallRow;
+    groupedRows = batch.groupedRows as ShareRow[];
+  }
 
   for (const r of totalsRows) {
     const idx = indexForBucketDay(r.bucketDay);
@@ -801,22 +820,103 @@ export async function runExpensePlotSource(
     (previous?.categories ?? []).map((c) => [c.key, c]),
   );
 
-  // Also compute prior-period Other total so delta comparisons stay reconciled.
-  const keptKeys = new Set(reconciled.series.map((s) => s.key));
-  const priorOtherValues = previous
-    ? Array.from({ length: ctx.spine.buckets.length }, (_, i) => {
-        let sum = 0;
-        for (const prevCat of previous.categories) {
-          if (!keptKeys.has(prevCat.key)) {
-            sum += prevCat.valuesCents[i] ?? 0;
-          }
-        }
-        return sum;
-      })
+  // Build final series list, preserving prior-only reserved buckets (so
+  // Uncategorized/Unclassified/Direct parent never silently fold into Other)
+  // and computing exact reconciled prior-period Other = priorTotal - matched.
+  const bucketCount = ctx.spine.buckets.length;
+  const reconciledItems = [...reconciled.series];
+  const presentKeys = new Set(reconciledItems.map((s) => s.key));
+
+  if (previous) {
+    for (const reservedKey of [
+      DIRECT_PARENT_BUCKET,
+      UNCATEGORIZED_BUCKET,
+      UNCLASSIFIED_BUCKET,
+    ]) {
+      if (presentKeys.has(reservedKey)) continue;
+      const prevReserved = previousByKey.get(reservedKey);
+      if (!prevReserved || prevReserved.valuesCents.every((v) => v === 0)) {
+        continue;
+      }
+      const isUnresolved =
+        reservedKey === UNCATEGORIZED_BUCKET ||
+        reservedKey === UNCLASSIFIED_BUCKET;
+      reconciledItems.push({
+        key: prevReserved.key,
+        label: prevReserved.label,
+        emoji: prevReserved.emoji,
+        drillFilter: prevReserved.drillFilter,
+        valuesCents: Array<number>(bucketCount).fill(0),
+        totalCents: 0,
+        count: 0,
+        unpricedCount: 0,
+        isRemainder: isUnresolved,
+        isUnresolved,
+      });
+      presentKeys.add(reservedKey);
+    }
+  }
+
+  const matchedNonOtherKeys = new Set(
+    reconciledItems
+      .filter((item) => !(item.isRemainder && !item.isUnresolved))
+      .map((item) => item.key),
+  );
+
+  const alignedPriorTotal = previous
+    ? alignCompareByIndex(previous.bucketTotals, bucketCount)
     : null;
 
+  const priorOtherValues =
+    previous && alignedPriorTotal
+      ? Array.from({ length: bucketCount }, (_, i) => {
+          let matchedSum = 0;
+          for (const key of matchedNonOtherKeys) {
+            const prevCat = previousByKey.get(key);
+            if (prevCat) {
+              matchedSum +=
+                i < prevCat.valuesCents.length
+                  ? (prevCat.valuesCents[i] ?? 0)
+                  : 0;
+            }
+          }
+          return (alignedPriorTotal[i] ?? 0) - matchedSum;
+        })
+      : null;
+
+  // If current had <= topN categories (no current Other row), but prior had
+  // activity in omitted categories, emit a reconciled prior-only Other row so
+  // the table's Prior column sums exactly to the KPI prior net.
+  const hasOtherRow = reconciledItems.some(
+    (item) => item.isRemainder && !item.isUnresolved,
+  );
+  if (
+    !hasOtherRow &&
+    priorOtherValues &&
+    priorOtherValues.some((v) => v !== 0)
+  ) {
+    const insertAt = reconciledItems.findIndex((item) => item.isUnresolved);
+    const priorOnlyOther = {
+      key: "__other__",
+      label: "Other (prior only)",
+      emoji: null,
+      drillFilter: null,
+      valuesCents: Array<number>(bucketCount).fill(0),
+      totalCents: 0,
+      count: null,
+      unpricedCount: 0,
+      isRemainder: true,
+      isUnresolved: false,
+    };
+    if (insertAt >= 0) {
+      reconciledItems.splice(insertAt, 0, priorOnlyOther);
+    } else {
+      reconciledItems.push(priorOnlyOther);
+    }
+  }
+
   let colorCounter = ctx.seriesIndex;
-  const series: PlotSeriesOut[] = reconciled.series.map((item) => {
+  const series: PlotSeriesOut[] = reconciledItems.map((item) => {
     const isUnresolved = item.isUnresolved;
     const colorToken = isUnresolved
       ? "var(--chart-negative)"
@@ -833,12 +933,10 @@ export async function runExpensePlotSource(
       } else {
         const prevMatch = previousByKey.get(item.key);
         const vals = prevMatch
-          ? alignCompareByIndex(prevMatch.valuesCents, ctx.spine.buckets.length)
-          : Array<number | null>(ctx.spine.buckets.length).fill(0);
+          ? alignCompareByIndex(prevMatch.valuesCents, bucketCount)
+          : Array<number | null>(bucketCount).fill(0);
         compareValues = vals;
-        compareTotal = prevMatch
-          ? prevMatch.valuesCents.reduce((sum, v) => sum + v, 0)
-          : 0;
+        compareTotal = vals.reduce<number>((sum, v) => sum + (v ?? 0), 0);
       }
     }
 

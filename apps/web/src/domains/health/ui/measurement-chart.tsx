@@ -117,6 +117,7 @@ export function MeasurementChart({
           name: "Daily reading",
           type: "line",
           connectNulls: false,
+          showAllSymbol: true,
           data: data.map((p) => p.y),
           symbol: "circle",
           symbolSize: days === 90 ? 4 : 6,

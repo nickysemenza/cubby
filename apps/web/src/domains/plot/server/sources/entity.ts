@@ -81,6 +81,7 @@ function foldGroupedCounts(
   topN: number,
   compareGroups?: Map<string, number[]>,
 ): PlotSeriesOut[] {
+  const bucketCount = ctx.spine.buckets.length;
   const sorted = [...groups]
     .map((g) => ({ ...g, total: g.values.reduce((s, v) => s + v, 0) }))
     .filter((g) => g.total > 0)
@@ -88,9 +89,13 @@ function foldGroupedCounts(
 
   const kept = sorted.slice(0, topN);
   const remainder = sorted.slice(topN);
+  const keptKeys = new Set(kept.map((g) => g.key));
 
   const out: PlotSeriesOut[] = kept.map((g, idx) => {
     const prev = compareGroups?.get(g.key) ?? null;
+    const compareValues = compareGroups
+      ? Array.from({ length: bucketCount }, (_, i) => prev?.[i] ?? 0)
+      : null;
     return {
       id: `${ctx.requestId}:${g.key}`,
       requestId: ctx.requestId,
@@ -106,48 +111,85 @@ function foldGroupedCounts(
       pattern: null,
       isRemainder: false,
       values: g.values,
-      compareValues: prev
-        ? Array.from(
-            { length: ctx.spine.buckets.length },
-            (_, i) => prev[i] ?? 0,
-          )
-        : null,
+      compareValues,
       total: g.total,
-      compareTotal: prev ? prev.reduce((s, v) => s + v, 0) : null,
+      compareTotal: compareValues
+        ? compareValues.reduce((s, v) => s + v, 0)
+        : null,
       count: g.total,
       drillFilter: g.drillFilter,
     };
   });
 
-  if (remainder.length > 0) {
-    const otherVals = Array.from({ length: ctx.spine.buckets.length }, (_, i) =>
+  // Compute reconciled prior-period Other across all compareGroups keys not in keptKeys.
+  const priorOtherValues = compareGroups
+    ? Array.from({ length: bucketCount }, (_, i) => {
+        let sum = 0;
+        for (const [key, vals] of compareGroups) {
+          if (!keptKeys.has(key)) {
+            sum += vals[i] ?? 0;
+          }
+        }
+        return sum;
+      })
+    : null;
+  const priorOtherTotal = priorOtherValues
+    ? priorOtherValues.reduce((s, v) => s + v, 0)
+    : 0;
+
+  if (remainder.length > 0 || priorOtherTotal > 0) {
+    const otherVals = Array.from({ length: bucketCount }, (_, i) =>
       remainder.reduce((sum, g) => sum + (g.values[i] ?? 0), 0),
     );
     const otherTotal = otherVals.reduce((s, v) => s + v, 0);
+    const label =
+      remainder.length > 0
+        ? `Other (${remainder.length})`
+        : "Other (prior only)";
     out.push({
       id: `${ctx.requestId}:__other__`,
       requestId: ctx.requestId,
       metric: ctx.request.metric,
-      label: `Other (${remainder.length})`,
+      label,
       unit: "count",
       missingPolicy: "zero",
       aggregation: "count",
       breakdownKey: "__other__",
-      breakdownLabel: `Other (${remainder.length})`,
+      breakdownLabel: label,
       emoji: null,
       colorToken: "var(--chart-neutral)",
       pattern: null,
       isRemainder: true,
       values: otherVals,
-      compareValues: null,
+      compareValues: priorOtherValues,
       total: otherTotal,
-      compareTotal: null,
+      compareTotal: priorOtherValues ? priorOtherTotal : null,
       count: otherTotal,
       drillFilter: null,
     });
   }
 
   return out;
+}
+
+const ISO_CIVIL_DATE_RE = /^(\d{4}-\d{2}-\d{2})/;
+
+function observedCivilDay(event: ShipmentObservationInput): string | null {
+  if (event.timeBasis === "estimate") return null;
+  if (event.time.kind === "instant") {
+    const ms = Date.parse(event.time.value);
+    return Number.isFinite(ms) ? householdLocalDate(new Date(ms)) : null;
+  }
+  if (event.time.kind === "date") {
+    return ISO_CIVIL_DATE_RE.test(event.time.value)
+      ? event.time.value.slice(0, 10)
+      : null;
+  }
+  if (event.time.kind === "local") {
+    const match = ISO_CIVIL_DATE_RE.exec(event.time.value.trim());
+    return match?.[1] ?? null;
+  }
+  return null;
 }
 
 async function queryShipmentFacts(
@@ -157,6 +199,11 @@ async function queryShipmentFacts(
   carrierFilter?: string,
 ) {
   const carrierVendor = vendor;
+  // Bound candidate shipments in SQL to the requested window padded by a
+  // generous 60-day transit buffer so queries never scan full shipment history.
+  const paddedStart = householdDateTime(shiftPlainDate(dateFrom, -60));
+  const paddedEnd = householdDateTime(shiftPlainDate(dateTo, 2));
+
   const rows = await getDb(db)
     .select({
       id: shipment.id,
@@ -175,6 +222,18 @@ async function queryShipmentFacts(
       and(
         notDeleted(shipment),
         carrierFilter ? eq(carrierVendor.shortcode, carrierFilter) : undefined,
+        sql`(
+          (${shipment.createdAt} >= ${paddedStart} AND ${shipment.createdAt} < ${paddedEnd})
+          OR EXISTS (
+            SELECT 1 FROM "ShipmentObservation" so
+            WHERE so."shipmentId" = ${shipment.id}
+              AND so."supersededById" IS NULL
+              AND (
+                (so."firstSeenAt" >= ${paddedStart} AND so."firstSeenAt" < ${paddedEnd})
+                OR (so."lastSeenAt" >= ${paddedStart} AND so."lastSeenAt" < ${paddedEnd})
+              )
+          )
+        )`,
       ),
     );
 
@@ -253,20 +312,28 @@ async function queryShipmentFacts(
       ? householdLocalDate(new Date(milestones.deliveredAt))
       : null;
 
-    const latestEvent = timeline.at(-1)?.event;
+    // Select the latest dated, non-estimated observation so future estimates
+    // and undated events never distort observed shipment activity dates.
+    let latestObservedDay: string | null = null;
+    let latestObservedKind: string | null = null;
+    for (let i = timeline.length - 1; i >= 0; i--) {
+      const ev = timeline[i]?.event;
+      if (!ev) continue;
+      const day = observedCivilDay(ev);
+      if (day) {
+        latestObservedDay = day;
+        latestObservedKind = ev.kind;
+        break;
+      }
+    }
     const activityDay =
-      deliveredDay ??
-      (latestEvent?.time.kind === "instant"
-        ? householdLocalDate(new Date(latestEvent.time.value))
-        : latestEvent?.time.kind === "date"
-          ? latestEvent.time.value
-          : householdLocalDate(r.createdAt));
+      deliveredDay ?? latestObservedDay ?? householdLocalDate(r.createdAt);
 
     if (activityDay < dateFrom || activityDay > dateTo) continue;
 
     const status = deliveredDay
       ? "delivered"
-      : (latestEvent?.kind ?? "created");
+      : (latestObservedKind ?? timeline.at(-1)?.event.kind ?? "created");
     const pVendor = r.purchaseId
       ? purchaseVendorById.get(r.purchaseId as string)
       : undefined;
@@ -529,6 +596,7 @@ async function querySimpleEntityCounts(
   spine: TimeSpine,
   granularity: PlotSourceContext["granularity"],
   groupBy: PlotSourceContext["request"]["groupBy"],
+  filters?: PlotSourceContext["request"]["filters"],
 ): Promise<{ total: number[]; groups: Map<string, GroupedCountInput> }> {
   const total = Array<number>(spine.buckets.length).fill(0);
   const groups = new Map<string, GroupedCountInput>();
@@ -560,12 +628,43 @@ async function querySimpleEntityCounts(
 
   if (metric === "purchases_count") {
     const dayExpr = sql<string>`to_char(${purchase.date}, 'YYYY-MM-DD')`;
+    const vendorFilter = filters?.vendor;
     if (groupBy === "vendor") {
       const rows = await getDb(db)
         .select({
           day: dayExpr,
-          code: vendor.shortcode,
-          name: vendor.name,
+          code: sql<string>`coalesce(${vendor.shortcode}, '__no_vendor__')`,
+          name: sql<string>`coalesce(${vendor.name}, 'No vendor')`,
+          count: sql<number>`count(*)::int`.mapWith(Number),
+        })
+        .from(purchase)
+        .leftJoin(
+          vendor,
+          and(eq(purchase.vendorId, vendor.id), notDeleted(vendor)),
+        )
+        .where(
+          and(
+            notDeleted(purchase),
+            isNotNull(purchase.date),
+            gte(purchase.date, dateFrom),
+            lte(purchase.date, dateTo),
+            vendorFilter ? eq(vendor.shortcode, vendorFilter) : undefined,
+          ),
+        )
+        .groupBy(sql`1, 2, 3`);
+      for (const r of rows) {
+        record(
+          r.day,
+          r.count,
+          r.code,
+          r.name,
+          r.code.startsWith("__") ? null : { vendor: r.code },
+        );
+      }
+    } else if (vendorFilter) {
+      const rows = await getDb(db)
+        .select({
+          day: dayExpr,
           count: sql<number>`count(*)::int`.mapWith(Number),
         })
         .from(purchase)
@@ -579,12 +678,11 @@ async function querySimpleEntityCounts(
             isNotNull(purchase.date),
             gte(purchase.date, dateFrom),
             lte(purchase.date, dateTo),
+            eq(vendor.shortcode, vendorFilter),
           ),
         )
-        .groupBy(dayExpr, vendor.shortcode, vendor.name);
-      for (const r of rows) {
-        record(r.day, r.count, r.code, r.name, { vendor: r.code });
-      }
+        .groupBy(sql`1`);
+      for (const r of rows) record(r.day, r.count);
     } else {
       const rows = await getDb(db)
         .select({
@@ -600,7 +698,7 @@ async function querySimpleEntityCounts(
             lte(purchase.date, dateTo),
           ),
         )
-        .groupBy(dayExpr);
+        .groupBy(sql`1`);
       for (const r of rows) record(r.day, r.count);
     }
     return { total, groups };
@@ -617,13 +715,14 @@ async function querySimpleEntityCounts(
       .where(
         and(notDeleted(meal), gte(meal.date, dateFrom), lte(meal.date, dateTo)),
       )
-      .groupBy(dayExpr);
+      .groupBy(sql`1`);
     for (const r of rows) record(r.day, r.count);
     return { total, groups };
   }
 
   if (metric === "tasks_completed_count") {
     const dayExpr = sql<string>`to_char(${task.completedOn}, 'YYYY-MM-DD')`;
+    const projectFilter = filters?.project;
     if (groupBy === "project") {
       const rows = await getDb(db)
         .select({
@@ -643,9 +742,10 @@ async function querySimpleEntityCounts(
             isNotNull(task.completedOn),
             gte(task.completedOn, dateFrom),
             lte(task.completedOn, dateTo),
+            projectFilter ? eq(project.shortcode, projectFilter) : undefined,
           ),
         )
-        .groupBy(dayExpr, project.shortcode, project.name);
+        .groupBy(sql`1, 2, 3`);
       for (const r of rows) {
         record(
           r.day,
@@ -655,6 +755,28 @@ async function querySimpleEntityCounts(
           r.code.startsWith("__") ? null : { project: r.code },
         );
       }
+    } else if (projectFilter) {
+      const rows = await getDb(db)
+        .select({
+          day: dayExpr,
+          count: sql<number>`count(*)::int`.mapWith(Number),
+        })
+        .from(task)
+        .innerJoin(
+          project,
+          and(eq(task.projectId, project.id), notDeleted(project)),
+        )
+        .where(
+          and(
+            notDeleted(task),
+            isNotNull(task.completedOn),
+            gte(task.completedOn, dateFrom),
+            lte(task.completedOn, dateTo),
+            eq(project.shortcode, projectFilter),
+          ),
+        )
+        .groupBy(sql`1`);
+      for (const r of rows) record(r.day, r.count);
     } else {
       const rows = await getDb(db)
         .select({
@@ -670,7 +792,7 @@ async function querySimpleEntityCounts(
             lte(task.completedOn, dateTo),
           ),
         )
-        .groupBy(dayExpr);
+        .groupBy(sql`1`);
       for (const r of rows) record(r.day, r.count);
     }
     return { total, groups };
@@ -740,6 +862,7 @@ export async function runEntityPlotSource(
     ctx.spine,
     ctx.granularity,
     ctx.request.groupBy,
+    ctx.request.filters,
   );
   const previous =
     ctx.compareRange && ctx.compareSpine
@@ -751,6 +874,7 @@ export async function runEntityPlotSource(
           ctx.compareSpine,
           ctx.granularity,
           ctx.request.groupBy,
+          ctx.request.filters,
         )
       : null;
 
