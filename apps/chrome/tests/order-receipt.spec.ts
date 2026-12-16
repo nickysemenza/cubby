@@ -217,7 +217,11 @@ test("stops at an Amazon checkpoint even with an exact order link", async ({
     retailer: "amazon",
     checkpoint: true,
   });
-  expect(result).toEqual({ kind: "refused", reason: "challenge" });
+  expect(result).toEqual({
+    kind: "refused",
+    reason: "challenge",
+    accessIssue: "Account checkpoint",
+  });
 });
 
 test("an order outside the visible Amazon history does not disprove identity", async ({
