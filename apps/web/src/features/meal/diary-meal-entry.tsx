@@ -16,6 +16,7 @@ import {
 import { hasKnownEstimate } from "@cubby/schemas/nutrition";
 import { useMutation } from "@tanstack/react-query";
 import { cn } from "cn";
+import { useState } from "react";
 import { toast } from "sonner";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -32,6 +33,10 @@ import { Description } from "~/ui/primitives/description";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 
+import {
+  DiaryEntryReview,
+  type DiaryEntryReviewRequest,
+} from "./diary-entry-review";
 import {
   DIARY_STATUS_LABELS,
   diaryFoodKey,
@@ -122,11 +127,13 @@ function PortionDetails({
   eater,
   partner,
   actions,
+  onReview,
 }: {
   food: MealNutritionFood;
   eater: DiaryEater;
   partner: DiaryEater | null;
   actions: DiaryFoodActions;
+  onReview: (request: DiaryEntryReviewRequest) => void;
 }) {
   const invalidate = useInvalidateMeals();
   const update = useMutation(
@@ -178,6 +185,26 @@ function PortionDetails({
         </Button>
         {food.sourceKind !== "recipe" ? (
           <>
+            {food.sourceKind === "manual" ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => onReview({ kind: "relink", food, eater })}
+              >
+                Link to a food
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() =>
+                onReview({ kind: "resolveDuplicates", food, eater })
+              }
+            >
+              Review duplicates
+            </Button>
             <Button
               type="button"
               size="xs"
@@ -242,6 +269,7 @@ function Portion({
   showEater,
   showFigures,
   actions,
+  onReview,
 }: {
   food: MealNutritionFood;
   eater: DiaryEater;
@@ -249,6 +277,7 @@ function Portion({
   showEater: boolean;
   showFigures: boolean;
   actions: DiaryFoodActions;
+  onReview: (request: DiaryEntryReviewRequest) => void;
 }) {
   const status = resolveFoodStatus(food);
   return (
@@ -312,6 +341,7 @@ function Portion({
           eater={eater}
           partner={partner}
           actions={actions}
+          onReview={onReview}
         />
       </Disclosure>
     </div>
@@ -387,6 +417,7 @@ export function DiaryMealEntry({
   onAdd: () => void;
   actions: DiaryFoodActions;
 }) {
+  const [entryReview, setEntryReview] = useState<DiaryEntryReviewRequest>();
   const name = mealSlotDisplayName(entry);
   const mealType = fieldValueOf(entry.fields.mealType);
   const SlotIcon = mealTypeIcon(mealType);
@@ -544,6 +575,7 @@ export function DiaryMealEntry({
                             showEater={showEater}
                             showFigures={showFigures}
                             actions={actions}
+                            onReview={setEntryReview}
                           />
                         ))}
                       </div>
@@ -555,6 +587,12 @@ export function DiaryMealEntry({
           )}
         </div>
       </div>
+      {entryReview ? (
+        <DiaryEntryReview
+          request={entryReview}
+          onClose={() => setEntryReview(undefined)}
+        />
+      ) : null}
     </article>
   );
 }
