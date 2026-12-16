@@ -19,6 +19,7 @@ async function setup(
   options: {
     receiptPreview?: boolean;
     parcelReview?: boolean;
+    automatic?: boolean;
     revokedBeforeNavigation?: boolean;
     restricted?: boolean;
   } = {},
@@ -28,6 +29,7 @@ async function setup(
     config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
   });
   const claim: BrowserEvidenceClaim = {
+    ...(options.automatic ? { automatic: true as const } : {}),
     run: "RUN-AAAA" as BrowserEvidenceClaim["run"],
     lease: "00000000-0000-4000-8000-000000000024",
     expiresAt: new Date(Date.now() + 90_000).toISOString(),
@@ -485,7 +487,7 @@ test("Pi receives the visible parcel result without a carrier layout or surround
   const trackingNumber = "9400000000000000000000";
   const fixture = await setup(
     { kind: "carrier_tracking", carrier: "usps", trackingNumber },
-    `<nav>Another shipment</nav><main><section><div>Tracking Number: <b>${trackingNumber}</b><button>Copy</button><a href="#">Add to updates</a></div><aside><a href="#events">Moving through the network</a></aside></section><footer>Account settings</footer></main>`,
+    `<iframe hidden src="/captcha"></iframe><nav>Another shipment</nav><main><section><div>Tracking Number: <b>${trackingNumber}</b><button>Copy</button><a href="#">Add to updates</a></div><aside><a href="#events">Moving through the network</a></aside></section><footer>Account settings</footer></main>`,
     { parcelReview: true },
   );
   try {
@@ -565,6 +567,101 @@ test("tracking controls cannot pull in a private footer", async () => {
     await expect
       .poll(() => fixture.results)
       .toEqual([{ kind: "refused", reason: "unavailable" }]);
+  } finally {
+    await fixture.harness.cleanup();
+  }
+});
+
+test("uses the signed-in order history without another visit or closing the member tab", async () => {
+  const profile = "amzn1.account.SYNTHETIC1234";
+  const target = {
+    kind: "missing_order",
+    accountIdentityDigest: await sha256Hex("amazon:" + profile),
+    orderNumber: "123-1234567-1234567",
+    page: 1,
+  } as const;
+  const fixture = await setup(
+    target,
+    `<nav id="nav-al-your-account"><a href="/gp/profile/${profile}">Profile</a></nav><main><h1>Your Orders</h1><a href="/your-orders/order-details?orderID=${target.orderNumber}">Details</a></main>`,
+  );
+  try {
+    const page = await fixture.harness.context.newPage();
+    const url = "https://www.amazon.com/gp/css/order-history";
+    await page.goto(url + "?ref_=nav_orders_first");
+    const visits = fixture.visits();
+    await fixture.start();
+    await expect
+      .poll(() => fixture.results)
+      .toEqual([
+        {
+          kind: "missing_order",
+          orderFound: true,
+          accountIdentityDigest: target.accountIdentityDigest,
+          finalUrl: browserEvidenceDestination(target)!.href,
+          hasNextPage: false,
+        },
+      ]);
+    expect(page.isClosed()).toBe(false);
+    expect(page.url()).toBe(url + "?ref_=nav_orders_first");
+    expect(fixture.visits()).toBe(visits);
+    for (const suffix of [
+      "?page=2",
+      "?ref_=nav&search=x",
+      "#history",
+      "?ref_=a&ref_=b",
+    ])
+      expect(browserEvidenceUrlMatches(target, url + suffix)).toBe(false);
+  } finally {
+    await fixture.harness.cleanup();
+  }
+});
+
+test("an automatic history challenge stops further checks on that profile", async () => {
+  const digest = await sha256Hex("amazon:amzn1.account.SYNTHETIC1234");
+  const fixture = await setup(
+    {
+      kind: "missing_order",
+      accountIdentityDigest: digest,
+      orderNumber: "123-1234567-1234567",
+      page: 1,
+    },
+    "<title>Verify you are human</title>",
+    { automatic: true },
+  );
+  try {
+    const key = "amazon:00000000-0000-4000-8000-000000000001";
+    const page = await fixture.harness.context.newPage();
+    await page.goto(
+      `chrome-extension://${fixture.harness.extensionId}/options.html`,
+    );
+    await page.evaluate(
+      async ({ key, digest }) => chrome.storage.local.set({ [key]: digest }),
+      { key, digest },
+    );
+    await fixture.start();
+    await expect
+      .poll(() => fixture.results)
+      .toEqual([{ kind: "refused", reason: "challenge" }]);
+    await expect
+      .poll(() =>
+        page.evaluate(
+          async (key) => (await chrome.storage.local.get(key))[key],
+          key,
+        ),
+      )
+      .toBeUndefined();
+    await page.reload();
+    const handoff = page.locator("#open-handoff button");
+    await expect(handoff).toHaveText("Open amazon.com");
+    const challenge = fixture.harness.context
+      .pages()
+      .find((p) => p.url().startsWith("https://www.amazon.com/"));
+    expect(challenge).toBeDefined();
+    await handoff.evaluate((b) => (b as HTMLButtonElement).click());
+    await expect
+      .poll(() => challenge?.evaluate(() => document.visibilityState))
+      .toBe("visible");
+    expect(fixture.visits()).toBe(1);
   } finally {
     await fixture.harness.cleanup();
   }

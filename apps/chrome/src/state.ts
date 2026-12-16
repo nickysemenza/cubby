@@ -1,3 +1,4 @@
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 /**
  * What the extension keeps on this Chrome profile, and nothing more.
  *
@@ -242,6 +243,7 @@ const SESSION_RUN_KEYS = [
 ] as const;
 
 const SESSION_MEMBER_KEYS = [
+  "evidenceHandoff",
   "runner",
   "pendingCover",
   "backfill",
@@ -702,4 +704,55 @@ export async function orderProfile(grantId: string, site: "amazon" | "ebay") {
   return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value)
     ? value
     : undefined;
+}
+
+type VerificationTab = {
+  origin: string;
+  tabId: number;
+  grantId: string;
+  page: string;
+  expires: number;
+};
+export async function verificationTabs(grantId: string) {
+  const { evidenceHandoff } =
+    await chrome.storage.session.get("evidenceHandoff");
+  const entries: VerificationTab[] = Array.isArray(evidenceHandoff)
+    ? evidenceHandoff
+    : [];
+  const live = [];
+  for (const entry of entries) {
+    if (entry.grantId !== grantId || entry.expires <= Date.now()) continue;
+    const tab = await chrome.tabs.get(entry.tabId).catch(() => null);
+    if (
+      tab?.url &&
+      !tab.pendingUrl &&
+      URL.parse(tab.url)?.origin === entry.origin &&
+      (await sha256Hex(tab.url)) === entry.page
+    )
+      live.push(entry);
+  }
+  return live;
+}
+export function rememberVerificationTab(
+  grantId: string,
+  tabId: number,
+  url: string,
+) {
+  return writeInOrder(async () => {
+    if (!isActiveGrant(await readState(), null, grantId)) return;
+    const origin = new URL(url).origin;
+    const entries = await verificationTabs(grantId);
+    await chrome.storage.session.set({
+      evidenceHandoff: [
+        ...entries.filter((t) => t.origin !== origin),
+        {
+          origin,
+          grantId,
+          tabId,
+          page: await sha256Hex(url),
+          expires: Date.now() + 30 * 60_000,
+        },
+      ],
+    });
+  });
 }

@@ -18,6 +18,7 @@ import {
   BROWSER_EVIDENCE_MAX_PAGE,
   singleParcelExcerpt,
   browserEvidenceDestination,
+  browserEvidenceOrderRetailer,
   browserEvidenceResponse,
   browserEvidenceUrlMatches,
   type BrowserEvidenceClaim,
@@ -66,6 +67,7 @@ import {
   readSession,
   readState,
   sameConnection,
+  rememberVerificationTab,
   writeRunnerSession,
   type Connection,
 } from "./state.ts";
@@ -2197,6 +2199,10 @@ async function executeEvidenceClaim(
 ) {
   const url = browserEvidenceDestination(claim.target)?.href;
   if (!url) return;
+  const retailer =
+    claim.target.kind === "missing_order"
+      ? browserEvidenceOrderRetailer(claim.target.orderNumber)
+      : null;
   const exactUrl = (candidate: string) =>
     browserEvidenceUrlMatches(claim.target, candidate);
   const lease = {
@@ -2235,6 +2241,8 @@ async function executeEvidenceClaim(
       result?.action === "check" && result.accepted && (await localAccess())
     );
   };
+  let ownedTab: number | undefined;
+  let handedOff = false;
   const report = async (
     result: BrowserEvidenceResult,
     explanation?: string,
@@ -2252,7 +2260,6 @@ async function executeEvidenceClaim(
     const paused =
       result.kind === "refused" &&
       (result.reason === "permission" || result.reason === "challenge") &&
-      claim.target.kind === "carrier_tracking" &&
       claim.automatic;
     if (paused && claim.target.kind === "carrier_tracking") {
       const carrier = claim.target.carrier;
@@ -2262,23 +2269,36 @@ async function executeEvidenceClaim(
         ),
       });
     }
+    if (
+      paused &&
+      retailer &&
+      claim.target.kind === "missing_order" &&
+      (await orderProfile(grantId, retailer)) ===
+        claim.target.accountIdentityDigest
+    ) {
+      await chrome.storage.local.remove(retailer + ":" + grantId);
+    }
     const detail =
-      result.kind === "parcel_page"
-        ? (ack.verifiedStatus?.replaceAll("_", " ") ??
-          "Couldn’t verify the current parcel status")
-        : paused
-          ? "Tracking paused. Check access, then enable this carrier again."
-          : result.kind === "refused"
-            ? "Check stopped: " + (explanation ?? result.reason)
-            : result.kind === "carrier_tracking"
-              ? result.status.replaceAll("_", " ")
-              : result.orderFound
-                ? receipt
-                  ? "Receipt preview"
-                  : "Order found"
-                : result.hasNextPage
-                  ? "Checking more orders"
-                  : "Order not found";
+      result.kind === "refused" && result.reason === "permission"
+        ? "Check site access in Capture settings."
+        : result.kind === "parcel_page"
+          ? (ack.verifiedStatus?.replaceAll("_", " ") ??
+            "Couldn’t verify the current parcel status")
+          : paused
+            ? retailer
+              ? "Order checks paused. Open order history, then choose Use this account."
+              : "Tracking paused. Check access, then enable this carrier again."
+            : result.kind === "refused"
+              ? "Check stopped: " + (explanation ?? result.reason)
+              : result.kind === "carrier_tracking"
+                ? result.status.replaceAll("_", " ")
+                : result.orderFound
+                  ? receipt
+                    ? "Receipt preview"
+                    : "Order found"
+                  : result.hasNextPage
+                    ? "Checking more orders"
+                    : "Order not found";
     await appendActivity(
       connection,
       {
@@ -2311,184 +2331,262 @@ async function executeEvidenceClaim(
       grantId,
     );
   };
-  const refuse = (
+  const refuse = async (
     reason: Extract<BrowserEvidenceResult, { kind: "refused" }>["reason"],
     explanation?: string,
-  ) => report({ kind: "refused", reason }, explanation);
+  ) => {
+    if (
+      reason === "challenge" &&
+      ownedTab !== undefined &&
+      (await localGrant())
+    ) {
+      const tab = await chrome.tabs.get(ownedTab).catch(() => null);
+      const origin = new URL(url).origin;
+      if (
+        tab?.url &&
+        !tab.pendingUrl &&
+        URL.parse(tab.url)?.origin === origin &&
+        !isDenied(tab.url, await readState())
+      ) {
+        // Relinquish the runner before surfacing the live page. No URL or
+        // tracking number is saved, and a member's own tab is never adopted.
+        await writeRunnerSession(null);
+        handedOff = true;
+        await chrome.tabs.ungroup?.(ownedTab).catch(() => {});
+        await rememberVerificationTab(grantId, ownedTab, tab.url);
+      }
+    }
+    await report({ kind: "refused", reason }, explanation);
+  };
 
   if (!(await localAccess()) || !(await hasHostPermission(url))) {
     await refuse("permission");
     return;
   }
-  let tabId: number | undefined;
-  try {
-    const guarded = await openGuardedBackgroundTab({
-      url,
-      taskId: `evidence:${claim.run}`,
-      claimToken: claim.lease,
-      grantId,
-      exactUrl,
-      allowLoadingParcel:
-        parcelReview && claim.target.kind === "carrier_tracking",
-      allowRootRedirect: claim.target.kind === "carrier_tracking",
-      beforeNavigate: check,
-    });
-    tabId = guarded.tabId;
-    if (!guarded.ok) {
-      const stopReason = ():
-        | Extract<BrowserEvidenceResult, { kind: "refused" }>["reason"]
-        | null => {
-        switch (guarded.kind) {
-          case "open_failed":
-            return null;
-          case "human":
-            return "challenge";
-          case "timeout":
-          case "tab_closed":
-            return "timeout";
-          case "denied":
-            return "permission";
-          default:
-            return "redirect";
-        }
-      };
-      const reason = stopReason();
-      if (reason) await refuse(reason);
-      return;
-    }
-    // Recheck authorization after navigation before inspecting the document.
-    if (!(await check())) return;
-    const authorizedDocument = async () => {
-      const live = await chrome.tabs.get(guarded.tabId).catch(() => null);
-      if (!live?.url || live.pendingUrl || !exactUrl(live.url)) {
-        await refuse(
-          "redirect",
-          live?.pendingUrl
-            ? "Page still navigating"
-            : "Outside the approved destination",
-        );
-        return null;
-      }
-      if (humanUrl(live.url)) {
-        await refuse("challenge");
-        return null;
-      }
-      if (isDenied(live.url, await readState())) {
-        await refuse("permission");
-        return null;
-      }
-      if (!(await localAccess()) || !(await hasHostPermission(live.url)))
-        return null;
-      return { ...live, url: live.url };
-    };
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const live = await authorizedDocument();
-      if (!live) return;
-      const [read] = await chrome.scripting
-        .executeScript({
-          target: { tabId: guarded.tabId },
-          func: readEvidenceDocument,
-          args: [live.url, claim.target, allowReceipt, parcelReview],
-        })
-        .catch(() => []);
-      const observation = read?.result;
-      if (!observation || observation.kind === "refused") {
-        if (
-          attempt < 2 &&
-          (!observation ||
-            ["unavailable", "identity"].includes(observation.reason))
-        ) {
-          await new Promise((resolve) => setTimeout(resolve, 1_000));
-          if (!(await check())) return;
-          continue;
-        }
-        const issue = observation?.parcelIssue;
-        await refuse(
-          observation?.reason ?? "unavailable",
-          issue
-            ? {
-                missing: "No tracking number found",
-                multiple: "More than one tracking number",
-                different: "Different tracking number",
-              }[issue]
-            : undefined,
-        );
-        return;
-      }
-      const after = await chrome.tabs.get(guarded.tabId).catch(() => null);
+  // Only borrow a matching history document. Never navigate, register for
+  // crash cleanup or close a member's tab. The reader checks account identity.
+  if (retailer && BROWSER_TARGET === "chrome") {
+    const tabs = await chrome.tabs.query({ url: new URL(url).origin + "/*" });
+    for (const tab of tabs) {
       if (
-        !after?.url ||
-        after.pendingUrl ||
-        after.url !== live.url ||
-        !(await localAccess())
+        !tab.id ||
+        tab.pendingUrl ||
+        tab.status !== "complete" ||
+        !tab.url ||
+        !exactUrl(tab.url)
       )
+        continue;
+      if ((await observe(tab)) !== "miss") return;
+    }
+  }
+  await observe();
+
+  function canTryFreshHistory(
+    reason:
+      | Extract<BrowserEvidenceResult, { kind: "refused" }>["reason"]
+      | undefined,
+  ) {
+    return reason !== "challenge" && reason !== "permission";
+  }
+
+  async function observe(history?: chrome.tabs.Tab): Promise<"miss" | void> {
+    if (!url) return;
+    let tabId: number | undefined;
+    try {
+      const guarded =
+        history?.id !== undefined
+          ? { ok: true as const, tabId: history.id }
+          : await openGuardedBackgroundTab({
+              url,
+              taskId: `evidence:${claim.run}`,
+              claimToken: claim.lease,
+              grantId,
+              exactUrl,
+              allowLoadingParcel:
+                parcelReview && claim.target.kind === "carrier_tracking",
+              allowRootRedirect: claim.target.kind === "carrier_tracking",
+              beforeNavigate: check,
+            });
+      if (!history) ownedTab = tabId = guarded.tabId;
+      if (!guarded.ok) {
+        const stopReason = ():
+          | Extract<BrowserEvidenceResult, { kind: "refused" }>["reason"]
+          | null => {
+          switch (guarded.kind) {
+            case "open_failed":
+              return null;
+            case "human":
+              return "challenge";
+            case "timeout":
+            case "tab_closed":
+              return "timeout";
+            case "denied":
+              return "permission";
+            default:
+              return "redirect";
+          }
+        };
+        const reason = stopReason();
+        if (reason) await refuse(reason);
         return;
-      if (observation.kind === "profile") return;
-      if (
-        observation.kind === "tracking" ||
-        observation.kind === "parcel_page"
-      ) {
+      }
+      // Recheck authorization after navigation before inspecting the document.
+      if (!(await check())) return;
+      const unchanged = async (id: string | undefined, href: string) => {
         const current = await currentDocument(guarded.tabId);
+        return !!id && current?.documentId === id && current.url === href;
+      };
+      const authorizedDocument = async () => {
+        const live = await chrome.tabs.get(guarded.tabId).catch(() => null);
         if (
-          !read.documentId ||
-          current?.documentId !== read.documentId ||
-          current.url !== live.url
+          [live?.pendingUrl, live?.url].some(
+            (href) =>
+              href &&
+              humanUrl(href) &&
+              URL.parse(href)?.origin === new URL(url).origin,
+          )
         ) {
-          await refuse("unavailable");
-          return;
+          await refuse("challenge");
+          return null;
         }
-        if (observation.kind === "parcel_page") {
-          if (
-            !singleParcelExcerpt(
-              observation.excerpt,
-              observation.trackingNumber,
-            )
-          ) {
-            await refuse(
-              "unavailable",
-              "Couldn’t isolate a single tracking number",
-            );
+        if (
+          !live?.url ||
+          live.pendingUrl ||
+          !exactUrl(live.url) ||
+          (history && history.url !== live.url)
+        ) {
+          if (history) return "miss" as const;
+          await refuse(
+            "redirect",
+            live?.pendingUrl
+              ? "Page still navigating"
+              : "Outside the approved destination",
+          );
+          return null;
+        }
+        if (isDenied(live.url, await readState())) {
+          await refuse("permission");
+          return null;
+        }
+        if (!(await localAccess()) || !(await hasHostPermission(live.url)))
+          return null;
+        return { ...live, url: live.url };
+      };
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const live = await authorizedDocument();
+        if (live === "miss") return "miss";
+        if (!live) return;
+        const [read] = await chrome.scripting
+          .executeScript({
+            target: { tabId: guarded.tabId },
+            func: readEvidenceDocument,
+            args: [live.url, claim.target, allowReceipt, parcelReview],
+          })
+          .catch(() => []);
+        const observation = read?.result;
+        if (!observation || observation.kind === "refused") {
+          if (history && canTryFreshHistory(observation?.reason)) {
+            const page = await authorizedDocument();
+            if (page) return "miss";
             return;
           }
-          await report({ ...observation, finalUrl: new URL(after.url).origin });
+          if (
+            attempt < 2 &&
+            (!observation ||
+              ["unavailable", "identity"].includes(observation.reason))
+          ) {
+            await new Promise((resolve) => setTimeout(resolve, 1_000));
+            if (!(await check())) return;
+            continue;
+          }
+          const issue = observation?.parcelIssue;
+          await refuse(
+            observation?.reason ?? "unavailable",
+            issue
+              ? {
+                  missing: "No tracking number found",
+                  multiple: "More than one tracking number",
+                  different: "Different tracking number",
+                }[issue]
+              : undefined,
+          );
+          return;
+        }
+        const after = await authorizedDocument();
+        if (after === "miss") return "miss";
+        if (!after || after.url !== live.url) return;
+        if (history && !(await unchanged(read.documentId, live.url)))
+          return "miss";
+        if (observation.kind === "profile") return;
+        if (
+          observation.kind === "tracking" ||
+          observation.kind === "parcel_page"
+        ) {
+          if (!(await unchanged(read.documentId, live.url))) {
+            await refuse("unavailable");
+            return;
+          }
+          if (observation.kind === "parcel_page") {
+            if (
+              !singleParcelExcerpt(
+                observation.excerpt,
+                observation.trackingNumber,
+              )
+            ) {
+              await refuse(
+                "unavailable",
+                "Couldn’t isolate a single tracking number",
+              );
+              return;
+            }
+            await report({
+              ...observation,
+              finalUrl: new URL(after.url).origin,
+            });
+            return;
+          }
+          await report({
+            kind: "carrier_tracking",
+            // Legacy Workers verify the original canonical request. Never forward a redirect token.
+            finalUrl: url,
+            trackingNumber: observation.trackingNumber,
+            status: observation.status,
+          });
+          return;
+        }
+        if (claim.target.kind !== "missing_order") return;
+        if (history && !observation.orderFound) return "miss";
+        if (
+          observation.nextPageUrl &&
+          claim.target.page < BROWSER_EVIDENCE_MAX_PAGE &&
+          !browserEvidenceUrlMatches(
+            { ...claim.target, page: claim.target.page + 1 },
+            observation.nextPageUrl,
+          )
+        ) {
+          await refuse("redirect");
           return;
         }
         await report({
-          kind: "carrier_tracking",
-          // Legacy Workers verify the original canonical request. Never forward a redirect token.
+          kind: "missing_order",
+          // The protocol uses the canonical history URL. Local verification
+          // also accepts the equivalent first page reached from the site menu.
           finalUrl: url,
-          trackingNumber: observation.trackingNumber,
-          status: observation.status,
+          accountIdentityDigest: observation.identity,
+          orderFound: observation.orderFound,
+          ...(allowReceipt && observation.receipt
+            ? { receipt: observation.receipt }
+            : {}),
+          hasNextPage: observation.nextPageUrl !== null,
         });
         return;
       }
-      if (claim.target.kind !== "missing_order") return;
-      if (
-        observation.nextPageUrl &&
-        claim.target.page < BROWSER_EVIDENCE_MAX_PAGE &&
-        !browserEvidenceUrlMatches(
-          { ...claim.target, page: claim.target.page + 1 },
-          observation.nextPageUrl,
-        )
-      ) {
-        await refuse("redirect");
-        return;
+    } finally {
+      if (!history && !handedOff) {
+        if (tabId !== undefined) await closeTab(tabId);
+        await writeRunnerSession(null);
       }
-      await report({
-        kind: "missing_order",
-        finalUrl: after.url,
-        accountIdentityDigest: observation.identity,
-        orderFound: observation.orderFound,
-        ...(allowReceipt && observation.receipt
-          ? { receipt: observation.receipt }
-          : {}),
-        hasNextPage: observation.nextPageUrl !== null,
-      });
-      return;
     }
-  } finally {
-    if (tabId !== undefined) await closeTab(tabId);
-    await writeRunnerSession(null);
   }
 }
 

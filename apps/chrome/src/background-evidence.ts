@@ -42,22 +42,28 @@ export async function readEvidenceDocument(
     return { kind: "refused", reason: "redirect" };
 
   const amazon = expected.origin === "https://www.amazon.com";
+  const show = (element: Element) =>
+    element.getClientRects().length > 0 &&
+    getComputedStyle(element).visibility === "visible";
   const hasChallenge = () =>
     /\b(?:access denied|robot check|verify you are human|sign in)\b/iu.test(
       document.title,
     ) ||
-    !!document.querySelector(
-      "form[action*='signin'] input[type='password'], iframe[src*='captcha']",
+    [
+      ...document.querySelectorAll(
+        "form[action*='signin'] input[type='password'], iframe[src*='captcha']",
+      ),
+    ].some(
+      (el) =>
+        show(el) &&
+        el.getBoundingClientRect().width > 0 &&
+        el.getBoundingClientRect().height > 0,
     ) ||
     (amazon &&
       !!document.querySelector(
         "form[action^='/checkpoint/'], form[action^='https://www.amazon.com/checkpoint/'], a[href^='/checkpoint/continue'], a[href^='https://www.amazon.com/checkpoint/continue'], form[action*='/errors/validateCaptcha'], #captchacharacters, #auth-captcha-image, #auth-mfa-otpcode, #ap_password",
       ));
   if (hasChallenge()) return { kind: "refused", reason: "challenge" };
-
-  const show = (element: Element) =>
-    element.getClientRects().length > 0 &&
-    getComputedStyle(element).visibility === "visible";
 
   if (target.kind === "missing_order" || target.kind === "enroll_order") {
     // The signed-in account menu owns the stable profile link. Names and

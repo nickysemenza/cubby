@@ -109,8 +109,12 @@ declare namespace chrome {
     };
   }
 
+  namespace windows {
+    function update(id: number, options: { focused: true }): Promise<unknown>;
+  }
   namespace tabs {
     function query(options: {
+      url?: string;
       active?: boolean;
       currentWindow?: boolean;
       windowId?: number;
@@ -121,7 +125,11 @@ declare namespace chrome {
       windowId?: number;
     }): Promise<Tab>;
     function get(tabId: number): Promise<Tab>;
-    function update(tabId: number, options: { url: string }): Promise<Tab>;
+    const ungroup: ((tabId: number) => Promise<void>) | undefined;
+    function update(
+      tabId: number,
+      options: { url: string } | { active: true },
+    ): Promise<Tab>;
     function remove(tabId: number): Promise<void>;
     const captureVisibleTab:
       | ((
