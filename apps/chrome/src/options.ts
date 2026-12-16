@@ -2240,6 +2240,9 @@ function renderDebugBody() {
   const dedupedImages = dedupeDebugImages(snap.images);
   const rows: [string, string][] = [
     ["Kind", snap.kind],
+    ...(snap.evidenceAccess
+      ? [["Evidence access", snap.evidenceAccess] as [string, string]]
+      : []),
     ...(snap.orderAccount
       ? [["Account marker", snap.orderAccount] as [string, string]]
       : []),

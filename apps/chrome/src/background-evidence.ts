@@ -11,6 +11,7 @@ import { BROWSER_TARGET } from "./capture-origins.ts";
 export const supportsBrowserEvidence = BROWSER_TARGET === "chrome";
 
 type DomRead =
+  | { kind: "access"; badge: boolean }
   | { kind: "profile"; identity: string }
   | {
       kind: "order";
@@ -22,6 +23,7 @@ type DomRead =
   | { kind: "parcel_page"; trackingNumber: string; excerpt: string }
   | { kind: "tracking"; trackingNumber: string; status: BrowserTrackingStatus }
   | (Extract<BrowserEvidenceResult, { kind: "refused" }> & {
+      accessIssue?: string;
       parcelIssue?: "missing" | "multiple" | "different";
     });
 
@@ -29,7 +31,10 @@ type DomRead =
  * before reading it, then read only the explicitly approved evidence. */
 export async function readEvidenceDocument(
   expectedUrl: string,
-  target: BrowserEvidenceTarget | { kind: "enroll_order" },
+  target:
+    | BrowserEvidenceTarget
+    | { kind: "enroll_order" }
+    | { kind: "inspect_access" },
   allowReceipt = false,
   parcelReview = false,
 ): Promise<DomRead> {
@@ -45,26 +50,58 @@ export async function readEvidenceDocument(
   const show = (element: Element) =>
     element.getClientRects().length > 0 &&
     getComputedStyle(element).visibility === "visible";
-  const hasChallenge = () =>
-    /\b(?:access denied|robot check|verify you are human|sign in)\b/iu.test(
-      document.title,
-    ) ||
-    [
-      ...document.querySelectorAll(
-        "form[action*='signin'] input[type='password'], iframe[src*='captcha']",
-      ),
-    ].some(
-      (el) =>
-        show(el) &&
-        el.getBoundingClientRect().width > 0 &&
-        el.getBoundingClientRect().height > 0,
-    ) ||
-    (amazon &&
-      !!document.querySelector(
+  let badge = false;
+  function accessIssue() {
+    if (
+      /\b(?:access denied|robot check|verify you are human|sign in)\b/iu.test(
+        document.title,
+      )
+    )
+      return "The page title indicates a sign-in or challenge";
+    for (const el of document.querySelectorAll(
+      "form[action*='signin'] input[type='password'], iframe[src*='captcha']",
+    )) {
+      if (
+        !show(el) ||
+        !el.getBoundingClientRect().width ||
+        !el.getBoundingClientRect().height
+      )
+        continue;
+      // The attribution badge is present throughout a site. A separate
+      // interactive challenge frame, dialog or login still stops the read.
+      if (
+        el instanceof HTMLIFrameElement &&
+        el.closest(".grecaptcha-badge") &&
+        !el.closest("dialog,[role=dialog],[aria-modal=true]") &&
+        URL.canParse(el.src, document.baseURI)
+      ) {
+        const frame = new URL(el.src, document.baseURI);
+        if (
+          /\/recaptcha\/(?:api2|enterprise)\/anchor$/u.test(frame.pathname) &&
+          frame.searchParams.get("size") === "invisible"
+        ) {
+          badge = true;
+          continue;
+        }
+      }
+      return el instanceof HTMLIFrameElement
+        ? "Verification frame visible"
+        : "Sign-in form visible";
+    }
+    if (
+      amazon &&
+      document.querySelector(
         "form[action^='/checkpoint/'], form[action^='https://www.amazon.com/checkpoint/'], a[href^='/checkpoint/continue'], a[href^='https://www.amazon.com/checkpoint/continue'], form[action*='/errors/validateCaptcha'], #captchacharacters, #auth-captcha-image, #auth-mfa-otpcode, #ap_password",
-      ));
-  if (hasChallenge()) return { kind: "refused", reason: "challenge" };
+      )
+    )
+      return "Account checkpoint";
+    return undefined;
+  }
+  const issue = accessIssue();
+  if (issue)
+    return { kind: "refused", reason: "challenge", accessIssue: issue };
 
+  if (target.kind === "inspect_access") return { kind: "access", badge };
   if (target.kind === "missing_order" || target.kind === "enroll_order") {
     // The signed-in account menu owns the stable profile link. Names and
     // customer links elsewhere in the document never establish identity.
@@ -119,7 +156,7 @@ export async function readEvidenceDocument(
       .join("");
     if (location.href !== documentUrl)
       return { kind: "refused", reason: "redirect" };
-    if (hasChallenge()) return { kind: "refused", reason: "challenge" };
+    if (accessIssue()) return { kind: "refused", reason: "challenge" };
     const current = readAccountIds();
     if (
       (target.kind === "missing_order" &&
@@ -592,25 +629,38 @@ export async function readEvidenceDocument(
   return parcelReview ? readParcel() : readLegacyTracking();
 }
 
-export async function inspectOrderAccount(tabId: number, url: string) {
-  if (
-    ["https://www.amazon.com", "https://www.ebay.com"].includes(
-      new URL(url).origin,
-    )
-  ) {
-    const [profile] = await chrome.scripting
-      .executeScript({
-        target: { tabId },
-        func: readEvidenceDocument,
-        args: [url, { kind: "enroll_order" }],
-      })
-      .catch(() => []);
-    const result = profile?.result;
-    return result?.kind === "profile"
-      ? "recognized"
+/** Diagnostic for the page already authorized for inspection. Never report
+ * frame URLs, account digests or form contents. */
+export async function inspectEvidenceAccess(tabId: number, url: string) {
+  const store = ["https://www.amazon.com", "https://www.ebay.com"].includes(
+    new URL(url).origin,
+  );
+  const [read] = await chrome.scripting
+    .executeScript({
+      target: { tabId },
+      func: readEvidenceDocument,
+      args: [
+        url,
+        store ? { kind: "enroll_order" } : { kind: "inspect_access" },
+      ],
+    })
+    .catch(() => []);
+  const result = read?.result;
+  if (result?.kind === "access")
+    return {
+      evidenceAccess: result.badge
+        ? "Passive verification badge"
+        : "No verification prompt detected",
+    };
+  const issue = result?.kind === "refused" ? result.accessIssue : undefined;
+  const orderAccount =
+    result?.kind === "profile"
+      ? ("recognized" as const)
       : result?.kind === "refused"
         ? result.reason
-        : "unavailable";
-  }
-  return undefined;
+        : ("unavailable" as const);
+  return {
+    ...(store ? { orderAccount } : {}),
+    ...(issue ? { evidenceAccess: issue } : {}),
+  };
 }

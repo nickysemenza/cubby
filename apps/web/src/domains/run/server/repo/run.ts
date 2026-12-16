@@ -1,4 +1,5 @@
 import { activityIconEntity } from "@cubby/schemas/activity";
+import { browserEvidenceRunInput } from "@cubby/schemas/browser-repair";
 import { runRawOut as rawRunOut } from "@cubby/schemas/entity-contracts/run";
 import { parseShortcodeFor, runEntityId } from "@cubby/schemas/identifiers";
 import { mailboxDiscoveryInput } from "@cubby/schemas/mailbox-research";
@@ -14,7 +15,7 @@ import {
   runWorkSamples,
   readRunWorkPhase,
 } from "@cubby/schemas/run-work-progress";
-import { and, desc, inArray, isNull, notInArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { readMailboxLabels } from "~/domains/email/server/repo/mailbox-labels";
@@ -46,7 +47,11 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { email as emailTable, run as runTable } from "~/server/db/schema";
+import {
+  email as emailTable,
+  ledgerParty,
+  run as runTable,
+} from "~/server/db/schema";
 import { aiUsage } from "~/server/db/schema";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
 import { createEntityReader } from "~/server/entity-kernel/repo/repository";
@@ -322,6 +327,60 @@ const runRead = {
         ),
       };
     });
+    // Keep browser payloads out of the shared projection. Only the member's
+    // web session gets a receipt hint, never a delegated Run or API client.
+    const browserResults = bind.batch(async ({ db, rows, context }) => {
+      const viewer = context.actor;
+      const hints = new Map<string, string>();
+      if (
+        !viewer ||
+        viewer.channel !== "web" ||
+        viewer.runId ||
+        viewer.agentId ||
+        viewer.oauthClientId
+      )
+        return hints;
+      const ids = rows
+        .filter(
+          (row) =>
+            row.purpose === "background" &&
+            row.status === "completed" &&
+            row.actorUserId === viewer.userId &&
+            row.ledgerPartyId,
+        )
+        .map((row) => row.id);
+      if (!ids.length) return hints;
+      const records = await unwrapDb(db)
+        .select({ id: runTable.id, input: runTable.input })
+        .from(runTable)
+        .innerJoin(ledgerParty, eq(ledgerParty.id, runTable.ledgerPartyId))
+        .where(
+          and(
+            inArray(runTable.id, ids),
+            eq(runTable.actorUserId, viewer.userId),
+            eq(ledgerParty.userId, viewer.userId),
+            eq(ledgerParty.kind, "member"),
+            isNull(ledgerParty.deletedAt),
+            sql`${runTable.input}->>'kind' = 'browser_evidence'`,
+          ),
+        );
+      for (const record of records) {
+        const data = browserEvidenceRunInput.safeParse(record.input).data;
+        if (
+          data?.approval.kind !== "missing_order" ||
+          data.result?.kind !== "missing_order"
+        )
+          continue;
+        const suffix = data.approval.orderNumber.slice(-4);
+        const outcome = data.result.receipt
+          ? "Receipt preview saved"
+          : data.result.orderFound
+            ? "Found in order history"
+            : "Not found on the pages checked";
+        hints.set(record.id, `Order ending in ${suffix} · ${outcome}`);
+      }
+      return hints;
+    });
     const phrases = bind.batch(async (page) => {
       // Pair loaders two at a time to match the two-socket Worker request DB pool.
       const [actor, outcome] = await Promise.all([
@@ -336,8 +395,11 @@ const runRead = {
         lineage.load(page),
         links.load(page),
       ]);
-      const research = await readResearchOutcomes(page.db, page.rows);
-      return { actor, outcome, step, line, link, runs, research };
+      const [research, browser] = await Promise.all([
+        readResearchOutcomes(page.db, page.rows),
+        browserResults.load(page),
+      ]);
+      return { actor, outcome, step, line, link, runs, research, browser };
     });
     const summaries = bind.batch(async ({ db, rows }) =>
       readRunAiSummaries(
@@ -423,10 +485,15 @@ const runRead = {
             displayName: runTitle(row, phrase),
             whyLine: runWhyLine(row, phrase),
             outcomeLine:
+              loaded.browser.get(row.id) ??
               loaded.research.get(row.id)?.sort().join(" • ") ??
               runOutcomeLine(row, phrase),
             stateReason: runStateReason(row, phrase),
-            progressMeter: runProgressMeter(row, phrase),
+            progressMeter: runProgressMeter(
+              row,
+              phrase,
+              loaded.research.get(row.id)?.length,
+            ),
           };
         },
       ),

@@ -483,6 +483,49 @@ for (const [route, reason] of [
   });
 }
 
+for (const interactive of [false, true]) {
+  test(
+    interactive
+      ? "a verification dialog still pauses parcel checks beside a badge"
+      : "a passive attribution badge leaves the exact parcel readable",
+    async () => {
+      const trackingNumber = "1Z0000000000000000";
+      const fixture = await setup(
+        { kind: "carrier_tracking", carrier: "ups", trackingNumber },
+        `<title>Tracking</title><main><div>Tracking number: ${trackingNumber}</div><div>Delivered</div></main>
+       <div class="grecaptcha-badge"><iframe src="/recaptcha/api2/anchor?size=invisible"></iframe></div>
+       ${interactive ? '<dialog open style="opacity:0"><iframe src="/recaptcha/api2/bframe"></iframe></dialog>' : ""}`,
+        { parcelReview: true, automatic: true },
+      );
+      try {
+        const page = await fixture.harness.context.newPage();
+        await page.goto(
+          `chrome-extension://${fixture.harness.extensionId}/options.html`,
+        );
+        await page.evaluate(async () =>
+          chrome.storage.local.set({
+            "parcelReview:00000000-0000-4000-8000-000000000001": ["ups"],
+          }),
+        );
+        await fixture.start();
+        await expect
+          .poll(() => fixture.results)
+          .toEqual([
+            interactive
+              ? { kind: "refused", reason: "challenge" }
+              : expect.objectContaining({
+                  kind: "parcel_page",
+                  trackingNumber,
+                  excerpt: expect.stringContaining("Delivered"),
+                }),
+          ]);
+      } finally {
+        await fixture.harness.cleanup();
+      }
+    },
+  );
+}
+
 test("Pi receives the visible parcel result without a carrier layout or surrounding account details", async () => {
   const trackingNumber = "9400000000000000000000";
   const fixture = await setup(
