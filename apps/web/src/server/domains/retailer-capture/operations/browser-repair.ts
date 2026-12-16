@@ -3187,9 +3187,117 @@ async function validateProposalScopeAndExpenses(
 type RunObservedPageEvidence = {
   urls: Set<string>;
   corpusLower: string;
-  digitsOnly: string;
-  identifierValues: Set<string>;
+  corpusTokens: Set<string>;
+  gtinSpans: Set<string>;
+  rawIdentifierValues: Set<string>;
+  gtinIdentifierValues: Set<string>;
 };
+
+function isAsciiDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiAlnum(code: number): boolean {
+  return isAsciiDigit(code) || isAsciiLetter(code);
+}
+
+function extractAlnumTokens(text: string): string[] {
+  const lower = text.toLowerCase();
+  const out: string[] = [];
+  let start = -1;
+  for (let i = 0; i <= lower.length; i++) {
+    const alnum = i < lower.length && isAsciiAlnum(lower.charCodeAt(i));
+    if (alnum && start === -1) {
+      start = i;
+    } else if (!alnum && start !== -1) {
+      out.push(lower.slice(start, i));
+      start = -1;
+    }
+  }
+  return out;
+}
+
+function digitsOnlyFromText(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (isAsciiDigit(code)) out += text[i];
+  }
+  return out;
+}
+
+/** True when `raw` is a bare GTIN barcode (digits/spaces/hyphens only + valid GS1 check digit). */
+function isBareGtinValue(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i]!;
+    const code = trimmed.charCodeAt(i);
+    if (!isAsciiDigit(code) && ch !== "-" && ch !== " ") return false;
+  }
+  return isValidGs1CheckDigit(digitsOnlyFromText(trimmed));
+}
+
+/** Extracts contiguous bounded digit/hyphen/space spans (8–14 digits) for exact GTIN checks. */
+function extractDigitGroupSpans(text: string): Set<string> {
+  const spans = new Set<string>();
+  let i = 0;
+  while (i < text.length) {
+    if (!isAsciiDigit(text.charCodeAt(i))) {
+      i++;
+      continue;
+    }
+    let digits = "";
+    let j = i;
+    while (j < text.length) {
+      const ch = text[j]!;
+      const code = text.charCodeAt(j);
+      if (isAsciiDigit(code)) {
+        digits += ch;
+        j++;
+      } else if (
+        (ch === "-" || ch === " ") &&
+        j + 1 < text.length &&
+        isAsciiDigit(text.charCodeAt(j + 1))
+      ) {
+        j++;
+      } else {
+        break;
+      }
+    }
+    if (digits.length >= 8 && digits.length <= 14) {
+      spans.add(digits);
+    }
+    i = j;
+  }
+  return spans;
+}
+
+/** True when `needleLower` appears in `haystackLower` bounded by non-alnum chars. */
+function containsBoundedToken(
+  haystackLower: string,
+  needleLower: string,
+): boolean {
+  if (!needleLower) return false;
+  let from = 0;
+  while (from <= haystackLower.length - needleLower.length) {
+    const idx = haystackLower.indexOf(needleLower, from);
+    if (idx === -1) return false;
+    const beforeOk =
+      idx === 0 || !isAsciiAlnum(haystackLower.charCodeAt(idx - 1));
+    const end = idx + needleLower.length;
+    const afterOk =
+      end === haystackLower.length ||
+      !isAsciiAlnum(haystackLower.charCodeAt(end));
+    if (beforeOk && afterOk) return true;
+    from = idx + 1;
+  }
+  return false;
+}
 
 type RunObservedEvidence = {
   urls: Set<string>;
@@ -3236,13 +3344,14 @@ async function collectRunObservedEvidence(
       addTo(urls, link.href);
       addTo(pageUrls, link.href);
     }
-    const idValues = new Set<string>();
+    const rawIdentifierValues = new Set<string>();
+    const gtinIdentifierValues = new Set<string>();
     for (const rawVal of Object.values(obs.identifiers ?? {})) {
       const trimmed = rawVal.trim();
-      if (trimmed) {
-        idValues.add(trimmed.toLowerCase());
-        const digits = trimmed.replace(/\D/gu, "");
-        if (digits) idValues.add(digits);
+      if (!trimmed) continue;
+      rawIdentifierValues.add(trimmed.toLowerCase());
+      if (isBareGtinValue(trimmed)) {
+        gtinIdentifierValues.add(digitsOnlyFromText(trimmed));
       }
     }
     const corpusParts: string[] = [
@@ -3259,8 +3368,10 @@ async function collectRunObservedEvidence(
     pages.push({
       urls: pageUrls,
       corpusLower,
-      digitsOnly: corpusLower.replace(/\D/gu, ""),
-      identifierValues: idValues,
+      corpusTokens: new Set(extractAlnumTokens(corpusLower)),
+      gtinSpans: extractDigitGroupSpans(corpusLower),
+      rawIdentifierValues,
+      gtinIdentifierValues,
     });
   }
   return { urls, pages };
@@ -3500,12 +3611,9 @@ const EXPENSE_TITLE_STOP_WORDS = new Set([
 function significantTitleTokens(text: string): string[] {
   return [
     ...new Set(
-      text
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/gu, " ")
-        .trim()
-        .split(/\s+/u)
-        .filter((tok) => tok.length >= 3 && !EXPENSE_TITLE_STOP_WORDS.has(tok)),
+      extractAlnumTokens(text).filter(
+        (tok) => tok.length >= 3 && !EXPENSE_TITLE_STOP_WORDS.has(tok),
+      ),
     ),
   ];
 }
@@ -3518,7 +3626,7 @@ function pageCorroboratesExpenseTitle(
   if (tokens.length === 0) return false;
   let hits = 0;
   for (const tok of tokens) {
-    if (page.corpusLower.includes(tok)) hits++;
+    if (page.corpusTokens.has(tok)) hits++;
   }
   const required = Math.min(
     tokens.length,
@@ -3527,31 +3635,19 @@ function pageCorroboratesExpenseTitle(
   return hits >= required;
 }
 
-function escapeRegexLiteral(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-}
-
 function pageContainsIdentifier(
   page: RunObservedPageEvidence,
   kind: "gtin" | "sku",
   value: string,
 ): boolean {
-  const lower = value.toLowerCase();
-  if (page.identifierValues.has(lower)) return true;
   if (kind === "gtin") {
-    // Match exact digit sequence bounded by non-digits (allowing optional
-    // hyphens/spaces between digit groups as printed on receipts/labels).
-    const pattern = new RegExp(
-      `(?<!\\d)${value.split("").join("[\\s-]*")}(?!\\d)`,
-      "u",
-    );
-    return pattern.test(page.corpusLower);
+    return page.gtinIdentifierValues.has(value) || page.gtinSpans.has(value);
   }
-  const skuPattern = new RegExp(
-    `(?<![a-z0-9])${escapeRegexLiteral(lower)}(?![a-z0-9])`,
-    "iu",
+  const lower = value.toLowerCase();
+  return (
+    page.rawIdentifierValues.has(lower) ||
+    containsBoundedToken(page.corpusLower, lower)
   );
-  return skuPattern.test(page.corpusLower);
 }
 
 async function isVerifiedUniqueProductMatch(
@@ -3577,17 +3673,23 @@ async function isVerifiedUniqueProductMatch(
     value: string;
   }> = [];
   if (evidence?.gtin) {
-    const digits = evidence.gtin.replace(/\D/gu, "");
-    if (!isValidGs1CheckDigit(digits)) {
+    if (!isBareGtinValue(evidence.gtin)) {
       // Invalid or malformed GTIN cannot support automatic linking.
       return false;
     }
-    identifiers.push({ kind: "gtin", value: digits });
+    identifiers.push({
+      kind: "gtin",
+      value: digitsOnlyFromText(evidence.gtin),
+    });
   }
   if (evidence?.sku) {
     const sku = evidence.sku.trim();
-    // Never treat a bare GTIN barcode as a retailer SKU.
-    if (sku && !isValidGs1CheckDigit(sku.replace(/\D/gu, ""))) {
+    if (sku) {
+      // Refuse automatic linking when a bare GTIN barcode is placed in the SKU
+      // slot instead of silently skipping verification.
+      if (isBareGtinValue(sku)) {
+        return false;
+      }
       identifiers.push({ kind: "sku", value: sku });
     }
   }
@@ -3691,8 +3793,56 @@ async function classifyExistingProductLinkTier(
   return uniqueExact ? 2 : 3;
 }
 
+function isObservedCreateProductEvidence(options: {
+  expenseTitle: string;
+  createProduct: NonNullable<
+    Extract<
+      BrowserRepairAction,
+      { kind: "link_expense_product" }
+    >["createProduct"]
+  >;
+  observedEvidence?: RunObservedEvidence;
+}): boolean {
+  const { expenseTitle, createProduct, observedEvidence } = options;
+  if (!observedEvidence || observedEvidence.pages.length === 0) {
+    return false;
+  }
+  const corroboratingPages = observedEvidence.pages.filter(
+    (p) =>
+      pageCorroboratesExpenseTitle(p, expenseTitle) &&
+      pageCorroboratesExpenseTitle(p, createProduct.name),
+  );
+  if (corroboratingPages.length === 0) {
+    return false;
+  }
+  const sku = createProduct.sku?.trim();
+  if (sku) {
+    if (isBareGtinValue(sku)) {
+      return false;
+    }
+    if (
+      !corroboratingPages.some((p) => pageContainsIdentifier(p, "sku", sku))
+    ) {
+      return false;
+    }
+  }
+  if (createProduct.productUrl) {
+    const normalizedUrl = parseVerifiedBrowserUrl(
+      createProduct.productUrl,
+    )?.toString();
+    if (
+      !normalizedUrl ||
+      !corroboratingPages.some((p) => p.urls.has(normalizedUrl))
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 async function classifyCreateProductTier(
   db: Database,
+  expenseTitle: string,
   createProduct: NonNullable<
     Extract<
       BrowserRepairAction,
@@ -3701,7 +3851,17 @@ async function classifyCreateProductTier(
   >,
   vendorId: VendorId | null,
   vendorSlug: string | null,
+  observedEvidence: RunObservedEvidence,
 ): Promise<2 | 3> {
+  if (
+    !isObservedCreateProductEvidence({
+      expenseTitle,
+      createProduct,
+      observedEvidence,
+    })
+  ) {
+    return 3;
+  }
   const sku = createProduct.sku?.trim();
   const skuSources = sku
     ? await resolveCandidateSkuSources(db, vendorId, vendorSlug)
@@ -3815,9 +3975,11 @@ async function classifyActionAutoTier(
   if (!action.createProduct) return 3;
   return classifyCreateProductTier(
     db,
+    exp.title,
     action.createProduct,
     pInfo?.vendorId ?? null,
     pInfo?.vendorSlug ?? null,
+    observedEvidence,
   );
 }
 
@@ -5726,6 +5888,23 @@ async function applyLinkExpenseProductAction(
       }
     }
   } else if (action.createProduct) {
+    if (ctx.requireUnlinkedForAuto) {
+      if (
+        !ctx.observedEvidence ||
+        (await classifyCreateProductTier(
+          ctx.db,
+          targetExpense.name,
+          action.createProduct,
+          ctx.vendorId,
+          ctx.vendorSlug,
+          ctx.observedEvidence,
+        )) !== 2
+      ) {
+        return failOutcome(
+          `New Product "${action.createProduct.name}" lacks verified Run observation evidence or conflicts with the catalog; refusing automatic creation.`,
+        );
+      }
+    }
     const created = await createProductForLinkAction(ctx, action.createProduct);
     if (!created.ok) return failOutcome(created.detail);
     productShortcode = created.productShortcode;

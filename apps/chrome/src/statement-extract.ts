@@ -104,41 +104,313 @@ export function extractVisibleStatementRows(): ExtractedStatementRow[] {
     return null;
   };
 
+  const isDigit = (code: number) => code >= 48 && code <= 57;
+  const isLetter = (code: number) =>
+    (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+  const isAlnum = (code: number) => isDigit(code) || isLetter(code);
+
+  const findNextAmountToken = (
+    text: string,
+    fromIndex: number,
+  ): {
+    start: number;
+    end: number;
+    amount: number;
+    isCredit?: boolean;
+    raw: string;
+  } | null => {
+    let idx = text.indexOf("$", fromIndex);
+    while (idx !== -1) {
+      let start = idx;
+      let sign = "";
+      let openParen = false;
+      let back = idx - 1;
+      while (back >= 0 && text[back] === " ") back--;
+      if (back >= 0) {
+        const ch = text[back]!;
+        if (ch === "(") {
+          openParen = true;
+          start = back;
+        } else if (ch === "-" || ch === "+") {
+          sign = ch;
+          start = back;
+        }
+      }
+
+      let cur = idx + 1;
+      while (cur < text.length && text[cur] === " ") cur++;
+      const numStart = cur;
+      let sawDigit = false;
+      while (cur < text.length) {
+        const ch = text[cur]!;
+        if (isDigit(text.charCodeAt(cur))) {
+          sawDigit = true;
+          cur++;
+        } else if (ch === "," && sawDigit) {
+          cur++;
+        } else {
+          break;
+        }
+      }
+      if (
+        sawDigit &&
+        cur + 2 < text.length &&
+        text[cur] === "." &&
+        isDigit(text.charCodeAt(cur + 1)) &&
+        isDigit(text.charCodeAt(cur + 2)) &&
+        (cur + 3 === text.length || !isDigit(text.charCodeAt(cur + 3)))
+      ) {
+        const numText = text.slice(numStart, cur + 3).replaceAll(",", "");
+        const num = Number(numText);
+        let end = cur + 3;
+        if (Number.isFinite(num) && num > 0) {
+          if (openParen) {
+            let afterParen = end;
+            while (afterParen < text.length && text[afterParen] === " ")
+              afterParen++;
+            if (text[afterParen] === ")") {
+              end = afterParen + 1;
+              return {
+                start,
+                end,
+                amount: -num,
+                raw: text.slice(start, end),
+              };
+            }
+            // Unmatched "(" before "$" — treat as plain unsigned amount.
+            start = idx;
+          }
+          let isCredit = false;
+          let afterCr = end;
+          while (afterCr < text.length && text[afterCr] === " ") afterCr++;
+          if (
+            afterCr + 2 <= text.length &&
+            text.slice(afterCr, afterCr + 2).toUpperCase() === "CR" &&
+            (afterCr + 2 === text.length ||
+              !isAlnum(text.charCodeAt(afterCr + 2)))
+          ) {
+            isCredit = true;
+            end = afterCr + 2;
+          }
+          const raw = text.slice(start, end);
+          if (sign === "-") {
+            return { start, end, amount: -num, raw };
+          }
+          if (isCredit) {
+            return { start, end, amount: num, isCredit: true, raw };
+          }
+          // Keep bare "+" positive without forcing `isCredit` so card statements
+          // that render charges as "+$12.34" stay governed by sign mode.
+          return { start, end, amount: num, raw };
+        }
+      }
+      idx = text.indexOf("$", idx + 1);
+    }
+    return null;
+  };
+
   const parseAmount = (
     text: string,
   ): { amount: number; isCredit?: boolean; raw: string } | null => {
-    // Match currency amounts like $42.10, -$42.10, +$42.10, ($42.10), $1,234.56 CR
-    const matches = [
-      ...text.matchAll(
-        /(?<paren>\(\s*\$\s*[\d,]+\.\d{2}\s*\))|(?<sign>[+-])?\s*\$\s*(?<num>[\d,]+\.\d{2})(?:\s*(?<cr>CR))?/giu,
-      ),
-    ];
-    if (matches.length === 0) return null;
-    // Prefer the first transaction-amount token (statements with a running
-    // balance column put the transaction amount before the trailing balance).
-    const first = matches[0]!;
-    if (first.groups?.["paren"]) {
-      const num = Number(first.groups["paren"].replace(/[^0-9.]/gu, ""));
-      if (!Number.isFinite(num) || num <= 0) return null;
-      return { amount: -num, raw: first[0] };
-    }
-    const num = Number((first.groups?.["num"] ?? "").replace(/,/gu, ""));
-    if (!Number.isFinite(num) || num === 0) return null;
-    const sign = first.groups?.["sign"] ?? "";
-    const hasCr = Boolean(first.groups?.["cr"]);
-    if (sign === "-") {
-      return { amount: -num, raw: first[0] };
-    }
-    if (hasCr) {
-      return { amount: num, isCredit: true, raw: first[0] };
-    }
-    // Keep bare "+" positive without forcing `isCredit` so card statements that
-    // render charges as "+$12.34" stay governed by the card/depository sign mode.
-    return { amount: num, raw: first[0] };
+    const found = findNextAmountToken(text, 0);
+    if (!found) return null;
+    return {
+      amount: found.amount,
+      ...(found.isCredit ? { isCredit: true } : {}),
+      raw: found.raw,
+    };
   };
 
-  const IGNORE_ROW_RE =
-    /\b(?:beginning balance|ending balance|statement balance|current balance|available credit|minimum payment|total balance|new balance|previous balance|credit limit)\b/iu;
+  const stripAmounts = (text: string): string => {
+    let out = "";
+    let cursor = 0;
+    while (cursor < text.length) {
+      const found = findNextAmountToken(text, cursor);
+      if (!found) {
+        out += text.slice(cursor);
+        break;
+      }
+      out += text.slice(cursor, found.start) + " ";
+      cursor = found.end;
+    }
+    return out;
+  };
+
+  const IGNORE_PHRASES = [
+    "beginning balance",
+    "ending balance",
+    "statement balance",
+    "current balance",
+    "available credit",
+    "minimum payment",
+    "total balance",
+    "new balance",
+    "previous balance",
+    "credit limit",
+  ];
+
+  const hasIgnoredPhrase = (text: string): boolean => {
+    const lower = text.toLowerCase();
+    return IGNORE_PHRASES.some((phrase) => lower.includes(phrase));
+  };
+
+  const STATUS_ONLY_WORDS = new Set([
+    "pending",
+    "posted",
+    "processing",
+    "debit",
+    "credit",
+    "cleared",
+  ]);
+
+  const SENSITIVE_LABELS = new Set([
+    "acct",
+    "account",
+    "card",
+    "ref",
+    "reference",
+    "trace",
+    "conf",
+    "confirmation",
+    "routing",
+    "ach",
+    "wire",
+    "check",
+  ]);
+
+  const isMaskChar = (ch: string) =>
+    ch === "x" || ch === "X" || ch === "*" || ch === "•" || ch === "●";
+
+  const trimPunct = (tok: string): string => {
+    let s = 0;
+    let e = tok.length;
+    const isTrim = (c: string) =>
+      c === "(" ||
+      c === ")" ||
+      c === "[" ||
+      c === "]" ||
+      c === "," ||
+      c === "." ||
+      c === ":" ||
+      c === ";" ||
+      c === "#";
+    while (s < e && isTrim(tok[s]!)) s++;
+    while (e > s && isTrim(tok[e - 1]!)) e--;
+    return tok.slice(s, e);
+  };
+
+  const tokenStats = (raw: string) => {
+    const core = trimPunct(raw);
+    let digits = 0;
+    let masks = 0;
+    let otherLetters = 0;
+    let allowedNumMask = core.length > 0;
+    for (let i = 0; i < core.length; i++) {
+      const ch = core[i]!;
+      const code = core.charCodeAt(i);
+      if (isDigit(code)) {
+        digits++;
+      } else if (isMaskChar(ch)) {
+        masks++;
+      } else if (ch === "-" || ch === "/") {
+        // separator inside numeric/masked code
+      } else {
+        allowedNumMask = false;
+        if (isLetter(code)) otherLetters++;
+      }
+    }
+    const isMasked = masks >= 2 && otherLetters === 0;
+    const isNumericOrMasked =
+      allowedNumMask && (digits > 0 || isMasked) && otherLetters === 0;
+    const isIdCode =
+      core.length >= 3 &&
+      (digits >= 2 || isMasked) &&
+      (digits > 0 || masks > 0);
+    return { core, digits, masks, isMasked, isNumericOrMasked, isIdCode };
+  };
+
+  const scrubSensitiveTokens = (input: string): string => {
+    const tokens = input
+      .split(/\s+/u)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const kept: string[] = [];
+    let i = 0;
+    while (i < tokens.length) {
+      const tok = tokens[i]!;
+      const lowerCore = trimPunct(tok).toLowerCase();
+
+      // Scrub "ending in 1234" / "ending in XXXX 1234".
+      if (
+        lowerCore === "ending" &&
+        i + 2 < tokens.length &&
+        trimPunct(tokens[i + 1]!).toLowerCase() === "in" &&
+        tokenStats(tokens[i + 2]!).isNumericOrMasked
+      ) {
+        i += 2;
+        while (i < tokens.length && tokenStats(tokens[i]!).isNumericOrMasked) {
+          i++;
+        }
+        continue;
+      }
+
+      // Scrub explicit labels (account/card/ref/trace/routing/check/etc.) + IDs.
+      if (SENSITIVE_LABELS.has(lowerCore)) {
+        let j = i + 1;
+        while (
+          j < tokens.length &&
+          ["#", "no", "id", "number"].includes(
+            trimPunct(tokens[j]!).toLowerCase(),
+          )
+        ) {
+          j++;
+        }
+        if (j < tokens.length) {
+          const nextStats = tokenStats(tokens[j]!);
+          if (nextStats.isIdCode || nextStats.isNumericOrMasked) {
+            j++;
+            while (
+              j < tokens.length &&
+              tokenStats(tokens[j]!).isNumericOrMasked
+            ) {
+              j++;
+            }
+            i = j;
+            continue;
+          }
+        }
+      }
+
+      const stats = tokenStats(tok);
+      // Scrub any single token carrying 4+ digits (card/account/trace) or masked digits.
+      if (stats.digits >= 4 || (stats.isMasked && stats.digits >= 1)) {
+        i++;
+        continue;
+      }
+
+      // Scrub grouped digit/mask runs (e.g. "123 456 789", "XXXX 12 34", "12 34 56").
+      if (stats.isNumericOrMasked) {
+        let j = i;
+        let totalDigits = 0;
+        let sawMask = false;
+        while (j < tokens.length) {
+          const s = tokenStats(tokens[j]!);
+          if (!s.isNumericOrMasked) break;
+          totalDigits += s.digits;
+          if (s.isMasked) sawMask = true;
+          j++;
+        }
+        if (j - i >= 2 && (totalDigits >= 6 || sawMask)) {
+          i = j;
+          continue;
+        }
+      }
+
+      kept.push(tok);
+      i++;
+    }
+    return kept.join(" ").trim();
+  };
 
   const isVisible = (el: Element): el is HTMLElement => {
     if (!(el instanceof HTMLElement)) return false;
@@ -162,7 +434,7 @@ export function extractVisibleStatementRows(): ExtractedStatementRow[] {
       .replace(/\s+/gu, " ")
       .trim();
     if (rawText.length < 10 || rawText.length > 420) continue;
-    if (IGNORE_ROW_RE.test(rawText)) continue;
+    if (hasIgnoredPhrase(rawText)) continue;
     const d = parseDate(rawText);
     if (!d) continue;
     const a = parseAmount(rawText);
@@ -176,17 +448,19 @@ export function extractVisibleStatementRows(): ExtractedStatementRow[] {
     (el) => !matchedEls.some((other) => other !== el && el.contains(other)),
   );
 
-  const scrubSensitiveTokens = (input: string): string =>
-    input
-      // Scrub masked card/account numbers (e.g. XXXX1234, ****-5678, ending in 1234).
-      .replace(/(?:ending\s+in\s+)?(?:[xX*•]{2,}[-\s]?)*\d{4,}\b/gu, " ")
-      // Scrub explicit account/card/reference/trace identifiers.
-      .replace(
-        /\b(?:acct|account|card|ref|reference|trace|conf|confirmation|routing|ach|wire|check)\s*(?:#|no\.?|id)?\s*[:#-]?\s*[a-z0-9*-]{3,}\b/giu,
-        " ",
-      )
-      .replace(/\s+/gu, " ")
-      .trim();
+  const countAsciiLetters = (text: string): number => {
+    let n = 0;
+    for (let i = 0; i < text.length; i++) {
+      if (isLetter(text.charCodeAt(i))) n++;
+    }
+    return n;
+  };
+
+  const stripStatusWords = (text: string): string =>
+    text
+      .split(/\s+/u)
+      .filter((tok) => !STATUS_ONLY_WORDS.has(trimPunct(tok).toLowerCase()))
+      .join(" ");
 
   const extractCellDescription = (
     el: HTMLElement,
@@ -200,44 +474,45 @@ export function extractVisibleStatementRows(): ExtractedStatementRow[] {
     );
     if (cells.length >= 2) {
       let best = "";
+      let bestAlpha = 0;
       for (const cell of cells) {
         if (!(cell instanceof HTMLElement) || !isVisible(cell)) continue;
         const text = (cell.innerText || cell.textContent || "")
           .replace(/\s+/gu, " ")
           .trim();
         if (!text || text === dateRaw || text === amountRaw) continue;
+        const parsedCellAmount = findNextAmountToken(text, 0);
         if (
-          /^(?:[+-]?\s*\$\s*[\d,]+\.\d{2}(?:\s*CR)?|\(\s*\$\s*[\d,]+\.\d{2}\s*\))$/iu.test(
-            text,
-          )
+          parsedCellAmount &&
+          parsedCellAmount.start === 0 &&
+          parsedCellAmount.end === text.length
         ) {
           continue;
         }
-        if (
-          /^(?:pending|posted|processing|debit|credit|cleared)$/iu.test(text)
-        ) {
+        if (STATUS_ONLY_WORDS.has(text.toLowerCase())) {
           continue;
         }
         const scrubbed = scrubSensitiveTokens(
-          text
-            .replace(dateRaw, " ")
-            .replace(amountRaw, " ")
-            .replace(/[+-]?\s*\$\s*[\d,]+\.\d{2}\s*(?:CR)?/giu, " "),
+          stripAmounts(text.replace(dateRaw, " ").replace(amountRaw, " ")),
         );
-        const alphaCount = (scrubbed.match(/[a-z]/giu) ?? []).length;
-        const bestAlpha = (best.match(/[a-z]/giu) ?? []).length;
-        if (alphaCount > bestAlpha) best = scrubbed;
+        const alphaCount = countAsciiLetters(scrubbed);
+        if (alphaCount > bestAlpha) {
+          best = scrubbed;
+          bestAlpha = alphaCount;
+        }
       }
       if (best.length >= 2) return best.slice(0, 160);
     }
 
     const fallback = scrubSensitiveTokens(
-      (el.innerText || el.textContent || "")
-        .replace(/\s+/gu, " ")
-        .replace(dateRaw, " ")
-        .replace(amountRaw, " ")
-        .replace(/[+-]?\s*\$\s*[\d,]+\.\d{2}\s*(?:CR)?/giu, " ")
-        .replace(/\b(?:pending|posted|processing|debit|credit)\b/giu, " "),
+      stripStatusWords(
+        stripAmounts(
+          (el.innerText || el.textContent || "")
+            .replace(/\s+/gu, " ")
+            .replace(dateRaw, " ")
+            .replace(amountRaw, " "),
+        ),
+      ),
     );
     return fallback.slice(0, 160);
   };

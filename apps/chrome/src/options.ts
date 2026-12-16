@@ -271,6 +271,7 @@ type ContextState =
 type PageInfo = {
   tab: chrome.tabs.Tab;
   url: string;
+  connKey: string | null;
   denied: boolean;
   detected: Detected | null;
   context: PageContext | null;
@@ -341,22 +342,47 @@ function hasContextMatch(context: PageContext | null): boolean {
   );
 }
 
+async function resolveLoadPageTab(pinnedTab?: {
+  id: number;
+  url: string;
+  rev: number;
+}): Promise<chrome.tabs.Tab | null> {
+  if (!pinnedTab) return currentTab();
+  if (pinnedTab.rev !== pageRevision) return null;
+  const tab = await chrome.tabs.get(pinnedTab.id).catch(() => null);
+  if (
+    pinnedTab.rev !== pageRevision ||
+    !tab?.active ||
+    tab.id !== pinnedTab.id ||
+    tab.url !== pinnedTab.url
+  ) {
+    return null;
+  }
+  return tab;
+}
+
 /** Reads the current page, with explicit revision-guarded context states. */
 async function loadPage(
   state: ExtensionState,
-  options: { mode?: "active" | "known_only" } = {},
+  options: {
+    mode?: "active" | "known_only";
+    pinnedTab?: { id: number; url: string; rev: number };
+  } = {},
 ) {
   const mode = options.mode ?? "active";
-  const tab = await currentTab();
+  const pinnedTab = options.pinnedTab;
+  const tab = await resolveLoadPageTab(pinnedTab);
+  if (pinnedTab && !tab) return;
   const connection = state.connection;
   if (
     !tab?.url ||
     tab.id === undefined ||
     !connection ||
     connection.refusedAt ||
+    connection.signedOut ||
     !isConfigFresh(state.config)
   ) {
-    if (isSidePanel) {
+    if (isSidePanel && !pinnedTab) {
       page = null;
       await render();
     }
@@ -370,7 +396,7 @@ async function loadPage(
     (parsedTabUrl.protocol !== "https:" && parsedTabUrl.protocol !== "http:") ||
     parsedTabUrl.origin === connection.origin
   ) {
-    if (isSidePanel) {
+    if (isSidePanel && !pinnedTab) {
       page = null;
       await render();
     }
@@ -378,6 +404,10 @@ async function loadPage(
   }
   const denied = isDenied(url, state);
   const rev = ++pageRevision;
+  const connKey = connectionKeyOf(
+    connection,
+    state.config?.config.grant.id ?? null,
+  );
   const knownOffline =
     mode === "known_only"
       ? await isKnownUrlOffline(state.config?.config, url)
@@ -387,6 +417,7 @@ async function loadPage(
   const info: PageInfo = {
     tab,
     url,
+    connKey,
     denied,
     detected: null,
     context: null,
@@ -430,21 +461,54 @@ async function loadPage(
 async function loadContext(info: PageInfo, rev = pageRevision) {
   const state = await readState();
   const { connection } = state;
+  const liveConnKey = connectionKeyOf(
+    connection && !connection.refusedAt && !connection.signedOut
+      ? connection
+      : null,
+    state.config?.config.grant.id ?? null,
+  );
   if (
+    rev !== pageRevision ||
+    state.paused ||
     !connection ||
+    connection.refusedAt ||
+    connection.signedOut ||
+    (info.connKey !== null && liveConnKey !== info.connKey) ||
     !info.detected ||
     info.detected.challenge ||
     info.detected.multiRecord ||
     !isHttpsUrl(info.detected.pageUrl) ||
     isDenied(info.detected.pageUrl, state)
   ) {
-    info.contextState = "unmatched";
+    info.contextState = state.paused ? "idle" : "unmatched";
     return;
+  }
+  if (info.tab.id !== undefined) {
+    const liveTab = await chrome.tabs.get(info.tab.id).catch(() => null);
+    if (rev !== pageRevision || !liveTab?.url || liveTab.url !== info.url) {
+      return;
+    }
   }
   const response = await cubby<PageContext>(connection, "context", {
     body: contextRequest(info.detected),
   }).catch(() => null);
   if (rev !== pageRevision) return;
+  const postState = await readState();
+  const postConnKey = connectionKeyOf(
+    postState.connection &&
+      !postState.connection.refusedAt &&
+      !postState.connection.signedOut
+      ? postState.connection
+      : null,
+    postState.config?.config.grant.id ?? null,
+  );
+  if (
+    rev !== pageRevision ||
+    postState.paused ||
+    (info.connKey !== null && postConnKey !== info.connKey)
+  ) {
+    return;
+  }
   if (response?.ok) {
     info.context = response.body;
     info.contextState = hasContextMatch(response.body)
@@ -481,13 +545,17 @@ async function refreshCurrentPageAfterMutation() {
   if (
     !page ||
     page.denied ||
+    page.tab.id === undefined ||
     (page.contextState !== "matched" && page.contextState !== "unmatched")
   ) {
     return;
   }
+  const expectedTabId = page.tab.id;
   const expectedUrl = page.url;
+  const expectedRev = pageRevision;
   const st = await readState();
   if (
+    expectedRev !== pageRevision ||
     st.paused ||
     !st.connection ||
     st.connection.refusedAt ||
@@ -495,12 +563,10 @@ async function refreshCurrentPageAfterMutation() {
   ) {
     return;
   }
-  const [liveTab] = await chrome.tabs.query({
-    active: true,
-    currentWindow: true,
+  await loadPage(st, {
+    mode: "active",
+    pinnedTab: { id: expectedTabId, url: expectedUrl, rev: expectedRev },
   });
-  if (!liveTab?.url || liveTab.url !== expectedUrl) return;
-  await loadPage(st, { mode: "active" });
 }
 
 async function pollActiveRunOnce() {
@@ -566,6 +632,56 @@ async function pollActiveRunOnce() {
   }
 }
 
+function resetMemberCachesOnConnectionChange(currentConnKey: string | null) {
+  lastSearchConnectionKey = currentConnKey;
+  clearSearch();
+  ++projectSaveSearchSeq;
+  if (projectSaveSearchTimer !== null) {
+    clearTimeout(projectSaveSearchTimer);
+    projectSaveSearchTimer = null;
+  }
+  projectSaveKey = "";
+  selectedProjectSaveTarget = null;
+  projectSaveContext = null;
+  const projectSaveSearchEl = document.getElementById(
+    "project-save-search",
+  ) as HTMLInputElement | null;
+  if (projectSaveSearchEl) projectSaveSearchEl.value = "";
+  const projectSaveResultsEl = document.getElementById("project-save-results");
+  if (projectSaveResultsEl) {
+    projectSaveResultsEl.hidden = true;
+    projectSaveResultsEl.replaceChildren();
+  }
+  ++statementAccountsSeq;
+  ++statementCompareSeq;
+  statementAccountsLoadedForConn = null;
+  statementAccountsCache = [];
+  statementDrawerKey = "";
+  statementContext = null;
+  populateStatementAccounts([]);
+  const stmtResults = document.getElementById("statement-results");
+  if (stmtResults) {
+    stmtResults.hidden = true;
+    stmtResults.replaceChildren();
+  }
+  const stmtStatus = document.getElementById("statement-status");
+  if (stmtStatus) {
+    stmtStatus.hidden = true;
+    stmtStatus.textContent = "";
+    stmtStatus.classList.remove("problem");
+  }
+  liveRunStatus = null;
+  liveRunStatusByCode.clear();
+  lastRunProposalStatusByCode.clear();
+  if (!currentConnKey || (page && page.connKey !== currentConnKey)) {
+    ++pageRevision;
+    page = null;
+    debugSnapshot = null;
+    debugUrl = null;
+    memoryOutcome = null;
+  }
+}
+
 let revision = 0;
 async function render() {
   const version = ++revision;
@@ -614,14 +730,7 @@ async function render() {
   const currentConnKey = connectionKeyOf(usableConn, config?.grant.id ?? null);
   activeSearchConnection = usableConn;
   if (currentConnKey !== lastSearchConnectionKey) {
-    lastSearchConnectionKey = currentConnKey;
-    clearSearch();
-    statementAccountsLoadedForConn = null;
-    statementAccountsCache = [];
-    selectedProjectSaveTarget = null;
-    liveRunStatus = null;
-    liveRunStatusByCode.clear();
-    lastRunProposalStatusByCode.clear();
+    resetMemberCachesOnConnectionChange(currentConnKey);
   }
   searchSection.hidden = !usable || !config;
   connectionStatus.textContent = !connection
@@ -3596,6 +3705,8 @@ function renderStatementBucket(
 }
 
 let statementListenersWired = false;
+let statementAccountsSeq = 0;
+let statementCompareSeq = 0;
 let statementContext: {
   origin: string;
   connKey: string;
@@ -3637,6 +3748,8 @@ function wireStatementListenersOnce() {
     const ctx = statementContext;
     if (!drawer.open || !ctx) return;
     if (statementAccountsLoadedForConn === ctx.connKey) return;
+    const reqSeq = ++statementAccountsSeq;
+    const reqConnKey = ctx.connKey;
     statusEl.hidden = false;
     statusEl.classList.remove("problem");
     statusEl.textContent = "Loading your Cubby accounts…";
@@ -3646,13 +3759,19 @@ function wireStatementListenersOnce() {
     >({ type: "statement-diff" })
       .catch(() => null)
       .then((res) => {
+        if (
+          reqSeq !== statementAccountsSeq ||
+          statementContext?.connKey !== reqConnKey
+        ) {
+          return;
+        }
         if (!res?.ok) {
           statusEl.classList.add("problem");
           statusEl.textContent =
             res?.message ?? "Could not load Cubby accounts.";
           return;
         }
-        statementAccountsLoadedForConn = ctx.connKey;
+        statementAccountsLoadedForConn = reqConnKey;
         statementAccountsCache = res.result.accounts;
         populateStatementAccounts(res.result.accounts);
         if (res.result.accounts.length === 0) {
@@ -3672,6 +3791,8 @@ function wireStatementListenersOnce() {
     const ctx = statementContext;
     const accountShortcode = accountSelect.value;
     if (!ctx || !accountShortcode) return;
+    const reqSeq = ++statementCompareSeq;
+    const reqConnKey = ctx.connKey;
     compareBtn.disabled = true;
     statusEl.hidden = false;
     statusEl.classList.remove("problem");
@@ -3690,6 +3811,12 @@ function wireStatementListenersOnce() {
     })
       .catch(() => null)
       .then((res) => {
+        if (
+          reqSeq !== statementCompareSeq ||
+          statementContext?.connKey !== reqConnKey
+        ) {
+          return;
+        }
         compareBtn.disabled = !accountSelect.value;
         if (!res?.ok) {
           statusEl.classList.add("problem");
@@ -3831,6 +3958,7 @@ function renderStatementDiffDrawer(state: ExtensionState, info: PageInfo) {
     }
   } else {
     statementAccountsCache = [];
+    populateStatementAccounts([]);
   }
 
   const nextKey = `${connKey}|${info.url}`;

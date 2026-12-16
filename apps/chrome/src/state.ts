@@ -242,20 +242,31 @@ const SESSION_RUN_KEYS = [
 ] as const;
 
 const SESSION_MEMBER_KEYS = [
+  "runner",
   "pendingCover",
   "backfill",
   "passiveSent",
   ...SESSION_RUN_KEYS,
 ] as const;
 
-function writeRunsInOrder<T>(write: () => Promise<T>): Promise<T> {
-  return navigator.locks.request("capture-session-runs", write);
+async function clearMemberSessionStateInLock(): Promise<void> {
+  await chrome.storage.session.remove([...SESSION_MEMBER_KEYS]);
 }
 
-async function clearMemberSessionState(): Promise<void> {
-  await writeRunsInOrder(async () => {
-    await chrome.storage.session.remove([...SESSION_MEMBER_KEYS]);
-  });
+function isActiveGrant(
+  state: ExtensionState,
+  source: Pick<Connection, "origin" | "installationId"> | null,
+  expectedGrantId?: string | null,
+): boolean {
+  const { connection, config } = state;
+  if (!connection || connection.refusedAt || connection.signedOut) return false;
+  if (source && !sameConnection(connection, source)) return false;
+  if (expectedGrantId !== undefined) {
+    return Boolean(
+      expectedGrantId && config?.config.grant.id === expectedGrantId,
+    );
+  }
+  return true;
 }
 
 export const sameConnection = (
@@ -322,7 +333,7 @@ export async function writeConnection(
         configWrittenSeq: nextSeq,
         ...(connection ? { installationId: connection.installationId } : {}),
       });
-      await clearMemberSessionState();
+      await clearMemberSessionStateInLock();
     }
     if (connection) await chrome.storage.local.set({ connection });
     return true;
@@ -409,7 +420,7 @@ export function writeConfig(
     );
     if (grantChanged) {
       await chrome.storage.local.remove(["activity"]);
-      await clearMemberSessionState();
+      await clearMemberSessionStateInLock();
     }
     const deviceLabel = cached.config.grant.deviceLabel || null;
     const memberName = cached.config.member.name ?? null;
@@ -436,14 +447,18 @@ function writeInOrder<T>(write: () => Promise<T>) {
   return navigator.locks.request("capture-state", write);
 }
 
-export function appendActivity(source: Connection, record: ActivityRecord) {
+export function appendActivity(
+  source: Connection,
+  record: ActivityRecord,
+  expectedGrantId?: string | null,
+) {
   return writeInOrder(async () => {
-    const { activity, connection } = await readState();
-    if (!sameConnection(connection, source)) return;
+    const state = await readState();
+    if (!isActiveGrant(state, source, expectedGrantId)) return;
     await chrome.storage.local.set({
       activity: [
         record,
-        ...activity.filter((existing) => existing.key !== record.key),
+        ...state.activity.filter((existing) => existing.key !== record.key),
       ].slice(0, MAX_ACTIVITY),
     });
   });
@@ -454,6 +469,7 @@ type RunnerTab = {
   tabId: number;
   taskId: string;
   claimToken?: string;
+  grantId?: string | null;
   startedAt: number;
 };
 
@@ -522,8 +538,13 @@ export function writeSession<K extends keyof SessionState>(
     : chrome.storage.session.set({ [key]: value });
 }
 
-export function upsertActiveRun(run: ActiveRun): Promise<void> {
-  return writeRunsInOrder(async () => {
+export function upsertActiveRun(
+  run: ActiveRun,
+  expectedGrantId?: string | null,
+): Promise<void> {
+  return writeInOrder(async () => {
+    const state = await readState();
+    if (!isActiveGrant(state, null, expectedGrantId)) return;
     const session = await readSession();
     const next = [
       run,
@@ -537,8 +558,13 @@ export function upsertActiveRun(run: ActiveRun): Promise<void> {
   });
 }
 
-export function markActiveRunTerminal(runShortcode: string): Promise<void> {
-  return writeRunsInOrder(async () => {
+export function markActiveRunTerminal(
+  runShortcode: string,
+  expectedGrantId?: string | null,
+): Promise<void> {
+  return writeInOrder(async () => {
+    const state = await readState();
+    if (!isActiveGrant(state, null, expectedGrantId)) return;
     const session = await readSession();
     let changed = false;
     const next = session.activeRuns.map((r) => {
@@ -559,7 +585,7 @@ export function markActiveRunTerminal(runShortcode: string): Promise<void> {
 }
 
 export function selectActiveRun(runShortcode: string): Promise<void> {
-  return writeRunsInOrder(async () => {
+  return writeInOrder(async () => {
     const session = await readSession();
     const found = session.activeRuns.find(
       (r) => r.runShortcode === runShortcode,
@@ -573,7 +599,7 @@ export function selectActiveRun(runShortcode: string): Promise<void> {
 }
 
 export function dismissActiveRun(runShortcode?: string): Promise<void> {
-  return writeRunsInOrder(async () => {
+  return writeInOrder(async () => {
     const session = await readSession();
     const targetCode = runShortcode ?? session.activeRun?.runShortcode ?? null;
     if (!targetCode) {

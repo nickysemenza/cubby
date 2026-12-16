@@ -248,4 +248,60 @@ describe("statement-diff", () => {
     expect(out.ambiguous[0]?.candidateShortcodes).toEqual(["FTX-MM22"]);
     expect(out.ambiguous[1]?.candidateShortcodes).toEqual(["FTX-PP33"]);
   });
+
+  it("routes pending rows conflicting with posted or unrelated-merchant Cubby rows to ambiguous without claiming them", () => {
+    const out = diffStatementTransactions({
+      accountKind: "credit_card",
+      signMode: "auto",
+      rows: [
+        {
+          date: "2026-12-10",
+          description: "PENDING HARDWARE",
+          amount: 18.0,
+          pending: true,
+        },
+        {
+          date: "2026-12-10",
+          description: "PENDING BAKERY",
+          amount: 9.0,
+          pending: true,
+        },
+        {
+          date: "2026-12-10",
+          description: "SYNTHETIC GROCER",
+          amount: 12.0,
+          pending: true,
+        },
+      ],
+      cubbyRows: [
+        cubbyRow({
+          id: "tx-posted-same-amount",
+          shortcode: "FTX-PS22",
+          amountMinor: 1800n,
+          merchant: "Pending Hardware",
+          status: "posted",
+        }),
+        cubbyRow({
+          id: "tx-pending-other-merchant",
+          shortcode: "FTX-PM33",
+          amountMinor: 900n,
+          merchant: "Bookshop",
+          rawDescription: "BOOKSHOP",
+          status: "pending",
+        }),
+        cubbyRow({
+          id: "tx-pending-match",
+          shortcode: "FTX-PM44",
+          amountMinor: 1200n,
+          merchant: "Synthetic Grocer",
+          status: "pending",
+        }),
+      ],
+    });
+    expect(out.ambiguous).toHaveLength(2);
+    expect(out.ambiguous[0]?.candidateShortcodes).toEqual(["FTX-PS22"]);
+    expect(out.ambiguous[1]?.candidateShortcodes).toEqual(["FTX-PM33"]);
+    expect(out.pendingHolds).toHaveLength(1);
+    expect(out.pendingHolds[0]?.matchedTransactionShortcode).toBe("FTX-PM44");
+  });
 });

@@ -274,9 +274,100 @@ export function diffStatementTransactions(options: {
     const bucketKey = `${targetMinor.toString()}:${row.date}`;
     const visibleSameCount = visibleBucketCounts.get(bucketKey) ?? 1;
 
+    const hasMerchantContradiction = (
+      cand: (typeof available)[number],
+    ): boolean => {
+      const rowTokens = normalizeTokens(row.description);
+      const candTokens = normalizeTokens(
+        [cand.candidate.merchant, cand.candidate.rawDescription]
+          .filter(Boolean)
+          .join(" "),
+      );
+      return rowTokens.size > 0 && candTokens.size > 0 && cand.sim === 0;
+    };
+
     if (row.pending) {
-      const top = available[0] ?? null;
-      if (top) claimed.add(top.candidate.id);
+      const compatiblePending = available.filter(
+        (c) => c.candidate.status === "pending" && !hasMerchantContradiction(c),
+      );
+      if (compatiblePending.length > 0) {
+        const bestPending = compatiblePending[0]!;
+        const secondPending = compatiblePending[1] ?? null;
+        const isPendingTied =
+          secondPending !== null &&
+          Math.abs(bestPending.score - secondPending.score) < 0.25 &&
+          compatiblePending.length > visibleSameCount;
+        if (isPendingTied) {
+          resolvedByIndex.set(entry.index, {
+            bucket: "ambiguous",
+            item: {
+              date: row.date,
+              description: row.description,
+              amount: row.amount,
+              pending: true,
+              matchedTransactionShortcode: null,
+              matchedDate: null,
+              matchedMerchant: null,
+              matchedStatus: null,
+              candidateShortcodes: compatiblePending
+                .slice(0, 5)
+                .map((c) => c.candidate.shortcode),
+              note: "Multiple pending Cubby transactions match this hold",
+            },
+          });
+          continue;
+        }
+        claimed.add(bestPending.candidate.id);
+        resolvedByIndex.set(entry.index, {
+          bucket: "pendingHolds",
+          item: {
+            date: row.date,
+            description: row.description,
+            amount: row.amount,
+            pending: true,
+            matchedTransactionShortcode: bestPending.candidate.shortcode,
+            matchedDate:
+              bestPending.candidate.transactionDate ??
+              bestPending.candidate.postedDate ??
+              null,
+            matchedMerchant:
+              bestPending.candidate.merchant ??
+              bestPending.candidate.rawDescription ??
+              null,
+            matchedStatus: bestPending.candidate.status,
+            candidateShortcodes: compatiblePending
+              .slice(0, 5)
+              .map((c) => c.candidate.shortcode),
+            note: "Pending hold (already tracked as pending)",
+          },
+        });
+        continue;
+      }
+      if (available.length > 0) {
+        const hasPostedCandidate = available.some(
+          (c) => c.candidate.status !== "pending",
+        );
+        resolvedByIndex.set(entry.index, {
+          bucket: "ambiguous",
+          item: {
+            date: row.date,
+            description: row.description,
+            amount: row.amount,
+            pending: true,
+            matchedTransactionShortcode: null,
+            matchedDate: null,
+            matchedMerchant: null,
+            matchedStatus: null,
+            candidateShortcodes: available
+              .slice(0, 5)
+              .map((c) => c.candidate.shortcode),
+            note: hasPostedCandidate
+              ? "Pending hold conflicts with an already-posted Cubby transaction of the same amount"
+              : "Same amount in Cubby has a different merchant",
+          },
+        });
+        continue;
+      }
       resolvedByIndex.set(entry.index, {
         bucket: "pendingHolds",
         item: {
@@ -284,18 +375,12 @@ export function diffStatementTransactions(options: {
           description: row.description,
           amount: row.amount,
           pending: true,
-          matchedTransactionShortcode: top?.candidate.shortcode ?? null,
-          matchedDate:
-            top?.candidate.transactionDate ?? top?.candidate.postedDate ?? null,
-          matchedMerchant:
-            top?.candidate.merchant ?? top?.candidate.rawDescription ?? null,
-          matchedStatus: top?.candidate.status ?? null,
-          candidateShortcodes: available
-            .slice(0, 5)
-            .map((c) => c.candidate.shortcode),
-          note: top
-            ? `Pending hold (already tracked as ${top.candidate.status})`
-            : "Pending hold — wait for posting",
+          matchedTransactionShortcode: null,
+          matchedDate: null,
+          matchedMerchant: null,
+          matchedStatus: null,
+          candidateShortcodes: [],
+          note: "Pending hold — wait for posting",
         },
       });
       continue;
@@ -345,14 +430,7 @@ export function diffStatementTransactions(options: {
       Math.abs(best.score - second.score) < 0.25 &&
       available.length > visibleSameCount;
 
-    const rowTokens = normalizeTokens(row.description);
-    const candTokens = normalizeTokens(
-      [best.candidate.merchant, best.candidate.rawDescription]
-        .filter(Boolean)
-        .join(" "),
-    );
-    const merchantContradicts =
-      rowTokens.size > 0 && candTokens.size > 0 && best.sim === 0;
+    const merchantContradicts = hasMerchantContradiction(best);
     const statusContradicts = best.candidate.status === "pending";
 
     if (isTied || merchantContradicts || statusContradicts) {

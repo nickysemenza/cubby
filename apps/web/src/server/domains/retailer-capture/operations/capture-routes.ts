@@ -1521,6 +1521,12 @@ export function captureDepsForDatabase(
                 notedOnProject = true;
               }
             }
+            if (!notedOnProject && noteText) {
+              throw new ClipRefusal(
+                "invalid_payload",
+                "This standalone Task has no Project notes to save your note — pick a Project instead.",
+              );
+            }
             if (
               attachedMedia.length === 0 &&
               !linkedProduct &&
@@ -1543,7 +1549,9 @@ export function captureDepsForDatabase(
               ? `${attachedMedia.length} file${attachedMedia.length === 1 ? "" : "s"}`
               : null,
             outcome.linkedProduct ? "Product linked" : null,
-            outcome.notedOnProject ? "link noted on Project" : null,
+            outcome.notedOnProject
+              ? "link noted on Project"
+              : "page URL not saved (Task has no Project)",
           ].filter(Boolean);
           return {
             ok: true as const,

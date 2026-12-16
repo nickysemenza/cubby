@@ -1068,6 +1068,9 @@ async function startPopupInvestigate(request: {
   const connection = await usableConnection();
   if (!connection) return { ok: false, message: "Sign in to Cubby first." };
   const state = await readState();
+  const initiatingGrantId = state.config?.config.grant.id ?? null;
+  if (!initiatingGrantId)
+    return { ok: false, message: "Sign in to Cubby first." };
   const safeUrl = sanitizeInvestigateUrl(request.url, state, connection.origin);
   // Seed Pi's first observation directly from the active tab when fresh & clean
   // so investigations avoid reopening the page the member is already viewing.
@@ -1107,12 +1110,15 @@ async function startPopupInvestigate(request: {
       ok: false,
       message: res.body.message ?? "Couldn’t start investigation.",
     };
-  await upsertActiveRun({
-    runShortcode: res.body.runShortcode,
-    runUrl: res.body.runUrl,
-    targetLabel: request.targetLabel,
-    startedAt: Date.now(),
-  });
+  await upsertActiveRun(
+    {
+      runShortcode: res.body.runShortcode,
+      runUrl: res.body.runUrl,
+      targetLabel: request.targetLabel,
+      startedAt: Date.now(),
+    },
+    initiatingGrantId,
+  );
   wakeAgentCommandsBurst(90_000);
   return { ok: true, run: res.body };
 }
@@ -1120,8 +1126,15 @@ async function startPopupInvestigate(request: {
 async function readPopupRunStatus(
   runShortcode: string,
 ): Promise<RunStatusResponse | null> {
-  const { connection, paused } = await readState();
-  if (!connection || connection.refusedAt || connection.signedOut) return null;
+  const { connection, paused, config } = await readState();
+  const initiatingGrantId = config?.config.grant.id ?? null;
+  if (
+    !connection ||
+    connection.refusedAt ||
+    connection.signedOut ||
+    !initiatingGrantId
+  )
+    return null;
   const res = await cubby<RunStatusResponse>(
     connection,
     `runs/${encodeURIComponent(runShortcode)}`,
@@ -1130,7 +1143,7 @@ async function readPopupRunStatus(
   if (res.body.status === "running" && !paused) {
     wakeAgentCommandsBurst(30_000);
   } else if (res.body.status !== "running") {
-    await markActiveRunTerminal(runShortcode);
+    await markActiveRunTerminal(runShortcode, initiatingGrantId);
   }
   return res.body;
 }
