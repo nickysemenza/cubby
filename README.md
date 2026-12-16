@@ -1,6 +1,6 @@
 # 🥡 cubby
 
-A household system for one two-person home. It connects the pantry and recipes, meals and nutrition, belongings and locations, the garden, projects and upkeep, and the money behind all of them across the web app, native iOS and macOS apps, the Cubby Capture Chrome extension, Apple Calendar, forwarded email, and MCP agents.
+A household system for one two-person home. It connects the pantry and recipes, meals and nutrition, belongings and locations, the garden, projects and upkeep, and the money behind all of them across the web app, native iOS and macOS apps, the Cubby Capture Chrome extension, Apple Calendar, Gmail discovery, and MCP agents.
 
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/nickysemenza/cubby)
 
@@ -14,15 +14,19 @@ Gmail discovery, bank statements, and closet photos ingest, classify, itemize, r
 
 ### Dynamic layering
 
-Set a fact once at its natural level and let it flow down. Category and Vendor context resolve Spending Category and Project on each Expense. For example, milk at a cafe becomes Coffee, food defaults to Household, and tax and shipping follow their items. Cardholder and funding periods fill Purchase purchaser, Expense funder and beneficiary, and Inventory owner. Parent Projects and Product Categories flow defaults into child Tasks and Products, and each Ingredient resolves USDA nutrition and cost through a Product. Every derived value shows "Why this value" and can be overridden locally without breaking the layer above.
+Set a fact once at its natural level and let it flow down. Category and Vendor context resolve Spending Category and Project on each Expense. For example, milk at a cafe becomes Coffee, food defaults to Household, and tax and shipping follow their items. Cardholder and funding periods fill Purchase purchaser, Expense funder and beneficiary, and Inventory owner. Parent Projects and Product Categories flow defaults into child Tasks and Products, and linked Products supply ingredient cost and nutrition evidence. Every derived value shows "Why this value" and can be overridden locally without breaking the layer above.
 
 ### Small Needs you and standing answers
 
-Member edits teach Cubby on sibling records. Needs you holds only real ambiguity: duplicates, settlement conflicts, and unknown identity. One standing answer settles the whole group, and accepted history stands.
+A standing answer applies to records with the same evidence. Put decisions that block a meaningful outcome in Priority. Show all optional questions below it in Work, expanded and grouped, and link them from the affected records. Ask again only when new evidence changes the answer.
 
 ### Awesome without overkill
 
-One Cloudflare Worker runs the web app, API, MCP server, email intake, queues, and maintenance. Neon PostgreSQL sleeps overnight from 23:00 to 07:00 Pacific. AI calls run on a funding-first ladder across free credits and plans before paid billing. Native Cloudflare bindings replace extra services, and daily screens never require knowing the underlying schema.
+One Cloudflare Worker runs the web app, API, MCP server, Gmail discovery, queues, and maintenance. Neon PostgreSQL sleeps overnight from 23:00 to 07:00 Pacific. AI calls run on a funding-first ladder across free credits and plans before paid billing. Native Cloudflare bindings replace extra services, and daily screens never require knowing the underlying schema.
+
+### Recover quietly
+
+Show the last good result while work catches up. Mark stale values, show when Cubby will retry and offer an action only when it helps. Keep diagnostics one step away.
 
 ### Break and simplify in place
 
@@ -43,13 +47,21 @@ There are no external API consumers to protect. Refactor, rearchitect, or break 
 
 These are standing decisions. Any proposal that contradicts one is rejected.
 
-1. **Trusted two-person home.** There are no locks, reservations, multi-tenant gates, or undo stacks. Any member sees household data, including MCP analytics. Speed and recoverability beat ceremony.
+1. **Trusted two-person home.** Share household records by default. Respect consent and private sources. Keep transaction locks, duplicate protection and recovery behind the scenes.
 2. **Inventory is a ballpark, not a ledger.** Cooking a recipe, logging a meal, or importing an order never deducts or receives stock. Only a deliberate recount updates counts.
 3. **All money lives on `Expense`.** Spend is always `SUM(Expense.cost)`. `Purchase.statedTotal` is a reconciliation cue, never summed, and card transactions are settlement evidence rather than spend.
-4. **Product is the shared hub and owns `fdc_id`.** Groceries, clothes, tools, appliances, books, and seed packets are all Products. Ingredient nutrition always resolves through a Product to USDA FoodData Central.
+4. **Product is the shared hub.** Products connect purchases and inventory to ingredients, package sizes, labels and USDA references. A diary entry can also record food directly. Show known subtotals and identify the missing foods most likely to change them.
 5. **Cubby acts first, accepted history stands, and nights stay quiet.** [Agent write authority](docs/adr/0031-member-sessions-answer-record-gaps.md#authority) and [open work](docs/guide/work-queue.md#open-work) govern automatic writes, [accepted history stands](docs/adr/0032-accepted-history-stands.md), and [one answer covers its group](docs/guide/entity-connections.md#standing-answers). New automatic work waits from 23:00 to 07:00 Pacific so Neon can sleep.
 6. **Never retain unrelated mail bodies.** Keep sender, subject, and received date for every scanned Email, and drop body and attachments when unrelated.
-7. **Awesome without overkill.** Rare interactive imports stay interactive with no queue or dead-letter plumbing. Cheap derived values compute at the source, and work scales only with changed inputs.
+7. **Awesome without overkill.** Keep rare imports interactive. Extend an existing workflow before adding a new one. Share code when a second real use removes duplication. Keep daily and device-specific actions native. Link directly to web reviews for rare complex decisions.
+
+### Product direction
+
+These rules guide changes to existing workflows. They do not grant agents permission to edit household records.
+
+- Repair a money error automatically when the evidence proves a single correction, even if the total changes. Reconcile the result and keep a quiet history entry with the evidence, before and after values, delta and undo. Preserve deliberate decisions and group competing explanations into one question.
+- Recalculate derived history when facts change on the same linked product or recipe. Keep logged portions, explicit edits and accepted check-ins. Refresh visible days first, finish affected history automatically and show material changes to coaching. A distinct recipe or product starts a separate history.
+- Prioritize missing and incomplete purchases. Reuse existing evidence before capturing more and make repeated capture safe.
 
 ## Entities
 

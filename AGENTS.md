@@ -3,6 +3,8 @@
 - Work hands-off; ask only before money/financial writes, real household writes, product policy, or Cloudflare/Neon infra. Do read-only research first, stage one grouped dry-run for approval, then finish.
 - Evidence order: Cubby records → official export/API → `pnpm cubby cdp` (`.agents/skills/record-work/scripts/chrome-cdp-bridge.mjs`; immediate fallback when Chrome MCP is unavailable) → ask member. Record blockers, finish the rest; treat rules blocking truthful books as bugs.
 - Quiet hours (23:00–07:00 PT) pause unattended crons only; run user-requested work now.
+- For product or architecture choices, read [Ethos and Tenets](README.md#ethos). Trace the existing path across affected clients. Justify new machinery with a concrete failure it prevents or a second current use that removes duplicate code.
+- For parallel Apple work, share one build owner per checkout. Verify the changed interaction on the target platform and name any step you could not reach.
 - Prefer breaking changes in place over shims: update contracts, generated clients, and callers together.
 - Default to no new tests unless requested or verifying high-risk logic. Use synthetic data only.
 - File issues only for deferred code work (`kind` + `area:*` labels); keep household cleanups out of GitHub.
