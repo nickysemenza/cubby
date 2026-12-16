@@ -186,6 +186,52 @@ for (const [carrier, trackingNumber] of [
   });
 }
 
+test("keeps the parcel binding through a canonical redirect and ignores future milestones", async () => {
+  const trackingNumber = "9400000000000000000000";
+  const finalUrl = `https://tools.usps.com/tracking/${trackingNumber}`;
+  const fixture = await setup(
+    { kind: "carrier_tracking", carrier: "usps", trackingNumber },
+    `<title>Tracking</title><script>history.replaceState(null, "", "${finalUrl}")</script><main>
+      <p data-testid="tracking-number">${trackingNumber}</p>
+      <ol data-testid="tracking-status"><li>Label created</li><li aria-current="step">On the way</li>
+      <li>Out for delivery</li><li>Delivered</li></ol></main>`,
+  );
+  try {
+    await fixture.start();
+    await expect
+      .poll(() => fixture.results)
+      .toEqual([
+        {
+          kind: "carrier_tracking",
+          trackingNumber,
+          status: "in_transit",
+          finalUrl,
+        },
+      ]);
+    expect(fixture.harness.mock.clips).toEqual([]);
+  } finally {
+    await fixture.harness.cleanup();
+  }
+});
+
+test("a separate progress list cannot resolve an unknown parcel status", async () => {
+  const trackingNumber = "9400000000000000000000";
+  const fixture = await setup(
+    { kind: "carrier_tracking", carrier: "usps", trackingNumber },
+    `<main><p class="tracking-number">${trackingNumber}</p>
+      <div class="delivery_status"><span class="status">Available for pickup</span></div>
+      <ol><li aria-current="step">Delivered</li></ol></main>`,
+  );
+  try {
+    await fixture.start();
+    await expect
+      .poll(() => fixture.results)
+      .toEqual([{ kind: "refused", reason: "unavailable" }]);
+  } finally {
+    await fixture.harness.cleanup();
+  }
+});
+
 test("revocation after claim blocks the first external request", async () => {
   const fixture = await setup(
     {

@@ -2321,7 +2321,7 @@ async function executeEvidenceClaim(
         .executeScript({
           target: { tabId: guarded.tabId },
           func: readEvidenceDocument,
-          args: [url, claim.target, allowReceipt],
+          args: [live.url, claim.target, allowReceipt],
         })
         .catch(() => []);
       const observation = read?.result;
@@ -2342,12 +2342,21 @@ async function executeEvidenceClaim(
       if (
         !after?.url ||
         after.pendingUrl ||
-        !exactUrl(after.url) ||
+        after.url !== live.url ||
         !(await localAccess())
       )
         return;
       if (observation.kind === "profile") return;
       if (observation.kind === "tracking") {
+        const current = await currentDocument(guarded.tabId);
+        if (
+          !read.documentId ||
+          current?.documentId !== read.documentId ||
+          current.url !== live.url
+        ) {
+          await refuse("unavailable");
+          return;
+        }
         await report({
           kind: "carrier_tracking",
           finalUrl: after.url,
@@ -2436,6 +2445,8 @@ export async function runAgentCommands(
             body: !supportsBrowserEvidence
               ? {}
               : {
+                  // Outside strict v1 evidence so a rolled-back Worker ignores it.
+                  canonicalTracking: true,
                   evidence: {
                     version: BROWSER_EVIDENCE_VERSION,
                     action: "claim",

@@ -291,12 +291,31 @@ async function endAttempt(
     .where(eq(run.id, row.id));
 }
 
+function recoverableRedirect(
+  prior: RunRow,
+  input: BrowserEvidenceRunInput,
+  grant: ActiveGrant,
+  binding: string,
+) {
+  return (
+    prior.status === "failed" &&
+    !prior.predecessorRunId &&
+    input.automatic &&
+    input.approval.kind === "carrier_tracking" &&
+    input.grantId === grant.grantId &&
+    input.binding === binding &&
+    input.result?.kind === "refused" &&
+    input.result.reason === "redirect"
+  );
+}
+
 async function approveBrowserEvidence(
   tx: Database,
   grant: ActiveGrant,
   approval: BrowserEvidenceApproval,
   now: Date,
   automatic = false,
+  canonicalTracking = false,
 ): Promise<Extract<BrowserEvidenceResponse, { action: "approve" }>> {
   const action = "approve";
   const version = BROWSER_EVIDENCE_VERSION;
@@ -333,12 +352,22 @@ async function approveBrowserEvidence(
     .from(run)
     .where(and(eq(run.clientKey, clientKey), owner, evidenceRuns))
     .limit(1);
+  let predecessorRunId = null;
   if (prior) {
     const input = browserEvidenceRunInput.safeParse(prior.input);
+    if (
+      automatic &&
+      canonicalTracking &&
+      approval.kind === "carrier_tracking" &&
+      input.success &&
+      recoverableRedirect(prior, input.data, grant, target.binding)
+    )
+      predecessorRunId = prior.id;
     // One automatic order search across all profiles, including after a
     // refusal or cancellation. Only a member may start another attempt.
     if (
       automatic &&
+      !predecessorRunId &&
       (approval.kind === "missing_order" ||
         (input.success && input.data.binding === target.binding))
     )
@@ -406,6 +435,7 @@ async function approveBrowserEvidence(
     cause: "scheduled",
     routine: true,
     clientKey,
+    predecessorRunId,
     notes:
       approval.kind === "missing_order"
         ? "Browser order discovery"
@@ -583,6 +613,7 @@ async function discoverEvidence(
   owner: SQL | undefined,
   grantScope: SQL,
   quiet: boolean,
+  canonicalTracking: boolean,
 ): Promise<BrowserEvidenceResponse> {
   // Explicit wakes may continue an approved case overnight. Never discover
   // new work or lease an unattended case in that window.
@@ -597,6 +628,8 @@ async function discoverEvidence(
   const scope = and(
     owner,
     grantScope,
+    // A rolled-back extension must not consume a recovery lease.
+    canonicalTracking ? undefined : sql`${run.predecessorRunId} is null`,
     sql`(${run.input}->>'automatic' is null or ${run.input}->'approval'->>'accountIdentityDigest' in (${request.amazonProfile ?? ""},${request.ebayProfile ?? ""}) or ${run.input}->'approval'->>'carrier' in (select jsonb_array_elements_text(${JSON.stringify(carriers)}::jsonb)))`,
   );
   const pending = await claimBrowserEvidence(tx, grant, scope, now);
@@ -627,6 +660,7 @@ async function discoverEvidence(
     tx,
     grant.member,
     enabled,
+    canonicalTracking ? grant.grantId : undefined,
   )) {
     const approved = await approveBrowserEvidence(
       tx,
@@ -638,6 +672,7 @@ async function discoverEvidence(
       },
       now,
       true,
+      canonicalTracking,
     );
     if (approved.state === "waiting")
       return claimBrowserEvidence(tx, grant, scope, now);
@@ -660,6 +695,7 @@ export async function handleBrowserEvidence(
   grant: ActiveGrant,
   request: BrowserEvidenceRequest,
   clock?: Date,
+  canonicalTracking = false,
 ): Promise<BrowserEvidenceResponse> {
   const { action, version } = request;
   return withGrantFence(db, grant, async (tx) => {
@@ -689,6 +725,7 @@ export async function handleBrowserEvidence(
         owner,
         grantScope,
         quiet,
+        canonicalTracking,
       );
     const [row] = await q
       .select()

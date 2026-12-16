@@ -52,6 +52,53 @@ describe("fixed browser evidence URLs", () => {
     },
   );
 
+  it.each([
+    [
+      "ups",
+      "1Z0000000000000000",
+      "https://www.ups.com/track?loc=en_US&tracknum=1Z0000000000000000&requester=ST/",
+    ],
+    [
+      "usps",
+      "9400000000000000000000",
+      "https://tools.usps.com/tracking/9400000000000000000000",
+    ],
+    [
+      "fedex",
+      "999000000001",
+      "https://www.fedex.com/wtrk/track/?trknbr=999000000001",
+    ],
+    [
+      "fedex",
+      "999000000001",
+      "https://www.fedex.com/fedextrack/?trknbr=999000000001&trkqual=1234567890~999000000001~FX",
+    ],
+  ] as const)(
+    "verifies the entire %s redirect",
+    (carrier, trackingNumber, url) => {
+      const target = {
+        kind: "carrier_tracking",
+        carrier,
+        trackingNumber,
+      } as const;
+      expect(browserEvidenceUrlMatches(target, url)).toBe(true);
+      for (const changed of [
+        url.replace(trackingNumber, trackingNumber.slice(1)),
+        url.replace(".com/", ".com.example.test/"),
+        url + "#other",
+        url + (url.includes("?") ? "&" : "?") + "extra=1",
+        ...(url.includes("trkqual=")
+          ? [
+              url.replace("~999000000001", "~999000000002"),
+              url.replace("/fedextrack/", "/wtrk/track/"),
+              url + "&trkqual=1234567890~999000000001~FX",
+            ]
+          : []),
+      ])
+        expect(browserEvidenceUrlMatches(target, changed)).toBe(false);
+    },
+  );
+
   it("requires the verified history page cursor and its unchanged filters", () => {
     const target: BrowserEvidenceTarget = {
       kind: "missing_order",

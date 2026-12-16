@@ -450,14 +450,21 @@ export async function readEvidenceDocument(
     exception: "exception",
     alert: "exception",
   };
-  const statuses = new Set(
-    [...document.querySelectorAll(selectors.status)]
-      .filter(show)
-      .flatMap((element) => {
-        const status = labels[element.textContent?.trim().toLowerCase() ?? ""];
-        return status ? [status] : [];
-      }),
-  );
+  // Progress lists also print future milestones. Only use a current step
+  // inside the parcel status itself. Unknown or conflicting labels abstain.
+  const statuses = new Set<BrowserTrackingStatus>();
+  for (const marker of document.querySelectorAll(selectors.status)) {
+    if (!show(marker)) continue;
+    const steps = [...marker.querySelectorAll("[aria-current='step']")].filter(
+      show,
+    );
+    const label = (steps.length === 1 ? steps[0] : marker)?.textContent
+      ?.trim()
+      .toLowerCase();
+    if (steps.length > 1 || !label || !Object.hasOwn(labels, label))
+      return { kind: "refused", reason: "unavailable" };
+    statuses.add(labels[label]!);
+  }
   const [status] = statuses;
   return statuses.size === 1 && status
     ? { kind: "tracking", trackingNumber: target.trackingNumber, status }

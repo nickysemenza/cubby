@@ -1677,8 +1677,8 @@ export function captureDepsForDatabase(
         entityUrl: `/${mealShortcode}`,
       };
     },
-    browserEvidence: (grant, request) =>
-      handleBrowserEvidence(db, grant, request),
+    browserEvidence: (grant, request, canonicalTracking) =>
+      handleBrowserEvidence(db, grant, request, undefined, canonicalTracking),
     claimAgentCommand: (grant) => claimNextBrowserCommand(db, grant),
     reportAgentCommand: (grant, commandId, input) =>
       reportBrowserCommandResult(db, grant, commandId, input),

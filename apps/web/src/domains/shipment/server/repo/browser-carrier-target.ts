@@ -1,5 +1,6 @@
 import {
   browserEvidenceDestination,
+  browserEvidenceRefusal,
   type BrowserEvidenceCarrier,
 } from "@cubby/schemas/browser-repair";
 import { eq, and, desc, isNotNull, sql } from "drizzle-orm";
@@ -65,11 +66,12 @@ export async function readBrowserCarrierTarget(
   return { row, target, covered: state?.lifecycle === "closed" };
 }
 
-/** Skip already attempted parcels, including refusals, until the tracking binding changes. */
+/** Skip previous attempts except a single same-grant recovery from a redirect. */
 export async function carrierCandidates(
   db: Database,
   member: CaptureMember,
   enabled: readonly BrowserEvidenceCarrier[],
+  recoveryGrant?: string,
 ) {
   const rows = await repositoryQueries(db)
     .select({
@@ -94,7 +96,11 @@ export async function carrierCandidates(
         and ${run.ledgerPartyId} = ${member.ledgerPartyId}
         and ${run.input}->>'kind' = 'browser_evidence'
         and ${run.input}->'approval'->>'shipment' = ${shipment.shortcode}
-        and ${run.createdAt} >= ${shipment.updatedAt})`,
+        and ${run.createdAt} >= ${shipment.updatedAt}
+        and (${eq(run.status, "failed")} and ${run.predecessorRunId} is null
+          and ${run.input}->>'grantId' = ${recoveryGrant ?? null}
+          and ${run.input}->>'automatic' = 'true'
+          and ${run.input}->'result'->>'reason' = ${browserEvidenceRefusal.enum.redirect}) is not true)`,
       ),
     )
     .orderBy(desc(shipment.createdAt), desc(shipment.id));

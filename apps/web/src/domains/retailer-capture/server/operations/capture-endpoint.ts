@@ -187,6 +187,7 @@ export type CaptureEndpointDeps = {
   browserEvidence?(
     grant: ActiveGrant,
     request: BrowserEvidenceRequest,
+    canonicalTracking?: boolean,
   ): Promise<BrowserEvidenceResponse>;
   reportAgentCommand?(
     grant: ActiveGrant,
@@ -795,7 +796,12 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     };
 
   const commandsNext = tokenPost(
-    z.object({ evidence: evidenceClaimRequest.optional() }).optional(),
+    z
+      .object({
+        evidence: evidenceClaimRequest.optional(),
+        canonicalTracking: z.literal(true).optional(),
+      })
+      .optional(),
     browserAgentCommandClaimOut.extend({
       evidence: browserEvidenceResponse.optional(),
       receiptPreview: z.literal(true).optional(),
@@ -822,7 +828,11 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
           "Only Chrome can claim browser evidence.",
           headers,
         );
-      const response = await deps.browserEvidence(grant, evidence);
+      const response = await deps.browserEvidence(
+        grant,
+        evidence,
+        input?.canonicalTracking,
+      );
       return {
         ...pending,
         evidence: response,
