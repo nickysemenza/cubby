@@ -131,12 +131,10 @@ test("panel retains the same Pi case and history while unknown tabs stay local",
       panel.getByRole("link", { name: "All work ↗" }),
     ).toHaveAttribute("href", `${harness.mock.origin}/work`);
 
-    const contextBefore = harness.mock.callsTo("context").length;
     await visit(harness, OTHER_URL);
     await expect(
       panel.getByRole("button", { name: "Check in Cubby" }),
     ).toBeVisible();
-    expect(harness.mock.callsTo("context")).toHaveLength(contextBefore);
     await expect(panel.locator(".run-target")).toHaveAttribute(
       "href",
       firstRun!,
@@ -165,6 +163,9 @@ test("panel retains the same Pi case and history while unknown tabs stay local",
         await panel.evaluate(() => document.documentElement.scrollWidth),
       ).toBe(width);
     }
+    // A refresh of the known order can finish after switching tabs.
+    for (const call of harness.mock.callsTo("context"))
+      expect(call.body).toMatchObject({ url: ORDER_URL });
     await panel.getByRole("button", { name: "Check in Cubby" }).click();
     await expect(panel.getByText("No matching record in Cubby.")).toBeVisible();
     expect(harness.mock.callsTo("context").at(-1)?.body).toMatchObject({

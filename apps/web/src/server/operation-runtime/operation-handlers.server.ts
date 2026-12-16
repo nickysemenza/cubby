@@ -34,6 +34,7 @@ type HandlerModule = Record<
 // Handler modules only: a wider pattern pulls Durable Objects and
 // `cloudflare:workers` into every importer's crawl, including browser tests.
 const modules = import.meta.glob<HandlerModule>([
+  "../../domains/*/server/operations/*.server.ts",
   "../domains/*/operations/*.server.ts",
   "../domains/*/operations.server.ts",
   "../generic/*/operations/*.server.ts",

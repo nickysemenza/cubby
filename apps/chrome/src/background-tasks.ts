@@ -32,6 +32,7 @@ import {
   type ClipDestination,
   type ClipIntent,
 } from "./api.ts";
+import { BROWSER_NAME, BROWSER_TARGET } from "./capture-origins.ts";
 import {
   BUNDLE_TEXT_LIMIT,
   clipTab,
@@ -270,6 +271,7 @@ async function recoverRunner(
   const sameGrant =
     !runner.grantId || runner.grantId === options.currentGrantId;
   if (
+    BROWSER_TARGET !== "safari" &&
     options.reportNetwork !== false &&
     connection &&
     !connection.refusedAt &&
@@ -287,7 +289,7 @@ async function recoverRunner(
           outcome: "failed",
           claimToken: runner.claimToken,
           errorCode: "tab_closed",
-          errorMessage: "Chrome extension restarted during observation.",
+          errorMessage: `${BROWSER_NAME} extension restarted during observation.`,
         },
         runner.grantId ?? options.currentGrantId ?? undefined,
       );
@@ -740,7 +742,7 @@ export async function inspectUrlInBackground<
   if (!(await hasHostPermission(url)))
     return {
       ok: false,
-      message: `Grant Chrome access to ${displayDomain(url)} in the extension first.`,
+      message: `Grant ${BROWSER_NAME} access to ${displayDomain(url)} in the extension first.`,
     };
   return navigator.locks.request(
     RUNNER_LOCK,
@@ -884,7 +886,7 @@ export async function captureUrlInBackground(options: {
   if (!(await hasHostPermission(options.url)))
     return {
       ok: false,
-      message: `Grant Chrome access to ${displayDomain(options.url)} in the extension first.`,
+      message: `Grant ${BROWSER_NAME} access to ${displayDomain(options.url)} in the extension first.`,
     };
   return navigator.locks.request(
     RUNNER_LOCK,
@@ -926,16 +928,15 @@ export async function captureUrlInBackground(options: {
               needsHuman: true,
               message:
                 guarded.reason === "captcha"
-                  ? "The site showed a challenge. Open the page in Chrome first."
-                  : "Sign in to the site in Chrome first.",
+                  ? `The site showed a challenge. Open the page in ${BROWSER_NAME} first.`
+                  : `Sign in to the site in ${BROWSER_NAME} first.`,
             };
           }
           if (guarded.kind === "root_redirect") {
             return {
               ok: false,
               needsHuman: true,
-              message:
-                "The site redirected to its homepage. Open it in Chrome to sign in first.",
+              message: `The site redirected to its homepage. Open it in ${BROWSER_NAME} to sign in first.`,
             };
           }
           return {
@@ -1462,7 +1463,7 @@ async function executeClaimedAgentCommand(
         outcome: "failed",
         claimToken,
         errorCode: "origin_not_approved",
-        errorMessage: `Chrome does not have host permission for ${displayDomain(command.url)}.`,
+        errorMessage: `${BROWSER_NAME} does not have host permission for ${displayDomain(command.url)}.`,
       },
       initiatingGrantId,
     );
@@ -1476,7 +1477,7 @@ async function executeClaimedAgentCommand(
       claimToken,
       grantId: initiatingGrantId,
       quietMs: 350,
-      maxWaitMs: 8_500,
+      maxWaitMs: BROWSER_TARGET === "safari" ? 6_000 : 8_500,
     });
     tabId = guarded.tabId;
     if (
@@ -1497,7 +1498,10 @@ async function executeClaimedAgentCommand(
       );
     }
 
-    const bundle = await readReadyBundle(guarded.tabId, 5_000);
+    const bundle = await readReadyBundle(
+      guarded.tabId,
+      BROWSER_TARGET === "safari" ? 3_500 : 5_000,
+    );
     if (!bundle) {
       return reportAgentCommandResult(
         connection,
@@ -1721,7 +1725,7 @@ async function executeClaimedAgentCommand(
         errorMessage:
           error instanceof Error
             ? error.message.slice(0, 500)
-            : "Unexpected Chrome observation error.",
+            : `Unexpected ${BROWSER_NAME} observation error.`,
       },
       initiatingGrantId,
     );
@@ -2070,9 +2074,17 @@ async function executeEvidenceClaim(
 
 /**
  * Claim and execute any pending Pi durable browser commands for this member.
+ * Safari unloads nonpersistent background workers after ~30 s, so Safari caps
+ * each alarm/burst pass to one command at a time; if unloaded mid-command,
+ * `recoverRunner` closes the orphaned tab without permanently failing the
+ * command so the server's claim lease expires and retries on the next wake.
  * Returns how many commands ran.
  */
-export async function runAgentCommands(maxCommands = 5): Promise<number> {
+export async function runAgentCommands(
+  maxCommands = BROWSER_TARGET === "safari" ? 1 : 5,
+): Promise<number> {
+  const limit =
+    BROWSER_TARGET === "safari" ? Math.min(maxCommands, 1) : maxCommands;
   let executed = 0;
   await navigator.locks.request(
     RUNNER_LOCK,
@@ -2094,7 +2106,7 @@ export async function runAgentCommands(maxCommands = 5): Promise<number> {
       const discover =
         (carriers.length > 0 || !!profile || !!ebayProfile) &&
         Date.now() - last >= 15 * 60_000;
-      for (let i = 0; i < maxCommands; i += 1) {
+      for (let i = 0; i < limit; i += 1) {
         if (
           resolveActiveAgentGrantId(connection, await readState()) !==
           initiatingGrantId
@@ -2161,14 +2173,16 @@ let burstUntil = 0;
 
 /**
  * Short-poll for Pi browser commands every 2.5 s for up to 90 s while an
- * interactive Purchase repair Run is active (falling back to Chrome alarms
- * whenever the MV3 worker suspends).
+ * interactive Purchase repair Run is active (falling back to alarms whenever
+ * the MV3 worker suspends).
  */
 export function wakeAgentCommandsBurst(durationMs = 90_000) {
   burstUntil = Math.max(burstUntil, Date.now() + durationMs);
   const tick = async () => {
     burstTimer = null;
-    const ran = await runAgentCommands(3).catch(() => 0);
+    const ran = await runAgentCommands(
+      BROWSER_TARGET === "safari" ? 1 : 3,
+    ).catch(() => 0);
     if (ran > 0) {
       burstUntil = Math.max(burstUntil, Date.now() + 60_000);
     }

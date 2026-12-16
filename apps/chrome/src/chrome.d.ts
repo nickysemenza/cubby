@@ -137,6 +137,7 @@ declare namespace chrome {
       | undefined;
     interface Tab {
       active: boolean;
+      incognito?: boolean;
       windowId?: number;
       status?: string;
       pendingUrl?: string;

@@ -13,7 +13,7 @@
       ],
       "project": [
         "**/*.{ts,mts,js,mjs}",
-        "!**/{.*,dist,coverage,artifacts,DerivedData,SourcePackages}/**"
+        "!**/{.*,dist,coverage,artifacts,DerivedData,DerivedData-*,SourcePackages}/**"
       ],
       "ignoreDependencies": [
         // The `neon-env` CLI, run by hand; nothing in the repo invokes it.

@@ -9,11 +9,11 @@ import { sha256Hex } from "@cubby/shared/sha256";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { admissionClockOffset } from "~/lib/household-date";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { expense, purchase } from "~/server/db/schema";
-import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 
 import { handleBrowserEvidence } from "./browser-evidence";
 import {

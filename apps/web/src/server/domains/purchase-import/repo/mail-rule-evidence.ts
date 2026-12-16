@@ -17,6 +17,17 @@ import {
 import { and, asc, eq, gt, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import {
+  carrierFromHost,
+  carrierFromNumber,
+  carrierFromNumberInContext,
+  normalizeTrackingNumber,
+  prefixedTrackingInText,
+  TRACKING_TOKEN,
+  TRACKING_PARAMS,
+  trackingIdentityNumber,
+  USPS_NUMBER,
+} from "~/domains/shipment/server/repo/carrier-recognition";
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
@@ -46,17 +57,6 @@ import {
 import { lookupProductIdentifierSources } from "~/server/domains/product/repo/product-identifier-source";
 import { normalizeOrderKey } from "~/server/domains/purchase-money/repo/order-identity";
 import { lineIdentifierRequests } from "~/server/domains/purchase-money/repo/writer-decisions";
-import {
-  carrierFromHost,
-  carrierFromNumber,
-  carrierFromNumberInContext,
-  normalizeTrackingNumber,
-  prefixedTrackingInText,
-  TRACKING_TOKEN,
-  TRACKING_PARAMS,
-  trackingIdentityNumber,
-  USPS_NUMBER,
-} from "~/server/domains/shipment/repo/carrier-recognition";
 import { htmlWasm } from "~/server/wasm-html";
 
 import { mailReadContent } from "./gmail/read-content";

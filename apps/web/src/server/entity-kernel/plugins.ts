@@ -402,11 +402,11 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "shipment",
-        (await import("~/server/domains/shipment/repo/entity-repository"))
+        (await import("~/domains/shipment/server/repo/entity-repository"))
           .shipmentRepository,
       ),
     reports: () =>
-      import("~/server/domains/shipment/repo/report-bindings").then(
+      import("~/domains/shipment/server/repo/report-bindings").then(
         (m) => m.reportBindings,
       ),
   },
@@ -1046,7 +1046,7 @@ export async function loadShipmentQualityCheckHooks() {
     reconcileShipmentTimeline,
     shipmentEventSummary,
     shipmentMilestones,
-  } = await import("~/server/domains/shipment/repo/timeline");
+  } = await import("~/domains/shipment/server/repo/timeline");
   return {
     reconcileShipmentTimeline,
     shipmentEventSummary,
@@ -1093,7 +1093,7 @@ export async function loadPiWriteScopeMailHooks() {
     import("~/server/domains/email/repo/email-purchase-associations"),
     import("~/server/domains/mail/repo/retained-mail"),
     import("~/server/domains/purchase-money/policy/order-identity"),
-    import("~/server/domains/shipment/repo/delivery-state"),
+    import("~/domains/shipment/server/repo/delivery-state"),
   ]);
   return {
     readEmailPurchaseAssociations,

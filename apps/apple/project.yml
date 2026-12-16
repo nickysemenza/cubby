@@ -94,6 +94,44 @@ targetTemplates:
           CODE_SIGN_STYLE: Manual
           CODE_SIGN_IDENTITY: Apple Distribution
           PROVISIONING_PROFILE_SPECIFIER: "$(CUBBY_NOTIFICATION_PROVISIONING_PROFILE_SPECIFIER)"
+  CubbySafariExtension:
+    type: app-extension
+    sources:
+      - path: App/SafariExtension/SafariWebExtensionHandler.swift
+      # Share the session codec and Keychain queries without linking the full app client.
+      - path: CubbyKit/Sources/CubbyKit/Auth/CubbyCredential.swift
+      - path: CubbyKit/Sources/CubbyKit/Auth/SessionTokenStore.swift
+      - path: CubbyKit/Sources/CubbyKit/Auth/KeychainSessionTokenStore.swift
+    dependencies:
+      - sdk: SafariServices.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(CUBBY_APP_BUNDLE_IDENTIFIER).SafariExtension
+        INFOPLIST_FILE: App/SafariExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/SafariExtension/${plat}.entitlements
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+      configs:
+        Release:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: Apple Distribution
+          PROVISIONING_PROFILE_SPECIFIER: "$(CUBBY_SAFARI_EXTENSION_PROVISIONING_PROFILE_SPECIFIER)"
+    postBuildScripts:
+      # Copies the built Safari Web Extension bundle directly into the
+      # extension's resources root (Contents/Resources on macOS; .appex root on
+      # iOS) before CodeSign so manifest.json, JS, icons/, and wasm/ are sealed.
+      - name: Copy Safari Web Extension resources
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          src="${PROJECT_DIR}/App/SafariExtension/dist"
+          dest="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
+          if [ ! -f "${src}/manifest.json" ] || [ ! -f "${src}/wasm/cubby_capture_bg.wasm" ]; then
+            echo "error: Safari Web Extension bundle missing at ${src}; run 'node scripts/ensure.ts safari-extension' from the repo root."
+            exit 1
+          fi
+          mkdir -p "${dest}"
+          rm -rf "${dest}/wasm" "${dest}/icons"
+          cp -R "${src}/." "${dest}/"
   CubbyApp:
     type: application
     sources:
@@ -140,6 +178,11 @@ targetTemplates:
         # Only HTTPS via URLSession (exempt); answers App Store Connect's export-compliance
         # question at upload so every TestFlight build skips the prompt.
         ITSAppUsesNonExemptEncryption: false
+        # The Keychain group the app shares with its extensions (HouseholdPulseSnapshotStore,
+        # KeychainSessionTokenStore / CubbySafariExtension). Use DEVELOPMENT_TEAM here (not
+        # AppIdentifierPrefix): Xcode expands AppIdentifierPrefix in .entitlements only,
+        # leaving it blank in Info.plist and breaking shared Keychain access.
+        CubbySharedKeychainGroup: $(DEVELOPMENT_TEAM).com.nickysemenza.cubby.shared
     dependencies:
       - package: CubbyKit
         product: CubbyKit
@@ -232,6 +275,16 @@ targets:
         com.apple.security.network.client: true
     configFiles:
       Debug: Generated/MacDebugAppIdentity.xcconfig
+  CubbySafariExtension-iOS:
+    templates: [CubbySafariExtension]
+    templateAttributes: { plat: iOS }
+    platform: iOS
+  CubbySafariExtension-macOS:
+    templates: [CubbySafariExtension]
+    templateAttributes: { plat: macOS }
+    platform: macOS
+    configFiles:
+      Debug: Generated/MacDebugAppIdentity.xcconfig
   Cubby-iOS:
     templates: [CubbyApp]
     templateAttributes:
@@ -253,10 +306,6 @@ targets:
           - $(CUBBY_BACKGROUND_TASK_DEVICE_SYNC)
           - $(PRODUCT_BUNDLE_IDENTIFIER).continued-sync.*
         NSSupportsLiveActivities: true
-        # The Keychain group the app shares with the widget extension (HouseholdPulseSnapshotStore).
-        # Use DEVELOPMENT_TEAM here (not AppIdentifierPrefix): Xcode expands AppIdentifierPrefix in
-        # .entitlements only, leaving it blank in Info.plist and breaking shared Keychain access.
-        CubbySharedKeychainGroup: $(DEVELOPMENT_TEAM).com.nickysemenza.cubby.shared
         UIBackgroundModes:
           - processing
         UIApplicationShortcutItems:
@@ -285,6 +334,8 @@ targets:
       - target: CubbyNotificationService-iOS
         embed: true
       - target: CubbyLiveActivity
+        embed: true
+      - target: CubbySafariExtension-iOS
         embed: true
   CubbyLiveActivity:
     type: app-extension
@@ -332,6 +383,8 @@ targets:
     templates: [CubbyApp]
     dependencies:
       - target: CubbyNotificationService-macOS
+        embed: true
+      - target: CubbySafariExtension-macOS
         embed: true
     templateAttributes:
       plat: macOS
@@ -435,7 +488,7 @@ schemes:
               exit 0
             fi
             tmp="${marker}.tmp"
-            if node scripts/ensure.ts generate > "$tmp" 2>&1; then
+            if node scripts/ensure.ts generate > "$tmp" 2>&1 && node scripts/ensure.ts safari-extension >> "$tmp" 2>&1; then
               rm -f "$tmp"
               # Keep mtime untouched when already clean so Xcode skips the check phase.
               if [ ! -f "$marker" ] || [ -s "$marker" ]; then
@@ -443,7 +496,7 @@ schemes:
               fi
             else
               if [ ! -s "$tmp" ]; then
-                echo "node scripts/ensure.ts generate failed" > "$tmp"
+                echo "node scripts/ensure.ts generate/safari-extension failed" > "$tmp"
               fi
               mv "$tmp" "$marker"
             fi
@@ -518,6 +571,14 @@ schemes:
         - package: CubbyFeatures/CubbyDesignSystemTests
     run:
       config: Debug
+  CubbySafariExtension-macOS:
+    build:
+      targets:
+        CubbySafariExtension-macOS: all
+  CubbySafariExtension-iOS:
+    build:
+      targets:
+        CubbySafariExtension-iOS: all
   # Launching under LLDB indexes the generated client and shows a 10-30s white
   # screen on device. These schemes launch without the debugger for fast UI iteration.
   Cubby-iOS-NoDebugger:

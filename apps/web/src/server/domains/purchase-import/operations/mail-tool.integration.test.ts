@@ -33,6 +33,11 @@ import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import {
+  convergeShipmentsPage,
+  recordShipmentEvidence,
+} from "~/domains/shipment/server/repo/evidence";
+import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import * as s3 from "~/server/clients/s3";
 import { account } from "~/server/db/auth.schema";
@@ -91,11 +96,6 @@ import {
   completeMemberSessionAssignment,
   startMemberSession,
 } from "~/server/domains/run/repo/member-session";
-import {
-  convergeShipmentsPage,
-  recordShipmentEvidence,
-} from "~/server/domains/shipment/repo/evidence";
-import { updateShipmentWhere } from "~/server/domains/shipment/repo/shipment-mutations";
 import { activeEmailPurchaseDecision as orderMailCandidateDecision } from "~/server/testing/email-link.fixtures";
 
 import { loadMailAttachmentOriginal } from "../repo/gmail/attachment-original";

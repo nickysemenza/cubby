@@ -10,11 +10,11 @@ import { retailerShortlistInput } from "@cubby/schemas/retailer-capture";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { loadPurchaseEffectiveDeliveryStatuses } from "~/domains/shipment/server/repo/delivery-state";
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { purchaseAssociatedEmailsSql } from "~/server/domains/email/repo/email-sql";
-import { loadPurchaseEffectiveDeliveryStatuses } from "~/server/domains/shipment/repo/delivery-state";
 import { readRetailerShortlist } from "~/server/domains/work/repo/retailer-shortlist";
 import {
   isoText,

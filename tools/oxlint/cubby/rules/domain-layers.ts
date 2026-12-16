@@ -34,8 +34,10 @@ const SRC = "apps/web/src/";
 const SERVER = `${SRC}server/`;
 const RANK = { repo: 1, service: 2, operations: 3 } as const;
 type Role = keyof typeof RANK;
+const DOMAIN_SERVER = /^apps\/web\/src\/domains\/[^/]+\/server\//u;
+const FEATURE = /^apps\/web\/src\/(?:features|domains\/[^/]+\/ui)\//u;
 const ROLE_PATH =
-  /^apps\/web\/src\/server\/(domains|generic)\/([^/]+)\/(repo|service|operations)(?:[./]|$)/u;
+  /^apps\/web\/src\/(?:server\/(domains|generic)\/[^/]+|domains\/[^/]+\/server)\/(repo|service|operations)(?:[./]|$)/u;
 const EXEMPT = /\.(?:test|spec)\.tsx?$|\.fixtures\.tsx?$|\.live-eval\.ts$/u;
 
 const ENTRY_PATH =
@@ -51,9 +53,9 @@ const AI_POLICY_PATH = /^apps\/web\/src\/server\/ai\/policy(?:[./]|$)/u;
 function roleOf(path: string): { area: string; role: Role } | undefined {
   if (AI_REPO_PATH.test(path)) return { area: "ai", role: "repo" };
   const match = ROLE_PATH.exec(path);
-  const role = match?.[3];
+  const role = match?.[2];
   if (!match || !isRole(role)) return;
-  return { area: match[1]!, role };
+  return { area: match[1] ?? "domains", role };
 }
 
 const isDb = (path: string) =>
@@ -103,6 +105,7 @@ type LayerMessage =
   | "serverRoute"
   | "uiUpward"
   | "entityUpward"
+  | "domainServer"
   | "workerWasm";
 
 export function violation(
@@ -116,8 +119,13 @@ export function violation(
     ? { area: "entry", role: "operations" }
     : roleOf(from);
   const toRole = roleOf(to);
-  if (from.startsWith(SERVER)) {
-    if (!typeOnly && (to.startsWith(`${SRC}routes/`) || to.endsWith(".tsx")))
+  if (from.startsWith(SERVER) || DOMAIN_SERVER.test(from)) {
+    if (
+      !typeOnly &&
+      (to.startsWith(`${SRC}routes/`) ||
+        to.endsWith(".tsx") ||
+        FEATURE.test(to))
+    )
       return "serverRoute";
     if (fromRole?.role === "service" && isDbInternals(to)) return "serviceDb";
     if (AI_POLICY_PATH.test(from) && !AI_POLICY_PATH.test(to))
@@ -142,12 +150,13 @@ export function violation(
   )
     return "workerWasm";
   if (typeOnly) return;
+  if (DOMAIN_SERVER.test(to)) return "domainServer";
   if (
     from.startsWith(`${SRC}ui/`) &&
-    /^apps\/web\/src\/(?:features|entity|integrations)\//u.test(to)
+    (FEATURE.test(to) || /^apps\/web\/src\/(?:entity|integrations)\//u.test(to))
   )
     return "uiUpward";
-  if (from.startsWith(`${SRC}entity/`) && to.startsWith(`${SRC}features/`))
+  if (from.startsWith(`${SRC}entity/`) && FEATURE.test(to))
     return "entityUpward";
 }
 
@@ -177,6 +186,8 @@ export const domainLayersRule = defineRule({
         'ui/ may not import "{{source}}": shared UI stays independent of entity, feature and query code.',
       entityUpward:
         'entity/ may not import "{{source}}": the entity platform stays independent of feature folders.',
+      domainServer:
+        'Only server modules may import domain server code ("{{source}}").',
       workerWasm:
         'Worker WASM capabilities ("{{source}}") belong in src/server; use ~/lib/wasm for browser-safe compute.',
     },

@@ -37,6 +37,9 @@ import { sha256Hex } from "@cubby/shared/sha256";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 
+import { trackingIdentityNumber } from "~/domains/shipment/server/repo/carrier-recognition";
+import { datedDeliveryEstimate } from "~/domains/shipment/server/repo/estimate";
+import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import {
@@ -77,9 +80,6 @@ import {
 import { type MailRuleCandidate } from "~/server/domains/purchase-money/repo/order-purchase-review";
 import { senderProofVendor } from "~/server/domains/purchase-money/repo/sender-vendors";
 import { runPassMemberRequested } from "~/server/domains/run/repo/run-execution";
-import { trackingIdentityNumber } from "~/server/domains/shipment/repo/carrier-recognition";
-import { datedDeliveryEstimate } from "~/server/domains/shipment/repo/estimate";
-import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { AppError } from "~/server/errors/app-error";
 
 import { mailReadContent } from "../repo/gmail/read-content";

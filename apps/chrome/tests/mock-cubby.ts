@@ -542,7 +542,7 @@ export async function startMockCubby(): Promise<MockCubby> {
       if (!cookieHeader.includes(`${sessionCookieName}=${sessionCookieValue}`))
         return send(401, {
           error: "unauthorized",
-          message: "Sign in to Cubby in this Chrome profile to sync.",
+          message: "Sign in to Cubby in this browser to sync.",
         });
       const instanceHeader = String(
         request.headers["x-cubby-browser-instance"] ?? "",

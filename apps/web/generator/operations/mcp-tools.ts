@@ -442,7 +442,7 @@ const renderServerBindings = (tools: ResolvedTool[]): string =>
 
 /**
  * One dynamic import per contract an MCP action names, so a tool call loads
- * only its own contracts' schemas instead of the `~/contracts` barrel (#5075).
+ * only its own contracts' schemas instead of the full catalog (#5075).
  */
 const renderContractLoaders = (tools: ResolvedTool[]): string => {
   const contracts = new Map<string, string>();

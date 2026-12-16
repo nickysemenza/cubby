@@ -1,4 +1,5 @@
 import { readdirSync } from "node:fs";
+import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { tsModule, tsReference } from "../artifacts.ts";
@@ -91,6 +92,10 @@ const renderOperationRegistry = async (): Promise<string> => {
 
 const renderOperationHandlers = async (): Promise<string> => {
   const { operations, subscriptions } = await collectOperationHandlers();
+  const handlerKey = (module: string) => {
+    const path = posix.relative("~/server/operation-runtime", module);
+    return (path.startsWith("../") ? path : "./" + path) + ".ts";
+  };
   const table = (handlers: typeof operations) =>
     Object.fromEntries(
       [...handlers]
@@ -100,9 +105,7 @@ const renderOperationHandlers = async (): Promise<string> => {
           [
             // Keys match `import.meta.glob` in operation-handlers.server.ts,
             // which resolves relative to server/operation-runtime/.
-            handler.module
-              .replace(/^~\/server\/operation-runtime\//u, "./")
-              .replace(/^~\/server\//u, "../") + ".ts",
+            handlerKey(handler.module),
             handler.exportName,
           ],
         ]),
@@ -194,6 +197,15 @@ export const renderOperationArtifacts = async (): Promise<{
   operationIds: string[];
 }> => ({
   artifacts: [
+    {
+      relativePath: "apps/web/src/server/generated/operation-contracts.gen.ts",
+      source: tsModule({
+        exports: (await loadContracts()).map(({ module, exportName }) => ({
+          from: module,
+          names: [exportName],
+        })),
+      }),
+    },
     {
       relativePath: "apps/web/src/lib/generated/operation-registry.gen.ts",
       source: await renderOperationRegistry(),

@@ -74,6 +74,7 @@ import {
 import { uniq } from "es-toolkit";
 import { z } from "zod";
 
+import { loadPurchaseEffectiveDeliveryStatuses } from "~/domains/shipment/server/repo/delivery-state";
 import { purchaseRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.purchase.gen";
 import { formatCalendarDay } from "~/lib/date-format";
 import { purchaseLabel } from "~/lib/purchase-label";
@@ -205,7 +206,6 @@ import {
 import { resolveSplitPartClassification } from "~/server/domains/purchase/repo/purchase-split-draft";
 import { purchaseSearch } from "~/server/domains/purchase/repo/search-read-purchase";
 import { mergeDuplicateOrderSources } from "~/server/domains/purchase/repo/source-order-fold";
-import { loadPurchaseEffectiveDeliveryStatuses } from "~/server/domains/shipment/repo/delivery-state";
 import { loadEmailsByPurchaseIds } from "~/server/domains/shop/repo/shop-order-emails";
 import { assertClassificationPolicies } from "~/server/domains/spending-category/repo/classification-field-policy";
 import {

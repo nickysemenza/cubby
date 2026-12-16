@@ -516,7 +516,10 @@ export default defineConfig({
             name: "workers",
             // workerd cannot read Vitest 5's transformed modules from the host filesystem.
             fsModuleCache: false,
-            include: ["src/server/**/*.workers.test.ts"],
+            include: [
+              "src/server/**/*.workers.test.ts",
+              "src/domains/*/server/**/*.workers.test.ts",
+            ],
             testTimeout: 30_000,
             hookTimeout: 30_000,
             fileParallelism: false,

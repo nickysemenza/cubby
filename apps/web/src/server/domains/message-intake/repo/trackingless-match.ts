@@ -5,6 +5,7 @@ import {
 import { and, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { alias, type PgColumn } from "drizzle-orm/pg-core";
 
+import { carrierFamilyName } from "~/domains/shipment/server/repo/carrier-recognition";
 import {
   HOUSEHOLD_TIMEZONE,
   householdLocalDate,
@@ -15,7 +16,6 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { purchase, shipment, vendor } from "~/server/db/schema";
-import { carrierFamilyName } from "~/server/domains/shipment/repo/carrier-recognition";
 
 const ACTIVE_WINDOW_DAYS = 60;
 /** A Shipment whose first evidence lands this long after a text can still be the one it announced. */

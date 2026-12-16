@@ -49,6 +49,7 @@ import {
 import { uniqBy } from "es-toolkit";
 import { z } from "zod";
 
+import { repointShipmentCarrierReferences } from "~/domains/shipment/server/repo/carrier-references";
 import { vendorRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.vendor.gen";
 import { distinctWebsiteDomain } from "~/lib/vendor/domains";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
@@ -116,7 +117,6 @@ import {
   planDuplicateSourceOrder,
   verifyDuplicateSourceOrder,
 } from "~/server/domains/purchase/repo/source-order-fold";
-import { repointShipmentCarrierReferences } from "~/server/domains/shipment/repo/carrier-references";
 import { assertReviewedSpendingClassification } from "~/server/domains/spending-category/repo/spending-classification-review-authorization";
 import { foldVendorAccountsInto } from "~/server/domains/vendor-account/repo/vendor-account";
 import { vendorPurchaseFolds } from "~/server/domains/vendor/policy/purchase-folds";

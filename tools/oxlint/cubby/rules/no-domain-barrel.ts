@@ -3,11 +3,9 @@ import { defineRule } from "vite-plus/lint/plugins";
 /**
  * `index.ts` re-export barrels hide which module owns a symbol and widen every
  * importer's module graph, so web source imports the owning module directly
- * (docs/adr/0019-domain-first-server-layout.md). `contracts/index.ts` is the
- * exception: it is the operation-contract registry the generator reads.
+ * (docs/adr/0019-domain-first-server-layout.md).
  */
-const BARREL_SCOPE =
-  /(?:^|\/)apps\/web\/src\/(?!contracts\/index\.ts$)(?:.+\/)?index\.tsx?$/u;
+const BARREL_SCOPE = /(?:^|\/)apps\/web\/src\/(?:.+\/)?index\.tsx?$/u;
 
 export const noDomainBarrelRule = defineRule({
   meta: {

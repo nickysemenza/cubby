@@ -80,14 +80,14 @@ export const noRecordSetQueryExpansionRule = defineRule({
       ? filename.slice(repoRoot.length + 1)
       : filename;
     if (
-      !relativeFilename.startsWith("apps/web/src/server/") ||
+      !/^apps\/web\/src\/(?:domains\/[^/]+\/)?server\//u.test(
+        relativeFilename,
+      ) ||
       /(?:photo-product-candidates|expense-link)\.ts$/.test(relativeFilename)
     )
       return {};
     // `IN (sql.join(...))` is banned across server code; the other shapes in repositories.
-    const inRepository = /apps\/web\/src\/server\/.*\/repo\//.test(
-      relativeFilename,
-    );
+    const inRepository = relativeFilename.includes("/repo/");
     if (
       /\.(?:test|tmp)\.ts$/.test(relativeFilename) ||
       relativeFilename.endsWith("predicate-compiler.ts")
