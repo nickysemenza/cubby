@@ -43,7 +43,7 @@ jobs:
         if: steps.current_main.outputs.current == 'true'
         with:
           wasm: "toolchain"
-          install-mode: ignore-scripts
+          ignore-scripts: "true"
           workspace-filter: "@cubby/web..."
 
       - name: Build @cubby/web and apply production migrations
@@ -242,6 +242,10 @@ jobs:
               apps/chrome/scripts/ \
               apps/chrome/src/ \
               crates/cubby-capture/ \
+              packages/wasm/package.json \
+              packages/schemas/src/browser-evidence.ts \
+              packages/schemas/src/identifier-fields.ts \
+              packages/design-tokens/orchard.css \
               packages/schemas/src/values/browser-domains.ts \
               packages/schemas/src/values/browser-capture.ts \
               packages/schemas/src/values/sha256.ts \
@@ -273,7 +277,7 @@ jobs:
         if: steps.plan.outputs.publish == 'true'
         with:
           wasm: "toolchain"
-          install-mode: ignore-scripts
+          ignore-scripts: "true"
           workspace-filter: "@cubby/chrome..."
 
       - name: Build, package, and publish Chrome extension release
@@ -284,7 +288,7 @@ jobs:
           CUBBY_CAPTURE_VERSION: ${{ steps.plan.outputs.version }}
           CUBBY_CAPTURE_UPDATER: "1"
         run: |
-          node scripts/ensure.ts wasm --build
+          node tools/ensure.ts wasm --build
           pkg_json="$(node apps/chrome/scripts/package.ts --release --json)"
           zip_path="$(echo "$pkg_json" | jq -r '.zip')"
           asset_name="$(echo "$pkg_json" | jq -r '.assetName')"

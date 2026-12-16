@@ -169,6 +169,8 @@ export const domainLayersRule = defineRule({
         "Keep imports flowing operations → service → repo → db, and ui → entity → features never upward.",
     },
     messages: {
+      operationDeclaration:
+        "Declare operations in a contract module, outside UI components.",
       upward:
         'A {{from}} module may not import "{{source}}" ({{to}}): roles import only the same or a lower layer (operations → service → repo → db).',
       repoAi:
@@ -225,6 +227,20 @@ export const domainLayersRule = defineRule({
       });
     };
     return {
+      CallExpression(node) {
+        if (skip || !filename.endsWith(".tsx")) return;
+        const callee = node.callee;
+        const key =
+          callee.type === "MemberExpression" ? callee.property : callee;
+        const name =
+          key.type === "Identifier"
+            ? key.name
+            : key.type === "Literal"
+              ? key.value
+              : undefined;
+        if (name === "defineContract" || name === "defineOperationDomain")
+          context.report({ node, messageId: "operationDeclaration" });
+      },
       ImportDeclaration(node) {
         const typeOnly =
           node.importKind === "type" ||

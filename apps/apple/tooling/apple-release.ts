@@ -276,7 +276,7 @@ const required = (name: string) => {
   return value;
 };
 
-const versionAtCommit = (cwd: string, before: string): string | null => {
+export const versionAtCommit = (cwd: string, before: string): string | null => {
   if (!/^[0-9a-f]{40}$/u.test(before))
     throw new Error(`Invalid push base: ${before}`);
   if (before !== "0".repeat(40)) {

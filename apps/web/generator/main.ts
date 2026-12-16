@@ -137,7 +137,7 @@ const main = async () => {
   ];
   const { renderIconArtifacts } = await import("./icons.ts");
   await settle([
-    ...(await renderIconArtifacts(ROOT)),
+    ...renderIconArtifacts(),
     ...renderEntityArtifacts(entities),
     renderOverrideComparisonArtifact(declarations, entities),
     ...renderRelationArtifacts(entities),

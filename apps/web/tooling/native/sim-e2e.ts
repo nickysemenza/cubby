@@ -1240,8 +1240,7 @@ async function main(): Promise<void> {
       let driverPrepared = false;
       const buildNativeApp = async () => {
         const buildStarted = performance.now();
-        // CI's setup-apple already ran generate and restored CubbyFFI, and
-        // `apple:simulator-build` runs `xcodegen --use-cache`.
+        // The journey workflow prepares Swift, Safari and CubbyFFI before launching this runner.
         if (process.env.GITHUB_ACTIONS !== "true")
           await run("pnpm", ["apple", "gen"]);
         nativeBuildSourceVersion = nativeSourceFingerprint({

@@ -71,7 +71,7 @@ function runInWebWorkspace(
 /** Each checkout's selected database is created on first use. */
 async function ensureDatabase(reseed = false): Promise<void> {
   // Prepare the seed runtime before loading any of its application imports.
-  await runOrThrow(process.execPath, ["scripts/ensure.ts", "web"], {
+  await runOrThrow(process.execPath, ["tools/ensure.ts", "web"], {
     cwd: profile.repoRoot,
     stdio: "inherit",
   });

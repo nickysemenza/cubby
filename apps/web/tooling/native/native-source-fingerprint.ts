@@ -18,7 +18,7 @@ export function nativeSourceFingerprint(options: {
   const trees = [
     "CubbyKit/Sources",
     "CubbyKit/Frameworks",
-    ...(options.includeApp ? ["App", "scripts"] : []),
+    ...(options.includeApp ? ["App", "CubbyFeatures/Sources"] : []),
   ];
   const files = [
     ...trees.flatMap((tree) =>
@@ -31,6 +31,7 @@ export function nativeSourceFingerprint(options: {
       "CubbyKit/Package.resolved",
       ...(options.includeApp
         ? [
+            "CubbyFeatures/Package.swift",
             "project.yml",
             "packages.yml",
             "Cubby.xcodeproj/project.pbxproj",

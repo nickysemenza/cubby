@@ -17,9 +17,14 @@
         "!{workspaceRoot}/apps/web/generator/playbooks.ts",
         "!{workspaceRoot}/apps/web/generator/playbook-skills.ts",
         "!{workspaceRoot}/apps/web/generator/agent-prompts.ts",
-        "{workspaceRoot}/packages/**/*",
+        "{workspaceRoot}/packages/schemas/**/*",
+        "{workspaceRoot}/packages/design-tokens/tokens.json",
         "!{workspaceRoot}/packages/**/*.test.ts",
         "{workspaceRoot}/apps/web/src/**/*",
+        // UI component edits do not change contracts. Keep routes, select-options.ts,
+        // server modules and pure domain code in the graph.
+        "!{workspaceRoot}/apps/web/src/ui/**/*.tsx",
+        "!{workspaceRoot}/apps/web/src/domains/*/ui/**/*.tsx",
         "!{workspaceRoot}/apps/web/src/**/*.test.{ts,tsx}",
         "!{workspaceRoot}/apps/web/src/**/*.spec.{ts,tsx}",
         // The R2 public origin generated into `SharedConstants.swift`.
@@ -46,7 +51,7 @@
       ]
     },
     "types": {
-      "command": "pnpm -r --workspace-concurrency=2 typecheck && node scripts/tsc.ts --noEmit -p tsconfig.json",
+      "command": "pnpm -r --workspace-concurrency=2 typecheck && node tools/tsc.ts --noEmit -p tsconfig.json",
       "cache": true,
       "dependsOn": ["wasm", "generate"],
       "inputs": [
@@ -63,7 +68,7 @@
       "cache": true,
       "inputs": [
         "{workspaceRoot}/packages/design-tokens/**/*",
-        "{workspaceRoot}/scripts/design-tokens.ts",
+        "{workspaceRoot}/tools/design-tokens.ts",
         "{workspaceRoot}/apps/apple/CubbyFeatures/Sources/CubbyDesignSystem/Tokens/CubbyMetrics.swift",
         "{workspaceRoot}/apps/apple/App/Assets.xcassets/**/*"
       ]
@@ -110,7 +115,7 @@
         "{workspaceRoot}/apps/chrome/scripts/build.ts",
         "{workspaceRoot}/apps/chrome/src/**/*",
         "{workspaceRoot}/apps/web/public/favicon.svg",
-        "{workspaceRoot}/packages/schemas/src/browser-evidence.ts",
+        "{workspaceRoot}/packages/schemas/src/{browser-evidence,browser-repair}.ts",
         "{workspaceRoot}/packages/schemas/src/identifier-fields.ts",
         "{workspaceRoot}/packages/schemas/src/values/**/*.ts",
         "{workspaceRoot}/packages/design-tokens/brand.css",
@@ -124,31 +129,31 @@
       "outputs": ["{workspaceRoot}/apps/apple/App/SafariExtension/dist"]
     },
     "wasm": {
-      "command": "node scripts/ensure.ts wasm --build",
+      "command": "node tools/ensure.ts wasm --build",
       "cache": true,
       "inputs": [
-        "{workspaceRoot}/scripts/{ensure,wasm,rust-fingerprint}.ts",
-        "{workspaceRoot}/scripts/lib/tree-digest.ts",
+        "{workspaceRoot}/tools/{ensure,wasm,rust-fingerprint}.ts",
+        "{workspaceRoot}/tools/lib/tree-digest.ts",
         "{workspaceRoot}/packages/wasm/*.{js,json}",
         "{workspaceRoot}/packages/wasm/.gitignore",
         {
           "externalDependencies": []
         },
         {
-          "runtime": "node scripts/ensure.ts wasm --fingerprint"
+          "runtime": "node tools/ensure.ts wasm --fingerprint"
         }
       ],
       "outputs": ["{workspaceRoot}/packages/wasm/*/**/*"]
     },
     "apple-ffi": {
-      "command": "node scripts/ensure.ts apple-ffi --build",
+      "command": "node tools/ensure.ts apple-ffi --build",
       "cache": true,
       "inputs": [
         {
           "externalDependencies": []
         },
         {
-          "runtime": "node scripts/ensure.ts apple-ffi --fingerprint"
+          "runtime": "node tools/ensure.ts apple-ffi --fingerprint"
         }
       ],
       "outputs": [

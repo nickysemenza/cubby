@@ -149,12 +149,22 @@ Field-level vocabulary and inheritance rules live in [docs/guide/terminology.md]
 
 TanStack Start and React on Cloudflare Workers, Drizzle and PostgreSQL on Neon via Hyperdrive, R2, Rust compiled to WASM (shared by the Worker and Chrome extension for ingredient parsing, unit conversion, HTML compaction, and browser capture), a Manifest V3 Chrome extension, and a SwiftUI app.
 
-| Path                                                                                                                                                     | What                                                                                    |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| [apps/web](apps/web)                                                                                                                                     | Web app, shared operation HTTP API, CalDAV, and MCP server (Worker `cubby`)             |
-| [apps/apple](apps/apple)                                                                                                                                 | Native iOS and macOS app, `CubbyKit`, and `cubby` CLI                                   |
-| [apps/chrome](apps/chrome)                                                                                                                               | Cubby Capture Manifest V3 Chrome extension (order capture, product enrichment, clipper) |
-| [packages/](packages), [crates/recipebridge/](crates/recipebridge), [crates/cubby-capture/](crates/cubby-capture), [crates/cubby-ffi/](crates/cubby-ffi) | Shared schemas, WASM (Worker + Chrome MV3), and Swift FFI                               |
+For a product change, start in [apps/web/src/domains](apps/web/src/domains).
+For example, [shipment](apps/web/src/domains/shipment) keeps its operation contracts
+and browser-safe labels next to its `ui/` and `server/` directories. Tests sit
+beside the code they exercise. See [how the layers fit together](docs/adr/0019-domain-first-server-layout.md).
+
+| Path                                             | What belongs here                                          |
+| ------------------------------------------------ | ---------------------------------------------------------- |
+| [apps/web](apps/web)                             | Web UI, operation HTTP API, CalDAV and MCP server          |
+| [apps/apple](apps/apple)                         | iOS and macOS apps, CubbyKit and the native CLI            |
+| [apps/chrome](apps/chrome)                       | Capture extension sources and the Chrome and Safari builds |
+| [apps/nx-cache](apps/nx-cache)                   | Worker that serves the CI cache and test reports           |
+| [packages/schemas](packages/schemas)             | Wire schemas, cross-client values and shared test vectors  |
+| [packages/design-tokens](packages/design-tokens) | Colors, spacing and other design values                    |
+| [crates](crates)                                 | Rust libraries, Swift bindings and WASM entry points       |
+| [packages/wasm](packages/wasm)                   | WASM loaders and generated binaries                        |
+| [tools](tools)                                   | Repository commands, build helpers and lint rules          |
 
 Every client and background job calls the same contracts, and every entity write goes through the entity kernel:
 
@@ -191,12 +201,15 @@ flowchart LR
 Architecture and workflow guides cover [Cloudflare platform architecture](docs/guide/cloudflare-platform.md), [evidence intake](docs/guide/import-journey.md#evidence-intake), [Needs you questions](docs/guide/work-queue.md#needs-you-questions-needsyouquestion), [CronGate and background jobs](docs/guide/work-queue.md#crongate-direct-domain-reconciliation-and-background-jobs), [Work queue routing](docs/guide/work-queue.md#choose-the-executor), [Connect Calendar](docs/guide/caldav.md), and [Burn-down workflow](docs/guide/burn-down.md).
 
 ```sh
-pnpm install
+pnpm install     # install dependencies and Git hooks
 pnpm dev        # local workerd + PostgreSQL with synthetic data
 pnpm check      # generate, types, lint, format, knip
 pnpm test       # fast web and Chrome tests
 pnpm build      # restore or build the same Worker and sourcemaps used by deploy
 ```
+
+Build, test and development commands prepare their generated inputs. Run
+`pnpm generate` to refresh the editor after a fresh install or a schema edit.
 
 For a focused run, use Vite+ directly from the repository root.
 

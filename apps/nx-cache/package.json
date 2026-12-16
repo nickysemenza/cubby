@@ -5,7 +5,7 @@
   "scripts": {
     "build": "vp build",
     "deploy": "cf deploy",
-    "typecheck": "node ../../scripts/tsc.ts --noEmit"
+    "typecheck": "node ../../tools/tsc.ts --noEmit"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "2.0.1",

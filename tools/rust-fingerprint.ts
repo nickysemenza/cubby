@@ -169,7 +169,7 @@ export const rustFingerprint = (
   const hash = createHash("sha256");
   const add = (value: string) => hash.update(normalize(value)).update("\0");
   add(readFileSync(fileURLToPath(import.meta.url), "utf8"));
-  add(readFileSync(join(ROOT, "scripts/lib/tree-digest.ts"), "utf8"));
+  add(readFileSync(join(ROOT, "tools/lib/tree-digest.ts"), "utf8"));
   add(JSON.stringify(packages.map(({ id }) => id).sort()));
   add(
     JSON.stringify(

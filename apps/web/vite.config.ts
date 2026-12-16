@@ -633,14 +633,10 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
             process.env.CUBBY_VITE_ENSURED === undefined &&
             process.env.NX_TASK_TARGET_PROJECT === undefined
           ) {
-            execFileSync(
-              process.execPath,
-              ["../../scripts/ensure.ts", "generate"],
-              {
-                cwd: import.meta.dirname,
-                stdio: "inherit",
-              },
-            );
+            execFileSync(process.execPath, ["../../tools/ensure.ts", "web"], {
+              cwd: import.meta.dirname,
+              stdio: "inherit",
+            });
             // The dev supervisor also sets this after preparing the inputs.
             // cf build can resolve the Vite config more than once.
             process.env.CUBBY_VITE_ENSURED = "1";

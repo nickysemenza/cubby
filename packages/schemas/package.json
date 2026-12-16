@@ -326,7 +326,7 @@
     "./golden-vectors/*": "./golden-vectors/*"
   },
   "scripts": {
-    "typecheck": "([ -n \"$NX_TASK_TARGET_PROJECT\" ] || node ../../scripts/ensure.ts generate) && node ../../scripts/tsc.ts --noEmit",
+    "typecheck": "node ../../tools/ensure.ts generate && node ../../tools/tsc.ts --noEmit",
     "test:watch": "vp test"
   },
   "dependencies": {

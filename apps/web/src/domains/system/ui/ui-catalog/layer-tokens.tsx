@@ -21,7 +21,7 @@ const COLOR_GROUPS: readonly {
   .filter((group) => group.id !== "surfaces")
   .map((group) => ({
     ...group,
-    // SAFETY: scripts/design-tokens.ts generates catalog.json from tokens.colors and validates every key.
+    // SAFETY: tools/design-tokens.ts generates catalog.json from tokens.colors and validates every key.
     names: group.names as readonly ColorName[],
   }));
 

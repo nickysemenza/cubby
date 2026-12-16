@@ -1,0 +1,32 @@
+{
+  "$schema": "../node_modules/nx/schemas/project-schema.json",
+  "name": "cubby-rust",
+  "targets": {
+    "rust": {
+      "command": "sh crates/check.sh",
+      "cache": true,
+      "outputs": [],
+      // Include fixtures outside crates and key the floating toolchain by version.
+      "inputs": [
+        "{workspaceRoot}/crates/**/*",
+        "{workspaceRoot}/Cargo.{toml,lock}",
+        "{workspaceRoot}/rust-toolchain.toml",
+        // Cargo, rustfmt, and Clippy read configuration from ancestor directories.
+        "{workspaceRoot}/.cargo/**/*",
+        "{workspaceRoot}/{.rustfmt,rustfmt,.clippy,clippy}.toml",
+        "{workspaceRoot}/packages/schemas/golden-vectors/**/*",
+        "{workspaceRoot}/apps/web/src/domains/purchase-import/server/service/gmail/fixtures/synthetic-photographic-receipt.jpg",
+        "{workspaceRoot}/.github/workflows/ci.yaml",
+        "{workspaceRoot}/.github/actions/**/*",
+        { "runtime": "rustc -V" },
+        { "runtime": "node --version" },
+        { "env": "RUSTFLAGS" },
+        { "env": "CARGO_ENCODED_RUSTFLAGS" },
+        { "env": "CARGO_BUILD_WARNINGS" },
+        { "runtime": "node -p \"process.platform + process.arch\"" },
+        // Cargo never reads JavaScript dependencies, which Nx hashes by default.
+        { "externalDependencies": [] }
+      ]
+    }
+  }
+}

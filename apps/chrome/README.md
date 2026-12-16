@@ -1,6 +1,6 @@
 # Cubby Capture (Chrome, private)
 
-Cubby Capture 0.13.2 is a private Manifest V3 companion for Cubby, ready for
+Cubby Capture is a private Manifest V3 companion for Cubby, ready for
 a Chrome Web Store private trusted-testers listing. It keeps the name of
 earlier builds, so an installed extension upgrades in place. Automated tests
 use a disposable profile.
@@ -186,6 +186,12 @@ popup. The extension ships no remote code, and its CSP is
 
 ## Build, package and test
 
+Run `pnpm install` at the repository root with the Node version in `.nvmrc`.
+The build and typecheck commands restore the capture bindings through Nx.
+Install Rust and `wasm-pack` for a cold build. esbuild bundles the extension
+modules and the capture bindings. The extension loads the packaged WASM file
+from its own origin.
+
 ```sh
 CUBBY_CAPTURE_ORIGINS=https://cubby.example pnpm --dir apps/chrome build
 CUBBY_CAPTURE_ORIGINS=https://cubby.example pnpm --dir apps/chrome build:safari
@@ -198,7 +204,7 @@ The Safari target strips Chrome-only manifest keys (`sidePanel`, `tabGroups`, `k
 
 In `chrome://extensions`, enable Developer mode and choose **Load unpacked**
 with `apps/chrome/dist`. Packaging writes
-`apps/chrome/out/cubby-capture-0.12.2.zip`. The build uses Node 24+.
+a versioned ZIP in `apps/chrome/out/`.
 
 For a Chrome Web Store upload, add `-- --release` to the package command. It
 refuses an empty or local `CUBBY_CAPTURE_ORIGINS`, checks the built files,
@@ -209,8 +215,7 @@ listing, submission copy and update flow are in
 Playwright uses synthetic pages and a local mock of every capture endpoint
 (`tests/mock-cubby.ts`). Every request is parsed with the server's own schema
 from `@cubby/schemas/browser-companion`, and every mock answer with the server's output schema, so contract drift fails
-the test that hit it. `src/api.ts` takes its wire types from the same module, type-only, so the
-build loads no shared code at run time. The store pages are a synthetic
+the test that hit it. `src/api.ts` imports only types from that module. The store pages are a synthetic
 Shopify-style account (`tests/fixtures/shop-order*.html`). Some tests stand in for things Chrome for Testing can't do under
 automation:
 

@@ -4,7 +4,7 @@
  * protocol separately from the broader browser repair contract.
  *
  * The worker's post-DOM logic is the `cubby-capture` Rust crate built for the
- * web (`packages/wasm/capture-web`, made by `node scripts/ensure.ts wasm
+ * web (`packages/wasm/capture-web`, made by `node tools/ensure.ts wasm
  * --build`); esbuild bundles its bindings. Only the binary is copied.
  *
  * `CUBBY_CAPTURE_ORIGINS` (comma-separated `https://` origins) names the Cubby
@@ -95,13 +95,18 @@ for (const origin of captureOrigins)
   else if (new URL(origin).protocol !== "https:")
     throw new Error(`CUBBY_CAPTURE_ORIGINS: ${origin} is not https`);
 
-const missing = CAPTURE_FILES.filter(
-  (file) => !existsSync(join(captureWeb, file)),
-);
-if (missing.length)
-  throw new Error(
-    `packages/wasm/capture-web is missing ${missing.join(", ")}: run \`node scripts/ensure.ts wasm --build\` from the repository root first.`,
-  );
+// Nx and release jobs prepare capture before bundling. Direct builds also
+// need to pick up local Rust edits, even when a previous binary exists.
+if (
+  !process.env.NX_TASK_TARGET_PROJECT &&
+  (!process.env.CI ||
+    CAPTURE_FILES.some((file) => !existsSync(join(captureWeb, file))))
+) {
+  execFileSync(process.execPath, [join(repo, "tools/ensure.ts"), "wasm"], {
+    cwd: repo,
+    stdio: "inherit",
+  });
+}
 
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });

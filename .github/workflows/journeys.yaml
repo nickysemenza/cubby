@@ -44,11 +44,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ env.REF }}
+      - uses: ./.github/actions/setup-node-with-deps
+        with:
+          wasm: toolchain
+          workspace-filter: "cubby @cubby/web... @cubby/chrome..."
+      - name: Prepare Swift and Safari inputs before the Apple cache lookup
+        run: pnpm exec nx run-many --projects=cubby-checks --targets=generate,safari-extension --outputStyle=stream
       - uses: ./.github/actions/setup-apple
         id: apple
         with:
           ffi-targets: sim
-          wasm: toolchain
           build-cache: "true"
       - name: Compute Apple test runner cache host key
         id: runner-host

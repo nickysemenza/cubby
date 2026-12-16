@@ -226,7 +226,7 @@ Look for: high-risk modules with zero test coverage (domain repo transactional m
     codexEffort: "low",
     prompt: `${COMMON}
 LANE: Docs & CI accuracy.
-Scope: README.md, AGENTS.md, docs/ (including docs/development.md), .github/workflows/, scripts/, docker-compose.yml, .env.example.
+Scope: README.md, AGENTS.md, docs/ (including docs/development.md), .github/workflows/, tools/, docker-compose.yml, .env.example.
 Look for: README claims that contradict the actual code (commands that no longer exist in package.json, described routes/features that were removed — check docs mention any removed routes); CI workflow steps referencing deleted scripts or wrong paths; workflow jobs with continue-on-error that would mask failures (there was a past incident); stale docs/ files describing superseded designs without a superseded marker; broken relative links in markdown. Verify each claim against the actual file it references.`,
   },
   {

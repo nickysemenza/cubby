@@ -87,45 +87,10 @@
       {
         "runtime": "git ls-files -z -co --exclude-standard -- AGENTS.md 'apps/*/AGENTS.md' docs README.md .agents/skills | xargs -0 shasum -a 256"
       }
-    ],
-    // What Cargo reads for the recipebridge and cubby-ffi merge-gate lanes:
-    // the workspace crates, the golden vectors their tests read, and the CI
-    // configuration that runs them. rust-toolchain.toml names a floating
-    // channel, so the compiler version is keyed too.
-    "rustGate": [
-      "{workspaceRoot}/crates/**/*",
-      "{workspaceRoot}/Cargo.{toml,lock}",
-      "{workspaceRoot}/rust-toolchain.toml",
-      // Cargo, rustfmt, and Clippy read configuration from ancestor directories.
-      "{workspaceRoot}/.cargo/**/*",
-      "{workspaceRoot}/{.rustfmt,rustfmt,.clippy,clippy}.toml",
-      "{workspaceRoot}/packages/schemas/golden-vectors/**/*",
-      "{workspaceRoot}/.github/workflows/ci.yaml",
-      "{workspaceRoot}/.github/actions/**/*",
-      { "runtime": "rustc -V" },
-      { "runtime": "node --version" },
-      { "env": "RUSTFLAGS" },
-      { "env": "CARGO_ENCODED_RUSTFLAGS" },
-      { "env": "CARGO_BUILD_WARNINGS" },
-      { "runtime": "node -p \"process.platform + process.arch\"" },
-      // Cargo never reads JavaScript dependencies, which Nx hashes by default.
-      { "externalDependencies": [] }
     ]
   },
   "analytics": false,
   "targetDefaults": {
-    // Override options.command in individual crates. Top-level command selects
-    // the nx:run-commands defaults instead, bypassing rustGate and cwd.
-    "rust": {
-      "executor": "nx:run-commands",
-      "cache": true,
-      "inputs": ["rustGate"],
-      "outputs": [],
-      "options": {
-        "cwd": "{projectRoot}",
-        "command": "failed=0; cargo fmt --check || failed=1; cargo clippy --locked --profile ci --all-targets --features wasm -- -D warnings || failed=1; cargo clippy --locked --profile ci --all-targets --no-default-features -- -D warnings || failed=1; cargo test --locked --profile ci || failed=1; exit $failed"
-      }
-    },
     "nx:run-commands": {
       "inputs": ["default"],
       "outputs": []

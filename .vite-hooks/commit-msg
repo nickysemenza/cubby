@@ -1,4 +1,4 @@
 #!/usr/bin/env sh
 set -e
 
-exec node scripts/check-public-shortcodes.ts --file "$1"
+exec node tools/check-public-shortcodes.ts --file "$1"

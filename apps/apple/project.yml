@@ -126,7 +126,7 @@ targetTemplates:
           src="${PROJECT_DIR}/App/SafariExtension/dist"
           dest="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
           if [ ! -f "${src}/manifest.json" ] || [ ! -f "${src}/wasm/cubby_capture_bg.wasm" ]; then
-            echo "error: Safari Web Extension bundle missing at ${src}; run 'node scripts/ensure.ts safari-extension' from the repo root."
+            echo "error: Safari Web Extension bundle missing at ${src}; run 'node tools/ensure.ts safari-extension' from the repo root."
             exit 1
           fi
           mkdir -p "${dest}"
@@ -488,7 +488,7 @@ schemes:
               exit 0
             fi
             tmp="${marker}.tmp"
-            if node scripts/ensure.ts generate > "$tmp" 2>&1 && node scripts/ensure.ts safari-extension >> "$tmp" 2>&1; then
+            if node tools/ensure.ts generate > "$tmp" 2>&1 && node tools/ensure.ts safari-extension >> "$tmp" 2>&1; then
               rm -f "$tmp"
               # Keep mtime untouched when already clean so Xcode skips the check phase.
               if [ ! -f "$marker" ] || [ -s "$marker" ]; then
@@ -496,7 +496,7 @@ schemes:
               fi
             else
               if [ ! -s "$tmp" ]; then
-                echo "node scripts/ensure.ts generate/safari-extension failed" > "$tmp"
+                echo "node tools/ensure.ts generate/safari-extension failed" > "$tmp"
               fi
               mv "$tmp" "$marker"
             fi

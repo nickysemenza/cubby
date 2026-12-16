@@ -33,11 +33,9 @@ product concept or workflow. Include only the parts it uses.
   collection, work-queue, field-explanation, suggestions, assessment,
   audit-log, activity, inheritance, entity-links, entity-timeline, shortcode,
   list, integrity).
-- **Platform.** The remaining top level is a fixed allowlist: `db/` (with
-  `db/helpers/`), `entity-kernel/`, `http/`, `operation-runtime/`,
-  `workflows/`, `observability/`, `mcp/`, `ai/`, `clients/`, `errors/`,
-  `generated/`, `lib/`, `testing/`, plus `db.ts`, `cf-env.ts`, and
-  `worker-bindings.ts`.
+- **Platform.** Keep shared infrastructure in `apps/web/src/server/`.
+  That includes the Worker entry points in `worker/`, HTTP and MCP adapters,
+  database access, observability and the operation runtime.
 - **Roles by path segment.** Inside a domain’s `server/` or a generic capability the role is
   `repo`, `service`, or `operations`: a `<role>.ts` file (`repo.ts`,
   `service.ts`, `operations.server.ts`) when the role holds one module, a
@@ -83,29 +81,12 @@ product concept or workflow. Include only the parts it uses.
   `entity/feature-registry.ts`, and `installFeatures()` runs from the
   code-split `_authenticated` layout, the home route, and the command menu so
   the tables stay out of the Worker's first-request chunk. Each domain keeps its server code out of the client bundle.
-- **Lazy import seams and acyclic server graph.** Server code uses static
-  imports by default. `cubby/no-arbitrary-dynamic-import` (oxlint, zero
-  baseline) confines `import()` and lazy `import.meta.glob()` under
-  platform and domain server directories to explicit seam kinds (maintained in
-  `tools/oxlint/cubby/rules/no-arbitrary-dynamic-import.ts`): Cloudflare Worker
-  entry points (`worker/{http,queue,email,scheduled}.ts`), Durable Object
-  shells exported from `cf-server.ts`, HTTP/MCP/operation-runtime boundaries
-  (`http/routes/`, `http/authenticate.ts`, `http/request-context.ts`, `mcp/`,
-  `operation-runtime/{operation.server,operation-handlers.server}.ts`,
-  `observability/tracing.ts`), and named composition roots and target-pinned
-  loader/port seams (`db/repository-access.boundary.ts`,
-  `kernel/{kernel,api,ports,production-loader}.ts`,
-  `workflows/runs/{run-purposes,hosted-coordinator}.ts`,
-  `workflows/background-tasks/dispatch-v4.ts` for job-family imports,
-  `domains/purchase-import/operations/agent-services.ts` for MCP ingress,
-  `mcp/{tool-binding,server}.ts` for tool contracts and kernel metadata,
-  `entity-kernel/{scaffold-loader,read-loaders,metadata/loaders,metadata/canonical-edit-validator.server,repo/repository}.ts`,
-  `domains/product/service/upc-lookup.ts`,
-  `domains/financial-transaction/repo/purchase-event-records.ts`).
-  Cross-module cycles are broken by extracting shared leaf modules rather than
-  hiding them behind dynamic imports, and
-  `apps/web/tooling/checks/repo-invariants.test.ts` enforces that non-schema
-  server modules remain free of static import cycles.
+- **Lazy imports and cycles.** Use static imports by default. The allowed
+  lazy loaders and their targets live in
+  [the dynamic import rule](../../tools/oxlint/cubby/rules/no-arbitrary-dynamic-import.ts).
+  Extract shared leaf modules to break cycles. The
+  [repository checks](../../apps/web/tooling/checks/repo-invariants.test.ts)
+  check platform and domain server code together for static import cycles.
 - **Naming and shape guards.** Under `apps/web/{src,tests,generator}`, TS/TSX
   files and all folders are kebab-case,
   except TanStack route files (their `$param` names are URL contract). No
@@ -118,11 +99,9 @@ product concept or workflow. Include only the parts it uses.
 
 ## Consequences
 
-- Moved `createServerFn` files would change their server-function IDs, so the
-  three that exist (`lib/auth-guard.ts`, `lib/build-metadata.ts`,
-  `domains/ai/ui/server-functions/ai-smoke.ts`) kept their paths.
-- Git history for moved files needs rename detection (`git log --follow`); the
-  restructure's squash commit goes in `.git-blame-ignore-revs` right after it
-  merges.
+- Moving a `createServerFn` declaration can change its server function ID.
+  Verify callers against the same build after moving a module.
+- Use `git log --follow` for history across moves. The original server
+  restructure is recorded in `.git-blame-ignore-revs`.
 - Remaining burn-down work (oversized files, remaining barrels) is tracked in
   [GitHub Issues](https://github.com/nickysemenza/cubby/issues?q=is%3Aissue%20is%3Aopen%20label%3Aarea%3Atooling).

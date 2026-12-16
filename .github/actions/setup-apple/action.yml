@@ -1,7 +1,7 @@
 name: Setup Apple
 description: >-
-  Prepare a macOS runner for a native build: select the .xcode-version Xcode, install the
-  selected generator dependencies, restore or build the CubbyFFI
+  Prepare a macOS runner for a native build: select the .xcode-version Xcode,
+  restore or build the CubbyFFI
   slices, install the Apple tools with an optional SPM clone cache, and restore
   the shared simulator compilation cache.
 inputs:
@@ -11,16 +11,9 @@ inputs:
       description: "build-rust.sh slices: all, or a comma-separated subset of sim,device,mac",
     }
   ffi-profile: { default: release, description: build-rust.sh Cargo profile }
-  node: { default: "true", description: Install Node and the workspace }
-  wasm: { default: "false", description: setup-node-with-deps wasm mode }
   sentry-cli: { default: "false", description: Install sentry-cli for archives }
   build-cache:
     { default: "false", description: Restore simulator compilation cache }
-  workspace-filter:
-    {
-      default: "cubby @cubby/web...",
-      description: pnpm workspace filters for native contract generation,
-    }
 outputs:
   toolchain-hash: { value: "${{ steps.toolchain.outputs.hash }}" }
   spm-clones-cache-hit: { value: "${{ steps.spm-cache.outputs.cache-hit }}" }
@@ -50,12 +43,6 @@ runs:
         xcodebuild -version
         xcrun swift --version
         echo "hash=$(xcodebuild -version 2>&1 | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-
-    - if: inputs.node == 'true'
-      uses: ./.github/actions/setup-node-with-deps
-      with:
-        wasm: ${{ inputs.wasm }}
-        workspace-filter: ${{ inputs.workspace-filter }}
 
     - name: Configure Apple Rust build
       id: rust
@@ -114,7 +101,7 @@ runs:
       env:
         TOOLCHAIN_HASH: ${{ steps.toolchain.outputs.hash }}
         RUSTC_HASH: ${{ steps.rust-compiler.outputs.hash }}
-        FILES_HASH: ${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/**', 'crates/cubby-ffi/**', 'crates/cubby-media/**', 'crates/recipebridge/**', 'apps/apple/tooling/build-rust.sh', 'scripts/apple-ffi.ts', 'scripts/ensure.ts', 'scripts/rust-fingerprint.ts', 'scripts/lib/tree-digest.ts') }}
+        FILES_HASH: ${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/**', 'crates/cubby-ffi/**', 'crates/cubby-media/**', 'crates/recipebridge/**', 'apps/apple/tooling/build-rust.sh', 'tools/apple-ffi.ts', 'tools/ensure.ts', 'tools/rust-fingerprint.ts', 'tools/lib/tree-digest.ts') }}
       run: |
         set -euo pipefail
         digest="$(printf '%s\0%s\0%s\0%s\0%s' "$TOOLCHAIN_HASH" "$RUSTC_HASH" "$FILES_HASH" "$CUBBY_FFI_TARGETS" "$CUBBY_FFI_PROFILE" | shasum -a 256 | cut -d' ' -f1)"
@@ -146,7 +133,7 @@ runs:
       id: bindgen-key
       if: steps.ffi-cache.outputs.cache-hit != 'true'
       shell: bash
-      run: echo "key=uniffi-bindgen-v1-${RUNNER_OS}-$(node scripts/ensure.ts apple-ffi --bindgen-fingerprint)" >> "$GITHUB_OUTPUT"
+      run: echo "key=uniffi-bindgen-v1-${RUNNER_OS}-$(node tools/ensure.ts apple-ffi --bindgen-fingerprint)" >> "$GITHUB_OUTPUT"
 
     - name: Restore cached uniffi-bindgen
       id: bindgen-cache
@@ -179,9 +166,9 @@ runs:
       shell: bash
       run: |
         if [[ -x node_modules/.bin/nx ]]; then
-          node scripts/ensure.ts apple-ffi
+          node tools/ensure.ts apple-ffi
         else
-          node scripts/ensure.ts apple-ffi --build
+          node tools/ensure.ts apple-ffi --build
         fi
         # An Nx cache replay never runs build-rust.sh, so no generator exists.
         if [[ -x "$CUBBY_UNIFFI_BINDGEN" ]]; then
