@@ -27,6 +27,11 @@ import {
 import { z } from "zod";
 
 import type { RunServices } from "./environment";
+import {
+  productResearchFocus,
+  productResearchResult,
+  researchPublicProduct,
+} from "./product-research";
 
 // ---- Durable Pi Signals --------------------------------------------------
 
@@ -657,17 +662,62 @@ const applyRepairSchema = z.toJSONSchema(
 
 // ---- Extension builder ---------------------------------------------------
 
+const researchProductInput = z.strictObject({ focus: productResearchFocus });
+
+function productResearchTool(
+  services: () => RunServices,
+  generationFor: (
+    api: ToolExecutionApi,
+    context: Context,
+  ) => Promise<string | undefined>,
+  ask: Parameters<typeof researchPublicProduct>[2],
+) {
+  return defineTool({
+    name: "research_public_product",
+    description:
+      "For a Product target, look for the exact registered barcode on the public web before asking for Chrome. Choose listing or specifications. Returns verified preview evidence or the remaining gap. This result does not authorize a browser origin, repair action, or product update.",
+    parameters: z.toJSONSchema(researchProductInput),
+    replay: "safe",
+    execute: async (args, api, context) => {
+      const research = services().productResearch;
+      const generation = await generationFor(api, context);
+      if (!research || !generation)
+        return jsonResult({ status: "unverified", reason: "stale_target" });
+      const { focus } = researchProductInput.parse(args);
+      return jsonResult(
+        productResearchResult.parse(
+          await researchPublicProduct(
+            research,
+            { callId: api.callId, generation, focus },
+            ask,
+          ),
+        ),
+      );
+    },
+  });
+}
+
 export function browserRepairExtension(input: {
   services: () => RunServices;
+  askPublicResearch?: Parameters<typeof researchPublicProduct>[2];
   generationFor: (
     api: ToolExecutionApi,
     context: Context,
   ) => Promise<string | undefined>;
 }): Extension {
-  const { services, generationFor } = input;
+  const { services, generationFor, askPublicResearch } = input;
 
   return defineExtension({
     name: "cubby.browser_repair",
+    sections: askPublicResearch
+      ? [
+          {
+            key: "public_product_research",
+            render: () =>
+              "After inspecting a Product target, use existing exact catalog or listing evidence when sufficient. For a missing public listing or specification, try research_public_product before parking for Chrome. Keep its returned evidence in the preview. It grants no authority to open the source in Chrome or write a repair.",
+          },
+        ]
+      : undefined,
     tools: [
       defineTool({
         name: "inspect_target_purchase",
@@ -713,6 +763,10 @@ export function browserRepairExtension(input: {
           return jsonResult(z.json().parse(data));
         },
       }),
+
+      ...(askPublicResearch
+        ? [productResearchTool(services, generationFor, askPublicResearch)]
+        : []),
 
       defineTool({
         name: "browser_read",

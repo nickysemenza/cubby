@@ -119,7 +119,6 @@ import {
   coordinatorWebResearch,
   WEB_RESEARCH_PROMPT,
   withHostedWebSearch,
-  type WebResearchRequest,
 } from "./web-research";
 import {
   AttachmentImages,
@@ -691,7 +690,15 @@ export class PurchaseImportRunAgent
         read: (key) => this.readState(key),
         write: (key, value) => this.writeState(key, value),
       },
-      ask: (request) => this.askWebResearch(request),
+      ask: (request) =>
+        this.askWebResearch(
+          WEB_RESEARCH_PROMPT,
+          [
+            `Purpose: ${request.purpose}`,
+            `Facts:\n${request.facts ?? "(none)"}`,
+            `Question: ${request.question}`,
+          ].join("\n\n"),
+        ),
     });
     const reserveExtraction = async (
       call: Pick<
@@ -1139,6 +1146,10 @@ export class PurchaseImportRunAgent
         browserRepairExtension({
           services: () => this.services(),
           generationFor: (api, context) => this.toolGeneration(api, context),
+          ...(this.services().productResearch && {
+            askPublicResearch: (prompt, question, generation) =>
+              this.askWebResearch(prompt, question, generation),
+          }),
         }),
       );
       checkpoint("tools.ready", { tools: 7 });
@@ -1403,32 +1414,35 @@ export class PurchaseImportRunAgent
 
   /**
    * One web research question to the standard tier with the provider's
-   * hosted web search, outside the conversation (`web-research.ts`). Only the
-   * agent's question and stated public facts are sent, never the Email.
+   * hosted web search, outside the conversation. Each purpose builds its own
+   * outbound prompt and question.
    */
   private async askWebResearch(
-    request: WebResearchRequest,
+    prompt: string,
+    question: string,
+    generation?: string,
   ): Promise<{ text: string } | { refused: string }> {
     const target = cubbyAgentModel(STANDARD_MODEL, this.agentEnv.fixedModel);
     const resolved = this.piModels?.getModel(target.provider, target.modelId);
     if (!resolved)
       return { refused: `Web research model ${STANDARD_MODEL} is unavailable` };
+    // A resumed tool can start before the next GenerationTask restores this.
+    if (generation && this.requestGeneration !== generation) {
+      this.requestGeneration = generation;
+      this.requestOutcomeUnknown = false;
+    }
     this.requestStartedAt = Date.now();
     this.requestTransport = "unknown";
     this.requestGateway = undefined;
     const message = await this.piModels!.completeSimple(
       resolved,
       {
-        systemPrompt: WEB_RESEARCH_PROMPT,
+        systemPrompt: prompt,
         messages: [
           {
             role: "user",
             timestamp: Date.now(),
-            content: [
-              `Purpose: ${request.purpose}`,
-              `Facts:\n${request.facts ?? "(none)"}`,
-              `Question: ${request.question}`,
-            ].join("\n\n"),
+            content: question,
           },
         ],
       },

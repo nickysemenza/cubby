@@ -42,6 +42,7 @@ import type {
 import type { SupportedChatModel } from "@cubby/shared/ai/models";
 import type { JSONType, z } from "zod";
 
+import type { ProductResearchService } from "./product-research";
 import type { AgentSignal } from "./signals";
 
 /** One mounted Cubby MCP tool as the model sees it. */
@@ -160,6 +161,8 @@ export interface RunServices {
   reconcileSettledRun(
     input: z.input<typeof reconcileSettledRunInput>,
   ): Promise<{ reconciled: boolean; status: string }>;
+  /** Public, preview-only evidence for an authorized Product repair target. */
+  readonly productResearch?: ProductResearchService;
   loadPurchaseRepairContext(): Promise<PurchaseRepairContextResult>;
   enqueueBrowserCommand(
     input: z.input<typeof enqueueBrowserCommandInput>,
