@@ -759,7 +759,6 @@ Rules:
       },
       {
         key: "assigneeId",
-        navigation: true,
         column: true,
         label: "Default assignee",
         kind: "identifier",

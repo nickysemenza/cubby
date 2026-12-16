@@ -179,7 +179,6 @@ export const { definition, readSchemas } = defineEntityModel({
     fields: [
       {
         key: "plantId",
-        navigation: true,
         column: true,
         kind: "identifier",
         reference: { entity: "plant" },
@@ -538,11 +537,6 @@ export const { definition, readSchemas } = defineEntityModel({
   },
   storage: {
     indexes: [{ on: ["status"] }],
-    relations: {
-      sourceProduct: "sourceProductId",
-      location: "locationId",
-      task: "taskId",
-    },
   },
   filters: {
     audit: true,
@@ -567,13 +561,6 @@ export const { definition, readSchemas } = defineEntityModel({
           { value: "finished", label: "Finished" },
         ],
         deriveSchema: true,
-      },
-      {
-        columnId: "locationId",
-        kind: "idMulti",
-        deriveSchema: true,
-        placeholder: "Filter by location...",
-        brandRef: { entity: "location" },
       },
       {
         // Also consumed by dependent Garden Entry planting pickers:
@@ -654,20 +641,6 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         placeholder: "Filter by finish date...",
         options: presenceOptions("Has finish date"),
-      },
-      {
-        columnId: "plantId",
-        kind: "idMulti",
-        placeholder: "Filter by plant...",
-        brandRef: { entity: "plant" },
-        deriveSchema: true,
-      },
-      {
-        columnId: "taskId",
-        kind: "idMulti",
-        placeholder: "Filter by task...",
-        brandRef: { entity: "task" },
-        deriveSchema: true,
       },
       {
         columnId: "sourceProductId",
@@ -892,7 +865,6 @@ export default defineEntity(
   (r) => [
     r.field("sourceProductId").named("source-product", "Source product"),
     r.field("locationId").named("location", "Current location"),
-    r.field("taskId").named("task", "Task"),
     r
       .link("gardenEntryPlanting", "incoming")
       .named("entries", "Journal entries"),

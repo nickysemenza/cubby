@@ -206,13 +206,14 @@ describe("relationship derivation", () => {
     Object.fromEntries(declarations.map((raw) => [String(raw.key), raw])),
   );
 
-  it("derives the Plant join and back-filter without extending the cached declarations", async () => {
+  it("derives Plant navigation, its inverse and back-filter without extending the cached declarations", async () => {
     const { plant, ingredient } = await declarations;
     const source = parseEntityDeclarationMetadata(plant, "plant");
     const target = parseEntityDeclarationMetadata(ingredient, "ingredient");
-    expect(source.storage?.relations).toMatchObject({
-      ingredient: { field: "ingredientId" },
-    });
+    expect(source.storage?.relations).not.toHaveProperty("ingredient");
+    expect(target.relations.some((relation) => relation.key === "plants")).toBe(
+      false,
+    );
     expect(source.relations[0]).toMatchObject({
       key: "ingredient",
       target: "ingredient",

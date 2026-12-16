@@ -1522,7 +1522,6 @@ export const { definition, readSchemas } = defineEntityModel(
       ],
       relations: {
         sections: { many: "recipeSection" },
-        cookbook: "cookbookId",
         forkedFrom: {
           field: "forkedFromRecipeId",
           relationName: "RecipeForkedFrom",
@@ -1927,7 +1926,6 @@ export const { definition, readSchemas } = defineEntityModel(
 export default defineEntity(
   definition,
   (r) => [
-    r.field("cookbookId").named("cookbook", "Cookbook"),
     r.field("forkedFromRecipeId").named("forkedFrom", "Forked from", {
       inverseOmit:
         "The recipe page is custom; its detail read lists a recipe's forks as `variants`.",

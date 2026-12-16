@@ -462,7 +462,6 @@ export default defineEntity(
   (r) => [
     r.field("ledgerPartyId").named("member", "Connected member"),
     r.field("linkedPurchaseId").named("purchase", "Linked purchase"),
-    r.field("vendorId").named("vendor", "Vendor"),
   ],
   readSchemas,
 );

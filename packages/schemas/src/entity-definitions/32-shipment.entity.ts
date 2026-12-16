@@ -930,8 +930,6 @@ export default defineEntity(
         },
       ])
       .named("tracking-shop-orders", "Tracking evidence"),
-    r.field("purchaseId").named("purchase", "Purchase"),
-    r.field("carrierId").named("carrier", "Carrier"),
   ],
   readSchemas,
 );

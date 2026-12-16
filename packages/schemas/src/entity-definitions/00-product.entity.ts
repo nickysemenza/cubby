@@ -911,7 +911,6 @@ Rules:
         },
         {
           key: "brandId",
-          navigation: true,
           column: true,
           kind: "identifier",
           nullable: true,
@@ -2613,12 +2612,10 @@ Rules:
         { column: "packageForm", nullClause: true },
       ],
       relations: {
-        category: "categoryId",
         ingredient: {
           field: "ingredientId",
           relationName: "ProductIngredient",
         },
-        growsPlant: "growsPlantId",
         unitMappings: { many: "productUnitMappings" },
         mealFoodEntries: { many: "mealFoodEntry" },
         conversionCoverage: { one: "productConversionCoverage" },
@@ -3035,13 +3032,7 @@ export default defineEntity(
       ])
       .named("emails", "Emails"),
     r.field("categoryId").named("category", "Classification"),
-    r.field("ingredientId").named("ingredient", "Ingredient"),
     r.field("growsPlantId").named("grows-plant", "Grows plant"),
-    r
-      .path("planting", "many", [
-        { edge: "Planting.sourceProductId", direction: "incoming" },
-      ])
-      .named("plantings", "Plantings"),
     r
       .link("projectTool", "incoming")
       .named("project-uses", "Used on projects", {

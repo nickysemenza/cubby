@@ -257,10 +257,11 @@ Declare a stored field once in `model.fields`, as in
   [Shipment](packages/schemas/src/entity-definitions/32-shipment.entity.ts).
 - Group controls in `presentation.edit.sections`. Unassigned fields lead unless
   you place `{ id: "main" }`. Filled, required or invalid groups open on both clients.
-- Plant's `ingredientId` declares `navigation: true` for a matching join and
-  link. These singular references lead in field order. Use `r.field` for custom
-  labels, views or placement. Name inverses on the target for hierarchies or
-  multiple paths like Ledger Transfer.
+- Singular stored references ending in `Id` supply navigation in field order.
+  Plant's `ingredientId` supplies the Ingredient link. Use `r.field` for
+  a different key, label, view or inverse rule. Name custom inverses on
+  the target for hierarchies or multiple paths like Ledger Transfer.
+  Drizzle infers ordinary joins. Keep aliases and ambiguous joins explicit.
 - Plant's ingredient filter follows the inverse relationship. Specify filters
   for custom order, scope or labels. Keep delete and merge decisions on edges.
 - With `storedKeywords` in the search query, mark public text or enum

@@ -879,7 +879,6 @@ Rules:
         children: { many: "location", relationName: "LocationToLocation" },
         inventoryEntries: { many: "inventoryEntry" },
         images: { many: "entityAttachment" },
-        product: "productId",
         plantings: { many: "planting" },
         gardenEntries: { many: "gardenEntry" },
       },
@@ -1274,13 +1273,7 @@ export default defineEntity(
         { edge: "Location.parentId", direction: "incoming" },
       ])
       .named("children", "Child locations"),
-    r
-      .path("inventory", "many", [
-        { edge: "InventoryEntry.locationId", direction: "incoming" },
-      ])
-      .named("inventory", "Inventory"),
     r.field("parentId").named("parent", "Parent location"),
-    r.field("productId").named("product", "Product"),
     r
       .path("ingredient", "many", [
         { edge: "InventoryEntry.locationId", direction: "incoming" },
@@ -1291,11 +1284,6 @@ export default defineEntity(
         view: { columnGroup: "Stock" },
       }),
     r.images(),
-    r
-      .path("planting", "many", [
-        { edge: "Planting.locationId", direction: "incoming" },
-      ])
-      .named("plantings", "Plantings"),
     r
       .path("gardenEntry", "many", [
         { edge: "GardenEntry.locationId", direction: "incoming" },

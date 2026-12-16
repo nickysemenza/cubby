@@ -961,16 +961,6 @@ export default defineEntity(
   definition,
   (r) => [
     r
-      .path("product", "many", [
-        { edge: "Product.ingredientId", direction: "incoming" },
-      ])
-      .named("products", "Products"),
-    r
-      .path("plant", "many", [
-        { edge: "Plant.ingredientId", direction: "incoming" },
-      ])
-      .named("plants", "Plants"),
-    r
       .path("recipe", "many", [
         {
           edge: "RecipeSectionIngredient.ingredientId",

@@ -173,7 +173,6 @@ const traversable = <F extends string, T extends string, C extends Cardinality>(
 type Field = {
   readonly key: string;
   readonly kind?: string;
-  readonly navigation?: true;
   readonly label?: string;
   readonly column?: true | Readonly<Record<string, unknown>>;
   readonly reference?: {
@@ -231,14 +230,21 @@ type QueryDestination<
   ? RelationshipQuerySource<K>
   : RelationshipQueryTarget<K>;
 
-/** Opt in only when navigation and the Drizzle join share the field's name. */
-export function fieldNavigation(owner: Owner) {
+/** A named single-hop relationship overrides the stored field's default.
+ * Longer paths, including paths starting on the same column, are independent. */
+export function fieldNavigation(owner: Owner, explicit: readonly Relation[]) {
   const relations: Relation[] = [];
-  const joins: Record<string, string> = {};
+  if (!owner.table) return relations;
+  const covered = new Set(
+    explicit.flatMap(({ provenance }) => {
+      if (provenance.kind !== "local-path" || provenance.steps.length !== 1)
+        return [];
+      const [step] = provenance.steps;
+      return step?.direction === "outgoing" ? [step.edge] : [];
+    }),
+  );
   for (const field of owner.model?.fields ?? []) {
-    if (!field.navigation) continue;
     if (
-      !owner.table ||
       field.kind !== "identifier" ||
       !field.reference ||
       field.reference.multiple ||
@@ -246,19 +252,18 @@ export function fieldNavigation(owner: Owner) {
       (field.column !== true && field.column.reference === null) ||
       !field.key.endsWith("Id")
     )
-      throw new Error(
-        `${owner.key}.${field.key} navigation requires a singular stored reference ending in Id.`,
-      );
+      continue;
+    const edge = `${owner.table}.${field.key}`;
+    if (covered.has(edge)) continue;
     const name = field.key.slice(0, -2);
-    joins[name] = field.key;
     relations.push(
       traversable(owner.key, field.reference.entity, "one", {
         kind: "local-path",
-        steps: [{ edge: `${owner.table}.${field.key}`, direction: "outgoing" }],
+        steps: [{ edge, direction: "outgoing" }],
       }).named(name, field.label ?? sentenceCase(name)),
     );
   }
-  return { relations, joins };
+  return relations;
 }
 
 /** Source-only relationship construction; the compiler validates physical paths against the complete catalog. */

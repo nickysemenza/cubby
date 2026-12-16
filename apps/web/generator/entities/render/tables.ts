@@ -250,8 +250,7 @@ const renderRelations = (
   });
   // Every declared reference column also gets a to-one relation, named after
   // the column without its `Id` suffix, unless a declared relation covers it,
-  // the name is taken, or the target's inferred to-many relation back to this
-  // table would become ambiguous.
+  // the name is taken, or multiple references would make a reverse join ambiguous.
   const taken = new Set([
     ...table.relations.map((relation) => relation.name),
     ...storage.map((field) => field.key),
@@ -280,7 +279,13 @@ const renderRelations = (
     if (reference === null || covered.has(key) || !key.endsWith("Id")) continue;
     const name = key.slice(0, -2);
     const target = reference === "user" ? "user" : exportOf(reference);
-    if (taken.has(name) || reverseMany.has(`${target}->${table.exportName}`))
+    if (
+      taken.has(name) ||
+      (reverseMany.has(`${target}->${table.exportName}`) &&
+        references.some(
+          (other) => other.key !== key && other.reference === reference,
+        ))
+    )
       continue;
     taken.add(name);
     entries.push(

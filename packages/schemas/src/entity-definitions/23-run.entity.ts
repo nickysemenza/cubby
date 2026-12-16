@@ -1630,7 +1630,6 @@ export default defineEntity(
       ])
       .named("source-images", "Source images"),
     r.field("vendorAccountId").named("vendor-account", "Vendor account"),
-    r.field("vendorId").named("vendor", "Vendor"),
     r.field("ledgerPartyId").named("ledger-party", "Member"),
     r.field("predecessorRunId").named("predecessor", "Predecessor", {
       inverseOmit:

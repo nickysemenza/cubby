@@ -98,20 +98,6 @@ export const runFilters = defineEntityFilters({
       options: booleanOptions("Routine", "Not routine"),
     },
     {
-      columnId: "vendorAccountId",
-      kind: "idMulti",
-      placeholder: "Filter by vendor account...",
-      brandRef: { entity: "vendorAccount" },
-      deriveSchema: true,
-    },
-    {
-      columnId: "vendorId",
-      kind: "idMulti",
-      placeholder: "Filter by vendor...",
-      brandRef: { entity: "vendor" },
-      deriveSchema: true,
-    },
-    {
       columnId: "ledgerPartyId",
       kind: "idMulti",
       placeholder: "Filter by member...",
