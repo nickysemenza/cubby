@@ -162,9 +162,6 @@
 @container entity-editor (max-width: 25.99rem) {
   .entity-editor-columns {
     --section-body-gap: 0.75rem;
-    /* Inputs grow to 44px on phones; a number's fixed wrapper must too, or it
-       spills onto the next label. */
-    --input-height: 2.75rem;
   }
 
   /* An assist ends the label line. It is taller than that line, so it reaches

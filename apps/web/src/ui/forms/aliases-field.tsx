@@ -14,7 +14,7 @@ import { FormFieldGroup } from "~/ui/forms/form-field-group";
 export function AliasesField<TFieldValues extends FieldValues>({
   form,
   name = "aliases",
-  placeholder = "Alias name",
+  placeholder = name === "aliases" ? "Alias name" : undefined,
   title = "Aliases",
 }: {
   form: { control: Control<TFieldValues> };
