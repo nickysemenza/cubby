@@ -352,4 +352,4 @@ export const { definition, readSchemas } = defineEntityModel(
   }),
 );
 
-export default defineEntity(definition, () => ({ edges: [] }), readSchemas);
+export default defineEntity(definition, () => [], readSchemas);

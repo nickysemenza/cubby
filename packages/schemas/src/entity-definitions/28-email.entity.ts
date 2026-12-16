@@ -1520,63 +1520,40 @@ const { definition, readSchemas } = defineEntityModel({
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r
-          .query("reviewedEmailTransactions", "many")
-          .named("reviewed-transactions", "Reviewed transaction evidence"),
-        "financialTransaction.email.reviewed-transactions",
-      ),
-      r.declare(
-        r
-          .query("reviewedEmailAccounts", "many")
-          .named("reviewed-accounts", "Account at review"),
-        "financialAccount.email.reviewed-accounts",
-      ),
-      r.declare(
-        r.field("ledgerPartyId").named("ledger-party", "Owner"),
-        "ledgerParty.emails",
-      ),
-      r.declare(
-        r.field("runId").named("run", "Current import Run"),
-        "run.emails",
-      ),
-      // Lines and mail of the Purchases this Email is associated with (#2264).
-      r.declare(
-        r
-          .derived("expense", "many", "emailId", [
-            "ImportSourceOrder",
-            "Decision",
-            "OrderMailEvent",
-            "Expense",
-          ])
-          .named("expenses", "Purchase Expenses"),
-        "expense.emails",
-      ),
-      r.declare(
-        r
-          .derived("product", "many", "emailId", [
-            "ImportSourceOrder",
-            "Decision",
-            "OrderMailEvent",
-            "Expense",
-          ])
-          .named("products", "Purchase Products"),
-        "product.emails",
-      ),
-      r.declare(
-        r
-          .derived("email", "many", "samePurchaseEmailId", [
-            "ImportSourceOrder",
-            "Decision",
-            "OrderMailEvent",
-          ])
-          .named("samePurchaseEmails", "Emails for the same Purchases"),
-        "email.email.samePurchaseEmails",
-      ),
-    ],
-  }),
+  (r) => [
+    r
+      .query("reviewedEmailTransactions", "many")
+      .named("reviewed-transactions", "Reviewed transaction evidence"),
+    r
+      .query("reviewedEmailAccounts", "many")
+      .named("reviewed-accounts", "Account at review"),
+    r.field("ledgerPartyId").named("ledger-party", "Owner"),
+    r.field("runId").named("run", "Current import Run"),
+    // Lines and mail of the Purchases this Email is associated with (#2264).
+    r
+      .derived("expense", "many", "emailId", [
+        "ImportSourceOrder",
+        "Decision",
+        "OrderMailEvent",
+        "Expense",
+      ])
+      .named("expenses", "Purchase Expenses"),
+    r
+      .derived("product", "many", "emailId", [
+        "ImportSourceOrder",
+        "Decision",
+        "OrderMailEvent",
+        "Expense",
+      ])
+      .named("products", "Purchase Products"),
+    r
+      .derived("email", "many", "samePurchaseEmailId", [
+        "ImportSourceOrder",
+        "Decision",
+        "OrderMailEvent",
+      ])
+      .named("samePurchaseEmails", "Emails for the same Purchases"),
+  ],
   readSchemas,
 );
 

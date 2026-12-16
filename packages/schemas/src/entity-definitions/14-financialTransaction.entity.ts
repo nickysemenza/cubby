@@ -1654,131 +1654,105 @@ export const { definition, readSchemas } = defineEntityModel(
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r
-          .derived("sourceTransactionRecord", "many", "transactionId", [
-            "SourceTransactionRecord.acceptedTransactionId",
-            "SourceTransactionRecord.eventId",
-          ])
-          .named("sourceRecords", "Source transaction records", {
-            sources: [
-              r
-                .query("transactionSourceRecords", "many")
-                .source("accepted", "Accepted source observations"),
-            ],
-          }),
-        "sourceTransactionRecord.transactions",
-      ),
-      r.declare(
-        r
-          .field("spendingCategoryId")
-          .named("spendingCategory", "Spending category"),
-        "spendingCategory.transactions",
-      ),
-      r.declare(
-        r.field("accountId").named("account", "Financial account"),
-        "financialAccount.transactions",
-      ),
-      r.declare(
-        r.field("ledgerTransferId").named("ledger-transfer", "Ledger transfer"),
-        "ledgerTransfer.evidence-transactions",
-      ),
-      r.declare(
-        r
-          .path("purchase", "many", [
-            {
-              edge: "FinancialTransactionAllocation.transactionId",
-              direction: "incoming",
-            },
-            {
-              edge: "FinancialTransactionAllocation.purchaseId",
-              direction: "outgoing",
-            },
-          ])
-          .named("purchase", "Purchase"),
-        "purchase.financial-transactions",
-      ),
-      r.declare(
-        r
-          .path("vendor", "many", [
-            {
-              edge: "FinancialTransactionAllocation.transactionId",
-              direction: "incoming",
-            },
-            {
-              edge: "FinancialTransactionAllocation.purchaseId",
-              direction: "outgoing",
-            },
-            { edge: "Purchase.vendorId", direction: "outgoing" },
-          ])
-          .named("vendor", "Vendor", {
-            view: { columnGroup: "Booking", defaultVisible: true },
-          }),
-        "vendor.transactions",
-      ),
-      r.declare(
-        r
-          .path("expense", "many", [
-            {
-              edge: "FinancialTransactionAllocation.transactionId",
-              direction: "incoming",
-            },
-            {
-              edge: "FinancialTransactionAllocation.purchaseId",
-              direction: "outgoing",
-            },
-            { edge: "Expense.purchaseId", direction: "incoming" },
-          ])
-          .named("expenses", "Expenses", {
-            view: { columnGroup: "Booking", order: "newest" },
-          }),
-        "expense.transactions",
-      ),
-      // Explicit purchase links remain evidence before an Expense is itemized.
-      r.declare(
-        r
-          .path("product", "many", [
-            {
-              edge: "FinancialTransactionAllocation.transactionId",
-              direction: "incoming",
-            },
-            {
-              edge: "FinancialTransactionAllocation.purchaseId",
-              direction: "outgoing",
-            },
-            { edge: "Expense.purchaseId", direction: "incoming" },
-            { edge: "Expense.productId", direction: "outgoing" },
-          ])
-          .named("products", "Products", {
-            view: { columnGroup: "Booking" },
-            sources: [
-              r
-                .path("product", "many", [
-                  {
-                    edge: "FinancialTransactionAllocation.transactionId",
-                    direction: "incoming",
-                  },
-                  {
-                    edge: "FinancialTransactionAllocation.purchaseId",
-                    direction: "outgoing",
-                  },
-                  {
-                    edge: "EntityLink[purchaseProduct].from",
-                    direction: "incoming",
-                  },
-                  {
-                    edge: "EntityLink[purchaseProduct].to",
-                    direction: "outgoing",
-                  },
-                ])
-                .source("explicit", "Explicit purchase product link"),
-            ],
-          }),
-        "product.financialTransaction.products",
-      ),
-    ],
-  }),
+  (r) => [
+    r
+      .derived("sourceTransactionRecord", "many", "transactionId", [
+        "SourceTransactionRecord.acceptedTransactionId",
+        "SourceTransactionRecord.eventId",
+      ])
+      .named("sourceRecords", "Source transaction records", {
+        sources: [
+          r
+            .query("transactionSourceRecords", "many")
+            .source("accepted", "Accepted source observations"),
+        ],
+      }),
+    r
+      .field("spendingCategoryId")
+      .named("spendingCategory", "Spending category"),
+    r.field("accountId").named("account", "Financial account"),
+    r.field("ledgerTransferId").named("ledger-transfer", "Ledger transfer"),
+    r
+      .path("purchase", "many", [
+        {
+          edge: "FinancialTransactionAllocation.transactionId",
+          direction: "incoming",
+        },
+        {
+          edge: "FinancialTransactionAllocation.purchaseId",
+          direction: "outgoing",
+        },
+      ])
+      .named("purchase", "Purchase"),
+    r
+      .path("vendor", "many", [
+        {
+          edge: "FinancialTransactionAllocation.transactionId",
+          direction: "incoming",
+        },
+        {
+          edge: "FinancialTransactionAllocation.purchaseId",
+          direction: "outgoing",
+        },
+        { edge: "Purchase.vendorId", direction: "outgoing" },
+      ])
+      .named("vendor", "Vendor", {
+        view: { columnGroup: "Booking", defaultVisible: true },
+      }),
+    r
+      .path("expense", "many", [
+        {
+          edge: "FinancialTransactionAllocation.transactionId",
+          direction: "incoming",
+        },
+        {
+          edge: "FinancialTransactionAllocation.purchaseId",
+          direction: "outgoing",
+        },
+        { edge: "Expense.purchaseId", direction: "incoming" },
+      ])
+      .named("expenses", "Expenses", {
+        view: { columnGroup: "Booking", order: "newest" },
+      }),
+    // Explicit purchase links remain evidence before an Expense is itemized.
+    r
+      .path("product", "many", [
+        {
+          edge: "FinancialTransactionAllocation.transactionId",
+          direction: "incoming",
+        },
+        {
+          edge: "FinancialTransactionAllocation.purchaseId",
+          direction: "outgoing",
+        },
+        { edge: "Expense.purchaseId", direction: "incoming" },
+        { edge: "Expense.productId", direction: "outgoing" },
+      ])
+      .named("products", "Products", {
+        view: { columnGroup: "Booking" },
+        sources: [
+          r
+            .path("product", "many", [
+              {
+                edge: "FinancialTransactionAllocation.transactionId",
+                direction: "incoming",
+              },
+              {
+                edge: "FinancialTransactionAllocation.purchaseId",
+                direction: "outgoing",
+              },
+              {
+                edge: "EntityLink[purchaseProduct].from",
+                direction: "incoming",
+              },
+              {
+                edge: "EntityLink[purchaseProduct].to",
+                direction: "outgoing",
+              },
+            ])
+            .source("explicit", "Explicit purchase product link"),
+        ],
+      }),
+  ],
   readSchemas,
 );

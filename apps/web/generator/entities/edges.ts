@@ -2,31 +2,19 @@ import { getTableName, is } from "drizzle-orm";
 import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
 import type { CompiledEntity } from "./declarations.ts";
 import {
-  edgeDefinitionSchema,
-  defineEdge,
   type EdgeDefinition,
   type EdgePolicyReference,
 } from "@cubby/schemas/entity-definitions/edges";
-import type { DeclarationObject } from "./declarations.ts";
-import { EntityDeclarationError } from "./source.ts";
 
-/** Read the module-ready edges without importing any policy implementation. */
-export const collectEdgeDeclarations = (
-  declarations: readonly DeclarationObject[],
-): EdgeDefinition[] =>
-  declarations.flatMap((declaration) =>
-    edgeDefinitionSchema
-      .array()
-      .parse(declaration.edges ?? [])
-      .map((edge) => defineEdge(edge)),
-  );
+import { EntityDeclarationError } from "./source.ts";
 
 type StructuralEdgePath = { key: string; from: string; to: string };
 
 /** Inverses are navigation names; only physical declarations claim storage. */
 export const validateEdgeDeclarations = (
   edges: readonly EdgeDefinition[],
-  structuralPaths: readonly StructuralEdgePath[] = [],
+  structuralPaths: readonly StructuralEdgePath[],
+  entities: readonly CompiledEntity[],
 ): void => {
   const keys = new Set<string>();
   const storageOwners = new Map<string, string>();
@@ -40,7 +28,6 @@ export const validateEdgeDeclarations = (
         `${edge.key}: inverse must reverse the endpoints.`,
       );
     const storage = edge.storage;
-    if (storage.kind === "composition") continue;
     if (
       storage.kind === "foreign-key" &&
       storage.partition &&
@@ -75,7 +62,6 @@ export const validateEdgeDeclarations = (
   const paths = [
     ...structuralPaths,
     ...edges.flatMap((edge) => {
-      if (edge.storage.kind === "composition") return [];
       if (edge.storage.kind === "link")
         return [
           {
@@ -92,42 +78,39 @@ export const validateEdgeDeclarations = (
       return [{ key: edge.storage.column, from: edge.from, to: edge.to }];
     }),
   ];
-  for (const edge of edges) {
-    if (edge.storage.kind !== "composition") continue;
-    const sourceKeys = new Set<string>();
-    for (const source of edge.storage.sources) {
-      if (sourceKeys.has(source.key))
-        throw new EntityDeclarationError(
-          `${edge.key}: duplicate source ${source.key}.`,
-        );
-      sourceKeys.add(source.key);
-      if (source.provenance.kind !== "local-path") continue;
-      let reachable = new Set<string>([edge.from]);
-      for (const step of source.provenance.steps) {
-        const candidates = paths.filter((path) => path.key === step.edge);
-        const next = new Set(
-          candidates.flatMap((path) => {
-            const from = step.direction === "outgoing" ? path.from : path.to;
-            const to = step.direction === "outgoing" ? path.to : path.from;
-            return reachable.has(from) ? [to] : [];
-          }),
-        );
-        if (!next.size)
-          throw new EntityDeclarationError(
-            `${edge.key}.${source.key}: ${step.edge} does not continue the declared path.`,
+  for (const entity of entities)
+    for (const relation of entity.relations) {
+      const key = `${entity.key}.${relation.key}`;
+      if (keys.has(key))
+        throw new EntityDeclarationError(`Duplicate edge key ${key}.`);
+      for (const source of [relation, ...(relation.sources ?? [])]) {
+        if (source.provenance.kind !== "local-path") continue;
+        const sourcePath = source === relation ? key : `${key}.${source.key}`;
+        let reachable = new Set<string>([entity.key]);
+        for (const step of source.provenance.steps) {
+          const candidates = paths.filter((path) => path.key === step.edge);
+          const next = new Set(
+            candidates.flatMap((path) => {
+              const from = step.direction === "outgoing" ? path.from : path.to;
+              const to = step.direction === "outgoing" ? path.to : path.from;
+              return reachable.has(from) ? [to] : [];
+            }),
           );
-        reachable = next;
+          if (!next.size)
+            throw new EntityDeclarationError(
+              `${sourcePath}: ${step.edge} does not continue the declared path.`,
+            );
+          reachable = next;
+        }
+        if (!reachable.has(relation.target))
+          throw new EntityDeclarationError(
+            `${sourcePath} does not reach ${relation.target}.`,
+          );
       }
-      if (!reachable.has(edge.to))
-        throw new EntityDeclarationError(
-          `${edge.key}.${source.key} does not reach ${edge.to}.`,
-        );
     }
-  }
 };
 
 const policyReferences = (edge: EdgeDefinition): EdgePolicyReference[] => {
-  if ("kind" in edge.policies) return [];
   return Object.values(edge.policies).flatMap((end) =>
     Object.values(end).flatMap((policy) =>
       policy.kind === "disposition"

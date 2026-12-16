@@ -1,11 +1,8 @@
-import { z } from "zod";
+import type { EntityDeclarationMetadata as Declaration } from "@cubby/schemas/entity-definitions/definition";
 import { storedReference } from "@cubby/schemas/entity-definitions/field-policy";
 import {
   type CompiledEntity,
-  type DeclarationObject,
-  type DeclarationValue,
   EntityDeclarationError,
-  objectValue,
 } from "./declaration-types.ts";
 import {
   hasBrowserListPage,
@@ -17,7 +14,7 @@ import {
  * roster drifts into (a Task page that never listed its Plantings although
  * `Planting.taskId` points at it):
  *
- * - `deriveInverseRelations` (raw declarations, before compile): every
+ * - `deriveInverseRelations` (parsed declarations, before compile): every
  *   single-FK `one` relation gets a `many` inverse on its target unless the
  *   target already declares one over the same path or the relation says
  *   `inverseOmit`. A `many` relation over a single incoming FK also gets a
@@ -27,88 +24,8 @@ import {
  *   `detail.omitRelations` names it with a reason.
  */
 
-const stepSchema = z.object({
-  edge: z.string(),
-  direction: z.enum(["incoming", "outgoing"]),
-});
-type Step = z.infer<typeof stepSchema>;
-
-/**
- * The slice of a raw declaration the inverse pass reads. `compileEntity`
- * validates the whole declaration afterwards; a declaration this view can't
- * read is left alone for that pass to report.
- */
-const relationView = z.object({
-  key: z.string(),
-  target: z.string(),
-  cardinality: z.enum(["one", "many"]),
-  provenance: z.object({
-    kind: z.string(),
-    steps: z.array(stepSchema).optional(),
-    filter: z.string().optional(),
-  }),
-  inverse: z.object({ steps: z.array(stepSchema) }).optional(),
-  inverseOmit: z.string().optional(),
-});
-type RelationView = z.infer<typeof relationView>;
-
-const declarationView = z.object({
-  key: z.string(),
-  names: z.object({
-    singular: z.string(),
-    plural: z.string().nullable().optional(),
-  }),
-  relations: z.array(relationView).optional().default([]),
-  filters: z
-    .object({
-      descriptors: z
-        .array(
-          z.object({
-            columnId: z.string(),
-            brandRef: z
-              .object({
-                entity: z.string(),
-                optionsKind: z
-                  .enum([
-                    "locationWithInventory",
-                    "ingredientWithProduct",
-                    "locationIdentityProduct",
-                  ])
-                  .optional(),
-              })
-              .nullable()
-              .optional(),
-          }),
-        )
-        .optional()
-        .default([]),
-    })
-    .optional(),
-  model: z
-    .object({
-      fields: z
-        .array(
-          z.object({
-            key: z.string(),
-            kind: z.string().optional(),
-            column: z
-              .union([
-                z.literal(true),
-                z.object({ reference: z.string().nullable().optional() }),
-              ])
-              .optional(),
-            reference: z
-              .object({ entity: z.string(), multiple: z.boolean().optional() })
-              .nullable()
-              .optional(),
-          }),
-        )
-        .optional()
-        .default([]),
-    })
-    .optional(),
-});
-type DeclarationView = z.infer<typeof declarationView>;
+type Relation = Declaration["relations"][number];
+type Step = NonNullable<Relation["inverse"]>["steps"][number];
 
 const samePath = (left: readonly Step[], right: readonly Step[]) =>
   left.length === right.length &&
@@ -127,41 +44,30 @@ const kebab = (value: string) =>
 
 /** The FK column of a one-step local path, or null for anything longer. */
 const singleEdgeColumn = (
-  relation: Pick<RelationView, "provenance">,
+  relation: Pick<Relation, "provenance">,
   direction: Step["direction"],
 ): string | null => {
-  const { kind, steps } = relation.provenance;
-  const [step] = steps ?? [];
-  if (kind !== "local-path" || steps?.length !== 1 || step === undefined)
-    return null;
+  if (relation.provenance.kind !== "local-path") return null;
+  const { steps } = relation.provenance;
+  const [step] = steps;
+  if (steps.length !== 1 || step === undefined) return null;
   if (step.direction !== direction) return null;
   return step.edge.split(".")[1] ?? null;
 };
 
-const arrayOf = (value: DeclarationValue | undefined): DeclarationValue[] =>
-  Array.isArray(value) ? value : [];
-
 type DeriveState = {
-  current: Map<string, DeclarationObject>;
-  views: Map<string, DeclarationView>;
+  views: Map<string, Declaration>;
   gaps: string[];
 };
 
-const addInverseRelations = ({ current, views, gaps }: DeriveState) => {
-  const pushRelation = (key: string, relation: DeclarationObject) => {
-    const raw = current.get(key);
-    const view = views.get(key);
-    if (raw === undefined || view === undefined) return;
-    current.set(key, {
-      ...raw,
-      relations: [...arrayOf(raw.relations), relation],
-    });
-    const parsed = relationView.parse(relation);
-    views.set(key, { ...view, relations: [...view.relations, parsed] });
-  };
+const addInverseRelations = ({ views, gaps }: DeriveState) => {
   for (const source of views.values()) {
     for (const relation of source.relations) {
-      if (relation.cardinality !== "one") continue;
+      if (
+        relation.cardinality !== "one" ||
+        relation.provenance.kind !== "local-path"
+      )
+        continue;
       if (singleEdgeColumn(relation, "outgoing") === null) continue;
       const target = views.get(relation.target);
       const inverse = relation.inverse?.steps;
@@ -170,7 +76,8 @@ const addInverseRelations = ({ current, views, gaps }: DeriveState) => {
         (candidate) =>
           candidate.cardinality === "many" &&
           candidate.target === source.key &&
-          samePath(candidate.provenance.steps ?? [], inverse),
+          candidate.provenance.kind === "local-path" &&
+          samePath(candidate.provenance.steps, inverse),
       );
       if (covered || relation.inverseOmit !== undefined) continue;
       const plural = source.names.plural ?? source.names.singular;
@@ -183,22 +90,26 @@ const addInverseRelations = ({ current, views, gaps }: DeriveState) => {
         );
         continue;
       }
-      pushRelation(relation.target, {
+      const derived: Relation = {
         key,
         label,
         target: source.key,
         cardinality: "many",
-        provenance: { kind: "local-path", steps: inverse.map(stepValue) },
+        provenance: { kind: "local-path", steps: inverse },
         inverse: {
-          steps: (relation.provenance.steps ?? []).map(stepValue),
+          steps: relation.provenance.steps,
         },
         derived: true,
+      };
+      views.set(target.key, {
+        ...target,
+        relations: [...target.relations, derived],
       });
     }
   }
 };
 
-const addBackFilters = ({ current, views, gaps }: DeriveState) => {
+const addBackFilters = ({ views, gaps }: DeriveState) => {
   // Back-filters: a `many` relation over one incoming FK is scoped on its
   // target by that FK column, which #1248's stored id filters serve without
   // repository code.
@@ -207,10 +118,8 @@ const addBackFilters = ({ current, views, gaps }: DeriveState) => {
       if (relation.cardinality !== "many") continue;
       const column = singleEdgeColumn(relation, "incoming");
       const target = views.get(relation.target);
-      const raw = current.get(relation.target);
-      if (column === null || target === undefined || raw === undefined)
-        continue;
-      const descriptors = target.filters?.descriptors ?? [];
+      if (column === null || target === undefined) continue;
+      const descriptors = target.filters.descriptors;
       if (descriptors.some(({ brandRef }) => brandRef?.entity === owner.key))
         continue;
       if (descriptors.some(({ columnId }) => columnId === column)) {
@@ -221,79 +130,54 @@ const addBackFilters = ({ current, views, gaps }: DeriveState) => {
       }
       // Without a stored FK there is nothing to derive; the section pass
       // reports the gap if a table would need this filter.
-      const storedFk = target.model?.fields.some(
-        (field) =>
-          field.key === column &&
-          field.column &&
-          storedReference(
-            field.column === true ? undefined : field.column.reference,
-            field,
-          ) === owner.key,
+      const stored = target.model?.storage.find(
+        (entry) => entry.key === column,
       );
-      if (!storedFk) continue;
-      const filters = objectValue(raw.filters, `${relation.target}.filters`);
-      const descriptor = {
-        columnId: column,
-        kind: "idMulti",
-        placeholder: `Filter by ${owner.names.singular.toLowerCase()}...`,
-        brandRef: { entity: owner.key },
-        deriveSchema: true,
-        stored: true,
-      };
-      current.set(relation.target, {
-        ...raw,
-        filters: {
-          ...filters,
-          descriptors: [...arrayOf(filters.descriptors), descriptor],
-        },
-      });
-      views.set(relation.target, {
+      const field = target.model?.fields.find((entry) => entry.key === column);
+      if (
+        !stored ||
+        !field ||
+        storedReference(stored.reference, field) !== owner.key
+      )
+        continue;
+      views.set(target.key, {
         ...target,
-        filters: { descriptors: [...descriptors, descriptor] },
+        filters: {
+          ...target.filters,
+          descriptors: [
+            ...descriptors,
+            {
+              columnId: column,
+              kind: "idMulti",
+              placeholder: `Filter by ${owner.names.singular.toLowerCase()}...`,
+              brandRef: { entity: owner.key },
+              deriveSchema: true,
+              stored: true,
+            },
+          ],
+        },
       });
     }
   }
 };
 
 export const deriveInverseRelations = (
-  raws: readonly DeclarationObject[],
-): DeclarationObject[] => {
-  const state: DeriveState = { current: new Map(), views: new Map(), gaps: [] };
-  const firstIndex = new Map<string, number>();
-  for (const [index, raw] of raws.entries()) {
-    const view = declarationView.safeParse(raw);
-    // A declaration this view can't read would silently get no inverses or
-    // back-filters; fail with the path instead.
-    if (!view.success)
+  declarations: readonly Declaration[],
+): Declaration[] => {
+  const state: DeriveState = { views: new Map(), gaps: [] };
+  for (const declaration of declarations) {
+    if (state.views.has(declaration.key))
       throw new EntityDeclarationError(
-        `ENTITY_DECLARATIONS[${index}] cannot be read for relation derivation: ${view.error.issues
-          .map((issue) => `${issue.path.join(".")} ${issue.message}`)
-          .join("; ")}`,
+        `Duplicate entity key ${declaration.key}.`,
       );
-    // A duplicate key keeps its own declaration so the identity check still
-    // sees both; only the first takes part in derivation.
-    if (state.views.has(view.data.key)) continue;
-    firstIndex.set(view.data.key, index);
-    state.current.set(view.data.key, raw);
-    state.views.set(view.data.key, view.data);
+    state.views.set(declaration.key, declaration);
   }
   addInverseRelations(state);
   addBackFilters(state);
   if (state.gaps.length > 0)
     throw new EntityDeclarationError(state.gaps.join("\n"));
-  const byIndex = new Map(
-    [...firstIndex].map(([key, index]) => [index, key] as const),
-  );
-  return raws.map((raw, index) => {
-    const key = byIndex.get(index);
-    return key === undefined ? raw : (state.current.get(key) ?? raw);
-  });
+  return [...state.views.values()];
 };
-
-const stepValue = (step: Step): DeclarationObject => ({
-  edge: step.edge,
-  direction: step.direction,
-});
 
 type RelationSection = Extract<
   CompiledEntity["inspector"]["detail"]["sections"][number],
@@ -331,21 +215,16 @@ const backFilter = (
       descriptor.brandRef?.entity === entity.key &&
       !used.has(descriptor.columnId),
   );
-  const provenance = relationView.shape.provenance.safeParse(
-    relation.provenance,
-  );
+  const { provenance } = relation;
   // A derived relation names the filter that answers it (ADR 0011).
   const named =
-    provenance.success && provenance.data.kind === "derived"
-      ? candidates.find(({ columnId }) => columnId === provenance.data.filter)
+    provenance.kind === "derived"
+      ? candidates.find(({ columnId }) => columnId === provenance.filter)
       : undefined;
   if (named !== undefined) return { descriptor: named.columnId };
   if (candidates.length === 1 && target.key !== entity.key)
     return { descriptor: candidates[0]!.columnId };
-  const column = provenance.success
-    ? (singleEdgeColumn({ provenance: provenance.data }, "incoming") ??
-      undefined)
-    : undefined;
+  const column = singleEdgeColumn(relation, "incoming") ?? undefined;
   const byColumn = candidates.filter(
     (descriptor) =>
       descriptor.columnId === column ||
@@ -426,10 +305,7 @@ export const deriveRelationSections = (
     for (const relation of entity.relations) {
       if (relation.cardinality !== "many") continue;
       if (declared.has(relation.key) || relation.key in omitRelations) continue;
-      if (
-        relationView.shape.provenance.parse(relation.provenance).kind ===
-        "query"
-      ) {
+      if (relation.provenance.kind === "query") {
         omitRelations[relation.key] =
           "The generic Connected records section owns this witnessed query relationship.";
         continue;

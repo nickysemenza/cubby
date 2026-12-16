@@ -1,6 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { plantRawOut as rawPlantOut } from "@cubby/schemas/entity-contracts/plant";
-import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import type { PlantShortcode } from "@cubby/schemas/identifiers";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import {
@@ -29,7 +28,10 @@ import {
 } from "~/server/db/helpers/transform";
 import { getRelationalDb } from "~/server/db/relational";
 import { plant } from "~/server/db/schema";
-import { createEntityCrud } from "~/server/entity-kernel/repo/repository";
+import {
+  createEntityCrud,
+  writerResult,
+} from "~/server/entity-kernel/repo/repository";
 import { resolveNames } from "~/server/entity-kernel/resolve";
 import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
 import { listScaffold } from "~/server/generic/list/repo/list";
@@ -121,7 +123,6 @@ const plantCrud = createEntityCrud({
   toUpdate: (
     data: Awaited<ReturnType<typeof ENTITY_STORED_WRITES.plant.update>>["data"],
   ) => buildPartialUpdateValues(data),
-  auditUpdateFields: [...entityFieldModels.plant.audit],
 });
 
 /** One live Plant by public code, or null. */
@@ -129,12 +130,12 @@ export const readPlant = plantCrud.getByShortcode;
 
 export const createPlant = plantCrud.createWriter(
   ENTITY_STORED_WRITES.plant.create,
-  (output, entityId) => ({ output, entityId }),
+  writerResult,
 );
 
 export const updatePlant = plantCrud.updateWriter(
   ENTITY_STORED_WRITES.plant.update,
-  (output, entityId) => ({ output, entityId }),
+  writerResult,
 );
 
 export async function mergePlants(

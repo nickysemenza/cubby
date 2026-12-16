@@ -33,7 +33,6 @@ import { useRecipeSummaryModel } from "./recipe-summary-model";
 type RecipeSummaryMode = "formula" | "cook" | "prep" | "matrix";
 
 const MODE_STORAGE_KEY = "cubby:recipe-summary-mode";
-const WIDE_QUERY = "(min-width: 768px)";
 
 const MODE_OPTIONS: readonly (PickerOption & { value: RecipeSummaryMode })[] = [
   {
@@ -64,23 +63,20 @@ const isMode = (value: unknown): value is RecipeSummaryMode =>
   value === "prep" ||
   value === "matrix";
 
-/** The remembered sub-mode, else Formula on desktop and Cook on a phone. */
+/** Open ingredients and method together unless a different view was chosen. */
 function readInitialMode(): RecipeSummaryMode {
   try {
     const stored = window.localStorage.getItem(MODE_STORAGE_KEY);
     if (isMode(stored)) return stored;
   } catch {
-    // SILENT: storage can be blocked (private mode); the width default applies.
+    // SILENT: storage can be blocked (private mode); use the default view.
   }
-  return typeof window.matchMedia === "function" &&
-    !window.matchMedia(WIDE_QUERY).matches
-    ? "cook"
-    : "formula";
+  return "cook";
 }
 
 function useRecipeSummaryMode() {
   const [mode, setModeState] = useState<RecipeSummaryMode | null>(null);
-  // Resolved after mount: neither storage nor the viewport exists during SSR.
+  // Resolved after mount: storage is unavailable during SSR.
   useEffect(() => {
     setModeState(readInitialMode());
   }, []);
@@ -92,7 +88,7 @@ function useRecipeSummaryMode() {
       // SILENT: storage can be blocked (private mode); the choice still applies.
     }
   };
-  return [mode ?? "formula", setMode] as const;
+  return [mode ?? "cook", setMode] as const;
 }
 
 const EMPTY_DECISIONS: RecipeDecisions = {};

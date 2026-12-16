@@ -462,50 +462,36 @@ const { definition, readSchemas } = defineEntityModel({
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r
-          .path("purchase", "many", [
-            { edge: "Purchase.vendorAccountId", direction: "incoming" },
-          ])
-          .named("purchases", "Purchases", {
-            view: {
-              columnGroup: "Imports",
-              order: "newest",
-              defaultVisible: true,
-              filter: false,
-            },
-          }),
-        "purchase.vendor-account",
-      ),
-      // Its Vendor's Emails owned by the account's member (ADR 0011).
-      r.declare(
-        r
-          .derived("email", "many", "vendorAccountId", [
-            "ImportSourceOrder",
-            "Decision",
-            "OrderMailEvent",
-          ])
-          .named("emails", "Emails", {
-            sources: [
-              r
-                .query("vendorAccountEmails", "many")
-                .source("accepted", "Account Email evidence"),
-            ],
-          }),
-        "email.vendorAccount.emails",
-      ),
-      r.declare(
-        r.field("vendorId").named("vendor", "Vendor"),
-        "vendor.vendor-accounts",
-      ),
-      r.declare(
-        r.field("ledgerPartyId").named("ledger-party", "Member"),
-        "ledgerParty.vendor-accounts",
-      ),
-    ],
-  }),
+  (r) => [
+    r
+      .path("purchase", "many", [
+        { edge: "Purchase.vendorAccountId", direction: "incoming" },
+      ])
+      .named("purchases", "Purchases", {
+        view: {
+          columnGroup: "Imports",
+          order: "newest",
+          defaultVisible: true,
+          filter: false,
+        },
+      }),
+    // Its Vendor's Emails owned by the account's member (ADR 0011).
+    r
+      .derived("email", "many", "vendorAccountId", [
+        "ImportSourceOrder",
+        "Decision",
+        "OrderMailEvent",
+      ])
+      .named("emails", "Emails", {
+        sources: [
+          r
+            .query("vendorAccountEmails", "many")
+            .source("accepted", "Account Email evidence"),
+        ],
+      }),
+    r.field("vendorId").named("vendor", "Vendor"),
+    r.field("ledgerPartyId").named("ledger-party", "Member"),
+  ],
   readSchemas,
 );
 

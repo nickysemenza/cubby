@@ -627,51 +627,34 @@ const { definition, readSchemas } = defineEntityModel({
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r.field("parentId").named("parent", "Parent category"),
-        "spendingCategory.children",
-      ),
-      r.declare(
-        r
-          .path("spendingCategory", "many", [
-            { edge: "SpendingCategory.parentId", direction: "incoming" },
-          ])
-          .named("children", "Subcategories"),
-        "spendingCategory.parent",
-      ),
-      r.declare(
-        r
-          .path("purchase", "many", [
-            { edge: "Purchase.spendingCategoryId", direction: "incoming" },
-          ])
-          .named("purchases", "Purchases", { view: { order: "newest" } }),
-        "purchase.spendingCategory",
-      ),
-      r.declare(
-        r
-          .path("expense", "many", [
-            { edge: "Expense.spendingCategoryId", direction: "incoming" },
-          ])
-          .named("expenses", "Expense overrides"),
-        "expense.spendingCategory",
-      ),
-      r.declare(
-        r
-          .path("financialTransaction", "many", [
-            {
-              edge: "FinancialTransaction.spendingCategoryId",
-              direction: "incoming",
-            },
-          ])
-          .named("transactions", "Transactions", {
-            view: { order: "newest", defaultVisible: true },
-          }),
-        "financialTransaction.spendingCategory",
-      ),
-    ],
-  }),
+  (r) => [
+    r.field("parentId").named("parent", "Parent category"),
+    r
+      .path("spendingCategory", "many", [
+        { edge: "SpendingCategory.parentId", direction: "incoming" },
+      ])
+      .named("children", "Subcategories"),
+    r
+      .path("purchase", "many", [
+        { edge: "Purchase.spendingCategoryId", direction: "incoming" },
+      ])
+      .named("purchases", "Purchases", { view: { order: "newest" } }),
+    r
+      .path("expense", "many", [
+        { edge: "Expense.spendingCategoryId", direction: "incoming" },
+      ])
+      .named("expenses", "Expense overrides"),
+    r
+      .path("financialTransaction", "many", [
+        {
+          edge: "FinancialTransaction.spendingCategoryId",
+          direction: "incoming",
+        },
+      ])
+      .named("transactions", "Transactions", {
+        view: { order: "newest", defaultVisible: true },
+      }),
+  ],
   readSchemas,
 );
 

@@ -448,6 +448,7 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
       kind: z.enum(entityFieldKinds),
       /** Store this field on the entity row. Write permissions come only from validation. */
       column: z.union([z.literal(true), columnOptions]).optional(),
+      navigation: z.literal(true).optional(),
       /** Include this public text column in the search document's keywords. */
       searchKeyword: z.literal(true).optional(),
       /** Raw record membership; storage-only and write-only fields explicitly opt out. */
@@ -688,7 +689,16 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
       validation: entityFieldValidationMetadataSchema.prefault({}),
     })
     .transform(
-      ({ key, kind, nullable, label, description, readKey, ...field }) => ({
+      ({
+        key,
+        kind,
+        nullable,
+        label,
+        description,
+        readKey,
+        navigation: _navigation,
+        ...field
+      }) => ({
         key,
         kind,
         nullable,

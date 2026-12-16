@@ -518,37 +518,26 @@ const { definition, readSchemas } = defineEntityModel(
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r
-          .path("recipe", "many", [
-            { edge: "Recipe.cookbookId", direction: "incoming" },
-          ])
-          .named("recipes", "Recipes"),
-        "recipe.cookbook",
-      ),
-      r.declare(
-        r
-          .path("image", "one", [
-            { edge: "EntityAttachment.entityId", direction: "incoming" },
-            { edge: "EntityAttachment.imageId", direction: "outgoing" },
-          ])
-          .named("cover", "Cover image", {
-            inverseOmit:
-              "The image's associations slot lists what uses it, cookbook covers included.",
-          }),
-        "image.cookbook.cover",
-      ),
-      r.declare(
-        r.field("productId").named("product", "Product", {
-          inverseOmit:
-            "The product page's cookbooks slot already lists the cookbooks this product is.",
-        }),
-        "product.cookbook.product",
-      ),
-    ],
-  }),
+  (r) => [
+    r
+      .path("recipe", "many", [
+        { edge: "Recipe.cookbookId", direction: "incoming" },
+      ])
+      .named("recipes", "Recipes"),
+    r
+      .path("image", "one", [
+        { edge: "EntityAttachment.entityId", direction: "incoming" },
+        { edge: "EntityAttachment.imageId", direction: "outgoing" },
+      ])
+      .named("cover", "Cover image", {
+        inverseOmit:
+          "The image's associations slot lists what uses it, cookbook covers included.",
+      }),
+    r.field("productId").named("product", "Product", {
+      inverseOmit:
+        "The product page's cookbooks slot already lists the cookbooks this product is.",
+    }),
+  ],
   readSchemas,
 );
 

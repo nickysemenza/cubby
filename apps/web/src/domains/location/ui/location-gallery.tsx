@@ -261,7 +261,7 @@ function LocationBrowser({ data }: { data: LocationTreeNode[] }) {
                     }}
                     aria-label={location.name}
                     style={{ marginLeft: Math.min(depth, 3) * 12 }}
-                    className="border-b border-border py-2"
+                    className="border-b border-border py-4"
                   >
                     <LocationOverview location={location} query={query} />
                   </section>
@@ -301,17 +301,17 @@ const LocationOverview = memo(function LocationOverview({
   const open = showContents || (Boolean(term) && matchingItems.length > 0);
   return (
     <>
-      <div className="flex min-w-0 items-start gap-2">
+      <div className="flex min-w-0 items-start gap-3">
         <LocationVisual
           location={location}
           variant="compact"
-          size={32}
+          size={56}
           showChildCount={false}
         />
         <div className="min-w-0 flex-1">
           <h2
             tabIndex={-1}
-            className="text-sm font-semibold [overflow-wrap:anywhere]"
+            className="text-base font-semibold [overflow-wrap:anywhere]"
           >
             <EntityRefLink
               entity="location"
@@ -338,7 +338,7 @@ const LocationOverview = memo(function LocationOverview({
         </div>
       </div>
       {(fieldValueOf(location.fields.images) ?? []).length > 1 && (
-        <div className="mt-2 flex gap-2 overflow-x-auto">
+        <div className="mt-3 flex flex-wrap gap-2">
           {(fieldValueOf(location.fields.images) ?? []).map((image) => {
             const url = publicImageUrl(image);
             return url ? (
@@ -367,9 +367,17 @@ const LocationOverview = memo(function LocationOverview({
             onClick={() => setShowContents(!showContents)}
             className="w-full justify-between px-2"
           >
-            <span>{open ? "Hide contents" : "Show contents"}</span>
+            <span>
+              {term && matchingItems.length
+                ? "Matching contents"
+                : open
+                  ? "Hide contents"
+                  : "Show contents"}
+            </span>
             <span className="text-2xs text-muted-foreground tabular-nums">
-              {items.length} here
+              {term
+                ? `${matchingItems.length} of ${items.length}`
+                : `${items.length} here`}
             </span>
           </Button>
           {open &&
@@ -421,8 +429,8 @@ function InventoryContentsRow({ item }: { item: InventoryItemForTree }) {
           alt={item.productName}
           to="/products/$shortcode"
           params={{ shortcode: item.productId }}
-          size={32}
-          displayWidth={32}
+          size={56}
+          displayWidth={56}
         />
       ) : (
         <EntityIcon
@@ -437,7 +445,7 @@ function InventoryContentsRow({ item }: { item: InventoryItemForTree }) {
         title={item.productName}
         className="flex min-h-11 min-w-0 flex-1 items-center text-xs hover:underline sm:min-h-7"
       >
-        <span className="truncate">{item.productName}</span>
+        <span className="[overflow-wrap:anywhere]">{item.productName}</span>
       </Link>
       <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
         <FieldRecordValue record={item} field="amount">

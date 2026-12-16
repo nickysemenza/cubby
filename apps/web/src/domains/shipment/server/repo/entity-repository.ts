@@ -1,7 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { type ShipmentUpdateData } from "@cubby/schemas/entities/shipment";
 import { shipmentRawOut as rawShipmentOut } from "@cubby/schemas/entity-contracts/shipment";
-import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -275,7 +274,6 @@ const reader = createEntityCrud({
   output: rawShipmentOut,
   toUpdate: (data: Pick<ShipmentUpdateData, "purpose">) =>
     buildPartialUpdateValues(data),
-  auditUpdateFields: [...entityFieldModels.shipment.audit],
 });
 
 const updateShipment = defineMutationWriter({

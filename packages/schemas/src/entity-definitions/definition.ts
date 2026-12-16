@@ -7,14 +7,9 @@ import type {
 } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 import { dataQuality } from "../data-quality-shape";
-import { createRelationships } from "./relationships";
+import { createRelationships, fieldNavigation } from "./relationships";
 import { entitySchema } from "../entity-core";
-import {
-  edgeDefinitionSchema,
-  edgeRelationship,
-  fkEdge,
-  type EdgeDefinition,
-} from "./edges";
+import { edgeDefinitionSchema, fkEdge, type EdgeDefinition } from "./edges";
 import { entityRelationMetadataSchema } from "./relationship-shape";
 import { createSchemaPrimitives } from "./definition/primitives";
 import { buildFieldModelSchemas } from "./definition/field-model-schema";
@@ -360,7 +355,7 @@ export function defaultReadSchemas<
 }
 
 type EntityInput = Omit<EntityDeclaration, "relations">;
-type RelationshipInput = { edges: EdgeDefinition[] };
+type RelationshipInput = EntityDeclaration["relations"];
 type DefinedEntity<T> = Omit<T, "relations" | "edges"> & {
   edges: EdgeDefinition[];
   relations: EntityDeclaration["relations"];
@@ -500,15 +495,27 @@ export function defineEntity<const T extends EntityInput>(
   readSchemas?: RawReadSchemas,
 ) {
   const input = relationships(createRelationships(declaration));
+  const { relations, joins } = fieldNavigation(declaration);
+  for (const name of Object.keys(joins)) {
+    if (Object.hasOwn(declaration.storage?.relations ?? {}, name))
+      throw new Error(`${declaration.key} declares the ${name} join twice.`);
+  }
   const edges = [
     ...(declaration.edges ?? []),
     ...galleryAttachmentEdge(declaration),
-    ...input.edges,
   ];
   return {
     ...declaration,
     edges,
-    relations: input.edges.flatMap(edgeRelationship),
+    relations: [...relations, ...input],
+    ...(relations.length
+      ? {
+          storage: {
+            ...declaration.storage,
+            relations: { ...joins, ...declaration.storage?.relations },
+          },
+        }
+      : {}),
     readSchemas: readSchemas ?? defaultReadSchemas(declaration),
   };
 }

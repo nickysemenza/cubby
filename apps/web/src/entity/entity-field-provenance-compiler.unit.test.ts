@@ -1,11 +1,14 @@
 import declaredPurchase from "@cubby/schemas/compiler/entity-definitions/12-purchase.entity";
 import vendorAccountDeclaration from "@cubby/schemas/compiler/entity-definitions/21-vendorAccount.entity";
+import { parseEntityDeclarationMetadata } from "@cubby/schemas/entity-definitions/definition";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   compileEntity,
   validateEntityIdentities,
 } from "../../generator/entities/compile";
+import { loadEntityDeclarationBundle } from "../../generator/entities/declarations";
+import { deriveInverseRelations } from "../../generator/entities/derive";
 import { renderEntitySchemaArtifacts } from "../../generator/entities/render/schema-contracts";
 
 describe("stored repository generation", () => {
@@ -195,5 +198,57 @@ describe("entity field provenance", () => {
     expect(() => validateEntityIdentities([invalid])).toThrow(
       /provenance names undeclared entity notAnEntity/u,
     );
+  });
+});
+
+describe("relationship derivation", () => {
+  const declarations = loadEntityDeclarationBundle().then(({ declarations }) =>
+    Object.fromEntries(declarations.map((raw) => [String(raw.key), raw])),
+  );
+
+  it("derives the Plant join and back-filter without extending the cached declarations", async () => {
+    const { plant, ingredient } = await declarations;
+    const source = parseEntityDeclarationMetadata(plant, "plant");
+    const target = parseEntityDeclarationMetadata(ingredient, "ingredient");
+    expect(source.storage?.relations).toMatchObject({
+      ingredient: { field: "ingredientId" },
+    });
+    expect(source.relations[0]).toMatchObject({
+      key: "ingredient",
+      target: "ingredient",
+    });
+    const [resolved, reverse] = deriveInverseRelations([source, target]);
+    expect(
+      resolved?.filters.descriptors.filter(
+        (d) => d.columnId === "ingredientId",
+      ),
+    ).toHaveLength(1);
+    expect(
+      source.filters.descriptors.some((d) => d.columnId === "ingredientId"),
+    ).toBe(false);
+    expect(
+      reverse?.relations.filter((r) => r.target === "plant").map((r) => r.key),
+    ).toEqual(["plants"]);
+  });
+
+  it("preserves the named Task hierarchy and rejects colliding implicit transfer inverses", async () => {
+    const {
+      task,
+      ledgerParty: party,
+      ledgerTransfer: transfer,
+    } = await declarations;
+    const [self] = deriveInverseRelations([
+      parseEntityDeclarationMetadata(task, "task"),
+    ]);
+    expect(
+      self?.relations.filter((r) => r.target === "task").map((r) => r.key),
+    ).toEqual(["subtasks", "parent", "blocked-by"]);
+    const owner = parseEntityDeclarationMetadata(party, "ledgerParty");
+    expect(() =>
+      deriveInverseRelations([
+        { ...owner, relations: [] },
+        parseEntityDeclarationMetadata(transfer, "ledgerTransfer"),
+      ]),
+    ).toThrow(/already names another relation/u);
   });
 });

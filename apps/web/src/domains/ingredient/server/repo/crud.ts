@@ -1,5 +1,4 @@
 import type { DerivedNutritionMode, DerivedPart } from "@cubby/schemas/codec";
-import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import {
   type IngredientId,
   type IngredientShortcode,
@@ -145,7 +144,6 @@ const ingredientCrud = createEntityCrud({
   scaffold: ingredientScaffold,
   output: rawIngredientWithRecipesAndProduct,
   toUpdate: (data: IngredientPreparedUpdate) => data,
-  auditUpdateFields: [...entityFieldModels.ingredient.audit],
 });
 
 export const readIngredientById = (

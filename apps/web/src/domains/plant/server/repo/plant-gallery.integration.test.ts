@@ -1,4 +1,6 @@
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { asc, eq } from "drizzle-orm";
+import { buildEntity } from "tooling/factories/build";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -6,7 +8,10 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { entityAttachment, image } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
-import { executeEntity } from "~/server/entity-kernel/execute";
+import {
+  executeEntity,
+  executeEntityMutationRead,
+} from "~/server/entity-kernel/execute";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { createImageFixture } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
@@ -41,18 +46,19 @@ describe("plant gallery adoption", () => {
     const first = await createImageFixture(ctx.db, "plant-gallery-first");
     const second = await createImageFixture(ctx.db, "plant-gallery-second");
 
-    const created = await executeEntity(
+    const created = await executeEntityMutationRead(
       context(),
-      entityCommandSchema.parse({
+      {
         action: "create",
         entity: "plant",
-        data: {
+        data: buildEntity("plant", {
           name: "Synthetic gallery basil",
           pendingImageIds: [first.shortcode],
-        },
-      }),
+        }),
+      },
+      ["id"],
     );
-    if (created.action !== "create") throw new Error("expected create");
+    expect(created.item).toEqual({ id: created.item.id });
     const plantId = await resolveLiveShortcode(
       ctx.db,
       created.item.id,
@@ -91,15 +97,17 @@ describe("plant gallery adoption", () => {
       first.id,
     ]);
 
-    await executeEntity(
+    const detached = await executeEntityMutationRead(
       context(),
-      entityCommandSchema.parse({
+      {
         action: "update",
         entity: "plant",
-        id: created.item.id,
+        id: parseShortcodeFor("plant", created.item.id),
         data: { removeImageIds: [first.shortcode] },
-      }),
+      },
+      ["id"],
     );
+    expect(detached.item).toEqual({ id: created.item.id });
     expect(
       (await gallery(plantId))
         .filter((row) => row.deletedAt === null)

@@ -3,11 +3,12 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { ingredientShortcode } from "@cubby/schemas/identifiers";
 import type { BackgroundTaskMessage } from "@cubby/schemas/queue-messages";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { eq, sql } from "drizzle-orm";
+import { and, count, eq, isNull, sql } from "drizzle-orm";
 import { buildEntity } from "tooling/factories/build";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
+import { upsertCookbook } from "~/domains/cookbook/server/repo/cookbook";
 import { findOrCreateIngredient } from "~/domains/ingredient/server/repo/crud";
 import {
   addRecipeToMeal,
@@ -15,7 +16,11 @@ import {
 } from "~/domains/meal/server/repo/crud";
 import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
-import { product, ingredient as ingredientTable } from "~/server/db/schema";
+import {
+  auditLog,
+  product,
+  ingredient as ingredientTable,
+} from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contracts";
 import { executeEntityMutationRead } from "~/server/entity-kernel/execute";
@@ -33,6 +38,7 @@ import {
 import {
   makeProductInput,
   makeRecipeInput,
+  makeCookbookExtraction,
   ingredientRef,
   createRecipeFixture,
 } from "~/server/testing/repo.fixtures";
@@ -365,12 +371,12 @@ describe("mutation response demand", () => {
     }
   });
 
-  it("returns the same bounded receipts and preserves stored effects for Task and Product writes", async () => {
+  it("returns the same bounded receipts and preserves stored effects for Task, Plant and Product writes", async () => {
     const context = entityKernelContextSchema.parse(
       createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
     );
     const summaries = new Map<string, unknown>();
-    for (const entity of ["task", "product"] as const) {
+    for (const entity of ["task", "plant", "product"] as const) {
       for (const resultDetail of ["summary", "full"] as const) {
         const name = `Synthetic ${resultDetail} mutation projection ${entity}`;
         const created = await callMcpTool(
@@ -384,19 +390,21 @@ describe("mutation response demand", () => {
               data:
                 entity === "task"
                   ? { name, trade: "other" }
-                  : makeProductInput({
-                      name,
-                      externalIds: [
-                        {
-                          source: "gtin",
-                          kind: "gtin_14",
-                          externalId:
-                            resultDetail === "summary"
-                              ? "02900000000018"
-                              : "02900000000025",
-                        },
-                      ],
-                    }),
+                  : entity === "plant"
+                    ? { name }
+                    : makeProductInput({
+                        name,
+                        externalIds: [
+                          {
+                            source: "gtin",
+                            kind: "gtin_14",
+                            externalId:
+                              resultDetail === "summary"
+                                ? "02900000000018"
+                                : "02900000000025",
+                          },
+                        ],
+                      }),
             },
           },
           kernelRequestContext(context),
@@ -473,5 +481,85 @@ describe("mutation response demand", () => {
           summaries.get(`${entity}:${action}:full`),
         );
     }
+  });
+
+  it("keeps Cookbook identity and title-conflict checks in full and projected updates", async () => {
+    const context = entityKernelContextSchema.parse(
+      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    );
+    const importBook = (name: string) =>
+      upsertCookbook(
+        ctx.db,
+        {
+          name,
+          sourceLabel: `${name}.epub`,
+          rawJson: makeCookbookExtraction([], { title: name }),
+        },
+        ctx.actor,
+      );
+    const takenTitle = "Synthetic occupied cookbook title";
+    await importBook(takenTitle);
+    const book = await importBook("Synthetic cookbook to edit");
+    const server = createMcpServer();
+
+    const updateFull = (name: string) =>
+      callMcpTool(
+        server,
+        "entity",
+        {
+          action: "update",
+          input: {
+            entity: "cookbook",
+            id: book.output.id,
+            data: { name },
+            resultDetail: "full",
+          },
+        },
+        kernelRequestContext(context),
+        { entityKernel: context },
+      );
+    const updateProjected = (name: string) =>
+      executeEntityMutationRead(
+        context,
+        {
+          action: "update",
+          entity: "cookbook",
+          id: book.output.id,
+          data: { name },
+        },
+        ["id"],
+      );
+
+    const fullTitle = "Synthetic full cookbook title";
+    const updated = await updateFull(fullTitle);
+    requireMutationSuccess(updated);
+    expect(
+      generatedMcpEntityMutationUpdateResultSchema.parse(
+        updated.structuredContent,
+      ).item,
+    ).toMatchObject({ id: book.output.id, name: fullTitle });
+    const rejected = await updateFull(takenTitle);
+    expect(rejected.isError).toBe(true);
+    expect(JSON.stringify(rejected)).toContain("is already used by");
+
+    expect(
+      (await updateProjected("Synthetic projected cookbook title")).item,
+    ).toEqual({ id: book.output.id });
+    await expect(updateProjected(takenTitle)).rejects.toThrow(
+      "is already used by",
+    );
+    expect(
+      await getDb(ctx.db)
+        .select({ edits: count() })
+        .from(auditLog)
+        .where(
+          and(
+            eq(auditLog.entityKind, "cookbook"),
+            eq(auditLog.entityId, book.entityId),
+            eq(auditLog.action, "update"),
+            isNull(auditLog.provenance),
+          ),
+        ),
+    ).toEqual([{ edits: 2 }]);
   });
 });

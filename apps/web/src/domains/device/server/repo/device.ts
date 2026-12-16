@@ -5,7 +5,6 @@ import type {
 } from "@cubby/schemas/device";
 import { type DeviceCreateInput } from "@cubby/schemas/entities/device";
 import { deviceRawOut as rawDeviceOut } from "@cubby/schemas/entity-contracts/device";
-import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import {
   type DeviceId,
   type DeviceShortcode,
@@ -36,6 +35,9 @@ import {
   defineMutationWriter,
   type MutationReceipt,
   defineRepository,
+  mergeInputFor,
+  mergeWithReadback,
+  writerResult,
 } from "~/server/entity-kernel/repo/repository";
 import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
 import {
@@ -149,7 +151,6 @@ const deviceCrud = createEntityCrud({
       ReturnType<typeof ENTITY_STORED_WRITES.device.update>
     >["data"],
   ) => buildPartialUpdateValues(data),
-  auditUpdateFields: [...entityFieldModels.device.audit],
 });
 
 export const readDeviceById = deviceCrud.getByID;
@@ -209,7 +210,7 @@ export const updateDevice = deviceCrud.updateWriter(
     await invalidateCompanionDevicesAfterCommit(args[0]);
     return prepared;
   },
-  (output, entityId) => ({ output, entityId }),
+  writerResult,
 );
 
 export async function mergeDevices(
@@ -310,10 +311,7 @@ export async function setAllDeviceInstallsPaused(
   };
 }
 
-const mergeInput = z.object({
-  keepId: deviceSchemaBindings.id,
-  mergeIds: z.array(deviceSchemaBindings.id).min(1),
-});
+const mergeInput = mergeInputFor(deviceSchemaBindings.id);
 
 const deviceMergeSummary = z.object({
   deletedIds: z.array(deviceSchemaBindings.id),
@@ -341,19 +339,10 @@ export const deviceRepository = defineRepository("device", {
     }),
     item: (output) => output.device,
     summary: (output) => output.mergeSummary,
-    execute: async (ctx, input) => {
-      const { mergeSummary } = await mergeDevices(
-        ctx.db,
-        input,
-        ctx.actorContext,
-      );
-      const survivor = await readDevice(ctx.db, input.keepId);
-      if (!survivor) throw new Error("Merged Device keeper disappeared");
-      return {
-        output: { device: survivor, mergeSummary },
-        entityId: null,
-        detachedImageKeys: [],
-      };
-    },
+    execute: mergeWithReadback(
+      mergeDevices,
+      readDevice,
+      (device, mergeSummary) => ({ device, mergeSummary }),
+    ),
   },
 });

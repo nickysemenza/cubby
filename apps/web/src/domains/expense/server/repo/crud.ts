@@ -1,6 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { type ExpenseUpdateInput } from "@cubby/schemas/entities/expense";
-import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import {
   EXPENSE_DATE_REQUIRED_MESSAGE,
   hasValidExpenseDate,
@@ -172,7 +171,6 @@ const expenseCrud = createEntityCrud({
   scaffold: expenseScaffold,
   output: rawExpenseOut,
   toUpdate: expenseUpdateValues,
-  auditUpdateFields: [...entityFieldModels.expense.audit],
 });
 
 /** One live Expense by internal id; throws when absent. */

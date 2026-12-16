@@ -1631,56 +1631,36 @@ Rules:
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r
-          .field("spendingCategoryId")
-          .named("spendingCategory", "Category override"),
-        "spendingCategory.expenses",
-      ),
-      r.declare(
-        r.field("purchaseId").named("purchase", "Purchase"),
-        "purchase.expenses",
-      ),
-      // The Emails behind this line's Purchase (#2264).
-      r.declare(
-        r
-          .derived("email", "many", "expenseId", [
-            "ImportSourceOrder",
-            "Decision",
-            "OrderMailEvent",
-          ])
-          .named("emails", "Emails"),
-        "email.expenses",
-      ),
-      r.declare(
-        r.field("projectId").named("project", "Project"),
-        "project.expenses",
-      ),
-      r.declare(
-        r.field("productId").named("product", "Product"),
-        "product.expenses",
-      ),
-      r.declare(
-        r
-          .path("financialTransaction", "many", [
-            { edge: "Expense.purchaseId", direction: "outgoing" },
-            {
-              edge: "FinancialTransactionAllocation.purchaseId",
-              direction: "incoming",
-            },
-            {
-              edge: "FinancialTransactionAllocation.transactionId",
-              direction: "outgoing",
-            },
-          ])
-          .named("transactions", "Purchase transactions", {
-            view: { columnGroup: "Evidence", order: "newest" },
-          }),
-        "financialTransaction.expenses",
-      ),
-    ],
-  }),
+  (r) => [
+    r
+      .field("spendingCategoryId")
+      .named("spendingCategory", "Category override"),
+    r.field("purchaseId").named("purchase", "Purchase"),
+    // The Emails behind this line's Purchase (#2264).
+    r
+      .derived("email", "many", "expenseId", [
+        "ImportSourceOrder",
+        "Decision",
+        "OrderMailEvent",
+      ])
+      .named("emails", "Emails"),
+    r.field("projectId").named("project", "Project"),
+    r.field("productId").named("product", "Product"),
+    r
+      .path("financialTransaction", "many", [
+        { edge: "Expense.purchaseId", direction: "outgoing" },
+        {
+          edge: "FinancialTransactionAllocation.purchaseId",
+          direction: "incoming",
+        },
+        {
+          edge: "FinancialTransactionAllocation.transactionId",
+          direction: "outgoing",
+        },
+      ])
+      .named("transactions", "Purchase transactions", {
+        view: { columnGroup: "Evidence", order: "newest" },
+      }),
+  ],
   readSchemas,
 );

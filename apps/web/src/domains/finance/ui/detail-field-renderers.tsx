@@ -51,6 +51,7 @@ export const financialTransactionDetailFields = {
   // allocation set rather than the single derived mirror — which is NULL
   // precisely when the answer is interesting.
   "financial-transaction-allocations": (transaction) => ({
+    fullWidth: true,
     label: transaction.allocations.length > 1 ? "Settles" : "Purchase",
     value:
       transaction.allocations.length === 0 ? (
@@ -63,8 +64,8 @@ export const financialTransactionDetailFields = {
             <FinancialBookingCorrectionReview transaction={transaction} />
           </Suspense>
           {transaction.allocations.map((allocation) => (
-            <Row key={allocation.purchaseId} justify="between" gap="sm">
-              <Row align="center" gap="tight">
+            <Row key={allocation.purchaseId} justify="between" gap="sm" wrap>
+              <Row align="center" gap="tight" className="max-w-full min-w-0">
                 <EntityRefLink entity="purchase" id={allocation.purchaseId} />
                 <EntityFilterLink
                   to="/financial-transactions"

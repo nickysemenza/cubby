@@ -4,7 +4,6 @@ import {
   type FinancialAccountUpdateData,
 } from "@cubby/schemas/entities/financialAccount";
 import { financialAccountRawOut as rawFinancialAccountOut } from "@cubby/schemas/entity-contracts/financialAccount";
-import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import type { FieldResolutions } from "@cubby/schemas/field-resolution";
 import {
   financialAccountIdentity,
@@ -248,7 +247,6 @@ const financialAccountCrud = createEntityCrud({
   output: rawFinancialAccountOut,
   toUpdate: (data: Partial<typeof financialAccount.$inferInsert>) =>
     buildPartialUpdateValues(data),
-  auditUpdateFields: [...entityFieldModels.financialAccount.audit],
 });
 
 const getFinancialAccountByID = financialAccountCrud.getByID;

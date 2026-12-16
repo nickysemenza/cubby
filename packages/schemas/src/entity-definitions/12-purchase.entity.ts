@@ -2191,159 +2191,123 @@ export const { definition, readSchemas } = defineEntityModel({
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r
-          .field("purchaserOverrideId")
-          .named("purchaser-override", "Purchaser override", {
-            inverseOmit:
-              "LedgerParty.purchases lists the effective purchaser, which every override already decides.",
-          }),
-        "ledgerParty.purchase.purchaser-override",
-      ),
-      // Accepted import sources, reviewed links and live suggestions (ADR 0011).
-      r.declare(
-        r
-          .derived("email", "many", "purchaseId", [
-            "ImportSourceOrder",
-            "Decision",
-            "OrderMailEvent",
-          ])
-          .named("emails", "Emails", {
-            sources: [
-              r
-                .query("purchaseEmails", "many")
-                .source("accepted", "Accepted Email evidence"),
-            ],
-          }),
-        "email.purchase.emails",
-      ),
-      r.declare(
-        r
-          .field("spendingCategoryId")
-          .named("spendingCategory", "Spending category"),
-        "spendingCategory.purchases",
-      ),
-      r.declare(
-        r.field("vendorId").named("vendor", "Vendor"),
-        "vendor.purchases",
-      ),
-      r.declare(
-        r.field("vendorAccountId").named("vendor-account", "Vendor account"),
-        "vendorAccount.purchases",
-      ),
-      r.declare(r.images(), "image.purchase.images"),
-      r.declare(
-        r
-          .path("financialTransaction", "many", [
-            {
-              edge: "FinancialTransactionAllocation.purchaseId",
-              direction: "incoming",
-            },
-            {
-              edge: "FinancialTransactionAllocation.transactionId",
-              direction: "outgoing",
-            },
-          ])
-          .named("financial-transactions", "Financial transactions", {
-            view: {
-              key: "transactions",
-              columnGroup: "Settlement",
-              order: "newest",
-              defaultVisible: true,
-            },
-          }),
-        "financialTransaction.purchase",
-      ),
-      r.declare(
-        r
-          .path("expense", "many", [
-            { edge: "Expense.purchaseId", direction: "incoming" },
-          ])
-          .named("expenses", "Expenses", {
-            view: {
-              columnGroup: "Booking",
-              order: "newest",
-              defaultVisible: true,
-            },
-          }),
-        "expense.purchase",
-      ),
-      r.declare(
-        r
-          .path("product", "many", [
-            { edge: "Expense.purchaseId", direction: "incoming" },
-            { edge: "Expense.productId", direction: "outgoing" },
-          ])
-          .named("products", "Products", {
-            view: { columnGroup: "Booking" },
-            sourceKey: "expense",
-            sources: [
-              r
-                .link("purchaseProduct", "outgoing")
-                .source("explicit", "Explicit product link"),
-            ],
-            mutation: {
-              source: "explicit",
-              itemSchema: {
-                module: "@cubby/schemas/common",
-                export: "entityRelationReferenceItemSchema",
-              },
-              rowSchema: {
-                module: "@cubby/schemas/purchase",
-                export: "purchaseProductOut",
-              },
-              adapter: {
-                module: "~/domains/purchase/server/repo/purchase-products",
-                export: "purchaseProductsRelationAdapter",
-              },
-              audiences: ["browser", "mcp"],
-            },
-          }),
-        "product.purchases",
-      ),
-      r.declare(
-        r
-          .link("purchasePaymentAccount", "outgoing")
-          .named("paymentAccounts", "Payment accounts", {
-            sourceKey: "explicit",
-            mutation: {
-              source: "explicit",
-              itemSchema: {
-                module: "@cubby/schemas/common",
-                export: "entityRelationReferenceItemSchema",
-              },
-              rowSchema: {
-                module: "@cubby/schemas/purchase",
-                export: "purchasePaymentAccountOut",
-              },
-              adapter: {
-                module:
-                  "~/domains/purchase/server/repo/purchase-payment-accounts",
-                export: "purchasePaymentAccountsRelationAdapter",
-              },
-              audiences: ["browser", "mcp"],
-            },
-          }),
-        "financialAccount.purchase.paymentAccounts",
-      ),
-      r.declare(
-        r.field("defaultProjectId").named("defaultProject", "Default project"),
-        "project.defaultPurchases",
-      ),
-      r.declare(
-        r
-          .path("project", "many", [
-            { edge: "Expense.purchaseId", direction: "incoming" },
-            { edge: "Expense.projectId", direction: "outgoing" },
-          ])
-          .named("projects", "Projects", {
-            view: { columnGroup: "Booking" },
-          }),
-        "project.purchases",
-      ),
-    ],
-  }),
+  (r) => [
+    r
+      .field("purchaserOverrideId")
+      .named("purchaser-override", "Purchaser override", {
+        inverseOmit:
+          "LedgerParty.purchases lists the effective purchaser, which every override already decides.",
+      }),
+    // Accepted import sources, reviewed links and live suggestions (ADR 0011).
+    r
+      .derived("email", "many", "purchaseId", [
+        "ImportSourceOrder",
+        "Decision",
+        "OrderMailEvent",
+      ])
+      .named("emails", "Emails", {
+        sources: [
+          r
+            .query("purchaseEmails", "many")
+            .source("accepted", "Accepted Email evidence"),
+        ],
+      }),
+    r
+      .field("spendingCategoryId")
+      .named("spendingCategory", "Spending category"),
+    r.field("vendorId").named("vendor", "Vendor"),
+    r.field("vendorAccountId").named("vendor-account", "Vendor account"),
+    r.images(),
+    r
+      .path("financialTransaction", "many", [
+        {
+          edge: "FinancialTransactionAllocation.purchaseId",
+          direction: "incoming",
+        },
+        {
+          edge: "FinancialTransactionAllocation.transactionId",
+          direction: "outgoing",
+        },
+      ])
+      .named("financial-transactions", "Financial transactions", {
+        view: {
+          key: "transactions",
+          columnGroup: "Settlement",
+          order: "newest",
+          defaultVisible: true,
+        },
+      }),
+    r
+      .path("expense", "many", [
+        { edge: "Expense.purchaseId", direction: "incoming" },
+      ])
+      .named("expenses", "Expenses", {
+        view: {
+          columnGroup: "Booking",
+          order: "newest",
+          defaultVisible: true,
+        },
+      }),
+    r
+      .path("product", "many", [
+        { edge: "Expense.purchaseId", direction: "incoming" },
+        { edge: "Expense.productId", direction: "outgoing" },
+      ])
+      .named("products", "Products", {
+        view: { columnGroup: "Booking" },
+        sourceKey: "expense",
+        sources: [
+          r
+            .link("purchaseProduct", "outgoing")
+            .source("explicit", "Explicit product link"),
+        ],
+        mutation: {
+          source: "explicit",
+          itemSchema: {
+            module: "@cubby/schemas/common",
+            export: "entityRelationReferenceItemSchema",
+          },
+          rowSchema: {
+            module: "@cubby/schemas/purchase",
+            export: "purchaseProductOut",
+          },
+          adapter: {
+            module: "~/domains/purchase/server/repo/purchase-products",
+            export: "purchaseProductsRelationAdapter",
+          },
+          audiences: ["browser", "mcp"],
+        },
+      }),
+    r
+      .link("purchasePaymentAccount", "outgoing")
+      .named("paymentAccounts", "Payment accounts", {
+        sourceKey: "explicit",
+        mutation: {
+          source: "explicit",
+          itemSchema: {
+            module: "@cubby/schemas/common",
+            export: "entityRelationReferenceItemSchema",
+          },
+          rowSchema: {
+            module: "@cubby/schemas/purchase",
+            export: "purchasePaymentAccountOut",
+          },
+          adapter: {
+            module: "~/domains/purchase/server/repo/purchase-payment-accounts",
+            export: "purchasePaymentAccountsRelationAdapter",
+          },
+          audiences: ["browser", "mcp"],
+        },
+      }),
+    r.field("defaultProjectId").named("defaultProject", "Default project"),
+    r
+      .path("project", "many", [
+        { edge: "Expense.purchaseId", direction: "incoming" },
+        { edge: "Expense.projectId", direction: "outgoing" },
+      ])
+      .named("projects", "Projects", {
+        view: { columnGroup: "Booking" },
+      }),
+  ],
   readSchemas,
 );

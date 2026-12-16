@@ -1446,132 +1446,80 @@ export const { definition, readSchemas } = defineEntityModel({
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r.field("eventId").named("event", "Source event"),
-        "sourceTransactionRecord.event-observations",
-      ),
-      r.declare(
-        r
-          .field("physicalImportId")
-          .named("physicalImport", "Original physical collection", {
-            inverseOmit:
-              "A collection reaches statement records through its received records and first-import relations.",
-          }),
-        "transactionImport.sourceTransactionRecord.physicalImport",
-      ),
-      r.declare(
-        r
-          .field("currentObservationId")
-          .named("currentObservation", "Current observation", {
-            inverseOmit:
-              "An observation reaches its event anchor via the event relationship.",
-          }),
-        "sourceTransactionRecord.sourceTransactionRecord.currentObservation",
-      ),
-      r.declare(
-        r.field("accountId").named("eventAccount", "Resolved account", {
-          inverseOmit:
-            "Financial accounts reach statement observations via the account relationship.",
-        }),
-        "financialAccount.sourceTransactionRecord.eventAccount",
-      ),
-      r.declare(
-        r
-          .field("supersededByEventId")
-          .named("replacementEvent", "Replacement event", {
-            inverseOmit:
-              "Superseded records are reached via the predecessors relationship.",
-          }),
-        "sourceTransactionRecord.sourceTransactionRecord.replacementEvent",
-      ),
-      r.declare(
-        r
-          .field("replacementObservationId")
-          .named("replacementObservation", "Reviewed replacement observation", {
-            inverseOmit:
-              "The source observation reaches its event anchor; replacement evidence is read on that anchor.",
-          }),
-        "sourceTransactionRecord.sourceTransactionRecord.replacementObservation",
-      ),
-      r.declare(
-        r
-          .field("withdrawalImportId")
-          .named("eventWithdrawalProof", "Event withdrawal proof", {
-            inverseOmit:
-              "A collection reaches statement records through its original physical relation and observation memberships.",
-          }),
-        "transactionImport.sourceTransactionRecord.eventWithdrawalProof",
-      ),
-      r.declare(
-        r
-          .field("acceptedTransactionId")
-          .named("acceptedTransaction", "Accepted transaction", {
-            inverseOmit:
-              "Financial transactions reach accepted statement records via sourceRecords.",
-          }),
-        "financialTransaction.sourceTransactionRecord.acceptedTransaction",
-      ),
-      r.declare(
-        r.query("sourceObservationAccount", "one").named("account", "Account"),
-        "financialAccount.sourceTransactionRecord.account",
-      ),
-      r.declare(
-        r.field("batchId").named("firstImport", "First import"),
-        "transactionImport.firstRecords",
-      ),
-      r.declare(
-        r
-          .query("sourceObservationWithdrawal", "one")
-          .named("withdrawalProof", "Withdrawal proof"),
-        "transactionImport.sourceTransactionRecord.withdrawalProof",
-      ),
-      r.declare(
-        r
-          .query("sourceObservationSuccessor", "one")
-          .named("supersededByRecord", "Superseded by"),
-        "sourceTransactionRecord.sourceTransactionRecord.supersededByRecord",
-      ),
-      r.declare(
-        r
-          .query("sourceObservationSuccessor", "many", true)
-          .named("predecessors", "Superseded records"),
-        "sourceTransactionRecord.sourceTransactionRecord.predecessors",
-      ),
-      r.declare(
-        r
-          .path("transactionImport", "many", [
-            {
-              edge: "TransactionImportRecord.statementRowId",
-              direction: "incoming",
-            },
-            { edge: "TransactionImportRecord.importId", direction: "outgoing" },
-          ])
-          .named("imports", "Imports"),
-        "transactionImport.records",
-      ),
-      r.declare(
-        r
-          .derived(
-            "financialTransaction",
-            "many",
-            "sourceTransactionRecordId",
-            [
-              "SourceTransactionRecord.eventId",
-              "SourceTransactionRecord.acceptedTransactionId",
-            ],
-          )
-          .named("transactions", "Transactions", {
-            sources: [
-              r
-                .query("transactionSourceRecords", "many", true)
-                .source("accepted", "Accepted settlement"),
-            ],
-          }),
-        "financialTransaction.sourceRecords",
-      ),
-    ],
-  }),
+  (r) => [
+    r.field("eventId").named("event", "Source event"),
+    r
+      .field("physicalImportId")
+      .named("physicalImport", "Original physical collection", {
+        inverseOmit:
+          "A collection reaches statement records through its received records and first-import relations.",
+      }),
+    r
+      .field("currentObservationId")
+      .named("currentObservation", "Current observation", {
+        inverseOmit:
+          "An observation reaches its event anchor via the event relationship.",
+      }),
+    r.field("accountId").named("eventAccount", "Resolved account", {
+      inverseOmit:
+        "Financial accounts reach statement observations via the account relationship.",
+    }),
+    r
+      .field("supersededByEventId")
+      .named("replacementEvent", "Replacement event", {
+        inverseOmit:
+          "Superseded records are reached via the predecessors relationship.",
+      }),
+    r
+      .field("replacementObservationId")
+      .named("replacementObservation", "Reviewed replacement observation", {
+        inverseOmit:
+          "The source observation reaches its event anchor; replacement evidence is read on that anchor.",
+      }),
+    r
+      .field("withdrawalImportId")
+      .named("eventWithdrawalProof", "Event withdrawal proof", {
+        inverseOmit:
+          "A collection reaches statement records through its original physical relation and observation memberships.",
+      }),
+    r
+      .field("acceptedTransactionId")
+      .named("acceptedTransaction", "Accepted transaction", {
+        inverseOmit:
+          "Financial transactions reach accepted statement records via sourceRecords.",
+      }),
+    r.query("sourceObservationAccount", "one").named("account", "Account"),
+    r.field("batchId").named("firstImport", "First import"),
+    r
+      .query("sourceObservationWithdrawal", "one")
+      .named("withdrawalProof", "Withdrawal proof"),
+    r
+      .query("sourceObservationSuccessor", "one")
+      .named("supersededByRecord", "Superseded by"),
+    r
+      .query("sourceObservationSuccessor", "many", true)
+      .named("predecessors", "Superseded records"),
+    r
+      .path("transactionImport", "many", [
+        {
+          edge: "TransactionImportRecord.statementRowId",
+          direction: "incoming",
+        },
+        { edge: "TransactionImportRecord.importId", direction: "outgoing" },
+      ])
+      .named("imports", "Imports"),
+    r
+      .derived("financialTransaction", "many", "sourceTransactionRecordId", [
+        "SourceTransactionRecord.eventId",
+        "SourceTransactionRecord.acceptedTransactionId",
+      ])
+      .named("transactions", "Transactions", {
+        sources: [
+          r
+            .query("transactionSourceRecords", "many", true)
+            .source("accepted", "Accepted settlement"),
+        ],
+      }),
+  ],
   readSchemas,
 );

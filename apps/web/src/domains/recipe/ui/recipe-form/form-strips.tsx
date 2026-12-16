@@ -66,7 +66,8 @@ export const EditorTally: FC<{ control: Control<RecipeFormValues> }> = ({
       className="min-w-0 text-xs font-medium text-muted-foreground"
     >
       <span className="truncate tabular-nums">
-        {ingredients} ingredients · {steps} steps
+        {ingredients} {ingredients === 1 ? "ingredient" : "ingredients"} ·{" "}
+        {steps} {steps === 1 ? "step" : "steps"}
       </span>
       {isDirty && <Badge variant="destructive">Unsaved</Badge>}
     </Row>

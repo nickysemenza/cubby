@@ -733,21 +733,13 @@ const { definition, readSchemas } = defineEntityModel({
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r
-          .query("imageLeaseDevice", "one")
-          .named("lease-device", "Current lease device"),
-        "device.imageJob.lease-device",
-      ),
-      r.declare(r.field("imageId").named("image", "Image"), "image.image-jobs"),
-      r.declare(
-        r.field("runId").named("run", "Requesting Run"),
-        "run.image-jobs",
-      ),
-    ],
-  }),
+  (r) => [
+    r
+      .query("imageLeaseDevice", "one")
+      .named("lease-device", "Current lease device"),
+    r.field("imageId").named("image", "Image"),
+    r.field("runId").named("run", "Requesting Run"),
+  ],
   readSchemas,
 );
 

@@ -1012,35 +1012,21 @@ Rules:
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r
-          .field("spendingCategoryId")
-          .named("spendingCategory", "Mapped spending category"),
-        "spendingCategory.product-categories",
-      ),
-      r.declare(
-        r.field("parentId").named("parent", "Parent category"),
-        "productCategory.children",
-      ),
-      r.declare(
-        r
-          .path("product", "many", [
-            { edge: "Product.categoryId", direction: "incoming" },
-          ])
-          .named("products", "Products", { view: { defaultVisible: true } }),
-        "product.category",
-      ),
-      r.declare(
-        r
-          .path("productCategory", "many", [
-            { edge: "ProductCategory.parentId", direction: "incoming" },
-          ])
-          .named("children", "Subcategories"),
-        "productCategory.parent",
-      ),
-    ],
-  }),
+  (r) => [
+    r
+      .field("spendingCategoryId")
+      .named("spendingCategory", "Mapped spending category"),
+    r.field("parentId").named("parent", "Parent category"),
+    r
+      .path("product", "many", [
+        { edge: "Product.categoryId", direction: "incoming" },
+      ])
+      .named("products", "Products", { view: { defaultVisible: true } }),
+    r
+      .path("productCategory", "many", [
+        { edge: "ProductCategory.parentId", direction: "incoming" },
+      ])
+      .named("children", "Subcategories"),
+  ],
   readSchemas,
 );

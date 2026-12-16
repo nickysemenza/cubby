@@ -822,73 +822,53 @@ const { definition, readSchemas } = defineEntityModel({
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r
-          .field("primaryCardholderId")
-          .named("primary-cardholder", "Primary cardholder"),
-        "ledgerParty.accounts",
-      ),
-      r.declare(
-        r.field("providerVendorId").named("provider-vendor", "Provider"),
-        "vendor.accounts",
-      ),
-      r.declare(
-        r.field("ledgerPartyId").named("ledger-party", "Ledger party"),
-        "ledgerParty.financial-accounts",
-      ),
-      r.declare(
-        r
-          .path("financialTransaction", "many", [
-            { edge: "FinancialTransaction.accountId", direction: "incoming" },
-          ])
-          .named("transactions", "Transactions", {
-            view: {
-              columnGroup: "Activity",
-              order: "newest",
-              defaultVisible: true,
-            },
-          }),
-        "financialTransaction.account",
-      ),
-      r.declare(
-        r
-          .path("purchase", "many", [
-            { edge: "FinancialTransaction.accountId", direction: "incoming" },
-            {
-              edge: "FinancialTransactionAllocation.transactionId",
-              direction: "incoming",
-            },
-            {
-              edge: "FinancialTransactionAllocation.purchaseId",
-              direction: "outgoing",
-            },
-          ])
-          .named("purchases", "Purchases", {
-            view: { columnGroup: "Activity", order: "newest" },
-          }),
-        "purchase.financialAccount.purchases",
-      ),
-      r.declare(
-        r
-          .path("vendor", "many", [
-            { edge: "FinancialTransaction.accountId", direction: "incoming" },
-            {
-              edge: "FinancialTransactionAllocation.transactionId",
-              direction: "incoming",
-            },
-            {
-              edge: "FinancialTransactionAllocation.purchaseId",
-              direction: "outgoing",
-            },
-            { edge: "Purchase.vendorId", direction: "outgoing" },
-          ])
-          .named("vendors", "Vendors", { view: { columnGroup: "Activity" } }),
-        "vendor.financialAccount.vendors",
-      ),
-    ],
-  }),
+  (r) => [
+    r
+      .field("primaryCardholderId")
+      .named("primary-cardholder", "Primary cardholder"),
+    r.field("providerVendorId").named("provider-vendor", "Provider"),
+    r.field("ledgerPartyId").named("ledger-party", "Ledger party"),
+    r
+      .path("financialTransaction", "many", [
+        { edge: "FinancialTransaction.accountId", direction: "incoming" },
+      ])
+      .named("transactions", "Transactions", {
+        view: {
+          columnGroup: "Activity",
+          order: "newest",
+          defaultVisible: true,
+        },
+      }),
+    r
+      .path("purchase", "many", [
+        { edge: "FinancialTransaction.accountId", direction: "incoming" },
+        {
+          edge: "FinancialTransactionAllocation.transactionId",
+          direction: "incoming",
+        },
+        {
+          edge: "FinancialTransactionAllocation.purchaseId",
+          direction: "outgoing",
+        },
+      ])
+      .named("purchases", "Purchases", {
+        view: { columnGroup: "Activity", order: "newest" },
+      }),
+    r
+      .path("vendor", "many", [
+        { edge: "FinancialTransaction.accountId", direction: "incoming" },
+        {
+          edge: "FinancialTransactionAllocation.transactionId",
+          direction: "incoming",
+        },
+        {
+          edge: "FinancialTransactionAllocation.purchaseId",
+          direction: "outgoing",
+        },
+        { edge: "Purchase.vendorId", direction: "outgoing" },
+      ])
+      .named("vendors", "Vendors", { view: { columnGroup: "Activity" } }),
+  ],
   readSchemas,
 );
 

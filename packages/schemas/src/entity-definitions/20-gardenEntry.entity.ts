@@ -130,6 +130,7 @@ export const { definition, readSchemas } = defineEntityModel({
     fields: [
       {
         key: "locationId",
+        navigation: true,
         column: true,
         kind: "identifier",
         reference: { entity: "location" },
@@ -284,7 +285,6 @@ export const { definition, readSchemas } = defineEntityModel({
   storage: {
     indexes: [{ on: ["observedOn"] }],
     relations: {
-      location: "locationId",
       images: { many: "entityAttachment" },
     },
   },
@@ -482,20 +482,9 @@ export const { definition, readSchemas } = defineEntityModel({
 
 export default defineEntity(
   definition,
-  (r) => ({
-    edges: [
-      r.declare(
-        r.field("locationId").named("location", "Location"),
-        "location.garden-entries",
-      ),
-      r.declare(
-        r
-          .link("gardenEntryPlanting", "outgoing")
-          .named("plantings", "Plantings"),
-        "planting.entries",
-      ),
-      r.declare(r.images(), "image.gardenEntry.images"),
-    ],
-  }),
+  (r) => [
+    r.link("gardenEntryPlanting", "outgoing").named("plantings", "Plantings"),
+    r.images(),
+  ],
   readSchemas,
 );
