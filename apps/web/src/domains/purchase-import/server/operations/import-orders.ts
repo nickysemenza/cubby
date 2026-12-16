@@ -192,6 +192,7 @@ import {
   readPurchaserProof,
   runVendorAccountFor,
 } from "../repo/purchaser-evidence";
+import { importUndoReceipt } from "../repo/undo-import";
 import { mailJudgmentEvidence } from "../service/mail-source-judgment";
 import { attachOrderLineThumbnails } from "./line-thumbnails";
 import {
@@ -3057,6 +3058,7 @@ async function commitInRun(
           ...result,
           requiresReview,
           auditIds,
+          ...(memberImport ? await importUndoReceipt(database, result) : {}),
           scopeGapCounts: [...scopeGapCounts],
         });
         await getDb(database)

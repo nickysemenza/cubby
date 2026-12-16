@@ -21,6 +21,7 @@ import { Description } from "~/ui/primitives/description";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { ImportUndo } from "./import-undo";
 import { MatchStatementButton } from "./match-statement";
 
 type FinancialPurchase = Pick<ListRowOf<"purchase">, "id" | "fields">;
@@ -112,6 +113,9 @@ function FinancialSettlement({
         onEditTransaction={onEditTransaction}
       />
       <MatchStatementButton purchaseId={purchase.id} />
+      {settlement.transactionCount === 0 && (
+        <ImportUndo key={purchase.id} id={purchase.id} />
+      )}
     </Stack>
   );
 }

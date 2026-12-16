@@ -10,6 +10,10 @@ import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { and, eq, isNull } from "drizzle-orm";
 import type { z } from "zod";
 
+import {
+  previewImportUndo,
+  undoImport,
+} from "~/domains/purchase-import/server/repo/undo-import";
 import { runContract } from "~/domains/run/run.contract";
 import {
   findActivePurchaseAgentGrant,
@@ -283,6 +287,20 @@ export const runHandlers = implementOperationDomain(runContract, {
       readExternalGateForRun(context.db, run),
     );
   },
+  importUndoPreview: async (context, { purchaseId }) =>
+    previewImportUndo(
+      context.db,
+      context.actorContext,
+      (await memberParty(context)).id,
+      purchaseId,
+    ),
+  undoPrepared: async (context, input) =>
+    undoImport(
+      context.db,
+      context.actorContext,
+      (await memberParty(context)).id,
+      input,
+    ),
   commitPrepared: async (context, { runId, operationId, ...input }) => {
     await memberParty(context);
     return commitPreparedRunImport(context, {

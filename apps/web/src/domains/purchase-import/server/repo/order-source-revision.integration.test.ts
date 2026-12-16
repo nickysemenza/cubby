@@ -2,15 +2,14 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { eq } from "drizzle-orm";
 import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
-import { deletePurchases } from "~/domains/purchase/server/repo/purchase";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -19,12 +18,14 @@ import {
   financialTransactionAllocation,
   purchase,
   sourceOrderObservation,
+  orderMailEvent,
 } from "~/server/db/schema";
 
 import {
   memberImport,
   retainedMailFixture,
 } from "../operations/order-import.fixtures";
+import { previewImportUndo, undoImport } from "./undo-import";
 
 // Merchant cancellations and bank-proven revisions converge through the
 // ordinary member import in either arrival order and on replay.
@@ -188,7 +189,7 @@ describe("order source retraction and revision", () => {
           { actor: ctx.actor },
         );
     };
-    return { mail, state, charge, converge };
+    return { mail, state, charge, converge, party };
   }
   // Ids differ between worlds; the booked money must not.
   const booked = (
@@ -375,25 +376,92 @@ describe("order source retraction and revision", () => {
     expect(await w.state()).toEqual(original);
   });
 
+  it.each(["payment", "member edit", "email link", "another source"] as const)(
+    "refuses undo when the preview predates %s",
+    async (change) => {
+      const w = await world(null);
+      const item = await w.mail("confirm", confirmation);
+      expect(item?.outcome).toBe("created");
+      const purchaseId = parseShortcodeFor("purchase", item!.purchaseId);
+      const preview = await previewImportUndo(
+        ctx.db,
+        ctx.actor,
+        w.party.id,
+        purchaseId,
+      );
+      expect(preview).not.toBeNull();
+      const state = await w.state();
+      if (change === "payment") {
+        await w.charge(40);
+      } else if (change === "member edit") {
+        await appendDecisionFixtures(ctx.db, ctx.actor, [
+          {
+            channel: "assignment",
+            kind: "set",
+            subject: `expense:${state.expenses[0]!.id}`,
+            field: "notes",
+            value: "Keep this line",
+          },
+        ]);
+      } else if (change === "email link") {
+        const checksum = await sha256Hex("separate");
+        const original = await retainedMailFixture(ctx.db, {
+          ledgerPartyId: w.party.id,
+          messageId: "separate",
+          checksum,
+        });
+        const [event] = await getDb(ctx.db)
+          .insert(orderMailEvent)
+          .values({
+            orderMailId: original.id,
+            event: "placed",
+            orderId: "SYNTHETIC-ORDER",
+            sourceKey: "synthetic-link-event",
+          })
+          .returning();
+        await publishEmailLinkDecision(ctx.db, {
+          eventId: event!.id,
+          purchaseId: state.purchases[0]!.id,
+          decision: "linked",
+          evidenceChecksum: checksum,
+          decidedByUserId: ctx.actor.userId,
+          proposedBy: null,
+        });
+      } else {
+        await w.mail("second", confirmation);
+      }
+      const before = await w.state();
+      expect(before.allocations).toHaveLength(change === "payment" ? 1 : 0);
+      await expect(
+        undoImport(ctx.db, ctx.actor, w.party.id, { ...preview!, purchaseId }),
+      ).rejects.toThrow("changed");
+      expect(await w.state()).toEqual(before);
+    },
+  );
+
   it("keeps a member-deleted Purchase deleted through replay and revision", async () => {
     const w = await world(35);
     await w.mail("confirm", confirmation);
-    const [booked] = (await w.state()).purchases;
-    await getDb(ctx.db)
-      .update(expense)
-      .set({ deletedAt: new Date() })
-      .where(eq(expense.purchaseId, booked!.id));
-    await deletePurchases(
+    const [recorded] = (await w.state()).purchases;
+    const purchaseId = parseShortcodeFor("purchase", recorded!.shortcode);
+    const preview = await previewImportUndo(
       ctx.db,
-      [parseShortcodeFor("purchase", booked!.shortcode)],
       ctx.actor,
+      w.party.id,
+      purchaseId,
     );
-    const deleted = await w.state();
+    expect(preview).toMatchObject({ lineCount: 2, totalMinor: "4000" });
+    const input = { ...preview!, purchaseId };
+    await undoImport(ctx.db, ctx.actor, w.party.id, input);
+    await expect(
+      undoImport(ctx.db, ctx.actor, w.party.id, input),
+    ).rejects.toThrow("changed");
+    const empty = { purchases: [], expenses: [], allocations: [] };
+    expect(booked(await w.state())).toEqual(empty);
     await w.mail("confirm", confirmation);
     await w.mail("revised", revision);
-    const after = await w.state();
-    expect(after.purchases.filter((row) => !row.deletedAt)).toEqual([]);
-    expect(after.expenses).toEqual(deleted.expenses);
+    await w.converge();
+    expect(booked(await w.state())).toEqual(empty);
   });
 
   const settled = {
