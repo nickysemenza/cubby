@@ -56,6 +56,10 @@ const runFieldFillJob = lazyJob(
   () => import("~/server/ai/fields/fill-job"),
   "runFieldFillJob",
 );
+const discoverNutritionRepairs = lazyJob(
+  () => import("~/server/domains/work/repo/nutrition-repair-discovery"),
+  "discoverNutritionRepairs",
+);
 const runRecordAnalysisJob = lazyJob(
   () => import("~/server/ai/fields/fill-job"),
   "runRecordAnalysisJob",
@@ -510,6 +514,7 @@ async function runScheduledJob(
           kind: "derived_catch_up",
         });
         await enqueueBackgroundJob({ version: 4, kind: "derived_drain" });
+        await discoverNutritionRepairs(db);
         break;
       }
       case "retention": {
