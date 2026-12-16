@@ -666,3 +666,5 @@ export const browserUndoDecisionInput = z.object({
   actionIds: z.array(z.string().trim().min(1).max(64)).max(25).optional(),
 });
 export type BrowserUndoDecisionInput = z.infer<typeof browserUndoDecisionInput>;
+
+export * from "./browser-evidence";

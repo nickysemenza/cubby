@@ -19,6 +19,13 @@ import {
   type BrowserRunStatusOut,
 } from "@cubby/schemas/browser-companion";
 
+import {
+  browserEvidenceRequest,
+  browserEvidenceResponse,
+  type BrowserEvidenceRequest,
+  type BrowserEvidenceResponse,
+} from "@cubby/schemas/browser-repair";
+
 /**
  * A local stand-in for Cubby's browser-companion endpoints. Every request body
  * is parsed with the server's own schema from
@@ -56,6 +63,9 @@ export type MockCubby = {
   clipAnswers: Partial<MockClipAnswer>[];
   calls: Call[];
   callsTo(path: string): Call[];
+  setEvidence(
+    handler: (request: BrowserEvidenceRequest) => BrowserEvidenceResponse,
+  ): void;
   uploads: Map<string, { contentType: string; bytes: number }>;
   config: MockConfig;
   setConfig(edit: (config: MockConfig) => void): void;
@@ -153,6 +163,9 @@ export async function startMockCubby(): Promise<MockCubby> {
     runCount: 0,
   };
   let origin = "";
+  let handleEvidence:
+    | ((request: BrowserEvidenceRequest) => BrowserEvidenceResponse)
+    | undefined;
   const etag = () =>
     `"cfg-${state.configVersion}-${createHash("sha256")
       .update(JSON.stringify(state.config))
@@ -421,7 +434,28 @@ export async function startMockCubby(): Promise<MockCubby> {
       );
     }
     if (path === "/api/capture/commands/next") {
-      return send(200, { command: null, pendingCount: 0 });
+      const manual = { command: null, pendingCount: 0 };
+      const evidence =
+        body && typeof body === "object" && "evidence" in body
+          ? body.evidence
+          : null;
+      if (!handleEvidence || !evidence) return send(200, manual);
+      const request = accept(path, browserEvidenceRequest, evidence, send);
+      if (!request) return;
+      const answer = handleEvidence(request);
+      return reply(path, browserEvidenceResponse, answer, (_status, result) =>
+        send(200, { ...manual, evidence: result }),
+      );
+    }
+    if (path === "/api/capture/evidence" && handleEvidence) {
+      const request = accept(path, browserEvidenceRequest, body, send);
+      if (!request) return;
+      return reply(
+        path,
+        browserEvidenceResponse,
+        handleEvidence(request),
+        send,
+      );
     }
     return send(404, { error: "not_found", message: "Not found." });
   };
@@ -564,6 +598,9 @@ export async function startMockCubby(): Promise<MockCubby> {
     },
     callsTo: (path: string) =>
       state.calls.filter((call) => call.path === "/api/capture/" + path),
+    setEvidence(handler) {
+      handleEvidence = handler;
+    },
     get uploads() {
       return state.uploads;
     },
