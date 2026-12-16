@@ -150,9 +150,7 @@ export interface EntityLifecycleContract {
   merge?: Record<string, OperationDisposition>;
 }
 
-export interface EntityRepositoryWriteResult<
-  E extends EntitySchemaBindingEntity,
-> {
+interface EntityRepositoryWriteResult<E extends EntitySchemaBindingEntity> {
   output: ListReadRow;
   /** Authored columns from RETURNING that later writer steps leave untouched. */
   savedColumns?: Readonly<Record<string, unknown>>;

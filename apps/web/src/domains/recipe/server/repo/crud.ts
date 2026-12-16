@@ -1766,21 +1766,6 @@ export const removeRecipeGrandchildren = async (
     );
 };
 
-/**
- * Soft-deletes the recipe graph in the caller's transaction when provided.
- * Returned R2 keys must not be dropped until that outer transaction commits.
- */
-export const deleteRecipes = (
-  dbOrTx: Database | DrizzleTransaction,
-  ids: RecipeId[],
-  actor: ActorContext,
-) =>
-  deleteByPolicy(dbOrTx, {
-    entity: "recipe",
-    ids,
-    actor,
-  });
-
 export const deleteRecipesByCookbookTx = async (
   tx: DrizzleTransaction,
   cookbookId: CookbookId,
@@ -1791,6 +1776,10 @@ export const deleteRecipesByCookbookTx = async (
     .from(recipe)
     .where(and(eq(recipe.cookbookId, cookbookId), notDeleted(recipe)));
   const ids = rows.map((r) => r.id);
-  const { detachedImageKeys } = await deleteRecipes(tx, ids, actor);
+  const { detachedImageKeys } = await deleteByPolicy(tx, {
+    entity: "recipe",
+    ids,
+    actor,
+  });
   return { recipeIds: ids, detachedImageKeys };
 };
