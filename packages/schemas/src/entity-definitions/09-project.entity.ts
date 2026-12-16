@@ -677,7 +677,8 @@ Rules:
 1. Match the primary subject of the project, not incidental tasks within it.
 2. Remodeling a room or structure is "renovation". Standalone home maintenance, repair, or replacement, such as replacing a ceiling light or furnace, is "household", even when the name mentions a room.
 3. Building or restoring furniture is "furniture", except shop fixtures such as workbenches, jigs, and tool storage, which are "workshop".
-4. Growing plants and caring for them is "garden". Permanent outdoor construction, including paving, retaining walls, and irrigation infrastructure, is "renovation".`,
+4. Growing plants and caring for them is "garden". Permanent outdoor construction, including paving, retaining walls, and irrigation infrastructure, is "renovation".
+5. Use "residence" for a period of living at one address. A move, furnishing project, or repair at that address keeps its own kind.`,
             ],
           },
         },
@@ -1458,6 +1459,7 @@ Rules:
           { value: "furniture", label: "Furniture" },
           { value: "workshop", label: "Workshop" },
           { value: "household", label: "Household" },
+          { value: "residence", label: "Residence" },
           { value: "renovation", label: "Renovation" },
           { value: "garden", label: "Garden" },
           { value: "trip", label: "Trip" },

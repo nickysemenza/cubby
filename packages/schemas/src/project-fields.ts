@@ -88,6 +88,7 @@ export const projectKindValues = [
   "furniture",
   "workshop",
   "household",
+  "residence",
   "renovation",
   "garden",
   "trip",

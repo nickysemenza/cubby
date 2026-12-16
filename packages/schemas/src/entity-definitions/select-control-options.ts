@@ -97,6 +97,8 @@ const project_kindDescriptions = {
     "Shop infrastructure, tooling, and workspace setup, including workbenches, jigs, and tool storage",
   household:
     "Standalone home maintenance, repair, or replacement, including ceiling lights and furnaces; general household projects not remodeling a room or structure",
+  residence:
+    "Living at one address for a period of time, including rent, deposits, and shared bills",
   renovation:
     "Remodeling a room or structure, including permanent outdoor construction, paving, retaining walls, and irrigation infrastructure; not standalone home maintenance, repair, or replacement",
   garden:
@@ -292,6 +294,7 @@ export const selectControlOptions = {
       furniture: "Furniture",
       workshop: "Workshop",
       household: "Household",
+      residence: "Residence",
       renovation: "Renovation",
       garden: "Garden",
       trip: "Trip",
