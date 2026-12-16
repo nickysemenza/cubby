@@ -13,6 +13,7 @@
 - Use bounded `rg`/reads, absolute paths, `git -C`, and `pnpm --dir`; never `cd`.
 - Writing pipelines report health via `<entity>.operator` in `repo/report-bindings.ts` (`docs/guide/operator-inspector.md`).
 - Run `pnpm generate` after schema/contract edits, then `pnpm check` and targeted `pnpm --dir apps/web exec vp test run --project <unit|ui|mcp-contract>` (plus `pnpm apple check lint` for Apple).
+- Use CI notifications instead of polling. Skip routine post-merge and deployment checks unless requested, a check fails, or a specific production risk or runbook calls for verification. Check only the affected behavior.
 - Run `.github/workflows/apple-testflight.yaml` on `main` after merging user-facing Apple changes only. CI verifies Release builds. Verify bundle IDs/provisioning in Apple Developer before adding iOS extensions; use `simslim` and release locked simulators (`device_close`) before CI/deploy waits (`.agents/skills/verify-cubby/SKILL.md`).
 
 | Rule                                                  | Enforcer                                                                      |
