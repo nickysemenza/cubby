@@ -78,11 +78,11 @@ const catalogCursor = z.strictObject({
 });
 export const catalogRequest = z.strictObject({
   after: catalogCursor.optional(),
-  limit: z.int().positive().max(20).optional(),
+  batchSize: z.int().positive().max(20).default(20),
 });
 export const catalogProgress = z.object({
   considered: z.number(),
-  nextCursor: catalogCursor.nullable(),
+  nextBatch: catalogCursor.nullable(),
 });
 export const catalogPreview = catalogProgress.extend({
   revision: z.string(),

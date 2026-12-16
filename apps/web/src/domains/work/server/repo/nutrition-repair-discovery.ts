@@ -423,16 +423,16 @@ export async function discoverNutritionRepairs(db: Database, usda: FoodLookup) {
 }
 
 /**
- * Read a bounded slice of every live ingredient-linked product. Feed nextCursor
+ * Read a bounded slice of every live ingredient-linked product. Feed nextBatch
  * into the next call to continue. Restart after changes to catalog membership
  * or use, since pages do not share a database snapshot.
  */
 export async function previewNutritionCatalogPage(
   db: Database,
   usda: CatalogFoodLookup,
-  options: { after?: CatalogCursor; limit?: number } = {},
+  options: { after?: CatalogCursor; batchSize?: number } = {},
 ) {
-  const limit = options.limit ?? MAX_CATALOG_PAGE;
+  const limit = options.batchSize ?? MAX_CATALOG_PAGE;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_CATALOG_PAGE)
     throw new RangeError(
       `Catalog page size must be between 1 and ${MAX_CATALOG_PAGE}`,
@@ -527,7 +527,7 @@ export async function previewNutritionCatalogPage(
     revision: await sha256Hex(JSON.stringify(ingredients)),
     considered: rows.length,
     ingredients,
-    nextCursor:
+    nextBatch:
       window.length > limit && last
         ? {
             priority: last.priority,
@@ -609,7 +609,7 @@ export async function stageNutritionCatalogPage(
   }
   return {
     considered: page.considered,
-    nextCursor: page.nextCursor,
+    nextBatch: page.nextBatch,
     staged,
     labelQuestions,
   };

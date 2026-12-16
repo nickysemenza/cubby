@@ -68,23 +68,23 @@ describe("nutrition repair review", () => {
       suggestForProduct: async () => ({ candidates: [] }),
     };
     const first = await previewNutritionCatalogPage(ctx.db, catalog, {
-      limit: 1,
+      batchSize: 1,
     });
     expect(first.considered).toBe(1);
     expect(first.ingredients[0]?.products[0]).toMatchObject({
       use: "inactive",
       change: { packageAmount: { unit: "g" } },
     });
-    expect(first.nextCursor).not.toBeNull();
+    expect(first.nextBatch).not.toBeNull();
     const second = await previewNutritionCatalogPage(ctx.db, catalog, {
-      limit: 1,
-      after: first.nextCursor!,
+      batchSize: 1,
+      after: first.nextBatch!,
     });
     expect(second.considered).toBe(1);
     expect(second.ingredients[0]?.products[0]?.id).not.toBe(
       first.ingredients[0]?.products[0]?.id,
     );
-    expect(second.nextCursor).toBeNull();
+    expect(second.nextBatch).toBeNull();
     const questions = await readNeedsYouQuestions(ctx.db, {
       clusterKey: "nutrition-repair:" + ing.id,
     });

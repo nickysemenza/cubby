@@ -197,7 +197,7 @@ it("paginates inactive catalog proposals without staging them", async () => {
   };
   limit.mockResolvedValueOnce([first, second]).mockResolvedValueOnce([second]);
   const catalog = { ...usda, suggestForProduct: vi.fn() };
-  const page = await previewNutritionCatalogPage(db, catalog, { limit: 1 });
+  const page = await previewNutritionCatalogPage(db, catalog, { batchSize: 1 });
   expect(limit).toHaveBeenCalledWith(2);
   expect(page.considered).toBe(1);
   expect(page.ingredients[0]?.products).toMatchObject([
@@ -209,12 +209,12 @@ it("paginates inactive catalog proposals without staging them", async () => {
       change: { packageAmount: { value: 400, unit: "g" } },
     },
   ]);
-  expect(page.nextCursor).toMatchObject({ id: first.productId, priority: 3 });
+  expect(page.nextBatch).toMatchObject({ id: first.productId, priority: 3 });
   const next = await previewNutritionCatalogPage(db, catalog, {
-    limit: 1,
-    after: page.nextCursor!,
+    batchSize: 1,
+    after: page.nextBatch!,
   });
   expect(next.ingredients[0]?.products[0]?.id).toBe(second.productId);
-  expect(next.nextCursor).toBeNull();
+  expect(next.nextBatch).toBeNull();
   expect(stageNutritionRepair).not.toHaveBeenCalled();
 });

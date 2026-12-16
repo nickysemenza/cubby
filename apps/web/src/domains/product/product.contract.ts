@@ -48,7 +48,7 @@ export const productContract = defineContract(
       exposure: "capability",
       readPolicy: "strong",
       description:
-        "Scan a page of ingredient-linked products for nutrition and serving evidence without creating Work. Continue with nextCursor.",
+        "Scan a batch of ingredient-linked products for nutrition and serving evidence without creating Work. Pass nextBatch as after until null. Keep batchSize and after unchanged to stage the reviewed batch.",
       input: catalogRequest,
       output: catalogPreview,
       cache: {
