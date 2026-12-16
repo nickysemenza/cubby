@@ -736,6 +736,81 @@ describe("Shipment retained evidence", () => {
     expect(other.id).not.toBe(order.id);
   });
 
+  it("requires a current single-order confirmation from the Parcel owner before displaying a seller", async () => {
+    const world = await memberImportWorld(ctx.db, ctx.actor);
+    const seller = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic marketplace",
+      website: "https://amazon.com",
+    });
+    const orderId = "000-0000001-0000002";
+    const result = await recordShipmentEvidence(
+      ctx.db,
+      {
+        source: {
+          kind: "carrier_api",
+          provider: "parcel",
+          externalAccountKey: `parcel:${world.party.id}`,
+          carrierCode: "amzlus",
+          trackingNumber: orderId,
+          capturedAt: "2026-06-04T00:00:00Z",
+          content: orderId,
+        },
+        purchaseId: null,
+        shipments: [packet(orderId)],
+      },
+      ctx.actor,
+    );
+    await updateShipmentWhere(
+      ctx.db,
+      { orderId },
+      eq(shipment.shortcode, result.shipmentIds[0]!),
+    );
+    const read = async () =>
+      (
+        await shipmentScaffold.get(ctx.db, result.shipmentIds, [
+          "id",
+          "vendorId",
+          "purchaseId",
+        ])
+      ).data[0];
+    expect(await read()).toMatchObject({ vendorId: null });
+    const messageId = "synthetic-order-confirmation";
+    const checksum = await sha256Hex(messageId);
+    await retainedMailFixture(ctx.db, {
+      ledgerPartyId: world.party.id,
+      messageId,
+      checksum,
+      sender: '"Marketplace" <auto-confirm@amazon.com>',
+      bodyText: orderId,
+    });
+    const keys = async (orderKeys: string[], mailKeysChecksum = checksum) => {
+      await getDb(ctx.db)
+        .update(email)
+        .set({ orderKeys, mailKeysChecksum })
+        .where(eq(email.messageId, messageId));
+      return read();
+    };
+    expect(await keys([orderId], "a".repeat(64))).toMatchObject({
+      vendorId: null,
+    });
+    expect(await keys([orderId, "000-0000001-0000003"])).toMatchObject({
+      vendorId: null,
+    });
+    expect(await keys([orderId])).toMatchObject({
+      vendorId: seller.shortcode,
+      purchaseId: null,
+    });
+    const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Other member",
+      kind: "member",
+    });
+    await getDb(ctx.db)
+      .update(email)
+      .set({ ledgerPartyId: other.id })
+      .where(eq(email.messageId, messageId));
+    expect(await read()).toMatchObject({ vendorId: null });
+  });
+
   it("learns tracking-specific retail SMS labels from independent purchases and drops disputed labels", async () => {
     const seller = await insertWithShortcode(ctx.db, "vendor", {
       name: "Example",
