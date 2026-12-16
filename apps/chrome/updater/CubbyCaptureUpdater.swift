@@ -217,7 +217,10 @@ func fetchAndStageRelease(force: Bool) throws -> NativeResponse {
     defer { try? fm.removeItem(at: tmpBase) }
 
     let metaURL = tmpBase.appendingPathComponent("latest.json")
-    try download(url: "\(UpdaterConfig.releaseBaseURL)/latest.json", to: metaURL)
+    // GitHub can cache a redirect to the previous asset after latest.json is replaced.
+    // Refresh the moving pointer only. Archives are addressed by their SHA-256.
+    let checkTime = Int(Date().timeIntervalSince1970)
+    try download(url: "\(UpdaterConfig.releaseBaseURL)/latest.json?check=\(checkTime)", to: metaURL)
     let release = try JSONDecoder().decode(ReleasePayload.self, from: Data(contentsOf: metaURL))
     guard parseChromeVersion(release.version) != nil else {
         throw UpdaterError(message: "Invalid release version: \(release.version)")

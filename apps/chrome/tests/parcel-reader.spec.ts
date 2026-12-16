@@ -1,4 +1,8 @@
-import { parcelSummary, parcelDetails } from "./parcel-layout.ts";
+import {
+  parcelSummary,
+  parcelDetails,
+  desktopParcelDetails,
+} from "./parcel-layout.ts";
 import {
   browserEvidenceDestination,
   browserEvidenceRequest,
@@ -203,4 +207,24 @@ test("a parcel header opens its detail, which binds history to the matching fact
   expect(await page.evaluate(read)).toMatchObject({ kind: "refused" });
   await page.setContent(parcelDetails(id, "999000000002"));
   expect(await page.evaluate(read)).toMatchObject({ kind: "refused" });
+});
+
+test("desktop parcel facts bind a wrapped label to its own adjacent value", async ({
+  page,
+}) => {
+  const id = target.trackingNumber;
+  await page.setContent(desktopParcelDetails(id));
+  expect(await page.evaluate(read)).toMatchObject({
+    kind: "parcel_page",
+    excerpt: id + "\nTravel history\nWednesday\nOn the way",
+  });
+  for (const html of [
+    desktopParcelDetails(id, "999000000002"),
+    desktopParcelDetails(id).replace("Ship date", "Tracking number"),
+    desktopParcelDetails(id).replace("TRACKING NUMBER", "Reference"),
+    desktopParcelDetails(id).replace("On the way", "<form>Private</form>"),
+  ]) {
+    await page.setContent(html);
+    expect(await page.evaluate(read)).toMatchObject({ kind: "refused" });
+  }
 });

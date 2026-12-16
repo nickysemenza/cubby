@@ -1,4 +1,4 @@
-import { parcelSummary, parcelDetails } from "./parcel-layout.ts";
+import { parcelSummary, desktopParcelDetails } from "./parcel-layout.ts";
 import {
   browserEvidenceDestination,
   browserEvidenceUrlMatches,
@@ -834,7 +834,7 @@ test("parcel disclosure binds the title and facts before sending history", async
     { kind: "carrier_tracking", carrier: "fedex", trackingNumber },
     parcelSummary(trackingNumber) +
       "<template>" +
-      parcelDetails(trackingNumber) +
+      desktopParcelDetails(trackingNumber) +
       "</template>",
     { parcelReview: true },
   );
