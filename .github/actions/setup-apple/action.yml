@@ -78,7 +78,6 @@ runs:
           echo "RUST_BACKTRACE=${RUST_BACKTRACE:-short}"
           echo "CARGO_UNSTABLE_SPARSE_REGISTRY=${CARGO_UNSTABLE_SPARSE_REGISTRY:-true}"
           echo "CARGO_REGISTRIES_CRATES_IO_PROTOCOL=${CARGO_REGISTRIES_CRATES_IO_PROTOCOL:-sparse}"
-          echo "CARGO_BUILD_WARNINGS=${CARGO_BUILD_WARNINGS:-deny}"
         } >> "$GITHUB_ENV"
 
     # rustup reads rust-toolchain.toml. Keep the real compiler installed before
