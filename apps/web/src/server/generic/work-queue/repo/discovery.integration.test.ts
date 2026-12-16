@@ -11,12 +11,87 @@ import { householdDaysAgo } from "~/lib/household-date";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
-import { task } from "~/server/db/schema";
+import { shipment, shipmentItem, task } from "~/server/db/schema";
 
 import { readRecordWorkQueueWith, readWorkCausesWith } from "./work-queue";
 
 describe("household Work discovery", () => {
   const ctx = withTestDb();
+
+  it("groups recent incoming parcels by order and pages newest first", async () => {
+    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const carrier = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Test carrier",
+    });
+    const parcel = async (orderId: string, age: number, reviewed = false) => {
+      const result = await insertFieldsFixture(ctx.db, "shipment", {
+        name: "Box",
+        purpose: "incoming",
+        orderId,
+        carrierId: carrier.id,
+        purchaseAssociationReviewed: reviewed,
+      });
+      await getDb(ctx.db)
+        .update(shipment)
+        .set({ createdAt: new Date(householdDaysAgo(age) + "T12:00:00Z") })
+        .where(eq(shipment.id, result.id));
+      return result;
+    };
+    const older = await parcel("one", 10);
+    const sibling = await parcel("two", 3);
+    const recent = await parcel("two", 1);
+    await parcel("reviewed", 0, true);
+    await parcel("stale", 40);
+    const composition = await workQueueComposition();
+    const page = (cursor?: string) =>
+      readWorkCausesWith(ctx.db, composition, {
+        memberPartyId: member.id,
+        memberOnly: true,
+        recordsOnly: true,
+        input: {
+          cause: "shipment-order-gap///evidence_wait",
+          order: "newest",
+          limit: 1,
+          cursor,
+        },
+      });
+    const first = await page();
+    expect(first.items).toMatchObject([{ id: recent.shortcode, name: "Box" }]);
+    expect(first.nextCursor).toBeTruthy();
+    const second = await page(first.nextCursor ?? undefined);
+    expect(second.items.map((row) => row.id)).toEqual([sibling.shortcode]);
+    expect(second.items[0]?.key.split(":")[1]).toEqual(
+      first.items[0]?.key.split(":")[1],
+    );
+    const third = await page(second.nextCursor ?? undefined);
+    expect(third.items.map((row) => row.id)).toEqual([older.shortcode]);
+    expect(third.nextCursor).toBeFalsy();
+    const item = await insertFieldsFixture(ctx.db, "product", {
+      name: "Fixture product",
+    });
+    await getDb(ctx.db)
+      .insert(shipmentItem)
+      .values(
+        [older, recent].map((row) => ({
+          shipmentId: row.id,
+          productId: item.id,
+        })),
+      );
+    const photos = await readWorkCausesWith(ctx.db, composition, {
+      memberPartyId: member.id,
+      memberOnly: true,
+      recordsOnly: true,
+      input: {
+        cause: "shipment-product-photo///evidence_wait",
+        order: "newest",
+      },
+    });
+    expect(photos.items.map((row) => row.id)).toEqual([item.shortcode]);
+  });
 
   it("batches the composed gaps and preserves owner fences, pages and completion", async () => {
     const day = householdDaysAgo(2);

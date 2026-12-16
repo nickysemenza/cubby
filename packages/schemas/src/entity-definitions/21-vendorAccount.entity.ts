@@ -1,6 +1,8 @@
 import { booleanOptions, presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import {
+  identityColumns,
+  lifecycleColumns,
   defaultVal,
   entitySelect,
   readField,
@@ -331,11 +333,7 @@ const { definition, readSchemas } = defineEntityModel({
       ...recordBaseFields(vendorAccountShortcode),
     ],
     storage: [
-      {
-        key: "id",
-        specialized: "primary-key:VendorAccountId",
-      },
-      { key: "shortcode", specialized: "shortcode" },
+      ...identityColumns("VendorAccountId"),
       "vendorId",
       "ledgerPartyId",
       {
@@ -343,9 +341,7 @@ const { definition, readSchemas } = defineEntityModel({
         defaultValue: false,
       },
       { key: "standingMailPurchaser", defaultValue: false },
-      { key: "createdAt" },
-      { key: "updatedAt", specialized: "updated-at" },
-      "deletedAt",
+      ...lifecycleColumns,
     ],
 
     derived: {
@@ -359,12 +355,7 @@ const { definition, readSchemas } = defineEntityModel({
     intents: {
       fields: {
         capture: ["vendorId", "ledgerPartyId"],
-        full: [
-          "vendorId",
-          "ledgerPartyId",
-          "inventoryOwnerDefaultEnabled",
-          "standingMailPurchaser",
-        ],
+        full: "all-updates",
         identity: ["vendorId", "ledgerPartyId"],
       },
       create: ["capture", "full"],
@@ -475,14 +466,8 @@ const { definition, readSchemas } = defineEntityModel({
   },
   extensions: {
     ports: {
-      reports: {
-        module: "~/domains/vendor-account/server/repo/report-bindings",
-        export: "reportBindings",
-      },
-      repository: {
-        module: "~/domains/vendor-account/server/repo/vendor-account",
-        export: "vendorAccountRepository",
-      },
+      reports: true,
+      repository: "~/domains/vendor-account/server/repo/vendor-account",
     },
   },
 });

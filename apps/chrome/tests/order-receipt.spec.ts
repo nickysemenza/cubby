@@ -34,6 +34,7 @@ async function read(
     retailer?: "amazon" | "ebay";
     linkQuery?: string;
     repeated?: boolean;
+    checkpoint?: boolean;
   } = {},
 ) {
   const amazon = options.retailer === "amazon";
@@ -47,6 +48,7 @@ async function read(
     : `https://vod.ebay.com/vod/FetchOrderDetails?orderId=${number}`;
   const profile = amazon ? "/gp/profile/" : "/usr/";
   const body = `<!doctype html><title>Orders</title>
+    ${options.checkpoint ? '<form action="/checkpoint/continue"></form>' : ""}
     <script type="application/ld+json">${JSON.stringify(json).replaceAll("<", "\\u003c")}</script>
     <nav id="${amazon ? "nav-al-your-account" : "gh-ug"}">
       <a href="${profile}${options.account ?? account}">Profile</a>
@@ -207,3 +209,23 @@ for (const [name, json] of Object.entries(unsupported)) {
     expect(result).toEqual(found);
   });
 }
+
+test("stops at an Amazon checkpoint even with an exact order link", async ({
+  page,
+}) => {
+  const { result } = await read(page, order, {
+    retailer: "amazon",
+    checkpoint: true,
+  });
+  expect(result).toEqual({ kind: "refused", reason: "challenge" });
+});
+
+test("an order outside the visible Amazon history does not disprove identity", async ({
+  page,
+}) => {
+  const { result } = await read(page, order, {
+    retailer: "amazon",
+    linkQuery: "0",
+  });
+  expect(result).toEqual({ kind: "refused", reason: "unavailable" });
+});

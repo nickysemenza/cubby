@@ -1,6 +1,8 @@
 import { presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import {
+  identityColumns,
+  lifecycleColumns,
   hiddenField,
   readField,
   readOnly,
@@ -443,8 +445,7 @@ const { definition, readSchemas } = defineEntityModel({
       { output: false, key: "waitReason", kind: "text", nullable: true },
     ],
     storage: [
-      { key: "id", specialized: "primary-key:ImageJobId" },
-      { key: "shortcode", specialized: "shortcode" },
+      ...identityColumns("ImageJobId"),
       "imageId",
       { key: "kind", specialized: "enum:kind" },
       {
@@ -458,9 +459,7 @@ const { definition, readSchemas } = defineEntityModel({
       "processorRevision",
       "dispatchedAt",
       "completedAt",
-      "createdAt",
-      { key: "updatedAt", specialized: "updated-at" },
-      "deletedAt",
+      ...lifecycleColumns,
       "lane",
       { key: "runAt", defaultSql: "now()" },
       "leaseUntil",
@@ -716,14 +715,8 @@ const { definition, readSchemas } = defineEntityModel({
   },
   extensions: {
     ports: {
-      reports: {
-        module: "~/domains/image-job/server/repo/report-bindings",
-        export: "reportBindings",
-      },
-      repository: {
-        module: "~/domains/image-job/server/repo",
-        export: "imageJobRepository",
-      },
+      reports: true,
+      repository: "~/domains/image-job/server/repo",
     },
   },
 });

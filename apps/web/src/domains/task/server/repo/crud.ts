@@ -43,7 +43,6 @@ import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { product, task } from "~/server/db/schema";
 import { createEntityReader } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import {
   type AuditEntryInput,
@@ -848,7 +847,6 @@ const liveSubtasks = (dbc: TaskQueryClient, ids: TaskId[]) =>
  */
 export const deleteTasks = policyDelete(
   "task",
-  DECLARED_EDGE_DELETE_POLICIES.task,
   DECLARED_EDGE_DELETE_HOOKS.task,
 );
 

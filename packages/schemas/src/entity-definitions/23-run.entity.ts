@@ -1,6 +1,8 @@
 import { fkEdge } from "./edges";
 import { attachedImageInputs } from "./image-description-inputs";
 import {
+  identityColumns,
+  lifecycleColumns,
   hiddenField,
   readField,
   readOnly,
@@ -1219,11 +1221,7 @@ const { definition, readSchemas } = defineEntityModel({
     // hand-written on the table: they reference the auth user table, the run
     // itself, or are operational state no surface presents.
     storage: [
-      {
-        key: "id",
-        specialized: "primary-key:RunId",
-      },
-      { key: "shortcode", specialized: "shortcode" },
+      ...identityColumns("RunId"),
       "ledgerPartyId",
       "actorName",
       "vendorAccountId",
@@ -1269,9 +1267,7 @@ const { definition, readSchemas } = defineEntityModel({
       "notes",
       "dispatchError",
       "coordinatorStartedAt",
-      { key: "createdAt" },
-      { key: "updatedAt", specialized: "updated-at" },
-      "deletedAt",
+      ...lifecycleColumns,
     ],
 
     derived: {
@@ -1627,14 +1623,8 @@ const { definition, readSchemas } = defineEntityModel({
   },
   extensions: {
     ports: {
-      reports: {
-        module: "~/domains/run/server/repo/report-bindings",
-        export: "reportBindings",
-      },
-      repository: {
-        module: "~/domains/run/server/repo/run",
-        export: "runRepository",
-      },
+      reports: true,
+      repository: "~/domains/run/server/repo/run",
     },
   },
 });

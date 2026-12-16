@@ -312,7 +312,7 @@ export const workQueueInput = workQueueList.input.extend({
 export type WorkQueueInput = z.input<typeof workQueueInput>;
 
 const workCauseKey = z.string().min(1).max(512);
-const workCauseOrder = z.enum(["valuable", "oldest"]);
+const workCauseOrder = z.enum(["valuable", "oldest", "newest"]);
 const workCausePartialReason = z.enum([
   "time_budget",
   "statement_budget",

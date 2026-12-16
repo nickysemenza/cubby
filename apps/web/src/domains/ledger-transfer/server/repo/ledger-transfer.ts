@@ -6,7 +6,7 @@ import {
 import { ledgerTransferRawOut as rawLedgerTransferOut } from "@cubby/schemas/entity-contracts/ledgerTransfer";
 import type { LedgerTransferShortcode } from "@cubby/schemas/identifiers";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import type { LedgerSourceClaimOut } from "@cubby/schemas/ledger-transfer";
+import type { LedgerSourceClaimOut } from "@cubby/schemas/ledger-transfer-fields";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -45,7 +45,6 @@ import {
 } from "~/server/entity-kernel/repo/repository";
 import { createEntityCrud } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import {
   computeChanges,
   logAuditEntries,
@@ -407,7 +406,6 @@ export const updateLedgerTransfer = defineMutationWriter({
 
 export const ledgerTransferRepository = defineRepository("ledgerTransfer", {
   schemas: ledgerTransferSchemaBindings,
-  lifecycle: { delete: DECLARED_EDGE_DELETE_POLICIES.ledgerTransfer },
   scaffold: ledgerTransferScaffold,
   create: asActor(createLedgerTransfer),
   update: asActor(updateLedgerTransfer),

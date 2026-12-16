@@ -2,6 +2,8 @@ import { booleanOptions, presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { historicalDateRangePresets } from "../date-range";
 import {
+  identityColumns,
+  lifecycleColumns,
   entitySelect,
   hiddenField,
   idField,
@@ -990,11 +992,7 @@ export const { definition, readSchemas } = defineEntityModel(
         labelField("provenanceEvidenceLabel", "Image provenance evidence"),
       ],
       storage: [
-        {
-          key: "id",
-          specialized: "primary-key:ImageId",
-        },
-        { key: "shortcode", specialized: "shortcode" },
+        ...identityColumns("ImageId"),
         "key",
         "filename",
         "size",
@@ -1084,9 +1082,7 @@ export const { definition, readSchemas } = defineEntityModel(
         "photoEmbeddedAt",
         "photoEmbedFailedAt",
         { key: "photoEmbedAttempts", defaultValue: 0 },
-        { key: "createdAt" },
-        { key: "updatedAt", specialized: "updated-at" },
-        "deletedAt",
+        ...lifecycleColumns,
       ],
 
       rows: {
@@ -1461,14 +1457,8 @@ export const { definition, readSchemas } = defineEntityModel(
     },
     extensions: {
       ports: {
-        reports: {
-          module: "~/domains/image/server/repo/report-bindings",
-          export: "reportBindings",
-        },
-        repository: {
-          module: "~/domains/image/server/repo/image.repository",
-          export: "imageRepository",
-        },
+        reports: true,
+        repository: "~/domains/image/server/repo/image.repository",
       },
     },
   },

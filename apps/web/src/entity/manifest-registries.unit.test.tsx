@@ -12,6 +12,7 @@ import {
   ensureAllEntityWebPlugins,
   loadedEntityWebPlugins,
 } from "~/entity/plugin-registry";
+import type { AnyEntityWebPlugin } from "~/entity/plugin-types";
 
 import {
   detailFieldRenderersFor,
@@ -59,6 +60,16 @@ const covers = (verb: string, entity: string, surfaces: readonly string[]) =>
   );
 
 describe("manifest registries", () => {
+  it("discovers every domain plugin under its declared entity", async () => {
+    const modules = import.meta.glob<{ plugin: AnyEntityWebPlugin }>(
+      "../domains/*/ui/plugin.{ts,tsx}",
+    );
+    for (const load of Object.values(modules)) {
+      const { plugin } = await load();
+      expect(loadedEntityWebPlugins().get(plugin.entity)).toBe(plugin);
+    }
+  });
+
   it("covers every declared renderer and slot with an explicit platform disposition", () => {
     type Disposition = { kind: string; reason?: string };
     type NestedDispositionRegistry = Readonly<

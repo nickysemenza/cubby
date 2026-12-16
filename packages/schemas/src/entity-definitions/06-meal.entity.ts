@@ -2,6 +2,8 @@ import { presenceOptions, relatedFilterTriplet } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { galleryImagesField, galleryWriteFields } from "./image-fields";
 import {
+  identityColumns,
+  lifecycleColumns,
   idField,
   optionalVal,
   readField,
@@ -548,11 +550,7 @@ Rules:
         { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
       ],
       storage: [
-        {
-          key: "id",
-          specialized: "primary-key:MealId",
-        },
-        { key: "shortcode", specialized: "shortcode" },
+        ...identityColumns("MealId"),
         "date",
         "name",
         "sortOrder",
@@ -562,9 +560,7 @@ Rules:
           defaultValue: "'cooked'",
           specialized: "enum:mealKind",
         },
-        { key: "createdAt" },
-        { key: "updatedAt", specialized: "updated-at" },
-        "deletedAt",
+        ...lifecycleColumns,
       ],
 
       // Slot order (`mealTypeValues` is clock order), not slug order.
@@ -956,15 +952,8 @@ Rules:
     },
     extensions: {
       ports: {
-        reports: {
-          module: "~/domains/meal/server/repo/report-bindings",
-          export: "reportBindings",
-        },
-        repository: {
-          module: "~/domains/meal/server/repo/repository",
-          export: "mealRepository",
-        },
-        search: "document",
+        reports: true,
+        repository: "~/domains/meal/server/repo/repository",
       },
     },
   },

@@ -117,11 +117,7 @@ import {
 } from "~/server/entity-kernel/repo/repository";
 import { WriteLayer } from "~/server/entity-kernel/repo/write-layer";
 import { createAppError } from "~/server/errors/app-error";
-import {
-  DECLARED_EDGE_DELETE_HOOKS,
-  DECLARED_EDGE_DELETE_POLICIES,
-  DECLARED_EDGE_MERGE_POLICIES,
-} from "~/server/generated/declared-edges.gen";
+import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import {
   computeChanges,
   logAuditEntries,
@@ -1349,10 +1345,6 @@ export const financialTransactionRepository = defineRepository(
   "financialTransaction",
   {
     schemas: financialTransactionSchemaBindings,
-    lifecycle: {
-      delete: DECLARED_EDGE_DELETE_POLICIES.financialTransaction,
-      merge: DECLARED_EDGE_MERGE_POLICIES.financialTransaction,
-    },
     scaffold: financialTransactionScaffold,
     create: asActor(createFinancialTransaction),
     update: asActor(

@@ -1,6 +1,5 @@
 import { recipeSchemaBindings } from "~/entity/generated/entity-schema-bindings.recipe.gen";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -15,7 +14,6 @@ const recipeShortcodes = bindShortcodeResolver("recipe");
 
 export const recipeRepository = defineRepository("recipe", {
   schemas: recipeSchemaBindings,
-  lifecycle: { delete: DECLARED_EDGE_DELETE_POLICIES.recipe },
   scaffold: recipeScaffold,
   create: async (ctx, data) => {
     const output = await createRecipe(ctx.db, data, ctx.actorContext);

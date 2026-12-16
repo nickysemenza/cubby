@@ -6,8 +6,6 @@ import {
   asActor,
   defineRepository,
 } from "~/server/entity-kernel/repo/repository";
-import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/generated/declared-edges.gen";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 
 import {
   createLedgerParty,
@@ -38,10 +36,6 @@ const ledgerPartyMergeSummary = z.object({
 
 export const ledgerPartyRepository = defineRepository("ledgerParty", {
   schemas: ledgerPartySchemaBindings,
-  lifecycle: {
-    delete: DECLARED_EDGE_DELETE_POLICIES.ledgerParty,
-    merge: DECLARED_EDGE_MERGE_POLICIES.ledgerParty,
-  },
   scaffold: ledgerPartyScaffold,
   create: asActor(createLedgerParty),
   update: asActor(updateLedgerParty),

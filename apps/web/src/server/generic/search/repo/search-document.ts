@@ -80,7 +80,7 @@ export type { SearchableEntityText } from "~/server/generic/search/repo/search-r
 /**
  * One loader call per entity type for a whole set of ids.
  */
-export async function getEmbeddingTextsForRefs(
+async function getEmbeddingTextsForRefs(
   db: Database | DrizzleTransaction,
   idsByType: ReadonlyMap<SearchableEntity, string[]>,
 ): Promise<SearchableEntityText[]> {

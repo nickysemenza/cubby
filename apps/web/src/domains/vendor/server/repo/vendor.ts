@@ -146,8 +146,6 @@ import {
 import { resolveNames } from "~/server/entity-kernel/resolve";
 import { AppError, createAppError } from "~/server/errors/app-error";
 import { isUniqueViolation } from "~/server/errors/db-errors";
-import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/generated/declared-edges.gen";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import {
   DECLARED_EDGE_MERGE_HOOKS,
   DECLARED_EDGE_DELETE_HOOKS,
@@ -1813,7 +1811,6 @@ export const mergeVendors = async (
     let accountFold = { moved: 0, folded: 0 };
     await applyMergePolicy(tx, {
       entity: "vendor",
-      policy: DECLARED_EDGE_MERGE_POLICIES.vendor,
       keepId,
       loserIds: losers,
       liveOnly: true,
@@ -1927,13 +1924,9 @@ export const mergeVendors = async (
  * A vendor delete is its declared policy: live purchases, accounts and import
  * provenance block it; its logo attachment goes with it (ADR 0006).
  */
-export const deleteVendors = policyDelete(
-  "vendor",
-  DECLARED_EDGE_DELETE_POLICIES.vendor,
-  {
-    ...DECLARED_EDGE_DELETE_HOOKS.vendor,
-  },
-);
+export const deleteVendors = policyDelete("vendor", {
+  ...DECLARED_EDGE_DELETE_HOOKS.vendor,
+});
 
 interface VendorMergeEdgeContext {
   tx: DrizzleTransaction;

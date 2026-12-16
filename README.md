@@ -8,6 +8,12 @@ Cubby is built for our home and nobody else. There are no sign-ups, no tenants, 
 
 ## Ethos
 
+### We build Cubby for our own home
+
+The developer is also a household member. Optimize for the time we spend using, maintaining and fixing Cubby together. Prefer one working setup, useful defaults and a quick path from a surprising result to its evidence, a correction and a way to verify the fix. Keep those tools close to the record and out of the way during everyday use.
+
+Before adding a separate build, admin screen, configuration option or service, name the problem it solves for this home. Test the path we actually use, including the installed client. A shared home still has distinct members, private sources and decisions that belong to each person.
+
 ### It just works automatically
 
 Gmail discovery, bank statements, and closet photos ingest, classify, itemize, reconcile, and fill fields automatically. Reversible writes happen quietly in the background without waiting on a member.
@@ -54,6 +60,7 @@ These are standing decisions. Any proposal that contradicts one is rejected.
 5. **Cubby acts first, accepted history stands, and nights stay quiet.** [Agent write authority](docs/adr/0031-member-sessions-answer-record-gaps.md#authority) and [open work](docs/guide/work-queue.md#open-work) govern automatic writes, [accepted history stands](docs/adr/0032-accepted-history-stands.md), and [one answer covers its group](docs/guide/entity-connections.md#standing-answers). New automatic work waits from 23:00 to 07:00 Pacific so Neon can sleep.
 6. **Never retain unrelated mail bodies.** Keep sender, subject, and received date for every scanned Email, and drop body and attachments when unrelated.
 7. **Awesome without overkill.** Keep rare imports interactive. Extend an existing workflow before adding a new one. Share code when a second real use removes duplication. Keep daily and device-specific actions native. Link directly to web reviews for rare complex decisions.
+8. **Browser work belongs to Runs.** Give AI the goal and the current page. Let it choose each authorized step, inspect the result, extract evidence and recover when the page changes. Use shared browser tools. Avoid site-specific parsers, selectors and click scripts. Enforce access and ledger rules once across sites. When computer use succeeds in the same session and Cubby fails, treat the gap as a bug.
 
 ### Product direction
 
@@ -221,6 +228,19 @@ Use `pnpm dev doctor` to check readiness. Ctrl-C or `pnpm dev down` stops
 both processes. `pnpm dev reset` discards this instance's database and
 Worker state. Set the same `CUBBY_DEV_INSTANCE` for each command if you use
 a named instance. Database tests use separate, disposable databases.
+
+For a stored, editable field, see the local `editableFields` pattern in the
+[Plant declaration](packages/schemas/src/entity-definitions/26-plant.entity.ts).
+That list supplies the columns and detail order. The `"all-updates"` form
+follows field order and includes every field with an update schema. Use an
+explicit list for a custom order or a narrower form, as in
+[Shipment](packages/schemas/src/entity-definitions/32-shipment.entity.ts).
+Run `pnpm generate` and check the database migration for storage changes.
+
+Set `extensions.ports.repository` to the module exporting `<key>Repository`.
+The generator wires reads, writes and [reports](docs/guide/operator-inspector.md#deep-inspectors).
+Declare delete and merge policies on the edges. Web plugins load on demand
+from `apps/web/src/domains/<kebab-case-key>/ui/plugin.tsx` (`shop` for `shopOrder`).
 
 For a focused run, use Vite+ directly from the repository root.
 

@@ -9,8 +9,6 @@ import {
   asActor,
   defineRepository,
 } from "~/server/entity-kernel/repo/repository";
-import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/generated/declared-edges.gen";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -26,10 +24,6 @@ const purchaseShortcodes = bindShortcodeResolver("purchase");
 
 export const purchaseRepository = defineRepository("purchase", {
   schemas: purchaseSchemaBindings,
-  lifecycle: {
-    delete: DECLARED_EDGE_DELETE_POLICIES.purchase,
-    merge: DECLARED_EDGE_MERGE_POLICIES.purchase,
-  },
   scaffold: purchaseScaffold,
   create: asActor(createPurchase),
   update: (ctx, id, data) => updatePurchase(ctx.db, id, data, ctx.actorContext),

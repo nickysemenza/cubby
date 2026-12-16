@@ -23,6 +23,7 @@ export async function readBrowserCarrierTarget(
   member: CaptureMember,
   shipmentCode: string,
   carrier: BrowserEvidenceCarrier,
+  automatic: boolean,
 ) {
   const [row] = await repositoryQueries(db)
     .select({
@@ -38,6 +39,7 @@ export async function readBrowserCarrierTarget(
     .where(
       and(
         eq(shipment.shortcode, shipmentCode),
+        automatic ? eq(shipment.purpose, "incoming") : undefined,
         memberOwnsPurchase(member),
         notDeleted(shipment),
         notDeleted(purchase),
@@ -64,9 +66,18 @@ export async function readBrowserCarrierTarget(
 }
 
 /** Skip already attempted parcels, including refusals, until the tracking binding changes. */
-export async function carrierCandidates(db: Database, member: CaptureMember) {
+export async function carrierCandidates(
+  db: Database,
+  member: CaptureMember,
+  enabled: readonly BrowserEvidenceCarrier[],
+) {
   const rows = await repositoryQueries(db)
-    .select({ code: shipment.shortcode, name: vendor.name })
+    .select({
+      id: shipment.id,
+      code: shipment.shortcode,
+      name: vendor.name,
+      number: shipment.trackingNumber,
+    })
     .from(shipment)
     .innerJoin(purchase, eq(shipment.purchaseId, purchase.id))
     .innerJoin(vendor, eq(shipment.carrierId, vendor.id))
@@ -86,10 +97,28 @@ export async function carrierCandidates(db: Database, member: CaptureMember) {
         and ${run.createdAt} >= ${shipment.updatedAt})`,
       ),
     )
-    .orderBy(desc(shipment.createdAt), desc(shipment.id))
-    .limit(24);
-  return rows.map((row) => ({
-    code: row.code,
-    carrier: carrierFamilyName(row.name)?.toLowerCase(),
-  }));
+    .orderBy(desc(shipment.createdAt), desc(shipment.id));
+  // A page of newer closed or unsupported shipments must not hide open ones.
+  // Batch lifecycle reads for the member's 30-day window. The grant fence
+  // still revalidates the selected parcel and its number under lock.
+  const candidates = rows.flatMap(({ id, code, name, number }) => {
+    const family = carrierFamilyName(name)?.toLowerCase();
+    const carrier = enabled.find((value) => value === family);
+    if (
+      !carrier ||
+      !number ||
+      !browserEvidenceDestination({
+        kind: "carrier_tracking",
+        carrier,
+        trackingNumber: normalizeTrackingNumber(number),
+      })
+    )
+      return [];
+    return [{ id, code, carrier }];
+  });
+  const states = await loadShipmentDeliveryStates(
+    db,
+    candidates.map((row) => row.id),
+  );
+  return candidates.filter((row) => states.get(row.id)?.lifecycle !== "closed");
 }

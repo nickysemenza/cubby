@@ -10,8 +10,6 @@ import {
   asActor,
   defineRepository,
 } from "~/server/entity-kernel/repo/repository";
-import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/generated/declared-edges.gen";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -24,10 +22,6 @@ const ingredientShortcodes = bindShortcodeResolver("ingredient");
 
 export const ingredientRepository = defineRepository("ingredient", {
   schemas: ingredientSchemaBindings,
-  lifecycle: {
-    delete: DECLARED_EDGE_DELETE_POLICIES.ingredient,
-    merge: DECLARED_EDGE_MERGE_POLICIES.ingredient,
-  },
   scaffold: ingredientScaffold,
   create: asActor(createIngredient),
   update: async (ctx, shortcode, data) => {

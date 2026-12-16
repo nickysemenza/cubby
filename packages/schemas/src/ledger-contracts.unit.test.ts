@@ -6,7 +6,7 @@ import {
   ledgerSourceClaimOut,
   ledgerSourceClaimInput,
   ledgerSourceClaims,
-} from "./ledger-transfer";
+} from "./ledger-transfer-fields";
 import {
   ledgerTransferCreateInput,
   ledgerTransferUpdateData,

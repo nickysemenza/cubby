@@ -218,8 +218,6 @@ import {
   defineMutationWriter,
 } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
-import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/generated/declared-edges.gen";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import {
   DECLARED_EDGE_MERGE_HOOKS,
   DECLARED_EDGE_DELETE_HOOKS,
@@ -2497,7 +2495,6 @@ const foldChargeContents = async (
   let moved: string[] = [];
   await applyMergePolicy(tx, {
     entity: "purchase",
-    policy: DECLARED_EDGE_MERGE_POLICIES.purchase,
     keepId: survivorId,
     loserIds: [deadId],
     liveOnly: true,
@@ -2810,7 +2807,6 @@ export const removePurchases = (
     const affectedTransactionIds = await transactionIdsAllocatedTo(tx, ids);
     const removed = await deleteByPolicy(tx, {
       entity: "purchase",
-      policy: DECLARED_EDGE_DELETE_POLICIES.purchase,
       ids,
       actor,
       ...(await DECLARED_EDGE_DELETE_HOOKS.purchase({

@@ -36,8 +36,6 @@ import {
 } from "~/server/entity-kernel/repo/repository";
 import { createEntityReader } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
-import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/generated/declared-edges.gen";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { finalizeMerge } from "~/server/generic/merge/repo/core";
@@ -121,7 +119,6 @@ export async function foldVendorAccountsInto(
       );
     await applyMergePolicy(tx, {
       entity: "vendorAccount",
-      policy: DECLARED_EDGE_MERGE_POLICIES.vendorAccount,
       keepId: parseEntityId("vendorAccount", survivor.id),
       loserIds: [parseEntityId("vendorAccount", account.id)],
       liveOnly: false,
@@ -401,7 +398,6 @@ export const updateVendorAccount = defineMutationWriter({
 
 export const vendorAccountRepository = defineRepository("vendorAccount", {
   schemas: vendorAccountSchemaBindings,
-  lifecycle: { delete: DECLARED_EDGE_DELETE_POLICIES.vendorAccount },
   scaffold: vendorAccountScaffold,
   create: asActor(createVendorAccount),
   update: asActor(updateVendorAccount),

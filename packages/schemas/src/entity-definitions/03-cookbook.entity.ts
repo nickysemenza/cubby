@@ -1,6 +1,12 @@
 import { fkEdge } from "./edges";
 import { borrowedImagesField } from "./image-fields";
-import { idField, readOnly, timestampField } from "./field-policy";
+import {
+  identityColumns,
+  lifecycleColumns,
+  idField,
+  readOnly,
+  timestampField,
+} from "./field-policy";
 import {
   attachedImageInputs,
   imageDescriptionInputs,
@@ -303,11 +309,7 @@ const { definition, readSchemas } = defineEntityModel(
         },
       ],
       storage: [
-        {
-          key: "id",
-          specialized: "primary-key:CookbookId",
-        },
-        { key: "shortcode", specialized: "shortcode" },
+        ...identityColumns("CookbookId"),
         "name",
         {
           key: "author",
@@ -338,9 +340,7 @@ const { definition, readSchemas } = defineEntityModel(
         },
         "productId",
         { key: "importedAt", defaultOverride: "now" },
-        { key: "createdAt" },
-        { key: "updatedAt", specialized: "updated-at" },
-        "deletedAt",
+        ...lifecycleColumns,
       ],
 
       derived: { recipeCount: { type: "number" } },
@@ -376,10 +376,6 @@ const { definition, readSchemas } = defineEntityModel(
     },
     filters: {
       audit: true,
-      schema: {
-        module: "@cubby/schemas/recipe",
-        export: "cookbookFilterFields",
-      },
       descriptors: [
         {
           columnId: "productId",
@@ -514,15 +510,8 @@ const { definition, readSchemas } = defineEntityModel(
     },
     extensions: {
       ports: {
-        reports: {
-          module: "~/domains/cookbook/server/repo/report-bindings",
-          export: "reportBindings",
-        },
-        repository: {
-          module: "~/domains/cookbook/server/repo/cookbook.repository",
-          export: "cookbookRepository",
-        },
-        search: "document",
+        reports: true,
+        repository: "~/domains/cookbook/server/repo/cookbook.repository",
       },
     },
   },

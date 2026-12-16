@@ -150,6 +150,8 @@ let cachedJsonLdSchema: ReturnType<CaptureWasm["json_ld_schema"]> | null = null;
 export async function readBundle(
   tabId: number,
   modeOrLight: boolean | BundleReadMode = "evidence",
+  sectionHint?: string | null,
+  documentId?: string,
 ): Promise<PageBundle | null> {
   const mode: BundleReadMode =
     typeof modeOrLight === "boolean"
@@ -164,12 +166,13 @@ export async function readBundle(
     await captureWasm()
   ).json_ld_schema());
   const [injected] = await chrome.scripting.executeScript({
-    target: { tabId },
+    target: { tabId, ...(documentId && { documentIds: [documentId] }) },
     func: compactPageBundle,
     args: [
       mode === "evidence"
         ? {
             ...BUNDLE_LIMITS,
+            ...(sectionHint ? { sectionHint } : {}),
             mode,
             jsonLdSchema,
           }
@@ -182,6 +185,7 @@ export async function readBundle(
           },
     ],
   });
+  if (documentId && injected?.documentId !== documentId) return null;
   const bundle = injected?.result ?? null;
   // The page may have navigated to a denied URL while it was read, or
   // after: both what it reported and where the tab is now must be readable.

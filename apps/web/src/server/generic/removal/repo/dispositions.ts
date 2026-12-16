@@ -46,6 +46,7 @@ import { upperFirst } from "es-toolkit";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { ENTITY_EDGE_SEMANTICS } from "~/server/db/entity-edge-semantics";
 import {
+  declaredPolicy,
   edgeScopeWhere,
   effectiveIncomingEdgePolicy,
   INCOMING_EDGES,
@@ -80,7 +81,6 @@ import {
 
 import { enterRemovalGate } from "./kernel-writes";
 
-type Policy = Readonly<Record<string, OperationDisposition>>;
 type Tx = DrizzleTransaction;
 
 export interface DeleteHooks<E extends RemovableEntity> {
@@ -116,14 +116,16 @@ type EdgePhysical = {
 
 const physicalEdges = <E extends RemovableEntity>(
   entity: E,
-  policy: Policy,
+  operation: "delete" | "merge",
   order: readonly string[] = [],
 ): EdgePhysical[] => {
   const rank = (key: string) => {
     const index = order.indexOf(key);
     return index === -1 ? order.length : index;
   };
-  return Object.entries(effectiveIncomingEdgePolicy(entity, policy))
+  return Object.entries(
+    effectiveIncomingEdgePolicy(entity, declaredPolicy(entity, operation)),
+  )
     .map(([key, disposition]) => {
       // SAFETY: generation checks policy keys against physical declarations for this entity.
       const edge = (INCOMING_EDGES[entity] as Record<string, IncomingEdge>)[
@@ -308,12 +310,12 @@ const childCascade = (edge: EdgePhysical): ChildCascade => {
  */
 export const removeDeclaredChildren = async <E extends RemovableEntity>(
   db: Database | Tx,
-  args: { entity: E; policy: Policy; ids: readonly EntityId<E>[] },
+  args: { entity: E; ids: readonly EntityId<E>[] },
 ): Promise<void> => {
-  const { entity, policy, ids } = args;
+  const { entity, ids } = args;
   if (ids.length === 0) return;
   const own: ShortcodeTable = SHORTCODE_TABLE[entity];
-  const children = physicalEdges(entity, policy)
+  const children = physicalEdges(entity, "delete")
     .filter(
       (edge) =>
         (edge.disposition.effect === "soft-delete" ||
@@ -335,14 +337,13 @@ const applyDispositions = async <E extends RemovableEntity>(
   tx: Tx,
   args: {
     entity: E;
-    policy: Policy;
     ids: EntityId<E>[];
     actor: ActorContext;
     hooks?: DeleteHooks<E>;
   },
 ): Promise<ChildCascade[]> => {
-  const { entity, policy, ids, actor, hooks = {} } = args;
-  const edges = physicalEdges(entity, policy, hooks.order);
+  const { entity, ids, actor, hooks = {} } = args;
+  const edges = physicalEdges(entity, "delete", hooks.order);
   // A block override is the edge's own guard (it throws to refuse).
   for (const edge of edges)
     if (edge.disposition.effect === "block")
@@ -393,14 +394,13 @@ export const deleteByPolicy = async <E extends RemovableEntity>(
   db: Database | Tx,
   args: {
     entity: E;
-    policy: Policy;
     /** Public ids, or `ids` for a caller that already holds uuids. */
     shortcodes?: readonly string[];
     ids?: readonly EntityId<E>[];
     actor: ActorContext;
   } & DeleteHooks<E>,
 ): Promise<PolicyDeleteResult<E>> => {
-  const { entity, policy, shortcodes, actor, removal = "soft" } = args;
+  const { entity, shortcodes, actor, removal = "soft" } = args;
   return withTransactionOn(db, async (tx) => {
     await acquireMoneyLock(tx);
     const requested = [
@@ -439,7 +439,6 @@ export const deleteByPolicy = async <E extends RemovableEntity>(
     await args.beforeDelete?.(tx, ids);
     const children = await applyDispositions(tx, {
       entity,
-      policy,
       ids,
       actor,
       hooks: args,
@@ -470,7 +469,6 @@ export type PolicyDeleteResult<E extends RemovableEntity> = {
 export const policyDelete =
   <E extends RemovableEntity>(
     entity: E,
-    policy: Policy,
     hooks: DeleteHooks<E> = {},
   ): ((
     db: Database,
@@ -478,7 +476,7 @@ export const policyDelete =
     actor: ActorContext,
   ) => Promise<PolicyDeleteResult<E>>) =>
   (db, shortcodes, actor) =>
-    deleteByPolicy(db, { entity, policy, shortcodes, actor, ...hooks });
+    deleteByPolicy(db, { entity, shortcodes, actor, ...hooks });
 
 /**
  * A merge's declared policy over its losers: refuse on a live `block` edge,
@@ -490,7 +488,6 @@ export const applyMergePolicy = async <E extends RemovableEntity>(
   tx: Tx,
   args: {
     entity: E;
-    policy: Policy;
     keepId: EntityId<E>;
     loserIds: readonly EntityId<E>[];
     /** `false` when the losers are hard-deleted: FKs bind tombstones too. */
@@ -507,7 +504,7 @@ export const applyMergePolicy = async <E extends RemovableEntity>(
 ): Promise<Record<string, number>> => {
   // The money lock precedes the repointed rows' locks.
   await enterRemovalGate(tx);
-  const edges = physicalEdges(args.entity, args.policy, args.order);
+  const edges = physicalEdges(args.entity, "merge", args.order);
   await assertNotBlocked(
     tx,
     args.entity,

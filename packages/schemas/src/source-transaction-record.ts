@@ -30,14 +30,7 @@ import {
   sourceTransactionRecordMatchState,
 } from "./source-transaction-record-fields";
 
-import { sourceTransactionRecordFilterFields as sourceTransactionRecordBaseFilterFields } from "@cubby/schemas/entities/sourceTransactionRecord";
-
-export const sourceTransactionRecordFilterFields = {
-  ...sourceTransactionRecordBaseFilterFields,
-};
-export const sourceTransactionRecordFilters = z.object(
-  sourceTransactionRecordFilterFields,
-);
+export { sourceTransactionRecordFiltersSchema as sourceTransactionRecordFilters } from "@cubby/schemas/entities/sourceTransactionRecord";
 
 const sourceTransactionRecordLegacyFilters = z.object({
   source: z.string().optional(),

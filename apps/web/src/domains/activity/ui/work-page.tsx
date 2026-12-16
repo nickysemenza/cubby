@@ -61,7 +61,7 @@ import { MemberPi } from "./member-pi";
 import { NutritionRepair } from "./nutrition-repair";
 import { OrderExportImport } from "./order-export-import";
 import { RetailerSessions } from "./retailer-sessions";
-import { WorkChecks } from "./work-checks";
+import { RecentShipmentChecks, WorkChecks } from "./work-checks";
 
 const STATUS_INPUT = {};
 const statusQueryOptions = () => ({
@@ -450,23 +450,28 @@ function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
     first?.totalCount === 0
   ) {
     return (
-      <section
-        ref={inboxRef}
-        aria-label="Needs you"
-        className="flex items-center gap-2 px-1 py-2 text-sm"
-      >
-        <span aria-hidden className="size-1.5 rounded-full bg-primary" />
-        <div className="text-muted-foreground">
-          <h2 className="inline font-medium text-foreground">
-            Nothing needs you.
-          </h2>{" "}
-          Cubby will ask here when it does.
-        </div>
-      </section>
+      <>
+        {" "}
+        <RecentShipmentChecks />
+        <section
+          ref={inboxRef}
+          aria-label="Needs you"
+          className="flex items-center gap-2 px-1 py-2 text-sm"
+        >
+          <span aria-hidden className="size-1.5 rounded-full bg-primary" />
+          <div className="text-muted-foreground">
+            <h2 className="inline font-medium text-foreground">
+              Nothing needs you.
+            </h2>{" "}
+            Cubby will ask here when it does.
+          </div>
+        </section>
+      </>
     );
   }
 
   const alerts = first?.alertCount;
+  const lastPriority = queue.findLastIndex(isNeedsYouAlert);
   const switching = needs.isPending || needs.isPlaceholderData;
   return (
     <section
@@ -517,6 +522,9 @@ function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
             }}
           />
         </div>
+        {hydrated && first && band === "all" && lastPriority < 0 && (
+          <RecentShipmentChecks />
+        )}
         {hydrated && first ? (
           <p className="text-xs text-muted-foreground">
             {countLabel(first.totalCount, "question", { formatted: true })} in{" "}
@@ -567,6 +575,11 @@ function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
                         sheetRef.current?.scrollIntoView({ block: "nearest" });
                     }}
                   />
+                  {band === "all" && row === lastPriority && (
+                    <li className="px-3">
+                      <RecentShipmentChecks />
+                    </li>
+                  )}
                 </Fragment>
               ))}
             </ul>

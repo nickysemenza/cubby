@@ -9,7 +9,7 @@ Follow [session authority](../../../docs/guide/work-queue.md#session-authority) 
 
 Call `entity_read`, `entity_graph_read`, and `field_explanation` with `{ action, input }` (`{ entity, id }`; `action: "describe"` for schemas). Batch reads via `work.retailer_preview`, `product_enrichment_read.bulk_product_candidates`, `work.capture_convergence`, `pnpm cubby call --batch`, or Code Mode.
 
-Try `product_enrichment_read.lookup_shopify_variant` (up to 50 Shopify URLs/variant IDs/GTINs) and `product_enrichment_read.fetch_page_markdown` (`{ productId }` or `{ url }`) before Chrome. For login-gated sites, run `pnpm cubby cdp` ([retailer browser evidence](references/retailer-browser-evidence.md)), ask for sign-in, and separate browser unavailability from exceptions.
+Try `product_enrichment_read.lookup_shopify_variant` (up to 50 Shopify URLs/variant IDs/GTINs) and `product_enrichment_read.fetch_page_markdown` (`{ productId }` or `{ url }`) before Chrome. For login-gated sites, start with [installed Capture](references/retailer-browser-evidence.md), ask for sign-in if needed, and separate browser unavailability from exceptions.
 
 1. Read via `entity_read` (`action: "get"`) or the entity's `research-queue` saved view. Direct member writes need no lease; optionally group with `run.member_session_start` / `run_read.member_session_read`.
 2. Write via the owning writer (`field_authority.research`, `imports.ingest_retailer_capture`). For Email triage, page `purchase_import_read.mail_classification_queue` until `nextCursor` is null and call `purchase_import.classify_mail` with the `mail_read` checksum.

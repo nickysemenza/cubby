@@ -23,8 +23,7 @@ import { entityFieldModels } from "@cubby/schemas/entity-fields";
  *   exposes get/list only, whatever the spec supplies);
  * - every read — a page, a selected projection, the single-record get and
  *   the declared totals — goes through the entity's `scaffold` port;
- * - `delete` blocks incoming references by default; explicit `lifecycle.delete`
- *   dispositions and `deleteHooks` own domain exceptions;
+ * - lifecycle policies come from the declared edges for each enabled operation;
  * - a create/update that returns the bare output has its internal id
  *   resolved from the output's public id.
  *
@@ -36,7 +35,6 @@ import { entityFieldModels } from "@cubby/schemas/entity-fields";
  * forever (docs/agents/domain-rules.md). Nested `withTransaction` calls on
  * `ctx.db` become savepoints.
  */
-import type { OperationDisposition } from "@cubby/schemas/entity-integrity";
 import {
   type AuditableEntity,
   entityManifest,
@@ -70,7 +68,7 @@ import {
 } from "~/server/ai/fields/repo/field-decisions";
 import { fieldsPlanOf } from "~/server/ai/fields/repo/plan";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { INCOMING_EDGES } from "~/server/db/entity-incoming-edges";
+import { declaredPolicy } from "~/server/db/entity-incoming-edges";
 import {
   databaseForTransaction,
   withTransactionOn,
@@ -700,8 +698,6 @@ export type RepositorySpec<
   TMergeSummary = never,
 > = {
   schemas: SchemasFor<E>;
-  /** Explicit delete/merge policies override the reference-preserving delete default. */
-  lifecycle?: EntityLifecycleContract;
   /** The entity's declared read: list pages, records, totals and facets. */
   scaffold: EntityListScaffold;
   createRead?: EntityRepository<E, SchemasFor<E>>["createRead"];
@@ -803,21 +799,12 @@ export function defineRepository<
   // SAFETY: only an auditable shortcode entity declares a delete, and
   // `repository.delete` below exists only for an entity that declares one.
   const removable = entity as Extract<E, RemovableEntity>;
-  // Generic deletion preserves referenced records: only explicit domain policies
-  // can detach, cascade, or retain a different incoming-edge disposition.
-  const lifecycle: EntityLifecycleContract = spec.lifecycle ?? {
-    delete: declared("delete")
-      ? Object.fromEntries(
-          Object.keys(INCOMING_EDGES[removable]).map((edge) => [
-            edge,
-            {
-              effect: "block",
-              code: "referenced-record",
-              description: `Remove the ${edge} reference before deleting this record.`,
-            } satisfies OperationDisposition,
-          ]),
-        )
-      : {},
+  // Incoming edges can exist for immutable entities. Only the operation
+  // owner enables a policy, including workflow-owned deletes (Cookbook).
+  const ownership = entityManifest[entity].lifecycle;
+  const lifecycle: EntityLifecycleContract = {
+    delete: ownership.delete === null ? {} : declaredPolicy(entity, "delete"),
+    ...(ownership.merge ? { merge: declaredPolicy(entity, "merge") } : {}),
   };
 
   const written = async (
@@ -860,7 +847,6 @@ export function defineRepository<
       await import("~/server/generic/removal/repo/dispositions");
     const result = await deleteByPolicy(ctx.db, {
       entity: removable,
-      policy: lifecycle.delete,
       shortcodes: ids,
       actor: ctx.actorContext,
       ...spec.deleteHooks,

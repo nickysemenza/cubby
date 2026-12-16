@@ -57,6 +57,43 @@ function renderWork({
       return { ok: true, data: questions(input) };
     const results: Record<string, OperationWireValue | Error> = {
       "workQueue.status": status,
+      "workQueue.causes": {
+        coverage: {},
+        reasons: [],
+        causes: [
+          {
+            key: "shipment-order-gap///evidence_wait",
+            source: "shipment-order-gap",
+            reconciler: null,
+            gapKind: null,
+            workClass: "evidence_wait",
+            types: [],
+            actions: [],
+            count: 2,
+            label: "Recent shipments missing a purchase",
+          },
+        ],
+        items: ["SHIP-AAA2", "SHIP-AAA3"].map((id, index) => ({
+          key: "shipment-order-gap:SHIP-AAA2:" + id,
+          id,
+          entity: "shipment",
+          name: "Parcel " + (index + 1),
+          reason: "Check the receipt.",
+          family: "research",
+          executor: "external",
+          reasonKeys: ["shipment-order-gap"],
+          owners: [],
+          shared: true,
+          gaps: [],
+          dataQuality: null,
+          amount: null,
+          date: null,
+          link: { kind: "record" },
+          actions: [],
+          displayImages: [],
+        })),
+        nextCursor: null,
+      },
       "machinery.backgroundWork": work,
       "work.retailerShortlist": extractionError
         ? new Error("Extraction read timed out")
@@ -211,6 +248,19 @@ describe("Work inbox", () => {
     );
     expect(await queue.findByText("Question 51?")).toBeVisible();
     expect(queue.getByText("Priority")).toBeVisible();
+    const recent = await queue.findByRole("region", {
+      name: "Recent shipments",
+    });
+    expect(
+      queue.getByText("Priority").compareDocumentPosition(recent) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      recent.compareDocumentPosition(queue.getByText("Optional questions")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    fireEvent.click(within(recent).getByText("1 more with this order number"));
+    expect(within(recent).getAllByText("Ask Pi")).toHaveLength(2);
     expect(queue.getByText("Optional questions")).toBeVisible();
     expect(offsets).toEqual([0, 50]);
     fireEvent.click(queue.getByText("Question 51?"));

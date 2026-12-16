@@ -37,10 +37,7 @@ import {
   type MutationReceipt,
   defineRepository,
 } from "~/server/entity-kernel/repo/repository";
-import {
-  DECLARED_EDGE_DELETE_HOOKS,
-  DECLARED_EDGE_DELETE_POLICIES,
-} from "~/server/generated/declared-edges.gen";
+import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { type ListReadOptions } from "~/server/generic/list/repo/list-projection";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -372,9 +369,6 @@ export const sourceTransactionRecordRepository = defineRepository(
   "sourceTransactionRecord",
   {
     schemas: sourceTransactionRecordSchemaBindings,
-    lifecycle: {
-      delete: DECLARED_EDGE_DELETE_POLICIES.sourceTransactionRecord,
-    },
     deleteHooks: DECLARED_EDGE_DELETE_HOOKS.sourceTransactionRecord,
     afterDelete: (ctx, ids) =>
       retireDeletedLegacyOwners(ctx.db, ids, ctx.actorContext),

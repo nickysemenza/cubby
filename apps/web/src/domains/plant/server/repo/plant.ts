@@ -31,7 +31,6 @@ import { getRelationalDb } from "~/server/db/relational";
 import { plant } from "~/server/db/schema";
 import { createEntityCrud } from "~/server/entity-kernel/repo/repository";
 import { resolveNames } from "~/server/entity-kernel/resolve";
-import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { type ListReadOptions } from "~/server/generic/list/repo/list-projection";
@@ -164,7 +163,6 @@ export async function mergePlants(
     await tx.update(plant).set({ notes }).where(eq(plant.id, keepId));
     const repointed = await applyMergePolicy(tx, {
       entity: "plant",
-      policy: DECLARED_EDGE_MERGE_POLICIES.plant,
       keepId,
       loserIds,
       liveOnly: false,

@@ -35,8 +35,7 @@ const requireRepositoryPort = (entity: CompiledEntity): SourceRef => {
  * reference actually exists on its module — without importing it for real.
  *
  * Per-entity lazy read/report loading lives in `~/server/entity-kernel/plugins`
- * via typed `defineEntityServerPlugin` loaders rather than per-entity generated
- * glue files.
+ * using lazy imports from the same ports as the eager operation bindings.
  *
  * The check lives in its own file that nothing imports: several ports are
  * client modules, and type-importing them from the server bindings tied every
@@ -63,11 +62,6 @@ export const renderKernelBindingsArtifacts = (
           ports.repository,
           ports.reports,
           ports.fieldEnvelope,
-          ports.references.label,
-          ports.references.resolver,
-          ports.filters,
-          ports.search.read,
-          ports.search.projection,
           ports.timeline,
           ...entity.relationMutations.flatMap(
             ({ itemSchema, rowSchema, adapter }) => [
@@ -124,7 +118,29 @@ export const renderKernelBindingsArtifacts = (
     };
   };
 
+  const lazyImport = (port: SourceRef) =>
+    `() => import(${JSON.stringify(port.module)}).then(m => m[${JSON.stringify(port.export)}])`;
+  const loaders = kernelEntities.map((entity) => {
+    const { key, inspector, table, fieldModel, ports } = entity;
+    const title = fieldModel.storage.find(
+      (field) => field.key === inspector.titleField,
+    );
+    const titleSql =
+      table && title ? `"${table.name}"."${title.column}"::text` : null;
+    const reports = ports.reports
+      ? `, reports: ${lazyImport(ports.reports)}`
+      : "";
+    return `${JSON.stringify(key)}: {titleSql: ${JSON.stringify(titleSql)}, load: ${lazyImport(requireRepositoryPort(entity))}${reports}}`;
+  });
   return [
+    {
+      relativePath: "apps/web/src/server/generated/entity-loaders.gen.ts",
+      source: rawSource(
+        generatedHeader +
+          'import type { EntityRepositoryLoaders } from "~/server/entity-kernel/plugin-types";\n' +
+          `export const repositoryLoaders: EntityRepositoryLoaders = {\n${loaders.join(",\n")}\n};\n`,
+      ),
+    },
     portChecks(false),
     portChecks(true),
     {

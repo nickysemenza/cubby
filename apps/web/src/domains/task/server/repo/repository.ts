@@ -3,7 +3,6 @@ import {
   asActor,
   defineRepository,
 } from "~/server/entity-kernel/repo/repository";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
 import {
@@ -17,7 +16,6 @@ import { taskScaffold } from "./lookup";
 
 export const taskRepository = defineRepository("task", {
   schemas: taskSchemaBindings,
-  lifecycle: { delete: DECLARED_EDGE_DELETE_POLICIES.task },
   scaffold: taskScaffold,
   create: asActor(createTask),
   createRead: (ctx, data, fields) =>

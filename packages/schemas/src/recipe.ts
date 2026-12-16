@@ -13,12 +13,9 @@ import { rawRecipeGraph } from "./recipe-raw-read";
 import { withFieldEnvelopes } from "./field-envelope";
 
 import { z } from "zod";
-import { auditDateFilterFields, numericRangeFields } from "./base-entity";
+import { numericRangeFields } from "./base-entity";
 import { mutationSideEffectsSchema } from "./mutation-side-effects";
-import {
-  generatedCookbookFieldSchemas,
-  generatedCookbookFilterFields,
-} from "./generated/entity-field-schemas.cookbook.gen";
+import { generatedCookbookFieldSchemas } from "./generated/entity-field-schemas.cookbook.gen";
 import { amount, dateTime } from "./codec";
 import {
   cookbookShortcode,
@@ -126,11 +123,6 @@ export const recipeDryRunRecomputeTotalsOut = z.object({
 export type RecipeDryRunRecomputeTotalsOut = z.output<
   typeof recipeDryRunRecomputeTotalsOut
 >;
-
-export const cookbookFilterFields = {
-  ...auditDateFilterFields,
-  ...generatedCookbookFilterFields,
-};
 
 export const cookbookUpdateInput = z.object(
   generatedCookbookFieldSchemas.update,

@@ -12,7 +12,6 @@ import {
   asActor,
   defineRepository,
 } from "~/server/entity-kernel/repo/repository";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import {
   diffUnorderedIdSet,
@@ -101,7 +100,6 @@ const auditEntryPlantingSets = async (
 
 export const plantingRepository = defineRepository("planting", {
   schemas: plantingSchemaBindings,
-  lifecycle: { delete: DECLARED_EDGE_DELETE_POLICIES.planting },
   scaffold: plantingScaffold,
   create: asActor(createPlanting),
   update: async (ctx, shortcode, data) => {
@@ -126,7 +124,6 @@ export const plantingRepository = defineRepository("planting", {
     const ids = await plantings.all(ctx.db, shortcodes);
     const result = await deleteByPolicy(ctx.db, {
       entity: "planting",
-      policy: DECLARED_EDGE_DELETE_POLICIES.planting,
       ids,
       actor: ctx.actorContext,
       ...(await DECLARED_EDGE_DELETE_HOOKS.planting({
@@ -140,7 +137,6 @@ export const plantingRepository = defineRepository("planting", {
 
 export const gardenEntryRepository = defineRepository("gardenEntry", {
   schemas: gardenEntrySchemaBindings,
-  lifecycle: { delete: DECLARED_EDGE_DELETE_POLICIES.gardenEntry },
   scaffold: gardenEntryScaffold,
   create: asActor(createGardenEntry),
   update: async (ctx, shortcode, data) => {

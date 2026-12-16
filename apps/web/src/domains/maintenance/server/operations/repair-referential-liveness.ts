@@ -199,7 +199,6 @@ async function removeChildrenForEntity<E extends CascadeEntity>(
   if (safeIds.length === 0) return 0;
   await removeDeclaredChildren(tx, {
     entity,
-    policy: DECLARED_EDGE_DELETE_POLICIES[entity],
     ids: safeIds,
   });
   return safeIds.length;

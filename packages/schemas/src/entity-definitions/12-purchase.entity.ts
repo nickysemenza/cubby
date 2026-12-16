@@ -1,6 +1,8 @@
 import { fkEdge } from "./edges";
 import { galleryWriteFields } from "./image-fields";
 import {
+  identityColumns,
+  lifecycleColumns,
   defaultVal,
   entitySelect,
   hiddenField,
@@ -1531,11 +1533,7 @@ export const { definition, readSchemas } = defineEntityModel({
         key: "itemizationExpectation",
         specialized: "enum:itemizationExpectation",
       },
-      {
-        key: "id",
-        specialized: "primary-key:PurchaseId",
-      },
-      { key: "shortcode", specialized: "shortcode" },
+      ...identityColumns("PurchaseId"),
       "vendorId",
       "vendorAccountId",
       "purchaserOverrideId",
@@ -1551,9 +1549,7 @@ export const { definition, readSchemas } = defineEntityModel({
       { key: "fxRate", specialized: "double-precision" },
       "fxRateDate",
       "notes",
-      { key: "createdAt" },
-      { key: "updatedAt", specialized: "updated-at" },
-      "deletedAt",
+      ...lifecycleColumns,
     ],
 
     derived: {
@@ -2175,15 +2171,8 @@ export const { definition, readSchemas } = defineEntityModel({
   },
   extensions: {
     ports: {
-      reports: {
-        module: "~/domains/purchase/server/repo/report-bindings",
-        export: "reportBindings",
-      },
-      repository: {
-        module: "~/domains/purchase/server/repo/purchase.repository",
-        export: "purchaseRepository",
-      },
-      search: "document",
+      reports: true,
+      repository: "~/domains/purchase/server/repo/purchase.repository",
     },
   },
 });

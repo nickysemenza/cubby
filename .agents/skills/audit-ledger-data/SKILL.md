@@ -22,7 +22,7 @@ Before classifying any anomaly, check every available source:
 - Cubby MCP: `entity_read.list` on `purchase`, `expense`, and `financialTransaction` within ±7 days (matching on date, amount, and merchant/descriptor), `finance_read.match`, and `search_read.global`.
 - Connected external MCP sources when available (Gmail MCP, Shop MCP) for order confirmations, split installments, or refunds.
 - Local exports (e.g. Amazon `Order History.csv`, marketplace Seller Hub reports) for exact order IDs, gift-card splits, and withheld shipping labels.
-- Signed-in portals via `pnpm cubby cdp` ([retailer browser evidence](../record-work/references/retailer-browser-evidence.md)) before asking the member to export reports; ask them to sign in if prompted.
+- Check authorized portals through [installed Capture](../record-work/references/retailer-browser-evidence.md) before requesting manual exports. Ask the member to handle sign-in.
 
 ## 3. Bucket findings and get approval
 
