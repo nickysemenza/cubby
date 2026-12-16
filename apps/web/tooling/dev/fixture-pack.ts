@@ -23,7 +23,7 @@ export type AuthPost = (
 /** Sign up the local dev user through the real better-auth flow, matching
  * production password hashing exactly (see tests/e2e/support/e2e-worker-runtime.ts's
  * `authenticate`). Returns its real, database-backed user id. */
-export async function ensureDevUser(post: AuthPost): Promise<string> {
+async function ensureDevUser(post: AuthPost): Promise<string> {
   const signUp = await post("/api/auth/sign-up/email", {
     email: DEV_USER_EMAIL,
     password: DEV_USER_PASSWORD,
@@ -51,11 +51,11 @@ export async function ensureDevUser(post: AuthPost): Promise<string> {
 export async function seedFixturePack(
   databaseUrl: string,
   pack: string,
-  seed: (pool: Pool) => Promise<void>,
+  post: AuthPost,
+  load: () => Promise<(pool: Pool, userId: string) => Promise<void>>,
 ): Promise<void> {
   assertDevDatabaseUrl(databaseUrl);
   const pool = createPostgresPool({ connectionString: databaseUrl });
-  let startedPack = false;
   try {
     // This development-only table deliberately has no production migration.
     await pool.query(`CREATE TABLE IF NOT EXISTS cubby_dev_fixture (
@@ -93,27 +93,19 @@ export async function seedFixturePack(
       if (!core.rowCount)
         throw new Error("Seed the complete core fixture pack first");
     }
+    // Both steps are retryable. A cold Vite import can take longer than the
+    // writes themselves, so claim the pack only when ready to write it.
+    const [seed, userId] = await Promise.all([load(), ensureDevUser(post)]);
     await pool.query(
       "INSERT INTO cubby_dev_fixture (pack, version, state) VALUES ($1, $2, 'seeding')",
       [pack, LOCAL_FIXTURE_VERSION],
     );
-    startedPack = true;
-    await seed(pool);
+    await seed(pool, userId);
     await pool.query(
       "UPDATE cubby_dev_fixture SET state = 'complete' WHERE pack = $1 AND version = $2",
       [pack, LOCAL_FIXTURE_VERSION],
     );
     console.log(`[dev-db] Fixture pack ${pack} complete`);
-  } catch (error) {
-    if (startedPack) {
-      await pool
-        .query(
-          "UPDATE cubby_dev_fixture SET state = 'failed' WHERE pack = $1 AND state = 'seeding'",
-          [pack],
-        )
-        .catch(() => {});
-    }
-    throw error;
   } finally {
     await pool.end();
   }

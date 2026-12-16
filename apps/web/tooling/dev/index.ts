@@ -165,10 +165,10 @@ function installEnvironment(profile: DevProfile): void {
   Object.assign(process.env, safe);
 }
 /** The core corpus seeds inside the dev Worker (tooling/dev/seed-core.ts). */
-async function seedCore(origin: string): Promise<void> {
+async function seedCore(origin: string, signal?: AbortSignal): Promise<void> {
   const response = await fetch(`${origin}/__dev/seed`, {
     method: "POST",
-    signal: AbortSignal.timeout(180_000),
+    signal,
   });
   if (!response.ok)
     throw new Error(
@@ -393,7 +393,7 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
             );
             yield* phase(
               "fixtures",
-              Effect.promise(() => seedCore(profile.origin)),
+              Effect.promise((signal) => seedCore(profile.origin, signal)),
             );
             yield* phase(
               "readiness",
