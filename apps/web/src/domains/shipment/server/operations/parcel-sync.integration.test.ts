@@ -959,6 +959,32 @@ describe("Parcel milestones and dates", () => {
 describe("Parcel registration safety", () => {
   const ctx = withTestDb();
 
+  it("ignores a deleted registration replay but allows reuse of the tracking number", async () => {
+    await memberImportWorld(ctx.db, ctx.actor);
+    const number = upsNumber(51);
+    const seeded = await seedUpsShipment(ctx.db, ctx.actor, number, [
+      { event: "Arrived at Facility", date: isoLike(1) },
+    ]);
+    let description = `Cubby ${seeded.shortcode}`;
+    const { ports } = parcelPorts(() => [
+      upsDelivery({ tracking_number: number, description }),
+    ]);
+    await registerShipmentWithParcel(ctx.db, seeded.id, ports);
+    expect(await registrationFor(ctx.db, seeded.shortcode)).toMatchObject({
+      status: "registered",
+    });
+    await getDb(ctx.db)
+      .update(shipment)
+      .set({ deletedAt: new Date() })
+      .where(eq(shipment.id, seeded.id));
+    const [replay] = await runParcelSync(ctx.db, "hourly", {}, ports);
+    expect(replay).toMatchObject({ standaloneShipments: 0, error: null });
+    expect(await getDb(ctx.db).select().from(shipment)).toHaveLength(1);
+    description = "Different delivery";
+    const [reuse] = await runParcelSync(ctx.db, "hourly", {}, ports);
+    expect(reuse).toMatchObject({ standaloneShipments: 1, error: null });
+  });
+
   it("keeps a confirmed cap through a low recent count until a manual add succeeds", async () => {
     await memberImportWorld(ctx.db, ctx.actor);
     const seeded = await seedUpsShipment(ctx.db, ctx.actor, upsNumber(1), [

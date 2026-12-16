@@ -26,6 +26,8 @@ import {
   claimTrackingRegistration,
   hydrateAmazonParcelShipment,
   insertParcelSyncReceipt,
+  isDeletedParcelRegistration,
+  parcelDescriptionPrefix,
   reconcileUncertainRegistrations,
   recordTrackingProviderSync,
   recordTrackingRegistrationPause,
@@ -272,6 +274,18 @@ async function syncDelivery(
     });
     return "skipped";
   }
+  if (
+    !existing &&
+    !delivery.amazon &&
+    (await isDeletedParcelRegistration(db, {
+      description: delivery.description,
+      ledgerPartyId: connected.ledgerPartyId,
+      generation: connected.generation,
+      carrierCode: delivery.carrierCode,
+      trackingNumber: delivery.providerTrackingNumber,
+    }))
+  )
+    return "skipped";
   let shipmentId = existing?.id ?? null;
   let outcome: "standalone" | "updated" | "unchanged" = "unchanged";
   if (delivery.packet) {
@@ -696,7 +710,7 @@ async function autoRegister(
       result = await connected.provider.registerShipment({
         trackingNumber: candidate.trackingNumber,
         carrierCode,
-        description: `Cubby ${candidate.shortcode}`,
+        description: `${parcelDescriptionPrefix}${candidate.shortcode}`,
         shipmentShortcode: candidate.shortcode,
         connectionGeneration: connected.generation,
         rejectIfCapPaused: !manual,
