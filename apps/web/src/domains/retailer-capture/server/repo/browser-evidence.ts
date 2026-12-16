@@ -89,6 +89,7 @@ async function resolveTarget(
       member,
       approval.shipment,
       approval.carrier,
+      automatic,
     );
     return (
       parcel && {
@@ -255,11 +256,20 @@ function invalidReceipt(
     (!result.orderFound ||
       result.hasNextPage ||
       receipt.orderNumber !== expectedOrder ||
+      ((receipt.taxMinor !== undefined ||
+        receipt.lines.some((line) => line.asin)) &&
+        (browserEvidenceOrderRetailer(expectedOrder) !== "amazon" ||
+          receipt.taxMinor === undefined ||
+          receipt.lines.some((line) => !line.asin) ||
+          new Set(receipt.lines.map((line) => line.asin)).size !==
+            receipt.lines.length)) ||
       conservationRefusal({
         currency: receipt.currency,
         total: receipt.totalMinor / 100,
         subtotal: null,
-        charges: [],
+        charges: receipt.taxMinor
+          ? [{ kind: "tax", label: "Tax", amount: receipt.taxMinor / 100 }]
+          : [],
         payments: [],
         lines: receipt.lines.map(({ quantity, unitMinor }) => ({
           quantity,
@@ -606,16 +616,26 @@ async function discoverEvidence(
   )
     return claimBrowserEvidence(tx, grant, scope, now);
   if (!carriers.length) return pending;
-  for (const candidate of await carrierCandidates(tx, grant.member)) {
-    const carrier = carriers.find((value) => value === candidate.carrier);
-    if (!carrier) continue;
+  const settings = await lockMemberSettings(tx, grant.member, "share");
+  const enabled = carriers.filter((carrier) =>
+    isAllowedBrowserHost(
+      carrier === "usps" ? "tools.usps.com" : "www." + carrier + ".com",
+      settings,
+    ),
+  );
+  if (!enabled.length) return pending;
+  for (const { code, carrier } of await carrierCandidates(
+    tx,
+    grant.member,
+    enabled,
+  )) {
     const approved = await approveBrowserEvidence(
       tx,
       grant,
       {
         kind: "carrier_tracking",
         carrier,
-        shipment: parseShortcodeFor("shipment", candidate.code),
+        shipment: parseShortcodeFor("shipment", code),
       },
       now,
       true,
@@ -751,7 +771,22 @@ export async function handleBrowserEvidence(
       });
       return { action, version, accepted: false };
     }
-    if (action === "check") return { action, version, accepted: true };
+    if (action === "check") {
+      const matchesDetail = () => {
+        const expected = request.detailTarget;
+        return (
+          !expected ||
+          (target.kind === "missing_order" &&
+            expected.orderNumber === target.orderNumber &&
+            expected.accountIdentityDigest === target.accountIdentityDigest)
+        );
+      };
+      return {
+        action,
+        version,
+        accepted: matchesDetail(),
+      };
+    }
 
     const result = request.result;
     if (result.kind === "refused") {

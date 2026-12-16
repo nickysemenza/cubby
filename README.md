@@ -8,6 +8,12 @@ Cubby is built for our home and nobody else. There are no sign-ups, no tenants, 
 
 ## Ethos
 
+### We build Cubby for our own home
+
+The developer is also a household member. Optimize for the time we spend using, maintaining and fixing Cubby together. Prefer one working setup, useful defaults and a quick path from a surprising result to its evidence, a correction and a way to verify the fix. Keep those tools close to the record and out of the way during everyday use.
+
+Before adding a separate build, admin screen, configuration option or service, name the problem it solves for this home. Test the path we actually use, including the installed client. A shared home still has distinct members, private sources and decisions that belong to each person.
+
 ### It just works automatically
 
 Gmail discovery, bank statements, and closet photos ingest, classify, itemize, reconcile, and fill fields automatically. Reversible writes happen quietly in the background without waiting on a member.

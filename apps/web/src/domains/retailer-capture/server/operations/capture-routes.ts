@@ -91,6 +91,7 @@ import {
 
 import { captureInputFromExtraction } from "../policy/ai-receipt-extraction";
 import { effectiveDeniedDomains } from "../policy/browser-policy";
+import { verifiedOrderPreview } from "../policy/order-detail-preview";
 import { handleBrowserEvidence } from "../repo/browser-evidence";
 import {
   fenceGrant,
@@ -1677,8 +1678,85 @@ export function captureDepsForDatabase(
         entityUrl: `/${mealShortcode}`,
       };
     },
-    browserEvidence: (grant, request) =>
-      handleBrowserEvidence(db, grant, request),
+    browserEvidence: async (grant, request) => {
+      if (
+        request.action === "report" &&
+        request.result.kind === "missing_order" &&
+        (request.result.receipt?.taxMinor !== undefined ||
+          request.result.receipt?.lines.some((line) => line.asin))
+      )
+        return { action: "report", version: request.version, accepted: false };
+      if (request.action !== "report" || !request.detail)
+        return handleBrowserEvidence(db, grant, request);
+      const { detail, result, run, lease, version } = request;
+      const denied = { action: "report", version, accepted: false } as const;
+      if (
+        result.kind !== "missing_order" ||
+        !result.orderFound ||
+        result.receipt ||
+        result.hasNextPage ||
+        result.finalUrl !== "https://www.amazon.com/your-orders/orders"
+      )
+        return denied;
+      const check = await handleBrowserEvidence(db, grant, {
+        action: "check",
+        version,
+        run,
+        lease,
+        detailTarget: {
+          orderNumber: detail.orderNumber,
+          accountIdentityDigest: result.accountIdentityDigest,
+        },
+      });
+      if (check.action !== "check" || !check.accepted) return denied;
+      // Never hold a grant lock across inference. Re-authorize at commit.
+      const feature = BROWSER_ORDER_EXTRACTION_FEATURE;
+      const eligible =
+        detail.status.every((s) => s.toLowerCase() === "delivered") &&
+        new Set(detail.items.map((item) => item.asin)).size ===
+          detail.items.length;
+      const order = eligible
+        ? await runStructuredFeature(
+            feature,
+            feature.request({
+              pageUrl: "https://www.amazon.com/your-orders/order-details",
+              title: "Order Details",
+              compactText: [
+                "Order # " + detail.orderNumber,
+                "Order placed " + detail.date,
+                "USD",
+                ...detail.status,
+                ...detail.summary,
+              ].join("\n"),
+              tables: "",
+              lineRows: detail.items
+                .map((item) =>
+                  [item.asin, item.quantity || "1", item.price, item.asin].join(
+                    " | ",
+                  ),
+                )
+                .join("\n"),
+            }),
+            {
+              db,
+              ...aiCallOwner(actorFor(grant.member)),
+              operation: "browserCompanion.clipOrder",
+              interactive: false,
+            },
+          ).catch(() => null)
+        : null;
+      const receipt = verifiedOrderPreview(detail, order);
+      const ack = await handleBrowserEvidence(db, grant, {
+        action: "report",
+        version,
+        run,
+        lease,
+        result: { ...result, ...(receipt ? { receipt } : {}) },
+      });
+      return ack.action === "report" && ack.accepted && receipt
+        ? { ...ack, receipt }
+        : ack;
+    },
     claimAgentCommand: (grant) => claimNextBrowserCommand(db, grant),
     reportAgentCommand: (grant, commandId, input) =>
       reportBrowserCommandResult(db, grant, commandId, input),

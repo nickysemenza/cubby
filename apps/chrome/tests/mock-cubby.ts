@@ -66,6 +66,7 @@ export type MockCubby = {
   setEvidence(
     handler: (request: BrowserEvidenceRequest) => BrowserEvidenceResponse,
     receiptPreview?: boolean,
+    orderDetailPreview?: boolean,
   ): void;
   uploads: Map<string, { contentType: string; bytes: number }>;
   config: MockConfig;
@@ -165,6 +166,7 @@ export async function startMockCubby(): Promise<MockCubby> {
   };
   let origin = "";
   let receiptPreview = false;
+  let orderDetailPreview = false;
   let handleEvidence:
     | ((request: BrowserEvidenceRequest) => BrowserEvidenceResponse)
     | undefined;
@@ -450,6 +452,7 @@ export async function startMockCubby(): Promise<MockCubby> {
           ...manual,
           evidence: result,
           ...(receiptPreview && { receiptPreview: true }),
+          ...(orderDetailPreview && { orderDetailPreview: true }),
         }),
       );
     }
@@ -604,7 +607,8 @@ export async function startMockCubby(): Promise<MockCubby> {
     },
     callsTo: (path: string) =>
       state.calls.filter((call) => call.path === "/api/capture/" + path),
-    setEvidence(handler, support = false) {
+    setEvidence(handler, support = false, details = false) {
+      orderDetailPreview = details;
       receiptPreview = support;
       handleEvidence = handler;
     },

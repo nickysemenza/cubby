@@ -24,6 +24,7 @@ import {
   type BrowserEvidenceResult,
 } from "@cubby/schemas/browser-repair";
 
+import { readAmazonOrderDetail } from "./amazon-order-detail.ts";
 import {
   readEvidenceDocument,
   supportsBrowserEvidence,
@@ -74,19 +75,24 @@ const COMMAND_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 /** URLs that mean the site wants a person: sign-in, CAPTCHA, challenge. */
-function isSignInUrl(rawUrl: string | undefined) {
-  if (!rawUrl) return false;
+function humanUrl(
+  rawUrl: string | undefined,
+): "captcha" | "login_required" | null {
+  if (!rawUrl) return null;
   try {
     const { pathname, hostname } = new URL(rawUrl);
-    return (
-      /\/(?:signin|sign-in|login|log-in|challenge)\b|captcha/iu.test(
-        pathname,
-      ) ||
-      /^(?:login|signin|auth|accounts)\./u.test(hostname) ||
+    if (
+      (hostname === "www.amazon.com" && pathname.startsWith("/checkpoint/")) ||
+      /captcha|\/challenge\b/iu.test(pathname) ||
       hostname === "challenges.cloudflare.com"
-    );
+    )
+      return "captcha";
+    return /\/(?:signin|sign-in|login|log-in)\b/iu.test(pathname) ||
+      /^(?:login|signin|auth|accounts)\./u.test(hostname)
+      ? "login_required"
+      : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -233,14 +239,6 @@ async function openTab(
 
 async function closeTab(tabId: number) {
   await chrome.tabs.remove(tabId).catch(() => {});
-}
-
-/** Why a URL alone shows the site wants a person, before the page is read. */
-function humanUrl(rawUrl: string | undefined) {
-  if (!isSignInUrl(rawUrl)) return null;
-  return /captcha|challenge/iu.test(rawUrl ?? "")
-    ? "captcha"
-    : "login_required";
 }
 
 /**
@@ -1039,6 +1037,7 @@ type AgentCommandClaimResponse = {
   pendingCount: number;
   evidence?: unknown;
   receiptPreview?: boolean;
+  orderDetailPreview?: boolean;
 };
 
 async function reportAgentCommandResult(
@@ -1895,6 +1894,7 @@ async function executeEvidenceClaim(
   grantId: string,
   claim: BrowserEvidenceClaim,
   allowReceipt: boolean,
+  allowDetail: boolean,
 ) {
   const url = browserEvidenceDestination(claim.target)?.href;
   if (!url) return;
@@ -1936,17 +1936,23 @@ async function executeEvidenceClaim(
       result?.action === "check" && result.accepted && (await localAccess())
     );
   };
-  const report = async (result: BrowserEvidenceResult) => {
+  const report = async (
+    result: BrowserEvidenceResult,
+    evidence?: NonNullable<ReturnType<typeof readAmazonOrderDetail>>,
+  ) => {
     if (!(await localGrant())) return;
     const ack = await exchangeEvidence(connection, grantId, {
       ...lease,
       action: "report",
       result,
+      ...(evidence ? { detail: evidence } : {}),
     });
     if (ack?.action !== "report" || !ack.accepted || !(await localGrant()))
       return;
     const receipt =
-      result.kind === "missing_order" ? result.receipt : undefined;
+      result.kind === "missing_order"
+        ? (ack.receipt ?? result.receipt)
+        : undefined;
     const detail =
       result.kind === "refused"
         ? "Check stopped: " + result.reason
@@ -2033,7 +2039,7 @@ async function executeEvidenceClaim(
         .executeScript({
           target: { tabId: guarded.tabId },
           func: readEvidenceDocument,
-          args: [url, claim.target, allowReceipt],
+          args: [url, claim.target, allowReceipt, allowDetail],
         })
         .catch(() => []);
       const observation = read?.result;
@@ -2080,16 +2086,125 @@ async function executeEvidenceClaim(
         await refuse("redirect");
         return;
       }
-      await report({
-        kind: "missing_order",
-        finalUrl: after.url,
-        accountIdentityDigest: observation.identity,
-        orderFound: observation.orderFound,
-        ...(allowReceipt && observation.receipt
-          ? { receipt: observation.receipt }
-          : {}),
-        hasNextPage: observation.nextPageUrl !== null,
-      });
+      const historyUrl = after.url;
+      const orderTarget = claim.target;
+      const finishOrder = async () => {
+        const receipt = observation.receipt;
+        let evidence:
+          | NonNullable<ReturnType<typeof readAmazonOrderDetail>>
+          | undefined;
+        if (allowReceipt && allowDetail && observation.detailUrl) {
+          const detailUrl = observation.detailUrl;
+          if (!read.documentId) return;
+          const target = orderTarget;
+          if (
+            detailUrl !==
+              "https://www.amazon.com/your-orders/order-details?orderID=" +
+                target.orderNumber ||
+            !observation.orderFound ||
+            observation.identity !== target.accountIdentityDigest
+          ) {
+            await refuse("redirect");
+            return;
+          }
+          if (!(await check()) || !(await hasHostPermission(detailUrl))) return;
+          // Keep the leased inactive tab. The history URL remains the claim's
+          // approved destination. Never persist a raw detail link or page.
+          const current = await chrome.tabs
+            .get(guarded.tabId)
+            .catch(() => null);
+          if (
+            current?.pendingUrl ||
+            current?.url !== historyUrl ||
+            current.active
+          )
+            return;
+          const loading = waitForLoad(
+            guarded.tabId,
+            detailUrl,
+            LOAD_TIMEOUT,
+            false,
+          );
+          // Navigate only from the verified history document. A replacement
+          // document at the same URL cannot receive this injection.
+          const [started] = await chrome.scripting
+            .executeScript({
+              target: { tabId: guarded.tabId, documentIds: [read.documentId] },
+              func: (expected: string, destination: string) => {
+                if (location.href !== expected) return false;
+                location.assign(destination);
+                return true;
+              },
+              args: [historyUrl, detailUrl],
+            })
+            .catch(() => []);
+          if (!started?.result) return;
+          const loaded = await loading;
+          if (!loaded?.url || loaded.pendingUrl || loaded.url !== detailUrl) {
+            await refuse(
+              humanUrl(loaded?.url)
+                ? "challenge"
+                : loaded?.url
+                  ? "redirect"
+                  : "timeout",
+            );
+            return;
+          }
+          if (!(await check()) || !(await hasHostPermission(detailUrl))) return;
+          const [profile] = await chrome.scripting
+            .executeScript({
+              target: { tabId: guarded.tabId },
+              func: readEvidenceDocument,
+              args: [detailUrl, { kind: "enroll_order" }],
+            })
+            .catch(() => []);
+          if (
+            profile?.result?.kind !== "profile" ||
+            profile.result.identity !== observation.identity ||
+            !profile.documentId
+          ) {
+            await refuse(
+              profile?.result?.kind === "refused"
+                ? profile.result.reason
+                : "identity",
+            );
+            return;
+          }
+          if (!(await check())) return;
+          const [detail] = await chrome.scripting
+            .executeScript({
+              target: {
+                tabId: guarded.tabId,
+                documentIds: [profile.documentId],
+              },
+              func: readAmazonOrderDetail,
+              args: [target.orderNumber],
+            })
+            .catch(() => []);
+          const finished = await chrome.tabs
+            .get(guarded.tabId)
+            .catch(() => null);
+          if (
+            finished?.url !== detailUrl ||
+            finished.pendingUrl ||
+            !(await check())
+          )
+            return;
+          if (detail?.result) evidence = detail.result;
+        }
+        await report(
+          {
+            kind: "missing_order",
+            finalUrl: historyUrl,
+            accountIdentityDigest: observation.identity,
+            orderFound: observation.orderFound,
+            ...(allowReceipt && receipt ? { receipt } : {}),
+            hasNextPage: observation.nextPageUrl !== null,
+          },
+          evidence,
+        );
+      };
+      await finishOrder();
       return;
     }
   } finally {
@@ -2180,6 +2295,7 @@ export async function runAgentCommands(
               initiatingGrantId,
               evidence.data.claim,
               res?.ok === true && res.body.receiptPreview === true,
+              res?.ok === true && res.body.orderDetailPreview === true,
             );
             executed += 1;
           }

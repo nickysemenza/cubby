@@ -43,6 +43,14 @@ export type Detected = {
 
 /** Debug payload returned for the popup's collapsed "Inspect page" drawer. */
 export type DebugSnapshot = {
+  orderAccount?:
+    | "recognized"
+    | "challenge"
+    | "unavailable"
+    | "identity"
+    | "redirect"
+    | "permission"
+    | "timeout";
   title: string;
   pageUrl: string;
   canonicalUrl: string | null;

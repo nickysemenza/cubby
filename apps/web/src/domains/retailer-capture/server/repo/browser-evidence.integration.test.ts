@@ -22,7 +22,7 @@ import {
   repositoryQueries,
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
-import { email, expense, purchase, run } from "~/server/db/schema";
+import { email, expense, purchase, run, shipment } from "~/server/db/schema";
 
 import { handleBrowserEvidence } from "./browser-evidence";
 import {
@@ -388,8 +388,16 @@ describe("browser evidence acquisition", () => {
     const receipt = {
       orderNumber: orderId,
       currency: "USD" as const,
-      totalMinor: 2470,
-      lines: [{ title: "Fixture Kettle", quantity: 2, unitMinor: 1235 }],
+      totalMinor: 2670,
+      taxMinor: 200,
+      lines: [
+        {
+          title: "Fixture Kettle",
+          quantity: 2,
+          unitMinor: 1235,
+          asin: "B000000001",
+        },
+      ],
     };
     const report = {
       action: "report",
@@ -406,7 +414,8 @@ describe("browser evidence acquisition", () => {
       },
     } as const;
     for (const invalid of [
-      { ...receipt, totalMinor: 2469 },
+      { ...receipt, totalMinor: 2669 },
+      { ...receipt, taxMinor: 201 },
       { ...receipt, orderNumber: "123-1111111-1111111" },
     ]) {
       expect(
@@ -527,19 +536,19 @@ describe("browser evidence acquisition", () => {
     });
     const carrier = await insert(db, "vendor", { name: "UPS" });
     const number = "1Z0000000000000000";
-    const created = await recordShipmentEvidence(
-      db,
-      {
-        source: {
-          kind: "tracking_page",
-          url: "https://tracking.example/package",
-          externalKey: "parcel",
-          capturedAt: "2026-12-14T18:00:00Z",
-          content: "Synthetic pickup " + number,
-        },
-        purchaseId: parseShortcodeFor("purchase", buy.shortcode),
-        shipments: [
-          {
+    const recordParcels = (numbers: string[], delivered: boolean) =>
+      recordShipmentEvidence(
+        db,
+        {
+          source: {
+            kind: "tracking_page",
+            url: "https://tracking.example/package",
+            externalKey: delivered ? "closed" : "parcel-" + numbers[0],
+            capturedAt: "2026-12-14T18:00:00Z",
+            content: "Synthetic parcels " + numbers.join(", "),
+          },
+          purchaseId: parseShortcodeFor("purchase", buy.shortcode),
+          shipments: numbers.map((number) => ({
             shipmentId: null,
             sourceShipmentKey: number,
             distinctPackageEvidence: null,
@@ -551,7 +560,9 @@ describe("browser evidence acquisition", () => {
             observations: [
               {
                 sourceEventKey: "scan",
-                kind: "carrier_possession",
+                kind: delivered
+                  ? ("delivered" as const)
+                  : ("carrier_possession" as const),
                 timeBasis: "stated_event",
                 time: { kind: "instant", value: "2026-12-14T17:00:00Z" },
                 rawStatus: "Synthetic pickup",
@@ -561,10 +572,18 @@ describe("browser evidence acquisition", () => {
                 trackingNumber: number,
               },
             ],
-          },
-        ],
-      },
-      ctx.actor,
+          })),
+        },
+        ctx.actor,
+      );
+    const created = await recordParcels([number], false);
+    // Newer deliveries should not crowd an active parcel out of discovery.
+    await recordParcels(
+      Array.from(
+        { length: 24 },
+        (_, i) => "1Z" + String(i + 1).padStart(16, "0"),
+      ),
+      true,
     );
     expect(await send({ action: "claim", version })).toMatchObject({
       claim: null,
@@ -618,6 +637,23 @@ describe("browser evidence acquisition", () => {
         result: { kind: "carrier_tracking", status: "delivered" },
       },
     });
+    // A package reclassified after claim must no longer be read automatically.
+    const other = await recordParcels(["1Z9999999999999999"], false);
+    const next = await send({ action: "claim", version, carriers: ["ups"] });
+    if (next.action !== "claim" || !next.claim)
+      throw new Error("Expected another parcel");
+    await repositoryQueries(db)
+      .update(shipment)
+      .set({ purpose: "return" })
+      .where(eq(shipment.shortcode, other.shipmentIds[0]!));
+    expect(
+      await send({
+        action: "check",
+        version,
+        run: next.claim.run,
+        lease: next.claim.lease,
+      }),
+    ).toMatchObject({ accepted: false });
     expect(await repositoryQueries(db).select().from(purchase)).toHaveLength(1);
     expect(await repositoryQueries(db).select().from(expense)).toHaveLength(0);
   });

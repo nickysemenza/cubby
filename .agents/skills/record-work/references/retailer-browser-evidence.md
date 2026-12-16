@@ -6,7 +6,13 @@ variant.
 
 Start with [Retailer intake](../../../../docs/guide/work-queue.md#retailer-intake). Use CDP for an authorized backlog or exception after retained evidence and exports fall short. An extension grant never authorizes crawling.
 
-## Use Google Chrome (prefer persistent CDP over computer use)
+## Start with the installed Cubby Capture
+
+Use the same client the household runs. For an approved URL, try the local native host before starting a debugging session. From the checkout, run `pnpm --dir "$PWD/apps/chrome" native-host:call '{"command":"ping"}'`. Check the connected version and pause state. Then use `{"command":"inspectUrl","payload":{"url":"https://www.amazon.com/your-orders/orders"}}` only for an authorized account. This opens a background tab and returns a private snapshot. Keep it in private scratch. Check the landed page, challenge, account marker, candidate orders and evidence counts. A recognized marker alone cannot prove ownership or authorize a new purpose.
+
+If the socket is missing, compare the installed extension ID with the native host's allowed origin. The native host and updater have separate registrations. After permission to repair, `pnpm --dir "$PWD/apps/chrome" native-host:install` derives the ID from the manifest key. Verify with a fresh ping and a real inspection. Use the deeper bridge only for evidence the snapshot lacks.
+
+## Use Google Chrome for deeper inspection
 
 When evidence requires a retailer or site account, inspect it in the member's
 Google Chrome rather than relying on a logged-out preview, server fetch, or

@@ -11,7 +11,10 @@ export const publicManualIdentity = z.strictObject({
   model: z
     .string()
     .trim()
-    .regex(/^(?=[A-Za-z0-9._-]*\d)[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/),
+    .max(64)
+    // Preserve a two-digit variant suffix in the signed identity. Only
+    // documentId is ever used to construct a catalog path.
+    .regex(/^(?=[A-Za-z0-9._-]*\d)[A-Za-z0-9][A-Za-z0-9._-]+(?:\/\d{2})?$/),
 });
 const publicManualDocumentId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,79}$/);
 export const publicManualCatalogEntry = publicManualIdentity.extend({

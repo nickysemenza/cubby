@@ -43,6 +43,7 @@ import {
   runAgentCommands,
   wakeAgentCommandsBurst,
 } from "./background-tasks.ts";
+import { readEvidenceDocument } from "./background-evidence.ts";
 import { BROWSER_TARGET } from "./capture-origins.ts";
 import {
   clipBundle,
@@ -746,6 +747,23 @@ async function inspectDebug(tabId: number): Promise<DebugSnapshot | null> {
   const bundle = await readBundle(tabId, false).catch(() => null);
   if (!bundle) return null;
   const inspection = await inspectBundle(bundle);
+  let orderAccount: DebugSnapshot["orderAccount"];
+  if (["www.amazon.com", "www.ebay.com"].includes(new URL(tab.url).hostname)) {
+    const [profile] = await chrome.scripting
+      .executeScript({
+        target: { tabId },
+        func: readEvidenceDocument,
+        args: [tab.url, { kind: "enroll_order" }],
+      })
+      .catch(() => []);
+    const result = profile?.result;
+    orderAccount =
+      result?.kind === "profile"
+        ? "recognized"
+        : result?.kind === "refused"
+          ? result.reason
+          : "unavailable";
+  }
   const blocks = bundle.evidenceDoc?.blocks ?? [];
   const links = bundle.evidenceDoc?.links ?? [];
   const docImages = bundle.evidenceDoc?.images ?? [];
@@ -780,6 +798,7 @@ async function inspectDebug(tabId: number): Promise<DebugSnapshot | null> {
     })
     .filter((img): img is NonNullable<typeof img> => img !== null);
   return {
+    ...(orderAccount ? { orderAccount } : {}),
     title: bundle.title,
     pageUrl: bundle.pageUrl,
     canonicalUrl: isHttpsUrl(bundle.canonicalUrl) ? bundle.canonicalUrl : null,
