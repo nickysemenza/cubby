@@ -720,8 +720,20 @@ function resetMemberCachesOnConnectionChange(currentConnKey: string | null) {
   lastRunAppliedCountByCode.clear();
   runPollConsecutiveFailures = 0;
   busyActionKey = null;
-  statementManualOverrideUrl = null;
+  statementManualOverrideKey = null;
   recipeMealDrafts.clear();
+  clipKey = "";
+  headerKey = "";
+  const clipNoteEl = document.getElementById(
+    "clip-note",
+  ) as HTMLInputElement | null;
+  if (clipNoteEl) clipNoteEl.value = "";
+  const clipResultEl = document.getElementById("clip-result");
+  if (clipResultEl) {
+    clipResultEl.hidden = true;
+    clipResultEl.textContent = "";
+    clipResultEl.classList.remove("problem");
+  }
   if (!currentConnKey || (page && page.connKey !== currentConnKey)) {
     ++pageRevision;
     page = null;
@@ -2273,7 +2285,7 @@ let memoryOutcome: {
 } | null = null;
 let quickActionPendingUrl: string | null = null;
 let busyActionKey: string | null = null;
-let statementManualOverrideUrl: string | null = null;
+let statementManualOverrideKey: string | null = null;
 let latestSessionActiveRuns: SessionState["activeRuns"] = [];
 const recipeMealDrafts = new Map<
   string,
@@ -3614,9 +3626,10 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
   }
   clipper.hidden = false;
   const vendorAcct = info.context?.vendorAccount ?? null;
-  const key = `${info.url}|${detected.kind}|${vendorAcct?.shortcode ?? ""}|${info.context?.recentProjects?.length ?? 0}`;
+  const key = `${info.connKey ?? ""}|${info.grantId ?? ""}|${info.tab.id ?? ""}|${info.url}|${detected.kind}|${vendorAcct?.shortcode ?? ""}|${info.context?.recentProjects?.length ?? 0}`;
   if (clipKey === key) return;
   clipKey = key;
+  byId<HTMLInputElement>("clip-note").value = "";
 
   const modeField = byId<HTMLFieldSetElement>("clip-mode");
   const pickerBox = byId("clip-picker");
@@ -3854,6 +3867,7 @@ let projectSaveContext: {
   installationId: string;
   connKey: string | null;
   grantId: string | null;
+  tabId: number | undefined;
   url: string;
   safeUrl: string;
   title: string;
@@ -3968,6 +3982,7 @@ function wireProjectSaveListenersOnce() {
         if (
           reqSeq !== projectSaveSubmitSeq ||
           projectSaveContext?.connKey !== reqConnKey ||
+          ctx.tabId !== page?.tab.id ||
           ctx.url !== page?.url
         ) {
           return;
@@ -4022,6 +4037,7 @@ function renderProjectSaveDrawer(state: ExtensionState, info: PageInfo) {
     installationId: connection.installationId,
     connKey: info.connKey,
     grantId: info.grantId,
+    tabId: info.tab.id,
     url: info.url,
     safeUrl,
     title: (detected.title || displayDomain(safeUrl)).slice(0, 280),
@@ -4032,7 +4048,7 @@ function renderProjectSaveDrawer(state: ExtensionState, info: PageInfo) {
   wireProjectSaveListenersOnce();
 
   const recentProjects = info.context?.recentProjects ?? [];
-  const nextKey = `${info.url}|${recentProjects.map((p) => p.shortcode).join(",")}`;
+  const nextKey = `${info.connKey ?? ""}|${info.tab.id ?? ""}|${info.url}|${recentProjects.map((p) => p.shortcode).join(",")}`;
   const quickBox = byId("project-save-quick");
   const searchInput = byId<HTMLInputElement>("project-save-search");
   const resultsEl = byId("project-save-results");
@@ -4271,6 +4287,7 @@ function wireStatementListenersOnce() {
         if (
           reqSeq !== statementCompareSeq ||
           statementContext?.connKey !== reqConnKey ||
+          ctx.tabId !== page?.tab.id ||
           ctx.url !== page?.url
         ) {
           return;
@@ -4379,8 +4396,9 @@ function renderStatementDiffDrawer(state: ExtensionState, info: PageInfo) {
   const drawer = byId<HTMLDetailsElement>("statement-diff-drawer");
   const connection = state.connection;
   const safeUrl = info.detected?.pageUrl ?? bareUrl(info.url);
+  const overrideKey = `${info.tab.id ?? ""}|${info.url}`;
   const showDrawer =
-    isStatementLikePage(info) || statementManualOverrideUrl === info.url;
+    isStatementLikePage(info) || statementManualOverrideKey === overrideKey;
   if (
     !connection ||
     connection.refusedAt ||
@@ -4424,7 +4442,7 @@ function renderStatementDiffDrawer(state: ExtensionState, info: PageInfo) {
     populateStatementAccounts([]);
   }
 
-  const nextKey = `${connKey}|${info.url}`;
+  const nextKey = `${connKey}|${info.tab.id}|${info.url}`;
   if (statementDrawerKey !== nextKey) {
     statementDrawerKey = nextKey;
     statusEl.hidden = true;
@@ -4715,15 +4733,25 @@ byId("updater-reset").addEventListener("click", () => {
 });
 
 byId("statement-manual-toggle").addEventListener("click", () => {
-  if (!page || page.denied || page.contextState === "deferred") return;
+  if (
+    !page ||
+    page.denied ||
+    page.contextState === "deferred" ||
+    page.tab.id === undefined
+  ) {
+    return;
+  }
+  const targetTabId = page.tab.id;
   const targetUrl = page.url;
-  statementManualOverrideUrl = targetUrl;
+  statementManualOverrideKey = `${targetTabId}|${targetUrl}`;
   const drawer = byId<HTMLDetailsElement>("statement-diff-drawer");
   void render().then(() => {
     if (
       drawer.hidden ||
       !statementContext ||
+      statementContext.tabId !== targetTabId ||
       statementContext.url !== targetUrl ||
+      page?.tab.id !== targetTabId ||
       page?.url !== targetUrl
     ) {
       return;
@@ -4734,19 +4762,33 @@ byId("statement-manual-toggle").addEventListener("click", () => {
 });
 
 byId("disconnect").addEventListener("click", () => {
+  const initiatingGrantId = activeSearchGrantId;
   activeSearchConnection = null;
+  activeSearchGrantId = null;
   clearSearch();
   void (async () => {
-    const { connection } = await readState();
+    const { connection, config } = await readState();
+    const liveGrantId = config?.config.grant.id ?? null;
+    if (initiatingGrantId && liveGrantId !== initiatingGrantId) {
+      showError("Signed-in Cubby account changed; sync before disabling.");
+      await render();
+      return;
+    }
     page = null;
     liveRunStatus = null;
     liveRunStatusByCode.clear();
     lastRunProposalStatusByCode.clear();
     if (connection) {
-      await cubby(connection, "grant", {
+      const res = await cubby(connection, "grant", {
         method: "DELETE",
         timeout: 8_000,
+        ...(initiatingGrantId ? { expectedGrantId: initiatingGrantId } : {}),
       }).catch(() => null);
+      if (res && res.status === 409) {
+        showError("Signed-in Cubby account changed; sync before disabling.");
+        await render();
+        return;
+      }
       await writeConnection({
         ...connection,
         signedOut: false,

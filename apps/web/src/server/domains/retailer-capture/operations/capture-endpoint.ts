@@ -617,13 +617,40 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     },
     DELETE: async ({ request }) => {
       const headers = corsHeaders(request);
+      const expected = presentedExpectedGrantId(request.headers);
+      if (!expected.ok) {
+        return refuse(
+          "invalid_payload",
+          "Invalid browser grant header.",
+          headers,
+        );
+      }
       const found = await sessionInstanceLookup(request, headers, {
         fresh: true,
         autoRegister: false,
       });
       if (!found.ok) return found.refusal;
-      if (found.lookup.kind === "missing")
+      if (found.lookup.kind === "missing") {
+        if (expected.grantId) {
+          return refuse(
+            "conflict",
+            "Signed-in Cubby account changed; retry after syncing.",
+            headers,
+          );
+        }
         return new Response(null, { status: 204, headers });
+      }
+      if (
+        expected.grantId &&
+        (found.lookup.kind === "binding_invalid" ||
+          found.lookup.grant.id !== expected.grantId)
+      ) {
+        return refuse(
+          "conflict",
+          "Signed-in Cubby account changed; retry after syncing.",
+          headers,
+        );
+      }
       await deps.revokeInstance(found.userId, found.installationId);
       return new Response(null, { status: 204, headers });
     },

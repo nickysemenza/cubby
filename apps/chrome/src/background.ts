@@ -1351,6 +1351,7 @@ async function attachPopupRunScreenshot(
     !postTab?.active ||
     postTab.url !== tab.url ||
     postTab.pendingUrl ||
+    postState.paused ||
     postState.connection?.origin !== connection.origin ||
     postState.connection?.installationId !== connection.installationId ||
     postState.connection?.refusedAt ||
@@ -1522,7 +1523,12 @@ async function runPopupStatementDiff(request: {
       };
     }
     const postTab = await chrome.tabs.get(request.tabId).catch(() => null);
-    if (!postTab?.active || !postTab.url || postTab.url !== sourceTabUrl) {
+    if (
+      !postTab?.active ||
+      !postTab.url ||
+      postTab.pendingUrl ||
+      postTab.url !== sourceTabUrl
+    ) {
       return {
         ok: false,
         message: "Page navigated during extraction; nothing was sent.",

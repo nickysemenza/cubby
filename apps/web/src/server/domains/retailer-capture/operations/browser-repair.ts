@@ -3656,6 +3656,15 @@ type LineProductEvidence = {
 };
 
 const EXPENSE_TITLE_STOP_WORDS = new Set([
+  "a",
+  "an",
+  "as",
+  "at",
+  "by",
+  "of",
+  "on",
+  "or",
+  "to",
   "the",
   "and",
   "for",
@@ -3668,11 +3677,20 @@ const EXPENSE_TITLE_STOP_WORDS = new Set([
   "qty",
 ]);
 
+function hasAsciiDigit(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    if (isAsciiDigit(text.charCodeAt(i))) return true;
+  }
+  return false;
+}
+
 function significantTitleTokens(text: string): string[] {
   return [
     ...new Set(
       extractAlnumTokens(text).filter(
-        (tok) => tok.length >= 3 && !EXPENSE_TITLE_STOP_WORDS.has(tok),
+        (tok) =>
+          (tok.length >= 2 || hasAsciiDigit(tok)) &&
+          !EXPENSE_TITLE_STOP_WORDS.has(tok),
       ),
     ),
   ];
@@ -3686,7 +3704,13 @@ function tokenSetCorroboratesTitle(
   if (tokens.length === 0) return false;
   let hits = 0;
   for (const tok of tokens) {
-    if (tokenSet.has(tok)) hits++;
+    if (tokenSet.has(tok)) {
+      hits++;
+    } else if (hasAsciiDigit(tok)) {
+      // Never corroborate across mismatched quantities, sizes, or model numbers
+      // (e.g. "Mug 12 oz" vs "Mug 16 oz", "2-pack" vs "4-pack").
+      return false;
+    }
   }
   // Require all tokens on 1-2 word titles (so "Red Mug" never corroborates
   // "Blue Mug" on the shared noun), and >= 75% (at least 2 tokens) on longer

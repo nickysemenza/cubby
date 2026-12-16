@@ -626,5 +626,20 @@ describe("the extension's own key", () => {
     );
     expect(mismatchedGrantPost.status).toBe(409);
     expect(mismatchedGrantPost.body).toMatchObject({ error: "conflict" });
+
+    const mismatchedGrantDelete = await read(
+      await handlers.grant.DELETE({
+        request: new Request(`${ORIGIN}/api/capture/grant`, {
+          method: "DELETE",
+          headers: {
+            ...keyed,
+            [BROWSER_GRANT_HEADER]: "00000000-0000-4000-8000-000000000099",
+          },
+        }),
+        params: {},
+      }),
+    );
+    expect(mismatchedGrantDelete.status).toBe(409);
+    expect(mismatchedGrantDelete.body).toMatchObject({ error: "conflict" });
   });
 });
