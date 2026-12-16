@@ -11,7 +11,7 @@ import type {
   CalDavCollection,
   CalDavIdentityScope,
   CalendarEntity,
-} from "~/domains/calendar/server/repo/caldav-types";
+} from "./caldav-types";
 
 export const calendarMeta = sqliteTable("calendar_meta", {
   id: integer("id").primaryKey(),

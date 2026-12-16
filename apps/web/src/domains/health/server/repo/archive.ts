@@ -1,0 +1,944 @@
+import type { ActorContext } from "@cubby/schemas/context";
+import type {
+  HealthBatch,
+  HealthGrant,
+  HealthPart,
+  HealthProgress,
+} from "@cubby/schemas/health";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import type {
+  LedgerPartyId,
+  LedgerPartyShortcode,
+} from "@cubby/schemas/identifiers";
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  lte,
+  max,
+  or,
+  notExists,
+  notInArray,
+  sql,
+} from "drizzle-orm";
+
+import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
+import {
+  HOUSEHOLD_TIMEZONE,
+  householdLocalDate,
+  householdDateTime,
+  shiftPlainDate,
+} from "~/lib/household-date";
+import type { Database } from "~/server/db";
+import { advisoryXactLock } from "~/server/db/advisory-lock";
+import { oauthConsent } from "~/server/db/auth.schema";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import {
+  device,
+  deviceInstall,
+  coachingCheckIn,
+  coachingDailyState,
+  coachingDiaryDay,
+  healthConnection as connection,
+  healthCoverage as coverage,
+  healthOrigin as origin,
+  healthReading as reading,
+  healthReadingPart as part,
+  healthStream as stream,
+  healthClientGrant as grant,
+  ledgerParty,
+} from "~/server/db/schema";
+import { createAppError } from "~/server/errors/app-error";
+import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
+
+import {
+  joinDetail,
+  originHash,
+  splitDetail,
+  type Origin,
+} from "./detail-codec";
+
+function denied(): never {
+  throw createAppError(
+    "HOUSEHOLD_MEMBER_REQUIRED",
+    "This action requires an authorized Health connection.",
+  );
+}
+function direct(actor: ActorContext) {
+  return (
+    (actor.channel === "web" || actor.channel === "api") &&
+    !actor.oauthClientId &&
+    !actor.agentId &&
+    !actor.runId
+  );
+}
+export async function requireHealthAccess(
+  db: Database,
+  actor: ActorContext,
+  memberId: LedgerPartyId,
+  purpose: "read" | "history",
+) {
+  const owner = await currentMemberLedgerParty(db, actor);
+  if (!owner || (purpose === "history" && owner.id !== memberId)) denied();
+  if (direct(actor)) return;
+  if (
+    actor.channel !== "mcp" ||
+    !actor.oauthClientId ||
+    actor.agentId !== `member-session:${actor.oauthClientId}` ||
+    actor.runId
+  )
+    denied();
+  const [access] = await getDb(db)
+    .select()
+    .from(grant)
+    .where(
+      and(eq(grant.memberId, memberId), eq(grant.client, actor.oauthClientId)),
+    );
+  if (!access?.[purpose]) denied();
+}
+export async function archiveMember(
+  context: AuthenticatedOperationContext,
+  member?: LedgerPartyShortcode,
+) {
+  const { db, actorContext: actor } = context;
+  const owner = await currentMemberLedgerParty(db, actor);
+  if (!owner) denied();
+  if (member && member !== owner.shortcode) {
+    const [target] = await getDb(db)
+      .select({ id: ledgerParty.id })
+      .from(ledgerParty)
+      .where(
+        and(
+          eq(ledgerParty.shortcode, member),
+          eq(ledgerParty.kind, "member"),
+          notDeleted(ledgerParty),
+        ),
+      );
+    if (!target) denied();
+    await requireHealthAccess(db, actor, target.id, "read");
+    return { id: target.id, shortcode: member, owner: false };
+  }
+  await requireHealthAccess(db, actor, owner.id, "read");
+  return { id: owner.id, shortcode: owner.shortcode, owner: true };
+}
+
+// Connection changes take the member row exclusively. Uploads share it, so a
+// disconnect or erase still waits for in-flight pages, while pages for different
+// types commit in parallel.
+async function ownerWrite<T>(
+  context: AuthenticatedOperationContext,
+  run: (db: Database, id: LedgerPartyId) => Promise<T>,
+  lock: "update" | "share" = "update",
+) {
+  const actor = context.actorContext;
+  if (!direct(actor) || !context.auth.sessionId) denied();
+  return withTransactionDatabase(context.db, async (db) => {
+    const [owner] = await getDb(db)
+      .select({ id: ledgerParty.id })
+      .from(ledgerParty)
+      .where(
+        and(
+          eq(ledgerParty.userId, actor.userId),
+          eq(ledgerParty.kind, "member"),
+          notDeleted(ledgerParty),
+        ),
+      )
+      .for(lock);
+    if (!owner) denied();
+    return run(db, owner.id);
+  });
+}
+async function checkInstall(
+  db: Database,
+  actor: ActorContext,
+  id: LedgerPartyId,
+) {
+  if (!actor.deviceId || !actor.deviceInstallId) denied();
+  const [owned] = await getDb(db)
+    .select({ id: deviceInstall.id })
+    .from(deviceInstall)
+    .innerJoin(device, eq(deviceInstall.deviceId, device.id))
+    .where(
+      and(
+        eq(deviceInstall.id, actor.deviceInstallId),
+        eq(device.id, actor.deviceId),
+        eq(device.ledgerPartyId, id),
+        eq(device.platform, "ios"),
+        notDeleted(deviceInstall),
+        notDeleted(device),
+      ),
+    )
+    .for("share");
+  if (!owned) denied();
+  return owned.id;
+}
+const memberStreams = (db: Database, id: LedgerPartyId) =>
+  getDb(db)
+    .select({ id: stream.id })
+    .from(stream)
+    .where(eq(stream.memberId, id));
+// A partial upload must never be assembled from bytes left by an older connection.
+async function discardStagedParts(db: Database, id: LedgerPartyId) {
+  const client = getDb(db);
+  await client.delete(part).where(
+    and(
+      inArray(part.streamId, memberStreams(db, id)),
+      notExists(
+        client
+          .select({ uuid: reading.uuid })
+          .from(reading)
+          .where(
+            and(
+              eq(reading.streamId, part.streamId),
+              eq(reading.uuid, part.uuid),
+              isNotNull(reading.start),
+            ),
+          ),
+      ),
+    ),
+  );
+}
+// The caller holds this member and type's advisory lock, so ids are never created twice.
+async function ensureStream(
+  db: Database,
+  memberId: LedgerPartyId,
+  type: string,
+) {
+  const client = getDb(db);
+  const [known] = await client
+    .select({ id: stream.id })
+    .from(stream)
+    .where(and(eq(stream.memberId, memberId), eq(stream.type, type)));
+  if (known) return known.id;
+  const [created] = await client
+    .insert(stream)
+    .values({ memberId, type })
+    .returning({ id: stream.id });
+  return created!.id;
+}
+// The caller holds the stream's advisory lock.
+async function ensureOrigins(
+  db: Database,
+  streamId: number,
+  origins: ReadonlyMap<string, Origin>,
+) {
+  const client = getDb(db);
+  const columns = { id: origin.id, hash: origin.hash };
+  const known = await client
+    .select(columns)
+    .from(origin)
+    .where(
+      and(
+        eq(origin.streamId, streamId),
+        inArray(origin.hash, [...origins.keys()]),
+      ),
+    );
+  const ids = new Map(known.map((row) => [row.hash, row.id]));
+  const missing = [...origins].flatMap(([hash, value]) =>
+    ids.has(hash) ? [] : [{ streamId, hash, ...value }],
+  );
+  if (missing.length)
+    for (const row of await client
+      .insert(origin)
+      .values(missing)
+      .returning(columns))
+      ids.set(row.hash, row.id);
+  return ids;
+}
+export function connectHealth(
+  context: AuthenticatedOperationContext,
+  input: { types: string[]; generation: string },
+) {
+  return ownerWrite(context, async (db, memberId) => {
+    const actor = context.actorContext;
+    const installId = await checkInstall(db, actor, memberId);
+    const client = getDb(db);
+    const [prior] = await client
+      .select()
+      .from(connection)
+      .where(
+        and(
+          eq(connection.memberId, memberId),
+          eq(connection.generation, input.generation),
+        ),
+      );
+    if (prior) {
+      if (
+        prior.revokedAt ||
+        prior.installId !== installId ||
+        prior.userId !== actor.userId ||
+        input.types.some((type) => !prior.types.includes(type))
+      )
+        denied();
+      // A newer iPhone build can drop a type without restarting the import.
+      if (input.types.length < prior.types.length) {
+        await client
+          .update(connection)
+          .set({ types: input.types })
+          .where(
+            and(
+              eq(connection.memberId, memberId),
+              eq(connection.generation, input.generation),
+            ),
+          );
+        await client
+          .delete(coverage)
+          .where(
+            and(
+              eq(coverage.memberId, memberId),
+              eq(coverage.count, 0),
+              notInArray(coverage.type, input.types),
+            ),
+          );
+      }
+      return;
+    }
+    await client
+      .update(connection)
+      .set({ revokedAt: new Date(), types: [], checks: null, run: null })
+      .where(
+        and(eq(connection.memberId, memberId), isNull(connection.revokedAt)),
+      );
+    await discardStagedParts(db, memberId);
+    await client.insert(connection).values({
+      memberId,
+      userId: actor.userId,
+      installId,
+      generation: input.generation,
+      types: input.types,
+    });
+    await client
+      .update(coverage)
+      .set({ complete: false })
+      .where(eq(coverage.memberId, memberId));
+  });
+}
+async function invalidateCoachingReplay(db: Database, memberId: LedgerPartyId) {
+  const client = getDb(db);
+  // Advance the tuple revision while ownerWrite holds this member's row.
+  await client
+    .update(ledgerParty)
+    .set({ updatedAt: sql`${ledgerParty.updatedAt}` })
+    .where(eq(ledgerParty.id, memberId));
+  await client
+    .delete(coachingDailyState)
+    .where(eq(coachingDailyState.memberId, memberId));
+}
+
+// Keep the member's decision and accepted budget, but remove observations and
+// free-text calculations that could reconstruct an erased weigh-in.
+async function forgetWeightEvidence(
+  db: Database,
+  memberId: LedgerPartyId,
+  from?: string,
+) {
+  const client = getDb(db);
+  await client
+    .update(coachingCheckIn)
+    .set({
+      proposal: sql`${coachingCheckIn.proposal} || '{"trendWeightKg":null,"trendWeightStartKg":null,"weightVelocityKgPerWeek":null,"expenditureKcal":null,"expenditureUncertaintyKcal":null,"weighInDays14":0,"explanationSteps":[]}'::jsonb`,
+    })
+    .where(
+      and(
+        eq(coachingCheckIn.memberId, memberId),
+        from ? gte(coachingCheckIn.checkInDate, from) : undefined,
+      ),
+    );
+}
+
+export function disconnectHealth(
+  context: AuthenticatedOperationContext,
+  erase: boolean,
+) {
+  return ownerWrite(context, async (db, id) => {
+    const client = getDb(db);
+    await client
+      .update(connection)
+      .set({ revokedAt: new Date(), types: [], checks: null, run: null })
+      .where(eq(connection.memberId, id));
+    await client.delete(grant).where(eq(grant.memberId, id));
+    if (!erase) await discardStagedParts(db, id);
+    if (erase) {
+      await forgetWeightEvidence(db, id);
+      await invalidateCoachingReplay(db, id);
+      await client
+        .delete(coachingDiaryDay)
+        .where(eq(coachingDiaryDay.memberId, id));
+      const streams = memberStreams(db, id);
+      await client.delete(part).where(inArray(part.streamId, streams));
+      await client.delete(reading).where(inArray(reading.streamId, streams));
+      await client.delete(origin).where(inArray(origin.streamId, streams));
+      await client.delete(stream).where(eq(stream.memberId, id));
+      await client.delete(coverage).where(eq(coverage.memberId, id));
+    }
+  });
+}
+export function authorizeClient(
+  context: AuthenticatedOperationContext,
+  input: HealthGrant,
+) {
+  return ownerWrite(context, async (db, memberId) => {
+    if (!input.read && !input.history) {
+      await getDb(db)
+        .delete(grant)
+        .where(
+          and(eq(grant.memberId, memberId), eq(grant.client, input.client)),
+        );
+      return;
+    }
+    const [approved] = await getDb(db)
+      .select({ id: oauthConsent.id })
+      .from(oauthConsent)
+      .where(
+        and(
+          eq(oauthConsent.clientId, input.client),
+          eq(oauthConsent.userId, context.actorContext.userId),
+        ),
+      )
+      .for("share");
+    if (!approved) denied();
+    await getDb(db)
+      .insert(grant)
+      .values({ memberId, ...input })
+      .onConflictDoUpdate({
+        target: [grant.memberId, grant.client],
+        set: { read: input.read, history: input.history },
+      });
+  });
+}
+const identity = [reading.streamId, reading.uuid];
+export function uploadHealth(
+  context: AuthenticatedOperationContext,
+  input: HealthBatch | HealthPart | HealthProgress,
+) {
+  return ownerWrite(
+    context,
+    async (db, memberId) => {
+      const actor = context.actorContext;
+      const installId = await checkInstall(db, actor, memberId);
+      const client = getDb(db);
+      const [active] = await client
+        .select()
+        .from(connection)
+        .where(
+          and(
+            eq(connection.memberId, memberId),
+            eq(connection.installId, installId),
+            eq(connection.userId, actor.userId),
+            eq(connection.generation, input.generation),
+            isNull(connection.revokedAt),
+          ),
+        );
+      if (!active) denied();
+      if ("checks" in input) {
+        if (
+          input.checks.some((check) => !active.types.includes(check.type)) ||
+          input.run?.active.some((type) => !active.types.includes(type)) ||
+          (input.run?.next && !active.types.includes(input.run.next))
+        )
+          denied();
+        await client
+          .update(connection)
+          .set({
+            checks: input.checks,
+            reportedAt: new Date(),
+            // Builds without run reporting clear any run an earlier build left.
+            run: input.run ?? null,
+          })
+          .where(
+            and(
+              eq(connection.memberId, memberId),
+              eq(connection.generation, input.generation),
+            ),
+          );
+        return;
+      }
+      const { type } = input;
+      if (!active?.types.includes(type)) denied();
+      // Coverage counts are read-modify-write per type.
+      await advisoryXactLock(client, "health-type", `${memberId}/${type}`);
+      const streamId = await ensureStream(db, memberId, type);
+      const scope = eq(reading.streamId, streamId);
+      const parts = eq(part.streamId, streamId);
+      if ("data" in input) {
+        const [existing] = await client
+          .select({ uuid: reading.uuid })
+          .from(reading)
+          .where(and(scope, eq(reading.uuid, input.uuid)));
+        if (!existing) {
+          if (input.index === 0)
+            await client
+              .delete(part)
+              .where(and(parts, eq(part.uuid, input.uuid)));
+          await client
+            .insert(part)
+            .values({
+              streamId,
+              uuid: input.uuid,
+              index: input.index,
+              data: input.data,
+            })
+            .onConflictDoUpdate({
+              target: [part.streamId, part.uuid, part.index],
+              set: { data: input.data },
+            });
+        }
+        return;
+      }
+      const deleted = new Set(input.deleted.map((id) => id.toLowerCase()));
+      // Owner writes hold the member row lock. Count transitions for the affected keys
+      // only, so opening Health never scans an entire multi-year archive.
+      const incoming = new Set(
+        input.samples.map((row) => row.uuid.toLowerCase()),
+      );
+      const keys = [...new Set([...incoming, ...deleted])];
+      const prior = keys.length
+        ? await client
+            .select({ uuid: reading.uuid, start: reading.start })
+            .from(reading)
+            .where(and(scope, inArray(reading.uuid, keys)))
+        : [];
+      let delta = 0;
+      for (const row of prior) {
+        incoming.delete(row.uuid);
+        if (row.start && deleted.has(row.uuid)) delta--;
+      }
+      for (const uuid of incoming) if (!deleted.has(uuid)) delta++;
+      if (type === "HKQuantityTypeIdentifierBodyMass" && keys.length) {
+        const removed = prior
+          .flatMap((row) =>
+            row.start && deleted.has(row.uuid)
+              ? [householdLocalDate(row.start)]
+              : [],
+          )
+          .sort();
+        if (removed[0]) await forgetWeightEvidence(db, memberId, removed[0]);
+        // A changed weigh-in can affect every later adaptive estimate.
+        await invalidateCoachingReplay(db, memberId);
+      }
+      if (deleted.size) {
+        await client
+          .insert(reading)
+          .values([...deleted].map((uuid) => ({ streamId, uuid })))
+          .onConflictDoUpdate({
+            target: identity,
+            set: {
+              start: null,
+              end: null,
+              value: null,
+              originId: null,
+              parts: 0,
+              flags: 0,
+              label: null,
+              extra: null,
+            },
+          });
+        await client
+          .delete(part)
+          .where(and(parts, inArray(part.uuid, [...deleted])));
+      }
+      const rows = [
+        ...new Map(
+          input.samples.map((row) => [row.uuid.toLowerCase(), row]),
+        ).values(),
+      ]
+        .filter((row) => !deleted.has(row.uuid.toLowerCase()))
+        .map(({ detail, start, end, source, unit, label, ...row }) => {
+          const time = { start: new Date(start), end: new Date(end) };
+          if (time.end < time.start || row.parts > 0 !== (detail === null))
+            throw createAppError(
+              "HEALTH_UPLOAD_INVALID",
+              "Invalid Health sample envelope.",
+            );
+          const { envelope, ...stored } =
+            detail === null
+              ? { envelope: "{}", flags: 0, extra: null }
+              : splitDetail({ ...time, value: row.value }, detail);
+          const from = { source, unit, envelope };
+          return {
+            origin: from,
+            hash: originHash(from),
+            row: { ...row, ...time, ...stored, label, streamId },
+          };
+        });
+      if (rows.length) {
+        const origins = await ensureOrigins(
+          db,
+          streamId,
+          new Map(rows.map((entry) => [entry.hash, entry.origin])),
+        );
+        // Snapshot queries (activity summaries, characteristics, medications) return revised
+        // values under a stable key. An explicit deletion always wins, even on a replay.
+        const inserted = await client
+          .insert(reading)
+          .values(
+            rows.map((entry) => ({
+              ...entry.row,
+              originId: origins.get(entry.hash)!,
+            })),
+          )
+          .onConflictDoUpdate({
+            target: identity,
+            set: {
+              start: sql`excluded."start"`,
+              end: sql`excluded."end"`,
+              value: sql`excluded."value"`,
+              originId: sql`excluded."originId"`,
+              flags: sql`excluded."flags"`,
+              label: sql`excluded."label"`,
+              extra: sql`excluded."extra"`,
+            },
+            setWhere: and(
+              isNotNull(reading.start),
+              eq(reading.parts, 0),
+              sql`excluded."parts" = 0`,
+              sql`(${reading.label},${reading.extra},${reading.flags},${reading.value},${reading.originId},${reading.start},${reading.end})
+              IS DISTINCT FROM (excluded."label",excluded."extra",excluded."flags",excluded."value",excluded."originId",excluded."start",excluded."end")`,
+            ),
+          })
+          .returning({ uuid: reading.uuid, parts: reading.parts });
+        const segmented = inserted.filter((row) => row.parts > 0);
+        if (segmented.length) {
+          const sums = await client
+            .select({ uuid: part.uuid, n: count(), last: max(part.index) })
+            .from(part)
+            .where(
+              and(
+                parts,
+                inArray(
+                  part.uuid,
+                  segmented.map((row) => row.uuid),
+                ),
+              ),
+            )
+            .groupBy(part.uuid);
+          if (
+            segmented.some(
+              (row) =>
+                !sums.some(
+                  (sum) =>
+                    sum.uuid === row.uuid &&
+                    sum.n === row.parts &&
+                    sum.last === row.parts - 1,
+                ),
+            )
+          )
+            throw createAppError(
+              "HEALTH_UPLOAD_INVALID",
+              "Incomplete Health sample. Retry all parts.",
+            );
+        }
+      }
+      const status = { checkedAt: new Date(), complete: input.complete };
+      await client
+        .insert(coverage)
+        .values({ memberId, type, ...status, count: delta })
+        .onConflictDoUpdate({
+          target: [coverage.memberId, coverage.type],
+          set: { ...status, count: sql`${coverage.count} + ${delta}` },
+        });
+    },
+    // Weigh-ins advance the member row's revision, which needs the exclusive lock.
+    "type" in input && input.type === "HKQuantityTypeIdentifierBodyMass"
+      ? "update"
+      : "share",
+  );
+}
+
+// Reads one index entry per type. `min` and `max` over a join would read every reading.
+const endpoint = (direction: "asc" | "desc") =>
+  sql<Date | null>`(
+    select s."start" from "HealthReading" s
+     where s."streamId" = ${stream.id} and s."start" is not null
+       and (${stream.type} <> 'HKActivitySummaryTypeIdentifier' or s."start" >= '2014-01-01')
+     order by s."start" ${sql.raw(direction)} limit 1)`.mapWith(
+    coverage.checkedAt,
+  );
+
+export async function healthStatus(
+  context: AuthenticatedOperationContext,
+  member?: LedgerPartyShortcode,
+) {
+  if (!direct(context.actorContext) || !context.auth.sessionId) denied();
+  const target = await archiveMember(context, member);
+  const client = getDb(context.db);
+  const me =
+    target.owner && direct(context.actorContext) && !!context.auth.sessionId;
+  const [active] = await client
+    .select()
+    .from(connection)
+    .where(
+      and(eq(connection.memberId, target.id), isNull(connection.revokedAt)),
+    );
+  const members = await client
+    .select({ shortcode: ledgerParty.shortcode, name: ledgerParty.name })
+    .from(ledgerParty)
+    .where(and(eq(ledgerParty.kind, "member"), notDeleted(ledgerParty)))
+    .orderBy(ledgerParty.name);
+  const grants = me
+    ? await client
+        .select({
+          client: grant.client,
+          read: grant.read,
+          history: grant.history,
+        })
+        .from(grant)
+        .where(eq(grant.memberId, target.id))
+    : [];
+  const rows = await client
+    .select({
+      type: coverage.type,
+      checkedAt: coverage.checkedAt,
+      complete: coverage.complete,
+      count: coverage.count,
+      earliest: endpoint("asc"),
+      latest: endpoint("desc"),
+    })
+    .from(coverage)
+    .leftJoin(
+      stream,
+      and(
+        eq(stream.memberId, coverage.memberId),
+        eq(stream.type, coverage.type),
+      ),
+    )
+    .where(eq(coverage.memberId, target.id))
+    .orderBy(coverage.type);
+  return {
+    member: target.shortcode,
+    members: members.map((row) => ({
+      id: parseShortcodeFor("ledgerParty", row.shortcode),
+      name: row.name,
+    })),
+    owner: target.owner,
+    connected: !!active,
+    generation:
+      me &&
+      active &&
+      active.userId === context.actorContext.userId &&
+      active.installId === context.actorContext.deviceInstallId
+        ? active.generation
+        : null,
+    types: active?.types ?? [],
+    checks: active?.checks ?? [],
+    run: active?.run ?? null,
+    reportedAt: active?.reportedAt?.toISOString() ?? null,
+    grants,
+    coverage: rows.map((row) => ({
+      ...row,
+      earliest: row.earliest?.toISOString() ?? null,
+      latest: row.latest?.toISOString() ?? null,
+      checkedAt: row.checkedAt.toISOString(),
+    })),
+  };
+}
+// A scalar lookup lets Postgres walk the stream's index. Joining the stream instead makes it
+// plan for an average stream and scan every reading.
+const inStream = (db: Database, memberId: LedgerPartyId, type: string) =>
+  eq(
+    reading.streamId,
+    getDb(db)
+      .select({ id: stream.id })
+      .from(stream)
+      .where(and(eq(stream.memberId, memberId), eq(stream.type, type))),
+  );
+export async function browseHealth(
+  db: Database,
+  id: LedgerPartyId,
+  input: {
+    type: string;
+    from?: string;
+    before?: string;
+    limit: number;
+    cursor?: string;
+  },
+) {
+  const [date, uuid] = input.cursor?.split("/") ?? [];
+  const cursor = date && uuid ? { start: date, uuid } : undefined;
+  const rows = await getDb(db)
+    .select({
+      uuid: reading.uuid,
+      start: reading.start,
+      end: reading.end,
+      source: origin.source,
+      label: reading.label,
+      value: reading.value,
+      unit: origin.unit,
+      parts: reading.parts,
+    })
+    .from(reading)
+    .innerJoin(origin, eq(origin.id, reading.originId))
+    .where(
+      and(
+        inStream(db, id, input.type),
+        isNotNull(reading.start),
+        input.from ? gte(reading.start, new Date(input.from)) : undefined,
+        input.before ? lt(reading.start, new Date(input.before)) : undefined,
+        cursor ? lte(reading.start, new Date(cursor.start)) : undefined,
+        cursor
+          ? or(
+              lt(reading.start, new Date(cursor.start)),
+              and(
+                eq(reading.start, new Date(cursor.start)),
+                lt(reading.uuid, cursor.uuid),
+              ),
+            )
+          : undefined,
+      ),
+    )
+    .orderBy(desc(reading.start), desc(reading.uuid))
+    .limit(input.limit + 1);
+  const last = rows[input.limit - 1];
+  return {
+    nextCursor:
+      rows.length > input.limit && last?.start
+        ? `${last.start.toISOString()}/${last.uuid}`
+        : null,
+    samples: rows.slice(0, input.limit).map((row) => ({
+      ...row,
+      start: row.start!.toISOString(),
+      end: row.end!.toISOString(),
+      source: row.source!,
+    })),
+  };
+}
+export async function healthDetail(
+  db: Database,
+  id: LedgerPartyId,
+  input: { type: string; uuid: string; index: number },
+) {
+  const [row] = await getDb(db)
+    .select({
+      start: reading.start,
+      end: reading.end,
+      value: reading.value,
+      parts: reading.parts,
+      flags: reading.flags,
+      extra: reading.extra,
+      envelope: origin.envelope,
+      data: part.data,
+    })
+    .from(reading)
+    .innerJoin(origin, eq(origin.id, reading.originId))
+    .leftJoin(
+      part,
+      and(
+        eq(part.streamId, reading.streamId),
+        eq(part.uuid, reading.uuid),
+        eq(part.index, input.index),
+      ),
+    )
+    .where(
+      and(
+        inStream(db, id, input.type),
+        eq(reading.uuid, input.uuid),
+        isNotNull(reading.start),
+      ),
+    );
+  if (!row?.start || !row.end || input.index >= Math.max(1, row.parts))
+    denied();
+  return {
+    data: row.parts
+      ? (row.data ?? denied())
+      : joinDetail({ ...row, start: row.start, end: row.end }),
+    parts: Math.max(1, row.parts),
+  };
+}
+
+export async function getHealthWeights(
+  db: Database,
+  memberId: LedgerPartyId,
+  from: string,
+  to: string,
+) {
+  // Prefer an original scale reading over a mirrored weigh-in, then the first reading of the household day.
+  const rows = await getDb(db)
+    .select({ start: reading.start, value: reading.value })
+    .from(reading)
+    .innerJoin(origin, eq(origin.id, reading.originId))
+    .where(
+      and(
+        inStream(db, memberId, "HKQuantityTypeIdentifierBodyMass"),
+        eq(origin.unit, "kg"),
+        isNotNull(reading.value),
+        gte(reading.start, householdDateTime(from)),
+        lt(reading.start, householdDateTime(shiftPlainDate(to, 1))),
+      ),
+    )
+    .orderBy(
+      desc(sql`lower(${origin.source}) like '%inbody%'`),
+      asc(reading.start),
+      asc(reading.uuid),
+    );
+  const weights = new Map<string, number>();
+  for (const row of rows) {
+    if (!row.start || !row.value || row.value <= 0) continue;
+    const day = householdLocalDate(row.start);
+    if (!weights.has(day)) weights.set(day, row.value);
+  }
+  return weights;
+}
+
+// Additive readings can overlap across devices. Keep one source total per day
+// rather than adding a watch, phone and mirrored feed together.
+const cumulative =
+  /^(?:ActiveEnergyBurned|BasalEnergyBurned|StepCount|FlightsClimbed|Distance.*|Dietary.*|AppleExerciseTime|AppleStandTime|AppleMoveTime|SwimmingStrokeCount|PushCount|TimeInDaylight)$/;
+export async function healthSeries(
+  db: Database,
+  id: LedgerPartyId,
+  input: { type: string; days: number },
+  today = householdLocalDate(),
+) {
+  const quantity = input.type.startsWith("HKQuantityTypeIdentifier");
+  const summary = input.type === "HKActivitySummaryTypeIdentifier";
+  if (!quantity && !summary) return { points: [], unit: null, label: "" };
+  const name = input.type.slice("HKQuantityTypeIdentifier".length);
+  const sum = quantity && cumulative.test(name);
+  const day = sql<string>`to_char((${reading.start} at time zone 'UTC') at time zone ${HOUSEHOLD_TIMEZONE}, 'YYYY-MM-DD')`;
+  const rows = await getDb(db)
+    .select({
+      day,
+      unit: origin.unit,
+      value: (sum
+        ? sql<number>`sum(${reading.value})`
+        : sql<number>`avg(${reading.value})`
+      ).mapWith(Number),
+    })
+    .from(reading)
+    .innerJoin(origin, eq(origin.id, reading.originId))
+    .where(
+      and(
+        inStream(db, id, input.type),
+        gte(
+          reading.start,
+          householdDateTime(shiftPlainDate(today, 1 - input.days)),
+        ),
+        lt(reading.start, householdDateTime(shiftPlainDate(today, 1))),
+        isNotNull(reading.value),
+      ),
+    )
+    .groupBy(sql`1, 2`, ...(sum ? [origin.source] : []))
+    .orderBy(sql`1 asc, 3 desc`);
+  const unit = rows.at(-1)?.unit ?? null;
+  const points = rows
+    .filter((r) => r.unit === unit)
+    .filter((r, i, sameUnit) => i === 0 || sameUnit[i - 1]?.day !== r.day)
+    .map(({ day, value }) => ({ day, value }));
+  return {
+    points,
+    unit,
+    label: summary
+      ? "Daily active energy"
+      : sum
+        ? "Daily total · highest single source per day"
+        : "Daily average",
+  };
+}

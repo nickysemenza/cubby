@@ -10,10 +10,10 @@ import {
 } from "@cubby/schemas/maintenance";
 import { and, getTableName, inArray, isNotNull } from "drizzle-orm";
 
+import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { withTransactionOn } from "~/server/db/helpers/core";
 import { withMoneyLock } from "~/server/db/money-lock";
-import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import {
   DECLARED_EDGE_DELETE_HOOKS,
   DECLARED_EDGE_DELETE_POLICIES,

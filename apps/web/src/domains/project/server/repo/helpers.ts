@@ -7,8 +7,9 @@ import {
 import type { ProjectDateWindow, ProjectRollup } from "@cubby/schemas/project";
 import type { RawProjectOut } from "@cubby/schemas/work-raw-read";
 
-import type { ProjectParentRow } from "~/domains/project/server/repo/subtree";
 import { constraintViolation } from "~/server/errors/app-error";
+
+import type { ProjectParentRow } from "./subtree";
 
 /** Shape of a `project` row as returned by a plain (no relations) select. */
 export type ProjectRow = {

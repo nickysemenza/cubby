@@ -36,6 +36,18 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { buildEntity } from "tooling/factories/build";
 import type { z } from "zod";
 
+import { createIngredient } from "~/domains/ingredient/server/repo/crud";
+import {
+  createInventoryEntry,
+  inventoryScaffold,
+} from "~/domains/inventory/server/repo/crud";
+import { createLocation } from "~/domains/location/server/repo/crud";
+import {
+  createProduct,
+  createProductRecord,
+  productScaffold,
+} from "~/domains/product/server/repo/crud";
+import { createRecipe } from "~/domains/recipe/server/repo/crud";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
@@ -61,19 +73,6 @@ import {
 } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-import { createIngredient } from "../domains/ingredient/repo/crud";
-import {
-  createInventoryEntry,
-  inventoryScaffold,
-} from "../domains/inventory/repo/crud";
-import { createLocation } from "../domains/location/repo/crud";
-import {
-  createProduct,
-  createProductRecord,
-  productScaffold,
-} from "../domains/product/repo/crud";
-import { createRecipe } from "../domains/recipe/repo/crud";
-
 // Shared fixture builders for the repo integration tests. Each factory states
 // the irrelevant scaffolding fields once so a test only spells out the values
 // its assertions depend on. NB: `buildTestDB()` already returns an `actor`
@@ -96,7 +95,7 @@ export async function insertEntityFixtures<T extends PgTable>(
     const { insertFieldsFixture } =
       await import("~/server/ai/fields/fields.fixtures");
     const { createPurchaseEventRecords } =
-      await import("~/server/domains/financial-transaction/repo/purchase-event-mutations");
+      await import("~/domains/financial-transaction/server/repo/purchase-event-mutations");
     // SAFETY: fixture callers provide the insert model for the same table and entity.
     const inserted =
       kind === "financialTransaction"
@@ -412,7 +411,7 @@ export const createPlantFixture = async (
   // ahead of `data-quality`, and module init then hits a half-built cycle.
   (
     await (
-      await import("../domains/plant/repo/plant")
+      await import("~/domains/plant/server/repo/plant")
     ).createPlant(db, buildEntity("plant", data), actor)
   ).output;
 

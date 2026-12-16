@@ -2,7 +2,7 @@ import {
   CalDavError,
   isCalDavCollection,
   type CalDavCollection,
-} from "~/domains/calendar/server/repo/caldav-types";
+} from "./caldav-types";
 
 export const CALDAV_BASE = "/api/caldav";
 // Calendar.app omits DELETE preconditions. Deletion remains in Cubby.

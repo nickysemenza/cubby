@@ -6,7 +6,6 @@ import { countLabel } from "@cubby/shared/pluralize";
 import { Link } from "@tanstack/react-router";
 
 import { AttentionInputStatus } from "~/domains/project/ui/attention-input-status";
-import { attentionEvidence } from "~/domains/project/ui/attention-presentation";
 import { formatCurrency } from "~/lib/number-format";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import type { Icon } from "~/ui/icon";
@@ -21,6 +20,8 @@ import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
+
+import { attentionEvidence } from "./attention-presentation";
 
 /**
  * Server-side rule metadata per {@link ProjectAttentionType} — icon, group

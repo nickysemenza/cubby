@@ -6,14 +6,15 @@ import { countLabel } from "@cubby/shared/pluralize";
 import { useRef } from "react";
 import { createPortal } from "react-dom";
 
-import type { CalendarDayRange } from "~/domains/calendar/ui/calendar-day-interaction";
-import { householdCalendarDate } from "~/domains/calendar/ui/calendar-period";
 import { formatCalendarDay } from "~/lib/date-format";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
 import { CloseIcon } from "~/ui/icons/close.gen";
 import { Button } from "~/ui/primitives/button";
+
+import type { CalendarDayRange } from "./calendar-day-interaction";
+import { householdCalendarDate } from "./calendar-period";
 
 /** Every plain date from `start` to `end`, inclusive. */
 export function calendarRangeDays({ start, end }: CalendarDayRange): string[] {

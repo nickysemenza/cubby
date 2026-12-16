@@ -1,7 +1,7 @@
 import type {
   EventCalendarEventId,
   EventCalendarSegment,
-} from "~/domains/calendar/ui/event-calendar/event-calendar-types";
+} from "./event-calendar-types";
 
 let focusedChip: {
   node: HTMLElement;

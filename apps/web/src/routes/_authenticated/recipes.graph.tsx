@@ -2,7 +2,7 @@ import { cookbookShortcode, recipeShortcode } from "@cubby/schemas/identifiers";
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 
-import { RecipeGraphPage } from "~/features/recipe/pages/recipe-graph-page";
+import { RecipeGraphPage } from "~/domains/recipe/ui/pages/recipe-graph-page";
 import { pageTitle } from "~/lib/page-title";
 
 const searchSchema = z.object({

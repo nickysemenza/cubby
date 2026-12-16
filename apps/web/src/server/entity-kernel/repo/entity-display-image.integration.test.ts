@@ -10,6 +10,37 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
+import { upsertCookbook } from "~/domains/cookbook/server/repo/cookbook";
+import { createDevice } from "~/domains/device/server/repo/device";
+import { createExpense } from "~/domains/expense/server/repo/crud";
+import { updateBankTransactionsWhere } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import {
+  createGardenEntry,
+  createPlanting,
+} from "~/domains/garden/server/repo/garden";
+import { loadImageRepresentations } from "~/domains/image-processing/server/repo/image-processing";
+import { IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION } from "~/domains/image-processing/server/repo/processor-policy";
+import { createUploadedImageRecord } from "~/domains/image/server/repo/image";
+import { hydrateImageReadProjection } from "~/domains/image/server/repo/image-read-projection";
+import {
+  getInventoryByLocationIds,
+  readInventory,
+} from "~/domains/inventory/server/repo/crud";
+import {
+  getLocationCoverImageUrlsByLocationIds,
+  locationSearch,
+} from "~/domains/location/server/repo/crud";
+import { buildLocationTree } from "~/domains/location/server/repo/tree";
+import { productScaffold } from "~/domains/product/server/repo/crud";
+import {
+  recordSourceTransactionRecords,
+  updateSourceTransactionRecords,
+} from "~/domains/transaction-import/server/repo/source-transaction-record";
+import {
+  listSourceTransactionRecords,
+  resolveOccurrenceAccountForManualAcceptance,
+} from "~/domains/transaction-import/server/repo/source-transaction-record.fixtures";
+import { createFinancialEvidenceFixture } from "~/domains/transaction-import/server/repo/source-transaction-record.fixtures";
 import { declaredListReadProjection } from "~/entity/entity-list/list-read-demand";
 import { locationRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.location.gen";
 import { setFieldsFixture } from "~/server/ai/fields/fields.fixtures";
@@ -27,37 +58,6 @@ import {
   imageDerivative,
   vendor,
 } from "~/server/db/schema";
-import { upsertCookbook } from "~/server/domains/cookbook/repo/cookbook";
-import { createDevice } from "~/server/domains/device/repo/device";
-import { createExpense } from "~/server/domains/expense/repo/crud";
-import { updateBankTransactionsWhere } from "~/server/domains/financial-transaction/repo/bank.fixtures";
-import {
-  createGardenEntry,
-  createPlanting,
-} from "~/server/domains/garden/repo/garden";
-import { loadImageRepresentations } from "~/server/domains/image-processing/repo/image-processing";
-import { IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION } from "~/server/domains/image-processing/repo/processor-policy";
-import { createUploadedImageRecord } from "~/server/domains/image/repo/image";
-import { hydrateImageReadProjection } from "~/server/domains/image/repo/image-read-projection";
-import {
-  getInventoryByLocationIds,
-  readInventory,
-} from "~/server/domains/inventory/repo/crud";
-import {
-  getLocationCoverImageUrlsByLocationIds,
-  locationSearch,
-} from "~/server/domains/location/repo/crud";
-import { buildLocationTree } from "~/server/domains/location/repo/tree";
-import { productScaffold } from "~/server/domains/product/repo/crud";
-import {
-  recordSourceTransactionRecords,
-  updateSourceTransactionRecords,
-} from "~/server/domains/transaction-import/repo/source-transaction-record";
-import {
-  listSourceTransactionRecords,
-  resolveOccurrenceAccountForManualAcceptance,
-} from "~/server/domains/transaction-import/repo/source-transaction-record.fixtures";
-import { createFinancialEvidenceFixture } from "~/server/domains/transaction-import/repo/source-transaction-record.fixtures";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { listOperations } from "~/server/entity-kernel/list-operations";

@@ -18,9 +18,9 @@ export { ChatGptPlanDurableObject } from "~/server/ai/chatgpt/durable-object";
 export { ExternalAccountDurableObject } from "~/server/worker/external-account-durable-object";
 export { CalendarFeedDurableObject } from "~/domains/calendar/server/operations/durable-object";
 export { DatabaseFreshnessDurableObject } from "~/server/db/freshness/database-freshness-durable-object";
-export { ImageProcessingDurableObject } from "~/server/domains/image-processing/operations/durable-object";
-export { PurchaseImportRunAgent } from "~/server/domains/purchase-import/operations/agent-host";
-export { UsdaReleaseDurableObject } from "~/server/domains/usda-release/operations/durable-object";
+export { ImageProcessingDurableObject } from "~/domains/image-processing/server/operations/durable-object";
+export { PurchaseImportRunAgent } from "~/domains/purchase-import/server/operations/agent-host";
+export { UsdaReleaseDurableObject } from "~/domains/usda-release/server/operations/durable-object";
 export { CronGateDurableObject } from "~/server/machinery/cron-gate/durable-object";
 
 registerMediaBlobStorage();

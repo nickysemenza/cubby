@@ -13,8 +13,15 @@ import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { productionOrderMailContentStorage } from "~/domains/mail/server/repo/order-mail-content-storage";
+import {
+  memberImportWorld,
+  retainedMailFixture,
+} from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { readKeyedOrderTargets } from "~/domains/purchase-money/server/repo/order-purchase-review";
 import { shipmentTrackingReport } from "~/domains/shipment/server/repo/report-shipment";
 import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
+import { mergeVendors } from "~/domains/vendor/server/repo/vendor";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
@@ -34,13 +41,6 @@ import {
   purchase,
   user,
 } from "~/server/db/schema";
-import { productionOrderMailContentStorage } from "~/server/domains/mail/repo/order-mail-content-storage";
-import {
-  memberImportWorld,
-  retainedMailFixture,
-} from "~/server/domains/purchase-import/operations/order-import.fixtures";
-import { readKeyedOrderTargets } from "~/server/domains/purchase-money/repo/order-purchase-review";
-import { mergeVendors } from "~/server/domains/vendor/repo/vendor";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { getEntityGraph } from "~/server/generic/entity-graph/repo/entity-graph";
 import { getConnectedRecords } from "~/server/generic/entity-links/repo/connected-records";

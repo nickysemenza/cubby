@@ -1,12 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { ensureEntityMetadata } from "~/entity/metadata";
-import { SourcesPage } from "~/features/system/pages/sources-page";
-import { sourcesOverviewQueryOptions } from "~/features/system/sources/sources-observability";
+import { SourcesPage } from "~/domains/system/ui/pages/sources-page";
+import { sourcesOverviewQueryOptions } from "~/domains/system/ui/sources/sources-observability";
 import {
   resolveSourcesView,
   sourcesSearchSchema,
-} from "~/features/system/sources/sources-search";
+} from "~/domains/system/ui/sources/sources-search";
+import { ensureEntityMetadata } from "~/entity/metadata";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { pageTitle } from "~/lib/page-title";
 

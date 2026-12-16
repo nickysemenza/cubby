@@ -197,7 +197,7 @@ async function assertNativePhotoImport(
         );
     }
     const processorPolicy =
-      await import("~/server/domains/image-processing/repo/processor-policy");
+      await import("~/domains/image-processing/server/repo/processor-policy");
     const expectedJobs = [
       `describe_image:${processorPolicy.IMAGE_DESCRIPTION_PROCESSOR_REVISION}`,
       `describe_image:${processorPolicy.IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION}`,
@@ -242,9 +242,9 @@ async function exercisePhotoProcessingJobs(imageIDs: string[]): Promise<void> {
     const [scenario, processing, processorPolicy, dispatch, schemas] =
       await Promise.all([
         import("../scenarios/context"),
-        import("~/server/domains/image-processing/repo/image-processing"),
-        import("~/server/domains/image-processing/repo/processor-policy"),
-        import("~/server/domains/image-processing/service/dispatch"),
+        import("~/domains/image-processing/server/repo/image-processing"),
+        import("~/domains/image-processing/server/repo/processor-policy"),
+        import("~/domains/image-processing/server/service/dispatch"),
         import("@cubby/schemas/image-processing"),
       ]);
     const db = scenario.buildScenarioDatabase(pool);

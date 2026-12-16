@@ -1,8 +1,9 @@
 import { TZDate } from "@date-fns/tz";
 import ICAL from "ical.js";
 
-import { UID_DOMAIN } from "~/domains/calendar/server/repo/contracts";
 import { HOUSEHOLD_TIMEZONE, shiftPlainDate } from "~/lib/household-date";
+
+import { UID_DOMAIN } from "./contracts";
 
 /**
  * Google Calendar recurrence expansion. `ical.js` ships no IANA time zone

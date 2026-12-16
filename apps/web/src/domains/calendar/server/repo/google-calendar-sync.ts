@@ -22,22 +22,6 @@ import {
   type SQL,
 } from "drizzle-orm";
 
-import {
-  GoogleCalendarAuthError,
-  type GoogleCalendarApiEvent,
-  type GoogleCalendarClient,
-  GoogleCalendarNotFoundError,
-  GoogleCalendarSyncExpiredError,
-  googleCalendarClientForAccount,
-  googleCalendarErrorMessage,
-  safeGoogleCalendarError,
-} from "~/domains/calendar/server/repo/google-calendar-client";
-import {
-  type CalendarEventRecord,
-  type ExpansionWindow,
-  expandCalendarEvents,
-  materializedHorizon,
-} from "~/domains/calendar/server/repo/google-calendar-recurrence";
 import { hasGoogleCalendarReadonlyScope } from "~/lib/google-auth";
 import type { Database } from "~/server/db";
 import { account, user } from "~/server/db/auth.schema";
@@ -53,6 +37,23 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
+
+import {
+  GoogleCalendarAuthError,
+  type GoogleCalendarApiEvent,
+  type GoogleCalendarClient,
+  GoogleCalendarNotFoundError,
+  GoogleCalendarSyncExpiredError,
+  googleCalendarClientForAccount,
+  googleCalendarErrorMessage,
+  safeGoogleCalendarError,
+} from "./google-calendar-client";
+import {
+  type CalendarEventRecord,
+  type ExpansionWindow,
+  expandCalendarEvents,
+  materializedHorizon,
+} from "./google-calendar-recurrence";
 
 /**
  * Google Calendar sync. Each enabled source is claimed with a short lease;

@@ -1,15 +1,16 @@
 import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vite-plus/test";
 
-import { visitCalendarFeedItems } from "~/domains/calendar/server/repo/calendar";
+import type { Database } from "~/server/db";
+
+import { visitCalendarFeedItems } from "./calendar";
 import {
   consolidateCalendarEvents,
   type EventContribution,
   type EventSourceRef,
   eventMatchesMembers,
-} from "~/domains/calendar/server/repo/calendar-events";
-import type { ExpandedOccurrence } from "~/domains/calendar/server/repo/google-calendar-recurrence";
-import type { Database } from "~/server/db";
+} from "./calendar-events";
+import type { ExpandedOccurrence } from "./google-calendar-recurrence";
 
 const MEMBER_A = "LPY-AAAA";
 const MEMBER_B = "LPY-BBBB";

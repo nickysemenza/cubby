@@ -69,7 +69,7 @@ accepted also wakes scopes that do not yet own a record of its entity.
 Evidence keys live on the evidence rows. `SourceOrderObservation.factKeys`
 and `ManualEntry.factKeys` hold each fact's order, identity, claim and
 payment keys under GIN indexes, so an order key resolves through one indexed
-lookup ([order-observation-keys.ts](../../apps/web/src/server/domains/purchase-money/repo/order-observation-keys.ts)).
+lookup ([order-observation-keys.ts](../../apps/web/src/domains/purchase-money/server/repo/order-observation-keys.ts)).
 Index change detection and membership compare in memory against those rows.
 The vendor-merge order-key move rewrites these columns in place. Pass effect
 receipts use their own `PassEffectReceipt` table.

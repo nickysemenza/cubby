@@ -5,6 +5,13 @@ import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { upsertDeviceFromHello } from "~/domains/device/server/repo/device-participation";
+import {
+  createUploadedImageRecord,
+  deleteImages,
+} from "~/domains/image/server/repo/image";
+import { mergeProducts } from "~/domains/product/server/repo/merge";
+import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
@@ -15,13 +22,6 @@ import {
   run,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { upsertDeviceFromHello } from "~/server/domains/device/repo/device-participation";
-import {
-  createUploadedImageRecord,
-  deleteImages,
-} from "~/server/domains/image/repo/image";
-import { mergeProducts } from "~/server/domains/product/repo/merge";
-import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { getAuditLog } from "~/server/generic/audit-log/repo/audit-log-read";

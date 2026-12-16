@@ -5,9 +5,9 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { createMealWithEntityId } from "~/domains/meal/server/repo/crud";
 import { getDb } from "~/server/db/helpers/core";
 import { meal } from "~/server/db/schema";
-import { createMealWithEntityId } from "~/server/domains/meal/repo/crud";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { createTestRequestContext } from "~/server/testing/request-context";

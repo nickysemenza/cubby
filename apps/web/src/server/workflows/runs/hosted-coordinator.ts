@@ -7,8 +7,8 @@
 export async function loadCoordinatorRuntime() {
   const [{ deliverPurchaseDispatch }, { coordinatorEnvironment }] =
     await Promise.all([
-      import("~/server/domains/purchase-agent/service/dispatch"),
-      import("~/server/domains/purchase-import/operations/agent-services"),
+      import("~/domains/purchase-agent/server/service/dispatch"),
+      import("~/domains/purchase-import/server/operations/agent-services"),
     ]);
   return { deliverPurchaseDispatch, coordinatorEnvironment };
 }

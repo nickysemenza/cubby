@@ -15,34 +15,10 @@ import {
   useRef,
 } from "react";
 
-import type { CalendarDayRange } from "~/domains/calendar/ui/calendar-day-interaction";
-import {
-  CalendarDayPanel,
-  CalendarDayPeekBody,
-  type CalendarCreatableKind,
-  type CalendarPanelStatus,
-  CalendarRangePanel,
-} from "~/domains/calendar/ui/calendar-day-panel";
-import {
-  calendarColor,
-  eventTime,
-  googleEventUrl,
-} from "~/domains/calendar/ui/calendar-event-style";
-import { householdCalendarDate } from "~/domains/calendar/ui/calendar-period";
-import {
-  calendarRangeDays,
-  calendarRangeLabel,
-  calendarRangeSummary,
-} from "~/domains/calendar/ui/calendar-range-bar";
-import {
-  type CalendarRecordRef,
-  formatCalendarRecord,
-} from "~/domains/calendar/ui/calendar-search";
-import { itemSpanLabel } from "~/domains/calendar/ui/calendar-span";
+import { DuplicateMealButton } from "~/domains/meal/ui/copy-meals";
 import { useCachedHouseholdMembers } from "~/entity/components/member-full-name";
 import { entities } from "~/entity/entities";
 import type { EntityWorkbenchInspector as EntityWorkbenchInspectorComponent } from "~/entity/entity-detail/entity-workbench-inspector";
-import { DuplicateMealButton } from "~/features/meal/copy-meals";
 import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
 import { formatCalendarDay } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
@@ -51,6 +27,31 @@ import { Button } from "~/ui/primitives/button";
 import { useInspectorLevel } from "~/ui/surfaces/floating-inspector";
 import type { PanelDrillEntry } from "~/ui/surfaces/panel-drill";
 import { SidePanel } from "~/ui/surfaces/side-panel";
+
+import type { CalendarDayRange } from "./calendar-day-interaction";
+import {
+  CalendarDayPanel,
+  CalendarDayPeekBody,
+  type CalendarCreatableKind,
+  type CalendarPanelStatus,
+  CalendarRangePanel,
+} from "./calendar-day-panel";
+import {
+  calendarColor,
+  eventTime,
+  googleEventUrl,
+} from "./calendar-event-style";
+import { householdCalendarDate } from "./calendar-period";
+import {
+  calendarRangeDays,
+  calendarRangeLabel,
+  calendarRangeSummary,
+} from "./calendar-range-bar";
+import {
+  type CalendarRecordRef,
+  formatCalendarRecord,
+} from "./calendar-search";
+import { itemSpanLabel } from "./calendar-span";
 
 const LazyEntityWorkbenchInspector = browserOnlyLazy<
   ComponentProps<typeof EntityWorkbenchInspectorComponent>

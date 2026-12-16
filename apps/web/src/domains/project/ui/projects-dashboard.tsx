@@ -8,16 +8,6 @@ import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { lazy, type MouseEvent, Suspense, useCallback, useMemo } from "react";
 
-import { TaskStatusBoard } from "~/domains/project/ui/charts/task-status-board";
-import {
-  DASHBOARD_KIND_FILTER,
-  dashboardFilterOptions,
-  projectDashboardFilterSpecs,
-  projectDashboardScope,
-} from "~/domains/project/ui/dashboard-filters";
-import { NeedsAttention } from "~/domains/project/ui/needs-attention";
-import type { ProjectPortfolioAnalyticsViewProps } from "~/domains/project/ui/project-portfolio-analytics-view";
-import { StatusIcon } from "~/domains/project/ui/shared";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { RecordMark } from "~/entity/components/record-mark";
 import { entities, entityDetailParams } from "~/entity/entities";
@@ -68,10 +58,21 @@ import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { TaskStatusBoard } from "./charts/task-status-board";
+import {
+  DASHBOARD_KIND_FILTER,
+  dashboardFilterOptions,
+  projectDashboardFilterSpecs,
+  projectDashboardScope,
+} from "./dashboard-filters";
+import { NeedsAttention } from "./needs-attention";
+import type { ProjectPortfolioAnalyticsViewProps } from "./project-portfolio-analytics-view";
+import { StatusIcon } from "./shared";
+
 // Portfolio analytics is one optional interaction: keep all of its Nivo/d3
 // charts in one lazy module so selecting Analytics has one predictable fetch.
 const ProjectAnalytics = lazy(() =>
-  import("~/domains/project/ui/project-portfolio-analytics-view").then((m) => ({
+  import("./project-portfolio-analytics-view").then((m) => ({
     default: m.ProjectPortfolioAnalyticsView,
   })),
 );

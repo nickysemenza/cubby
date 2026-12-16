@@ -24,7 +24,7 @@ export async function insertFieldsFixture<T extends ShortcodeType>(
 ): Promise<ShortcodeRowFor<T>> {
   if (entity === "email") {
     const { appendEmailIdentity } =
-      await import("~/server/domains/purchase-money/repo/order-evidence");
+      await import("~/domains/purchase-money/server/repo/order-evidence");
     const { email } = await import("~/server/db/schema");
     // SAFETY: this entity literal selects the Email insert model and result.
     const data = values as ShortcodeInsertValues<"email">;
@@ -34,7 +34,7 @@ export async function insertFieldsFixture<T extends ShortcodeType>(
       values: () => ({ ...data, id }),
     });
     const { reconcileEmail } =
-      await import("~/server/domains/email/repo/reconcile-email");
+      await import("~/domains/email/server/repo/reconcile-email");
     await reconcileEmail(db, result.row.id);
     // SAFETY: the entity literal selects the same output model as the generic caller.
     return {
@@ -61,7 +61,7 @@ export async function insertFieldsFixture<T extends ShortcodeType>(
   }
   if (entity === "ledgerTransfer") {
     const { createTransferEvent } =
-      await import("~/server/domains/ledger-transfer/repo/transfer-mutations");
+      await import("~/domains/ledger-transfer/server/repo/transfer-mutations");
     const { ledgerTransfer } = await import("~/server/db/schema");
     const { repositoryQueries } =
       await import("~/server/db/repository-access.boundary");
@@ -85,9 +85,9 @@ export async function insertFieldsFixture<T extends ShortcodeType>(
     entity === "financialTransaction"
   ) {
     const { createPurchaseEventRecord } =
-      await import("~/server/domains/financial-transaction/repo/purchase-event-mutations");
+      await import("~/domains/financial-transaction/server/repo/purchase-event-mutations");
     const { seedBankTransaction } =
-      await import("~/server/domains/financial-transaction/repo/bank.fixtures");
+      await import("~/domains/financial-transaction/server/repo/bank.fixtures");
     // SAFETY: the entity literal selects the same insert model as the generic caller.
     const row =
       entity === "financialTransaction"

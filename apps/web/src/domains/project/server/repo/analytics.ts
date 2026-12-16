@@ -4,13 +4,9 @@ import { and, count, inArray, isNotNull, sql, type SQL } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
 import {
-  EMPTY_PROJECT_CONTENT_DATES,
-  EMPTY_PROJECT_OWN_ROLLUP,
-  maxPlainDate,
-  minPlainDate,
-  type ProjectContentDates,
-  type ProjectOwnRollup,
-} from "~/domains/project/server/repo/helpers";
+  expenseDerivedReadSql,
+  expenseProjectMembershipSql,
+} from "~/domains/expense/server/repo/expense-derived-read";
 import { effectiveTaskDueDateSql } from "~/domains/task/server/repo/helpers";
 import type { Database } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
@@ -31,11 +27,16 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
  */
 import { task } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import {
-  expenseDerivedReadSql,
-  expenseProjectMembershipSql,
-} from "~/server/domains/expense/repo/expense-derived-read";
 import { dependencyIdsFor } from "~/server/generic/entity-links/repo/dependency-edges";
+
+import {
+  EMPTY_PROJECT_CONTENT_DATES,
+  EMPTY_PROJECT_OWN_ROLLUP,
+  maxPlainDate,
+  minPlainDate,
+  type ProjectContentDates,
+  type ProjectOwnRollup,
+} from "./helpers";
 
 type ProjectExpenseStatsRow = {
   projectId: ProjectId | null;

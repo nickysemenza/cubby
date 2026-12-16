@@ -22,8 +22,8 @@ import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { splitExpenseWithDeltaOut } from "~/contracts/purchase.contract";
-import { readExpense } from "~/server/domains/expense/repo/crud";
+import { readExpense } from "~/domains/expense/server/repo/crud";
+import { splitExpenseWithDeltaOut } from "~/domains/purchase/purchase.contract";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import {
   type AuthenticatedRequestContext,

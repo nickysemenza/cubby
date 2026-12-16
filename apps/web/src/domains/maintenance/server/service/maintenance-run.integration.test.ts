@@ -13,27 +13,22 @@ import {
 import { z } from "zod";
 
 import {
-  maintenanceStepDrivers,
-  type MaintenancePorts,
-} from "~/domains/maintenance/server/service/maintenance-run";
-import { launchMaintenanceRun } from "~/domains/maintenance/server/service/maintenance.service";
-import * as cfEnv from "~/server/cf-env";
-import { getDb } from "~/server/db/helpers/core";
-import { image, run } from "~/server/db/schema";
-import {
   countImagesStaleMetadata,
   createUploadedImageRecord,
   getImageMetadataExtractionRow,
-} from "~/server/domains/image/repo/image";
-import { applyImageMetadataExtraction } from "~/server/domains/image/repo/image-metadata";
-import { extractImageMetadata } from "~/server/domains/image/service/image-metadata";
-import type { ExtractImageMetadataPorts } from "~/server/domains/image/service/image-metadata-extraction.service";
-import { readRunSteps } from "~/server/domains/run/repo/run-step";
+} from "~/domains/image/server/repo/image";
+import { applyImageMetadataExtraction } from "~/domains/image/server/repo/image-metadata";
+import { extractImageMetadata } from "~/domains/image/server/service/image-metadata";
+import type { ExtractImageMetadataPorts } from "~/domains/image/server/service/image-metadata-extraction.service";
+import { readRunSteps } from "~/domains/run/server/repo/run-step";
 import {
   advanceStepRun as advanceStepRunImplementation,
   retryRunStep,
   type StepPlan,
-} from "~/server/domains/run/service/step-run";
+} from "~/domains/run/server/service/step-run";
+import * as cfEnv from "~/server/cf-env";
+import { getDb } from "~/server/db/helpers/core";
+import { image, run } from "~/server/db/schema";
 import { refreshSearchDocument } from "~/server/generic/search/repo/search-document";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
@@ -44,6 +39,12 @@ import {
   createProductIdentityFixture,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
+
+import {
+  maintenanceStepDrivers,
+  type MaintenancePorts,
+} from "./maintenance-run";
+import { launchMaintenanceRun } from "./maintenance.service";
 
 const advanceStepRun = (
   ...args: Parameters<typeof advanceStepRunImplementation>

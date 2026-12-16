@@ -9,11 +9,9 @@ import { defineListOverride } from "~/entity/list-columns/types";
 
 /** The week strip reads the Calendar; its code loads beside the table. */
 const TasksDateStrip = lazy(() =>
-  import("~/domains/task/ui/tasks-date-strip").then(
-    ({ TasksDateStrip: Strip }) => ({
-      default: Strip,
-    }),
-  ),
+  import("./tasks-date-strip").then(({ TasksDateStrip: Strip }) => ({
+    default: Strip,
+  })),
 );
 
 /** `N/M` checklist chip after a parent task's name. */

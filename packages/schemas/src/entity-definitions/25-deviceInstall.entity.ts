@@ -110,7 +110,7 @@ const { definition, readSchemas } = defineEntityModel({
         description:
           "A removed install retains no pending alerts or push credentials.",
         handler: {
-          module: "~/server/domains/device/repo/edge-policies",
+          module: "~/domains/device/server/repo/edge-policies",
           export: "deleteDeviceInstallAlertDeliveries",
         },
       },
@@ -148,7 +148,7 @@ const { definition, readSchemas } = defineEntityModel({
         description:
           "A removed install receives no more Run pushes; its registrations go with it.",
         handler: {
-          module: "~/server/domains/device/repo/edge-policies",
+          module: "~/domains/device/server/repo/edge-policies",
           export: "deleteDeviceInstallPushRegistrations",
         },
       },
@@ -572,7 +572,7 @@ const { definition, readSchemas } = defineEntityModel({
   extensions: {
     ports: {
       repository: {
-        module: "~/server/domains/device/repo/device-install",
+        module: "~/domains/device/server/repo/device-install",
         export: "deviceInstallRepository",
       },
     },

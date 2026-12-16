@@ -2,7 +2,7 @@ import { RUN_KINDS } from "@cubby/schemas/run-fields";
 
 import { MaintenanceRunCard } from "~/domains/maintenance/ui/maintenance-run-card";
 import { MaintenanceTools } from "~/domains/maintenance/ui/maintenance-tools";
-import { DefinedRunSteps, WorkEffects } from "~/features/run/work-definition";
+import { DefinedRunSteps, WorkEffects } from "~/domains/run/ui/work-definition";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";

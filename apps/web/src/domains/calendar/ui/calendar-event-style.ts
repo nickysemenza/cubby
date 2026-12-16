@@ -3,7 +3,7 @@ import type { CSSProperties } from "react";
 
 import { formatInstant } from "~/lib/date-format";
 
-import "~/domains/calendar/ui/calendar-event.css";
+import "./calendar-event.css";
 
 export const GOOGLE_EVENT_COLOR = "#4285f4";
 export const calendarColor = (value: string | undefined) =>

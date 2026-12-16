@@ -2,9 +2,9 @@ import { buildActorContext } from "@cubby/schemas/context";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { workQueueContract } from "~/contracts/work-queue.contract";
+import { ensureRun } from "~/domains/run/server/repo/ensure-run";
+import { workQueueContract } from "~/domains/work-queue/work-queue.contract";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
-import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { loadOperationHandler } from "~/server/operation-runtime/operation-handlers.server";

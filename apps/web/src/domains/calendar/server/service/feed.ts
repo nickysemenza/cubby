@@ -1,7 +1,6 @@
-import type { IcsFeed } from "~/domains/calendar/server/service/ics";
-
 import type { CalendarFeedState } from "../repo/contracts";
 import { parseCalendarFeedRequest } from "../repo/contracts";
+import type { IcsFeed } from "./ics";
 
 const notFound = () =>
   new Response("Not found", {

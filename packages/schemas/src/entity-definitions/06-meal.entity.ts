@@ -73,7 +73,7 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "Deleting a meal soft-deletes its planned recipes; the recipes themselves are untouched.",
           before: {
-            module: "~/server/domains/meal/repo/crud",
+            module: "~/domains/meal/server/repo/crud",
             export: "removeSourcedPortions",
           },
         },
@@ -120,11 +120,11 @@ export const { definition, readSchemas } = defineEntityModel(
     names: { singular: "Meal", plural: "Meals" },
     route: {
       listColumns: {
-        module: "~/features/meal/list-columns",
+        module: "~/domains/meal/ui/list-columns",
         export: "mealListOverride",
       },
       listReadProjection: {
-        module: "~/features/meal/list-read",
+        module: "~/domains/meal/ui/list-read",
         export: "mealListReadProjection",
       },
       basePath: "meals",
@@ -957,11 +957,11 @@ Rules:
     extensions: {
       ports: {
         reports: {
-          module: "~/server/domains/meal/repo/report-bindings",
+          module: "~/domains/meal/server/repo/report-bindings",
           export: "reportBindings",
         },
         repository: {
-          module: "~/server/domains/meal/repo/repository",
+          module: "~/domains/meal/server/repo/repository",
           export: "mealRepository",
         },
         search: "document",

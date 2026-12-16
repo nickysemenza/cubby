@@ -4,7 +4,7 @@ import { addDays, format, isSameYear, type Locale } from "date-fns";
 import type {
   CalendarPeriod,
   EventCalendarDateRange,
-} from "~/domains/calendar/ui/event-calendar/event-calendar-types";
+} from "./event-calendar-types";
 
 interface EventCalendarI18nConfig {
   labels: {

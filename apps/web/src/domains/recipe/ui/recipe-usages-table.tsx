@@ -1,0 +1,183 @@
+import type { RecipeUsage } from "@cubby/schemas/recipe";
+import { useMemo, useState } from "react";
+
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import {
+  entityDisplayImageKey,
+  useEntityDisplayImages,
+} from "~/entity/entity-media/entity-display-images";
+import {
+  computeParseDrift,
+  hasDrift,
+  type ParseDrift,
+  trackedItemName,
+} from "~/lib/parse-drift";
+import { wasm } from "~/lib/wasm";
+import { Button } from "~/ui/primitives/button";
+import { formatAmounts } from "~/ui/primitives/format-amount";
+
+import { ParseSuggestion } from "./parse-drift-indicator";
+
+export type UsageRow = RecipeUsage & {
+  // Re-parsing the stored raw line with the *current* parser, compared field-by-field
+  // against what's persisted. Non-null fields are stale and would change on re-parse.
+  drift: ParseDrift;
+};
+
+/** One entry per source line, including repeated uses in different sections. */
+export function RecipeUsagesTable({
+  usages,
+  ingredientName,
+  aliases,
+  onReparse,
+}: {
+  usages: RecipeUsage[];
+  ingredientName: string;
+  aliases?: string[];
+  /**
+   * Offers a per-usage "Re-parse" on a drifted line, applying its fresh parse.
+   * Omitted, drift stays read-only.
+   */
+  onReparse?: (usage: UsageRow) => Promise<void>;
+}) {
+  const [reparsingId, setReparsingId] = useState<string | null>(null);
+  const rows = useMemo<UsageRow[]>(() => {
+    const knownNames = [ingredientName, ...(aliases ?? [])];
+    // One batch WASM call for the whole table instead of one per row — output
+    // order matches input (parse_ingredient_lines contract), so indexing by
+    // position below is safe. Rows without a rawLine feed "" through the
+    // batch call too (harmless — the result is only read when rawLine is
+    // truthy) rather than reshuffling indices for a sparse subset.
+    const parsedLines = wasm.parse_ingredient_lines(
+      usages.map((usage) => usage.rawLine ?? ""),
+    );
+    return usages
+      .map((usage, i) => {
+        let drift: ParseDrift = { name: null, amounts: null, modifier: null };
+        if (usage.rawLine) {
+          const fresh = parsedLines[i]!;
+          drift = computeParseDrift(
+            {
+              knownNames,
+              amounts: usage.amounts,
+              modifier: usage.modifier ?? null,
+            },
+            {
+              name: trackedItemName(fresh, knownNames),
+              amounts: fresh.effective_amounts,
+              modifier: fresh.modifier,
+            },
+          );
+        }
+        return { ...usage, drift };
+      })
+      .sort(
+        (a, b) =>
+          a.recipe.name.localeCompare(b.recipe.name) ||
+          (a.sectionName ?? "").localeCompare(b.sectionName ?? ""),
+      );
+  }, [usages, ingredientName, aliases]);
+  const imageRefs = useMemo(
+    () =>
+      rows.map((row) => ({
+        entityKind: "recipe" as const,
+        entityId: row.recipe.id,
+      })),
+    [rows],
+  );
+  const displayImages = useEntityDisplayImages(imageRefs);
+
+  if (rows.length === 0) return null;
+
+  return (
+    <div className="@container min-w-0 text-sm">
+      <div
+        aria-hidden="true"
+        className="hidden grid-cols-[minmax(0,4fr)_minmax(0,2fr)_minmax(0,4fr)] gap-4 pb-1 text-xs text-muted-foreground @xl:grid"
+      >
+        <span>Recipe</span>
+        <span>Saved amount</span>
+        <span>Original line</span>
+      </div>
+      <ul className="divide-y divide-border border-t border-border">
+        {rows.map((row) => {
+          const amount = formatAmounts(row.amounts);
+          return (
+            <li
+              key={row.id}
+              className="space-y-2 py-2 [overflow-wrap:anywhere]"
+            >
+              <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,35%)] items-start gap-x-4 gap-y-1 @xl:grid-cols-[minmax(0,4fr)_minmax(0,2fr)_minmax(0,4fr)]">
+                <div className="min-w-0">
+                  <EntityRefLink
+                    displayImage={
+                      displayImages[
+                        entityDisplayImageKey({
+                          entityKind: "recipe",
+                          entityId: row.recipe.id,
+                        })
+                      ] ?? null
+                    }
+                    entity="recipe"
+                    data={row.recipe}
+                  />
+                  {row.sectionName && (
+                    <div className="mt-1 text-xs text-muted-foreground">
+                      {row.sectionName}
+                    </div>
+                  )}
+                </div>
+                <div className="tabular-nums">
+                  <span className="sr-only">Saved amount: </span>
+                  {amount || (
+                    <span className="text-warning">No parsed amount</span>
+                  )}
+                  {row.modifier && (
+                    <div className="text-xs text-muted-foreground">
+                      {row.modifier}
+                    </div>
+                  )}
+                </div>
+                <div className="col-span-full text-xs text-muted-foreground @xl:col-auto">
+                  {row.rawLine ? (
+                    <>
+                      <span className="@xl:sr-only">Original line: </span>
+                      {row.rawLine}
+                    </>
+                  ) : (
+                    "No original line"
+                  )}
+                </div>
+              </div>
+              {hasDrift(row.drift) && (
+                <ParseSuggestion
+                  drift={row.drift}
+                  name={ingredientName}
+                  amount={amount}
+                  modifier={row.modifier}
+                >
+                  {onReparse && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={reparsingId !== null}
+                      onClick={() => {
+                        setReparsingId(row.id);
+                        void onReparse(row).finally(() => setReparsingId(null));
+                      }}
+                    >
+                      {reparsingId === row.id
+                        ? "Updating…"
+                        : "Update recipe line"}
+                    </Button>
+                  )}
+                </ParseSuggestion>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}

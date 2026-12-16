@@ -30,16 +30,14 @@ import {
 } from "drizzle-orm";
 import { QueryBuilder } from "drizzle-orm/pg-core";
 
-import {
-  projectCompletionYear,
-  type ProjectParentRow,
-} from "~/domains/project/server/repo/subtree";
+import { expenseProjectMembershipSql } from "~/domains/expense/server/repo/expense-derived-read";
 import { effectiveTaskDueDateSql } from "~/domains/task/server/repo/helpers";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { buildSearchConditions } from "~/server/db/helpers/query";
 import { project, task } from "~/server/db/schema";
-import { expenseProjectMembershipSql } from "~/server/domains/expense/repo/expense-derived-read";
+
+import { projectCompletionYear, type ProjectParentRow } from "./subtree";
 
 /** A nonempty value list, or undefined: an empty side is no constraint. */
 const listSide = <T>(values: readonly T[] | undefined): T[] | undefined =>

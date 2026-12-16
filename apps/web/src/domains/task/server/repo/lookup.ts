@@ -7,7 +7,6 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { projectScaffold } from "~/domains/project/server/repo/lookup";
 import { effectiveTaskDueDateSql } from "~/domains/task/server/repo/helpers";
 import { taskSearch } from "~/domains/task/server/repo/search-read-task";
-import { hydrateTaskInheritanceRows } from "~/domains/task/server/repo/task-project-inheritance";
 import {
   taskDependencyIds,
   taskSubtaskCounts,
@@ -30,6 +29,8 @@ import {
 import { getRelationalDb } from "~/server/db/relational";
 import { task } from "~/server/db/schema";
 import { listScaffold } from "~/server/generic/list/repo/list";
+
+import { hydrateTaskInheritanceRows } from "./task-project-inheritance";
 
 // The inheritance and edge readers take a Database; a record read inside a
 // write sees the transaction's rows.

@@ -3,9 +3,9 @@ import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { unwrapDb } from "~/server/db/helpers/core";
-import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { loadStoredDerived } from "~/server/generic/derived/repo/read";

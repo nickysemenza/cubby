@@ -1,17 +1,15 @@
 import type { UserId } from "@cubby/schemas/identifiers";
 import { createLogger } from "@cubby/worker-tracing";
 
-import { calDavProtocolResponse } from "~/domains/calendar/server/repo/caldav-protocol";
-import type {
-  CalendarFeedState,
-  CalendarCredentialState,
-} from "~/domains/calendar/server/repo/contracts";
 import { getCalendarFeedNamespace, getExecutionCtx } from "~/server/cf-env";
 import { withTrace } from "~/server/observability/tracing";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
 } from "~/server/worker/background-jobs";
+
+import { calDavProtocolResponse } from "./caldav-protocol";
+import type { CalendarFeedState, CalendarCredentialState } from "./contracts";
 
 const log = createLogger("calendar-feed");
 

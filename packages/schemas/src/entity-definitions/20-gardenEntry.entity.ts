@@ -487,7 +487,7 @@ export const { definition, readSchemas } = defineEntityModel({
   extensions: {
     ports: {
       repository: {
-        module: "~/server/domains/garden/repo/repository",
+        module: "~/domains/garden/server/repo/repository",
         export: "gardenEntryRepository",
       },
       filters: null,

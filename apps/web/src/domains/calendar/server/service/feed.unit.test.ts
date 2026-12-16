@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { createCalendarFeedHandler } from "~/domains/calendar/server/service/feed";
-
 import type { CalendarFeedState } from "../repo/contracts";
+import { createCalendarFeedHandler } from "./feed";
 
 const document = {
   body: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",

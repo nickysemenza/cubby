@@ -2,17 +2,15 @@ import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { projectEstimateCoverage } from "~/domains/project/server/repo/budget";
-import {
-  readProjectById,
-  updateProject,
-} from "~/domains/project/server/repo/crud";
-import { projectScaffold } from "~/domains/project/server/repo/lookup";
-import { projectPortfolioAnalytics } from "~/domains/project/server/repo/portfolio-analytics";
-import { projectBudgetReport } from "~/domains/project/server/repo/report-project";
-import { loadProjectSubtreeRollups } from "~/domains/project/server/repo/subtree";
 import { updateTask } from "~/domains/task/server/repo/crud";
 import { drainStoredDerived } from "~/server/testing/background-queue";
+
+import { projectEstimateCoverage } from "./budget";
+import { readProjectById, updateProject } from "./crud";
+import { projectScaffold } from "./lookup";
+import { projectPortfolioAnalytics } from "./portfolio-analytics";
+import { projectBudgetReport } from "./report-project";
+import { loadProjectSubtreeRollups } from "./subtree";
 
 describe("project repository", () => {
   const ctx = withTestDb();

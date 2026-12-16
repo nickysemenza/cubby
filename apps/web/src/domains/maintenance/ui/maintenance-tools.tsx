@@ -18,20 +18,12 @@ import {
   type ReactNode,
 } from "react";
 
-import { BackfillButton } from "~/domains/maintenance/ui/backfill-button";
-import { BACKFILL } from "~/domains/maintenance/ui/backfill-registry";
-import {
-  openProblemsPruneAliasesStream,
-  openProblemsReparseStream,
-} from "~/domains/maintenance/ui/maintenance-streams";
-import { PendingButton } from "~/domains/maintenance/ui/pending-button";
-import { openSearchIndexRepairStream } from "~/domains/maintenance/ui/search-streams";
-import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import {
   openRecipeRecomputeAllStream,
   openRecipeRecomputeStaleStream,
-} from "~/features/recipe/recipe-streams";
+} from "~/domains/recipe/ui/recipe-streams";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { imageUpload } from "~/integrations/tanstack-query/generated/domains/imageUpload.gen";
 import { maintenance } from "~/integrations/tanstack-query/generated/domains/maintenance.gen";
@@ -45,6 +37,15 @@ import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { tryFormatAmount } from "~/ui/primitives/format-amount";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
+
+import { BackfillButton } from "./backfill-button";
+import { BACKFILL } from "./backfill-registry";
+import {
+  openProblemsPruneAliasesStream,
+  openProblemsReparseStream,
+} from "./maintenance-streams";
+import { PendingButton } from "./pending-button";
+import { openSearchIndexRepairStream } from "./search-streams";
 
 /** Comparisons span the row below its description, never the narrow action slot. */
 function MaintenanceRow({

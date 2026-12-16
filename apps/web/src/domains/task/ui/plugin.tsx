@@ -1,3 +1,4 @@
+import { listSlotsFrom } from "~/domains/plugin-helpers";
 import { VerbMenuItem } from "~/entity/actions/action-verb-ui";
 import {
   defineEntityAction,
@@ -12,14 +13,13 @@ import { serverActionState } from "~/entity/actions/server-action-state";
 import { entityMutationOptionsFactory } from "~/entity/entity-contracts";
 import { useUpdateMutation } from "~/entity/hooks/use-update-mutation";
 import { defineEntityWebPlugin } from "~/entity/plugin-types";
-import { listSlotsFrom } from "~/features/plugin-helpers";
 
 const taskList = listSlotsFrom(() =>
-  import("~/domains/task/ui/list-slots").then((m) => m.taskListSlots),
+  import("./list-slots").then((m) => m.taskListSlots),
 );
 
 const tracker = lazyEntityActionModule(
-  () => import("~/domains/task/ui/tracker-entity-actions"),
+  () => import("./tracker-entity-actions"),
 );
 
 function useCompleteTaskAction(): EntityActionHandles {

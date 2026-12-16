@@ -10,14 +10,14 @@ import { upsertCookbookInput } from "@cubby/schemas/import-recipe";
 import { plainDate } from "@cubby/schemas/base-entity";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { and, eq } from "drizzle-orm";
-import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
-import { appendEmailIdentity } from "~/server/domains/purchase-money/repo/order-evidence";
+import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
+import { appendEmailIdentity } from "~/domains/purchase-money/server/repo/order-evidence";
 import {
   encodeOrderMailContent,
   orderMailContentKey,
-} from "~/server/domains/mail/repo/order-mail-content-storage";
+} from "~/domains/mail/server/repo/order-mail-content-storage";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
-import { mapShopOrder } from "~/server/domains/shop/policy/order";
+import { mapShopOrder } from "~/domains/shop/server/policy/order";
 import { saveMealFoodInput } from "@cubby/schemas/meal";
 import { z } from "zod";
 import type { Pool } from "pg";
@@ -25,14 +25,14 @@ import { drizzleSchema as schema } from "~/server/db/drizzle-schema";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { createSystemUserFixture } from "~/server/testing/repo.fixtures";
-import { upsertCookbook } from "~/server/domains/cookbook/repo/cookbook";
-import { createRecipe } from "~/server/domains/recipe/repo/crud";
+import { upsertCookbook } from "~/domains/cookbook/server/repo/cookbook";
+import { createRecipe } from "~/domains/recipe/server/repo/crud";
 import { oatPackages, restock } from "./breakfast";
 import {
   getMealPreparations,
   saveMealRecipePreparation,
-} from "~/server/domains/meal/repo/portions";
-import { saveMealFood } from "~/server/domains/meal/repo/food";
+} from "~/domains/meal/server/repo/portions";
+import { saveMealFood } from "~/domains/meal/server/repo/food";
 import {
   householdDateTime,
   householdLocalDate,
@@ -41,9 +41,9 @@ import {
 import {
   attachExistingImageToEntity,
   createUploadedImageRecord,
-} from "~/server/domains/image/repo/image";
-import { markRunFailed } from "~/server/domains/run/repo/run-control";
-import { startPhotoInventoryRun } from "~/server/domains/photo-import/repo/run/photo-run";
+} from "~/domains/image/server/repo/image";
+import { markRunFailed } from "~/domains/run/server/repo/run-control";
+import { startPhotoInventoryRun } from "~/domains/photo-import/server/repo/run/photo-run";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { seedBaseWorld, BASE_HOME_SHORTCODE } from "../factories/base-world";
 import {

@@ -5,7 +5,6 @@ import type {
 } from "@cubby/schemas/entity-report";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 
-import { googleCalendarErrorMessage } from "~/domains/calendar/server/repo/google-calendar-client";
 import { hasGoogleCalendarReadonlyScope } from "~/lib/google-auth";
 import type { Database } from "~/server/db";
 import { account } from "~/server/db/auth.schema";
@@ -17,6 +16,8 @@ import {
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty } from "~/server/db/schema";
+
+import { googleCalendarErrorMessage } from "./google-calendar-client";
 
 /** An enabled calendar quiet this long has missed several daytime passes. */
 const STALE_AFTER_MS = 12 * 60 * 60_000;

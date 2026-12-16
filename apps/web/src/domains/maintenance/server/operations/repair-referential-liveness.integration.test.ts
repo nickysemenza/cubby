@@ -2,7 +2,6 @@ import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { repairReferentialLiveness } from "~/domains/maintenance/server/operations/repair-referential-liveness";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
@@ -12,6 +11,8 @@ import {
   shipmentItem,
 } from "~/server/db/schema";
 import { countReferentialLivenessViolations } from "~/server/generic/problems/repo/detectors-integrity";
+
+import { repairReferentialLiveness } from "./repair-referential-liveness";
 
 describe("repairReferentialLiveness", () => {
   const ctx = withTestDb();

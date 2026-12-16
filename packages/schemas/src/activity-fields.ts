@@ -99,7 +99,7 @@ const counted = { mode: "count" } as const;
 /**
  * Every Run kind, declared once. The purpose enum, labels, list filters,
  * execution admission and RunStep ledgers derive from this table; the server
- * registry (`server/domains/run/service/run-step-registry.ts`) supplies one
+ * registry (`domains/run/server/service/run-step-registry.ts`) supplies one
  * driver per declared step and fails typecheck when one is missing.
  */
 export const RUN_KINDS = {

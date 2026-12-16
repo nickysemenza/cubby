@@ -1,12 +1,12 @@
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 import { z } from "zod";
 
+import { imageListReadProjection } from "~/domains/image/ui/list-read";
+import { ImagesPage } from "~/domains/image/ui/pages/images-page";
 import { entityListLoader } from "~/entity/entity-list-ssr";
 import { search as imageSearch } from "~/entity/generated/entity-search.image.gen";
 import { ensureEntityMetadata } from "~/entity/metadata";
 import { lazySearchSchema } from "~/entity/model/entity-search-compiler";
-import { imageListReadProjection } from "~/features/image/list-read";
-import { ImagesPage } from "~/features/image/pages/images-page";
 import { pageTitle } from "~/lib/page-title";
 
 const validateImagesRouteSearch = lazySearchSchema(() =>

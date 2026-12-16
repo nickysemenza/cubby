@@ -14,9 +14,7 @@ import type { CreateProjectFromTasksInput } from "@cubby/schemas/project";
 import type { RawProjectOut, RawTaskOut } from "@cubby/schemas/work-raw-read";
 import { and, inArray } from "drizzle-orm";
 
-import { readProjectById } from "~/domains/project/server/repo/crud";
 import { setProjectExternalUrls } from "~/domains/project/server/repo/external-links";
-import { upperEstimateToStore } from "~/domains/project/server/repo/helpers";
 import { readTasksByIds } from "~/domains/task/server/repo/crud";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { Database } from "~/server/db";
@@ -35,6 +33,9 @@ import {
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+
+import { readProjectById } from "./crud";
+import { upperEstimateToStore } from "./helpers";
 
 export async function createProjectFromTasks(
   db: Database,

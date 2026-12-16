@@ -34,90 +34,9 @@ import {
 import { toast } from "sonner";
 
 import {
-  CalendarAgenda,
-  offersPlanDinner,
-  PlanDinnerButton,
-} from "~/domains/calendar/ui/calendar-agenda";
-import {
-  type CalendarDayRange,
-  CalendarDayInteractionProvider,
-} from "~/domains/calendar/ui/calendar-day-interaction";
-import {
-  type CalendarCreatableKind,
-  CalendarDayPeekBody,
-  LateOverflowNotice,
-} from "~/domains/calendar/ui/calendar-day-panel";
-import {
-  calendarEventClass,
-  calendarEventLabel,
-  calendarEventStyle,
-  calendarEventTitle,
-  compactEventTime,
-  eventColor,
-} from "~/domains/calendar/ui/calendar-event-style";
-import type { CalendarKindCounts } from "~/domains/calendar/ui/calendar-filter-bar";
-import type { CalendarFilters } from "~/domains/calendar/ui/calendar-filters";
-import {
-  CalendarGoogleControls,
-  type CalendarGoogleOptions,
-} from "~/domains/calendar/ui/calendar-google-controls";
-import type { CalendarShade } from "~/domains/calendar/ui/calendar-heat";
-import {
-  CalendarDayInspector,
-  CalendarOverviewPeek,
-  type CalendarInspectorRoot,
-  calendarInspectorTitle,
-  CalendarRangeInspector,
-  CalendarRecordInspector,
-  findCalendarEvent,
-  calendarRecordSeedName,
-} from "~/domains/calendar/ui/calendar-inspector";
-import { CalendarItemPresentation } from "~/domains/calendar/ui/calendar-item-row";
-import {
-  calendarItemCreateRequest,
-  calendarItemPresentation,
-} from "~/domains/calendar/ui/calendar-kind-registry";
-import {
-  CalendarLongPeriod,
-  type CalendarLongPeriodKind,
-  CalendarLongPeriodPlaceholder,
-  CalendarShadeControl,
-} from "~/domains/calendar/ui/calendar-long-period";
-import {
-  formatCalendarPeriodTitle,
-  getCalendarPeriodRange,
-  householdCalendarDate,
-  isLongCalendarPeriod,
-  shiftCalendarPeriod,
-  type CalendarViewPeriod,
-  scheduleMonths,
-} from "~/domains/calendar/ui/calendar-period";
-import {
-  CalendarRangeBar,
-  calendarRangeDays,
-} from "~/domains/calendar/ui/calendar-range-bar";
-import {
-  calendarRead,
-  calendarReadKey,
-  type CalendarRead,
-  visibleCalendarKinds,
-  desktopRangeOptions,
-  prefetchCalendarRead,
-} from "~/domains/calendar/ui/calendar-read";
-import { CalendarSchedule } from "~/domains/calendar/ui/calendar-schedule";
-import {
-  type CalendarRecordRef,
-  formatCalendarRecord,
-} from "~/domains/calendar/ui/calendar-search";
-import {
-  type CalendarYearLayout,
-  yearLayouts,
-} from "~/domains/calendar/ui/calendar-search";
-import {
   EventCalendarGrid,
   type EventCalendarRenderEventProps,
 } from "~/domains/calendar/ui/event-calendar/event-calendar";
-import { defaultEventOrder } from "~/domains/calendar/ui/event-calendar/event-calendar-lib";
 import type {
   CalendarEvent,
   CalendarPeriod,
@@ -176,7 +95,83 @@ import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import "~/domains/calendar/ui/calendar.css";
+import {
+  CalendarAgenda,
+  offersPlanDinner,
+  PlanDinnerButton,
+} from "./calendar-agenda";
+import {
+  type CalendarDayRange,
+  CalendarDayInteractionProvider,
+} from "./calendar-day-interaction";
+import {
+  type CalendarCreatableKind,
+  CalendarDayPeekBody,
+  LateOverflowNotice,
+} from "./calendar-day-panel";
+import {
+  calendarEventClass,
+  calendarEventLabel,
+  calendarEventStyle,
+  calendarEventTitle,
+  compactEventTime,
+  eventColor,
+} from "./calendar-event-style";
+import type { CalendarKindCounts } from "./calendar-filter-bar";
+import type { CalendarFilters } from "./calendar-filters";
+import {
+  CalendarGoogleControls,
+  type CalendarGoogleOptions,
+} from "./calendar-google-controls";
+import type { CalendarShade } from "./calendar-heat";
+import {
+  CalendarDayInspector,
+  CalendarOverviewPeek,
+  type CalendarInspectorRoot,
+  calendarInspectorTitle,
+  CalendarRangeInspector,
+  CalendarRecordInspector,
+  findCalendarEvent,
+  calendarRecordSeedName,
+} from "./calendar-inspector";
+import { CalendarItemPresentation } from "./calendar-item-row";
+import {
+  calendarItemCreateRequest,
+  calendarItemPresentation,
+} from "./calendar-kind-registry";
+import {
+  CalendarLongPeriod,
+  type CalendarLongPeriodKind,
+  CalendarLongPeriodPlaceholder,
+  CalendarShadeControl,
+} from "./calendar-long-period";
+import {
+  formatCalendarPeriodTitle,
+  getCalendarPeriodRange,
+  householdCalendarDate,
+  isLongCalendarPeriod,
+  shiftCalendarPeriod,
+  type CalendarViewPeriod,
+  scheduleMonths,
+} from "./calendar-period";
+import { CalendarRangeBar, calendarRangeDays } from "./calendar-range-bar";
+import {
+  calendarRead,
+  calendarReadKey,
+  type CalendarRead,
+  visibleCalendarKinds,
+  desktopRangeOptions,
+  prefetchCalendarRead,
+} from "./calendar-read";
+import { CalendarSchedule } from "./calendar-schedule";
+import {
+  type CalendarRecordRef,
+  formatCalendarRecord,
+} from "./calendar-search";
+import { type CalendarYearLayout, yearLayouts } from "./calendar-search";
+import { defaultEventOrder } from "./event-calendar/event-calendar-lib";
+
+import "./calendar.css";
 
 const CALENDAR_ACTIVATION = {
   touchDelayMs: 350,

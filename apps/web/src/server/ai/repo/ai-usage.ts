@@ -26,13 +26,13 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 
+import { imageExecutionReceipts } from "~/domains/image-processing/server/repo/execution-receipts";
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import { householdDaySql, uuidArrayParam } from "~/server/db/helpers/query";
 import { aiUsage, aiUsageDailyRollup } from "~/server/db/schema";
-import { imageExecutionReceipts } from "~/server/domains/image-processing/repo/execution-receipts";
 import { jsonCursor } from "~/server/lib/json-cursor";
 
 /**

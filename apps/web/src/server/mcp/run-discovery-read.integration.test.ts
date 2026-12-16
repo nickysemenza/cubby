@@ -8,13 +8,13 @@ import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { startMailDiscovery } from "~/domains/purchase-import/server/operations/gmail/discovery";
+import { checkpointMailboxCoverage } from "~/domains/purchase-import/server/repo/gmail/persistence";
+import { setMailImport } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { account, user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import { aiUsage, mailboxCursor, run, runOperation } from "~/server/db/schema";
-import { startMailDiscovery } from "~/server/domains/purchase-import/operations/gmail/discovery";
-import { checkpointMailboxCoverage } from "~/server/domains/purchase-import/repo/gmail/persistence";
-import { setMailImport } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { requireActor } from "~/server/http/request-context";
 import { createMcpServer } from "~/server/mcp/server";
 import { callMcpTool } from "~/server/testing/mcp-test-utils";

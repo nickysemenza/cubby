@@ -22,19 +22,6 @@ import {
 } from "react";
 
 import {
-  type EventCalendarInstance,
-  useEventCalendar,
-  useEventCalendarSelector,
-} from "~/domains/calendar/ui/event-calendar/event-calendar-context";
-import {
-  toZoned,
-  zonedStartOfDay,
-} from "~/domains/calendar/ui/event-calendar/event-calendar-lib";
-import type {
-  EventCalendarProposedUpdate,
-  EventCalendarSegment,
-} from "~/domains/calendar/ui/event-calendar/event-calendar-types";
-import {
   createDndAnnouncements,
   cubbyDndScreenReaderInstructions,
 } from "~/ui/forms/accessibility";
@@ -44,6 +31,17 @@ import {
   createValidTargetKeyboardCoordinates,
   useCubbyDndSensors,
 } from "~/ui/forms/sensors";
+
+import {
+  type EventCalendarInstance,
+  useEventCalendar,
+  useEventCalendarSelector,
+} from "./event-calendar-context";
+import { toZoned, zonedStartOfDay } from "./event-calendar-lib";
+import type {
+  EventCalendarProposedUpdate,
+  EventCalendarSegment,
+} from "./event-calendar-types";
 
 type GestureKind = "move";
 export type EventCalendarDragData<T> = {

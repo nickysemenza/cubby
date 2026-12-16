@@ -9,7 +9,7 @@ import {
   type ProjectBudgetRow,
   projectBudgetBalance,
   projectEstimateCoverage,
-} from "~/domains/project/server/repo/budget";
+} from "./budget";
 
 // SAFETY: synthetic opaque ids; the fold only compares them.
 const pid = (id: string) => id as ProjectId;

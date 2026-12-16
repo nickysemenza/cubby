@@ -10,7 +10,7 @@ import type { ProjectId } from "@cubby/schemas/identifiers";
  * page would have a shape decided by where the page boundary happened to fall:
  * a parent on page 1 and its children on page 3, roots that are only roots
  * because their parent didn't fit. So the page is chosen here — N roots plus
- * their matching descendants — and `buildProjectTree` (features/project) does
+ * their matching descendants — and `buildProjectTree` (domains/project/ui) does
  * nothing but nest what this returned.
  *
  * "Root" means *of the filtered forest*, not `parentProjectId IS NULL`: a
@@ -37,12 +37,13 @@ import {
 } from "@cubby/schemas/work-raw-read";
 import { and, inArray } from "drizzle-orm";
 
-import { projectScaffold } from "~/domains/project/server/repo/lookup";
-import { collectDescendantIds } from "~/domains/project/server/repo/subtree";
 import { groupForest } from "~/lib/forest";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { project } from "~/server/db/schema";
+
+import { projectScaffold } from "./lookup";
+import { collectDescendantIds } from "./subtree";
 
 /**
  * One page of the project WBS tree: `count` is the number of matching ROOTS

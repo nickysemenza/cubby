@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { match } from "ts-pattern";
 
+import { FieldEnumValue } from "~/domains/fields/ui/field-enum-value";
 import { SubtaskProgress } from "~/domains/task/ui/subtask-progress";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import {
@@ -11,7 +12,6 @@ import {
   type EntityDisplayImageMap,
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
-import { FieldEnumValue } from "~/features/fields/field-enum-value";
 import { task } from "~/integrations/tanstack-query/generated/domains/task.gen";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { StaticTable } from "~/ui/data-ink/table/static-table";

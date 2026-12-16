@@ -189,11 +189,11 @@ export const getApnsCredentials = () => {
 /** Origin-keyed durable calendar publishing state from the Worker environment. */
 export const getCalendarFeedNamespace = () => currentEnv()?.CALENDAR_FEED;
 
-/** The purchase agent's per-Run coordinators (`server/domains/purchase-import/operations/agent-host`). */
+/** The purchase agent's per-Run coordinators (`domains/purchase-import/server/operations/agent-host`). */
 export const getPurchaseImportRunAgentNamespace = () =>
   currentEnv()?.PURCHASE_IMPORT_RUN;
 
-/** USDA release Durable Objects and the active release name (`server/domains/usda-release`). */
+/** USDA release Durable Objects and the active release name (`domains/usda-release/server`). */
 export const getUsdaReleaseEnv = ():
   | Pick<Env, "USDA_RELEASE" | "USDA_ACTIVE_RELEASE">
   | undefined => currentEnv();

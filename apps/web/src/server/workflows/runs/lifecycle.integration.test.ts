@@ -9,18 +9,18 @@ import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import {
+  lockMailDiscoveryAdmission,
+  mailDiscoveryAdmission,
+  mailDiscoveryWaitersToRelease,
+} from "~/domains/purchase-import/server/repo/gmail/discovery-admission";
+import { setHistoricalMailImport } from "~/domains/purchase-import/server/repo/mail-import-settings";
+import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
 import { account, user } from "~/server/db/auth.schema";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { run, runControlEvent, runStep } from "~/server/db/schema";
-import {
-  lockMailDiscoveryAdmission,
-  mailDiscoveryAdmission,
-  mailDiscoveryWaitersToRelease,
-} from "~/server/domains/purchase-import/repo/gmail/discovery-admission";
-import { setHistoricalMailImport } from "~/server/domains/purchase-import/repo/mail-import-settings";
-import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { WorkDeferredError } from "~/server/errors/work-errors";
 import { withTestRunExecution } from "~/server/testing/background-queue";
 

@@ -1,6 +1,6 @@
+import { detailSlot, named } from "~/domains/plugin-helpers";
 import { defineEntityWebPlugin } from "~/entity/plugin-types";
 import { implemented } from "~/entity/presentation-coverage";
-import { detailSlot, named } from "~/features/plugin-helpers";
 
 import { shipmentDetailFields } from "./detail-fields";
 

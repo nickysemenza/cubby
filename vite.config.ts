@@ -298,7 +298,7 @@ export default defineConfig({
         },
       },
       {
-        files: ["apps/web/src/server/domains/purchase-agent/**/*.ts"],
+        files: ["apps/web/src/domains/purchase-agent/server/**/*.ts"],
         excludeFiles: ["**/*.test.ts"],
         rules: {
           "cubby/purchase-agent-boundary": "error",
@@ -330,6 +330,7 @@ export default defineConfig({
                 {
                   group: [
                     "../../src/server/**",
+                    "../../src/domains/*/server/**",
                     "!../../src/server/db/database",
                     "!../../src/server/db/database-runtime",
                     "!../../src/server/db/drizzle-schema",
@@ -417,9 +418,9 @@ export default defineConfig({
       },
       {
         files: [
-          "apps/web/src/features/command-menu/command-menu.tsx",
-          "apps/web/src/features/command-menu/entity-palette-actions.tsx",
-          "apps/web/src/features/labels/label-sheet.tsx",
+          "apps/web/src/domains/command-menu/ui/command-menu.tsx",
+          "apps/web/src/domains/command-menu/ui/entity-palette-actions.tsx",
+          "apps/web/src/domains/labels/ui/label-sheet.tsx",
         ],
         rules: {
           "cubby/no-raw-entity-shortcode": "off",
@@ -434,7 +435,7 @@ export default defineConfig({
       {
         files: [
           "apps/web/src/entity/entity-detail/entity-relation-table.tsx",
-          "apps/web/src/features/docs/components/guide-doc.tsx",
+          "apps/web/src/domains/docs/ui/components/guide-doc.tsx",
           "apps/web/src/entity/prose/markdown.tsx",
           "apps/web/src/ui/data-ink/cross-tab-table.tsx",
         ],
@@ -524,8 +525,7 @@ export default defineConfig({
         files: [
           "apps/web/src/routes/**/*.ts",
           "apps/web/src/routes/**/*.tsx",
-          "apps/web/src/features/**/*.ts",
-          "apps/web/src/features/**/*.tsx",
+          "apps/web/src/domains/*.{ts,tsx}",
           "apps/web/src/domains/*/ui/**/*.{ts,tsx}",
         ],
         excludeFiles: ["**/*.test.ts", "**/*.test.tsx"],
@@ -614,7 +614,7 @@ export default defineConfig({
         },
       },
       {
-        files: ["apps/web/src/server/domains/run/repo/purpose-policy.ts"],
+        files: ["apps/web/src/domains/run/server/repo/purpose-policy.ts"],
         rules: {
           "no-restricted-imports": [
             "error",

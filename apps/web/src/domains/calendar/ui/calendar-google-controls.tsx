@@ -1,11 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import {
-  CalendarSwatch,
-  useGoogleCalendars,
-  useGrantGoogleCalendar,
-} from "~/domains/calendar/ui/google-calendar-picker";
 import { useCachedHouseholdMembers } from "~/entity/components/member-full-name";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
@@ -21,6 +16,12 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "~/ui/primitives/popover";
+
+import {
+  CalendarSwatch,
+  useGoogleCalendars,
+  useGrantGoogleCalendar,
+} from "./google-calendar-picker";
 
 const SYNC_AGE_MS = 5 * 60_000;
 

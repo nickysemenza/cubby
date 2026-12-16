@@ -10,9 +10,9 @@ import { z } from "zod";
 
 import { renderWithEditorMetadata as render } from "#web/tests/editor-metadata.fixtures.ts";
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
+import { installFeatures } from "~/domains/registry";
 import type { EntitySuggestionsOperations } from "~/entity/suggestions/field-suggestion";
 import { FieldSuggestionProvider } from "~/entity/suggestions/field-suggestion-provider";
-import { installFeatures } from "~/features/registry";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { isReferencePickerEntity } from "~/ui/forms/reference-picker-entities";
 

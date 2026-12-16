@@ -47,7 +47,7 @@ test("generic-paths derives entity route and id catalogs from schema metadata", 
 
 test("no-raw-entity-shortcode rejects raw entityId, recordId, and prefix templates while allowing EntityRefLink", () => {
   const directory = mkdtempSync(
-    join(root, "apps/web/src/features/.lint-fixture-"),
+    join(root, "apps/web/src/domains/.lint-fixture-"),
   );
   const file = join(directory, "raw-shortcode.tsx");
   writeFileSync(

@@ -7,6 +7,10 @@ import { taxonomyShortcode } from "tooling/test/product-category-fixtures";
 import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { createExpense } from "~/domains/expense/server/repo/crud";
+import { createProductCategory } from "~/domains/product-category/server/repo/product-category";
+import { purchaseScaffold } from "~/domains/purchase/server/repo/purchase";
+import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { TEXT_WHITESPACE, hasText, trimText } from "~/lib/text-whitespace";
 import { hasTextSql, trimTextSql } from "~/server/db/computed/text-whitespace";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -17,10 +21,6 @@ import {
   productCategory,
   purchase,
 } from "~/server/db/schema";
-import { createExpense } from "~/server/domains/expense/repo/crud";
-import { createProductCategory } from "~/server/domains/product-category/repo/product-category";
-import { purchaseScaffold } from "~/server/domains/purchase/repo/purchase";
-import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 import {

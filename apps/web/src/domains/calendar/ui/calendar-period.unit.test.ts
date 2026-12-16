@@ -1,12 +1,13 @@
 import { TZDate } from "@date-fns/tz";
 import { describe, expect, it } from "vite-plus/test";
 
+import { formatPlainDate } from "~/lib/plain-date";
+
 import {
   formatCalendarPeriodTitle,
   getCalendarPeriodRange,
   shiftCalendarPeriod,
-} from "~/domains/calendar/ui/calendar-period";
-import { formatPlainDate } from "~/lib/plain-date";
+} from "./calendar-period";
 
 const zone = "America/Los_Angeles";
 

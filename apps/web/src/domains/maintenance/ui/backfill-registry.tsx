@@ -1,9 +1,10 @@
 import { countLabel } from "@cubby/shared/pluralize";
 
-import type { BackfillButtonProps } from "~/domains/maintenance/ui/backfill-button";
-import { backfillProductUpcImagesStream } from "~/features/product/product-streams";
+import { backfillProductUpcImagesStream } from "~/domains/product/ui/product-streams";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { aiStreams } from "~/integrations/tanstack-query/generated/domains/aiStreams.gen";
+
+import type { BackfillButtonProps } from "./backfill-button";
 
 /**
  * Identity helper that pins each entry's result type explicitly, so its

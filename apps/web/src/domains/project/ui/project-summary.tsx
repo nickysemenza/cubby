@@ -15,10 +15,6 @@ import { cn } from "cn";
 import { useMemo, useState, type ReactNode } from "react";
 import type { z } from "zod";
 
-import {
-  parseProjectNotes,
-  type ProjectDecision,
-} from "~/domains/project/ui/project-notes-parser";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { recordStateOf } from "~/entity/entity-detail/record-header";
 import type { EntitySummaryComponent } from "~/entity/entity-detail/summary-contract";
@@ -57,6 +53,11 @@ import {
   DisclosureRoot,
   DisclosureTrigger,
 } from "~/ui/surfaces/disclosure";
+
+import {
+  parseProjectNotes,
+  type ProjectDecision,
+} from "./project-notes-parser";
 
 type SummaryMode = "report" | "financials";
 type BreakdownAxis = "phase" | "costType";

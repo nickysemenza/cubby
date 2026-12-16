@@ -14,6 +14,13 @@ import { seedEntity, withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { upsertCookbook } from "~/domains/cookbook/server/repo/cookbook";
+import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
+import { createImageProcessingJob } from "~/domains/image-processing/server/repo/image-processing";
+import { IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION } from "~/domains/image-processing/server/repo/processor-policy";
+import { createUploadedImageRecord } from "~/domains/image/server/repo/image";
+import { createFinancialEvidenceFixture } from "~/domains/transaction-import/server/repo/source-transaction-record.fixtures";
+import type { UsdaReleaseRpc } from "~/domains/usda-release/server/operations/rpc";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { USDAClient } from "~/server/clients/usda";
 import { entityStoredDerivedDeclarations } from "~/server/db/derived-declarations";
@@ -27,13 +34,6 @@ import {
   product,
   project,
 } from "~/server/db/schema";
-import { upsertCookbook } from "~/server/domains/cookbook/repo/cookbook";
-import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
-import { createImageProcessingJob } from "~/server/domains/image-processing/repo/image-processing";
-import { IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION } from "~/server/domains/image-processing/repo/processor-policy";
-import { createUploadedImageRecord } from "~/server/domains/image/repo/image";
-import { createFinancialEvidenceFixture } from "~/server/domains/transaction-import/repo/source-transaction-record.fixtures";
-import type { UsdaReleaseRpc } from "~/server/domains/usda-release/operations/rpc";
 import {
   type DerivedAdapter,
   derivedSink,

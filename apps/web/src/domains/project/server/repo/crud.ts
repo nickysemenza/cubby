@@ -13,13 +13,13 @@ import {
 } from "@cubby/schemas/work-raw-read";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
-import { projectDependencyIds } from "~/domains/project/server/repo/analytics";
+import { effectiveExpenseProjectSql } from "~/domains/expense/server/repo/expense-inheritance";
+import { validateLiveEffectiveTrades } from "~/domains/expense/server/repo/inheritance-validation";
+import { resolveMemberAssignee } from "~/domains/ledger-party/server/repo/ledger-party-reference";
 import {
   projectExternalUrlColumns,
   setProjectExternalUrls,
 } from "~/domains/project/server/repo/external-links";
-import { upperEstimateToStore } from "~/domains/project/server/repo/helpers";
-import { projectScaffold } from "~/domains/project/server/repo/lookup";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
@@ -32,9 +32,6 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { assertNoDependents } from "~/server/db/helpers/query";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { expense, project, task } from "~/server/db/schema";
-import { effectiveExpenseProjectSql } from "~/server/domains/expense/repo/expense-inheritance";
-import { validateLiveEffectiveTrades } from "~/server/domains/expense/repo/inheritance-validation";
-import { resolveMemberAssignee } from "~/server/domains/ledger-party/repo/ledger-party-reference";
 import {
   type MutationReceipt,
   savedAuthoredColumns,
@@ -67,6 +64,10 @@ import {
   resolveRowOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+
+import { projectDependencyIds } from "./analytics";
+import { upperEstimateToStore } from "./helpers";
+import { projectScaffold } from "./lookup";
 
 /** `projectUpdateData` has no standalone type export — derive it from the input. */
 type ProjectUpdateData = ProjectUpdateInput["data"];

@@ -15,7 +15,7 @@ import {
   calendarColor,
   compactEventTime,
   eventTime,
-} from "~/domains/calendar/ui/calendar-event-style";
+} from "./calendar-event-style";
 
 /**
  * The narrowest Continuous day that still holds a two-digit date and a

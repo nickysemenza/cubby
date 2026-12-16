@@ -3,10 +3,11 @@ import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { admitMaintenancePass } from "~/domains/maintenance/server/repo/maintenance-run";
+import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { getDb } from "~/server/db/helpers/core";
 import { run } from "~/server/db/schema";
-import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+
+import { admitMaintenancePass } from "./maintenance-run";
 
 const HOUR_MS = 60 * 60_000;
 

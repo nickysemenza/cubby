@@ -5,9 +5,10 @@ import {
 } from "@cubby/schemas/work-raw-read";
 import { z } from "zod";
 
-import { taskScaffold } from "~/domains/task/server/repo/lookup";
 import type { Database } from "~/server/db";
 import { listAll } from "~/server/generic/list/repo/list-all";
+
+import { taskScaffold } from "./lookup";
 
 /** Server-enforced dated-task renderer with an explicit omitted-row count. */
 export async function getTaskTimeline(

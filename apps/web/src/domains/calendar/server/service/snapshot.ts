@@ -3,13 +3,6 @@ import { sha256Hex } from "@cubby/shared/sha256";
 import { uniq } from "es-toolkit";
 
 import { visitCalendarFeedItems } from "~/domains/calendar/server/repo/calendar";
-import {
-  createIcsDocument,
-  type IcsFeed,
-  kindsForFeed,
-  type PublishableCalendarItem,
-  serializeIcsEvent,
-} from "~/domains/calendar/server/service/ics";
 import { householdDaysAgo, householdDaysFromNow } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 
@@ -17,6 +10,13 @@ import type {
   CalendarRefreshResult,
   StoredCalendarDocument,
 } from "../repo/contracts";
+import {
+  createIcsDocument,
+  type IcsFeed,
+  kindsForFeed,
+  type PublishableCalendarItem,
+  serializeIcsEvent,
+} from "./ics";
 
 const PAST_DAYS = 60;
 /** PAST_DAYS + FUTURE_DAYS stays within the range schema's 366-day cap. */

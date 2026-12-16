@@ -16,7 +16,7 @@ import {
   type EventCalendarI18nConfig,
   type EventCalendarI18nOverrides,
   mergeEventCalendarI18n,
-} from "~/domains/calendar/ui/event-calendar/event-calendar-i18n";
+} from "./event-calendar-i18n";
 import {
   buildEventIndex,
   defaultEventOrder,
@@ -28,7 +28,7 @@ import {
   type EventCalendarIndex,
   type WeekStartsOn,
   zonedStartOfDay,
-} from "~/domains/calendar/ui/event-calendar/event-calendar-lib";
+} from "./event-calendar-lib";
 import type {
   CalendarEvent,
   CalendarPeriod,
@@ -40,7 +40,7 @@ import type {
   EventCalendarSegment,
   EventCalendarSlotInfo,
   EventCalendarUpdateResult,
-} from "~/domains/calendar/ui/event-calendar/event-calendar-types";
+} from "./event-calendar-types";
 
 interface EventCalendarActivationConfig {
   moveDistancePx: number;

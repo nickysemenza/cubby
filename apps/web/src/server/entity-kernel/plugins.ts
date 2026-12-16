@@ -43,11 +43,11 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "product",
-        (await import("~/server/domains/product/repo/repository"))
+        (await import("~/domains/product/server/repo/repository"))
           .productRepository,
       ),
     reports: () =>
-      import("~/server/domains/product/repo/report-bindings").then(
+      import("~/domains/product/server/repo/report-bindings").then(
         (m) => m.reportBindings,
       ),
   },
@@ -56,11 +56,11 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "recipe",
-        (await import("~/server/domains/recipe/repo/repository"))
+        (await import("~/domains/recipe/server/repo/repository"))
           .recipeRepository,
       ),
     reports: () =>
-      import("~/server/domains/recipe/repo/report-bindings").then(
+      import("~/domains/recipe/server/repo/report-bindings").then(
         (m) => m.reportBindings,
       ),
   },
@@ -69,11 +69,11 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "ingredient",
-        (await import("~/server/domains/ingredient/repo/repository"))
+        (await import("~/domains/ingredient/server/repo/repository"))
           .ingredientRepository,
       ),
     reports: () =>
-      import("~/server/domains/ingredient/repo/report-bindings").then(
+      import("~/domains/ingredient/server/repo/report-bindings").then(
         (m) => m.reportBindings,
       ),
   },
@@ -82,11 +82,11 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "cookbook",
-        (await import("~/server/domains/cookbook/repo/cookbook.repository"))
+        (await import("~/domains/cookbook/server/repo/cookbook.repository"))
           .cookbookRepository,
       ),
     reports: () =>
-      import("~/server/domains/cookbook/repo/report-bindings").then(
+      import("~/domains/cookbook/server/repo/report-bindings").then(
         (m) => m.reportBindings,
       ),
   },
@@ -95,11 +95,11 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "location",
-        (await import("~/server/domains/location/repo/repository"))
+        (await import("~/domains/location/server/repo/repository"))
           .locationRepository,
       ),
     reports: () =>
-      import("~/server/domains/location/repo/report-bindings").then(
+      import("~/domains/location/server/repo/report-bindings").then(
         (m) => m.reportBindings,
       ),
   },
@@ -108,7 +108,7 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "inventory",
-        (await import("~/server/domains/inventory/repo/repository"))
+        (await import("~/domains/inventory/server/repo/repository"))
           .inventoryRepository,
       ),
   },
@@ -117,10 +117,10 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "meal",
-        (await import("~/server/domains/meal/repo/repository")).mealRepository,
+        (await import("~/domains/meal/server/repo/repository")).mealRepository,
       ),
     reports: () =>
-      import("~/server/domains/meal/repo/report-bindings").then(
+      import("~/domains/meal/server/repo/report-bindings").then(
         (m) => m.reportBindings,
       ),
   },
@@ -130,11 +130,11 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
       pluginFromBinding(
         "ledgerParty",
         (
-          await import("~/server/domains/ledger-party/repo/ledger-party.repository")
+          await import("~/domains/ledger-party/server/repo/ledger-party.repository")
         ).ledgerPartyRepository,
       ),
     reports: () =>
-      import("~/server/domains/ledger-party/repo/report-bindings").then(
+      import("~/domains/ledger-party/server/repo/report-bindings").then(
         (m) => m.reportBindings,
       ),
   },
@@ -143,7 +143,7 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "ledgerTransfer",
-        (await import("~/server/domains/ledger-transfer/repo/ledger-transfer"))
+        (await import("~/domains/ledger-transfer/server/repo/ledger-transfer"))
           .ledgerTransferRepository,
       ),
   },
@@ -177,11 +177,11 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "vendor",
-        (await import("~/server/domains/vendor/repo/vendor.repository"))
+        (await import("~/domains/vendor/server/repo/vendor.repository"))
           .vendorRepository,
       ),
     reports: () =>
-      import("~/server/domains/vendor/repo/report-bindings").then(
+      import("~/domains/vendor/server/repo/report-bindings").then(
         (m) => m.reportBindings,
       ),
   },
@@ -190,11 +190,11 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "purchase",
-        (await import("~/server/domains/purchase/repo/purchase.repository"))
+        (await import("~/domains/purchase/server/repo/purchase.repository"))
           .purchaseRepository,
       ),
     reports: () =>
-      import("~/server/domains/purchase/repo/report-bindings").then(
+      import("~/domains/purchase/server/repo/report-bindings").then(
         (m) => m.reportBindings,
       ),
   },
@@ -204,11 +204,11 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
       pluginFromBinding(
         "financialAccount",
         (
-          await import("~/server/domains/financial-account/repo/financial-account")
+          await import("~/domains/financial-account/server/repo/financial-account")
         ).financialAccountRepository,
       ),
     reports: () =>
-      import("~/server/domains/financial-account/repo/report-bindings").then(
+      import("~/domains/financial-account/server/repo/report-bindings").then(
         (m) => m.reportBindings,
       ),
   },
@@ -218,11 +218,11 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
       pluginFromBinding(
         "financialTransaction",
         (
-          await import("~/server/domains/financial-transaction/repo/financial-transaction")
+          await import("~/domains/financial-transaction/server/repo/financial-transaction")
         ).financialTransactionRepository,
       ),
     reports: () =>
-      import("~/server/domains/financial-transaction/repo/report-bindings").then(
+      import("~/domains/financial-transaction/server/repo/report-bindings").then(
         (m) => m.reportBindings,
       ),
   },
@@ -231,11 +231,11 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "expense",
-        (await import("~/server/domains/expense/repo/repository"))
+        (await import("~/domains/expense/server/repo/repository"))
           .expenseRepository,
       ),
     reports: () =>
-      import("~/server/domains/expense/repo/report-bindings").then(
+      import("~/domains/expense/server/repo/report-bindings").then(
         (m) => m.reportBindings,
       ),
   },
@@ -244,11 +244,11 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "image",
-        (await import("~/server/domains/image/repo/image.repository"))
+        (await import("~/domains/image/server/repo/image.repository"))
           .imageRepository,
       ),
     reports: () =>
-      import("~/server/domains/image/repo/report-bindings").then(
+      import("~/domains/image/server/repo/report-bindings").then(
         (m) => m.reportBindings,
       ),
   },
@@ -257,7 +257,7 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "planting",
-        (await import("~/server/domains/garden/repo/repository"))
+        (await import("~/domains/garden/server/repo/repository"))
           .plantingRepository,
       ),
   },
@@ -266,7 +266,7 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "gardenEntry",
-        (await import("~/server/domains/garden/repo/repository"))
+        (await import("~/domains/garden/server/repo/repository"))
           .gardenEntryRepository,
       ),
   },
@@ -275,11 +275,11 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "vendorAccount",
-        (await import("~/server/domains/vendor-account/repo/vendor-account"))
+        (await import("~/domains/vendor-account/server/repo/vendor-account"))
           .vendorAccountRepository,
       ),
     reports: () =>
-      import("~/server/domains/vendor-account/repo/report-bindings").then(
+      import("~/domains/vendor-account/server/repo/report-bindings").then(
         (m) => m.reportBindings,
       ),
   },
@@ -289,7 +289,7 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
       pluginFromBinding(
         "productCategory",
         (
-          await import("~/server/domains/product-category/repo/product-category")
+          await import("~/domains/product-category/server/repo/product-category")
         ).productCategoryRepository,
       ),
   },
@@ -298,10 +298,10 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "run",
-        (await import("~/server/domains/run/repo/run")).runRepository,
+        (await import("~/domains/run/server/repo/run")).runRepository,
       ),
     reports: () =>
-      import("~/server/domains/run/repo/report-bindings").then(
+      import("~/domains/run/server/repo/report-bindings").then(
         (m) => m.reportBindings,
       ),
   },
@@ -310,7 +310,7 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "device",
-        (await import("~/server/domains/device/repo/device")).deviceRepository,
+        (await import("~/domains/device/server/repo/device")).deviceRepository,
       ),
   },
   deviceInstall: {
@@ -318,11 +318,11 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "deviceInstall",
-        (await import("~/server/domains/device/repo/device-install"))
+        (await import("~/domains/device/server/repo/device-install"))
           .deviceInstallRepository,
       ),
     reports: () =>
-      import("~/server/domains/device/repo/report-bindings").then(
+      import("~/domains/device/server/repo/report-bindings").then(
         (m) => m.reportBindings,
       ),
   },
@@ -331,7 +331,7 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "plant",
-        (await import("~/server/domains/plant/repo/plant.repository"))
+        (await import("~/domains/plant/server/repo/plant.repository"))
           .plantRepository,
       ),
   },
@@ -341,7 +341,7 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
       pluginFromBinding(
         "spendingCategory",
         (
-          await import("~/server/domains/spending-category/repo/spending-category")
+          await import("~/domains/spending-category/server/repo/spending-category")
         ).spendingCategoryRepository,
       ),
   },
@@ -350,10 +350,10 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "email",
-        (await import("~/server/domains/email/repo/email")).emailRepository,
+        (await import("~/domains/email/server/repo/email")).emailRepository,
       ),
     reports: () =>
-      import("~/server/domains/email/repo/report-bindings").then(
+      import("~/domains/email/server/repo/report-bindings").then(
         (m) => m.reportBindings,
       ),
   },
@@ -362,10 +362,10 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "imageJob",
-        (await import("~/server/domains/image-job/repo")).imageJobRepository,
+        (await import("~/domains/image-job/server/repo")).imageJobRepository,
       ),
     reports: () =>
-      import("~/server/domains/image-job/repo/report-bindings").then(
+      import("~/domains/image-job/server/repo/report-bindings").then(
         (m) => m.reportBindings,
       ),
   },
@@ -375,11 +375,11 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
       pluginFromBinding(
         "sourceTransactionRecord",
         (
-          await import("~/server/domains/transaction-import/repo/source-transaction-record")
+          await import("~/domains/transaction-import/server/repo/source-transaction-record")
         ).sourceTransactionRecordRepository,
       ),
     reports: () =>
-      import("~/server/domains/transaction-import/repo/report-bindings").then(
+      import("~/domains/transaction-import/server/repo/report-bindings").then(
         (m) => m.reportBindings,
       ),
   },
@@ -389,11 +389,11 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
       pluginFromBinding(
         "transactionImport",
         (
-          await import("~/server/domains/transaction-import/repo/entity-repositories")
+          await import("~/domains/transaction-import/server/repo/entity-repositories")
         ).transactionImportRepository,
       ),
     reports: () =>
-      import("~/server/domains/transaction-import/repo/report-bindings").then(
+      import("~/domains/transaction-import/server/repo/report-bindings").then(
         (m) => m.reportBindings,
       ),
   },
@@ -415,11 +415,11 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "shopOrder",
-        (await import("~/server/domains/shop/repo/shop-order-read"))
+        (await import("~/domains/shop/server/repo/shop-order-read"))
           .shopOrderRepository,
       ),
     reports: () =>
-      import("~/server/domains/shop/repo/report-bindings").then(
+      import("~/domains/shop/server/repo/report-bindings").then(
         (m) => m.reportBindings,
       ),
   },
@@ -502,7 +502,7 @@ export async function resolveCurrentMemberLedgerParty(
   actorContext: ActorContext,
 ) {
   const { currentMemberLedgerParty } =
-    await import("~/server/domains/ledger-party/repo/current-member-party");
+    await import("~/domains/ledger-party/server/repo/current-member-party");
   return currentMemberLedgerParty(db, actorContext);
 }
 
@@ -514,14 +514,14 @@ export async function runWithStagedUploads<T>(
   write: (adopt: (transactionDb: Database) => Promise<void>) => Promise<T>,
 ): Promise<T> {
   const { withStagedUploads } =
-    await import("~/server/domains/image/repo/staged-upload-promotion");
+    await import("~/domains/image/server/repo/staged-upload-promotion");
   return withStagedUploads(db, pendingImageIds, target, write);
 }
 
 /** Lazy loader for domain gallery sync used by ordinary repository writers. */
 export async function loadImageWriteHooks() {
   const { syncEntityImages } =
-    await import("~/server/domains/image/repo/entity-image-sync");
+    await import("~/domains/image/server/repo/entity-image-sync");
   return { syncEntityImages };
 }
 
@@ -533,7 +533,7 @@ export async function loadCategoryFeatureInSql(): Promise<
   ) => SQL<boolean>
 > {
   const { categoryFeatureInSql } =
-    await import("~/server/domains/product-category/repo/category-feature");
+    await import("~/domains/product-category/server/repo/category-feature");
   return categoryFeatureInSql;
 }
 
@@ -545,10 +545,10 @@ export async function loadDisplayImageDomainHooks() {
     { loadImageRepresentations },
     { hydrateImageReadProjection },
   ] = await Promise.all([
-    import("~/server/domains/expense/repo/expense-inheritance"),
-    import("~/server/domains/transaction-import/repo/display-image-source"),
-    import("~/server/domains/image-processing/repo/image-processing"),
-    import("~/server/domains/image/repo/image-read-projection"),
+    import("~/domains/expense/server/repo/expense-inheritance"),
+    import("~/domains/transaction-import/server/repo/display-image-source"),
+    import("~/domains/image-processing/server/repo/image-processing"),
+    import("~/domains/image/server/repo/image-read-projection"),
   ]);
   return {
     effectiveExpenseProjectSql,
@@ -561,14 +561,14 @@ export async function loadDisplayImageDomainHooks() {
 /** Lazy loader for image read projection hydration (shared with list projections). */
 export async function loadImageReadHooks() {
   const { hydrateImageReadProjection } =
-    await import("~/server/domains/image/repo/image-read-projection");
+    await import("~/domains/image/server/repo/image-read-projection");
   return { hydrateImageReadProjection };
 }
 
 /** Lazy loader for generic server-core domain hooks (detail, removal, list, search, reporting, activity). */
 export async function loadExpenseAnalyticsHooks() {
   const { expenseMonthlySummary } =
-    await import("~/server/domains/expense/repo/analytics");
+    await import("~/domains/expense/server/repo/analytics");
   return { expenseMonthlySummary };
 }
 
@@ -577,41 +577,41 @@ export async function loadRemovalDomainHooks() {
     { mergePhotoRunImages },
     { imageJoinColumnFor, reapUnreferencedImages },
   ] = await Promise.all([
-    import("~/server/domains/run/repo/run-target-merge"),
-    import("~/server/domains/image/repo/image"),
+    import("~/domains/run/server/repo/run-target-merge"),
+    import("~/domains/image/server/repo/image"),
   ]);
   return { mergePhotoRunImages, imageJoinColumnFor, reapUnreferencedImages };
 }
 
 export async function loadLocationTreeHooks() {
   const { loadLocationAncestors } =
-    await import("~/server/domains/location/repo/tree");
+    await import("~/domains/location/server/repo/tree");
   return { loadLocationAncestors };
 }
 
 export async function loadSearchDomainHooks() {
   const { loadSelectedDescriptions } =
-    await import("~/server/domains/image/repo/image-description-selection");
+    await import("~/domains/image/server/repo/image-description-selection");
   return { loadSelectedDescriptions };
 }
 
 export async function loadRunDetailHooks() {
-  const { readRunSteps } = await import("~/server/domains/run/repo/run-step");
+  const { readRunSteps } = await import("~/domains/run/server/repo/run-step");
   return { readRunSteps };
 }
 
 export async function loadImageExecutionReceiptHooks() {
   const [{ appendExecutionReceipt }, { latestImageExecutionReceipt }] =
     await Promise.all([
-      import("~/server/domains/image-processing/repo/execution-receipt-write"),
-      import("~/server/domains/image-processing/repo/execution-receipts"),
+      import("~/domains/image-processing/server/repo/execution-receipt-write"),
+      import("~/domains/image-processing/server/repo/execution-receipts"),
     ]);
   return { appendExecutionReceipt, latestImageExecutionReceipt };
 }
 
 export async function loadAuditDigestHooks() {
   const { readActivitySince } =
-    await import("~/server/domains/observability/repo/activity-digest");
+    await import("~/domains/observability/server/repo/activity-digest");
   return { readActivitySince };
 }
 
@@ -619,7 +619,7 @@ export async function loadDerivedCatchUpDomainHooks() {
   const {
     MEAL_RECIPE_DECISION_TOTALS_COMPUTE,
     enumerateStaleMealRecipeDecisionTotals,
-  } = await import("~/server/domains/meal/repo/decision-totals");
+  } = await import("~/domains/meal/server/repo/decision-totals");
   return {
     MEAL_RECIPE_DECISION_TOTALS_COMPUTE,
     enumerateStaleMealRecipeDecisionTotals,
@@ -628,7 +628,7 @@ export async function loadDerivedCatchUpDomainHooks() {
 
 export async function loadPhotoEmbeddingDomainHooks() {
   const { fetchAnalysisRendition } =
-    await import("~/server/domains/image/repo/analysis-rendition");
+    await import("~/domains/image/server/repo/analysis-rendition");
   return { fetchAnalysisRendition };
 }
 
@@ -642,13 +642,13 @@ export async function loadEntityReportDomainHooks() {
     { listRunTargetOutcomes },
     { productSellerPurchasesSql },
   ] = await Promise.all([
-    import("~/server/domains/image-processing/repo/image-processing"),
-    import("~/server/domains/image/repo/image"),
-    import("~/server/domains/image/repo/image-identification"),
-    import("~/server/domains/ingredient/repo/recipe-usages"),
-    import("~/server/domains/location/repo/ai-description"),
-    import("~/server/domains/run/repo/run-target"),
-    import("~/server/domains/product/repo/product-counterparties"),
+    import("~/domains/image-processing/server/repo/image-processing"),
+    import("~/domains/image/server/repo/image"),
+    import("~/domains/image/server/repo/image-identification"),
+    import("~/domains/ingredient/server/repo/recipe-usages"),
+    import("~/domains/location/server/repo/ai-description"),
+    import("~/domains/run/server/repo/run-target"),
+    import("~/domains/product/server/repo/product-counterparties"),
   ]);
   return {
     getPreferredImageDescriptions,
@@ -666,7 +666,7 @@ export async function loadConversionCoverageHooks() {
     getProductConversionCoverageFreshness,
     loadProductConversionCoverageProjection,
     writeProductConversionCoverageProjection,
-  } = await import("~/server/domains/product/repo/conversion-coverage");
+  } = await import("~/domains/product/server/repo/conversion-coverage");
   return {
     getProductConversionCoverageFreshness,
     loadProductConversionCoverageProjection,
@@ -676,7 +676,7 @@ export async function loadConversionCoverageHooks() {
 
 export async function loadProblemDiagnosticHooks() {
   const [{ readCachedUpcLookups }, { projectAttention }] = await Promise.all([
-    import("~/server/domains/product/repo/upc-lookup-cache"),
+    import("~/domains/product/server/repo/upc-lookup-cache"),
     import("~/domains/project/server/repo/lookup"),
   ]);
   return { readCachedUpcLookups, projectAttention };
@@ -691,12 +691,12 @@ export async function loadProblemServiceHooks() {
     { countStaleRecipeTotals },
     { batchEnrichWithFood },
   ] = await Promise.all([
-    import("~/server/domains/image/repo/image"),
-    import("~/server/domains/ingredient/repo/crud"),
-    import("~/server/domains/product/repo/analytics"),
-    import("~/server/domains/product/repo/helpers"),
-    import("~/server/domains/recipe/repo/totals"),
-    import("~/server/domains/usda-food/repo/usda-helpers"),
+    import("~/domains/image/server/repo/image"),
+    import("~/domains/ingredient/server/repo/crud"),
+    import("~/domains/product/server/repo/analytics"),
+    import("~/domains/product/server/repo/helpers"),
+    import("~/domains/recipe/server/repo/totals"),
+    import("~/domains/usda-food/server/repo/usda-helpers"),
   ]);
   return {
     countCullablePendingImages,
@@ -710,27 +710,27 @@ export async function loadProblemServiceHooks() {
 
 export async function loadProblemWorkflowHooks() {
   const [{ deleteIngredients }, { deleteProducts }] = await Promise.all([
-    import("~/server/domains/ingredient/repo/deletion"),
-    import("~/server/domains/product/repo/crud"),
+    import("~/domains/ingredient/server/repo/deletion"),
+    import("~/domains/product/server/repo/crud"),
   ]);
   return { deleteIngredients, deleteProducts };
 }
 
 export async function loadFinancialProblemHooks() {
   const { incompleteTransactionImportsSql } =
-    await import("~/server/domains/transaction-import/repo/incomplete-imports");
+    await import("~/domains/transaction-import/server/repo/incomplete-imports");
   return { incompleteTransactionImportsSql };
 }
 
 export async function loadIntegrityProblemHooks() {
   const { emailLinkDecisionsForPurchasesSql } =
-    await import("~/server/domains/email/repo/email-decision-sql");
+    await import("~/domains/email/server/repo/email-decision-sql");
   return { emailLinkDecisionsForPurchasesSql };
 }
 
 export async function loadVendorDuplicateProblemHooks() {
   const { readDistinctVendorPairs, vendorPair } =
-    await import("~/server/domains/vendor/repo/vendor-name-match");
+    await import("~/domains/vendor/server/repo/vendor-name-match");
   return { readDistinctVendorPairs, vendorPair };
 }
 
@@ -744,11 +744,11 @@ export async function loadProductProblemHooks() {
     { loadProjectDateWindows },
     { buildTimelineGates },
   ] = await Promise.all([
-    import("~/server/domains/product-category/repo/category-feature"),
-    import("~/server/domains/product/repo/gtin"),
-    import("~/server/domains/product/repo/ownership"),
-    import("~/server/domains/product/repo/pricing"),
-    import("~/server/domains/product/repo/unit-mappings"),
+    import("~/domains/product-category/server/repo/category-feature"),
+    import("~/domains/product/server/repo/gtin"),
+    import("~/domains/product/server/repo/ownership"),
+    import("~/domains/product/server/repo/pricing"),
+    import("~/domains/product/server/repo/unit-mappings"),
     import("~/domains/project/server/repo/subtree"),
     import("~/domains/project/server/repo/tools"),
   ]);
@@ -767,7 +767,7 @@ export async function loadProductProblemHooks() {
 
 export async function loadRelatedViewDomainHooks() {
   const { expenseDerivedReadSql, expenseProjectCandidateIdsSql } =
-    await import("~/server/domains/expense/repo/expense-derived-read");
+    await import("~/domains/expense/server/repo/expense-derived-read");
   return { expenseDerivedReadSql, expenseProjectCandidateIdsSql };
 }
 
@@ -777,9 +777,9 @@ export async function loadDataQualityExceptionHooks() {
     { verifyMemberSessionRun },
     { insertOperation, readOperation },
   ] = await Promise.all([
-    import("~/server/domains/needs-you/repo/needs-you"),
-    import("~/server/domains/run/repo/member-session"),
-    import("~/server/domains/run/repo/run-operation"),
+    import("~/domains/needs-you/server/repo/needs-you"),
+    import("~/domains/run/server/repo/member-session"),
+    import("~/domains/run/server/repo/run-operation"),
   ]);
   return {
     upsertNeedsYouQuestion,
@@ -794,23 +794,23 @@ export async function loadProvenanceAdapter(
 ) {
   switch (entity) {
     case "product":
-      return (await import("~/server/domains/product/repo/provenance"))
+      return (await import("~/domains/product/server/repo/provenance"))
         .loadProductProvenance;
     case "purchase":
-      return (await import("~/server/domains/purchase/repo/provenance"))
+      return (await import("~/domains/purchase/server/repo/provenance"))
         .loadPurchaseProvenance;
     case "expense":
-      return (await import("~/server/domains/expense/repo/provenance"))
+      return (await import("~/domains/expense/server/repo/provenance"))
         .loadExpenseProvenance;
     case "inventory":
-      return (await import("~/server/domains/inventory/repo/provenance"))
+      return (await import("~/domains/inventory/server/repo/provenance"))
         .loadInventoryProvenance;
   }
 }
 
 export async function loadFieldExplanationEvidenceHooks() {
   const { cookbookSourceRecipeCountSql } =
-    await import("~/server/domains/cookbook/repo/cookbook-source-count");
+    await import("~/domains/cookbook/server/repo/cookbook-source-count");
   return { cookbookSourceRecipeCountSql };
 }
 
@@ -831,13 +831,13 @@ export async function loadResetSourceDomainHooks() {
     },
     { effectiveRecipeServingsSql },
   ] = await Promise.all([
-    import("~/server/domains/expense/repo/crud"),
-    import("~/server/domains/expense/repo/expense-category-resolution"),
-    import("~/server/domains/expense/repo/expense-inheritance"),
-    import("~/server/domains/inventory/repo/ownership"),
-    import("~/server/domains/product/repo/pricing"),
-    import("~/server/domains/purchase/repo/purchase-evidence-policy"),
-    import("~/server/domains/recipe/repo/servings"),
+    import("~/domains/expense/server/repo/crud"),
+    import("~/domains/expense/server/repo/expense-category-resolution"),
+    import("~/domains/expense/server/repo/expense-inheritance"),
+    import("~/domains/inventory/server/repo/ownership"),
+    import("~/domains/product/server/repo/pricing"),
+    import("~/domains/purchase/server/repo/purchase-evidence-policy"),
+    import("~/domains/recipe/server/repo/servings"),
   ]);
   return {
     readExpenseById,
@@ -873,13 +873,13 @@ export async function loadResolutionContributorHooks() {
       vendorItemizationPolicySql,
     },
   ] = await Promise.all([
-    import("~/server/domains/expense/repo/crud"),
-    import("~/server/domains/expense/repo/expense-category-resolution"),
-    import("~/server/domains/expense/repo/expense-inheritance"),
-    import("~/server/domains/expense/repo/expense-project-allocation"),
-    import("~/server/domains/inventory/repo/ownership"),
-    import("~/server/domains/product/repo/kit-projection"),
-    import("~/server/domains/purchase/repo/purchase-evidence-policy"),
+    import("~/domains/expense/server/repo/crud"),
+    import("~/domains/expense/server/repo/expense-category-resolution"),
+    import("~/domains/expense/server/repo/expense-inheritance"),
+    import("~/domains/expense/server/repo/expense-project-allocation"),
+    import("~/domains/inventory/server/repo/ownership"),
+    import("~/domains/product/server/repo/kit-projection"),
+    import("~/domains/purchase/server/repo/purchase-evidence-policy"),
   ]);
   return {
     readExpense,
@@ -900,13 +900,13 @@ export async function loadResolutionContributorHooks() {
 
 export async function loadMcpAuthHooks() {
   const { PURCHASE_AGENT_OAUTH_CLIENT_ID, verifyPurchaseAgentDelegation } =
-    await import("~/server/domains/run/repo/agent-auth");
+    await import("~/domains/run/server/repo/agent-auth");
   return { PURCHASE_AGENT_OAUTH_CLIENT_ID, verifyPurchaseAgentDelegation };
 }
 
 export async function loadMcpPiControlHooks() {
   const { assertPiControl } =
-    await import("~/server/domains/run/repo/agent-capabilities");
+    await import("~/domains/run/server/repo/agent-capabilities");
   return { assertPiControl };
 }
 
@@ -918,11 +918,11 @@ export async function loadMcpKernelActionHooks() {
     { resolveProductNames },
     { previewVendorMerge, resolveVendorNames },
   ] = await Promise.all([
-    import("~/server/domains/financial-transaction/repo/merge-financial-transactions"),
-    import("~/server/domains/ingredient/repo/resolve-with-candidates"),
-    import("~/server/domains/plant/repo/plant"),
-    import("~/server/domains/product/repo/resolve-names"),
-    import("~/server/domains/vendor/repo/vendor"),
+    import("~/domains/financial-transaction/server/repo/merge-financial-transactions"),
+    import("~/domains/ingredient/server/repo/resolve-with-candidates"),
+    import("~/domains/plant/server/repo/plant"),
+    import("~/domains/product/server/repo/resolve-names"),
+    import("~/domains/vendor/server/repo/vendor"),
   ]);
   return {
     previewFinancialTransactionMerge,
@@ -936,21 +936,21 @@ export async function loadMcpKernelActionHooks() {
 
 export async function loadPurchaseAgentProtocolHooks() {
   const { completeOperation, failOperation, insertOperation, readOperation } =
-    await import("~/server/domains/run/repo/run-operation");
+    await import("~/domains/run/server/repo/run-operation");
   return { completeOperation, failOperation, insertOperation, readOperation };
 }
 
 export async function loadEmailQualityCheckHooks() {
   const { emailLinkedSql, historyHeldEmailSql } =
-    await import("~/server/domains/email/repo/email-sql");
+    await import("~/domains/email/server/repo/email-sql");
   return { emailLinkedSql, historyHeldEmailSql };
 }
 
 export async function loadExpenseQualityCheckHooks() {
   const [{ expenseDerivedReadSql }, { expenseProductExpectedSql }] =
     await Promise.all([
-      import("~/server/domains/expense/repo/expense-derived-read"),
-      import("~/server/domains/purchase/repo/purchase-evidence-policy"),
+      import("~/domains/expense/server/repo/expense-derived-read"),
+      import("~/domains/purchase/server/repo/purchase-evidence-policy"),
     ]);
   return { expenseDerivedReadSql, expenseProductExpectedSql };
 }
@@ -965,8 +965,8 @@ export async function loadFinancialTransactionQualityCheckHooks() {
       financialTransactionRequiresBookingSql,
     },
   ] = await Promise.all([
-    import("~/server/domains/financial-transaction/repo/financial-allocation-integrity"),
-    import("~/server/domains/purchase/repo/purchase-evidence-policy"),
+    import("~/domains/financial-transaction/server/repo/financial-allocation-integrity"),
+    import("~/domains/purchase/server/repo/purchase-evidence-policy"),
   ]);
   return {
     allocationIntegrityDefectSql,
@@ -980,15 +980,15 @@ export async function loadFinancialTransactionQualityCheckHooks() {
 export async function loadIngredientQualityCheckHooks() {
   const [{ loadProductPricing }, { getProductUnitMappingsByProductIds }] =
     await Promise.all([
-      import("~/server/domains/product/repo/pricing"),
-      import("~/server/domains/product/repo/unit-mappings"),
+      import("~/domains/product/server/repo/pricing"),
+      import("~/domains/product/server/repo/unit-mappings"),
     ]);
   return { loadProductPricing, getProductUnitMappingsByProductIds };
 }
 
 export async function loadProductCategoryQualityCheckHooks() {
   const { categoryMappingSql } =
-    await import("~/server/domains/product-category/repo/category-connections");
+    await import("~/domains/product-category/server/repo/category-connections");
   return { categoryMappingSql };
 }
 
@@ -1016,11 +1016,11 @@ export async function loadPurchaseQualityCheckHooks() {
       purchaseHasPrimaryDocumentSql,
     },
   ] = await Promise.all([
-    import("~/server/domains/email/repo/email-decision-sql"),
-    import("~/server/domains/financial-transaction/repo/financial-reconciliation"),
-    import("~/server/domains/financial-transaction/repo/settlement-conflicts"),
-    import("~/server/domains/purchase-money/repo/accepted-order-read"),
-    import("~/server/domains/purchase/repo/purchase-evidence-policy"),
+    import("~/domains/email/server/repo/email-decision-sql"),
+    import("~/domains/financial-transaction/server/repo/financial-reconciliation"),
+    import("~/domains/financial-transaction/server/repo/settlement-conflicts"),
+    import("~/domains/purchase-money/server/repo/accepted-order-read"),
+    import("~/domains/purchase/server/repo/purchase-evidence-policy"),
   ]);
   return {
     emailLinkDecisionsForPurchasesSql,
@@ -1060,9 +1060,9 @@ export async function loadProductQualityCheckHooks() {
     { loadProductPricing },
     { getProductUnitMappingsByProductIds },
   ] = await Promise.all([
-    import("~/server/domains/product/repo/orphan-condition"),
-    import("~/server/domains/product/repo/pricing"),
-    import("~/server/domains/product/repo/unit-mappings"),
+    import("~/domains/product/server/repo/orphan-condition"),
+    import("~/domains/product/server/repo/pricing"),
+    import("~/domains/product/server/repo/unit-mappings"),
   ]);
   return {
     orphanedProductCondition,
@@ -1073,13 +1073,13 @@ export async function loadProductQualityCheckHooks() {
 
 export async function loadRunQualityCheckHooks() {
   const { acceptedOrderLinesForObservationsSql } =
-    await import("~/server/domains/purchase-money/repo/accepted-order-read");
+    await import("~/domains/purchase-money/server/repo/accepted-order-read");
   return { acceptedOrderLinesForObservationsSql };
 }
 
 export async function loadPiWriteScopeAuthHooks() {
   const { findActivePurchaseAgentGrant } =
-    await import("~/server/domains/run/repo/agent-auth");
+    await import("~/domains/run/server/repo/agent-auth");
   return { findActivePurchaseAgentGrant };
 }
 
@@ -1090,9 +1090,9 @@ export async function loadPiWriteScopeMailHooks() {
     { normalizeOrderKey },
     { resolveOrderShipmentTargets },
   ] = await Promise.all([
-    import("~/server/domains/email/repo/email-purchase-associations"),
-    import("~/server/domains/mail/repo/retained-mail"),
-    import("~/server/domains/purchase-money/policy/order-identity"),
+    import("~/domains/email/server/repo/email-purchase-associations"),
+    import("~/domains/mail/server/repo/retained-mail"),
+    import("~/domains/purchase-money/server/policy/order-identity"),
     import("~/domains/shipment/server/repo/delivery-state"),
   ]);
   return {
@@ -1106,8 +1106,8 @@ export async function loadPiWriteScopeMailHooks() {
 export async function loadPiWriteScopePhotoHooks() {
   const [{ readRemainingPhotoRunContext }, { readOfferedPhotoPage }] =
     await Promise.all([
-      import("~/server/domains/photo-import/repo/run/proposals"),
-      import("~/server/domains/photo-import/repo/run/run-state"),
+      import("~/domains/photo-import/server/repo/run/proposals"),
+      import("~/domains/photo-import/server/repo/run/run-state"),
     ]);
   return { readRemainingPhotoRunContext, readOfferedPhotoPage };
 }
@@ -1118,9 +1118,9 @@ export async function loadPiWriteScopeProductMergeHooks() {
     { previewMergeProducts },
     { loadProductIdentifierClaims },
   ] = await Promise.all([
-    import("~/server/domains/email/repo/email-purchase-associations"),
-    import("~/server/domains/product/repo/merge"),
-    import("~/server/domains/product/repo/product-identity-claims"),
+    import("~/domains/email/server/repo/email-purchase-associations"),
+    import("~/domains/product/server/repo/merge"),
+    import("~/domains/product/server/repo/product-identity-claims"),
   ]);
   return {
     readEmailAcceptedSourceOrders,
@@ -1132,8 +1132,8 @@ export async function loadPiWriteScopeProductMergeHooks() {
 export async function loadPiWriteScopeSettlementHooks() {
   const [{ readEmailAcceptedSourceOrders }, { provenEmailSettlement }] =
     await Promise.all([
-      import("~/server/domains/email/repo/email-purchase-associations"),
-      import("~/server/domains/purchase-money/repo/settlement-proof"),
+      import("~/domains/email/server/repo/email-purchase-associations"),
+      import("~/domains/purchase-money/server/repo/settlement-proof"),
     ]);
   return { readEmailAcceptedSourceOrders, provenEmailSettlement };
 }
@@ -1145,10 +1145,10 @@ export async function loadPiWriteScopeCommitHooks() {
     { loadSellerVendor, proveOrderLine },
     { lineIdentifierRequests },
   ] = await Promise.all([
-    import("~/server/domains/product/repo/find-by-external-ids"),
-    import("~/server/domains/product/repo/product-identifier-source"),
-    import("~/server/domains/purchase-import/repo/order-line-proof"),
-    import("~/server/domains/purchase-money/repo/writer-decisions"),
+    import("~/domains/product/server/repo/find-by-external-ids"),
+    import("~/domains/product/server/repo/product-identifier-source"),
+    import("~/domains/purchase-import/server/repo/order-line-proof"),
+    import("~/domains/purchase-money/server/repo/writer-decisions"),
   ]);
   return {
     externalIdKey,
@@ -1162,6 +1162,6 @@ export async function loadPiWriteScopeCommitHooks() {
 
 export async function loadReceiptProductAutoCreateHooks() {
   const { ensureReceiptLineProducts } =
-    await import("~/server/domains/purchase-import/repo/receipt-product-auto-create");
+    await import("~/domains/purchase-import/server/repo/receipt-product-auto-create");
   return { ensureReceiptLineProducts };
 }

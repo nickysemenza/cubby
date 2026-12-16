@@ -40,12 +40,22 @@ import {
   useState,
 } from "react";
 
+import { formatCalendarDay } from "~/lib/date-format";
+import { formatCompactCurrency, formatCurrency } from "~/lib/number-format";
+import { Picker } from "~/ui/forms/picker";
+import type { Icon } from "~/ui/icon";
+import { InProgressIcon } from "~/ui/icons/in-progress.gen";
+import { IncompleteIcon } from "~/ui/icons/incomplete.gen";
+import { ShipmentIcon } from "~/ui/icons/shipment.gen";
+import { SuccessIcon } from "~/ui/icons/success.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
+
 import {
   type CalendarDayRange,
   CalendarDayInteractionProvider,
   useCalendarDayCell,
-} from "~/domains/calendar/ui/calendar-day-interaction";
-import { calendarEventClass } from "~/domains/calendar/ui/calendar-event-style";
+} from "./calendar-day-interaction";
+import { calendarEventClass } from "./calendar-event-style";
 import {
   CALENDAR_HEAT,
   CALENDAR_SHADE_OPTIONS,
@@ -55,7 +65,7 @@ import {
   calendarHeatReading,
   heatFill,
   heatHatch,
-} from "~/domains/calendar/ui/calendar-heat";
+} from "./calendar-heat";
 import {
   continuousColumns,
   DAY_HEADER_GAP_PX,
@@ -68,18 +78,9 @@ import {
   overviewEventTitle,
   overviewItemColor,
   overviewSpendOf,
-} from "~/domains/calendar/ui/calendar-overview-model";
-import { CalendarRangeBar } from "~/domains/calendar/ui/calendar-range-bar";
-import type { CalendarYearLayout } from "~/domains/calendar/ui/calendar-search";
-import { formatCalendarDay } from "~/lib/date-format";
-import { formatCompactCurrency, formatCurrency } from "~/lib/number-format";
-import { Picker } from "~/ui/forms/picker";
-import type { Icon } from "~/ui/icon";
-import { InProgressIcon } from "~/ui/icons/in-progress.gen";
-import { IncompleteIcon } from "~/ui/icons/incomplete.gen";
-import { ShipmentIcon } from "~/ui/icons/shipment.gen";
-import { SuccessIcon } from "~/ui/icons/success.gen";
-import { WarningIcon } from "~/ui/icons/warning.gen";
+} from "./calendar-overview-model";
+import { CalendarRangeBar } from "./calendar-range-bar";
+import type { CalendarYearLayout } from "./calendar-search";
 
 /* oxlint-disable jsx-a11y/prefer-tag-over-role -- A CSS-grid ARIA grid, as the month grid is: rows are flex, records overlay their row, and a table cannot lay either out. */
 

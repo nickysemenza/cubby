@@ -2,9 +2,6 @@ import type { ListSlotId } from "@cubby/schemas/entity-manifest";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { entityCalendar } from "~/domains/calendar/ui/entity-calendar";
-import { MaintenanceView } from "~/domains/task/ui/maintenance-view";
-import { NextTasks } from "~/domains/task/ui/next-tasks";
-import { TasksStatsStrip } from "~/domains/task/ui/tasks-stats-strip";
 import type {
   ListSlotComponent,
   ListSlotProps,
@@ -17,6 +14,10 @@ import {
 } from "~/entity/filters";
 import { useEntityMetadata } from "~/entity/metadata";
 import { Stack } from "~/ui/surfaces/stack";
+
+import { MaintenanceView } from "./maintenance-view";
+import { NextTasks } from "./next-tasks";
+import { TasksStatsStrip } from "./tasks-stats-strip";
 
 /** The renderers take the manifest filters, read straight from the URL. */
 const useRendererFilters = (search: ListSlotProps["search"]) => {

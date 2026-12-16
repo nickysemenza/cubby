@@ -1,13 +1,13 @@
 import type { Rpc } from "@cloudflare/workers-types";
 
 import type { CalendarFeedDurableObjectRpc } from "~/domains/calendar/server/operations/rpc";
+import type { ImageProcessingCompanionRpc } from "~/domains/image-processing/server/operations/rpc";
+import type { PurchaseImportRunAgentRpc } from "~/domains/purchase-agent/server/service/environment";
+import type { UsdaReleaseRpc } from "~/domains/usda-release/server/operations/rpc";
 
 import type { ChatGptPlanRpc } from "./ai/chatgpt/rpc";
 import type { AiResponseCacheRpc } from "./ai/response-cache-rpc";
 import type { DatabaseFreshnessRpc } from "./db/freshness/rpc";
-import type { ImageProcessingCompanionRpc } from "./domains/image-processing/operations/rpc";
-import type { PurchaseImportRunAgentRpc } from "./domains/purchase-agent/service/environment";
-import type { UsdaReleaseRpc } from "./domains/usda-release/operations/rpc";
 // Type-only RPC contracts keep global Worker environment inference isolated from
 // runtime implementations. ConfiguredWorkerRpc checks live config declarations;
 // config-runtime-boundary.test.ts checks the entry module's actual re-export names.

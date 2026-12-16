@@ -6,18 +6,19 @@ import type {
 import { includeExcludeValues } from "@cubby/schemas/filter-sentinel-fields";
 import { hashKey, type QueryClient } from "@tanstack/react-query";
 
-import type { CalendarFilters } from "~/domains/calendar/ui/calendar-filters";
+import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
+import { shiftPlainDate } from "~/lib/household-date";
+import { formatPlainDate } from "~/lib/plain-date";
+
+import type { CalendarFilters } from "./calendar-filters";
 import {
   getCalendarPeriodRange,
   isLongCalendarPeriod,
   type ScheduleZoom,
   householdCalendarDate,
   type CalendarViewPeriod,
-} from "~/domains/calendar/ui/calendar-period";
-import { calendarKinds } from "~/domains/calendar/ui/calendar-search";
-import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
-import { shiftPlainDate } from "~/lib/household-date";
-import { formatPlainDate } from "~/lib/plain-date";
+} from "./calendar-period";
+import { calendarKinds } from "./calendar-search";
 
 /** The one read a calendar period makes; the route loader and the page share it. */
 type CalendarRead = {

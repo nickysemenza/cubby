@@ -1,11 +1,3 @@
-import {
-  createTask,
-  createTaskRead,
-  deleteTasks,
-  updateTask,
-  updateTaskRead,
-} from "~/domains/task/server/repo/crud";
-import { taskScaffold } from "~/domains/task/server/repo/lookup";
 import { taskSchemaBindings } from "~/entity/generated/entity-schema-bindings.task.gen";
 import {
   asActor,
@@ -13,6 +5,15 @@ import {
 } from "~/server/entity-kernel/repo/repository";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { recordChange } from "~/server/generic/changes/repo/change";
+
+import {
+  createTask,
+  createTaskRead,
+  deleteTasks,
+  updateTask,
+  updateTaskRead,
+} from "./crud";
+import { taskScaffold } from "./lookup";
 
 export const taskRepository = defineRepository("task", {
   schemas: taskSchemaBindings,

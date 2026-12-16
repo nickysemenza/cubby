@@ -2,14 +2,14 @@ import { nutritionBasis as nutritionBasisSchema } from "@cubby/schemas/nutrition
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 import { z } from "zod";
 
+import {
+  RecipeDetailPage,
+  RecipeNotFoundPage,
+} from "~/domains/recipe/ui/pages/recipe-detail-page";
 import { entityDetailFor } from "~/entity/entity-detail";
 import { ensureEntityMetadata } from "~/entity/metadata";
 import { DetailPagePending } from "~/entity/navigation/route-pending";
 import { ensureDetailRecord } from "~/entity/routing/detail-loader";
-import {
-  RecipeDetailPage,
-  RecipeNotFoundPage,
-} from "~/features/recipe/pages/recipe-detail-page";
 import { shortcodeHead } from "~/lib/page-title";
 import { RouteErrorComponent } from "~/ui/primitives/route-error";
 

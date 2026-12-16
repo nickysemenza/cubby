@@ -35,23 +35,8 @@ import {
 } from "drizzle-orm";
 import { sumBy, uniq } from "es-toolkit";
 
-import { computeAttentionItems } from "~/domains/project/server/repo/attention";
-import { projectEstimateCoverage } from "~/domains/project/server/repo/budget";
-import {
-  buildDashboardProjectWhere,
-  buildUndatedProjectWhere,
-  completionScopeIds,
-  completionYearScoped,
-  dashboardKindLocationConditions,
-} from "~/domains/project/server/repo/dashboard-shared";
-import { EMPTY_PROJECT_SUBTREE_ROLLUP } from "~/domains/project/server/repo/helpers";
+import { expenseDerivedCostRead } from "~/domains/expense/server/repo/expense-derived-read";
 import { projectScaffold } from "~/domains/project/server/repo/lookup";
-import {
-  collectDescendantIds,
-  countUnpricedExpenses,
-  loadProjectSubtreeRollups,
-  projectCompletionYear,
-} from "~/domains/project/server/repo/subtree";
 import { effectiveTaskDueDateSql } from "~/domains/task/server/repo/helpers";
 import { taskScaffold } from "~/domains/task/server/repo/lookup";
 import { householdDaysFromNow, householdLocalDate } from "~/lib/household-date";
@@ -62,7 +47,23 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { countWhere } from "~/server/db/helpers/query";
 import { expense, project, task } from "~/server/db/schema";
-import { expenseDerivedCostRead } from "~/server/domains/expense/repo/expense-derived-read";
+
+import { computeAttentionItems } from "./attention";
+import { projectEstimateCoverage } from "./budget";
+import {
+  buildDashboardProjectWhere,
+  buildUndatedProjectWhere,
+  completionScopeIds,
+  completionYearScoped,
+  dashboardKindLocationConditions,
+} from "./dashboard-shared";
+import { EMPTY_PROJECT_SUBTREE_ROLLUP } from "./helpers";
+import {
+  collectDescendantIds,
+  countUnpricedExpenses,
+  loadProjectSubtreeRollups,
+  projectCompletionYear,
+} from "./subtree";
 
 /**
  * Forward-looking committed-spend windows, in days from today. Mirrors the

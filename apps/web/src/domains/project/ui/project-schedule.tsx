@@ -10,13 +10,11 @@ import {
 import { useCallback, useMemo, useState } from "react";
 import { z } from "zod";
 
+import { ScheduleCounts } from "~/domains/schedule/ui/schedule-counts";
 import {
-  buildPortfolioScheduleRows,
-  type ProjectScheduleEntry,
-  projectScheduleWindow,
-  scheduleGridRows,
-  visibleScheduleRows,
-} from "~/domains/project/ui/project-schedule-model";
+  ScheduleGrid,
+  type ScheduleRow,
+} from "~/domains/schedule/ui/schedule-grid";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { compileEntityListInput } from "~/entity/entity-list";
 import type { ListSlotProps } from "~/entity/entity-list/list-slot-types";
@@ -29,11 +27,6 @@ import type { FilterPatch } from "~/entity/filters";
 import { flattenUniquePageItems } from "~/entity/hooks/infinite-page-utils";
 import { useLoadAllPages } from "~/entity/hooks/use-all-entity-records";
 import { useEntityMetadata } from "~/entity/metadata";
-import { ScheduleCounts } from "~/features/schedule/schedule-counts";
-import {
-  ScheduleGrid,
-  type ScheduleRow,
-} from "~/features/schedule/schedule-grid";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { project } from "~/integrations/tanstack-query/generated/domains/project.gen";
 import { toggleInSet } from "~/lib/toggle-in-set";
@@ -43,6 +36,14 @@ import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Panel } from "~/ui/surfaces/panel";
+
+import {
+  buildPortfolioScheduleRows,
+  type ProjectScheduleEntry,
+  projectScheduleWindow,
+  scheduleGridRows,
+  visibleScheduleRows,
+} from "./project-schedule-model";
 
 const NO_SEEDED_IMAGES: EntityDisplayImageMap = {};
 

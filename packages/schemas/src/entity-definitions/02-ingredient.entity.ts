@@ -126,7 +126,7 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "An ingredient still used in a live recipe can't be deleted — remove it from every recipe first.",
           handler: {
-            module: "~/server/domains/ingredient/repo/deletion",
+            module: "~/domains/ingredient/server/repo/deletion",
             export: "refuseLiveRecipeUsage",
           },
         },
@@ -219,11 +219,11 @@ export const { definition, readSchemas } = defineEntityModel(
     names: { singular: "Ingredient", plural: "Ingredients" },
     route: {
       listColumns: {
-        module: "~/features/ingredient/list-columns",
+        module: "~/domains/ingredient/ui/list-columns",
         export: "ingredientListOverride",
       },
       listReadProjection: {
-        module: "~/features/ingredient/list-read",
+        module: "~/domains/ingredient/ui/list-read",
         export: "ingredientListReadProjection",
       },
       basePath: "ingredients",
@@ -967,11 +967,11 @@ export const { definition, readSchemas } = defineEntityModel(
       ],
       ports: {
         reports: {
-          module: "~/server/domains/ingredient/repo/report-bindings",
+          module: "~/domains/ingredient/server/repo/report-bindings",
           export: "reportBindings",
         },
         repository: {
-          module: "~/server/domains/ingredient/repo/repository",
+          module: "~/domains/ingredient/server/repo/repository",
           export: "ingredientRepository",
         },
         search: "document",

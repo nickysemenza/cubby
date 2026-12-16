@@ -8,18 +8,14 @@ import { eq, isNull } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import {
-  executeCalDavWrite,
-  hasCalDavCommitReceipt,
-  visitCalDavProjection,
-  type CalDavCommitReceipt,
-} from "~/domains/calendar/server/operations/calendar-caldav";
 import type {
   CalDavCollection,
   CalDavResource,
   CalDavTodoInput,
   CalendarProjection,
 } from "~/domains/calendar/server/repo/caldav-types";
+import { readMealById } from "~/domains/meal/server/repo/crud";
+import { createMealWithEntityId } from "~/domains/meal/server/repo/crud";
 import { updateTask } from "~/domains/task/server/repo/crud";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { runWithExecutionCtx, setCfEnv } from "~/server/cf-env";
@@ -29,10 +25,14 @@ import {
   getDb,
 } from "~/server/db/helpers/core";
 import { auditLog, meal as mealTable, task } from "~/server/db/schema";
-import { readMealById } from "~/server/domains/meal/repo/crud";
-import { createMealWithEntityId } from "~/server/domains/meal/repo/crud";
 
 import { scheduleCalendarFeedDirty } from "../repo/client";
+import {
+  executeCalDavWrite,
+  hasCalDavCommitReceipt,
+  visitCalDavProjection,
+  type CalDavCommitReceipt,
+} from "./calendar-caldav";
 
 const loadCalDavProjection = async (
   db: Parameters<typeof visitCalDavProjection>[0],

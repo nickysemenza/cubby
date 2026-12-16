@@ -18,7 +18,6 @@ import {
 } from "@cubby/schemas/task-fields";
 import { z } from "zod";
 
-import { UID_DOMAIN } from "~/domains/calendar/server/repo/contracts";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { effectiveTaskDueDate } from "~/lib/task-dates";
 
@@ -27,6 +26,7 @@ import type {
   CalDavComponent,
   CalDavIdentityScope,
 } from "../operations/rpc";
+import { UID_DOMAIN } from "./contracts";
 
 export type { CalDavCollection, CalDavComponent, CalDavIdentityScope };
 

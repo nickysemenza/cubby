@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  buildForest,
-  type ForestNode,
-  foldForest,
-} from "~/domains/project/ui/project-forest";
+import { buildForest, type ForestNode, foldForest } from "./project-forest";
 
 /** The two fields a forest walk reads — nothing else is needed here. */
 const node = (

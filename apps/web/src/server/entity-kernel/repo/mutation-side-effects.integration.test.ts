@@ -23,6 +23,8 @@ beforeEach(() => {
 });
 afterEach(() => backgroundQueue.restore());
 
+import { createExpense } from "~/domains/expense/server/repo/crud";
+import { deleteProducts } from "~/domains/product/server/repo/crud";
 import {
   createProject,
   updateProject,
@@ -30,8 +32,6 @@ import {
 import { createTask } from "~/domains/task/server/repo/crud";
 import { mock } from "~/lib/test/mock-schema";
 import type { Database } from "~/server/db";
-import { createExpense } from "~/server/domains/expense/repo/crud";
-import { deleteProducts } from "~/server/domains/product/repo/crud";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import {
   getSearchDocumentDeletedAtForRef,

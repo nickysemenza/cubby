@@ -2,7 +2,6 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
 
-import { PendingButton } from "~/domains/maintenance/ui/pending-button";
 import { useBulkStream } from "~/entity/hooks/use-bulk-stream";
 import {
   ripple,
@@ -13,6 +12,8 @@ import { invalidateOperationTags } from "~/integrations/tanstack-query/operation
 import type { BulkProgressEvent } from "~/lib/bulk-progress";
 import { ProgressMeter, countedProgress } from "~/ui/primitives/progress-meter";
 import { Stack } from "~/ui/surfaces/stack";
+
+import { PendingButton } from "./pending-button";
 
 /**
  * Result-driven toast: which sonner variant to fire and with what message. The

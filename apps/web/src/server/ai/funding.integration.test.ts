@@ -4,17 +4,17 @@ import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers/core";
-import { aiUsage, imageProcessingJob, run } from "~/server/db/schema";
-import * as companionDoorbellModule from "~/server/domains/image-processing/repo/companion-doorbell";
-import { claimImageProcessingJob } from "~/server/domains/image-processing/repo/image-processing";
-import { deferImageProcessingJob } from "~/server/domains/image-processing/repo/image-processing-history";
+import * as companionDoorbellModule from "~/domains/image-processing/server/repo/companion-doorbell";
+import { claimImageProcessingJob } from "~/domains/image-processing/server/repo/image-processing";
+import { deferImageProcessingJob } from "~/domains/image-processing/server/repo/image-processing-history";
 import {
   associateImagesWithProduct,
   createUploadedImageRecord,
-} from "~/server/domains/image/repo/image";
-import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+} from "~/domains/image/server/repo/image";
+import { ensureRun } from "~/domains/run/server/repo/ensure-run";
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { getDb } from "~/server/db/helpers/core";
+import { aiUsage, imageProcessingJob, run } from "~/server/db/schema";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
   createProductIdentityFixture,

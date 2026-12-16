@@ -32,7 +32,22 @@ import {
 } from "@cubby/shared/redundant-tokens";
 import { z } from "zod";
 
+import { expenseTradeAffinity } from "~/domains/expense/server/repo/analytics";
+import {
+  cardholderSuggestionMembers,
+  accountProviderVendors,
+} from "~/domains/financial-account/server/repo/suggestion-candidates";
+import { getLocationPutAwayCandidates } from "~/domains/location/server/repo/lookup";
+import {
+  listBoundCategoryFeatures,
+  listProductCategoryTreeOptions,
+} from "~/domains/product-category/server/repo/product-category";
 import { projectNameOptions } from "~/domains/project/server/repo/lookup";
+import { spendingCategoryScaffold } from "~/domains/spending-category/server/repo/spending-category";
+import {
+  sellerVendorOptions,
+  vendorsNamedIn,
+} from "~/domains/vendor/server/repo/vendor";
 import { basisText } from "~/server/ai/policy/field-basis-text";
 import {
   type ArrayPruneSuggestDecision,
@@ -54,21 +69,6 @@ import {
   locationSuggestionSpec,
 } from "~/server/ai/policy/prompts/location-suggest";
 import type { Database } from "~/server/db";
-import { expenseTradeAffinity } from "~/server/domains/expense/repo/analytics";
-import {
-  cardholderSuggestionMembers,
-  accountProviderVendors,
-} from "~/server/domains/financial-account/repo/suggestion-candidates";
-import { getLocationPutAwayCandidates } from "~/server/domains/location/repo/lookup";
-import {
-  listBoundCategoryFeatures,
-  listProductCategoryTreeOptions,
-} from "~/server/domains/product-category/repo/product-category";
-import { spendingCategoryScaffold } from "~/server/domains/spending-category/repo/spending-category";
-import {
-  sellerVendorOptions,
-  vendorsNamedIn,
-} from "~/server/domains/vendor/repo/vendor";
 import { semanticEntityCandidates } from "~/server/generic/embedding/service/semantic-search.service";
 import {
   findLexicalSearchCandidates,

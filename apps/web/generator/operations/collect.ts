@@ -193,7 +193,7 @@ const CONTRACT_IMPORT_ALLOWLIST = [
   /^@cubby\//u,
   /^~\/contracts\//u,
   /^~\/entity\/generated\//u,
-  /^\.\/[^/]+$/u,
+  /^~\/domains\/[^/]+\/[^/]+\.contract$/u,
 ];
 
 export const assertContractPurity = (path: string): void => {

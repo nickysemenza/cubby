@@ -3,10 +3,10 @@ import { countLabel } from "@cubby/shared/pluralize";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
+import { ExpenseLedgerSummary } from "~/domains/expense/ui/list-columns";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { EmbeddedEntityList } from "~/entity/entity-list/generic-entity-list";
 import type { ListSlotProps } from "~/entity/entity-list/list-slot-types";
-import { ExpenseLedgerSummary } from "~/features/expense/list-columns";
 import { task } from "~/integrations/tanstack-query/generated/domains/task.gen";
 import { householdLocalDate } from "~/lib/household-date";
 import { DateDisplay } from "~/ui/data-ink/date-display";

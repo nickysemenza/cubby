@@ -5,11 +5,11 @@ import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { proxyPurchaseAgentRequest } from "~/domains/purchase-import/server/service/agent-proxy";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import { run as runTable } from "~/server/db/schema";
-import { proxyPurchaseAgentRequest } from "~/server/domains/purchase-import/service/agent-proxy";
 import { requireActor } from "~/server/http/request-context";
 import { createMcpServer } from "~/server/mcp/server";
 import { callMcpTool } from "~/server/testing/mcp-test-utils";

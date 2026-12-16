@@ -161,11 +161,11 @@ const { definition, readSchemas } = defineEntityModel({
   route: {
     basePath: "spending-categories",
     listColumns: {
-      module: "~/features/spending-category/list-columns",
+      module: "~/domains/spending-category/ui/list-columns",
       export: "spendingCategoryListOverride",
     },
     listReadProjection: {
-      module: "~/features/spending-category/list-read",
+      module: "~/domains/spending-category/ui/list-read",
       export: "spendingCategoryListReadProjection",
     },
   },
@@ -628,7 +628,7 @@ const { definition, readSchemas } = defineEntityModel({
   extensions: {
     ports: {
       repository: {
-        module: "~/server/domains/spending-category/repo/spending-category",
+        module: "~/domains/spending-category/server/repo/spending-category",
         export: "spendingCategoryRepository",
       },
     },

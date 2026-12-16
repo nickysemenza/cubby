@@ -63,7 +63,7 @@ export const { definition, readSchemas } = defineEntityModel({
         description:
           "Move or delete child categories before deleting their parent.",
         before: {
-          module: "~/server/domains/product-category/repo/product-category",
+          module: "~/domains/product-category/server/repo/product-category",
           export: "refuseBoundCategories",
         },
       },
@@ -93,11 +93,11 @@ export const { definition, readSchemas } = defineEntityModel({
   route: {
     basePath: "product-categories",
     listColumns: {
-      module: "~/features/product-category/list-columns",
+      module: "~/domains/product-category/ui/list-columns",
       export: "productCategoryListOverride",
     },
     listReadProjection: {
-      module: "~/features/product-category/list-read",
+      module: "~/domains/product-category/ui/list-read",
       export: "productCategoryListReadProjection",
     },
   },
@@ -1008,7 +1008,7 @@ Rules:
   extensions: {
     ports: {
       repository: {
-        module: "~/server/domains/product-category/repo/product-category",
+        module: "~/domains/product-category/server/repo/product-category",
         export: "productCategoryRepository",
       },
     },

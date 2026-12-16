@@ -10,15 +10,15 @@ import { taxonomyId } from "tooling/test/product-category-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { updateExpense } from "~/domains/expense/server/repo/crud";
+import { expenseSpendingCategoryResolutionSql } from "~/domains/expense/server/repo/expense-category-resolution";
+import { updateBankTransactionsWhere } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { setFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { unwrapDb, getDb } from "~/server/db/helpers/core";
 import { expense } from "~/server/db/schema";
-import { updateExpense } from "~/server/domains/expense/repo/crud";
-import { expenseSpendingCategoryResolutionSql } from "~/server/domains/expense/repo/expense-category-resolution";
-import { updateBankTransactionsWhere } from "~/server/domains/financial-transaction/repo/bank.fixtures";
-import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
-import { insertPurchaseEventRows } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { explainField } from "~/server/generic/field-explanation/operations/field-explanation.server";
 import {

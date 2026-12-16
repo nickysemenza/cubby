@@ -16,6 +16,7 @@ import { rawTaskListItemOut } from "@cubby/schemas/work-raw-read";
 import { cents, dollars } from "@cubby/shared";
 import { countLabel } from "@cubby/shared/pluralize";
 
+import { projectContribution } from "~/domains/household-contribution/server/repo/reports";
 import {
   projectBudgetBalance,
   projectEstimateCoverage,
@@ -30,7 +31,6 @@ import { taskScaffold } from "~/domains/task/server/repo/lookup";
 import { formatCurrency } from "~/lib/number-format";
 import { buildDetailScheduleRows } from "~/lib/project-schedule";
 import type { Database } from "~/server/db";
-import { projectContribution } from "~/server/domains/household-contribution/repo/reports";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import { listAll } from "~/server/generic/list/repo/list-all";
 

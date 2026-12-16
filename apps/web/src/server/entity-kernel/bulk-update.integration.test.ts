@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import {
   findOrCreateVendor,
   readVendorById,
-} from "~/server/domains/vendor/repo/vendor";
+} from "~/domains/vendor/server/repo/vendor";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { executeEntitySelectionIds } from "~/server/entity-kernel/selection-ids";

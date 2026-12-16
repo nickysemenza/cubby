@@ -1,7 +1,5 @@
 import { z } from "zod";
 
-import { APP_ORIGIN, MCP_RESOURCE } from "~/lib/auth-constants";
-import type { Database } from "~/server/db";
 import {
   clearPurchaseAgentOAuthCookie,
   findActivePurchaseAgentGrant,
@@ -12,8 +10,10 @@ import {
   type PurchaseAgentConnectionStatus,
   readCookie,
   verifyPurchaseAgentOAuthState,
-} from "~/server/domains/run/repo/agent-auth";
-import type { resumeAuthorizedRuns } from "~/server/domains/run/repo/run-control";
+} from "~/domains/run/server/repo/agent-auth";
+import type { resumeAuthorizedRuns } from "~/domains/run/server/repo/run-control";
+import { APP_ORIGIN, MCP_RESOURCE } from "~/lib/auth-constants";
+import type { Database } from "~/server/db";
 import { getAuth } from "~/server/http/auth";
 import {
   createRequestContext,
@@ -77,7 +77,7 @@ const callbackDependencies: CallbackDependencies = {
   // Loaded on request: run-control reaches the AI SDK stack.
   resumeRuns: async (db, userId) =>
     (
-      await import("~/server/domains/run/repo/run-control")
+      await import("~/domains/run/server/repo/run-control")
     ).resumeAuthorizedRuns(db, userId),
   verifyState(token) {
     return verifyPurchaseAgentOAuthState(token, getAuthSecret());

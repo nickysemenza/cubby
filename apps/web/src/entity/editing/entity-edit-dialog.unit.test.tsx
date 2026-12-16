@@ -3,7 +3,7 @@ import { type FieldValues, useForm } from "react-hook-form";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
-import { installFeatures } from "~/features/registry";
+import { installFeatures } from "~/domains/registry";
 
 import { useDisplaysFieldError } from "./displayed-errors";
 import { EntityEditDialog } from "./entity-edit-dialog";

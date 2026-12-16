@@ -83,29 +83,30 @@ import {
 } from "drizzle-orm";
 import type { z } from "zod";
 
-import { loadCalendarEventItems } from "~/domains/calendar/server/repo/calendar-events";
 import {
-  loadCalendarPlantings,
-  loadCalendarPlantingSeasons,
-  loadSchedulePlantingIds,
-  loadTimelinePlantings,
-  mapPlantingItems,
-  mapPlantingSeasons,
-} from "~/domains/calendar/server/repo/calendar-plantings";
-import { loadCalendarShipmentItems } from "~/domains/calendar/server/repo/calendar-shipments";
+  type ExpenseSpendingAllocationRow,
+  loadExpenseSpendingAllocations,
+} from "~/domains/expense/server/repo/expense-spending-allocation";
+import { expenseScaffold } from "~/domains/expense/server/repo/lookup";
+import {
+  plantingScaffold,
+  readPlantingsByIds,
+} from "~/domains/garden/server/repo/garden";
+import { mealScaffold } from "~/domains/meal/server/repo/crud";
 import { projectScaffold } from "~/domains/project/server/repo/lookup";
 import { loadProjectDateWindows } from "~/domains/project/server/repo/subtree";
+import { loadPurchaseSpending } from "~/domains/purchase/server/repo/purchase-spending";
 import { shipmentScaffold } from "~/domains/shipment/server/repo/entity-repository";
 import { readTasksByIds } from "~/domains/task/server/repo/crud";
 import { effectiveTaskDueDateSql } from "~/domains/task/server/repo/helpers";
 import { taskScaffold } from "~/domains/task/server/repo/lookup";
 import { shiftPlainDate } from "~/lib/household-date";
 import { aggregateEstimates } from "~/lib/nutrition-estimates";
-import { effectiveTaskDueDate } from "~/lib/task-dates";
-import type { Database } from "~/server/db";
 // Purchase field reads below resolve through the read ports this scaffold
 // registers; without the import, they depend on module load order.
-import "~/server/domains/purchase/repo/purchase";
+import "~/domains/purchase/server/repo/purchase";
+import { effectiveTaskDueDate } from "~/lib/task-dates";
+import type { Database } from "~/server/db";
 import {
   expenseCostDollarsSql,
   plannedExpense,
@@ -126,21 +127,21 @@ import {
   spendingCategory,
   task,
 } from "~/server/db/schema";
-import {
-  type ExpenseSpendingAllocationRow,
-  loadExpenseSpendingAllocations,
-} from "~/server/domains/expense/repo/expense-spending-allocation";
-import { expenseScaffold } from "~/server/domains/expense/repo/lookup";
-import {
-  plantingScaffold,
-  readPlantingsByIds,
-} from "~/server/domains/garden/repo/garden";
-import { mealScaffold } from "~/server/domains/meal/repo/crud";
-import { loadPurchaseSpending } from "~/server/domains/purchase/repo/purchase-spending";
 import { resolvePublicEntityDisplayCovers } from "~/server/entity-kernel/repo/entity-display-image";
 import { publicFieldEnvelopeBatch } from "~/server/generic/derived/repo/public-read";
 import type { PageFieldReadContexts } from "~/server/generic/derived/repo/read-context";
 import type { NestedListScaffold } from "~/server/generic/list/repo/list";
+
+import { loadCalendarEventItems } from "./calendar-events";
+import {
+  loadCalendarPlantings,
+  loadCalendarPlantingSeasons,
+  loadSchedulePlantingIds,
+  loadTimelinePlantings,
+  mapPlantingItems,
+  mapPlantingSeasons,
+} from "./calendar-plantings";
+import { loadCalendarShipmentItems } from "./calendar-shipments";
 
 const NO_MEALS: MeasureEstimate = { status: "unavailable", reason: "empty" };
 

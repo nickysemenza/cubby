@@ -11,21 +11,22 @@ import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { createExpense } from "~/domains/expense/server/repo/crud";
+import { createPlanting } from "~/domains/garden/server/repo/garden";
+import { createMealWithEntityId } from "~/domains/meal/server/repo/crud";
+import { shiftPlainDate } from "~/lib/household-date";
+import {
+  createPlantFixture,
+  makeExpenseInput,
+} from "~/server/testing/repo.fixtures";
+
 import {
   getCalendarDetail,
   getCalendarOverview,
   getCalendarRange,
   getCalendarSchedule,
   getCalendarTimeline,
-} from "~/domains/calendar/server/repo/calendar";
-import { shiftPlainDate } from "~/lib/household-date";
-import { createExpense } from "~/server/domains/expense/repo/crud";
-import { createPlanting } from "~/server/domains/garden/repo/garden";
-import { createMealWithEntityId } from "~/server/domains/meal/repo/crud";
-import {
-  createPlantFixture,
-  makeExpenseInput,
-} from "~/server/testing/repo.fixtures";
+} from "./calendar";
 
 const TODAY = "2026-11-18";
 const november: CalendarRangeInput = {

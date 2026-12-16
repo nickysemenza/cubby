@@ -3,13 +3,11 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
-import {
-  ImageProvenanceAction,
-  RecomputeAction,
-} from "~/domains/maintenance/ui/maintenance-tools";
 import { maintenance } from "~/integrations/tanstack-query/generated/domains/maintenance.gen";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
+
+import { ImageProvenanceAction, RecomputeAction } from "./maintenance-tools";
 
 const cursorOne = "00000000-0000-4000-8000-000000000001";
 const cursorTwo = "00000000-0000-4000-8000-000000000002";

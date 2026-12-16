@@ -5,13 +5,13 @@ import {
   type EventCalendarDragData,
   isEventCalendarKeyboardTarget,
   proposeEventCalendarDrop,
-} from "~/domains/calendar/ui/event-calendar/event-calendar-dnd";
-import { toZoned } from "~/domains/calendar/ui/event-calendar/event-calendar-lib";
+} from "./event-calendar-dnd";
+import { toZoned } from "./event-calendar-lib";
 import type {
   CalendarEvent,
   EventCalendarOccurrence,
   EventCalendarSegment,
-} from "~/domains/calendar/ui/event-calendar/event-calendar-types";
+} from "./event-calendar-types";
 
 const TIME_ZONE = "America/Los_Angeles";
 

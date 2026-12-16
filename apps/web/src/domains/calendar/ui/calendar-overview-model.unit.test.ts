@@ -1,17 +1,14 @@
 import { calendarOverviewScale } from "@cubby/schemas/calendar";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  calendarHeatLegend,
-  calendarHeatReading,
-} from "~/domains/calendar/ui/calendar-heat";
+import { calendarHeatLegend, calendarHeatReading } from "./calendar-heat";
 import {
   CONTINUOUS_MIN_CELL_PX,
   continuousColumns,
   DAY_HEADER_PADDING_PX,
   fitDayHeader,
   overviewChipPriority,
-} from "~/domains/calendar/ui/calendar-overview-model";
+} from "./calendar-overview-model";
 
 it("orders repeated local hours by instant and keeps all-day events below appointments", () => {
   const priority = (startAt: string | null) =>

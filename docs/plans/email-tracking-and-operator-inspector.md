@@ -11,10 +11,10 @@ Comprehensive multi-front execution plan consolidated into **2 PRs** (PR 1: Back
 Measured against live production telemetry before this change:
 
 - **Email pipeline stall:** Over a 7-day window, `mail_import` completed 709 runs with 10 imported, 71 updated, and **1,033 skipped (92.7% skip rate)**, plus 32 `agent_transient` failures. `mail_discovery` had 105 completed vs 53 failed runs. Over 30 days, `Email` had **205 `related`+`unsettled`** (vs 99 `completed`), **190 `unrelated`+`pending`**, and **42 `uncertain`+`unsettled`**.
-- **Quote-proof verifier bug:** `apps/web/src/server/domains/purchase-import/service/gmail/uncertain-mail-decision.ts` rejected any quoted substring occurring more than once (`body.indexOf(quote, start + 1) >= 0`), blocking ~25 emails per fortnight across order confirmations, ready-to-ship notices, and carrier delivery schedules.
+- **Quote-proof verifier bug:** `apps/web/src/domains/purchase-import/server/service/gmail/uncertain-mail-decision.ts` rejected any quoted substring occurring more than once (`body.indexOf(quote, start + 1) >= 0`), blocking ~25 emails per fortnight across order confirmations, ready-to-ship notices, and carrier delivery schedules.
 - **Carrier recognition & `pi-write-scope` wall:** `apps/web/src/domains/shipment/server/repo/carrier-recognition.ts` only recognized 4 carriers (UPS, FedEx, USPS, OnTrac) and omitted FedEx 12/15/20-digit patterns. `apps/web/src/server/mcp/pi-write-scope.ts` (`verifyClaimedPackages`) refused `shipments.record` with `MACHINERY_DECISION_NOT_OFFERED` whenever a tracking number was not in the 4-carrier `email.trackingKeys` list (`TBA`, `1LS`, `CR`, click-wrapped FedEx) or when a delivery email omitted the tracking number.
 - **Passive shipment decay:** Out of 2,955 Shipments, only **784 (26.5%)** ever reached `delivered` (1,164 stuck at `vendor_shipped`, 662 `unknown`, 155 `label_created`, 97 `out_for_delivery`, 55 `in_transit`). **974 of 1,422 (68.5%)** recent Shipments had `carrierId IS NULL`.
-- **`shop_sync` pacing deadlock:** Incremental `shop_sync` runs hit `stale_run_reaped` or stalled in `rate_limited` with `upstream429Count: 0` and repeated local deferrals. Meanwhile `apps/web/src/server/domains/shop/policy/shipments.ts` discarded `fulfillment.expectations` (ETA windows) and `fulfillment.events[].line_items` (per-parcel items).
+- **`shop_sync` pacing deadlock:** Incremental `shop_sync` runs hit `stale_run_reaped` or stalled in `rate_limited` with `upstream429Count: 0` and repeated local deferrals. Meanwhile `apps/web/src/domains/shop/server/policy/shipments.ts` discarded `fulfillment.expectations` (ETA windows) and `fulfillment.events[].line_items` (per-parcel items).
 - **Four representative failure classes verified end-to-end:**
   1. **Label-pending merchant email with ESP-wrapped tracking link:** Unwrap ESP redirect (`klclick`), resolve tracking via public tracking page / Shop refresh, recognize last-mile carrier (`GOFO / Cirro`), and bridge printed vs Shopify order IDs.
   2. **Order-level arrival email without reprinted tracking number:** Re-classify proof-failed order confirmation, mark the linked FedEx Shipment `delivered` via unambiguous order + item match, and derive `effectiveDeliveryStatus = "delivered"` on the linked `ShopOrder` and `Purchase`.
@@ -54,7 +54,7 @@ Ships all server/schema/worker fixes, link unwrapping, tracking-page scraping, n
 
 #### Part 1A — Stop the Bleeding & Core Convergence
 
-1. **Fix quote-proof verifier (`apps/web/src/server/domains/purchase-import/service/gmail/uncertain-mail-decision.ts`)**
+1. **Fix quote-proof verifier (`apps/web/src/domains/purchase-import/server/service/gmail/uncertain-mail-decision.ts`)**
    - Remove the duplicate-substring rejection (`body.indexOf(quote, start + 1) >= 0`). Match first occurrence with fallback whitespace/curly-quote normalization so repeated subjects, order numbers, and dates verify cleanly.
    - Bump `uncertainMailFeature.promptVersion` so cached failed proofs can re-run.
 2. **Expand carrier recognition & relax `verifyClaimedPackages`**
@@ -65,9 +65,9 @@ Ships all server/schema/worker fixes, link unwrapping, tracking-page scraping, n
      - Verify tracking numbers against literal normalized presence in the claimed Email's retained text/links (not only the narrow pre-extracted 4-carrier `trackingKeys`).
      - Permit order-level shipment updates without a reprinted tracking number when the server proves an unambiguous single active `Shipment` match (Rule A8: unique non-delivered Shipment on the Purchase/ShopOrder, or unique item-name match via `ShipmentItem`).
 3. **Fix `shop_sync` pacing deadlock & extract full Shop fulfillment data**
-   - Diagnose and fix `ShopAccountDurableObject` (`apps/web/src/server/domains/shop/operations/durable-object.ts`) where local pacing accumulated deferrals with zero upstream 429s and runs hit `stale_run_reaped`.
+   - Diagnose and fix `ShopAccountDurableObject` (`apps/web/src/domains/shop/server/operations/durable-object.ts`) where local pacing accumulated deferrals with zero upstream 429s and runs hit `stale_run_reaped`.
    - Split lightweight `filters.status: "in_progress"` tracking polls from heavy date-window order syncs so active packages refresh every few hours without starving or tripping rate limits.
-   - Update `apps/web/src/server/domains/shop/policy/shipments.ts` and intake to persist `fulfillment.expectations` (estimated delivery timestamps/windows) on `Shipment` and populate `ShipmentItem` from `fulfillment.events[].line_items`.
+   - Update `apps/web/src/domains/shop/server/policy/shipments.ts` and intake to persist `fulfillment.expectations` (estimated delivery timestamps/windows) on `Shipment` and populate `ShipmentItem` from `fulfillment.events[].line_items`.
 4. **Cross-source order-ID bridging & derived `effectiveDeliveryStatus`**
    - Index `shopifyOrderId`, printed `orderId`, and `orderStatusToken` together via `EntityExternalId` on `Purchase` so emails citing Shopify internal IDs or printed order IDs converge onto the existing `Purchase` and its `Shipment`s.
    - Add computed/projected `effectiveDeliveryStatus` on `ShopOrder` and `Purchase` (preserving raw `ShopOrder.deliveryStatus`), derived from linked `Shipment` statuses (`delivered`, `delivered_partially`, `out_for_delivery`, `in_transit`, `delayed`, `exception`, `pending`).
@@ -84,7 +84,7 @@ Ships all server/schema/worker fixes, link unwrapping, tracking-page scraping, n
 #### Part 1B — Deterministic Fast-Path, Public Link Unwrapping & Tracking Page Scraping
 
 1. **Deterministic Schema.org JSON-LD & carrier-email fast-path at ingest**
-   - Extract `<script type="application/ld+json">` and microdata (`ParcelDelivery`, `Order`, `Invoice`) at email normalization (`apps/web/src/server/domains/purchase-import/repo/gmail/normalize.ts`) and retain structured signals on the `Email`.
+   - Extract `<script type="application/ld+json">` and microdata (`ParcelDelivery`, `Order`, `Invoice`) at email normalization (`apps/web/src/domains/purchase-import/server/repo/gmail/normalize.ts`) and retain structured signals on the `Email`.
    - Add deterministic parsers for carrier-direct feeds (**USPS Informed Delivery**, **UPS My Choice**, **FedEx Delivery Manager**, **DHL On Demand**) plus exact tracking-number retailer status emails.
    - When an email deterministically matches an existing `Shipment` or `ShopOrder` (via JSON-LD, carrier parser, or exact tracking number) and carries no new purchase line items, write the `ShipmentObservation` and settle the `Email` directly without launching a Pi run.
 2. **Safe ESP click-wrapper unwrapping at ingest**

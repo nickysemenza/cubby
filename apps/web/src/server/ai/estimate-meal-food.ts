@@ -4,6 +4,7 @@ import {
   mealFoodEstimateOut,
 } from "@cubby/schemas/ai";
 
+import { inspectImageFile } from "~/domains/image/server/repo/image-integrity";
 import { MEAL_FOOD_ESTIMATE_FEATURE } from "~/server/ai/policy/features";
 import type { MealFoodEstimateModelOutput } from "~/server/ai/policy/prompts/meal-food-estimate";
 import {
@@ -11,7 +12,6 @@ import {
   type StructuredRunPorts,
 } from "~/server/ai/run-feature";
 import type { AiRunContext } from "~/server/ai/usage";
-import { inspectImageFile } from "~/server/domains/image/repo/image-integrity";
 import { constraintViolation } from "~/server/errors/app-error";
 
 const MAX_MEAL_FOOD_JPEG_BYTES = 10 * 1024 * 1024;

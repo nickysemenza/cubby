@@ -3,13 +3,13 @@ import { withTestDb } from "tooling/test/test-setup";
 import { beforeEach, afterEach, describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { retainedMailFixture } from "~/domains/purchase-import/server/operations/order-import.fixtures";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { readResearchBasis } from "~/server/ai/fields/research-record";
 import { withConnection } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import { run as runTable } from "~/server/db/schema";
-import { retainedMailFixture } from "~/server/domains/purchase-import/operations/order-import.fixtures";
 import { requireActor } from "~/server/http/request-context";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import { callMcpTool } from "~/server/testing/mcp-test-utils";

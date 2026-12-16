@@ -1,0 +1,36 @@
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
+
+import { PossibleVendor } from "~/domains/finance/ui/possible-vendor";
+import type { ListRenderer } from "~/entity/display/list-renderer-types";
+import { createCubbyColumnCollection } from "~/ui/data-ink/table/table-features";
+import { NoneValue } from "~/ui/primitives/none-value";
+
+const possibleVendor: ListRenderer<"financialTransaction"> = (helper) =>
+  createCubbyColumnCollection((add) => {
+    add(
+      helper.accessor(
+        (row) => {
+          const effectiveRowVendorInference = fieldValueOf(
+            row.fields.vendorInference,
+          );
+          return effectiveRowVendorInference;
+        },
+        {
+          id: "vendorInference",
+          header: "Statement vendor",
+          enableSorting: false,
+          meta: { className: "w-48" },
+          cell: (info) =>
+            info.getValue() ? (
+              <PossibleVendor inference={info.getValue()} compact />
+            ) : (
+              <NoneValue />
+            ),
+        },
+      ),
+    );
+  });
+
+export const financialTransactionListRenderers = {
+  "possible-vendor": possibleVendor,
+} as const;

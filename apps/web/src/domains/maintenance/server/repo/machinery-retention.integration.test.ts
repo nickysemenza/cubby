@@ -6,13 +6,6 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  compactFinishedMailDiscoveryProgress,
-  pruneRetiredAndEphemeralAnswers,
-  rollupOldAiUsage,
-  runMachineryRetentionPage,
-  stripOldRunInputs,
-} from "~/domains/maintenance/server/repo/machinery-retention";
-import {
   listAiUsageFilterOptions,
   summarizeAiUsage,
 } from "~/server/ai/repo/ai-usage";
@@ -32,6 +25,14 @@ import {
   productionBlobStorage,
 } from "~/server/generic/blob-storage/repo/blob-storage";
 import { insertEntityFixtures } from "~/server/testing/repo.fixtures";
+
+import {
+  compactFinishedMailDiscoveryProgress,
+  pruneRetiredAndEphemeralAnswers,
+  rollupOldAiUsage,
+  runMachineryRetentionPage,
+  stripOldRunInputs,
+} from "./machinery-retention";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 

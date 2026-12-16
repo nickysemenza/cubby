@@ -39,22 +39,10 @@ import {
 } from "drizzle-orm";
 import { sumBy } from "es-toolkit";
 
-import { projectRateEstimatedCents } from "~/domains/project/server/repo/analytics";
 import {
-  projectBudgetBalance,
-  projectEstimateCoverage,
-} from "~/domains/project/server/repo/budget";
-import {
-  buildDashboardProjectWhere,
-  completionScopeIds,
-  completionYearScoped,
-} from "~/domains/project/server/repo/dashboard-shared";
-import { EMPTY_PROJECT_SUBTREE_ROLLUP } from "~/domains/project/server/repo/helpers";
-import {
-  collectDescendantIds,
-  countUnpricedExpenses,
-  loadProjectSubtreeRollups,
-} from "~/domains/project/server/repo/subtree";
+  executeExpenseDerivedBatch,
+  expenseSelectionForWhere,
+} from "~/domains/expense/server/repo/expense-derived-read";
 import type { Database } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import {
@@ -67,10 +55,20 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { expense, project, task } from "~/server/db/schema";
+
+import { projectRateEstimatedCents } from "./analytics";
+import { projectBudgetBalance, projectEstimateCoverage } from "./budget";
 import {
-  executeExpenseDerivedBatch,
-  expenseSelectionForWhere,
-} from "~/server/domains/expense/repo/expense-derived-read";
+  buildDashboardProjectWhere,
+  completionScopeIds,
+  completionYearScoped,
+} from "./dashboard-shared";
+import { EMPTY_PROJECT_SUBTREE_ROLLUP } from "./helpers";
+import {
+  collectDescendantIds,
+  countUnpricedExpenses,
+  loadProjectSubtreeRollups,
+} from "./subtree";
 
 const EMPTY_OUT: ProjectPortfolioAnalyticsOut = {
   costVsEstimate: [],

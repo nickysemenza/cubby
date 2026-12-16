@@ -6,13 +6,7 @@ import { calendarSourceEntity } from "@cubby/schemas/calendar";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 
-import { calendarEntityFilterSpecs } from "~/domains/calendar/ui/calendar-filter-specs";
-import { DEFAULT_CALENDAR_PERIOD } from "~/domains/calendar/ui/calendar-period";
-import {
-  calendarPeriodParam,
-  calendarDateParam,
-} from "~/domains/calendar/ui/calendar-search";
-import { UnifiedCalendar } from "~/domains/calendar/ui/unified-calendar";
+import { useCopyLastWeek } from "~/domains/meal/ui/copy-meals";
 import type { ListSlotProps } from "~/entity/entity-list/list-slot-types";
 import {
   buildFiltersFromManifest,
@@ -21,8 +15,12 @@ import {
 import { useDeferredReferenceFilterOptions } from "~/entity/hooks/use-deferred-reference-filter-options";
 import { useEntityMetadata } from "~/entity/metadata";
 import { ManifestFilterBar } from "~/entity/table/manifest-filter-bar";
-import { useCopyLastWeek } from "~/features/meal/copy-meals";
 import { CopyIcon } from "~/ui/icons/copy.gen";
+
+import { calendarEntityFilterSpecs } from "./calendar-filter-specs";
+import { DEFAULT_CALENDAR_PERIOD } from "./calendar-period";
+import { calendarPeriodParam, calendarDateParam } from "./calendar-search";
+import { UnifiedCalendar } from "./unified-calendar";
 
 const REPLACE = { replace: true } as const;
 

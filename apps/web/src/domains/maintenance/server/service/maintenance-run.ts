@@ -4,14 +4,7 @@ import { searchableEntitySchema } from "@cubby/schemas/search";
 import { z } from "zod";
 
 import { calendarFeedStateFor } from "~/domains/calendar/server/repo/client";
-import {
-  runMachineryRetentionPage,
-  type MachineryRetentionCursor,
-  type MachineryRetentionPhase,
-} from "~/domains/maintenance/server/repo/machinery-retention";
-import { getAppOrigin } from "~/server/cf-env";
-import type { Database } from "~/server/db";
-import { repairImageProcessingWork } from "~/server/domains/image-processing/service/image-processing-maintenance";
+import { repairImageProcessingWork } from "~/domains/image-processing/server/service/image-processing-maintenance";
 import {
   clearImageMetadataOutcomes,
   countCullablePendingImages,
@@ -20,24 +13,31 @@ import {
   markImageMetadataOutcome,
   pendingCullCutoff,
   selectImagesForMetadataExtraction,
-} from "~/server/domains/image/repo/image";
+} from "~/domains/image/server/repo/image";
 import {
   extractAndStoreImageMetadata,
   type ExtractImageMetadataPorts,
-} from "~/server/domains/image/service/image-metadata-extraction.service";
-import { advanceWaitingPhotoRuns } from "~/server/domains/photo-import/repo/run/lifecycle";
-import { productionOrderMailAttachmentStorage } from "~/server/domains/purchase-import/repo/gmail/attachment-storage";
+} from "~/domains/image/server/service/image-metadata-extraction.service";
+import {
+  runMachineryRetentionPage,
+  type MachineryRetentionCursor,
+  type MachineryRetentionPhase,
+} from "~/domains/maintenance/server/repo/machinery-retention";
+import { advanceWaitingPhotoRuns } from "~/domains/photo-import/server/repo/run/lifecycle";
+import { productionOrderMailAttachmentStorage } from "~/domains/purchase-import/server/repo/gmail/attachment-storage";
 import {
   disposeUnrelatedOriginalsPage,
   disposeExpiredSearchOriginalsPage,
-} from "~/server/domains/purchase-import/repo/gmail/persistence";
-import { refreshStaleMailKeysPage } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
-import type { StepDriversFor } from "~/server/domains/run/service/run-step-registry";
+} from "~/domains/purchase-import/server/repo/gmail/persistence";
+import { refreshStaleMailKeysPage } from "~/domains/purchase-import/server/repo/mail-rule-evidence";
+import type { StepDriversFor } from "~/domains/run/server/service/run-step-registry";
 import {
   pageRetryRefs,
   type StepContext,
   type StepDriver,
-} from "~/server/domains/run/service/step-driver";
+} from "~/domains/run/server/service/step-driver";
+import { getAppOrigin } from "~/server/cf-env";
+import type { Database } from "~/server/db";
 import { isHouseholdGateRefusal } from "~/server/errors/db-errors";
 import { retireStillOrphanedSearchArtifacts } from "~/server/generic/embedding/repo/entity-embedding-cleanup";
 import { getSearchDocumentOrphanPage } from "~/server/generic/search/repo/search-document";

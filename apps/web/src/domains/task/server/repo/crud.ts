@@ -19,8 +19,9 @@ import type { Trade } from "@cubby/schemas/task-fields";
 import { rawTaskOut, type RawTaskOut } from "@cubby/schemas/work-raw-read";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 
-import { taskScaffold } from "~/domains/task/server/repo/lookup";
-import { taskDependencyIds } from "~/domains/task/server/repo/task-relations";
+import { validateLiveEffectiveTrades } from "~/domains/expense/server/repo/inheritance-validation";
+import { syncEntityImages } from "~/domains/image/server/repo/entity-image-sync";
+import { resolveMemberAssignee } from "~/domains/ledger-party/server/repo/ledger-party-reference";
 import { type ListReadRow } from "~/entity/model/list-read-fields";
 import { householdLocalDate } from "~/lib/household-date";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
@@ -40,9 +41,6 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { product, task } from "~/server/db/schema";
-import { validateLiveEffectiveTrades } from "~/server/domains/expense/repo/inheritance-validation";
-import { syncEntityImages } from "~/server/domains/image/repo/entity-image-sync";
-import { resolveMemberAssignee } from "~/server/domains/ledger-party/repo/ledger-party-reference";
 import { createEntityReader } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
@@ -72,6 +70,9 @@ import {
   resolveRowOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+
+import { taskScaffold } from "./lookup";
+import { taskDependencyIds } from "./task-relations";
 
 type TaskUpdateAuditEntry = Exclude<AuditEntryInput, { action: "delete" }>;
 type TaskUpdateChanges = NonNullable<TaskUpdateAuditEntry["changes"]>;

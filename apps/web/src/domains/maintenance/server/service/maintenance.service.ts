@@ -8,24 +8,24 @@ import type {
 import { runStatus, runTrigger } from "@cubby/schemas/run-fields";
 
 import {
+  countCullablePendingImages,
+  countImageMetadataOutcomes,
+  countImagesStaleMetadata,
+} from "~/domains/image/server/repo/image";
+import {
   ACTIVE_MAINTENANCE_STATUSES,
   admitMaintenancePass,
   latestMaintenanceRun,
   readRunShortcode,
 } from "~/domains/maintenance/server/repo/maintenance-run";
-import type { Database } from "~/server/db";
-import {
-  countCullablePendingImages,
-  countImageMetadataOutcomes,
-  countImagesStaleMetadata,
-} from "~/server/domains/image/repo/image";
-import { countStaleRecipeTotals } from "~/server/domains/recipe/repo/totals";
+import { countStaleRecipeTotals } from "~/domains/recipe/server/repo/totals";
 import {
   leftOf,
   listRunSteps,
   type RunStepRow,
   type StepRunOwner,
-} from "~/server/domains/run/repo/run-step";
+} from "~/domains/run/server/repo/run-step";
+import type { Database } from "~/server/db";
 import { isUniqueViolation } from "~/server/errors/db-errors";
 import { semanticEmbeddingsConfigured } from "~/server/generic/embedding/service/semantic/embeddings";
 import { countUnembeddedSearchDocuments } from "~/server/generic/search/repo/search-document";

@@ -1,9 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 
+import { QualityPage } from "~/domains/system/ui/quality/quality-page";
+import { qualityView } from "~/domains/system/ui/quality/quality-search";
 import { Page } from "~/entity/page/page";
-import { QualityPage } from "~/features/system/quality/quality-page";
-import { qualityView } from "~/features/system/quality/quality-search";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { pageTitle } from "~/lib/page-title";
 

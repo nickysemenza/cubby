@@ -1,0 +1,468 @@
+import { getErrorMessage } from "@cubby/shared";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { toast } from "sonner";
+
+import {
+  ApiKeySettings,
+  ConnectedAppsSettings,
+  SessionSettings,
+} from "~/domains/account/ui/account-access";
+import {
+  authAccountsQuery,
+  authApiKeysQuery,
+  authSessionsQuery,
+  unwrapAuth,
+} from "~/domains/account/ui/account-queries";
+import {
+  GoogleCalendarPicker,
+  useGrantGoogleCalendar,
+} from "~/domains/calendar/ui/google-calendar-picker";
+import { MemberAvatar } from "~/entity/components/member-avatar";
+import { rippleFor } from "~/integrations/tanstack-query/cache-tags";
+import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
+import { authClient } from "~/lib/auth-client";
+import {
+  hasGmailReadonlyScope,
+  hasGoogleCalendarReadonlyScope,
+} from "~/lib/google-auth";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
+import { FormFieldGroup } from "~/ui/forms/form-field-group";
+import { DesktopIcon } from "~/ui/icons/desktop.gen";
+import { IntegrationIcon } from "~/ui/icons/integration.gen";
+import { KeyIcon } from "~/ui/icons/key.gen";
+import { PersonIcon } from "~/ui/icons/person.gen";
+import { SecurityIcon } from "~/ui/icons/security.gen";
+import { Button } from "~/ui/primitives/button";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Input } from "~/ui/primitives/input";
+import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Row } from "~/ui/surfaces/row";
+
+/**
+ * The signed-in member's own identity and access, as the leading groups of
+ * Settings: profile, sign-in methods, sessions, connected apps and API keys.
+ */
+export function useAccountSettingsGroups(section: "account" | "access") {
+  const sessions = useQuery({
+    ...authSessionsQuery,
+    enabled: section === "access",
+  });
+  const apiKeys = useQuery({
+    ...authApiKeysQuery,
+    enabled: section === "access",
+  });
+  const groups = [
+    {
+      id: "detail-group-identity",
+      title: "Your account",
+      sections: [
+        {
+          id: "profile",
+          title: "Profile",
+          icon: PersonIcon,
+          content: <ProfileSettings />,
+        },
+        {
+          id: "sign-in",
+          title: "Sign-in",
+          icon: SecurityIcon,
+          description: "How you prove it's you.",
+          content: <SignInSettings />,
+        },
+      ],
+    },
+    {
+      id: "detail-group-access",
+      title: "Access",
+      sections: [
+        {
+          id: "sessions",
+          title: "Sessions",
+          icon: DesktopIcon,
+          description: "Browsers and apps signed in as you.",
+          count: sessions.data?.length,
+          digest: sessions.data
+            ? `${sessions.data.length} signed in`
+            : undefined,
+          content: <SessionSettings sessions={sessions} />,
+        },
+        {
+          id: "connected-apps",
+          title: "Connected apps",
+          icon: IntegrationIcon,
+          description:
+            "MCP clients you authorized over OAuth. Revoking ends their tokens at once; they can reconnect by signing in again.",
+          content: <ConnectedAppsSettings />,
+        },
+        {
+          id: "api-keys",
+          title: "API keys",
+          icon: KeyIcon,
+          description:
+            "Keys for scripts and the HTTP API. Each key acts as you.",
+          count: apiKeys.data?.length,
+          digest: apiKeys.data
+            ? `${apiKeys.data.length} ${apiKeys.data.length === 1 ? "key" : "keys"}`
+            : undefined,
+          overflowVisible: true,
+          content: <ApiKeySettings apiKeys={apiKeys} />,
+        },
+      ],
+    },
+  ];
+  return section === "account" ? [groups[0]!] : [groups[1]!];
+}
+
+function ProfileSettings() {
+  const session = authClient.useSession();
+  const user = session.data?.user;
+  const [draft, setDraft] = useState<string | null>(null);
+  const name = draft ?? user?.name ?? "";
+  const dirty = draft !== null && draft.trim() !== (user?.name ?? "");
+
+  const save = useMutation({
+    mutationFn: (next: string) =>
+      unwrapAuth(authClient.updateUser({ name: next })),
+    onSuccess: async () => {
+      await session.refetch();
+      setDraft(null);
+      toast.success("Name updated");
+    },
+  });
+
+  if (!user) return null;
+  return (
+    <Row align="start" gap="lg" className="max-md:flex-col">
+      <MemberAvatar
+        userId={user.id}
+        email={user.email}
+        name={user.name ?? user.email}
+        image={user.image}
+        size="lg"
+      />
+      <form
+        className="grid w-full max-w-md gap-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (dirty) save.mutate(name.trim());
+        }}
+      >
+        <FormFieldGroup label="Name" htmlFor="account-name">
+          <Row gap="sm">
+            <Input
+              id="account-name"
+              value={name}
+              autoComplete="name"
+              onChange={(event) => setDraft(event.target.value)}
+            />
+            {dirty ? (
+              <Button type="submit" disabled={save.isPending || !name.trim()}>
+                {save.isPending ? "Saving…" : "Save"}
+              </Button>
+            ) : null}
+          </Row>
+        </FormFieldGroup>
+        <FormFieldGroup
+          label="Email"
+          htmlFor="account-email"
+          description="Your avatar comes from your Google account."
+        >
+          <Input id="account-email" value={user.email} readOnly disabled />
+        </FormFieldGroup>
+      </form>
+    </Row>
+  );
+}
+
+function SignInSettings() {
+  const accounts = useQuery(authAccountsQuery);
+  const queryClient = useQueryClient();
+  if (accounts.isError)
+    return (
+      <ErrorDisplay
+        error={accounts.error}
+        title="Sign-in methods could not be loaded"
+        onRetry={() => void accounts.refetch()}
+      />
+    );
+  const credential = accounts.data?.find(
+    (account) => account.providerId === "credential",
+  );
+  const google = accounts.data?.find(
+    (account) => account.providerId === "google",
+  );
+  return (
+    <div className="space-y-4">
+      <RecordList
+        aria-label="Sign-in methods"
+        state={accounts.isPending ? { status: "pending", rows: 2 } : undefined}
+      >
+        <PasswordRow hasPassword={credential !== undefined} />
+        <GoogleRow
+          accountId={google?.id}
+          linkedAt={google?.createdAt}
+          gmail={hasGmailReadonlyScope(google?.scopes)}
+          calendarAccess={hasGoogleCalendarReadonlyScope(google?.scopes)}
+          onUnlinked={async () => {
+            // Unlinking drops the account's calendars and their events.
+            await Promise.all([
+              accounts.refetch(),
+              invalidateOperationTags(
+                queryClient,
+                rippleFor(["calendarGoogle", "calendarEvents"]),
+              ),
+            ]);
+          }}
+        />
+      </RecordList>
+      {accounts.isSuccess && (
+        <section aria-labelledby="settings-google-calendars">
+          <h3
+            id="settings-google-calendars"
+            className="mb-2 text-sm font-semibold"
+          >
+            Google calendars
+          </h3>
+          <GoogleCalendarPicker
+            callbackURL="/settings/account#sign-in"
+            showGrant={false}
+          />
+        </section>
+      )}
+    </div>
+  );
+}
+
+function PasswordRow({ hasPassword }: { hasPassword: boolean }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <RecordRow
+        leading={<KeyIcon aria-hidden className="size-4" />}
+        primary={<span className="font-medium">Password</span>}
+        secondary={
+          hasPassword
+            ? "Email and password sign-in is set up."
+            : "No password set; you sign in with Google."
+        }
+        actions={
+          hasPassword ? (
+            <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
+              Change
+            </Button>
+          ) : null
+        }
+      />
+      <ChangePasswordDialog open={open} onOpenChange={setOpen} />
+    </>
+  );
+}
+
+const MIN_PASSWORD_LENGTH = 8;
+
+function ChangePasswordDialog({
+  open,
+  onOpenChange,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const change = useMutation({
+    mutationFn: () =>
+      unwrapAuth(
+        authClient.changePassword({
+          currentPassword: current,
+          newPassword: next,
+        }),
+      ),
+    onSuccess: () => {
+      toast.success("Password changed");
+      close(false);
+    },
+  });
+  const close = (nextOpen: boolean) => {
+    if (!nextOpen) {
+      setCurrent("");
+      setNext("");
+      change.reset();
+    }
+    onOpenChange(nextOpen);
+  };
+  const tooShort = next.length > 0 && next.length < MIN_PASSWORD_LENGTH;
+
+  return (
+    <Overlay
+      open={open}
+      onOpenChange={close}
+      title="Change password"
+      description="Other sessions stay signed in; revoke them under Sessions."
+      error={change.error ? getErrorMessage(change.error) : undefined}
+      primary={{
+        label: "Change password",
+        pendingLabel: "Changing…",
+        form: "change-password-form",
+        pending: change.isPending,
+        disabled: !current || next.length < MIN_PASSWORD_LENGTH,
+      }}
+    >
+      <form
+        id="change-password-form"
+        className="grid gap-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          change.mutate();
+        }}
+      >
+        <FormFieldGroup label="Current password" htmlFor="current-password">
+          <Input
+            id="current-password"
+            type="password"
+            autoComplete="current-password"
+            required
+            value={current}
+            onChange={(event) => setCurrent(event.target.value)}
+          />
+        </FormFieldGroup>
+        <FormFieldGroup
+          label="New password"
+          htmlFor="new-password"
+          invalid={tooShort}
+          description={`At least ${MIN_PASSWORD_LENGTH} characters.`}
+        >
+          <Input
+            id="new-password"
+            type="password"
+            autoComplete="new-password"
+            required
+            minLength={MIN_PASSWORD_LENGTH}
+            aria-invalid={tooShort || undefined}
+            value={next}
+            onChange={(event) => setNext(event.target.value)}
+          />
+        </FormFieldGroup>
+      </form>
+    </Overlay>
+  );
+}
+
+function GoogleRow({
+  accountId,
+  linkedAt,
+  gmail,
+  calendarAccess,
+  onUnlinked,
+}: {
+  accountId: string | undefined;
+  linkedAt: Date | undefined;
+  gmail: boolean;
+  calendarAccess: boolean;
+  onUnlinked: () => Promise<void>;
+}) {
+  const linked = accountId !== undefined;
+  const [confirmUnlink, setConfirmUnlink] = useState(false);
+  const link = useGrantGoogleCalendar("/settings/account#sign-in");
+  const unlink = useMutation({
+    mutationFn: (id: string) =>
+      unwrapAuth(authClient.unlinkAccount({ accountId: id })),
+    onSuccess: async () => {
+      setConfirmUnlink(false);
+      toast.success("Google unlinked");
+      await onUnlinked();
+    },
+  });
+
+  return (
+    <>
+      <RecordRow
+        leading={<GoogleMark />}
+        primary={<span className="font-medium">Google</span>}
+        secondary={
+          linked ? (
+            <>
+              Gmail {gmail ? "connected" : "access not granted"} · Calendar{" "}
+              {calendarAccess ? "connected" : "access not granted"}
+              {linkedAt ? (
+                <>
+                  {" · since "}
+                  <DateDisplay timestamp={linkedAt} />
+                </>
+              ) : null}
+            </>
+          ) : (
+            "Not linked"
+          )
+        }
+        actions={
+          linked ? (
+            <div className="flex flex-wrap justify-end gap-1.5">
+              {!calendarAccess && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={link.isPending}
+                  onClick={() => link.mutate()}
+                >
+                  {link.isPending ? "Opening Google…" : "Grant Calendar access"}
+                </Button>
+              )}
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setConfirmUnlink(true)}
+              >
+                Unlink
+              </Button>
+            </div>
+          ) : (
+            <Button
+              size="sm"
+              disabled={link.isPending}
+              onClick={() => link.mutate()}
+            >
+              {link.isPending ? "Opening Google…" : "Link"}
+            </Button>
+          )
+        }
+      />
+      <ConfirmDialog
+        irreversible={false}
+        title="Unlink Google?"
+        description="You can no longer sign in with Google, and Gmail order discovery and Google Calendar sync stop until you link it again."
+        action="Unlink"
+        pendingAction="Unlinking…"
+        pending={unlink.isPending}
+        open={confirmUnlink}
+        onOpenChange={setConfirmUnlink}
+        onConfirm={() => accountId && unlink.mutate(accountId)}
+      />
+    </>
+  );
+}
+
+function GoogleMark() {
+  return (
+    <svg aria-hidden viewBox="0 0 24 24" className="size-4">
+      <path
+        fill="#4285F4"
+        d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.27-4.74 3.27-8.1Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84A11 11 0 0 0 12 23Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.84 14.1A6.6 6.6 0 0 1 5.5 12c0-.73.13-1.44.34-2.1V7.06H2.18A11 11 0 0 0 1 12c0 1.78.43 3.45 1.18 4.94l3.66-2.84Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15A10.95 10.95 0 0 0 12 1 11 11 0 0 0 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52Z"
+      />
+    </svg>
+  );
+}

@@ -6,7 +6,7 @@ import { z } from "zod";
 import { withCfEnv } from "../../src/server/cf-env";
 import worker from "../../src/server/worker/cf-server";
 import { QUEUE_NAMES, localQueueNames } from "../../src/server/worker-identity";
-import { activeUsdaRelease } from "../../src/server/domains/usda-release/service/client";
+import { activeUsdaRelease } from "../../src/domains/usda-release/server/service/client";
 import { PREVIEW_DOCUMENT } from "./preview/document";
 import { assertDevDatabaseUrl } from "./state";
 import {

@@ -8,14 +8,12 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  createIcsDocument,
-  type IcsOptions,
-} from "~/domains/calendar/server/service/ics";
-import {
   mealCalendarSourceFixture,
   taskCalendarSourceFixture,
 } from "~/domains/calendar/ui/calendar-source.fixtures";
 import { mock } from "~/lib/test/mock-schema";
+
+import { createIcsDocument, type IcsOptions } from "./ics";
 
 /** Render one document the way the feed snapshot does. */
 const renderIcs = (items: CalendarItem[], opts: IcsOptions): string => {

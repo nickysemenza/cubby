@@ -14,11 +14,11 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
+import { installFeatures } from "~/domains/registry";
 import {
   referenceTitleQueryOptions,
   type ReferenceTitle,
 } from "~/entity/components/ref-link/reference-title";
-import { installFeatures } from "~/features/registry";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 
 import { DetailActionProvider } from "./detail-action-bar";

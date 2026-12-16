@@ -15,12 +15,12 @@ import {
   sql,
 } from "drizzle-orm";
 
+import { emailLinkedPurchaseEvidenceSql } from "~/domains/email/server/repo/email-purchase-links";
+import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run } from "~/server/db/schema";
-import { emailLinkedPurchaseEvidenceSql } from "~/server/domains/email/repo/email-purchase-links";
-import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { stopHostedRunWork } from "~/server/workflows/runs/control";
 

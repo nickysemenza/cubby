@@ -26,6 +26,22 @@ import { createLogger } from "@cubby/worker-tracing";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 
+import {
+  getInventoryByLocationIds,
+  insertInventoryEntry,
+} from "~/domains/inventory/server/repo/crud";
+import { assertReceivable } from "~/domains/inventory/server/repo/receive";
+import { readLocationAiDescription } from "~/domains/location/server/repo/ai-description";
+import {
+  findLocationsNeedingAiDescription,
+  readLocationById,
+} from "~/domains/location/server/repo/crud";
+import {
+  readProductById,
+  createProvenProduct,
+} from "~/domains/product/server/repo/crud";
+import { findProductByNameWithBrandClaim } from "~/domains/product/server/repo/lookup";
+import { resolveProductBrandName } from "~/domains/vendor/server/repo/product-brand";
 import { withDirectAnswer } from "~/server/ai/direct-answer";
 import { locationDescriptionInput } from "~/server/ai/fields/analysis";
 import { appendPhotoInventoryObservation } from "~/server/ai/fields/repo/photo-evidence";
@@ -54,22 +70,6 @@ import {
   image as imageTable,
   location as locationTable,
 } from "~/server/db/schema";
-import {
-  getInventoryByLocationIds,
-  insertInventoryEntry,
-} from "~/server/domains/inventory/repo/crud";
-import { assertReceivable } from "~/server/domains/inventory/repo/receive";
-import { readLocationAiDescription } from "~/server/domains/location/repo/ai-description";
-import {
-  findLocationsNeedingAiDescription,
-  readLocationById,
-} from "~/server/domains/location/repo/crud";
-import {
-  readProductById,
-  createProvenProduct,
-} from "~/server/domains/product/repo/crud";
-import { findProductByNameWithBrandClaim } from "~/server/domains/product/repo/lookup";
-import { resolveProductBrandName } from "~/server/domains/vendor/repo/product-brand";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { semanticProductCandidates } from "~/server/generic/embedding/service/semantic-search.service";
 import {

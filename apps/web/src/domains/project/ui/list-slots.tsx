@@ -1,9 +1,10 @@
 import type { ListSlotId } from "@cubby/schemas/entity-manifest";
 
 import { entityCalendar } from "~/domains/calendar/ui/entity-calendar";
-import { ProjectScheduleListSlot } from "~/domains/project/ui/project-schedule";
-import { ProjectsDashboard } from "~/domains/project/ui/projects-dashboard";
 import type { ListSlotComponent } from "~/entity/entity-list/list-slot-types";
+
+import { ProjectScheduleListSlot } from "./project-schedule";
+import { ProjectsDashboard } from "./projects-dashboard";
 
 const ProjectOverviewSlot: ListSlotComponent = (props) => (
   <ProjectsDashboard view="overview" {...props} />

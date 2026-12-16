@@ -4,16 +4,16 @@ import { countLabel } from "@cubby/shared/pluralize";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useMemo } from "react";
 
-import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { entityDetailLink } from "~/entity/entities";
-import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
 import {
   ScheduleGrid,
   type ScheduleRow,
   type ScheduleScale,
   type ScheduleSegment,
   type ScheduleWindow,
-} from "~/features/schedule/schedule-grid";
+} from "~/domains/schedule/ui/schedule-grid";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { entityDetailLink } from "~/entity/entities";
+import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
 import type { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { householdLocalDate } from "~/lib/household-date";

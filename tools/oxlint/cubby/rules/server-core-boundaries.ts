@@ -9,8 +9,7 @@ const repoRoot = resolve(ruleDir, "../../../..");
 
 const SERVER_CORE_PATH =
   /^apps\/web\/src\/server\/(?:entity-kernel|generic|mcp)\//u;
-const DOMAIN_PATH =
-  /^apps\/web\/src\/(?:server\/domains|domains\/[^/]+\/server)\//u;
+const DOMAIN_PATH = /^apps\/web\/src\/domains\/[^/]+\/server\//u;
 const EXEMPT = /\.(?:test|spec)\.tsx?$|\.fixtures\.tsx?$|\.live-eval\.ts$/u;
 
 // Explicitly sanctioned plugin-registry composition points that dispatch lazily

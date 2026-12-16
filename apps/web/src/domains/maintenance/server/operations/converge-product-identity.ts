@@ -18,14 +18,9 @@ import { extractedPurchaseLine } from "@cubby/schemas/purchase-import";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { assignmentsInForce } from "~/server/ai/fields/repo/field-decisions";
-import type { Database } from "~/server/db";
-import { notDeleted } from "~/server/db/helpers/predicates";
-import { uuidArrayParam } from "~/server/db/helpers/query";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { convergeOpenPhotoProposalsForProducts } from "~/server/domains/photo-import/repo/run/converge-open-proposals";
-import { convergePhotoPurchaseDuplicatesPage } from "~/server/domains/product/operations/converge-duplicates";
-import { updateProduct } from "~/server/domains/product/repo/crud";
+import { convergeOpenPhotoProposalsForProducts } from "~/domains/photo-import/server/repo/run/converge-open-proposals";
+import { convergePhotoPurchaseDuplicatesPage } from "~/domains/product/server/operations/converge-duplicates";
+import { updateProduct } from "~/domains/product/server/repo/crud";
 import {
   compareNormalizedSize,
   extractOrderLineStructuredIdentity,
@@ -34,11 +29,16 @@ import {
   normalizeSizeValue,
   type OrderLineStructuredIdentity,
   type SellerVendorRef,
-} from "~/server/domains/product/repo/proven-identity";
-import { reconsiderAllUnboundOrderLines } from "~/server/domains/purchase-import/repo/retained-product-reconsideration";
-import { orderLineProductFields } from "~/server/domains/purchase-import/repo/writer";
-import { acceptedOrderLinesSql } from "~/server/domains/purchase-money/repo/accepted-order-read";
-import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
+} from "~/domains/product/server/repo/proven-identity";
+import { reconsiderAllUnboundOrderLines } from "~/domains/purchase-import/server/repo/retained-product-reconsideration";
+import { orderLineProductFields } from "~/domains/purchase-import/server/repo/writer";
+import { acceptedOrderLinesSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
+import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
+import { assignmentsInForce } from "~/server/ai/fields/repo/field-decisions";
+import type { Database } from "~/server/db";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { AppError } from "~/server/errors/app-error";
 import { isUniqueViolation } from "~/server/errors/db-errors";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";

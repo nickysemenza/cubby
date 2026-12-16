@@ -1,6 +1,6 @@
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { moneyToMinor } from "@cubby/shared";
-import { resolveProductBrandName } from "~/server/domains/vendor/repo/product-brand";
+import { resolveProductBrandName } from "~/domains/vendor/server/repo/product-brand";
 
 import type { Page } from "@playwright/test";
 import { count } from "drizzle-orm";

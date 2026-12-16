@@ -16,11 +16,7 @@
  * `*.unit.test.ts` vitest project (see vitest.config.ts).
  */
 
-import {
-  buildForest,
-  foldForest,
-  type ForestNode,
-} from "~/domains/project/ui/project-forest";
+import { buildForest, foldForest, type ForestNode } from "./project-forest";
 
 type ProjectTreeRow<T extends ForestNode> = T & {
   subRows: ProjectTreeRow<T>[];

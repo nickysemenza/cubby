@@ -1,7 +1,7 @@
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 import { z } from "zod";
 
-import { LabelsPage } from "~/features/labels/pages/labels-page";
+import { LabelsPage } from "~/domains/labels/ui/pages/labels-page";
 import { pageTitle } from "~/lib/page-title";
 import { urlStringParam } from "~/lib/search-params";
 

@@ -7,16 +7,6 @@ import { CALENDAR_KIND_SPECS } from "@cubby/schemas/calendar-kind-spec";
 import { multiFilterSpec } from "@cubby/schemas/entity-definitions/list-filters";
 import { useMemo } from "react";
 
-import { GOOGLE_EVENT_COLOR } from "~/domains/calendar/ui/calendar-event-style";
-import {
-  useCalendarFilterSpecs,
-  calendarScheduleFilterSpecs,
-} from "~/domains/calendar/ui/calendar-filter-specs";
-import {
-  CALENDAR_KINDS_FILTER,
-  CALENDAR_MEMBERS_FILTER,
-  calendarKinds,
-} from "~/domains/calendar/ui/calendar-search";
 import { MemberAvatar } from "~/entity/components/member-avatar";
 import { useCachedHouseholdMembers } from "~/entity/components/member-full-name";
 import {
@@ -27,6 +17,17 @@ import { useDeferredEntityRosters } from "~/entity/hooks/use-deferred-reference-
 import { FilterPills, filterPillsState } from "~/entity/table/filter-pills";
 import { ManifestFilterBar } from "~/entity/table/manifest-filter-bar";
 import { PeopleIcon } from "~/ui/icons/people.gen";
+
+import { GOOGLE_EVENT_COLOR } from "./calendar-event-style";
+import {
+  useCalendarFilterSpecs,
+  calendarScheduleFilterSpecs,
+} from "./calendar-filter-specs";
+import {
+  CALENDAR_KINDS_FILTER,
+  CALENDAR_MEMBERS_FILTER,
+  calendarKinds,
+} from "./calendar-search";
 
 /** Each Show pill's dot is its kind's colour, so the row doubles as the legend. */
 function KindDot({ kind }: { kind: string }) {

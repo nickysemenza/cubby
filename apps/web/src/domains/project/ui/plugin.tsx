@@ -1,15 +1,15 @@
 import { lazy } from "react";
 
+import { detailSlot, listSlotsFrom, named } from "~/domains/plugin-helpers";
 import { useBulkEditEntityAction } from "~/entity/actions/bulk-edit-entity-action";
 import { defineEntityAction } from "~/entity/actions/entity-action-definition";
 import type { EntityActionHandles } from "~/entity/actions/entity-actions";
 import { projectListRenderers } from "~/entity/display/list-renderers/project";
 import { defineEntityWebPlugin } from "~/entity/plugin-types";
 import { implemented } from "~/entity/presentation-coverage";
-import { detailSlot, listSlotsFrom, named } from "~/features/plugin-helpers";
 
 const projectList = listSlotsFrom(() =>
-  import("~/domains/project/ui/list-slots").then((m) => m.projectListSlots),
+  import("./list-slots").then((m) => m.projectListSlots),
 );
 
 function useSetProjectStatusAction(): EntityActionHandles {
@@ -21,18 +21,12 @@ function useSetProjectStatusAction(): EntityActionHandles {
 
 export const plugin = defineEntityWebPlugin("project")({
   detailSlots: {
-    schedule: detailSlot(() =>
-      named(import("~/domains/project/ui/slots"), "ProjectSchedule"),
-    ),
-    budget: detailSlot(() =>
-      named(import("~/domains/project/ui/slots"), "ProjectBudget"),
-    ),
+    schedule: detailSlot(() => named(import("./slots"), "ProjectSchedule")),
+    budget: detailSlot(() => named(import("./slots"), "ProjectBudget")),
     contribution: detailSlot(() =>
-      named(import("~/domains/project/ui/slots"), "ProjectContribution"),
+      named(import("./slots"), "ProjectContribution"),
     ),
-    analytics: detailSlot(() =>
-      named(import("~/domains/project/ui/slots"), "ProjectAnalytics"),
-    ),
+    analytics: detailSlot(() => named(import("./slots"), "ProjectAnalytics")),
   },
   listSlots: {
     calendar: projectList("calendar"),
@@ -41,7 +35,7 @@ export const plugin = defineEntityWebPlugin("project")({
     analytics: projectList("analytics"),
   },
   detailSummary: lazy(() =>
-    named(import("~/domains/project/ui/project-summary"), "ProjectSummary"),
+    named(import("./project-summary"), "ProjectSummary"),
   ),
   listRenderers: {
     "task-progress": implemented(projectListRenderers["task-progress"]),

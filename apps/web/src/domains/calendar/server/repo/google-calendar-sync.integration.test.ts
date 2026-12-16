@@ -4,20 +4,6 @@ import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import {
-  getCalendarOverview,
-  getCalendarRange,
-} from "~/domains/calendar/server/repo/calendar";
-import {
-  type GoogleCalendarApiEvent,
-  type GoogleCalendarClient,
-  GoogleCalendarNotFoundError,
-  GoogleCalendarSyncExpiredError,
-} from "~/domains/calendar/server/repo/google-calendar-client";
-import {
-  listGoogleCalendars,
-  syncGoogleCalendars,
-} from "~/domains/calendar/server/repo/google-calendar-sync";
 import { GOOGLE_CALENDAR_READONLY_SCOPE } from "~/lib/google-auth-constants";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { account } from "~/server/db/auth.schema";
@@ -28,6 +14,18 @@ import {
   googleCalendarSyncReceipt,
 } from "~/server/db/google-calendar-schema";
 import { getDb } from "~/server/db/helpers/core";
+
+import { getCalendarOverview, getCalendarRange } from "./calendar";
+import {
+  type GoogleCalendarApiEvent,
+  type GoogleCalendarClient,
+  GoogleCalendarNotFoundError,
+  GoogleCalendarSyncExpiredError,
+} from "./google-calendar-client";
+import {
+  listGoogleCalendars,
+  syncGoogleCalendars,
+} from "./google-calendar-sync";
 
 const november = { startDate: "2026-11-01", endDateExclusive: "2026-12-01" };
 const LA = "America/Los_Angeles";

@@ -297,7 +297,7 @@ describe("recursive field projections", () => {
       artifact.relativePath.endsWith("entity-field-envelope-projectors.gen.ts"),
     );
     expect(port?.source).toContain(
-      'from "~/server/domains/product/repo/field-envelope"',
+      'from "~/domains/product/server/repo/field-envelope"',
     );
     expect(port?.source).toContain('"product":productFieldEnvelopeProjector');
     expect(port?.source).not.toContain("productRepository");

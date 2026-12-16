@@ -42,8 +42,14 @@ import {
   sql,
 } from "drizzle-orm";
 
-import { isCoveredByAncestorEstimate } from "~/domains/project/server/repo/budget";
-import { loadStoredProjectRollups } from "~/domains/project/server/repo/subtree";
+import {
+  expenseDerivedCostRead,
+  expenseDerivedMembershipSql,
+} from "~/domains/expense/server/repo/expense-derived-read";
+import {
+  effectiveExpenseProjectSql,
+  effectiveExpenseTradeSql,
+} from "~/domains/expense/server/repo/expense-inheritance";
 import { readTaskActionability } from "~/domains/task/server/repo/actionability";
 import { generatedBrowserRoutes } from "~/entity/generated/entity-routes.gen";
 import {
@@ -58,14 +64,9 @@ import { plannedExpense } from "~/server/db/computed/expense-aggregate-sql";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { expense, task } from "~/server/db/schema";
-import {
-  expenseDerivedCostRead,
-  expenseDerivedMembershipSql,
-} from "~/server/domains/expense/repo/expense-derived-read";
-import {
-  effectiveExpenseProjectSql,
-  effectiveExpenseTradeSql,
-} from "~/server/domains/expense/repo/expense-inheritance";
+
+import { isCoveredByAncestorEstimate } from "./budget";
+import { loadStoredProjectRollups } from "./subtree";
 
 /** `stalled_project`'s no-activity window. */
 const STALE_ACTIVITY_DAYS = 30;

@@ -164,7 +164,7 @@ export const { definition, readSchemas } = defineEntityModel({
         description:
           "Merging a purchase re-points its expenses onto the surviving purchase, logged to the audit trail.",
         handler: {
-          module: "~/server/domains/purchase/repo/purchase",
+          module: "~/domains/purchase/server/repo/purchase",
           export: "purchaseMergeEdgeHandlers",
           member: "moveExpenses",
         },
@@ -369,7 +369,7 @@ export const { definition, readSchemas } = defineEntityModel({
         description:
           "The order association stays as the Email's accepted history with its Purchase link cleared, and its original-line Product bindings are removed; importing the same order again adds a new association beside it.",
         handler: {
-          module: "~/server/domains/purchase/repo/purchase",
+          module: "~/domains/purchase/server/repo/purchase",
           export: "purchaseDeleteEdgeHandlers",
           member: "detachSourceOrders",
         },
@@ -432,7 +432,7 @@ export const { definition, readSchemas } = defineEntityModel({
         description:
           "The absorbed purchase's images move onto the survivor, skipping any already filed there, and the source associations are soft-deleted.",
         handler: {
-          module: "~/server/domains/purchase/repo/purchase",
+          module: "~/domains/purchase/server/repo/purchase",
           export: "purchaseMergeEdgeHandlers",
           member: "foldImages",
         },
@@ -459,7 +459,7 @@ export const { definition, readSchemas } = defineEntityModel({
         description:
           "Deleting a purchase removes its settlement allocations — and, for a transaction that was split across this purchase and others, the sibling slices too, because a partial allocation set is not a legal state: a transaction has either none, or a set summing to its amount. Those transactions revert to unlinked evidence on their accounts; no amount changes. For the ordinary single-allocation transaction this is exactly equivalent to detaching it.",
         handler: {
-          module: "~/server/domains/purchase/repo/purchase",
+          module: "~/domains/purchase/server/repo/purchase",
           export: "purchaseDeleteEdgeHandlers",
           member: "removeWholeAllocationSets",
         },
@@ -470,7 +470,7 @@ export const { definition, readSchemas } = defineEntityModel({
         description:
           "The absorbed purchase's settlement allocations move onto the survivor. Where BOTH purchases held a slice of the SAME transaction the two slices are SUMMED into one row rather than one being skipped — unlike images and product links an allocation carries an amount, so dropping the duplicate would destroy evidence and break the transaction's sum-to-amount invariant. The source rows are soft-deleted.",
         handler: {
-          module: "~/server/domains/purchase/repo/purchase",
+          module: "~/domains/purchase/server/repo/purchase",
           export: "purchaseMergeEdgeHandlers",
           member: "foldAllocations",
         },
@@ -481,7 +481,7 @@ export const { definition, readSchemas } = defineEntityModel({
   names: { singular: "Purchase", plural: "Purchases" },
   route: {
     listColumns: {
-      module: "~/features/purchase/list-columns",
+      module: "~/domains/purchase/ui/list-columns",
       export: "purchaseListOverride",
     },
     basePath: "purchases",
@@ -2176,11 +2176,11 @@ export const { definition, readSchemas } = defineEntityModel({
   extensions: {
     ports: {
       reports: {
-        module: "~/server/domains/purchase/repo/report-bindings",
+        module: "~/domains/purchase/server/repo/report-bindings",
         export: "reportBindings",
       },
       repository: {
-        module: "~/server/domains/purchase/repo/purchase.repository",
+        module: "~/domains/purchase/server/repo/purchase.repository",
         export: "purchaseRepository",
       },
       search: "document",
@@ -2294,7 +2294,7 @@ export default defineEntity(
                 export: "purchaseProductOut",
               },
               adapter: {
-                module: "~/server/domains/purchase/repo/purchase-products",
+                module: "~/domains/purchase/server/repo/purchase-products",
                 export: "purchaseProductsRelationAdapter",
               },
               audiences: ["browser", "mcp"],
@@ -2319,7 +2319,7 @@ export default defineEntity(
               },
               adapter: {
                 module:
-                  "~/server/domains/purchase/repo/purchase-payment-accounts",
+                  "~/domains/purchase/server/repo/purchase-payment-accounts",
                 export: "purchasePaymentAccountsRelationAdapter",
               },
               audiences: ["browser", "mcp"],

@@ -16,7 +16,6 @@ import { TZDate } from "@date-fns/tz";
 import ICAL from "ical.js";
 import { z } from "zod";
 
-import { serializeCalendarComponent } from "~/domains/calendar/server/service/ics";
 import {
   HOUSEHOLD_TIMEZONE,
   householdDateTime,
@@ -40,6 +39,7 @@ import {
   type CalendarProjection,
   type TaskProjection,
 } from "../repo/caldav-types";
+import { serializeCalendarComponent } from "./ics";
 
 function invalid(message: string): never {
   throw new Error(`Invalid CalDAV event: ${message}`);

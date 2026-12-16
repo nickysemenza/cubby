@@ -3,12 +3,12 @@ import { entityGraphContract } from "~/contracts/entity-graph.contract";
 import { entityIntegrityContract } from "~/contracts/entity-integrity.contract";
 import { entityMutationContract } from "~/contracts/entity-mutation.contract";
 import { entityTimelineContract } from "~/contracts/entity-timeline.contract";
+import { readRecordTrace } from "~/domains/observability/server/repo/record-trace";
 import { generatedEntityRelationListCommandSchema } from "~/entity/generated/entity-relation-lists.gen";
 import {
   entityTimelineInputSchema,
   getEntityTimelineOutputSchema,
 } from "~/entity/generated/entity-timelines.gen";
-import { readRecordTrace } from "~/server/domains/observability/repo/record-trace";
 import {
   entityBrowserMutationCommandSchema,
   entityBrowserMutationResultSchema,

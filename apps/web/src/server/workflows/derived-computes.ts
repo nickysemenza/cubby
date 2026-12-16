@@ -10,30 +10,30 @@ import {
 } from "@cubby/schemas/search";
 import { sql } from "drizzle-orm";
 
-import { projectDerivedComputes } from "~/domains/project/server/repo/derived";
-import { shipmentDerivedComputes } from "~/domains/shipment/server/repo/event-summary";
-import { USDAClient } from "~/server/clients/usda";
-import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
-import { notDeleted } from "~/server/db/helpers/predicates";
-import { uuidArrayParam } from "~/server/db/helpers/query";
-import { expenseDerivedComputes } from "~/server/domains/expense/repo/derived";
-import { inventoryDerivedComputes } from "~/server/domains/inventory/repo/derived";
-import { locationDerivedComputes } from "~/server/domains/location/repo/derived";
+import { expenseDerivedComputes } from "~/domains/expense/server/repo/derived";
+import { inventoryDerivedComputes } from "~/domains/inventory/server/repo/derived";
+import { locationDerivedComputes } from "~/domains/location/server/repo/derived";
 import {
   MEAL_RECIPE_DECISION_TOTALS_COMPUTE,
   commitMealRecipeDecisionTotals,
   enumerateStaleMealRecipeDecisionTotals,
   prepareMealRecipeDecisionTotals,
-} from "~/server/domains/meal/repo/decision-totals";
-import { productDerivedComputes } from "~/server/domains/product/repo/derived";
+} from "~/domains/meal/server/repo/decision-totals";
+import { productDerivedComputes } from "~/domains/product/server/repo/derived";
 import {
   computeProductReadFacts,
   productFoodCompute,
-} from "~/server/domains/product/repo/read-facts";
-import { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
-import { commitRecipeTotals } from "~/server/domains/recipe/repo/totals";
-import { requestUsdaRelease } from "~/server/domains/usda-release/service/client";
+} from "~/domains/product/server/repo/read-facts";
+import { projectDerivedComputes } from "~/domains/project/server/repo/derived";
+import { RecipeCostingService } from "~/domains/recipe/server/repo/recipe-costing";
+import { commitRecipeTotals } from "~/domains/recipe/server/repo/totals";
+import { shipmentDerivedComputes } from "~/domains/shipment/server/repo/event-summary";
+import { requestUsdaRelease } from "~/domains/usda-release/server/service/client";
+import { USDAClient } from "~/server/clients/usda";
+import type { Database } from "~/server/db";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { qualityDerivedComputes } from "~/server/generic/data-quality/repo/derived";
 import {
   type DerivedAdapter,

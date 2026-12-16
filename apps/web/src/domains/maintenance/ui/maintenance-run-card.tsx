@@ -8,9 +8,9 @@ import { cn } from "cn";
 import pluralize from "pluralize";
 import type { ReactNode } from "react";
 
+import { runPollInterval } from "~/domains/run/ui/run-polling";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
-import { runPollInterval } from "~/features/run/run-polling";
 import { maintenance } from "~/integrations/tanstack-query/generated/domains/maintenance.gen";
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";

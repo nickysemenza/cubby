@@ -717,11 +717,11 @@ const { definition, readSchemas } = defineEntityModel({
   extensions: {
     ports: {
       reports: {
-        module: "~/server/domains/image-job/repo/report-bindings",
+        module: "~/domains/image-job/server/repo/report-bindings",
         export: "reportBindings",
       },
       repository: {
-        module: "~/server/domains/image-job/repo",
+        module: "~/domains/image-job/server/repo",
         export: "imageJobRepository",
       },
     },

@@ -7,16 +7,6 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { cn } from "cn";
 import type { CSSProperties } from "react";
 
-import {
-  calendarEventClass,
-  calendarEventLabel,
-  calendarEventStyle,
-  calendarEventTitle,
-} from "~/domains/calendar/ui/calendar-event-style";
-import {
-  type CalendarMoneyTone,
-  calendarItemPresentation,
-} from "~/domains/calendar/ui/calendar-kind-registry";
 import { EntityCover } from "~/entity/components/entity-cover";
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
@@ -25,6 +15,17 @@ import { formatCalendarDay } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
 import { useHouseholdToday } from "~/lib/use-household-today";
 import { NotStartedIcon } from "~/ui/icons/not-started.gen";
+
+import {
+  calendarEventClass,
+  calendarEventLabel,
+  calendarEventStyle,
+  calendarEventTitle,
+} from "./calendar-event-style";
+import {
+  type CalendarMoneyTone,
+  calendarItemPresentation,
+} from "./calendar-kind-registry";
 
 type CalendarItemPresentationVariant = "card" | "row" | "line" | "brief";
 

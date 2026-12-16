@@ -4,7 +4,7 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it } from "vite-plus/test";
 
-import { locationReadFixture } from "~/features/location/location-read.fixtures";
+import { locationReadFixture } from "~/domains/location/ui/location-read.fixtures";
 import { location } from "~/integrations/tanstack-query/generated/domains/location.gen";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 

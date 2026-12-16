@@ -12,17 +12,16 @@ import { migrate } from "drizzle-orm/durable-sqlite/migrator";
 import { createDAVClient } from "tsdav";
 import { describe, expect, it } from "vite-plus/test";
 
+import { renderCalDavResources } from "../service/caldav-ics";
 import {
   defaultCalDavIdentity,
   type CalDavResource,
   type TaskProjection,
-} from "~/domains/calendar/server/repo/caldav-types";
-import migration from "~/domains/calendar/server/repo/migrations/20260907210455_bright_tyger_tiger/migration.sql?raw";
-import resetMigration from "~/domains/calendar/server/repo/migrations/20260908023453_watery_tomas/migration.sql?raw";
-import receiptMigration from "~/domains/calendar/server/repo/migrations/20261107171347_flashy_lester/migration.sql?raw";
-import { CalendarSqlStore } from "~/domains/calendar/server/repo/sql-store";
-
-import { renderCalDavResources } from "../service/caldav-ics";
+} from "./caldav-types";
+import migration from "./migrations/20260907210455_bright_tyger_tiger/migration.sql?raw";
+import resetMigration from "./migrations/20260908023453_watery_tomas/migration.sql?raw";
+import receiptMigration from "./migrations/20261107171347_flashy_lester/migration.sql?raw";
+import { CalendarSqlStore } from "./sql-store";
 
 const ORIGIN = "https://calendar-test.example";
 const OWNER = userId.parse("calendar-test-user");

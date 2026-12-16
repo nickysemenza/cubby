@@ -860,7 +860,7 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
         const rawOutput = isSessionWrite
           ? await (async () => {
               const { recordSessionOperation } =
-                await import("~/server/domains/run/repo/session-operation");
+                await import("~/domains/run/server/repo/session-operation");
               const operationId = z
                 .string()
                 .trim()

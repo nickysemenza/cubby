@@ -3,10 +3,11 @@ import { test } from "vite-plus/test";
 
 import { targetPath, violation } from "./rules/domain-layers.ts";
 
+const D = "apps/web/src/domains";
 const S = "apps/web/src/server";
 
 test("Worker WASM capabilities stay behind the server interface", () => {
-  const client = "apps/web/src/features/recipe/view.tsx";
+  const client = "apps/web/src/domains/recipe/ui/view.tsx";
   for (const source of [
     "@cubby/recipebridge/media",
     "@cubby/recipebridge/html",
@@ -14,7 +15,7 @@ test("Worker WASM capabilities stay behind the server interface", () => {
     "~/server/wasm-media",
     "~/server/wasm-html",
     "#web/src/server/wasm.ts",
-    "../../server/wasm",
+    "../../../server/wasm",
   ]) {
     const target = targetPath(client, source);
     assert.ok(target);
@@ -30,32 +31,32 @@ test("Worker WASM capabilities stay behind the server interface", () => {
 test("server roles import only the same or a lower layer", () => {
   assert.equal(
     violation(
-      `${S}/domains/product/repo/crud.ts`,
-      `${S}/domains/product/service/product.service.ts`,
+      `${D}/product/server/repo/crud.ts`,
+      `${D}/product/server/service/product.service.ts`,
       false,
     ),
     "upward",
   );
   assert.equal(
     violation(
-      `${S}/domains/product/service.ts`,
-      `${S}/domains/recipe/operations.server.ts`,
+      `${D}/product/server/service.ts`,
+      `${D}/recipe/server/operations.server.ts`,
       false,
     ),
     "upward",
   );
   assert.equal(
     violation(
-      `${S}/domains/product/operations.server.ts`,
-      `${S}/domains/recipe/repo.ts`,
+      `${D}/product/server/operations.server.ts`,
+      `${D}/recipe/server/repo.ts`,
       false,
     ),
     undefined,
   );
   assert.equal(
     violation(
-      `${S}/domains/wish/repo.ts`,
-      `${S}/domains/product/repo/crud.ts`,
+      `${D}/wish/server/repo.ts`,
+      `${D}/product/server/repo/crud.ts`,
       false,
     ),
     undefined,
@@ -63,8 +64,8 @@ test("server roles import only the same or a lower layer", () => {
   // `product-category` must never be read as `product`'s role folder.
   assert.equal(
     violation(
-      `${S}/domains/product-category/repo.ts`,
-      `${S}/domains/product/repo/crud.ts`,
+      `${D}/product-category/server/repo.ts`,
+      `${D}/product/server/repo/crud.ts`,
       false,
     ),
     undefined,
@@ -73,12 +74,12 @@ test("server roles import only the same or a lower layer", () => {
 
 test("repo stays off ai/ and services stay off the schema and helpers", () => {
   assert.equal(
-    violation(`${S}/domains/image/repo/image.ts`, `${S}/ai/gateway`, false),
+    violation(`${D}/image/server/repo/image.ts`, `${S}/ai/gateway`, false),
     "repoAi",
   );
   assert.equal(
     violation(
-      `${S}/domains/image/repo/image.ts`,
+      `${D}/image/server/repo/image.ts`,
       `${S}/http/request-context`,
       false,
     ),
@@ -86,7 +87,7 @@ test("repo stays off ai/ and services stay off the schema and helpers", () => {
   );
   assert.equal(
     violation(
-      `${S}/domains/image/repo/image.ts`,
+      `${D}/image/server/repo/image.ts`,
       `${S}/http/request-context`,
       true,
     ),
@@ -94,7 +95,7 @@ test("repo stays off ai/ and services stay off the schema and helpers", () => {
   );
   assert.equal(
     violation(
-      `${S}/domains/image/service/image-storage.service.ts`,
+      `${D}/image/server/service/image-storage.service.ts`,
       `${S}/db/schema`,
       true,
     ),
@@ -102,7 +103,7 @@ test("repo stays off ai/ and services stay off the schema and helpers", () => {
   );
   assert.equal(
     violation(
-      `${S}/domains/image/service/image-storage.service.ts`,
+      `${D}/image/server/service/image-storage.service.ts`,
       `${S}/db/helpers`,
       false,
     ),
@@ -110,7 +111,7 @@ test("repo stays off ai/ and services stay off the schema and helpers", () => {
   );
   assert.equal(
     violation(
-      `${S}/domains/image/service/image-storage.service.ts`,
+      `${D}/image/server/service/image-storage.service.ts`,
       `${S}/db`,
       false,
     ),
@@ -118,7 +119,7 @@ test("repo stays off ai/ and services stay off the schema and helpers", () => {
   );
   assert.equal(
     violation(
-      `${S}/domains/run/service/execution-context.ts`,
+      `${D}/run/server/service/execution-context.ts`,
       `${S}/db/auth.schema`,
       true,
     ),
@@ -126,7 +127,7 @@ test("repo stays off ai/ and services stay off the schema and helpers", () => {
   );
   assert.equal(
     violation(
-      `${S}/domains/image/service/image-storage.service.ts`,
+      `${D}/image/server/service/image-storage.service.ts`,
       `${S}/db`,
       true,
     ),
@@ -134,7 +135,7 @@ test("repo stays off ai/ and services stay off the schema and helpers", () => {
   );
   assert.equal(
     violation(
-      `${S}/domains/recipe/service/recipe.service.ts`,
+      `${D}/recipe/server/service/recipe.service.ts`,
       `${S}/db/freshness/client`,
       false,
     ),
@@ -142,7 +143,7 @@ test("repo stays off ai/ and services stay off the schema and helpers", () => {
   );
   assert.equal(
     violation(
-      `${S}/domains/product/repo/merge.ts`,
+      `${D}/product/server/repo/merge.ts`,
       `${S}/ai/repo/ai-usage`,
       false,
     ),
@@ -150,7 +151,7 @@ test("repo stays off ai/ and services stay off the schema and helpers", () => {
   );
   assert.equal(
     violation(
-      `${S}/domains/run/repo/ai-work-state.ts`,
+      `${D}/run/server/repo/ai-work-state.ts`,
       `${S}/ai/evaluation/repo/ai-evaluation`,
       false,
     ),
@@ -169,7 +170,7 @@ test("ai/repo ranks as repo and ai/policy stays free of model code", () => {
   );
   assert.equal(
     violation(
-      `${S}/domains/product/repo/product-variant-evidence.ts`,
+      `${D}/product/server/repo/product-variant-evidence.ts`,
       `${S}/ai/policy/refresh-manifest`,
       false,
     ),
@@ -197,7 +198,7 @@ test("platform and generic code never reach a domain's service or operations", (
   assert.equal(
     violation(
       `${S}/entity-kernel/actions.ts`,
-      `${S}/domains/product/service/product.service`,
+      `${D}/product/server/service/product.service`,
       false,
     ),
     "platformUpward",
@@ -205,7 +206,7 @@ test("platform and generic code never reach a domain's service or operations", (
   assert.equal(
     violation(
       `${S}/generic/entity-timeline/index.ts`,
-      `${S}/domains/product/operations/product.server`,
+      `${D}/product/server/operations/product.server`,
       false,
     ),
     "platformUpward",
@@ -213,20 +214,20 @@ test("platform and generic code never reach a domain's service or operations", (
   assert.equal(
     violation(
       `${S}/generic/merge/operations/merge.server.ts`,
-      `${S}/domains/product/service/product.service`,
+      `${D}/product/server/service/product.service`,
       false,
     ),
     "platformUpward",
   );
   assert.equal(
-    violation(`${S}/mcp/tools.ts`, `${S}/domains/product/repo/crud`, false),
+    violation(`${S}/mcp/tools.ts`, `${D}/product/server/repo/crud`, false),
     undefined,
   );
   // Role-less files anywhere (including feature domains) rank as platform.
   assert.equal(
     violation(
-      `${S}/domains/purchase-import/gmail/server.ts`,
-      `${S}/domains/product/service/product.service`,
+      `${D}/purchase-import/server/gmail/server.ts`,
+      `${D}/product/server/service/product.service`,
       false,
     ),
     "platformUpward",
@@ -237,7 +238,7 @@ test("http, mcp, worker, and workflows import like operations and stay importabl
   assert.equal(
     violation(
       `${S}/worker/http.ts`,
-      `${S}/domains/calendar/service/feed`,
+      `${D}/calendar/server/service/feed`,
       false,
     ),
     undefined,
@@ -245,7 +246,7 @@ test("http, mcp, worker, and workflows import like operations and stay importabl
   assert.equal(
     violation(
       `${S}/http/request-services.ts`,
-      `${S}/domains/recipe/service/recipe-costing.service`,
+      `${D}/recipe/server/service/recipe-costing.service`,
       false,
     ),
     undefined,
@@ -253,14 +254,14 @@ test("http, mcp, worker, and workflows import like operations and stay importabl
   assert.equal(
     violation(
       `${S}/workflows/ai-refresh.ts`,
-      `${S}/domains/run/service/ai-refresh`,
+      `${D}/run/server/service/ai-refresh`,
       false,
     ),
     undefined,
   );
   assert.equal(
     violation(
-      `${S}/domains/run/repo/run.ts`,
+      `${D}/run/server/repo/run.ts`,
       `${S}/workflows/runs/execution`,
       false,
     ),
@@ -280,7 +281,7 @@ test("client boundaries and type-only imports", () => {
   assert.equal(
     violation(
       "apps/web/src/entity/entities.tsx",
-      "apps/web/src/features/product/slots",
+      "apps/web/src/domains/product/ui/slots",
       false,
     ),
     "entityUpward",
@@ -288,14 +289,14 @@ test("client boundaries and type-only imports", () => {
   assert.equal(
     violation(
       "apps/web/src/entity/entities.tsx",
-      "apps/web/src/features/product/slots",
+      "apps/web/src/domains/product/ui/slots",
       true,
     ),
     undefined,
   );
   assert.equal(
     violation(
-      "apps/web/src/features/product/slots.tsx",
+      "apps/web/src/domains/product/ui/slots.tsx",
       "apps/web/src/entity/entities",
       false,
     ),
@@ -305,18 +306,18 @@ test("client boundaries and type-only imports", () => {
 
 test("specifiers resolve against the alias and the importer", () => {
   assert.equal(
-    targetPath(`${S}/domains/wish/repo.ts`, "~/server/db/helpers"),
+    targetPath(`${D}/wish/server/repo.ts`, "~/server/db/helpers"),
     `${S}/db/helpers`,
   );
   assert.equal(
-    targetPath(`${S}/domains/wish/repo.ts`, "../product/repo/crud"),
-    `${S}/domains/product/repo/crud`,
+    targetPath(`${D}/wish/server/repo.ts`, "../../product/server/repo/crud"),
+    `${D}/product/server/repo/crud`,
   );
-  assert.equal(targetPath(`${S}/domains/wish/repo.ts`, "zod"), undefined);
+  assert.equal(targetPath(`${D}/wish/server/repo.ts`, "zod"), undefined);
 });
 
 test("services consume the nominal handle, not storage table or query capabilities", () => {
-  const service = `${S}/domains/image/service/image-storage.service.ts`;
+  const service = `${D}/image/server/service/image-storage.service.ts`;
   for (const target of [
     "generated/identity-storage-tables.gen",
     "db/external-identifier-tables",
@@ -331,7 +332,7 @@ test("services consume the nominal handle, not storage table or query capabiliti
 test("shared UI imports no entity, feature or query code", () => {
   for (const to of [
     "apps/web/src/entity/fields/field-resolution.tsx",
-    "apps/web/src/features/product/detail.tsx",
+    "apps/web/src/domains/product/ui/detail.tsx",
     "apps/web/src/integrations/tanstack-query/cache-tags.ts",
   ])
     assert.equal(

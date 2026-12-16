@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { PURCHASE_AGENT_OAUTH_COOKIE } from "~/domains/run/server/repo/agent-auth";
 import { createDatabase } from "~/server/db/database-runtime";
-import { PURCHASE_AGENT_OAUTH_COOKIE } from "~/server/domains/run/repo/agent-auth";
 
 import {
   type CallbackDependencies,

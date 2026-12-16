@@ -9,10 +9,6 @@ import { MEAL_TYPE_LABELS } from "@cubby/schemas/meal-classification";
 import { cn } from "cn";
 import { Fragment, type ReactNode } from "react";
 
-import { CalendarDayList } from "~/domains/calendar/ui/calendar-day-list";
-import { calendarEventLabel } from "~/domains/calendar/ui/calendar-event-style";
-import { CalendarItemPresentation } from "~/domains/calendar/ui/calendar-item-row";
-import { calendarRangeLabel } from "~/domains/calendar/ui/calendar-range-bar";
 import { formatCalendarDay } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
@@ -24,6 +20,11 @@ import {
   DisclosureTrigger,
 } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
+
+import { CalendarDayList } from "./calendar-day-list";
+import { calendarEventLabel } from "./calendar-event-style";
+import { CalendarItemPresentation } from "./calendar-item-row";
+import { calendarRangeLabel } from "./calendar-range-bar";
 
 /** Days carry items; empty days collapse into a single line between them. */
 type AgendaGroup<T extends CalendarItem> = { day: string; items: T[] };

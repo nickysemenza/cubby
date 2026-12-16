@@ -7,15 +7,15 @@ import { insertSettlementTransaction } from "tooling/test/settlement-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
-import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers/core";
-import { financialTransaction, ingredient } from "~/server/db/schema";
-import { updateBankTransactionsWhere } from "~/server/domains/financial-transaction/repo/bank.fixtures";
+import { updateBankTransactionsWhere } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import {
   readPurchaseById,
   purchaseScaffold,
   updatePurchase,
-} from "~/server/domains/purchase/repo/purchase";
+} from "~/domains/purchase/server/repo/purchase";
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { getDb } from "~/server/db/helpers/core";
+import { financialTransaction, ingredient } from "~/server/db/schema";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";

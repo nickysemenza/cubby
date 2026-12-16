@@ -32,6 +32,11 @@ import {
   type TaskProjection,
 } from "~/domains/calendar/server/repo/caldav-types";
 import { UID_DOMAIN } from "~/domains/calendar/server/repo/contracts";
+import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
+import {
+  mealRecipeFields,
+  rollupMealTotals,
+} from "~/domains/meal/server/repo/helpers";
 import { taskSubtaskCounts } from "~/domains/task/server/repo/task-relations";
 import {
   householdDateTime,
@@ -63,11 +68,6 @@ import {
   project,
   task,
 } from "~/server/db/schema";
-import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
-import {
-  mealRecipeFields,
-  rollupMealTotals,
-} from "~/server/domains/meal/repo/helpers";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";

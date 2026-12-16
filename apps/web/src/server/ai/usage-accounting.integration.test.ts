@@ -27,6 +27,7 @@ import {
   vi,
 } from "vite-plus/test";
 
+import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { AiBudgetExhaustedError } from "~/server/ai/budget";
 import { gatewayEgressInput } from "~/server/ai/gateway-egress-contract";
 import {
@@ -46,7 +47,6 @@ import {
 import { getDb } from "~/server/db/helpers/core";
 import { answer } from "~/server/db/schema";
 import { aiUsage, run } from "~/server/db/schema";
-import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
   gatewayEgressEnv,

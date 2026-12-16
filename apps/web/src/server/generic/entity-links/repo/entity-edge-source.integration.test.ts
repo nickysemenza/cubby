@@ -4,6 +4,14 @@ import { createRepoEntity } from "tooling/factories/repo";
 import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { createOrReuseAttachedImage } from "~/domains/image/server/repo/image";
+import { mergeProducts } from "~/domains/product/server/repo/merge";
+import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
+import {
+  listSourceTransactionRecords,
+  resolveOccurrenceAccountForManualAcceptance,
+} from "~/domains/transaction-import/server/repo/source-transaction-record.fixtures";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -11,14 +19,6 @@ import {
   purchase,
   sourceTransactionRecord,
 } from "~/server/db/schema";
-import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
-import { createOrReuseAttachedImage } from "~/server/domains/image/repo/image";
-import { mergeProducts } from "~/server/domains/product/repo/merge";
-import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
-import {
-  listSourceTransactionRecords,
-  resolveOccurrenceAccountForManualAcceptance,
-} from "~/server/domains/transaction-import/repo/source-transaction-record.fixtures";
 import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
 import { previewEntityMerge } from "~/server/generic/merge/repo/merge-preview";
 import {

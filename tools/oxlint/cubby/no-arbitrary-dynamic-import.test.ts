@@ -32,7 +32,7 @@ function lintFile(file: string) {
 
 test("flags arbitrary dynamic imports in server domain modules (.ts and .tsx)", () => {
   const directory = mkdtempSync(
-    join(root, "apps/web/src/server/domains/product/repo/.lint-fixture-"),
+    join(root, "apps/web/src/domains/product/server/repo/.lint-fixture-"),
   );
   const tsFile = join(directory, "dynamic.ts");
   const tsxFile = join(directory, "dynamic-view.tsx");
@@ -116,7 +116,7 @@ test("allows dynamic imports in sanctioned http route entry seams", () => {
 
 test("flags lazy import.meta.glob outside sanctioned server loaders", () => {
   const directory = mkdtempSync(
-    join(root, "apps/web/src/server/domains/product/repo/.lint-fixture-"),
+    join(root, "apps/web/src/domains/product/server/repo/.lint-fixture-"),
   );
   const file = join(directory, "glob.ts");
   writeFileSync(

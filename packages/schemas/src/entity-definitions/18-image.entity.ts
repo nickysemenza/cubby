@@ -58,7 +58,7 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "The original image's durable processing attempts are removed before the original row.",
           handler: {
-            module: "~/server/domains/image/repo/image",
+            module: "~/domains/image/server/repo/image",
             export: "clearImageEdge",
             argument: "ImageProcessingJob.imageId",
           },
@@ -85,7 +85,7 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "Explicit Image deletion clears optional media only; extraction, bindings, checksum and captured fingerprint remain immutable.",
           handler: {
-            module: "~/server/domains/image/repo/image",
+            module: "~/domains/image/server/repo/image",
             export: "clearImageEdge",
             argument: "SourceOrderObservation.primaryDocumentImageId",
           },
@@ -112,7 +112,7 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "Explicit Image deletion clears optional media only; extraction, bindings, checksum and captured fingerprint remain immutable.",
           handler: {
-            module: "~/server/domains/image/repo/image",
+            module: "~/domains/image/server/repo/image",
             export: "clearImageEdge",
             argument: "SourceOrderObservation.screenshotImageId",
           },
@@ -136,7 +136,7 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "Every entity's association with the image — gallery photo, document, cookbook cover, or vendor logo — is removed along with the image; the subjects survive.",
           handler: {
-            module: "~/server/domains/image/repo/image",
+            module: "~/domains/image/server/repo/image",
             export: "clearImageEdge",
             argument: "EntityAttachment.imageId",
           },
@@ -160,7 +160,7 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "A photo-inventory worklist row cannot outlive its image: a target always names an entity, so the link is never cleared.",
           handler: {
-            module: "~/server/domains/image/repo/image",
+            module: "~/domains/image/server/repo/image",
             export: "clearImageEdge",
             argument: "PhotoRunImage.imageId",
           },
@@ -184,7 +184,7 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "Non-gallery derivative records are removed with their original image.",
           handler: {
-            module: "~/server/domains/image/repo/image",
+            module: "~/domains/image/server/repo/image",
             export: "clearImageEdge",
             argument: "ImageDerivative.imageId",
           },
@@ -212,7 +212,7 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "Prepared import evidence remains while its deleted primary document link is cleared.",
           handler: {
-            module: "~/server/domains/image/repo/image",
+            module: "~/domains/image/server/repo/image",
             export: "clearImageEdge",
             argument: "ImportPreparedOrder.primaryDocumentImageId",
           },
@@ -240,7 +240,7 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "Prepared import evidence remains while its deleted screenshot link is cleared.",
           handler: {
-            module: "~/server/domains/image/repo/image",
+            module: "~/domains/image/server/repo/image",
             export: "clearImageEdge",
             argument: "ImportPreparedOrder.screenshotImageId",
           },
@@ -267,7 +267,7 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "The normalized mail attachment remains while its optional stored image is cleared.",
           handler: {
-            module: "~/server/domains/image/repo/image",
+            module: "~/domains/image/server/repo/image",
             export: "clearImageEdge",
             argument: "OrderMailAttachment.imageId",
           },
@@ -290,7 +290,7 @@ export const { definition, readSchemas } = defineEntityModel(
           effect: "hard-delete",
           description: "A sighting cannot outlive the image it reports on.",
           handler: {
-            module: "~/server/domains/image/repo/image",
+            module: "~/domains/image/server/repo/image",
             export: "clearImageEdge",
             argument: "ImageSighting.imageId",
           },
@@ -316,7 +316,7 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "Removing a pinned image clears the root-local cover pin so automatic cover selection resumes.",
           handler: {
-            module: "~/server/domains/image/repo/image",
+            module: "~/domains/image/server/repo/image",
             export: "clearImageEdge",
             argument: "EntityImagePreference.coverImageId",
           },
@@ -343,7 +343,7 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "Removing an image drops any root-local display exclusions referencing it.",
           handler: {
-            module: "~/server/domains/image/repo/image",
+            module: "~/domains/image/server/repo/image",
             export: "clearImageEdge",
             argument: "EntityHiddenImage.imageId",
           },
@@ -367,7 +367,7 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "Removing an image drops its per-image subject associations.",
           handler: {
-            module: "~/server/domains/image/repo/image",
+            module: "~/domains/image/server/repo/image",
             export: "clearImageEdge",
             argument: "ImageSubject.imageId",
           },
@@ -378,7 +378,7 @@ export const { definition, readSchemas } = defineEntityModel(
     names: { singular: "Image", plural: "Images" },
     route: {
       listColumns: {
-        module: "~/features/image/list-columns",
+        module: "~/domains/image/ui/list-columns",
         export: "imageListOverride",
       },
       basePath: "images",
@@ -1462,11 +1462,11 @@ export const { definition, readSchemas } = defineEntityModel(
     extensions: {
       ports: {
         reports: {
-          module: "~/server/domains/image/repo/report-bindings",
+          module: "~/domains/image/server/repo/report-bindings",
           export: "reportBindings",
         },
         repository: {
-          module: "~/server/domains/image/repo/image.repository",
+          module: "~/domains/image/server/repo/image.repository",
           export: "imageRepository",
         },
       },

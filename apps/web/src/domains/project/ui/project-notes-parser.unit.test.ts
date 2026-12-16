@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { parseProjectNotes } from "~/domains/project/ui/project-notes-parser";
+import { parseProjectNotes } from "./project-notes-parser";
 
 describe("parseProjectNotes", () => {
   it("lifts labelled, priced decisions out and keeps ordinary quotes as prose", () => {

@@ -13,6 +13,10 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import {
+  loadProductsByPurchaseIds,
+  type ProductPill,
+} from "~/domains/purchase/server/repo/purchase-product-pills";
+import {
   shipmentDisplayName,
   shipmentPlaceholders,
 } from "~/domains/shipment/labels";
@@ -20,6 +24,7 @@ import { loadShipmentDeliveryStates } from "~/domains/shipment/server/repo/deliv
 import { editShipmentReferences } from "~/domains/shipment/server/repo/evidence";
 import { shipmentSearch } from "~/domains/shipment/server/repo/search-read-shipment";
 import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
+import { loadEmailsByShipmentIds } from "~/domains/shop/server/repo/shop-order-emails";
 import {
   shipmentRepositoryReadSchema,
   shipmentSchemaBindings,
@@ -38,11 +43,6 @@ import {
   shipmentItem,
   vendor,
 } from "~/server/db/schema";
-import {
-  loadProductsByPurchaseIds,
-  type ProductPill,
-} from "~/server/domains/purchase/repo/purchase-product-pills";
-import { loadEmailsByShipmentIds } from "~/server/domains/shop/repo/shop-order-emails";
 import {
   createEntityCrud,
   defineRepository,

@@ -1,0 +1,781 @@
+import type { ExpenseLineKind } from "@cubby/schemas/expense-line-kind";
+import { expenseFiltersSchema } from "@cubby/schemas/project";
+import { nullableWholeCentToMinor } from "@cubby/shared";
+import { eq, sql } from "drizzle-orm";
+import { createRepoEntity } from "tooling/factories/repo";
+import { withTestDb } from "tooling/test/test-setup";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  loadExpenseAnalysisPeriod,
+  loadExpenseFacetCounts,
+} from "~/domains/expense/server/repo/analyze";
+import {
+  expenseDerivedValueSql,
+  loadExpenseJointAllocations,
+  loadExpenseProjectAllocations,
+} from "~/domains/expense/server/repo/expense-derived-read";
+import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { expense } from "~/server/db/schema";
+import {
+  createProductIdentityFixture,
+  makeProductInput,
+} from "~/server/testing/repo.fixtures";
+
+import { loadExpenseSpendingAllocations } from "./expense-spending-allocation";
+
+const ctx = withTestDb("mcp");
+const line = (
+  name: string,
+  cost: number | null,
+  lineKind: ExpenseLineKind,
+  links: Pick<
+    typeof expense.$inferInsert,
+    "purchaseId" | "projectId" | "spendingCategoryId"
+  > &
+    Partial<
+      Pick<typeof expense.$inferInsert, "trade" | "costType" | "productId">
+    >,
+) =>
+  createPurchaseEventRecord(ctx.db, "expense", {
+    name,
+    cost: nullableWholeCentToMinor(cost),
+    lineKind,
+    date: "2026-09-20",
+    costType: "materials",
+    trade: "other",
+    future: false,
+    ...links,
+  });
+const fixture = async () => {
+  const projects = await Promise.all(
+    ["One", "Two"].map((part) =>
+      insertWithShortcode(ctx.db, "project", {
+        name: `Synthetic ${part} project`,
+      }),
+    ),
+  );
+  const categories = await Promise.all(
+    ["One", "Two"].map((part) =>
+      insertWithShortcode(ctx.db, "spendingCategory", {
+        name: `Synthetic ${part} category`,
+      }),
+    ),
+  );
+  const vendor = await insertWithShortcode(ctx.db, "vendor", {
+    name: "Synthetic allocation vendor",
+  });
+  const purchase = await createPurchaseEventRecord(ctx.db, "purchase", {
+    vendorId: vendor.id,
+    date: "2026-09-20",
+    defaultProjectId: projects[0]!.id,
+  });
+  return { projects, categories, purchase, vendor };
+};
+
+const productFixture = async (name: string) => {
+  const category = await createRepoEntity(ctx, "productCategory", {
+    name: `Synthetic ${name} category`,
+  });
+  const product = await createProductIdentityFixture(
+    ctx.db,
+    makeProductInput({
+      name: `Synthetic ${name} Product`,
+      categoryId: category.output.id,
+    }),
+    ctx.actor,
+  );
+  return { category, product };
+};
+
+describe("joint expense spending allocation", () => {
+  it("rounds once by stable principal IDs and groups a Project/category grid without fanout", async () => {
+    const { projects, categories, purchase } = await fixture();
+    const identities = await Promise.all([
+      productFixture("tool"),
+      productFixture("book"),
+    ]);
+    const principal = await Promise.all(
+      [0, 1, 2, 3].map((index) =>
+        line(`Synthetic item ${index}`, 1, "principal", {
+          purchaseId: purchase.id,
+          projectId: projects[Math.floor(index / 2)]!.id,
+          spendingCategoryId: categories[index % 2]!.id,
+          productId: identities[index % 2]!.product.entityId,
+        }),
+      ),
+    );
+    const fee = await line("Synthetic one-cent fee", 0.01, "fee", {
+      purchaseId: purchase.id,
+    });
+    const rows = await loadExpenseJointAllocations(ctx.db, [fee.id]);
+    expect(rows).toHaveLength(4);
+    const winner = [...principal].sort((a, b) => a.id.localeCompare(b.id))[0]!;
+    expect(
+      rows
+        .filter((row) => row.attributedCents === 1n)
+        .map((row) => row.principalExpenseId),
+    ).toEqual([winner.id]);
+    expect(
+      rows.reduce((sum, row) => sum + (row.attributedCents ?? 0n), 0n),
+    ).toBe(1n);
+    const projectRows = await loadExpenseProjectAllocations(ctx.db, [fee.id]);
+    for (const project of projects) {
+      expect(
+        projectRows.find((row) => row.projectId === project.id)
+          ?.attributedCents,
+      ).toBe(
+        rows
+          .filter((row) => row.projectId === project.id)
+          .reduce((sum, row) => sum + (row.attributedCents ?? 0n), 0n),
+      );
+    }
+    const scoped = await unwrapDb(ctx.db).execute<{ amount: number }>(
+      sql`SELECT ${expenseDerivedValueSql("cost", sql`${fee.id}::uuid`, {
+        projectIds: [winner.projectId!],
+        spendingCategoryIds: [winner.spendingCategoryId!],
+      })} AS amount`,
+    );
+    expect(scoped.rows[0]?.amount).toBe(0.01);
+    const where = eq(expense.purchaseId, purchase.id);
+    const grid = await loadExpenseAnalysisPeriod(
+      ctx.db,
+      where,
+      where,
+      "project",
+      "spendingCategory",
+    );
+    expect(grid.cells).toHaveLength(4);
+    expect(
+      new Set(grid.cells.map((cell) => `${cell.rowKey}:${cell.columnKey}`))
+        .size,
+    ).toBe(4);
+    expect(grid.cells.reduce((sum, cell) => sum + cell.net, 0)).toBeCloseTo(
+      4.01,
+    );
+    expect(grid.scope.net).toBeCloseTo(4.01);
+    const productGrid = await loadExpenseAnalysisPeriod(
+      ctx.db,
+      where,
+      where,
+      "productCategory",
+      "spendingCategory",
+    );
+    expect(productGrid.cells).toHaveLength(2);
+    expect(
+      productGrid.cells
+        .map((cell) => cell.columnKey)
+        .sort((a, b) => String(a).localeCompare(String(b))),
+    ).toEqual(categories.map((category) => category.shortcode).sort());
+    expect(
+      productGrid.cells.reduce(
+        (sum, cell) => sum + Math.round(cell.net * 100),
+        0,
+      ),
+    ).toBe(401);
+    expect(
+      rows.every(
+        (row) =>
+          row.productCategoryId !== null &&
+          row.productCategoryRemainder === null,
+      ),
+    ).toBe(true);
+
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "expense",
+      {
+        projectId: projects[1]!.id,
+        spendingCategoryId: categories[1]!.id,
+      },
+      eq(expense.id, winner.id),
+    );
+    const changed = await loadExpenseJointAllocations(ctx.db, [fee.id]);
+    expect(
+      changed
+        .filter((row) => row.attributedCents === 1n)
+        .map((row) => row.principalExpenseId),
+    ).toEqual([winner.id]);
+    expect(
+      changed.find((row) => row.principalExpenseId === winner.id),
+    ).toMatchObject({
+      projectId: projects[1]!.id,
+      spendingCategoryId: categories[1]!.id,
+    });
+  });
+
+  it("keeps unknown refund adjustments uncategorized while ordinary discounts conserve signed cents", async () => {
+    const { projects, categories, purchase, vendor } = await fixture();
+    const identity = await productFixture("refund");
+    await line("Synthetic retained item", 10, "principal", {
+      productId: identity.product.entityId,
+      purchaseId: purchase.id,
+      projectId: projects[0]!.id,
+      spendingCategoryId: categories[0]!.id,
+    });
+    await line("Synthetic refund item", -5, "principal", {
+      purchaseId: purchase.id,
+      projectId: projects[1]!.id,
+      spendingCategoryId: categories[1]!.id,
+    });
+    const tax = await line("Synthetic refund tax", -0.03, "tax", {
+      purchaseId: purchase.id,
+    });
+    const discount = await line(
+      "Synthetic basket discount",
+      -0.01,
+      "discount",
+      { purchaseId: purchase.id },
+    );
+    const map = await loadExpenseSpendingAllocations(ctx.db, [
+      tax.id,
+      discount.id,
+    ]);
+    expect(map.get(tax.id)).toEqual([
+      expect.objectContaining({
+        spendingCategoryId: null,
+        amount: -0.03,
+        basis: "positive",
+        incomplete: true,
+      }),
+    ]);
+    expect(map.get(discount.id)).toEqual([
+      expect.objectContaining({
+        spendingCategoryId: categories[0]!.id,
+        amount: -0.01,
+        incomplete: false,
+      }),
+    ]);
+    const joint = await loadExpenseJointAllocations(ctx.db, [
+      tax.id,
+      discount.id,
+    ]);
+    expect(joint.find((row) => row.expenseId === tax.id)).toMatchObject({
+      productCategoryId: null,
+      productCategoryRemainder: "unknown_refund",
+      attributedCents: -3n,
+    });
+    expect(joint.find((row) => row.expenseId === discount.id)).toMatchObject({
+      productCategoryId: identity.category.entityId,
+      productCategoryRemainder: null,
+      attributedCents: -1n,
+    });
+    const refundPurchase = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-09-20",
+    });
+    for (const [index, cost] of [-1, -2].entries())
+      await line(`Synthetic refund-only item ${index}`, cost, "principal", {
+        purchaseId: refundPurchase.id,
+        projectId: projects[index]!.id,
+        spendingCategoryId: categories[index]!.id,
+      });
+    const refundFee = await line("Synthetic refund-only fee", -0.05, "fee", {
+      purchaseId: refundPurchase.id,
+    });
+    const refundRows = (
+      await loadExpenseSpendingAllocations(ctx.db, [refundFee.id])
+    ).get(refundFee.id)!;
+    expect(
+      refundRows.map((row) => row.amount).sort((a, b) => (a ?? 0) - (b ?? 0)),
+    ).toEqual([-0.03, -0.02]);
+    expect(
+      refundRows.every((row) => row.basis === "refund" && !row.incomplete),
+    ).toBe(true);
+  });
+
+  it("retains unknown, zero, unpriced and standalone shares without inventing a denominator", async () => {
+    const { projects, categories, purchase } = await fixture();
+    await line("Synthetic zero item", 0, "principal", {
+      purchaseId: purchase.id,
+      spendingCategoryId: categories[0]!.id,
+    });
+    const identity = await productFixture("unpriced");
+    const unpriced = await line("Synthetic unpriced item", null, "principal", {
+      productId: identity.product.entityId,
+      purchaseId: purchase.id,
+    });
+    const fee = await line("Synthetic unweighted fee", 0.07, "fee", {
+      purchaseId: purchase.id,
+    });
+    const standalone = await line(
+      "Synthetic standalone credit",
+      -0.02,
+      "principal",
+      { projectId: projects[1]!.id },
+    );
+    const rows = await loadExpenseJointAllocations(ctx.db, [
+      fee.id,
+      standalone.id,
+      unpriced.id,
+    ]);
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          expenseId: fee.id,
+          principalExpenseId: null,
+          productCategoryId: null,
+          productCategoryRemainder: "unknown_allocation",
+          sourceCents: 7n,
+          attributedCents: 7n,
+          projectId: projects[0]!.id,
+          spendingCategoryId: null,
+          basis: "default",
+          incomplete: true,
+        }),
+        expect.objectContaining({
+          expenseId: standalone.id,
+          principalExpenseId: standalone.id,
+          attributedCents: -2n,
+          projectId: projects[1]!.id,
+          spendingCategoryId: null,
+        }),
+        expect.objectContaining({
+          expenseId: unpriced.id,
+          productCategoryId: identity.category.entityId,
+          productCategoryRemainder: null,
+          principalExpenseId: unpriced.id,
+          attributedCents: null,
+          incomplete: true,
+        }),
+      ]),
+    );
+    expect(rows).toHaveLength(3);
+    const where = eq(expense.id, unpriced.id);
+    const unpricedGrid = await loadExpenseAnalysisPeriod(
+      ctx.db,
+      where,
+      where,
+      "productCategory",
+      null,
+    );
+    expect(unpricedGrid.rows).toMatchObject([
+      { key: identity.category.output.id, net: 0, unpricedCount: 1 },
+    ]);
+    expect(unpricedGrid.scope.unpricedCount).toBe(1);
+
+    expect(
+      rows.reduce((sum, row) => sum + (row.attributedCents ?? 0n), 0n),
+    ).toBe(5n);
+    const map = await loadExpenseSpendingAllocations(ctx.db, [
+      fee.id,
+      standalone.id,
+      unpriced.id,
+    ]);
+    expect(map.get(unpriced.id)).toEqual([
+      expect.objectContaining({ amount: null, incomplete: true }),
+    ]);
+    expect(await loadExpenseJointAllocations(ctx.db, [])).toEqual([]);
+    expect((await loadExpenseSpendingAllocations(ctx.db, [])).size).toBe(0);
+
+    const pricedIdentity = await productFixture("priced");
+    const priced = await line("Synthetic priced item", 100, "principal", {
+      purchaseId: purchase.id,
+      productId: pricedIdentity.product.entityId,
+      projectId: projects[1]!.id,
+      spendingCategoryId: categories[1]!.id,
+    });
+    const tax = await line("Synthetic mixed unpriced tax", 8, "tax", {
+      purchaseId: purchase.id,
+    });
+    const mixed = await loadExpenseJointAllocations(ctx.db, [
+      priced.id,
+      unpriced.id,
+      fee.id,
+      tax.id,
+    ]);
+    expect(mixed.find((row) => row.expenseId === tax.id)).toMatchObject({
+      principalExpenseId: priced.id,
+      productCategoryId: null,
+      productCategoryRemainder: "unknown_allocation",
+      attributedCents: 800n,
+      projectId: projects[1]!.id,
+      spendingCategoryId: categories[1]!.id,
+      trade: "other",
+      costType: "materials",
+      basis: "positive",
+    });
+    expect(
+      mixed.reduce((sum, row) => sum + (row.attributedCents ?? 0n), 0n),
+    ).toBe(10807n);
+    const mixedWhere = eq(expense.purchaseId, purchase.id);
+    const mixedGrid = await loadExpenseAnalysisPeriod(
+      ctx.db,
+      mixedWhere,
+      mixedWhere,
+      "productCategory",
+      null,
+    );
+    expect(mixedGrid.rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: pricedIdentity.category.output.id,
+          net: 100,
+        }),
+        expect.objectContaining({
+          key: identity.category.output.id,
+          net: 0,
+          unpricedCount: 1,
+        }),
+        expect.objectContaining({ key: "__unknown_allocation__", net: 8.07 }),
+      ]),
+    );
+    expect(mixedGrid.scope.net).toBe(108.07);
+  });
+  it("gives adjustments on an order with no item line the order's own non-statement category", async () => {
+    const { categories, vendor } = await fixture();
+    const order = (spendingCategoryOrigin: "manual" | "source") =>
+      createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        date: "2026-09-20",
+        spendingCategoryId: categories[0]!.id,
+        spendingCategoryOrigin,
+      });
+    const chosen = await order("manual");
+    const statement = await order("source");
+    const refund = await line(
+      "Synthetic refund-only credit",
+      -5,
+      "other_adjustment",
+      {
+        purchaseId: chosen.id,
+      },
+    );
+    const shipping = await line("Synthetic return shipping", 1.25, "shipping", {
+      purchaseId: chosen.id,
+    });
+    const sourced = await line(
+      "Synthetic sourced credit",
+      -3,
+      "other_adjustment",
+      {
+        purchaseId: statement.id,
+      },
+    );
+    const map = await loadExpenseSpendingAllocations(ctx.db, [
+      refund.id,
+      shipping.id,
+      sourced.id,
+    ]);
+    for (const [id, amount] of [
+      [refund.id, -5],
+      [shipping.id, 1.25],
+    ] as const)
+      expect(map.get(id)).toEqual([
+        expect.objectContaining({
+          spendingCategoryId: categories[0]!.id,
+          amount,
+          basis: "default",
+          incomplete: false,
+        }),
+      ]);
+    const unresolved = await order("manual");
+    await line("Synthetic unresolved line", 2, "unclassified", {
+      purchaseId: unresolved.id,
+    });
+    const unresolvedFee = await line(
+      "Synthetic unresolved-order fee",
+      0.5,
+      "fee",
+      {
+        purchaseId: unresolved.id,
+      },
+    );
+    // The order's category applies, but an unresolved role keeps it incomplete.
+    expect(
+      (await loadExpenseSpendingAllocations(ctx.db, [unresolvedFee.id])).get(
+        unresolvedFee.id,
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        spendingCategoryId: categories[0]!.id,
+        basis: "default",
+        incomplete: true,
+      }),
+    ]);
+
+    const identity = await productFixture("unresolved role");
+    const principal = await line(
+      "Synthetic known item beside unresolved role",
+      100,
+      "principal",
+      {
+        purchaseId: unresolved.id,
+        productId: identity.product.entityId,
+        spendingCategoryId: categories[0]!.id,
+      },
+    );
+    const roleShares = await loadExpenseJointAllocations(ctx.db, [
+      unresolvedFee.id,
+    ]);
+    expect(roleShares).toMatchObject([
+      {
+        principalExpenseId: principal.id,
+        productCategoryId: null,
+        productCategoryRemainder: "unknown_allocation",
+        attributedCents: 50n,
+        spendingCategoryId: categories[0]!.id,
+        basis: "positive",
+      },
+    ]);
+    const roleWhere = eq(expense.purchaseId, unresolved.id);
+    const roleGrid = await loadExpenseAnalysisPeriod(
+      ctx.db,
+      roleWhere,
+      roleWhere,
+      "productCategory",
+      null,
+    );
+    expect(roleGrid.rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ key: identity.category.output.id, net: 100 }),
+        expect.objectContaining({ key: "__unknown_allocation__", net: 0.5 }),
+        expect.objectContaining({ key: "__unclassified__", net: 2 }),
+      ]),
+    );
+    expect(roleGrid.scope.net).toBe(102.5);
+    // A statement-sourced Purchase category is evidence, never an input.
+    expect(map.get(sourced.id)).toEqual([
+      expect.objectContaining({
+        spendingCategoryId: null,
+        amount: -3,
+        basis: "default",
+        incomplete: true,
+      }),
+    ]);
+  });
+
+  it("carries each principal's trade and cost type onto adjustment shares", async () => {
+    const { projects, purchase } = await fixture();
+    await line("Synthetic wire", 1, "principal", {
+      purchaseId: purchase.id,
+      projectId: projects[0]!.id,
+      trade: "electrical",
+      costType: "materials",
+    });
+    await line("Synthetic saw", 3, "principal", {
+      purchaseId: purchase.id,
+      projectId: projects[0]!.id,
+      trade: "plumbing",
+      costType: "tools",
+    });
+    const tax = await line("Synthetic tax", 0.04, "tax", {
+      purchaseId: purchase.id,
+      trade: null,
+      costType: "services",
+    });
+    // A trade typed onto the adjustment keeps the whole charge, at its own
+    // cost type, while its Project and category shares still split.
+    const delivery = await line("Synthetic delivery", 0.08, "shipping", {
+      purchaseId: purchase.id,
+      trade: "logistics",
+      costType: "services",
+    });
+    const rows = await loadExpenseJointAllocations(ctx.db, [
+      tax.id,
+      delivery.id,
+    ]);
+    const shares = (id: string) =>
+      rows
+        .filter((row) => row.expenseId === id)
+        .map((row) => [row.trade, row.costType, row.attributedCents] as const)
+        .sort(
+          (a, b) =>
+            String(a[0]).localeCompare(String(b[0])) ||
+            String(a[1]).localeCompare(String(b[1])) ||
+            ((a[2] ?? 0n) < (b[2] ?? 0n)
+              ? -1
+              : (a[2] ?? 0n) > (b[2] ?? 0n)
+                ? 1
+                : 0),
+        );
+    expect(shares(tax.id)).toEqual([
+      ["electrical", "materials", 1n],
+      ["plumbing", "tools", 3n],
+    ]);
+    expect(shares(delivery.id)).toEqual([
+      ["logistics", "services", 2n],
+      ["logistics", "services", 6n],
+    ]);
+  });
+
+  // Regression: an award ticket's $0 fare left every tax and fee on the
+  // booking without a category or Project share.
+  it("splits adjustments evenly across priced $0 principals", async () => {
+    const { projects, categories, vendor } = await fixture();
+    const purchase = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-09-20",
+    });
+    for (const index of [0, 1])
+      await line(`Synthetic award fare ${index}`, 0, "principal", {
+        purchaseId: purchase.id,
+        projectId: projects[index]!.id,
+        spendingCategoryId: categories[index]!.id,
+      });
+    const tax = await line("Synthetic award tax", 0.05, "tax", {
+      purchaseId: purchase.id,
+    });
+    const rows = await loadExpenseJointAllocations(ctx.db, [tax.id]);
+    expect(rows).toHaveLength(2);
+    // Equal weights: 2¢ each, the leftover cent to the tie-break winner.
+    expect(
+      rows.map((row) => row.attributedCents).sort((a, b) => Number(a! - b!)),
+    ).toEqual([2n, 3n]);
+    const compareIds = (
+      a: readonly [string | null, string | null],
+      b: readonly [string | null, string | null],
+    ) =>
+      String(a[0]).localeCompare(String(b[0])) ||
+      String(a[1]).localeCompare(String(b[1]));
+    expect(
+      rows
+        .map((row) => [row.projectId, row.spendingCategoryId] as const)
+        .sort(compareIds),
+    ).toEqual(
+      [0, 1]
+        .map((index) => [projects[index]!.id, categories[index]!.id] as const)
+        .sort(compareIds),
+    );
+    expect(
+      rows.every((row) => !row.incomplete && !row.categoryIncomplete),
+    ).toBe(true);
+  });
+
+  it("previews principal category changes in adjustment allocations without writes", async () => {
+    const { projects, categories, purchase } = await fixture();
+    const principal = await line("Synthetic preview item", 1, "principal", {
+      purchaseId: purchase.id,
+      projectId: projects[0]!.id,
+      spendingCategoryId: categories[0]!.id,
+    });
+    const fee = await line("Synthetic preview fee", 0.01, "fee", {
+      purchaseId: purchase.id,
+    });
+    const draft = {
+      expenses: [{ id: principal.id, spendingCategoryId: categories[1]!.id }],
+    };
+    const rows = await loadExpenseJointAllocations(ctx.db, [fee.id], draft);
+    expect(rows).toEqual([
+      expect.objectContaining({
+        spendingCategoryId: categories[1]!.id,
+        attributedCents: 1n,
+      }),
+    ]);
+    const stored = await loadExpenseSpendingAllocations(ctx.db, [fee.id]);
+    expect(stored.get(fee.id)).toEqual([
+      expect.objectContaining({
+        spendingCategoryId: categories[0]!.id,
+        amount: 0.01,
+      }),
+    ]);
+    const unchanged = await unwrapDb(ctx.db)
+      .select({ categoryId: expense.spendingCategoryId })
+      .from(expense)
+      .where(eq(expense.id, principal.id));
+    expect(unchanged[0]?.categoryId).toBe(categories[0]!.id);
+  });
+
+  it("counts Project facets from the selected category shares of a shared adjustment", async () => {
+    const { projects, categories, purchase } = await fixture();
+    for (const index of [0, 1])
+      await line(`Synthetic facet item ${index}`, 1, "principal", {
+        purchaseId: purchase.id,
+        projectId: projects[index]!.id,
+        spendingCategoryId: categories[index]!.id,
+      });
+    const fee = await line("Synthetic facet fee", 0.02, "fee", {
+      purchaseId: purchase.id,
+    });
+    const facets = await loadExpenseFacetCounts(ctx.db, {
+      filters: expenseFiltersSchema.parse({
+        search: fee.name,
+        purchaseId: purchase.shortcode,
+        spendingCategoryId: categories[0]!.shortcode,
+      }),
+      facetIds: ["project"],
+    });
+    expect(facets.facets[0]?.options).toEqual([
+      { value: "__any__", label: null, count: 1 },
+      { value: "__none__", label: null, count: 0 },
+      { value: projects[0]!.shortcode, label: projects[0]!.name, count: 1 },
+    ]);
+  });
+  it("counts Project presence only among matching category shares", async () => {
+    const { projects, categories, vendor } = await fixture();
+    const purchase = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-09-20",
+    });
+    for (const index of [0, 1])
+      await line(`Synthetic presence item ${index}`, 1, "principal", {
+        purchaseId: purchase.id,
+        projectId: index === 0 ? projects[0]!.id : null,
+        spendingCategoryId: categories[index]!.id,
+      });
+    const fee = await line("Synthetic presence fee", 0.02, "fee", {
+      purchaseId: purchase.id,
+    });
+    const facets = await loadExpenseFacetCounts(ctx.db, {
+      filters: expenseFiltersSchema.parse({
+        search: fee.name,
+        purchaseId: purchase.shortcode,
+        spendingCategoryId: categories[0]!.shortcode,
+      }),
+      facetIds: ["project"],
+    });
+    expect(
+      facets.facets[0]?.options.filter(
+        (option) => option.value === "__any__" || option.value === "__none__",
+      ),
+    ).toEqual([
+      { value: "__any__", label: null, count: 1 },
+      { value: "__none__", label: null, count: 0 },
+    ]);
+  });
+  it("keeps principal classification completeness independent of Project and missing-price uncertainty", async () => {
+    const { categories, purchase } = await fixture();
+    const unpriced = await line(
+      "Synthetic categorized unpriced item",
+      null,
+      "principal",
+      {
+        purchaseId: purchase.id,
+        spendingCategoryId: categories[0]!.id,
+      },
+    );
+    const initial = await loadExpenseSpendingAllocations(ctx.db, [unpriced.id]);
+    expect(initial.get(unpriced.id)).toEqual([
+      expect.objectContaining({
+        spendingCategoryId: categories[0]!.id,
+        amount: null,
+        incomplete: false,
+      }),
+    ]);
+    expect(
+      (await loadExpenseProjectAllocations(ctx.db, [unpriced.id]))[0]
+        ?.incomplete,
+    ).toBe(true);
+    await line("Synthetic priced sibling", 1, "principal", {
+      purchaseId: purchase.id,
+      spendingCategoryId: categories[0]!.id,
+    });
+    const automatic = await line(
+      "Synthetic automatic uncertain fee",
+      0.01,
+      "fee",
+      { purchaseId: purchase.id },
+    );
+    const shared = await loadExpenseSpendingAllocations(ctx.db, [automatic.id]);
+    expect(shared.get(automatic.id)).toEqual([
+      expect.objectContaining({
+        spendingCategoryId: categories[0]!.id,
+        amount: 0.01,
+        incomplete: true,
+      }),
+    ]);
+  });
+});

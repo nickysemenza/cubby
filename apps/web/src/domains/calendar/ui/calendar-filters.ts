@@ -9,20 +9,21 @@ import { includeExcludeValues } from "@cubby/schemas/filter-sentinel-fields";
 import type { QueryClient } from "@tanstack/react-query";
 
 import {
+  buildFiltersFromManifest,
+  compileFilterCodec,
+  filterGetterFromSearch,
+} from "~/entity/filters";
+
+import {
   calendarEntityFilterSpecs,
   calendarFilterKey,
-} from "~/domains/calendar/ui/calendar-filter-specs";
+} from "./calendar-filter-specs";
 import {
   calendarKinds,
   entityCalendarKinds,
   calendarKindsFilterCore,
   calendarMembersFilterCore,
-} from "~/domains/calendar/ui/calendar-search";
-import {
-  buildFiltersFromManifest,
-  compileFilterCodec,
-  filterGetterFromSearch,
-} from "~/entity/filters";
+} from "./calendar-search";
 
 export type CalendarFilters = CalendarFiltersInput &
   Pick<

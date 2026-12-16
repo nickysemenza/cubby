@@ -10,10 +10,6 @@ import {
   type Element,
 } from "@xmldom/xmldom";
 
-import {
-  parseCalDavInput,
-  todoCompletedAt,
-} from "~/domains/calendar/server/service/caldav-ics";
 import { withTrace } from "~/server/observability/tracing";
 
 import {
@@ -34,6 +30,7 @@ import {
   type CalDavResource,
 } from "../repo/caldav-types";
 import { etagMatches } from "../repo/contracts";
+import { parseCalDavInput, todoCompletedAt } from "./caldav-ics";
 
 const log = createLogger("caldav");
 

@@ -7,24 +7,24 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
-import { entityIdentity } from "~/server/db/entity-identity-schema";
-import { getDb } from "~/server/db/helpers/core";
-import { entityExternalId } from "~/server/db/schema";
 import {
   updateFinancialTransaction,
   createFinancialTransaction,
-} from "~/server/domains/financial-transaction/repo/financial-transaction";
-import { updateProduct } from "~/server/domains/product/repo/crud";
+} from "~/domains/financial-transaction/server/repo/financial-transaction";
+import { updateProduct } from "~/domains/product/server/repo/crud";
 import {
   externalIdKey,
   findProductsByExternalIds,
-} from "~/server/domains/product/repo/find-by-external-ids";
-import { readPurchaseById } from "~/server/domains/purchase/repo/purchase";
-import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
+} from "~/domains/product/server/repo/find-by-external-ids";
+import { readPurchaseById } from "~/domains/purchase/server/repo/purchase";
+import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
 import {
   findOrCreateVendor,
   readVendorById,
-} from "~/server/domains/vendor/repo/vendor";
+} from "~/domains/vendor/server/repo/vendor";
+import { entityIdentity } from "~/server/db/entity-identity-schema";
+import { getDb } from "~/server/db/helpers/core";
+import { entityExternalId } from "~/server/db/schema";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 /**

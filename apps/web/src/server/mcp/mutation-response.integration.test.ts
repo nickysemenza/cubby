@@ -8,14 +8,14 @@ import { buildEntity } from "tooling/factories/build";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { setCfEnv } from "~/server/cf-env";
-import { getDb } from "~/server/db/helpers/core";
-import { product, ingredient as ingredientTable } from "~/server/db/schema";
-import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
+import { findOrCreateIngredient } from "~/domains/ingredient/server/repo/crud";
 import {
   addRecipeToMeal,
   createMealWithEntityId,
-} from "~/server/domains/meal/repo/crud";
+} from "~/domains/meal/server/repo/crud";
+import { setCfEnv } from "~/server/cf-env";
+import { getDb } from "~/server/db/helpers/core";
+import { product, ingredient as ingredientTable } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contracts";
 import { executeEntityMutationRead } from "~/server/entity-kernel/execute";

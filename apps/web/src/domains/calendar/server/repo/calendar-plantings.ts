@@ -20,12 +20,12 @@ import {
   sql,
 } from "drizzle-orm";
 
+import { plantingDisplayName } from "~/domains/garden/server/repo/garden";
 import { shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { location, plant, planting } from "~/server/db/schema";
-import { plantingDisplayName } from "~/server/domains/garden/repo/garden";
 
 /** The planting lifecycle's milestone date columns, in the order they occur.
  * Shared by the "any milestone falls in range" read predicate and by

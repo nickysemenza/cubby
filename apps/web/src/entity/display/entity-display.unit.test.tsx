@@ -23,6 +23,7 @@ import {
 import { z } from "zod";
 
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
+import { installFeatures } from "~/domains/registry";
 import {
   referenceTitleQueryOptions,
   type ReferenceTitle,
@@ -34,7 +35,6 @@ import {
 import { useStandardColumns } from "~/entity/hooks/use-standard-columns";
 import { entityMetadata } from "~/entity/metadata";
 import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
-import { installFeatures } from "~/features/registry";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 import {
   createCubbyColumnCollection,

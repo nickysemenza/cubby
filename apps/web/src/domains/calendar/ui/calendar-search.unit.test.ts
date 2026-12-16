@@ -2,19 +2,19 @@ import type { CalendarRangeOut } from "@cubby/schemas/calendar";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { buildCalendarFilters } from "~/domains/calendar/ui/calendar-filters";
+import { buildCalendarFilters } from "./calendar-filters";
 import {
   calendarRead,
   desktopRangeOptions,
   visibleCalendarKinds,
-} from "~/domains/calendar/ui/calendar-read";
+} from "./calendar-read";
 import {
   calendarKinds,
   calendarSearchSchema,
   parseCalendarRecord,
-} from "~/domains/calendar/ui/calendar-search";
+} from "./calendar-search";
 
-vi.mock("~/domains/calendar/ui/calendar-filter-specs", () => ({
+vi.mock("./calendar-filter-specs", () => ({
   calendarEntityFilterSpecs: () => [],
   calendarFilterKey: (kind: string, key: string) => kind + "." + key,
 }));

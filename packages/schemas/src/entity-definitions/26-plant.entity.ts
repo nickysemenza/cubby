@@ -629,7 +629,7 @@ const { definition, readSchemas } = defineEntityModel({
   extensions: {
     ports: {
       repository: {
-        module: "~/server/domains/plant/repo/plant.repository",
+        module: "~/domains/plant/server/repo/plant.repository",
         export: "plantRepository",
       },
     },

@@ -2,13 +2,13 @@ import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { expect, it } from "vite-plus/test";
 
-import { getDb } from "~/server/db/helpers/core";
-import { ledgerParty, plant } from "~/server/db/schema";
 import {
   createLedgerParty,
   mergeLedgerParties,
-} from "~/server/domains/ledger-party/repo/ledger-party";
-import { mergePlants } from "~/server/domains/plant/repo/plant";
+} from "~/domains/ledger-party/server/repo/ledger-party";
+import { mergePlants } from "~/domains/plant/server/repo/plant";
+import { getDb } from "~/server/db/helpers/core";
+import { ledgerParty, plant } from "~/server/db/schema";
 import { createPlantFixture } from "~/server/testing/repo.fixtures";
 
 const ctx = withTestDb();

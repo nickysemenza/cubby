@@ -3,18 +3,17 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  defaultCalDavIdentity,
+  type MealProjection,
+  type TaskProjection,
+} from "../repo/caldav-types";
+import {
   parseCalDavEvent,
   parseCalDavInput,
   parseCalDavTodo,
   renderCalDavResource,
   renderCalDavResources,
-} from "~/domains/calendar/server/service/caldav-ics";
-
-import {
-  defaultCalDavIdentity,
-  type MealProjection,
-  type TaskProjection,
-} from "../repo/caldav-types";
+} from "./caldav-ics";
 
 const event = (lines: string[]) =>
   [

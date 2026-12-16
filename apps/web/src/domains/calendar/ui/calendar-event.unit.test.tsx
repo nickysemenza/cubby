@@ -6,8 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   CalendarDayEntryList,
   useCalendarEntryExpansion,
-} from "~/domains/calendar/ui/calendar-day-entry";
-import { CalendarRecordInspector } from "~/domains/calendar/ui/calendar-inspector";
+} from "./calendar-day-entry";
+import { CalendarRecordInspector } from "./calendar-inspector";
 
 const event: CalendarEventItem = {
   kind: "event",

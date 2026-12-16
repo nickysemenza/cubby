@@ -7,13 +7,14 @@ import {
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
-import { calendarItemPresentation } from "~/domains/calendar/ui/calendar-kind-registry";
+import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
+import { mock } from "~/lib/test/mock-schema";
+
+import { calendarItemPresentation } from "./calendar-kind-registry";
 import {
   mealCalendarSourceFixture,
   purchaseCalendarSourceFixture,
-} from "~/domains/calendar/ui/calendar-source.fixtures";
-import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
-import { mock } from "~/lib/test/mock-schema";
+} from "./calendar-source.fixtures";
 
 describe("Calendar Meal card presentation", () => {
   it("formats partial meal cost compactly so the title is never crushed", () => {

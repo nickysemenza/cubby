@@ -155,7 +155,7 @@ const { definition, readSchemas } = defineEntityModel({
         description:
           "A device's reported sightings are removed with it; affected images are re-derived in the same transaction.",
         handler: {
-          module: "~/server/domains/device/repo/edge-policies",
+          module: "~/domains/device/server/repo/edge-policies",
           export: "deleteDeviceSightings",
         },
       },
@@ -600,7 +600,7 @@ const { definition, readSchemas } = defineEntityModel({
   extensions: {
     ports: {
       repository: {
-        module: "~/server/domains/device/repo/device",
+        module: "~/domains/device/server/repo/device",
         export: "deviceRepository",
       },
     },

@@ -4,6 +4,7 @@ import { and, count, eq, gt, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { migrate } from "drizzle-orm/durable-sqlite/migrator";
 
+import type { IcsFeed } from "../service/ics";
 import {
   CALDAV_COLLECTION_SPEC,
   calDavResourceOwner,
@@ -13,13 +14,13 @@ import {
   type CalDavResource,
   type CalendarEntity,
   type CalendarIdentity,
-} from "~/domains/calendar/server/repo/caldav-types";
-import type { StoredCalendarDocument } from "~/domains/calendar/server/repo/contracts";
-import migration from "~/domains/calendar/server/repo/migrations/20260907210455_bright_tyger_tiger/migration.sql?raw";
-import resetMigration from "~/domains/calendar/server/repo/migrations/20260908023453_watery_tomas/migration.sql?raw";
-import receiptMigration from "~/domains/calendar/server/repo/migrations/20261107171347_flashy_lester/migration.sql?raw";
-import remindersMigration from "~/domains/calendar/server/repo/migrations/20261204234534_reminders_scopes/migration.sql?raw";
-import metadataRefreshMigration from "~/domains/calendar/server/repo/migrations/20261205000000_caldav_metadata_refresh/migration.sql?raw";
+} from "./caldav-types";
+import type { StoredCalendarDocument } from "./contracts";
+import migration from "./migrations/20260907210455_bright_tyger_tiger/migration.sql?raw";
+import resetMigration from "./migrations/20260908023453_watery_tomas/migration.sql?raw";
+import receiptMigration from "./migrations/20261107171347_flashy_lester/migration.sql?raw";
+import remindersMigration from "./migrations/20261204234534_reminders_scopes/migration.sql?raw";
+import metadataRefreshMigration from "./migrations/20261205000000_caldav_metadata_refresh/migration.sql?raw";
 import {
   calendarMeta,
   calendarResources,
@@ -27,9 +28,7 @@ import {
   calendarCredentials,
   calendarIdentities,
   calendarUncertainWrites,
-} from "~/domains/calendar/server/repo/sql-schema";
-
-import type { IcsFeed } from "../service/ics";
+} from "./sql-schema";
 
 export class CalendarSqlStore {
   private readonly db;

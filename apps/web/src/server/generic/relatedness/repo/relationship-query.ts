@@ -6,6 +6,24 @@ import { sql, type SQL } from "drizzle-orm";
 import { alias, QueryBuilder } from "drizzle-orm/pg-core";
 
 import {
+  emailFinancialAssociationsForEmailSql,
+  emailFinancialAssociationsForTargetSql,
+} from "~/domains/email/server/repo/email-decision-sql";
+import {
+  purchaseAssociatedEmailsSql,
+  emailPurchaseAssociationsSql,
+} from "~/domains/email/server/repo/email-sql";
+import { purchaseRowSql } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
+import { latestImageExecutionReceipt } from "~/domains/image-processing/server/repo/execution-receipts";
+import {
+  purchasePurchaserSetSql,
+  purchasePurchasersSql,
+} from "~/domains/purchase/server/repo/purchase-purchaser";
+import {
+  sourceObservationFactsForRecords,
+  sourceObservationPopulationFacts,
+} from "~/domains/transaction-import/server/repo/source-observation-state";
+import {
   sourceTransactionSettlementsForRecords,
   sourceTransactionSettlementsForTransactions,
 } from "~/server/db/computed/source-transaction-settlement-sql";
@@ -15,24 +33,6 @@ import {
   purchase as purchaseTable,
 } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import {
-  emailFinancialAssociationsForEmailSql,
-  emailFinancialAssociationsForTargetSql,
-} from "~/server/domains/email/repo/email-decision-sql";
-import {
-  purchaseAssociatedEmailsSql,
-  emailPurchaseAssociationsSql,
-} from "~/server/domains/email/repo/email-sql";
-import { purchaseRowSql } from "~/server/domains/financial-transaction/repo/settlement-conflicts";
-import { latestImageExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipts";
-import {
-  purchasePurchaserSetSql,
-  purchasePurchasersSql,
-} from "~/server/domains/purchase/repo/purchase-purchaser";
-import {
-  sourceObservationFactsForRecords,
-  sourceObservationPopulationFacts,
-} from "~/server/domains/transaction-import/repo/source-observation-state";
 
 const livePurchases = new QueryBuilder()
   .select({ id: purchaseTable.id, vendorId: purchaseTable.vendorId })

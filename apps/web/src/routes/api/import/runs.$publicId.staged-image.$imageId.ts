@@ -24,7 +24,7 @@ export const Route = createFileRoute(
           return new Response("Invalid image identifier", { status: 400 });
         }
         const { loadAuthorizedStagedImageBytes } =
-          await import("~/server/domains/retailer-capture/operations/browser-repair");
+          await import("~/domains/retailer-capture/server/operations/browser-repair");
         const bytes = await loadAuthorizedStagedImageBytes(
           context.db,
           { userId: context.auth.userId },

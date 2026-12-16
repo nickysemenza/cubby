@@ -4,7 +4,7 @@ import {
   type CalendarEventRecord,
   expandCalendarEvents,
   householdDaysOfInstants,
-} from "~/domains/calendar/server/repo/google-calendar-recurrence";
+} from "./google-calendar-recurrence";
 
 const LA = "America/Los_Angeles";
 

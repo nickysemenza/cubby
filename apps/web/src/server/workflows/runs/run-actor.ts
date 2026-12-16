@@ -5,8 +5,8 @@ import {
 } from "@cubby/schemas/run-fields";
 import { z } from "zod";
 
+import type { retainedMailDiscoveryScope } from "~/domains/purchase-import/server/repo/gmail/discovery-admission";
 import type { run as runTable } from "~/server/db/retained-tables";
-import type { retainedMailDiscoveryScope } from "~/server/domains/purchase-import/repo/gmail/discovery-admission";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,

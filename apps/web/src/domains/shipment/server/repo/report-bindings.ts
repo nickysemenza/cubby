@@ -1,6 +1,6 @@
+import { withMessageIntakeProvenance } from "~/domains/message-intake/server/repo/operator-provenance";
 import { shipmentTrackingReport } from "~/domains/shipment/server/repo/report-shipment";
 import { shipmentOperatorReport } from "~/domains/shipment/server/repo/report-shipment-operator";
-import { withMessageIntakeProvenance } from "~/server/domains/message-intake/repo/operator-provenance";
 import { reportBuilder } from "~/server/generic/entity-report/repo/dependency";
 
 export const reportBindings = {

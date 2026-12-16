@@ -28,8 +28,11 @@ import { capitalize } from "@cubby/shared";
 import { countLabel } from "@cubby/shared/pluralize";
 import { differenceInCalendarDays } from "date-fns";
 
-import { KIND_ICONS } from "~/domains/calendar/ui/calendar-icons";
-import { itemSpanLabel } from "~/domains/calendar/ui/calendar-span";
+import { mealTypeIcon } from "~/domains/meal/ui/meal-options";
+import {
+  matchesPurchaseTitle,
+  partitionReceiptLines,
+} from "~/domains/purchase/ui/purchase-receipt-lines";
 import { compactTrackingNumber } from "~/domains/shipment/labels";
 import {
   expenseCaptureRequest,
@@ -38,11 +41,6 @@ import {
   taskCaptureRequest,
 } from "~/entity/editing/editor-requests";
 import type { EntityEditDialogRequest } from "~/entity/editing/entity-edit-dialog";
-import { mealTypeIcon } from "~/features/meal/meal-options";
-import {
-  matchesPurchaseTitle,
-  partitionReceiptLines,
-} from "~/features/purchase/purchase-receipt-lines";
 import { formatCurrency } from "~/lib/number-format";
 import { compactCostText, compactEstimateText } from "~/lib/nutrition-format";
 import { parsePlainDate } from "~/lib/plain-date";
@@ -54,6 +52,9 @@ import { NotStartedIcon } from "~/ui/icons/not-started.gen";
 import { PausedIcon } from "~/ui/icons/paused.gen";
 import { SuccessIcon } from "~/ui/icons/success.gen";
 import { WarningIcon } from "~/ui/icons/warning.gen";
+
+import { KIND_ICONS } from "./calendar-icons";
+import { itemSpanLabel } from "./calendar-span";
 
 type ItemOf<K extends EntityCalendarItemKind> = Extract<
   EntityCalendarItem,

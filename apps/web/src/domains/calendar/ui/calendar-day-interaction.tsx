@@ -14,9 +14,10 @@ import {
   useState,
 } from "react";
 
-import { householdCalendarDate } from "~/domains/calendar/ui/calendar-period";
 import { formatCalendarDay } from "~/lib/date-format";
 import { PeekPopover } from "~/ui/surfaces/peek-popover";
+
+import { householdCalendarDate } from "./calendar-period";
 
 /** Inclusive plain dates, `start <= end`. */
 export type CalendarDayRange = { start: string; end: string };

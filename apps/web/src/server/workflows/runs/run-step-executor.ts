@@ -30,6 +30,41 @@ import * as Sentry from "@sentry/cloudflare";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import type {
+  CoordinatorPage,
+  PurchaseCoordinatorClaim,
+} from "~/domains/purchase-agent/server/service/environment";
+import { attachShopOrderLineThumbnails } from "~/domains/purchase-import/server/operations/line-thumbnails";
+import { hasEmailReadyForMailImport } from "~/domains/purchase-import/server/repo/mail-import-run";
+import {
+  readRun,
+  writeRunningAttemptProgress,
+  type RunRow,
+} from "~/domains/run/server/repo/ai-work-state";
+import { pendingFundingResumeAt } from "~/domains/run/server/repo/execution-context";
+import { markRunFailed } from "~/domains/run/server/repo/run-control";
+import { withRunPage } from "~/domains/run/server/repo/run-page";
+import {
+  scheduledSweepAhead,
+  wakeNextScheduledSweep,
+  withHostedRunInputSnapshot,
+} from "~/domains/run/server/repo/run-step";
+import { queueRunSummary } from "~/domains/run/server/repo/run-summary-job";
+import { PASS_MEMBER_KEY } from "~/domains/run/server/repo/run-timing";
+import { checkpointRunWorkProgress } from "~/domains/run/server/repo/work-progress";
+import {
+  intakeShopOrder,
+  reintakeUnlinkedShopifyOrders,
+} from "~/domains/shop/server/operations/order-intake";
+import { mapShopOrder } from "~/domains/shop/server/policy/order";
+import {
+  SHOP_PACING_DETAIL,
+  type ShopOrders,
+  type ShopOrderSearch,
+  type ShopPrefetchState,
+  type ShopRead,
+  type ShopSyncMode,
+} from "~/domains/shop/server/policy/read";
 import { findErrorCause } from "~/lib/error-diagnostics";
 import { householdDateTime, shiftPlainDate } from "~/lib/household-date";
 import { findFundingWait } from "~/server/ai/budget";
@@ -46,41 +81,6 @@ import {
   shopOrder,
   shopSyncWindowReceipt,
 } from "~/server/db/schema";
-import type {
-  CoordinatorPage,
-  PurchaseCoordinatorClaim,
-} from "~/server/domains/purchase-agent/service/environment";
-import { attachShopOrderLineThumbnails } from "~/server/domains/purchase-import/operations/line-thumbnails";
-import { hasEmailReadyForMailImport } from "~/server/domains/purchase-import/repo/mail-import-run";
-import {
-  readRun,
-  writeRunningAttemptProgress,
-  type RunRow,
-} from "~/server/domains/run/repo/ai-work-state";
-import { pendingFundingResumeAt } from "~/server/domains/run/repo/execution-context";
-import { markRunFailed } from "~/server/domains/run/repo/run-control";
-import { withRunPage } from "~/server/domains/run/repo/run-page";
-import {
-  scheduledSweepAhead,
-  wakeNextScheduledSweep,
-  withHostedRunInputSnapshot,
-} from "~/server/domains/run/repo/run-step";
-import { queueRunSummary } from "~/server/domains/run/repo/run-summary-job";
-import { PASS_MEMBER_KEY } from "~/server/domains/run/repo/run-timing";
-import { checkpointRunWorkProgress } from "~/server/domains/run/repo/work-progress";
-import {
-  intakeShopOrder,
-  reintakeUnlinkedShopifyOrders,
-} from "~/server/domains/shop/operations/order-intake";
-import { mapShopOrder } from "~/server/domains/shop/policy/order";
-import {
-  SHOP_PACING_DETAIL,
-  type ShopOrders,
-  type ShopOrderSearch,
-  type ShopPrefetchState,
-  type ShopRead,
-  type ShopSyncMode,
-} from "~/server/domains/shop/policy/read";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { externalAccountStub } from "~/server/generic/external-account/client";
 import { isMaintenanceMode } from "~/server/http/maintenance";

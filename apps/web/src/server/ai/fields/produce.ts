@@ -7,6 +7,7 @@ import { entityRefKey } from "@cubby/schemas/entity";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { parseEntityRef, runEntityId } from "@cubby/schemas/identifiers";
 
+import { prepareSuggestionClassification } from "~/domains/spending-category/server/repo/classification-field-policy";
 import {
   withAiInputs,
   type QueryEmbeddingReader,
@@ -22,7 +23,6 @@ import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { fieldJson, valueKey } from "~/server/ai/policy/field-rules";
 import { refusedBeforeSending } from "~/server/ai/produce-ledger";
 import type { Database } from "~/server/db";
-import { prepareSuggestionClassification } from "~/server/domains/spending-category/repo/classification-field-policy";
 import { WorkEvidenceObsoleteError } from "~/server/errors/work-errors";
 import { lookupEntityLabels } from "~/server/generic/shortcode/repo/shortcode-resolver";
 

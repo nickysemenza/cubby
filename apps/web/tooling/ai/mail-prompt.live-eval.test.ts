@@ -16,7 +16,7 @@ import { localSecret } from "tooling/local-providers/local-secret";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
-import { INLINE_EMAIL_PNG_BASE64 } from "~/server/domains/purchase-import/service/gmail/email-html.fixtures";
+import { INLINE_EMAIL_PNG_BASE64 } from "~/domains/purchase-import/server/service/gmail/email-html.fixtures";
 
 // The compactor's developer timing warning includes source snippets.
 // Evaluation output keeps timings but never prints the original arguments.
@@ -36,9 +36,9 @@ const { runDecisionChoice } = await import("~/server/ai/decision-model");
 const { MAILBOX_TRIAGE_FEATURE, MAILBOX_RELEVANCE_FEATURE } =
   await import("~/server/ai/policy/features");
 const { normalizeMessage } =
-  await import("~/server/domains/purchase-import/repo/gmail/normalize");
+  await import("~/domains/purchase-import/server/repo/gmail/normalize");
 const { routeGmailMessage } =
-  await import("~/server/domains/purchase-import/service/gmail/triage");
+  await import("~/domains/purchase-import/server/service/gmail/triage");
 const { mailTriagePrompt, mailTriageChoices } =
   await import("~/server/ai/policy/prompts/mail");
 
@@ -411,7 +411,7 @@ async function evaluateRelevance() {
   const { runStructuredFeature } = await import("~/server/ai/run-feature");
   const { piCallTarget } = await import("~/server/ai/adapters");
   const { interpretMailRelevance } =
-    await import("~/server/domains/purchase-import/service/gmail/relevance");
+    await import("~/domains/purchase-import/server/service/gmail/relevance");
   const fallbackCases = privateInput
     ? cases
     : [
@@ -424,7 +424,7 @@ async function evaluateRelevance() {
               mimeType: `image/${format}`,
               dataBase64: readFileSync(
                 new URL(
-                  `../../src/server/domains/purchase-import/service/gmail/fixtures/synthetic-seller-payout.${format}`,
+                  `../../src/domains/purchase-import/server/service/gmail/fixtures/synthetic-seller-payout.${format}`,
                   import.meta.url,
                 ),
               ).toString("base64"),
@@ -440,7 +440,7 @@ async function evaluateRelevance() {
               mimeType: "image/png",
               dataBase64: readFileSync(
                 new URL(
-                  "../../src/server/domains/purchase-import/service/gmail/fixtures/synthetic-tall-receipt.png",
+                  "../../src/domains/purchase-import/server/service/gmail/fixtures/synthetic-tall-receipt.png",
                   import.meta.url,
                 ),
               ).toString("base64"),
@@ -456,7 +456,7 @@ async function evaluateRelevance() {
               mimeType: "image/jpeg",
               dataBase64: readFileSync(
                 new URL(
-                  "../../src/server/domains/purchase-import/service/gmail/fixtures/synthetic-photographic-receipt.jpg",
+                  "../../src/domains/purchase-import/server/service/gmail/fixtures/synthetic-photographic-receipt.jpg",
                   import.meta.url,
                 ),
               ).toString("base64"),

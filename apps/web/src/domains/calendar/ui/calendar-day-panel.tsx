@@ -4,15 +4,6 @@ import {
 } from "@cubby/schemas/calendar";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 
-import {
-  CalendarDayEntryList,
-  type CalendarEntryExpansion,
-  useCalendarEntryExpansion,
-} from "~/domains/calendar/ui/calendar-day-entry";
-import { useCalendarPeekClose } from "~/domains/calendar/ui/calendar-day-interaction";
-import { isOngoingItem } from "~/domains/calendar/ui/calendar-day-list";
-import { KIND_ICONS } from "~/domains/calendar/ui/calendar-icons";
-import { householdCalendarDate } from "~/domains/calendar/ui/calendar-period";
 import { formatCalendarDay } from "~/lib/date-format";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { shiftPlainDate } from "~/lib/household-date";
@@ -22,6 +13,16 @@ import { AddIcon } from "~/ui/icons/add.gen";
 import { Button } from "~/ui/primitives/button";
 import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
 import { SidePanel, SidePanelSection } from "~/ui/surfaces/side-panel";
+
+import {
+  CalendarDayEntryList,
+  type CalendarEntryExpansion,
+  useCalendarEntryExpansion,
+} from "./calendar-day-entry";
+import { useCalendarPeekClose } from "./calendar-day-interaction";
+import { isOngoingItem } from "./calendar-day-list";
+import { KIND_ICONS } from "./calendar-icons";
+import { householdCalendarDate } from "./calendar-period";
 
 const CREATE_KINDS = ["meal", "task", "expense", "project"] as const;
 export type CalendarCreatableKind = (typeof CREATE_KINDS)[number];

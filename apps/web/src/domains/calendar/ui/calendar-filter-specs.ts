@@ -11,16 +11,17 @@ import {
 import { useMemo } from "react";
 
 import {
-  CALENDAR_KINDS_FILTER,
-  calendarKinds,
-  entityCalendarKinds,
-} from "~/domains/calendar/ui/calendar-search";
-import {
   getEntityFilters,
   filterSpecLabel,
   type FilterSpec,
 } from "~/entity/filter-manifest";
 import { entityMetadata, entityMetadataQueryOptions } from "~/entity/metadata";
+
+import {
+  CALENDAR_KINDS_FILTER,
+  calendarKinds,
+  entityCalendarKinds,
+} from "./calendar-search";
 
 export const calendarFilterKey = (
   kind: EntityCalendarSourceKind,

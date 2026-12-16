@@ -9,8 +9,8 @@ import {
   getDayKey,
   getViewDateRange,
   toZoned,
-} from "~/domains/calendar/ui/event-calendar/event-calendar-lib";
-import type { CalendarEvent } from "~/domains/calendar/ui/event-calendar/event-calendar-types";
+} from "./event-calendar-lib";
+import type { CalendarEvent } from "./event-calendar-types";
 
 describe("week row span lanes", () => {
   const zone = "America/Los_Angeles";

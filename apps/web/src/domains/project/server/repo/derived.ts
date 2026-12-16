@@ -4,18 +4,19 @@
  */
 import type { ProjectId } from "@cubby/schemas/identifiers";
 
-import {
-  loadProjectDateWindows,
-  loadProjectSubtreeRollups,
-  loadProjectTree,
-  projectCompletionYear,
-} from "~/domains/project/server/repo/subtree";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { isTransaction } from "~/server/db/helpers/core";
 import type {
   DerivedCompute,
   DerivedComputed,
 } from "~/server/generic/derived/repo/compute";
+
+import {
+  loadProjectDateWindows,
+  loadProjectSubtreeRollups,
+  loadProjectTree,
+  projectCompletionYear,
+} from "./subtree";
 
 // The drain computes outside its publication transaction (ADR 0021).
 const readDatabase = (db: Database | DrizzleTransaction): Database => {

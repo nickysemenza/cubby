@@ -48,7 +48,7 @@ type Closure = { files: string[]; bytes: number };
 const ROOTED_CLOSURES = {
   /** The import Run coordinator's services, loaded for every dispatch and turn. */
   coordinatorServices:
-    "assets/server/domains/purchase-import/operations/agent-services.js",
+    "assets/domains/purchase-import/server/operations/agent-services.js",
   /** The queue consumer's job dispatcher, before it loads a job family. */
   backgroundDispatch: "assets/server/workflows/background-tasks/dispatch-v4.js",
   /** The MCP server, before any tool loads its binding. */
@@ -261,7 +261,7 @@ const SERVER_CLOSURE_BANS: readonly ClosureBan[] = [
   {
     scope: "backgroundDispatch",
     label: "Run step executor or coordinator services",
-    test: /(?:^|\/)apps\/web\/src\/server\/(?:workflows\/runs\/run-step-executor|domains\/purchase-import\/operations\/agent-services)\.ts$/,
+    test: /(?:^|\/)apps\/web\/src\/(?:server\/workflows\/runs\/run-step-executor|domains\/purchase-import\/server\/operations\/agent-services)\.ts$/,
   },
   {
     scope: "backgroundDispatch",

@@ -8,27 +8,9 @@ import { rawProjectListItemOut } from "@cubby/schemas/work-raw-read";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { QueryBuilder } from "drizzle-orm/pg-core";
 
-import {
-  projectContentDates,
-  projectContentDatesExcluding,
-  projectDependencyIds,
-} from "~/domains/project/server/repo/analytics";
-import {
-  computeAttentionItems,
-  projectAttentionFilterTypes,
-} from "~/domains/project/server/repo/attention";
-import { dashboardProjectDateCondition } from "~/domains/project/server/repo/dashboard-shared";
+import { displayableImageWhere } from "~/domains/image/server/repo/image-displayability";
 import { projectExternalUrlColumns } from "~/domains/project/server/repo/external-links";
-import {
-  EMPTY_PROJECT_DATE_WINDOW,
-  projectSettingsFields,
-  type ProjectContentDates,
-} from "~/domains/project/server/repo/helpers";
 import { projectSearch } from "~/domains/project/server/repo/search-read-project";
-import {
-  aggregateSubtreeDates,
-  loadProjectTree,
-} from "~/domains/project/server/repo/subtree";
 import { projectRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.project.gen";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
@@ -39,11 +21,27 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { entityAttachment, image, project } from "~/server/db/schema";
-import { displayableImageWhere } from "~/server/domains/image/repo/image-displayability";
 import { storedDerivedSql } from "~/server/generic/derived/repo/read";
 import { listPrepare } from "~/server/generic/list/repo/field-compiler";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
+
+import {
+  projectContentDates,
+  projectContentDatesExcluding,
+  projectDependencyIds,
+} from "./analytics";
+import {
+  computeAttentionItems,
+  projectAttentionFilterTypes,
+} from "./attention";
+import { dashboardProjectDateCondition } from "./dashboard-shared";
+import {
+  EMPTY_PROJECT_DATE_WINDOW,
+  projectSettingsFields,
+  type ProjectContentDates,
+} from "./helpers";
+import { aggregateSubtreeDates, loadProjectTree } from "./subtree";
 
 const qb = new QueryBuilder();
 

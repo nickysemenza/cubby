@@ -17,17 +17,6 @@ import {
   useState,
 } from "react";
 
-import {
-  calendarEventClass,
-  calendarEventLabel,
-  calendarEventStyle,
-  calendarEventTitle,
-} from "~/domains/calendar/ui/calendar-event-style";
-import {
-  type CalendarMoneyTone,
-  calendarItemPresentation,
-} from "~/domains/calendar/ui/calendar-kind-registry";
-import { itemSpanLabel } from "~/domains/calendar/ui/calendar-span";
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { formatCalendarDay } from "~/lib/date-format";
@@ -36,7 +25,19 @@ import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { NotStartedIcon } from "~/ui/icons/not-started.gen";
 import { OpenIcon } from "~/ui/icons/open.gen";
 
-import "~/domains/calendar/ui/calendar.css";
+import {
+  calendarEventClass,
+  calendarEventLabel,
+  calendarEventStyle,
+  calendarEventTitle,
+} from "./calendar-event-style";
+import {
+  type CalendarMoneyTone,
+  calendarItemPresentation,
+} from "./calendar-kind-registry";
+import { itemSpanLabel } from "./calendar-span";
+
+import "./calendar.css";
 
 /** Money and status figures keep their meaning in Orchard's quieter inks. */
 const MONEY_TONE: Record<CalendarMoneyTone, string> = {

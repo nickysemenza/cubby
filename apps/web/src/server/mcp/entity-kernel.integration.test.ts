@@ -12,19 +12,19 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { projectEntityResult } from "~/contracts/mcp-projections";
+import { findOrCreateIngredient } from "~/domains/ingredient/server/repo/crud";
+import { recipeLineCoverage } from "~/domains/recipe/server/operations/recipe.server";
+import {
+  sourceObservationColumns,
+  sourceObservationFrom,
+} from "~/domains/transaction-import/server/repo/source-observation-state";
+import { updateSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
+import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
 import { mock } from "~/lib/test/mock-schema";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import type { USDAClient } from "~/server/clients/usda";
 import { getDb } from "~/server/db/helpers/core";
 import { sourceTransactionRecord } from "~/server/db/schema";
-import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
-import { recipeLineCoverage } from "~/server/domains/recipe/operations/recipe.server";
-import {
-  sourceObservationColumns,
-  sourceObservationFrom,
-} from "~/server/domains/transaction-import/repo/source-observation-state";
-import { updateSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
-import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { refreshSearchDocument } from "~/server/generic/search/repo/search-document";

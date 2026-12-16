@@ -1,11 +1,12 @@
-import type { ForestNode } from "~/domains/project/ui/project-forest";
-import { buildProjectTree } from "~/domains/project/ui/project-tree";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import {
   projectScheduleRow,
   type ProjectScheduleRow,
   type ProjectForSchedule,
 } from "~/lib/project-schedule";
+
+import type { ForestNode } from "./project-forest";
+import { buildProjectTree } from "./project-tree";
 
 type PortfolioProject = ProjectForSchedule & ForestNode;
 

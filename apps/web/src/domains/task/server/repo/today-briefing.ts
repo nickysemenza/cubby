@@ -10,14 +10,15 @@ import type { TaskTodayBriefingOut } from "@cubby/schemas/project";
 import { taskStatusSchema } from "@cubby/schemas/task-fields";
 import { sql } from "drizzle-orm";
 
-import { openTaskBlockingCtes } from "~/domains/task/server/repo/blocking-sql";
-import { completeTaskCommand } from "~/domains/task/server/repo/briefing-commands";
 import { effectiveTaskDueDateSql } from "~/domains/task/server/repo/helpers";
 import { householdDaysFromNow, householdLocalDate } from "~/lib/household-date";
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+
+import { openTaskBlockingCtes } from "./blocking-sql";
+import { completeTaskCommand } from "./briefing-commands";
 
 const doneTask = sqlEnumConstant(taskStatusSchema, taskStatusSchema.enum.done);
 const inProgressTask = sqlEnumConstant(

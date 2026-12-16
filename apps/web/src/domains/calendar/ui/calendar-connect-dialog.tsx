@@ -6,7 +6,6 @@ import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { useRef, useState } from "react";
 
-import { GoogleCalendarPicker } from "~/domains/calendar/ui/google-calendar-picker";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
 import { copyTextWithToast } from "~/lib/clipboard";
@@ -21,6 +20,8 @@ import { StatusText } from "~/ui/primitives/status-text";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
+
+import { GoogleCalendarPicker } from "./google-calendar-picker";
 
 const FEEDS = [
   { file: "all.ics", label: "Everything" },

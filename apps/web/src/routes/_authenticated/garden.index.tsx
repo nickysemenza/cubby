@@ -3,7 +3,7 @@ import { locationShortcode } from "@cubby/schemas/identifiers";
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 import { z } from "zod";
 
-import { GardenWorkbenchPage } from "~/features/garden/pages/garden-workbench-page";
+import { GardenWorkbenchPage } from "~/domains/garden/ui/pages/garden-workbench-page";
 import { pageTitle } from "~/lib/page-title";
 
 const searchSchema = z.object({

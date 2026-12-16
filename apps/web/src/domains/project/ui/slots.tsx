@@ -1,7 +1,8 @@
-import { ProjectScheduleDetail } from "~/domains/project/ui/project-schedule";
+import { ProjectExpenseAnalytics } from "~/domains/expense/ui/expense-analytics-view";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
-import { ProjectExpenseAnalytics } from "~/features/expense/expense-analytics-view";
+
+import { ProjectScheduleDetail } from "./project-schedule";
 
 /** Estimate against actual, committed and contributed spend over the subtree. */
 export const ProjectBudget: DetailSlotComponent<"project"> = ({

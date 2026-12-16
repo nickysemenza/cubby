@@ -16,13 +16,10 @@ import {
   EventCalendarRenderRootContext,
   type UseEventCalendarStateOptions,
   useEventCalendarState,
-} from "~/domains/calendar/ui/event-calendar/event-calendar-context";
-import { EventCalendarDndProvider } from "~/domains/calendar/ui/event-calendar/event-calendar-dnd";
-import { EventCalendarMonthView } from "~/domains/calendar/ui/event-calendar/event-calendar-month-view";
-import type {
-  CalendarEvent,
-  CalendarPeriod,
-} from "~/domains/calendar/ui/event-calendar/event-calendar-types";
+} from "./event-calendar-context";
+import { EventCalendarDndProvider } from "./event-calendar-dnd";
+import { EventCalendarMonthView } from "./event-calendar-month-view";
+import type { CalendarEvent, CalendarPeriod } from "./event-calendar-types";
 
 interface EventCalendarRootProps<TData = unknown>
   extends

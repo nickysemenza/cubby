@@ -4,14 +4,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { calendarColor } from "~/domains/calendar/ui/calendar-event-style";
-import { MemberAvatar } from "~/entity/components/member-avatar";
-import { useCachedHouseholdMembers } from "~/entity/components/member-full-name";
-import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import {
   authAccountsQuery,
   unwrapAuth,
-} from "~/features/account/account-queries";
+} from "~/domains/account/ui/account-queries";
+import { MemberAvatar } from "~/entity/components/member-avatar";
+import { useCachedHouseholdMembers } from "~/entity/components/member-full-name";
+import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
 import { authClient } from "~/lib/auth-client";
 import { formatInstant } from "~/lib/date-format";
@@ -34,6 +33,8 @@ import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Switch } from "~/ui/primitives/switch";
+
+import { calendarColor } from "./calendar-event-style";
 
 export function CalendarSwatch({ color }: { color: string }) {
   return (

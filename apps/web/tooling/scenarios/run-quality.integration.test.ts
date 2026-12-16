@@ -10,7 +10,7 @@ import { expect, it } from "vite-plus/test";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
-import { runScaffold } from "~/server/domains/run/repo/run";
+import { runScaffold } from "~/domains/run/server/repo/run";
 import { expectStatementBudget } from "../test/statement-budget";
 import { withTestDb } from "../test/test-setup";
 

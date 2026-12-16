@@ -6,7 +6,7 @@ import {
   createProductCategory,
   readProductCategory,
   updateProductCategory,
-} from "~/server/domains/product-category/repo/product-category";
+} from "~/domains/product-category/server/repo/product-category";
 import {
   captureBackgroundQueue,
   drainStoredDerived,

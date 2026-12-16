@@ -5,6 +5,9 @@ import {
 } from "@cubby/schemas/provider-gate";
 import { createLogger } from "@cubby/worker-tracing";
 
+import { repairImageDimensions } from "~/domains/image/server/service/image-dimension-repair.service";
+import { classifyImageProvenance } from "~/domains/image/server/service/image-provenance-classify.service";
+import { backfillImageSearchDocuments } from "~/domains/image/server/service/image-search-backfill.service";
 import { maintenanceContract } from "~/domains/maintenance/maintenance.contract";
 import { convergeProductIdentity } from "~/domains/maintenance/server/operations/converge-product-identity";
 import { repairReferentialLiveness } from "~/domains/maintenance/server/operations/repair-referential-liveness";
@@ -12,12 +15,9 @@ import {
   launchMaintenanceRun,
   readMaintenanceStatus,
 } from "~/domains/maintenance/server/service/maintenance.service";
+import { recoverMailTracking } from "~/domains/purchase-import/server/operations/recover-mail-tracking";
+import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
 import { getCoordinatorHostEnv, getRuntimeInfo } from "~/server/cf-env";
-import { repairImageDimensions } from "~/server/domains/image/service/image-dimension-repair.service";
-import { classifyImageProvenance } from "~/server/domains/image/service/image-provenance-classify.service";
-import { backfillImageSearchDocuments } from "~/server/domains/image/service/image-search-backfill.service";
-import { recoverMailTracking } from "~/server/domains/purchase-import/operations/recover-mail-tracking";
-import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import type { DurableSqlOperation } from "~/server/durable-sql-rpc";
 import { createAppError } from "~/server/errors/app-error";
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";

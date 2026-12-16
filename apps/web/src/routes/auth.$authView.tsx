@@ -1,7 +1,7 @@
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 import { z } from "zod";
 
-import { AuthViewPage } from "~/features/auth/pages/auth-view-page";
+import { AuthViewPage } from "~/domains/auth/ui/pages/auth-view-page";
 import { pageTitle } from "~/lib/page-title";
 import { urlStringParam } from "~/lib/search-params";
 

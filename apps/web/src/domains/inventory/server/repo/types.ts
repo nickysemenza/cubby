@@ -1,0 +1,73 @@
+import type { Amount } from "@cubby/schemas/codec";
+import type {
+  ExpenseId,
+  LedgerPartyId,
+  LocationId,
+  ProductId,
+  PurchaseId,
+} from "@cubby/schemas/identifiers";
+import type { InventoryPlacement } from "@cubby/schemas/inventory";
+import type { InventoryOwnershipMode } from "@cubby/schemas/inventory-ownership";
+import type { RawProductCategorySummary } from "@cubby/schemas/product-category-fields";
+
+import type { LocationIdentityProductRow } from "~/domains/location/server/repo/internal-types";
+import type { MappableProductExternalId } from "~/domains/product/server/repo/external-id-types";
+import { type MappableImageRecord } from "~/server/db/helpers/transform";
+import {
+  type inventoryEntry,
+  type location,
+  type product,
+  type productUnitMappings,
+} from "~/server/db/retained-tables";
+
+type ProductSelect = typeof product.$inferSelect & {
+  brandName: string | null;
+  category: RawProductCategorySummary | null;
+};
+type LocationSelect = typeof location.$inferSelect;
+
+export type InventoryEntryDeepDB = typeof inventoryEntry.$inferSelect & {
+  product: ProductSelect & {
+    unitMappings: Array<typeof productUnitMappings.$inferSelect>;
+    externalIds: MappableProductExternalId[];
+    images: Array<{
+      image: MappableImageRecord;
+    }>;
+  };
+  location: LocationSelect & {
+    // The holding location's own identity SKU, so a stock row can render the
+    // bin it sits in without a second fetch.
+    product?: LocationIdentityProductRow | null;
+    images: Array<{
+      image: MappableImageRecord;
+    }>;
+  };
+};
+
+export interface UpdateInventoryEntryData {
+  amount?: Amount;
+  productId?: ProductId;
+  locationId?: LocationId;
+  placement?: InventoryPlacement;
+  ownershipMode?: InventoryOwnershipMode;
+  ownerLedgerPartyId?: LedgerPartyId | null;
+  sourceExpenseId?: ExpenseId | null;
+  sourcePurchaseId?: PurchaseId | null;
+}
+
+export interface CreateInventoryEntryData {
+  amount: Amount;
+  productId: ProductId;
+  locationId: LocationId;
+  placement?: InventoryPlacement;
+  ownershipMode?: InventoryOwnershipMode;
+  ownerLedgerPartyId?: LedgerPartyId | null;
+  sourceExpenseId?: ExpenseId | null;
+  sourcePurchaseId?: PurchaseId | null;
+  /**
+   * Stamp the row as observed at creation. Only a location sweep sets this: it
+   * put the row there by looking at the object, so leaving `verifiedAt` null
+   * would make a just-scanned shelf read as never audited.
+   */
+  verifiedAt?: Date | null;
+}

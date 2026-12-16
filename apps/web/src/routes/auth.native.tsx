@@ -1,6 +1,6 @@
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 
-import { NativeAuthPage } from "~/features/auth/pages/native-auth-page";
+import { NativeAuthPage } from "~/domains/auth/ui/pages/native-auth-page";
 import { nativeAuthDefaults, nativeAuthSearch } from "~/lib/native-auth";
 import { pageTitle } from "~/lib/page-title";
 

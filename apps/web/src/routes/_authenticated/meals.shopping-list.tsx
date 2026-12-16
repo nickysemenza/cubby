@@ -4,9 +4,9 @@ import {
   parseExcludedMeals,
   shoppingListSearchDefaults,
   shoppingListSearchSchema,
-} from "~/features/meal/meal-search";
-import { ShoppingListRoutePage } from "~/features/meal/pages/shopping-list-page";
-import { shoppingListRead } from "~/features/meal/use-shopping-list";
+} from "~/domains/meal/ui/meal-search";
+import { ShoppingListRoutePage } from "~/domains/meal/ui/pages/shopping-list-page";
+import { shoppingListRead } from "~/domains/meal/ui/use-shopping-list";
 import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/_authenticated/meals/shopping-list")({

@@ -20,12 +20,6 @@ import {
   sql,
 } from "drizzle-orm";
 
-import {
-  type ExpandedOccurrence,
-  type ExpansionWindow,
-  expandCalendarEvents,
-} from "~/domains/calendar/server/repo/google-calendar-recurrence";
-import { readEventRecords } from "~/domains/calendar/server/repo/google-calendar-sync";
 import type { Database } from "~/server/db";
 import {
   googleCalendarEvent,
@@ -36,6 +30,13 @@ import {
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty } from "~/server/db/schema";
+
+import {
+  type ExpandedOccurrence,
+  type ExpansionWindow,
+  expandCalendarEvents,
+} from "./google-calendar-recurrence";
+import { readEventRecords } from "./google-calendar-sync";
 
 /**
  * Google Calendar events for the unified calendar range. Only

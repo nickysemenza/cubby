@@ -5,11 +5,11 @@ export const Route = createFileRoute("/api/capture/config")({
     handlers: {
       GET: async (ctx) =>
         (
-          await import("~/server/domains/retailer-capture/operations/capture-routes")
+          await import("~/domains/retailer-capture/server/operations/capture-routes")
         ).captureHandlers.config.GET(ctx),
       OPTIONS: async (ctx) =>
         (
-          await import("~/server/domains/retailer-capture/operations/capture-routes")
+          await import("~/domains/retailer-capture/server/operations/capture-routes")
         ).captureHandlers.config.OPTIONS(ctx),
     },
   },

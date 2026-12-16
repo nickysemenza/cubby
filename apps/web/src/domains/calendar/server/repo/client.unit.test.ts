@@ -1,11 +1,11 @@
 import { fromPartial } from "@total-typescript/shoehorn";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import type { CalDavBackend } from "~/domains/calendar/server/repo/caldav-types";
-import { handleCalDavRequest } from "~/domains/calendar/server/repo/client";
 import { setCfEnv } from "~/server/cf-env";
 
 import { createCalDavHandler } from "../service/caldav-http";
+import type { CalDavBackend } from "./caldav-types";
+import { handleCalDavRequest } from "./client";
 
 afterEach(() => {
   setCfEnv(undefined);

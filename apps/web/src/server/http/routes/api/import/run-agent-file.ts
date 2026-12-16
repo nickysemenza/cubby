@@ -19,7 +19,7 @@ async function handler(input: {
     );
   // Loaded on request: the proxy reaches run-control and the AI SDK stack.
   const { proxyPurchaseAgentRequest } =
-    await import("~/server/domains/purchase-import/service/agent-proxy");
+    await import("~/domains/purchase-import/server/service/agent-proxy");
   return await proxyPurchaseAgentRequest({
     request: input.request,
     publicId: input.params.publicId,

@@ -50,11 +50,17 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 import type { z } from "zod";
 
-import { maxPlainDate } from "~/domains/project/server/repo/helpers";
 import {
-  collectDescendantIds,
-  loadProjectDateWindows,
-} from "~/domains/project/server/repo/subtree";
+  effectiveExpenseProjectSql,
+  effectiveExpenseTradeSql,
+} from "~/domains/expense/server/repo/expense-inheritance";
+import {
+  categoryFeatureInSql,
+  categoryFeatureSql,
+} from "~/domains/product-category/server/repo/category-feature";
+import { getCategoryFeature } from "~/domains/product-category/server/repo/product-category";
+import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/crud";
+import { loadProductOwnershipTimelines } from "~/domains/product/server/repo/ownership";
 import { householdLocalDate } from "~/lib/household-date";
 import {
   describeToolTimelineConflict,
@@ -85,17 +91,6 @@ import {
   task,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import {
-  effectiveExpenseProjectSql,
-  effectiveExpenseTradeSql,
-} from "~/server/domains/expense/repo/expense-inheritance";
-import {
-  categoryFeatureInSql,
-  categoryFeatureSql,
-} from "~/server/domains/product-category/repo/category-feature";
-import { getCategoryFeature } from "~/server/domains/product-category/repo/product-category";
-import { getProductCoverImageUrlsByProductIds } from "~/server/domains/product/repo/crud";
-import { loadProductOwnershipTimelines } from "~/server/domains/product/repo/ownership";
 import { linkRelationAdapter } from "~/server/entity-kernel/repo/relation-mutation-adapter";
 import {
   emptyPreflight,
@@ -115,6 +110,9 @@ import {
   liveLinks,
 } from "~/server/generic/entity-links/repo/entity-links";
 import { foldAssociation } from "~/server/generic/merge/repo/collisions";
+
+import { maxPlainDate } from "./helpers";
+import { collectDescendantIds, loadProjectDateWindows } from "./subtree";
 
 const toolsCost = sqlEnumConstant(costTypeSchema, costTypeSchema.enum.tools);
 const softwareCategory = sqlEnumConstant(
