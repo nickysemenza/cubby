@@ -1,0 +1,34 @@
+# Public product manual pickup
+
+A member can allow one runner to look up missing manuals for Products with a saved brand and model. Pickup starts disabled. The member confirms the exact public identifiers when queuing a case. The case stays attached to its Product and Run. The runner returns a signed catalog reference for member review. The Product's manual gap stays open until the document is actually attached through the existing Product workflow.
+
+Open **Research pickup settings** in a background Run’s diagnostics to manage permission and cases. **Revoke permission** is available whenever you have saved permission, even if the runner is offline or has changed. Revoking permission ends your pending searches and discards their leases. You can also hand back an individual case and continue through the Product in the UI or an authorized member MCP session.
+
+If the saved brand, model, or Product revision changes, the previous candidate appears as historical evidence. You can queue a new search while the manual gap is open.
+
+## Runner configuration
+
+Leave the Worker bindings unset until there is a trusted runner and an approved public catalog.
+
+- `PUBLIC_MANUAL_RUNNER_TOKEN` is a random 32-byte value encoded as lowercase hex with the prefix `cubby_manual_`. Provision it to Cubby and this runner only.
+- `PUBLIC_MANUAL_CATALOG_BASE` is an HTTPS directory on a dedicated public catalog host, for example `https://manuals.example.com/public/`. Provision the same base to Cubby and the runner.
+- `PUBLIC_MANUAL_CATALOG_KEY` is the approved publisher's Ed25519 public key encoded as unpadded base64url DER SPKI. Provision the same key to Cubby and the runner. Keep the signing key with the catalog publisher.
+- `PUBLIC_MANUAL_CUBBY_ORIGIN` is the runner's Cubby origin. An HTTP `127.0.0.1` origin is supported for synthetic local verification.
+
+Publish `index.json` under the public base as JSON. Each approved entry has `brand`, `model`, `documentId` and `signature`. The publisher signs the UTF-8 bytes of `JSON.stringify(["public_product_manual", catalogBase, brand, model, documentId])` with Ed25519 and encodes the signature as unpadded base64url. Use the canonical base with its trailing slash. The corresponding public PDF is at `manuals/<documentId>.pdf`. Entries should describe the exact manufacturer-approved manual for that model. Ambiguous or absent matches hand back for manual research.
+
+Run one bounded pickup cycle with Node 26 using `node apps/web/tooling/research/public-manual-runner.ts` from the repository root. An external runner can schedule this command. The Worker declines unattended claims during household quiet hours. A lease lasts two minutes and one replacement attempt is allowed if the first expires.
+
+Before retiring a runner or rotating its token, catalog base, or publisher key, have each member with saved permission select **Revoke permission**. This durably ends outstanding searches even if the runner has already gone offline. A replacement runner requires fresh consent. Cubby retires superseded grants when it processes an authenticated pickup request from the replacement. A configuration change that happens entirely offline is invisible to Cubby, so revoke explicitly before rotation or before restoring bindings that were removed without revoking permission. Opening settings only reads the saved state.
+
+The runner uses its dedicated endpoint and no member credentials. Its only catalog request is a credential-free GET of the approved index. It never follows redirects, downloads PDFs, evaluates catalog text, or calls member tools. Cubby independently verifies every signed reference before publishing it to the member.
+
+## Local verification
+
+From the repository root, run:
+
+```sh
+pnpm --dir apps/web test:postgres src/server/mcp/research-pickup.integration.test.ts
+```
+
+The suite uses an isolated synthetic PostgreSQL database, generates its own catalog key and runner token, and exercises the actual runner over loopback HTTP. It supplies signed fixture entries in memory. It checks the saved candidate and untouched Product attachments, denied reads and batches, approval scope, concurrent claims, expiry, replay, handback, revocation, quiet hours and late results after Product changes. It needs no Worker deployment or public catalog.

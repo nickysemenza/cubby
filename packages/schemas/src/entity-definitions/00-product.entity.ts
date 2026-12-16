@@ -336,6 +336,37 @@ export const { definition, readSchemas } = defineEntityModel(
         },
       }),
       fkEdge({
+        column: "PublicManualPickup.productId",
+        from: "row:PublicManualPickup",
+        to: "product",
+        ownership: {
+          kind: "excluded",
+          reason: "Run-owned public research claim and candidate evidence.",
+        },
+        toEnd: {
+          role: "metadata",
+          label: "Public manual candidates",
+          description: "Public manual research scoped to this Product.",
+          liveness: {
+            kind: "allow-target-deleted",
+            reason: "Only a live Product can receive candidate evidence.",
+          },
+        },
+        order: 17,
+        onDelete: {
+          code: "preserve-public-manual-pickup",
+          effect: "preserve",
+          description:
+            "Keep research history while removing the Product from pickup.",
+        },
+        onMerge: {
+          code: "preserve-public-manual-pickup",
+          effect: "preserve",
+          description:
+            "Keep the candidate tied to the Product originally researched.",
+        },
+      }),
+      fkEdge({
         column: "BrowserRepairProposal.productId",
         from: "row:BrowserRepairProposal",
         to: "product",

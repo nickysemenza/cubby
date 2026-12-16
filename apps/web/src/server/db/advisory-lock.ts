@@ -14,6 +14,7 @@ type AdvisoryLockNamespace =
   | "transfer-pair"
   | "transfer-pair-leg"
   | "run-vendor-account"
+  | "public-manual-pickup"
   | "suggestion-review"
   | "vendor-name"
   | "inventory-receive"

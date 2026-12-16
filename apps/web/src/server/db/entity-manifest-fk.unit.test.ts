@@ -475,6 +475,14 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "metadata",
     reason: "links an observed product page to its Product",
   },
+  "PublicManualPickup.runId": {
+    classification: "ownership",
+    reason: "leases and candidate evidence owned by the research Run",
+  },
+  "PublicManualPickup.productId": {
+    classification: "metadata",
+    reason: "scopes the manual candidate to the original Product",
+  },
   "BrowserAgentCommand.runId": {
     classification: "ownership",
     reason: "ephemeral browser observation commands owned by their repair Run",

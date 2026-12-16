@@ -41,6 +41,8 @@ import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
 
+import { publicManualCase } from "./public-manual-case";
+
 const runProgress = z.object({
   eventId: z.string().min(1),
   phase: z.string().min(1),
@@ -309,7 +311,7 @@ export const runContract = defineContract(
     workSnapshot: query({
       native: { method: "runWorkSnapshot" },
       description:
-        "One Run's live state: status, waiting reason, counts, reportedWork from current source evidence and its decisions, each target's outcome (`warning` holds a skip's reason), progress history, write operations, and stepFailures (each failed step's scrubbed error sample). An owned discovery Run also returns mailDiscovery: a paged emails audit (emailCursor/emailLimit, follow nextCursor), execution-time outcomes/ownership alongside current Email state, explicitly incomplete historical coverage, frozen mailbox scope and current mailbox coverage summarized as query counts with the next pending queries, persisted Workflow checkpoint with its in-flight page as counts, recorded AI usage/retries, and failure diagnostics. Reads stored evidence only; it never loads or resumes execution. An owned relevance reclassification Run returns mailReclassification: selected Email codes/checksums, durable publication receipts (null for legacy Runs), retained possibly truncated notes, and separately labeled classification observations that are not publication receipts. After a client timeout, read receipts before rerunning; historical completed receipts can include deferred work with linked recovery. Failed or absent receipts have unknown publication outcomes and require reconciliation before retrying. Read this to follow a run instead of polling entity_read.",
+        "An owned public manual Run includes publicManual with the confirmed identity, disposition and candidate evidence for continuation. Historical candidates require fresh verification. One Run's live state: status, waiting reason, counts, reportedWork from current source evidence and its decisions, each target's outcome (`warning` holds a skip's reason), progress history, write operations, and stepFailures (each failed step's scrubbed error sample). An owned discovery Run also returns mailDiscovery: a paged emails audit (emailCursor/emailLimit, follow nextCursor), execution-time outcomes/ownership alongside current Email state, explicitly incomplete historical coverage, frozen mailbox scope and current mailbox coverage summarized as query counts with the next pending queries, persisted Workflow checkpoint with its in-flight page as counts, recorded AI usage/retries, and failure diagnostics. Reads stored evidence only; it never loads or resumes execution. An owned relevance reclassification Run returns mailReclassification: selected Email codes/checksums, durable publication receipts (null for legacy Runs), retained possibly truncated notes, and separately labeled classification observations that are not publication receipts. After a client timeout, read receipts before rerunning; historical completed receipts can include deferred work with linked recovery. Failed or absent receipts have unknown publication outcomes and require reconciliation before retrying. Read this to follow a run instead of polling entity_read.",
       nativeModels: { output: "json" },
       input: z.object({
         runId: runShortcode,
@@ -371,6 +373,7 @@ export const runContract = defineContract(
         ),
         /** Durable publication receipts; absent on legacy Runs. */
         mailReclassification: mailReclassificationRead.nullable(),
+        publicManual: publicManualCase.optional(),
         /**
          * Persisted Workflow evidence; mailbox coverage may advance after this
          * Run. Query lists are summarized: hundreds of entries would swamp a
