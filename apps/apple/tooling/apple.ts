@@ -32,7 +32,11 @@ import {
 import { installedApprovalVerifier } from "./lib/mac-app-approval.ts";
 import { installMacApp, stopMacAppProcesses } from "./lib/mac-app-install.ts";
 import { spawnSync } from "node:child_process";
-import { appleBuildArguments, runBuildCheck } from "./apple-build-check.ts";
+import {
+  appleBuildArguments,
+  runBuildCheck,
+  xcodebuildCommand,
+} from "./apple-build-check.ts";
 import { checkApple } from "./apple-validation.ts";
 
 import { captureSyncChecked, runSyncChecked } from "cubby/tooling/run";
@@ -232,7 +236,7 @@ const xcodebuild = (
   options: Options,
 ) => {
   const isSimulator = destination.includes("iOS Simulator");
-  return run("xcodebuild", [
+  const [command, args] = xcodebuildCommand([
     "-project",
     PROJECT,
     "-scheme",
@@ -254,6 +258,7 @@ const xcodebuild = (
     ...(options.timing ? ["-showBuildTimingSummary"] : []),
     "build",
   ]);
+  return run(command, args);
 };
 
 const openSimulatorInterface = () => run("open", ["-a", "Device Hub"]);
@@ -263,11 +268,14 @@ const productPath = (platformDirectory: string, product = PRODUCT) =>
 
 // ---------------------------------------------------------------------------
 
+const swiftJobArgs = () => (process.env.CI ? [] : ["-j", "2"]);
+
 const cli = (options: Options) => {
   ensureGenerate();
   ensureFfi();
   run("swift", [
     "build",
+    ...swiftJobArgs(),
     "--package-path",
     KIT,
     "--product",
@@ -496,12 +504,19 @@ const test = () => {
   ensureFfi();
   run("swift", [
     "test",
+    ...swiftJobArgs(),
     "--package-path",
     KIT,
     FROZEN,
     "--disable-index-store",
   ]);
-  run("swift", ["test", "--package-path", FEATURES, "--disable-index-store"]);
+  run("swift", [
+    "test",
+    ...swiftJobArgs(),
+    "--package-path",
+    FEATURES,
+    "--disable-index-store",
+  ]);
 };
 
 // ---------------------------------------------------------------------------

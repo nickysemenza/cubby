@@ -37,6 +37,9 @@ export function prepareWasm(mode: string, artifact: string) {
     throw new Error(`Unknown WASM artifact: ${artifact}`);
   // Fingerprinting and building use these same settings.
   process.env.CARGO_TARGET_DIR ??= join(homedir(), ".cache/cubby/cargo-target");
+  if (!process.env.CI) {
+    process.env.CARGO_BUILD_JOBS ??= "3";
+  }
   Object.assign(process.env, {
     CARGO_PROFILE_RELEASE_OPT_LEVEL: "z",
     CARGO_PROFILE_RELEASE_LTO: "true",

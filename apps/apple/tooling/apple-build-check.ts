@@ -13,6 +13,16 @@ const APPLE = join(ROOT, "apps/apple");
 const PROJECT = join(APPLE, "Cubby.xcodeproj");
 const SAFARI_PROJECT = join(APPLE, "CubbySafariCheck.xcodeproj");
 const DERIVED = join(APPLE, "DerivedData");
+const XCODE_BUILD_LOCK = "/tmp/cubby-xcode-build.lock";
+
+/** Serialize local `xcodebuild` across worktrees via macOS's built-in `lockf`. */
+export const xcodebuildCommand = (
+  args: readonly string[],
+  ci = !!process.env.CI,
+): [string, string[]] =>
+  ci || process.platform !== "darwin"
+    ? ["xcodebuild", [...args]]
+    : ["/usr/bin/lockf", ["-k", XCODE_BUILD_LOCK, "xcodebuild", ...args]];
 
 // Package checkouts and build databases stay checkout-local. Only the compiler's
 // content-addressed cache is shared, so concurrent branches never share outputs.
@@ -34,12 +44,16 @@ export const appleBuildArguments = (
   "-skipMacroValidation",
   "COMPILATION_CACHE_ENABLE_CACHING=YES",
   "SWIFT_ENABLE_PREFIX_MAPPING=YES",
-  `SWIFT_OTHER_PREFIX_MAPPINGS=${sourcePackages}=/^packages`,
+  "SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES",
+  // Map SourcePackages before apps/apple so local path packages (CubbyKit,
+  // CubbyFeatures, App) also hit the shared CAS across worktrees.
+  `SWIFT_OTHER_PREFIX_MAPPINGS=${sourcePackages}=/^packages ${apple}=/^apple`,
   "CLANG_ENABLE_PREFIX_MAPPING=YES",
-  `CLANG_OTHER_PREFIX_MAPPINGS=${sourcePackages}=/^packages`,
+  "CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES",
+  `CLANG_OTHER_PREFIX_MAPPINGS=${sourcePackages}=/^packages ${apple}=/^apple`,
   // Host tests and the iOS simulator build share one CAS (~1.9G uncompressed);
-  // 1G causes the host-test run to evict simulator entries before the app build.
-  `COMPILATION_CACHE_LIMIT_SIZE=${ci ? "2G" : "10G"}`,
+  // local multi-worktree work needs headroom beyond 10G to avoid evictions.
+  `COMPILATION_CACHE_LIMIT_SIZE=${ci ? "2G" : "20G"}`,
   `COMPILATION_CACHE_CAS_PATH=${casPath}`,
   "COMPILER_INDEX_STORE_ENABLE=NO",
 ];
@@ -130,8 +144,7 @@ function build(
   project = PROJECT,
 ) {
   const ci = !!process.env.CI;
-  runSyncChecked(
-    "xcodebuild",
+  const [command, args] = xcodebuildCommand(
     [
       "-project",
       project,
@@ -156,8 +169,9 @@ function build(
       // `build-for-testing` also compiles `Cubby-iOS-Tests`; no simulator tests run.
       action,
     ],
-    ROOT,
+    ci,
   );
+  runSyncChecked(command, args, ROOT);
 }
 
 if (

@@ -62,7 +62,7 @@
       ]
     },
     "types": {
-      "command": "pnpm -r --workspace-concurrency=2 typecheck && node tools/tsc.ts --noEmit -p tsconfig.json",
+      "command": "if [ -n \"${CI:-}\" ]; then pnpm -r --workspace-concurrency=2 typecheck; else pnpm -r --workspace-concurrency=1 typecheck; fi && node tools/tsc.ts --noEmit -p tsconfig.json",
       "cache": true,
       "dependsOn": ["wasm", "capture-web", "generate"],
       "inputs": [
@@ -86,7 +86,7 @@
       ]
     },
     "lint": {
-      "command": "vp lint .",
+      "command": "if [ -n \"${CI:-}\" ]; then exec vp lint .; else exec vp lint --threads=2 .; fi",
       "cache": true,
       "dependsOn": ["wasm", "capture-web", "generate"],
       "inputs": [
@@ -99,7 +99,7 @@
       ]
     },
     "format": {
-      "command": "vp fmt --check .",
+      "command": "if [ -n \"${CI:-}\" ]; then exec vp fmt --check .; else exec vp fmt --check --threads=2 .; fi",
       "cache": true,
       "inputs": ["formattable"]
     },

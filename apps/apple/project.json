@@ -32,11 +32,13 @@
     },
     "host-tests": {
       "command": "bash apps/apple/tooling/apple-check.sh host",
-      "cache": false
+      "cache": false,
+      "parallelism": false
     },
     "simulator-build": {
       "command": "bash apps/apple/tooling/apple-check.sh app",
       "cache": false,
+      "parallelism": false,
       "outputs": [
         "{projectRoot}/DerivedData/Build/Products/Debug-iphonesimulator/Cubby.app"
       ]
