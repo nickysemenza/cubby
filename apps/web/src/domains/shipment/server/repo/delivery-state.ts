@@ -295,6 +295,7 @@ export type CalendarShipmentDateRow = {
   etaWindow: string | null;
   etaBounds: ShipmentEstimateBounds | null;
   deliveryReported: boolean;
+  reportOnly: boolean;
 };
 
 const calendarStateRow = stateRow.extend({
@@ -303,8 +304,8 @@ const calendarStateRow = stateRow.extend({
 });
 
 /**
- * Shipments whose delivery date (when delivered) or active forecast ETA
- * (when still in transit) falls inside `[startDate, endInclusive]`.
+ * Shipments whose delivery date, active forecast, or out-for-delivery report
+ * falls inside `[startDate, endInclusive]`.
  */
 export async function loadCalendarShipmentDates(
   db: Database | DrizzleTransaction,
@@ -366,7 +367,6 @@ export async function loadCalendarShipmentDates(
   const out: CalendarShipmentDateRow[] = [];
   for (const row of z.array(calendarStateRow).parse(rows)) {
     const state = deriveShipmentDeliveryState(row, today);
-    const etaStart = state.etaBounds?.from ?? state.etaDay;
     if (state.status === "delivered") {
       const date = row.deliveredDay ?? row.deliveryNoticeDay;
       if (date && date >= startDate && date <= endInclusive) {
@@ -380,26 +380,32 @@ export async function loadCalendarShipmentDates(
           etaWindow: null,
           etaBounds: null,
           deliveryReported: row.deliveredDay === null,
+          reportOnly: false,
         });
       }
-    } else if (
-      state.status !== null &&
-      state.lifecycle === "active" &&
-      state.etaDay &&
-      state.etaDay >= startDate &&
-      etaStart &&
-      etaStart <= endInclusive
-    ) {
+    } else if (state.status !== null && state.lifecycle === "active") {
+      // latestKind and lastEventDay use the same non-forecast observations.
+      // A dated notice can report out for delivery without promising an ETA.
+      const scanDay = state.lastEventDay;
+      const useScan =
+        state.status === "out_for_delivery" &&
+        scanDay !== null &&
+        (state.etaDay === null || state.etaDay < scanDay);
+      const endDate = useScan ? scanDay : state.etaDay;
+      const date = useScan ? scanDay : (state.etaBounds?.from ?? endDate);
+      if (!endDate || endDate < startDate || !date || date > endInclusive)
+        continue;
       out.push({
         id: row.id,
         shortcode: row.shortcode,
         stage: "eta",
-        date: etaStart,
-        endDate: state.etaDay,
+        date,
+        endDate,
         status: state.status,
-        etaWindow: state.etaWindow,
-        etaBounds: state.etaBounds,
+        etaWindow: useScan ? null : state.etaWindow,
+        etaBounds: useScan ? null : state.etaBounds,
         deliveryReported: false,
+        reportOnly: useScan,
       });
     }
   }

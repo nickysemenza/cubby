@@ -359,6 +359,7 @@ export const calendarShipmentItem = z.object({
   id: shipmentShortcode,
   title: z.string(),
   stage: calendarShipmentStage,
+  reportOnly: z.boolean().optional(),
   carrierId: vendorShortcode.nullable(),
   carrierName: z.string().nullable(),
   carrierImage: displayImageSummary.nullable(),

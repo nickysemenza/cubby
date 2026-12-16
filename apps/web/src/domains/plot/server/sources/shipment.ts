@@ -2,7 +2,9 @@ import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import type { PlotDrillFilter, PlotDrillTarget } from "@cubby/schemas/plot";
 import type { ShipmentObservationInput } from "@cubby/schemas/shipment-evidence";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
+import { shipmentSellerIdSql } from "~/domains/shipment/server/repo/shipment-vendor";
 import {
   reconcileShipmentTimeline,
   shipmentMilestones,
@@ -15,12 +17,7 @@ import {
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import {
-  purchase,
-  shipment,
-  shipmentObservation,
-  vendor,
-} from "~/server/db/schema";
+import { shipment, shipmentObservation, vendor } from "~/server/db/schema";
 
 import {
   foldSeries,
@@ -76,7 +73,7 @@ async function queryShipmentFacts(
   dateTo: string,
   carrierFilter?: string,
 ) {
-  const carrierVendor = vendor;
+  const carrierVendor = alias(vendor, "carrier");
   // Bound candidate shipments in SQL to the requested window padded by a
   // generous 60-day transit buffer so queries never scan full shipment history.
   const paddedStart = householdDateTime(shiftPlainDate(dateFrom, -60));
@@ -88,9 +85,14 @@ async function queryShipmentFacts(
       createdAt: shipment.createdAt,
       carrierCode: carrierVendor.shortcode,
       carrierName: carrierVendor.name,
-      purchaseId: shipment.purchaseId,
+      vendorCode: vendor.shortcode,
+      vendorName: vendor.name,
     })
     .from(shipment)
+    .leftJoin(
+      vendor,
+      and(eq(vendor.id, shipmentSellerIdSql), notDeleted(vendor)),
+    )
     .leftJoin(
       carrierVendor,
       and(eq(shipment.carrierId, carrierVendor.id), notDeleted(carrierVendor)),
@@ -145,30 +147,6 @@ async function queryShipmentFacts(
     list.push({ id: obs.id, event: obs.event, superseded: false });
   }
 
-  // Resolve purchase vendors alongside carrier facts for all consumers.
-  const purchaseIds = rows.flatMap((r) => (r.purchaseId ? [r.purchaseId] : []));
-  const purchaseVendorById = new Map<string, { code: string; name: string }>();
-  if (purchaseIds.length > 0) {
-    const pRows = await getDb(db)
-      .select({
-        purchaseId: purchase.id,
-        vendorCode: vendor.shortcode,
-        vendorName: vendor.name,
-      })
-      .from(purchase)
-      .innerJoin(
-        vendor,
-        and(eq(purchase.vendorId, vendor.id), notDeleted(vendor)),
-      )
-      .where(and(inArray(purchase.id, purchaseIds), notDeleted(purchase)));
-    for (const p of pRows) {
-      purchaseVendorById.set(p.purchaseId, {
-        code: p.vendorCode,
-        name: p.vendorName,
-      });
-    }
-  }
-
   const facts: Array<{
     activityDay: string;
     deliveredDay: string | null;
@@ -211,18 +189,14 @@ async function queryShipmentFacts(
     const status = deliveredDay
       ? "delivered"
       : (latestObservedKind ?? timeline.at(-1)?.event.kind ?? "created");
-    const pVendor = r.purchaseId
-      ? purchaseVendorById.get(r.purchaseId)
-      : undefined;
-
     facts.push({
       activityDay,
       deliveredDay,
       carrierKey: r.carrierCode ?? "__unknown_carrier__",
       carrierLabel: r.carrierName ?? "Unknown carrier",
       status,
-      vendorKey: pVendor?.code ?? "__unknown_vendor__",
-      vendorLabel: pVendor?.name ?? "No vendor",
+      vendorKey: r.vendorCode ?? "__unknown_vendor__",
+      vendorLabel: r.vendorName ?? "No vendor",
       transitHours: milestones.transitHours,
     });
   }

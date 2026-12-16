@@ -1001,6 +1001,15 @@ export const rowSetSql = (
   };
 };
 
+export const projectedReferenceColumn = (entity: Entity, key: string) => {
+  const choices: readonly GeneratedGroupChoice[] =
+    generatedEntityListFields[entity].grouping;
+  const value = choices.find((choice) => choice.key === key)?.value;
+  return value?.kind === "projectedRecord"
+    ? (value.referenceColumn ?? "id")
+    : "id";
+};
+
 /**
  * The ORDER BY of a declared derived field or a `related:<view>` roster
  * column, or null for a field this compiler does not own. A rejected field (a
@@ -1040,8 +1049,19 @@ export const derivedOrderBy = (
   switch (field.shape) {
     case "via":
       return order([relatedScalarSql(entity, field, table)]);
-    case "value":
+    case "value": {
+      if (projectedReferenceColumn(entity, sort.orderBy) === "shortcode") {
+        const group = groupSql(
+          entity,
+          { key: sort.orderBy },
+          derived,
+          table,
+          context,
+        );
+        return order([group.label ?? group.key]);
+      }
       return order(derivedValueParts(entity, derived, sort.orderBy, context));
+    }
     case "rows":
     case "predicate":
       throw createAppError("CONSTRAINT_VIOLATION", field.sort);
@@ -1184,7 +1204,7 @@ function projectedRecordGroupSql({
       : sql`(SELECT a.${sql.identifier(column)} FROM ${sql.identifier(targetTable)} a WHERE a."id" = ${id})`;
   const select = (expression: SQL) => sql`(SELECT ${expression}
           FROM ${sql.identifier(targetTable)} ${leaf}
-          WHERE ${leaf}."id" = ${reference}
+          WHERE ${leaf}.${sql.identifier(value.referenceColumn ?? "id")} = ${reference}
           ${target.softDelete ? sql`AND ${notDeleted("list_projected_record")}` : sql``})`;
   return {
     choice,

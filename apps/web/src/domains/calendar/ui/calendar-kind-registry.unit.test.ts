@@ -170,6 +170,13 @@ describe("Calendar Shipment card presentation", () => {
     expect(todayPres.card.context).toBe("…2599");
     expect(todayPres.card.tentative).toBe("today");
 
+    const pastReport = calendarItemPresentation(
+      { ...todayEta, reportOnly: true, etaBounds: null, etaWindow: null },
+      "2026-10-11",
+    );
+    expect(pastReport.card.money?.text).toBe("Out for delivery");
+    expect(pastReport.card.tentative).toBeUndefined();
+
     const lateEta = {
       ...delivered,
       stage: "eta" as const,

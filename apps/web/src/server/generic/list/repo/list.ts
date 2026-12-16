@@ -143,6 +143,7 @@ import {
   type AnyDerivedSql,
   derivedFieldsOf,
   derivedOrderBy,
+  projectedReferenceColumn,
   derivedPrepare,
   derivedValueMatch,
   declaredRollup,
@@ -2936,7 +2937,7 @@ const facetValueSql = (
         throw new Error(
           `${entity}.${descriptor.columnId} references ${String(reference)}, which has no shortcode table`,
         );
-      return sql`(SELECT ref."shortcode" FROM ${sql.identifier(dbTable)} ref WHERE ref."id" = ${value}${
+      return sql`(SELECT ref."shortcode" FROM ${sql.identifier(dbTable)} ref WHERE ref.${sql.identifier(projectedReferenceColumn(entity, descriptor.columnId))} = ${value}${
         entityManifest[target].softDelete
           ? sql` AND ${notDeleted("ref")}`
           : sql``
