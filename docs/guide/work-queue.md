@@ -34,11 +34,7 @@ Work shows the next eligible time or the prerequisite it needs.
 Per [ADR 0036](../adr/0036-direct-domain-reconciliation-and-machinery-retirement.md),
 `machinery.needsYou`, `workQueue.status`, and `workQueue.forRecord` read directly
 from the `"NeedsYouQuestion"` table rather than a `WorkItem` or `ScopeState`
-projection. Only three genuine member-decision kinds are ever opened:
-
-1. `unmapped_account` — statement row whose account cannot be matched by external account ID or unique alias.
-2. `duplicate_or_conflict` — non-1:1 duplicate or conflict between two existing records, always rendered with both `primaryRef` and `secondaryRef` `<EntityRefLink />` pills side by side.
-3. `ambiguous_purchaser` — truly ambiguous purchaser across household members (never `"from gmail.com"` or self-sent forwards).
+projection. The [question kinds](../../apps/web/src/server/db/tables/needs-you.ts) describe what needs a decision. Urgency determines whether the question raises an alert or stays quiet. Account mapping, duplicate conflicts and purchaser choices share this list with triage decisions and anomalies.
 
 Domain reconciliation runs directly and transactionally inside each domain
 module under `pg_advisory_xact_lock(hashtext('cubby:money'))`, writing
@@ -148,7 +144,7 @@ flowchart TD
   Records --> Wait["Evidence wait"] --> Gaps
   Gaps -->|Research selected by member| Session["Member session"]
   Gaps -->|Evidence changes| Producer["Owning producer revisits the wait"]
-  Work["Run, scheduled pass, Ask or dirty scope"] --> Background["Background Work read-only view"]
+  Work["Runs, scheduled passes, provider waits and device work"] --> Background["Background Work"]
 ```
 
 Use [open work](#open-work) and [session authority](#session-authority).

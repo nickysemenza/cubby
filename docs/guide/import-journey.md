@@ -114,13 +114,13 @@ The purchase import service owns the admission, settlement, retry and coverage c
 flowchart TD
   Gmail["Gmail discovery"] --> Email["Retained Email"]
   Email --> MailRun["mail_import Run"]
-  MailRun --> Order["SourceOrderObservation"] --> PurchaseEvent["purchaseEvent"]
+  MailRun --> Order["SourceOrderObservation"] --> PurchaseEvent["Direct purchase reconciliation"]
   MailRun --> Payment["PurchasePaymentEvidence"] --> PurchaseEvent
   MailRun --> Catalog["Vendor and Product resolution"] --> PurchaseEvent
   Chrome["Cubby Capture (Chrome MV3)"] --> Order
   Chrome --> Catalog
   Bank["Monarch or bank statement"] --> SourceRecord["SourceTransactionRecord"] --> Occurrence["SourceOccurrence"]
-  Occurrence --> BankEvent["bankEvent"] --> Transaction["FinancialTransaction"] --> PurchaseEvent
+  Occurrence --> BankEvent["Direct bank reconciliation"] --> Transaction["FinancialTransaction"] --> PurchaseEvent
   Manual["ManualEntry"] --> BankEvent
   Manual --> PurchaseEvent
   PurchaseEvent --> Spending["Purchase, Expense and allocations"]
