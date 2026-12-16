@@ -128,6 +128,51 @@ export function singleParcelExcerpt(text: string, number: string) {
   return identifiers.length > 0 && identifiers.every((id) => id === number);
 }
 
+export type ParcelReviewAnswer = {
+  numberQuote: string;
+  statusQuote: string;
+  status: BrowserTrackingStatus | null;
+};
+
+export function verifiedParcelStatus(
+  result: { trackingNumber: string; excerpt: string },
+  answer: ParcelReviewAnswer | null | undefined,
+): BrowserTrackingStatus | null {
+  if (
+    !answer?.status ||
+    !answer.numberQuote.trim() ||
+    !answer.statusQuote.trim() ||
+    answer.numberQuote.replace(/[\s-]/gu, "").toUpperCase() !==
+      result.trackingNumber ||
+    !result.excerpt.includes(answer.numberQuote) ||
+    !result.excerpt.includes(answer.statusQuote)
+  )
+    return null;
+  if (answer.status !== "delivered") return answer.status;
+
+  // A clipped quote can turn “not delivered” into a terminal milestone.
+  // Check the printed context, including text the model left out.
+  const quote = answer.statusQuote.trim();
+  const start = result.excerpt.indexOf(quote);
+  if (start !== result.excerpt.lastIndexOf(quote)) return null;
+  // innerText separates table cells with tabs. Only accept the entire
+  // delivery cell, never a clipped prediction within it.
+  const text = result.excerpt.replace(/\t/gu, "\n");
+  const end = text.indexOf("\n", start);
+  const line = text
+    .slice(text.lastIndexOf("\n", start) + 1, end < 0 ? undefined : end)
+    .trim();
+  // Older clients flatten the number and status onto one line.
+  const statement = line.startsWith(answer.numberQuote)
+    ? line.slice(answer.numberQuote.length).trim()
+    : line;
+  const delivered =
+    /^(?:(?:(?:carrier|current|delivery|tracking|shipment) )?status\s*:?\s+)?(?:(?:package|shipment) )?(?:has been )?delivered[.!]?$/iu;
+  return delivered.test(statement) && delivered.test(quote)
+    ? answer.status
+    : null;
+}
+
 const browserEvidenceResult = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("parcel_page"),

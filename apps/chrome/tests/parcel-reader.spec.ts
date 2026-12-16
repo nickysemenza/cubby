@@ -1,16 +1,25 @@
+import { parcelSummary, parcelDetails } from "./parcel-layout.ts";
+import {
+  browserEvidenceDestination,
+  browserEvidenceRequest,
+  browserEvidenceUrlMatches,
+  singleParcelExcerpt,
+  verifiedParcelStatus,
+} from "@cubby/schemas/browser-repair";
 import { expect, test } from "@playwright/test";
 import { readEvidenceDocument } from "../src/background-evidence.ts";
 
 // Replay the isolated-world function without packaging or starting a worker.
+
+const target = {
+  kind: "carrier_tracking",
+  carrier: "fedex",
+  trackingNumber: "999000000001",
+} as const;
+const read = `(${readEvidenceDocument.toString()})(location.href,${JSON.stringify(target)},false,true,true)`;
 test("parcel disclosures stay with the progress indicator", async ({
   page,
 }) => {
-  const target = {
-    kind: "carrier_tracking",
-    carrier: "fedex",
-    trackingNumber: "999000000001",
-  };
-  const read = `(${readEvidenceDocument.toString()})(location.href,${JSON.stringify(target)},false,true,true)`;
   const copy = '<button aria-label="Copy tracking number">Copy</button>';
   const progress =
     '<progress value="1" max="3"></progress><p>Label created On the way Delivered</p>';
@@ -82,4 +91,116 @@ test("parcel disclosures stay with the progress indicator", async ({
       allowed ? "1" : null,
     );
   }
+});
+
+test("replay the visible parcel through the report contract and quote verification", async ({
+  page,
+}) => {
+  const finalUrl = browserEvidenceDestination(target)!.origin;
+  const { trackingNumber } = target;
+  for (const [label, quote, status, expected] of [
+    ["On the way", "On the way", "in_transit", "in_transit"],
+    ["Delivered", "Delivered", "delivered", "delivered"],
+    ["Carrier status: Delivered", "Delivered", "delivered", "delivered"],
+    ["Delivered by Friday", "Delivered", "delivered", null],
+    ["Delivered? No", "Delivered", "delivered", null],
+    ["Delivered to carrier facility", "Delivered", "delivered", null],
+    [
+      "Carrier status: Delivered",
+      "Carrier status: Delivered",
+      "delivered",
+      "delivered",
+    ],
+    ["Not <b>delivered</b>", "delivered", "delivered", null],
+    [
+      'Not <span style="display:inline-block">delivered</span>',
+      "delivered",
+      "delivered",
+      null,
+    ],
+    ["Not\ndelivered", "delivered", "delivered", null],
+    ["Undelivered", "delivered", "delivered", null],
+    ["Not delivered", "delivered", "delivered", null],
+    ["Will be delivered tomorrow", "delivered", "delivered", null],
+    ["On the way", "Delivered", "delivered", null],
+  ] as const) {
+    await page.setContent(
+      `<article><div>Tracking ID: <b>${trackingNumber}</b></div><p>${label}</p></article>`,
+    );
+    const request = browserEvidenceRequest.parse({
+      action: "report",
+      version: 1,
+      run: "RUN-AAAA",
+      lease: "00000000-0000-4000-8000-000000000001",
+      result: {
+        ...(await page.evaluate<ReturnType<typeof readEvidenceDocument>>(read)),
+        finalUrl,
+      },
+    });
+    if (request.action !== "report" || request.result.kind !== "parcel_page")
+      throw new Error("missing parcel evidence");
+    const { result } = request;
+    expect(browserEvidenceUrlMatches(target, result.finalUrl)).toBe(true);
+    expect(singleParcelExcerpt(result.excerpt, trackingNumber)).toBe(true);
+    expect(
+      verifiedParcelStatus(result, {
+        numberQuote: trackingNumber,
+        statusQuote: quote,
+        status,
+      }),
+      label,
+    ).toBe(expected);
+  }
+});
+
+test("a parcel header opens its detail, which binds history to the matching facts", async ({
+  page,
+}) => {
+  const id = target.trackingNumber;
+  await page.setContent(
+    parcelSummary(id) + "<template>" + parcelDetails(id) + "</template>",
+  );
+  expect(await page.evaluate(read)).toMatchObject({ kind: "expanded" });
+
+  const result =
+    await page.evaluate<ReturnType<typeof readEvidenceDocument>>(read);
+  expect(result).toMatchObject({
+    kind: "parcel_page",
+    excerpt: expect.stringContaining("On the way"),
+  });
+  expect(JSON.stringify(result)).not.toMatch(/Private|Weight/);
+  for (const mismatch of [
+    parcelSummary("1ZAB12CD34EF56GH78"),
+    parcelDetails(id).replace("Tracking number", "Reference number"),
+    parcelDetails(id).replace(
+      "<button>Copy",
+      "<span>999000000002</span><button>Copy",
+    ),
+  ]) {
+    await page.setContent(mismatch);
+    expect(await page.evaluate(read)).toMatchObject({ kind: "refused" });
+  }
+  await page.setContent(parcelDetails(id).replace("On the way", "Delivered"));
+  const delivered =
+    await page.evaluate<ReturnType<typeof readEvidenceDocument>>(read);
+  if (delivered.kind !== "parcel_page")
+    throw new Error("missing delivered parcel");
+  expect(
+    verifiedParcelStatus(delivered, {
+      numberQuote: id,
+      statusQuote: "Delivered",
+      status: "delivered",
+    }),
+  ).toBe("delivered");
+  await page.setContent(parcelSummary("999000000002"));
+  expect(await page.evaluate(read)).toMatchObject({ kind: "refused" });
+  await page.setContent(
+    parcelDetails(id).replace(
+      "Tracking number</td><td>" + id,
+      "Tracking number</td><td>999000000002",
+    ),
+  );
+  expect(await page.evaluate(read)).toMatchObject({ kind: "refused" });
+  await page.setContent(parcelDetails(id, "999000000002"));
+  expect(await page.evaluate(read)).toMatchObject({ kind: "refused" });
 });

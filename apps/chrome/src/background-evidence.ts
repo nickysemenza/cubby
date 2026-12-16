@@ -467,6 +467,103 @@ export async function readEvidenceDocument(
       "(?<![A-Z0-9])" + id.split("").join("[\\s-]*") + "(?![A-Z0-9])",
       "iu",
     );
+    // Some detail views put the identity in the title and repeat it in
+    // a facts table. Keep the adjacent event section, not the entire page.
+    const readSeparateHistory = (): DomRead | undefined => {
+      const missing: DomRead = {
+        kind: "refused",
+        reason: "unavailable",
+        parcelIssue: "missing",
+      };
+      const titles = [
+        ...document.querySelectorAll<HTMLElement>("nav,header"),
+      ].filter(
+        (el) => show(el) && /tracking (?:id|number)\s*:/iu.test(el.innerText),
+      );
+      if (!titles.length) return;
+      const headings = [
+        ...document.querySelectorAll<HTMLElement>("h1,h2,h3,h4,[role=heading]"),
+      ].filter(show);
+      const histories = headings.filter((h) =>
+        /^(?:travel|tracking|shipment) history$/iu.test(h.innerText.trim()),
+      );
+      const history = histories[0];
+      const facts = history && headings[headings.indexOf(history) + 1];
+      if (
+        !history ||
+        !facts ||
+        !/^(?:shipment|package) (?:facts|details)$/iu.test(
+          facts.innerText.trim(),
+        )
+      )
+        return;
+      const normalized = (value: string) =>
+        value.replace(/[\s-]/gu, "").toUpperCase();
+      const titleIds = titles.flatMap((title) =>
+        [...title.querySelectorAll<HTMLElement>("span,b,strong")]
+          .filter((el) => show(el) && !el.children.length)
+          .map((el) => normalized(el.innerText))
+          .filter((value) => /^(?:1Z[A-Z0-9]{16}|\d{12,34})$/u.test(value)),
+      );
+      if (
+        histories.length !== 1 ||
+        titles.length !== 1 ||
+        titleIds.length !== 1 ||
+        titleIds[0] !== id
+      )
+        return {
+          kind: "refused",
+          reason: "unavailable",
+          parcelIssue: "different",
+        };
+      let section = history.parentElement;
+      while (
+        section &&
+        !section.contains(facts) &&
+        section.parentElement &&
+        !section.parentElement.contains(facts)
+      )
+        section = section.parentElement;
+      const scope = section?.parentElement;
+      const next = section?.nextElementSibling;
+      if (
+        !section ||
+        !scope ||
+        scope === document.body ||
+        !next?.contains(facts) ||
+        section.querySelector(
+          "form,nav,aside,footer,header,input,textarea,[contenteditable]",
+        )
+      )
+        return missing;
+      const labels = [
+        ...next.querySelectorAll<HTMLElement>("td,th,[role=cell]"),
+      ].filter(
+        (el) =>
+          show(el) && /^tracking (?:number|id):?$/iu.test(el.innerText.trim()),
+      );
+      const value = labels[0]?.nextElementSibling;
+      if (
+        labels.length !== 1 ||
+        !(value instanceof HTMLElement) ||
+        !show(value) ||
+        normalized(value.innerText) !== id
+      )
+        return missing;
+      const events = section.innerText.trim();
+      if (
+        events.length <= history.innerText.trim().length ||
+        events.length + id.length + 1 > 6000
+      )
+        return missing;
+      return {
+        kind: "parcel_page",
+        trackingNumber: id,
+        excerpt: id + "\n" + events,
+      };
+    };
+    const separate = readSeparateHistory();
+    if (separate) return separate;
     const walker = document.createTreeWalker(
       document.body,
       NodeFilter.SHOW_TEXT,
@@ -501,13 +598,26 @@ export async function readEvidenceDocument(
         );
         let body = "";
         const visible: string[] = [];
+        let lastBlock: Element | null = null;
         for (let part = content.nextNode(); part; part = content.nextNode()) {
           const parent = part.parentElement;
           const value = part.textContent?.trim();
           if (!value || !parent || !show(parent)) continue;
           // Inline controls can touch the identifier in innerText. Preserve
           // text-node boundaries so a Copy button cannot change the number.
-          visible.push(value);
+          // Keep inline fragments together so a clipped quote cannot turn
+          // “Not <b>delivered</b>” into a standalone delivery.
+          let line = parent;
+          while (
+            line !== candidate &&
+            line.parentElement &&
+            /^(?:inline|contents)/u.test(getComputedStyle(line).display)
+          )
+            line = line.parentElement;
+          const fragment = value.replace(/\s+/gu, " ");
+          if (lastBlock === line) visible[visible.length - 1] += " " + fragment;
+          else visible.push(fragment);
+          lastBlock = line;
           const control = parent.closest<HTMLElement>(
             'a,button,[role="button"]',
           );
@@ -537,7 +647,7 @@ export async function readEvidenceDocument(
               parcelIssue: "multiple",
             };
           block = candidate;
-          excerpt = visible.join(" ");
+          excerpt = visible.join("\n");
           break;
         }
         if (candidate.matches("article,li,main,[role=article]")) break;
@@ -598,6 +708,15 @@ export async function readEvidenceDocument(
       if (!panel || panel === document.body) return false;
       const region = bar.closest(boundary);
       const summary = region?.previousElementSibling;
+      const printed = copy.innerText
+        .trim()
+        .replace(/^#/u, "")
+        .replace(/[\s-]/gu, "")
+        .toUpperCase();
+      if (/\d|^1Z/u.test(printed) && printed !== id) {
+        disclosureIssue = "Different tracking number in summary";
+        return false;
+      }
       const together =
         panel.contains(copy) &&
         panel.contains(button) &&
@@ -625,7 +744,11 @@ export async function readEvidenceDocument(
       if (
         (together || split) &&
         button.closest(boundary) === region &&
-        !exact.test(panel.innerText) &&
+        (!exact.test(panel.innerText) ||
+          (printed === id &&
+            panel.contains(copy) &&
+            copy.closest("header") &&
+            panel.innerText.split(exact).length === 2)) &&
         !button.closest(
           "a,form,header,footer,nav,[contenteditable],[aria-disabled=true],[aria-expanded=true]",
         ) &&
