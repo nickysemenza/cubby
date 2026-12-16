@@ -44,13 +44,12 @@ export const appleBuildArguments = (
   "-skipMacroValidation",
   "COMPILATION_CACHE_ENABLE_CACHING=YES",
   "SWIFT_ENABLE_PREFIX_MAPPING=YES",
-  "SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES",
-  // Map SourcePackages before apps/apple so local path packages (CubbyKit,
-  // CubbyFeatures, App) also hit the shared CAS across worktrees.
-  `SWIFT_OTHER_PREFIX_MAPPINGS=${sourcePackages}=/^packages ${apple}=/^apple`,
+  // Only prefix-map third-party SourcePackages. Enabling project prefix mapping
+  // or mapping `apps/apple` rewrites `#filePath` in Swift tests to `/^apple/...`,
+  // breaking fixture and source-root lookups in host tests.
+  `SWIFT_OTHER_PREFIX_MAPPINGS=${sourcePackages}=/^packages`,
   "CLANG_ENABLE_PREFIX_MAPPING=YES",
-  "CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES",
-  `CLANG_OTHER_PREFIX_MAPPINGS=${sourcePackages}=/^packages ${apple}=/^apple`,
+  `CLANG_OTHER_PREFIX_MAPPINGS=${sourcePackages}=/^packages`,
   // Host tests and the iOS simulator build share one CAS (~1.9G uncompressed);
   // local multi-worktree work needs headroom beyond 10G to avoid evictions.
   `COMPILATION_CACHE_LIMIT_SIZE=${ci ? "2G" : "20G"}`,
