@@ -619,6 +619,18 @@ describe("MCP catalog schemas", () => {
       // An Ask row has no public shortcode; activity_read.diagnostics returns
       // this opaque handle for activity.retry.
       "activity.retry.id",
+      // Diary rows have no shortcode; these name one food entry or batch.
+      "nutrition.apply_entry_change.change.entries[].id",
+      "nutrition.apply_entry_change.change.keep.id",
+      "nutrition.apply_entry_change.change.keep.mealRecipeId",
+      "nutrition.apply_entry_change.change.remove[].id",
+      "nutrition.apply_entry_change.change.remove[].mealRecipeId",
+      "nutrition_read.preview_entry_change.change.entries[].id",
+      "nutrition_read.preview_entry_change.change.keep.id",
+      "nutrition_read.preview_entry_change.change.keep.mealRecipeId",
+      "nutrition_read.preview_entry_change.change.remove[].id",
+      "nutrition_read.preview_entry_change.change.remove[].mealRecipeId",
+      "nutrition.log_meal.preparations[].mealRecipeId",
       "nutrition.remove_food.id",
       "nutrition.remove_recipe.id",
       "nutrition.save_food.id",

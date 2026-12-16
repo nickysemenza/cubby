@@ -9,6 +9,8 @@ import {
 import { ledgerPartyRefOut } from "./ledger-party-fields";
 import { mealFoodAmount } from "./meal-amount";
 import {
+  mealEntryEvidenceInput,
+  mealEntryEvidenceOut,
   mealFoodNutrients,
   mealFoodNutrientValues,
   mealUsdaFoodSelection,
@@ -38,21 +40,22 @@ import {
   nutritionTotals,
 } from "./nutrition";
 
-export {
-  mealIntakeIntent,
-  mealIntakeState,
-  type MealFoodNutrients,
-  type MealIntakeIntent,
-};
+export { type MealFoodNutrients, type MealIntakeIntent };
 const foodEntryCommon = {
   id: mealFoodEntryId.optional(),
   mealId: mealShortcode,
   ledgerPartyId: ledgerPartyShortcode,
   isEstimate: z
     .boolean()
-    .default(false)
+    .optional()
     .describe(
-      "True when this food entry is a rough ballpark estimate rather than weighed or label-backed.",
+      "True for a rough estimate. Omit to preserve the existing flag on edit or default to false on create.",
+    ),
+  evidence: mealEntryEvidenceInput
+    .nullable()
+    .optional()
+    .describe(
+      "What was originally recorded, kept for review and never used to convert or calculate. Omit on update to keep it; null clears it.",
     ),
   intakeIntent: mealIntakeIntent
     .optional()
@@ -76,6 +79,7 @@ export const saveMealFoodInput = z.discriminatedUnion("sourceKind", [
   z.object({
     ...foodEntryCommon,
     sourceKind: z.literal("manual"),
+    expectedRevision: z.string().optional(),
     fdcId: fdcId.optional(),
     name: z.string().trim().min(1).max(200),
     nutrients: mealFoodNutrients,
@@ -158,11 +162,13 @@ const foodCommon = {
     .optional()
     .describe("Where this food's calories come from; null when none are known"),
 };
+const foodEvidence = mealEntryEvidenceOut.nullable().optional();
 export const mealNutritionFood = z.discriminatedUnion("sourceKind", [
   z.object({
     ...foodCommon,
     sourceKind: z.literal("ingredient"),
     id: mealFoodEntryId,
+    evidence: foodEvidence,
     ingredientId: ingredientShortcode,
   }),
   z.object({
@@ -176,12 +182,15 @@ export const mealNutritionFood = z.discriminatedUnion("sourceKind", [
     ...foodCommon,
     sourceKind: z.literal("product"),
     id: mealFoodEntryId,
+    evidence: foodEvidence,
     productId: productShortcode,
   }),
   z.object({
     ...foodCommon,
     sourceKind: z.literal("manual"),
     id: mealFoodEntryId,
+    revision: z.string().optional(),
+    evidence: foodEvidence,
     nutrients: mealFoodNutrientValues,
     usda: mealUsdaFoodSnapshot.optional(),
   }),

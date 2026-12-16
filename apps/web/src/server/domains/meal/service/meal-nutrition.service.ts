@@ -42,6 +42,7 @@ import { aggregateTotals, scaleTotals } from "~/lib/nutrition-estimates";
 import { productNutritionProvenance } from "~/lib/nutrition-provenance";
 import type { Database } from "~/server/db";
 import { getCostingIngredientsByIDs } from "~/server/domains/ingredient/repo/ingredient-with-food";
+import { publicEvidence } from "~/server/domains/meal/repo/evidence";
 import { getMealNutritionRows } from "~/server/domains/meal/repo/food";
 import { needsLiveDecisionTotals } from "~/server/domains/meal/repo/helpers";
 import {
@@ -74,7 +75,9 @@ const nutritionProduct = rawProductDetail.pick({
   fdc_id: true,
 });
 
-type MealNutritionRows = Awaited<ReturnType<typeof getMealNutritionRows>>;
+export type MealNutritionRows = Awaited<
+  ReturnType<typeof getMealNutritionRows>
+>;
 type NutritionMealOut = typeof nutritionMeal._output;
 
 /** Products and Ingredients (with derivation parents) ready for amount math. */
@@ -214,7 +217,7 @@ export async function currentFoodKcal(
     : null;
 }
 
-async function hydrateMealNutritionRows(
+export async function hydrateMealNutritionRows(
   db: Database,
   rows: MealNutritionRows,
   usdaClient: UsdaFoodBatchPort,
@@ -439,6 +442,8 @@ export function assembleMealNutrition(
     const amount = optionalAmountFromColumns(e);
     const common = {
       id: e.id,
+      revision: e.updatedAt?.toISOString(),
+      evidence: publicEvidence(e.evidence),
       meal,
       amount,
       isEstimate: e.isEstimate,
@@ -605,6 +610,24 @@ export async function getMealNutrition(
   return assembleMealNutrition(rows, hydrated, clock);
 }
 
+/** Split loaded rows into one nutrition read per Meal date. */
+export function nutritionRowsByDate(
+  rows: MealNutritionRows,
+): Map<string, MealNutritionRows> {
+  const byDate = new Map<string, MealNutritionRows>();
+  const dateByMealId = new Map<string, string>();
+  for (const row of rows.meals) {
+    dateByMealId.set(row.id, row.date);
+    const day = byDate.get(row.date);
+    if (day) day.meals.push(row);
+    else byDate.set(row.date, { meals: [row], portions: [], foods: [] });
+  }
+  const dayOf = (mealId: string) => byDate.get(dateByMealId.get(mealId) ?? "");
+  for (const row of rows.portions) dayOf(row.mealId)?.portions.push(row);
+  for (const row of rows.foods) dayOf(row.entry.mealId)?.foods.push(row);
+  return byDate;
+}
+
 /**
  * Batched range read for coaching and multi-day analysis: loads meals,
  * portions, direct foods, products, ingredients, and live decision totals once
@@ -642,37 +665,12 @@ export async function getNutritionRange(
         )
       : null;
 
-  const mealsByDate = new Map<string, MealNutritionRows["meals"]>();
-  const dateByMealId = new Map<string, string>();
-  for (const m of rows.meals) {
-    dateByMealId.set(m.id, m.date);
-    const list = mealsByDate.get(m.date);
-    if (list) list.push(m);
-    else mealsByDate.set(m.date, [m]);
-  }
-
-  const portionsByDate = new Map<string, MealNutritionRows["portions"]>();
-  for (const portion of rows.portions) {
-    const date = dateByMealId.get(portion.mealId);
-    if (!date) continue;
-    const list = portionsByDate.get(date);
-    if (list) list.push(portion);
-    else portionsByDate.set(date, [portion]);
-  }
-
-  const foodsByDate = new Map<string, MealNutritionRows["foods"]>();
-  for (const food of rows.foods) {
-    const date = dateByMealId.get(food.entry.mealId);
-    if (!date) continue;
-    const list = foodsByDate.get(date);
-    if (list) list.push(food);
-    else foodsByDate.set(date, [food]);
-  }
+  const rowsByDate = nutritionRowsByDate(rows);
 
   let day = from;
   while (day <= to) {
-    const dayMeals = mealsByDate.get(day);
-    if (!dayMeals || dayMeals.length === 0 || !hydrated) {
+    const dayRows = rowsByDate.get(day);
+    if (!dayRows || !hydrated) {
       result.set(
         day,
         mealNutritionOut.parse({
@@ -683,18 +681,7 @@ export async function getNutritionRange(
         }),
       );
     } else {
-      result.set(
-        day,
-        assembleMealNutrition(
-          {
-            meals: dayMeals,
-            portions: portionsByDate.get(day) ?? [],
-            foods: foodsByDate.get(day) ?? [],
-          },
-          hydrated,
-          clock,
-        ),
-      );
+      result.set(day, assembleMealNutrition(dayRows, hydrated, clock));
     }
     day = shiftPlainDate(day, 1);
   }

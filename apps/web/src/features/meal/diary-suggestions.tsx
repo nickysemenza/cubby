@@ -15,7 +15,10 @@ import { LoadingLine } from "~/ui/primitives/loading-line";
 
 import { FoodAmountEditor, formatFoodAmount } from "./food-amount-editor";
 import { amountRange } from "./meal-measurement";
-import { recentPreparationText } from "./recipe-log-editor";
+import {
+  recentPreparationText,
+  recipePreparationChoices,
+} from "./recipe-log-editor";
 
 type DiarySuggestionSelection = {
   key: string;
@@ -24,6 +27,12 @@ type DiarySuggestionSelection = {
   amount: MealFoodAmount | null;
 };
 
+function isManualFood(
+  source: DiaryFoodDraft | DiarySuggestionsOut["foods"][number]["source"],
+) {
+  return source.sourceKind === "manual" && source.fdcId == null;
+}
+
 export function DiarySuggestions({
   data,
   isLoading,
@@ -31,7 +40,6 @@ export function DiarySuggestions({
   memberName,
   maxEntries,
   onSave,
-  onPickRecipe,
   foodCues,
 }: {
   data: DiarySuggestionsOut | undefined;
@@ -40,11 +48,16 @@ export function DiarySuggestions({
   memberName: string | undefined;
   maxEntries: number;
   foodCues?: ReadonlyMap<string, string>;
-  onPickRecipe?: (recipe: DiaryRecipeSuggestion) => void;
   onSave: (items: readonly DiarySuggestionSelection[]) => Promise<boolean>;
 }) {
   const [selection, setSelection] = useState<DiarySuggestionSelection[]>([]);
-  const recipes = onPickRecipe ? (data?.recipeSuggestions ?? []) : [];
+  const combinations =
+    data?.combinations.filter(
+      (combo) =>
+        !combo.drafts.some(
+          (draft) => isManualFood(draft) && draft.isEstimate && !draft.amount,
+        ),
+    ) ?? [];
   const selected = new Set(selection.map((item) => item.key));
 
   const toggle = (entry: DiarySuggestionSelection) => {
@@ -66,8 +79,7 @@ export function DiarySuggestions({
   if (!data && selection.length === 0) return null;
   if (
     data?.foods.length === 0 &&
-    data.combinations.length === 0 &&
-    recipes.length === 0 &&
+    combinations.length === 0 &&
     selection.length === 0
   )
     return null;
@@ -87,109 +99,82 @@ export function DiarySuggestions({
       <h3 className="text-sm font-semibold">
         Usual foods{memberName ? ` for ${memberName}` : ""}
       </h3>
-      {data?.foods.length ? (
-        <ul className="grid gap-1.5 sm:grid-cols-2">
-          {data.foods.map((food) => (
-            <li key={food.key} className="min-w-0">
-              <Button
-                type="button"
-                size="sm"
-                variant={selected.has(food.key) ? "secondary" : "outline"}
-                aria-pressed={selected.has(food.key)}
-                className="h-auto w-full min-w-0 justify-start py-1 text-left"
-                disabled={isSubmitting}
-                onClick={() =>
-                  toggle({
-                    key: food.key,
-                    name: food.name,
-                    draft: food.draft,
-                    amount: food.usualAmount ?? food.draft.amount,
-                  })
-                }
-              >
-                <span className="min-w-0 whitespace-normal">
-                  <span className="block break-words">{food.name}</span>{" "}
-                  <span className="block text-2xs font-normal text-muted-foreground">
-                    {[
-                      food.usualAmount
-                        ? formatFoodAmount(food.usualAmount)
-                        : null,
-                      food.source.sourceKind === "product"
-                        ? foodCues?.get(food.source.productId)
-                        : food.source.sourceKind === "ingredient"
-                          ? foodCues?.get(food.source.ingredientId)
-                          : null,
-                      food.source.sourceKind === "manual" &&
-                      food.source.nutrients.kcal != null
-                        ? `${formatCount(food.source.nutrients.kcal, 0)} kcal`
-                        : null,
-                      food.inventory == null
-                        ? null
-                        : food.inventory.onHand
-                          ? "In stock"
-                          : "No stock recorded",
-                      food.timesInMealType > 1
-                        ? countLabel(food.timesInMealType, "time") +
-                          " in this slot"
-                        : null,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </span>
-                </span>
-              </Button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {recipes.length > 0 && (
-        <ul className="grid gap-1.5 sm:grid-cols-2">
-          {recipes.map((recipe) => (
-            <li key={recipe.recipeId}>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-auto w-full justify-start py-1 text-left whitespace-normal"
-                disabled={isSubmitting}
-                onClick={() => onPickRecipe?.(recipe)}
-              >
-                <span className="grid gap-0.5">
-                  <span className="flex flex-wrap items-center gap-1">
-                    {recipe.name}
-                    {recipe.recentPreparation && (
-                      <Badge size="xs" variant="secondary">
-                        Leftovers
-                      </Badge>
-                    )}
-                  </span>
-                  {recipe.recentPreparation && (
-                    <span className="text-2xs font-normal text-muted-foreground">
-                      {recentPreparationText(recipe.recentPreparation)}
+      {[false, true].map((quick) => {
+        const foods = data?.foods.filter(
+          ({ source }) => isManualFood(source) === quick,
+        );
+        if (!foods?.length) return null;
+        return (
+          <div key={quick ? "quick" : "known"} className="grid gap-1">
+            {quick && (
+              <h4 className="text-xs font-medium text-muted-foreground">
+                Manual foods
+              </h4>
+            )}
+            <ul className="grid gap-1.5 sm:grid-cols-2">
+              {foods.map((food) => (
+                <li key={food.key} className="min-w-0">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={selected.has(food.key) ? "secondary" : "outline"}
+                    aria-pressed={selected.has(food.key)}
+                    className="h-auto w-full min-w-0 justify-start py-1 text-left"
+                    disabled={isSubmitting}
+                    onClick={() =>
+                      toggle({
+                        key: food.key,
+                        name: food.name,
+                        draft: food.draft,
+                        amount: food.usualAmount ?? food.draft.amount,
+                      })
+                    }
+                  >
+                    <span className="min-w-0 whitespace-normal">
+                      <span className="block break-words">{food.name}</span>{" "}
+                      <span className="block text-2xs font-normal text-muted-foreground">
+                        {[
+                          food.usualAmount
+                            ? formatFoodAmount(food.usualAmount)
+                            : null,
+                          food.source.sourceKind === "product"
+                            ? foodCues?.get(food.source.productId)
+                            : food.source.sourceKind === "ingredient"
+                              ? foodCues?.get(food.source.ingredientId)
+                              : food.source.fdcId != null
+                                ? "USDA"
+                                : null,
+                          food.source.sourceKind === "manual" &&
+                          food.source.nutrients.kcal != null
+                            ? `${formatCount(food.source.nutrients.kcal, 0)} kcal`
+                            : null,
+                          food.inventory == null
+                            ? null
+                            : food.inventory.onHand
+                              ? "In stock"
+                              : "No stock recorded",
+                          food.timesInMealType > 1
+                            ? countLabel(food.timesInMealType, "time") +
+                              " in this slot"
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </span>
                     </span>
-                  )}
-                  <span className="text-2xs font-normal text-muted-foreground">
-                    {[
-                      recipe.usualAmount &&
-                        `Usually ${formatFoodAmount(recipe.usualAmount)}`,
-                      recipe.kcalPerServing != null &&
-                        `${amountRange(recipe.kcalPerServing, recipe.kcalPerServingUpper ?? recipe.kcalPerServing, 0).text} kcal per serving`,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </span>
-                </span>
-              </Button>
-            </li>
-          ))}
-        </ul>
-      )}
-      {data?.combinations.length ? (
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        );
+      })}
+      {combinations.length > 0 ? (
         <div className="grid gap-1">
           <h4 className="text-xs font-medium text-muted-foreground">
             Logged together
           </h4>
-          {data.combinations.map((combo) => (
+          {combinations.map((combo) => (
             <Button
               key={combo.key}
               type="button"
@@ -289,5 +274,122 @@ export function DiarySuggestions({
         </div>
       ) : null}
     </section>
+  );
+}
+
+export function DiaryRecipeSuggestions({
+  suggestions,
+  isSubmitting,
+  onPickRecipe,
+}: {
+  suggestions: readonly DiaryRecipeSuggestion[];
+  isSubmitting: boolean;
+  onPickRecipe: (recipe: DiaryRecipeSuggestion) => void;
+}) {
+  const recipeGroups = new Map<
+    DiaryRecipeSuggestion["recipeId"],
+    DiaryRecipeSuggestion[]
+  >();
+  for (const recipe of suggestions) {
+    const baseId = recipe.baseRecipeId ?? recipe.recipeId;
+    const group = recipeGroups.get(baseId);
+    if (group) group.push(recipe);
+    else recipeGroups.set(baseId, [recipe]);
+  }
+
+  if (recipeGroups.size === 0) return null;
+  return (
+    <section
+      aria-label="Suggested recipes"
+      className="grid gap-2 border-y border-border py-3"
+    >
+      <h3 className="text-sm font-semibold">Recipes</h3>
+      <ul className="grid gap-1.5 sm:grid-cols-2">
+        {[...recipeGroups].map(([baseId, recipes]) => {
+          return (
+            <li key={baseId} className="min-w-0">
+              {recipes.length === 1 ? (
+                <RecipeSuggestionButton
+                  recipe={recipes[0]!}
+                  isSubmitting={isSubmitting}
+                  onPickRecipe={onPickRecipe}
+                />
+              ) : (
+                <div className="grid gap-1">
+                  <h4 className="text-xs font-medium text-muted-foreground">
+                    {recipes.find((recipe) => recipe.recipeId === baseId)
+                      ?.name ?? "Recipe variations"}
+                  </h4>
+                  <ul className="grid gap-1.5">
+                    {recipes.map((recipe) => (
+                      <li key={recipe.recipeId}>
+                        <RecipeSuggestionButton
+                          recipe={recipe}
+                          isSubmitting={isSubmitting}
+                          onPickRecipe={onPickRecipe}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function RecipeSuggestionButton({
+  recipe,
+  isSubmitting,
+  onPickRecipe,
+}: {
+  recipe: DiaryRecipeSuggestion;
+  isSubmitting: boolean;
+  onPickRecipe: (recipe: DiaryRecipeSuggestion) => void;
+}) {
+  const cooks = recipePreparationChoices(
+    recipe.recentPreparations,
+    recipe.recentPreparation,
+  );
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      className="h-auto w-full justify-start py-1 text-left whitespace-normal"
+      disabled={isSubmitting}
+      onClick={() => onPickRecipe(recipe)}
+    >
+      <span className="grid gap-0.5">
+        <span className="flex flex-wrap items-center gap-1">
+          {recipe.name}
+          {cooks.length > 0 && (
+            <Badge size="xs" variant="secondary">
+              Leftovers
+            </Badge>
+          )}
+        </span>
+        {cooks[0] && (
+          <span className="text-2xs font-normal text-muted-foreground">
+            {cooks.length === 1
+              ? recentPreparationText(cooks[0])
+              : countLabel(cooks.length, "open batch")}
+          </span>
+        )}
+        <span className="text-2xs font-normal text-muted-foreground">
+          {[
+            recipe.usualAmount &&
+              `Usually ${formatFoodAmount(recipe.usualAmount)}`,
+            recipe.kcalPerServing != null &&
+              `${amountRange(recipe.kcalPerServing, recipe.kcalPerServingUpper ?? recipe.kcalPerServing, 0).text} kcal per serving`,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </span>
+      </span>
+    </Button>
   );
 }

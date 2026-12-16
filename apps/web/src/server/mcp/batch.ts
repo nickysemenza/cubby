@@ -1,10 +1,18 @@
+import {
+  attachableImageEntity,
+  attachmentRoleForEntity,
+} from "@cubby/schemas/image";
 import { mcpResultDetail } from "@cubby/schemas/mcp-detail";
 import type { purchaseImportRunExecution } from "@cubby/schemas/purchase-import";
+import { parseShortcode } from "@cubby/shared";
 import { z } from "zod";
 
 import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { afterResponse } from "~/server/cf-env";
-import { withAfterCommitScope } from "~/server/db/helpers/core";
+import {
+  boundTransaction,
+  withAfterCommitScope,
+} from "~/server/db/helpers/core";
 import { isMoneyEntity } from "~/server/db/money-lock";
 import { checkPiWriteScope } from "~/server/db/pi-write-context";
 import { loadMcpPiControlHooks } from "~/server/entity-kernel/plugins";
@@ -16,6 +24,7 @@ import {
   MCP_TOOL_DEADLINE_MS,
   type Principal,
 } from "~/server/http/authenticate";
+import { orderedPublication } from "~/server/lib/ordered-publication";
 import { executePurchaseAgentMutation } from "~/server/mcp/purchase-agent-protocol";
 
 import {
@@ -199,6 +208,40 @@ function hasIndependentUpdateTargets(items: readonly unknown[]): boolean {
   return true;
 }
 
+const attachmentTarget = z.object({
+  entityId: z.string(),
+  uploadId: z.string().optional(),
+  idempotencyKey: z.string().optional(),
+});
+
+function canOverlapAttachmentPreparation(items: readonly unknown[]): boolean {
+  const uploads = new Set<string>();
+  const replacementTargets = new Set<string>();
+  const replayKeys = new Set<string>();
+  for (const item of items) {
+    const input = attachmentTarget.safeParse(item).data;
+    const target = input && parseShortcode(input.entityId);
+    const entity = attachableImageEntity.safeParse(target?.type).data;
+    if (!input || !target || !entity || isMoneyEntity(entity)) return false;
+    // A cover/logo replacement may invalidate an earlier replay result.
+    if (attachmentRoleForEntity(entity) !== "attachment") {
+      if (replacementTargets.has(target.shortcode)) return false;
+      replacementTargets.add(target.shortcode);
+    }
+    if (input.idempotencyKey) {
+      const replayKey = `${target.shortcode}/${input.idempotencyKey.trim()}`;
+      if (replayKeys.has(replayKey)) return false;
+      replayKeys.add(replayKey);
+    }
+    if (input.uploadId) {
+      const upload = parseShortcode(input.uploadId)?.shortcode;
+      if (!upload || uploads.has(upload)) return false;
+      uploads.add(upload);
+    }
+  }
+  return uploads.size > 0;
+}
+
 export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
   config: McpBatchConfig<TItemInput, TItemOutput>,
   input: {
@@ -329,16 +372,45 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
       }
     }, true);
   };
+  const independentImageWrites =
+    config.mutation &&
+    !trusted &&
+    input.items.length > 1 &&
+    (config.name === "image.create_file_upload" ||
+      config.name === "image.attach_file") &&
+    !boundTransaction(principal.context.db);
+  const orderedAttachment =
+    independentImageWrites &&
+    config.name === "image.attach_file" &&
+    canOverlapAttachmentPreparation(input.items);
+  const parallelImageBatch =
+    orderedAttachment ||
+    (independentImageWrites && config.name === "image.create_file_upload");
   const concurrency = config.mutation
     ? config.allowConcurrentMutations &&
       !trusted &&
       hasIndependentUpdateTargets(input.items)
       ? 4
-      : 1
+      : parallelImageBatch
+        ? 2
+        : 1
     : 2;
-  // Each item settles itself, so results stay positional.
+  let earlierAttachments = Promise.resolve();
+  // Workers start in request order. A failed or replayed item can finish
+  // early, so its own completion never bypasses earlier items' turns.
   const results = await withAfterCommitScope(
-    () => mapConcurrently(input.items, concurrency, runItem),
+    () =>
+      mapConcurrently(input.items, concurrency, async (item, index) => {
+        if (!orderedAttachment) return runItem(item, index);
+        const turn = earlierAttachments;
+        const settled = Promise.withResolvers<void>();
+        earlierAttachments = turn.then(() => settled.promise);
+        try {
+          return await orderedPublication.run(turn, () => runItem(item, index));
+        } finally {
+          settled.resolve();
+        }
+      }),
     afterResponse,
   );
   const count = (status: BatchResult<TItemOutput>["status"]) =>

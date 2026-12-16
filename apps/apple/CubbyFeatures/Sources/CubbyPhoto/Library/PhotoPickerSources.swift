@@ -4,6 +4,7 @@ import CubbyDesignSystem
 import CubbyKit
 import CubbyPhotoServices
 import Photos
+import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -60,6 +61,33 @@ enum PhotoFileImport {
     }
 }
 
+/// The system picker can share individual photos without full library access.
+enum PhotoSystemPickerImport {
+    static func selections(from chosen: [PhotosPickerItem]) async throws -> [PhotoSelectionItem] {
+        var selections: [PhotoSelectionItem] = []
+        for item in chosen {
+            try Task.checkCancellation()
+            if let id = item.itemIdentifier, let asset = await PhotoLibraryIO.shared.asset(identifier: id),
+                let preview = try? await PhotoLibraryIO.shared.thumbnail(for: asset, network: true)
+            {
+                selections.append(PhotoSelectionItem(asset: asset, preview: preview))
+                continue
+            }
+            try Task.checkCancellation()
+            guard let data = try await item.loadTransferable(type: Data.self) else {
+                throw PhotoFile.Failure.unreadable
+            }
+            let selected = try await Task.detached(priority: .userInitiated) {
+                let file = try PhotoFile.materialize(data: data, filename: "Photo")
+                return PhotoSelectionItem(file: file, preview: try file.thumbnail())
+            }.value
+            selections.append(selected)
+        }
+        try Task.checkCancellation()
+        return selections
+    }
+}
+
 /// Camera availability and permission, asked only when the member taps the camera.
 enum PhotoCameraAccess {
     static var isAvailable: Bool {
@@ -104,13 +132,13 @@ struct PhotoAccessSettingsButton: View {
     }
 }
 
-/// Shown in place of the grid without full Photos access. Cubby browses the whole library only
-/// with full access (limited access is not supported), so the alternatives are the camera and
-/// image files, which need no library access at all.
+/// Shown in place of the grid without full Photos access. Attach mode can use the system picker
+/// for selected photos, and the camera and image files also need no library access.
 struct PhotoAccessEmptyState: View {
     @Environment(AppModel.self) private var appModel
     let onTakePhoto: (() -> Void)?
     let onChooseFiles: () -> Void
+    var onChoosePhotos: (() -> Void)?
 
     private var library: PhotoLibraryStore { appModel.photoLibrary }
 
@@ -118,14 +146,22 @@ struct PhotoAccessEmptyState: View {
         ContentUnavailableView {
             Label("See what's already in Cubby", icon: .photos)
         } description: {
-            Text(
-                library.authorization == .notDetermined
-                    ? "With full Photos access, Cubby marks photos it already has so you never add one twice. Photos you pick start uploading while you choose where they go, and are only added once you choose."
-                    : "Cubby needs full Photos access to browse your library. You can still take a photo or choose image files."
-            )
+            if onChoosePhotos != nil {
+                Text("Choose individual photos without granting access to your whole library.")
+            } else {
+                Text(
+                    library.authorization == .notDetermined
+                        ? "With full Photos access, Cubby marks photos it already has so you never add one twice. Photos you pick start uploading while you choose where they go, and are only added once you choose."
+                        : "Cubby needs full Photos access to browse your library. You can still take a photo or choose image files."
+                )
+            }
         } actions: {
             VStack(spacing: CubbyTokens.Space.sm) {
-                if library.authorization == .notDetermined {
+                if let onChoosePhotos {
+                    Button("Choose Photos", systemImage: CubbyIcon.photos.systemName, action: onChoosePhotos)
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("photos.access.choose")
+                } else if library.authorization == .notDetermined {
                     Button("Grant Photos Access") {
                         Task {
                             await library.requestAccess(

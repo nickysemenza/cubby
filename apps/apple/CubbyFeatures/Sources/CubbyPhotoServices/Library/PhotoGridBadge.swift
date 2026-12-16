@@ -13,7 +13,7 @@ import Observation
 /// - `.suggested(hint:)`: possible match. A hairline proposal border and a `?` badge; never the
 ///   same mark as `.unchecked`. `hint` is a human-readable owner summary when one is known.
 /// - `.uploading(progress:)`: this photo is being staged or uploaded right now.
-/// - `.alreadyOnTarget`: attach mode only; the photo is already linked to the target record.
+/// - `.possibleOnTarget`: attach mode only; a visual candidate is linked to this record.
 ///
 /// Selection order is rendered by the cell on top of this. Ownership is display-only: it never
 /// changes the selected photo or the importer destination.
@@ -23,7 +23,7 @@ package enum PhotoGridBadge: Equatable, Sendable {
     case imported(ownerCount: Int)
     case suggested(hint: String?)
     case uploading(progress: Double?)
-    case alreadyOnTarget
+    case possibleOnTarget
 
     package static func owners(for directOwnerShortcodes: [String]) -> [String] {
         Set(directOwnerShortcodes.filter { !$0.isEmpty }).sorted()
@@ -82,20 +82,24 @@ package enum PhotoGridBadge: Equatable, Sendable {
     }
 
     /// The corner state for one tile. Upload/staging wins (it is the user's live action), then
-    /// "already on this record" in attach mode, then the match result. A failed or in-flight check
+    /// a possible match on this record in attach mode, then the match result. A failed or in-flight check
     /// reads as `.unchecked`, never as `.none`: only a completed no-match draws nothing.
     package static func resolve(
         matchState: PhotoGridMatchState,
         strongOwnerShortcodes: [String],
         suggestionHint: String?,
+        possibleOwnerShortcodes: [String] = [],
         targetShortcode: String? = nil,
         isUploading: Bool = false,
         uploadProgress: Double? = nil
     ) -> PhotoGridBadge {
         if isUploading { return .uploading(progress: uploadProgress) }
         let strongOwners = owners(for: strongOwnerShortcodes)
-        if let targetShortcode, matchState == .strong, strongOwners.contains(targetShortcode) {
-            return .alreadyOnTarget
+        if let targetShortcode {
+            if strongOwners.contains(targetShortcode) || possibleOwnerShortcodes.contains(targetShortcode) {
+                return .possibleOnTarget
+            }
+            if matchState == .strong { return .suggested(hint: suggestionHint) }
         }
         switch matchState {
         case .unchecked, .checking, .unavailable: return .unchecked
@@ -139,9 +143,9 @@ package struct PhotoGridCellState: Equatable, Sendable {
     /// published per-id from the same store box as `analysis`, never a new whole-store read.
     package var classifyMs: Double?
     package var topLabel: String?
-    /// Distinct direct owners of a strong match, so attach mode can tell "already on this
-    /// record" from "in Cubby elsewhere" without another store read.
+    /// Direct owners of visual candidates, used to describe where a possible match was found.
     package var strongOwnerShortcodes: [String] = []
+    package var possibleOwnerShortcodes: [String] = []
     /// Human-readable owner summary for a possible match ("Meal", "Task +1"), or `nil`.
     package var suggestionHint: String?
 
@@ -155,9 +159,11 @@ package struct PhotoGridCellState: Equatable, Sendable {
         classifyMs: Double? = nil,
         topLabel: String? = nil,
         strongOwnerShortcodes: [String] = [],
+        possibleOwnerShortcodes: [String] = [],
         suggestionHint: String? = nil
     ) {
         self.strongOwnerShortcodes = strongOwnerShortcodes
+        self.possibleOwnerShortcodes = possibleOwnerShortcodes
         self.suggestionHint = suggestionHint
         self.matchState = matchState
         self.ownerBadgeText = ownerBadgeText
@@ -185,7 +191,8 @@ package struct PhotoGridCellState: Equatable, Sendable {
     ) -> PhotoGridBadge {
         PhotoGridBadge.resolve(
             matchState: matchState, strongOwnerShortcodes: strongOwnerShortcodes,
-            suggestionHint: suggestionHint, targetShortcode: targetShortcode,
+            suggestionHint: suggestionHint, possibleOwnerShortcodes: possibleOwnerShortcodes,
+            targetShortcode: targetShortcode,
             isUploading: isUploading, uploadProgress: uploadProgress)
     }
 
@@ -249,6 +256,7 @@ package struct PhotoGridCellState: Equatable, Sendable {
             classifyMs: classifyMs, topLabel: topLabel,
             strongOwnerShortcodes: matchState == .strong
                 ? PhotoGridBadge.owners(for: strongDirectOwnerShortcodes) : [],
+            possibleOwnerShortcodes: PhotoGridBadge.owners(for: possibleDirectOwnerShortcodes),
             suggestionHint: matchState == .possible
                 ? (possibleOwnerHint ?? PhotoGridBadge.ownerSummary(for: possibleDirectOwnerShortcodes))
                 : nil)

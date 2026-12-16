@@ -619,19 +619,6 @@ Rules:
           ],
         },
       ],
-
-      mcpOutput: {
-        module: "@cubby/schemas/meal-raw-read",
-        export: "rawMealMcpOutput",
-      },
-      mcpList: {
-        module: "@cubby/schemas/meal-raw-read",
-        export: "rawMealMcpList",
-      },
-      mcpDetail: {
-        module: "@cubby/schemas/meal-raw-read",
-        export: "rawMealMcpDetail",
-      },
     },
     storage: {
       indexes: [
@@ -911,11 +898,38 @@ Rules:
           {
             table: "MealFoodEntry",
             match: { mealId: "id" },
-            columns: ["deletedAt"],
+            columns: [
+              "deletedAt",
+              "amountValue",
+              "amountUnit",
+              "nutrients",
+              "intakeIntent",
+            ],
           },
           { table: "MealRecipe", match: { mealId: "id" } },
         ],
         checks: [
+          {
+            id: "meal_food_nutrition_conflict",
+            satisfiedLabel: "Food amounts and nutrients agree",
+            placement: { section: "composition" },
+            facet: "integrity",
+            kind: "defect",
+            scoring: "unscored",
+            label: "Check food nutrition",
+            message:
+              "Check the serving size and units. A food lists more sodium than its weight, more fiber than total carbs, or zero calories despite recorded fat or protein.",
+          },
+          {
+            id: "meal_food_calories_missing",
+            satisfiedLabel: "Manual foods include calories",
+            placement: { section: "composition" },
+            facet: "content",
+            scoring: "unscored",
+            label: "Missing calories",
+            message:
+              "A manual food has nutrients but no calorie value. The daily total may be incomplete.",
+          },
           {
             id: "meal_recipe_cost_incomplete",
             satisfiedLabel: "Recipe costs complete",

@@ -12,6 +12,12 @@ Inspect type freshness and gaps in Health. Unlock the phone and foreground Cubby
 
 Meals use the household time zone. A plan affects projected intake until mealtime, then counts as assumed eaten. Correct an entry with the logged, planned or skipped action. Review uncertain days before a decision. Mark a fast explicitly. Missing intake stays unknown.
 
+A day can count as estimated when every eaten food has a supported calorie value and some brands use a proxy. Open the contributors to see the sources. A missing calorie value or a range without a supported mean still prevents that day from informing expenditure.
+
+For a mixed meal, use `nutrition.log_meal` with one retry key for the whole event. Retry the identical request with that key if the response is lost. Choose the exact cook for leftovers, even when several cooks share a recipe. Use `nutrition_read.intake_range` to find entries and follow its cursor with the same filters. The cursor fixes the time used to resolve planned meals. Concurrent edits can still change what later pages contain.
+
+Review a catalog link or duplicate with `nutrition_read.preview_entry_change`. Check amounts, nutrients that become unknown and the change to each person's day. Supply a verified conversion when the catalog cannot interpret a serving. Apply only the reviewed selection using `nutrition.apply_entry_change` and its fingerprint. If the review expires, preview again. Linked entries follow subsequent catalog changes. The original serving, grams, nutrients and source remain evidence and never count as a second serving.
+
 Trend uses scale readings with source priority and closed days of intake. Wearable calorie estimates are excluded. Energy balance uses an approximate conversion between weight change and energy, so transient water changes, sparse data and incomplete logging limit precision. Check the explanation and hold reason. Each member controls their program and can accept, edit or skip. Recalculation preserves accepted targets.
 
 ## Rehearse history separately

@@ -46,7 +46,11 @@ struct PhotoPickerPreview: View {
             .scrollIndicators(.hidden)
             .background(.black)
             .safeAreaInset(edge: .bottom) {
-                if let current { PhotoPreviewCaption(id: current, onOpenRecord: openRecord) }
+                if let current {
+                    PhotoPreviewCaption(
+                        id: current, targetShortcode: model.mode.attachTarget?.shortcode,
+                        onOpenRecord: openRecord)
+                }
             }
             .navigationTitle(title)
             #if os(iOS)
@@ -72,7 +76,7 @@ struct PhotoPickerPreview: View {
             Button("Close") { dismiss() }
                 .accessibilityIdentifier("photos.preview.close")
         }
-        if let current, isSelectable(current) {
+        if let current {
             ToolbarItem(placement: .confirmationAction) {
                 let selected = model.isSelected(current)
                 Button(selected ? "Deselect" : "Select") {
@@ -96,12 +100,6 @@ struct PhotoPickerPreview: View {
                 }
             }
         }
-    }
-
-    private func isSelectable(_ id: String) -> Bool {
-        let target = model.mode.attachTarget?.shortcode
-        return appModel.photoMatches.cellStateBox(for: id).state.badge(targetShortcode: target)
-            != .alreadyOnTarget
     }
 
     private func openRecord(_ shortcode: String) {
@@ -151,13 +149,24 @@ private struct PhotoPreviewPage: View {
 private struct PhotoPreviewCaption: View {
     @Environment(AppModel.self) private var appModel
     let id: String
+    let targetShortcode: String?
     let onOpenRecord: (String) -> Void
 
     var body: some View {
         let owners = appModel.photoMatches.owners(for: id)
         let state = appModel.photoMatches.cellStateBox(for: id).state
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            if owners.direct.isEmpty && owners.possible.isEmpty {
+            if let targetShortcode {
+                let matches = Set(owners.direct + owners.possible).sorted { $0.shortcode < $1.shortcode }
+                if matches.isEmpty {
+                    Text(state.represented ? "Possible Cubby match" : state.accessibilityStatus)
+                        .font(.subheadline).foregroundStyle(.secondary)
+                } else {
+                    ownerRow(
+                        "Possible match on this record", matches.filter { $0.shortcode == targetShortcode })
+                    ownerRow("Possible matches elsewhere", matches.filter { $0.shortcode != targetShortcode })
+                }
+            } else if owners.direct.isEmpty && owners.possible.isEmpty {
                 Text(state.accessibilityStatus).font(.subheadline).foregroundStyle(.secondary)
             } else {
                 ownerRow("In Cubby", owners.direct)

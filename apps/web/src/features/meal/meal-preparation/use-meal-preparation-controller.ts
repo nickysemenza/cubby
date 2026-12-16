@@ -209,6 +209,7 @@ export function useMealPreparationController({
 
   return {
     view: preparationQuery.data,
+    loadError: preparationQuery.error,
     targetMeals,
     eaters,
     sourceChoices,
@@ -249,6 +250,7 @@ export function useMealPreparationController({
     refetchPreparations: () => preparationQuery.refetch(),
   } satisfies {
     view: MealPreparationsView | undefined;
+    loadError: typeof preparationQuery.error;
     targetMeals: PreparationTargetOption[];
     eaters: PreparationEaterOption[];
     sourceChoices: PreparationSourceChoice[];

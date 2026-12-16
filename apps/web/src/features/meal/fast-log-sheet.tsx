@@ -104,7 +104,7 @@ import {
   type ParsedFoodDraft,
   type RecentFoodItem,
 } from "./diary-model";
-import { DiarySuggestions } from "./diary-suggestions";
+import { DiaryRecipeSuggestions, DiarySuggestions } from "./diary-suggestions";
 import {
   FoodAmountEditor,
   formatFoodAmount,
@@ -117,7 +117,11 @@ import {
 } from "./meal-contributions";
 import { amountRange } from "./meal-measurement";
 import { mealEstimateText } from "./meal-measurement";
-import { RecipeLogEditor, recentPreparationText } from "./recipe-log-editor";
+import {
+  RecipeLogEditor,
+  recentPreparationText,
+  recipePreparationChoices,
+} from "./recipe-log-editor";
 import type { DiaryPreparationTarget } from "./shared-portion-balancer";
 import { useInvalidateMeals } from "./use-meal-mutations";
 
@@ -377,13 +381,12 @@ function FastLogSheetContent({
   }
 
   const suggestedRecipes = new Map<RecipeShortcode, DiaryRecipeSuggestion>();
-  const recipesByMember = suggestions.map(({ data }) =>
-    (data?.recipeSuggestions ?? []).filter((recipe) => {
-      if (suggestedRecipes.has(recipe.recipeId)) return false;
-      suggestedRecipes.set(recipe.recipeId, recipe);
-      return true;
-    }),
-  );
+  suggestions.forEach(({ data }) => {
+    for (const recipe of data?.recipeSuggestions ?? []) {
+      if (!suggestedRecipes.has(recipe.recipeId))
+        suggestedRecipes.set(recipe.recipeId, recipe);
+    }
+  });
   const openRecipe = (id: RecipeShortcode, name: string) => {
     if (!pendingSave.current)
       setRecipePick({ id, name, suggestion: suggestedRecipes.get(id) });
@@ -480,6 +483,7 @@ function FastLogSheetContent({
           recipeId={recipePick.id}
           name={recipePick.name}
           recentPreparation={recipePick.suggestion?.recentPreparation}
+          recentPreparations={recipePick.suggestion?.recentPreparations}
           fallbackAmount={recipePick.suggestion?.usualAmount}
           date={date}
           mealType={
@@ -660,16 +664,8 @@ function FastLogSheetContent({
               return (
                 <DiarySuggestions
                   key={`${member.id}:${suggestionSlot}`}
-                  data={
-                    query.data && {
-                      ...query.data,
-                      recipeSuggestions: recipesByMember[index] ?? [],
-                    }
-                  }
+                  data={query.data}
                   foodCues={foodCues}
-                  onPickRecipe={(recipe) =>
-                    openRecipe(recipe.recipeId, recipe.name)
-                  }
                   isLoading={query.isLoading}
                   isSubmitting={isSubmitting}
                   memberName={member.name}
@@ -679,6 +675,26 @@ function FastLogSheetContent({
                       (eaterId) => {
                         return items.map(
                           ({ draft, amount }): DiaryFoodDraft => {
+                            const nextAmount =
+                              amount ??
+                              (draft.sourceKind === "manual"
+                                ? null
+                                : draft.amount);
+                            const evidence = draft.evidence;
+                            const repeated =
+                              evidence &&
+                              (draft.amount?.value !== nextAmount?.value ||
+                                draft.amount?.unit !== nextAmount?.unit)
+                                ? evidence.name ||
+                                  evidence.estimate ||
+                                  evidence.fdcId
+                                  ? {
+                                      name: evidence.name,
+                                      estimate: evidence.estimate,
+                                      fdcId: evidence.fdcId,
+                                    }
+                                  : undefined
+                                : evidence;
                             if (draft.sourceKind === "manual") {
                               const scale =
                                 amount &&
@@ -688,6 +704,7 @@ function FastLogSheetContent({
                                   : 1;
                               return {
                                 ...draft,
+                                evidence: repeated,
                                 amount,
                                 ledgerPartyId: eaterId,
                                 nutrients: scaleManualNutrients(
@@ -698,6 +715,7 @@ function FastLogSheetContent({
                             }
                             return {
                               ...draft,
+                              evidence: repeated,
                               ledgerPartyId: eaterId,
                               amount: amount ?? draft.amount,
                             };
@@ -1374,12 +1392,22 @@ function RecentAndSearchPanel({
                 items.map((item) => {
                   const suggestion = suggestedRecipes.get(item.id);
                   if (!suggestion) return item;
-                  const { recentPreparation, kcalPerServing } = suggestion;
+                  const {
+                    recentPreparation,
+                    recentPreparations,
+                    kcalPerServing,
+                  } = suggestion;
+                  const cooks = recipePreparationChoices(
+                    recentPreparations,
+                    recentPreparation,
+                  );
                   return {
                     ...item,
                     secondary: [
-                      recentPreparation &&
-                        `Leftovers · ${recentPreparationText(recentPreparation)}`,
+                      cooks.length > 1
+                        ? `Leftovers · ${countLabel(cooks.length, "open batch")}`
+                        : cooks[0] &&
+                          `Leftovers · ${recentPreparationText(cooks[0])}`,
                       kcalPerServing != null &&
                         `${amountRange(kcalPerServing, suggestion.kcalPerServingUpper ?? kcalPerServing, 0).text} kcal per serving`,
                       item.secondary,
@@ -1397,6 +1425,11 @@ function RecentAndSearchPanel({
       </div>
 
       {suggestions}
+      <DiaryRecipeSuggestions
+        suggestions={[...suggestedRecipes.values()]}
+        isSubmitting={isSubmitting}
+        onPickRecipe={(recipe) => onPickRecipe(recipe.recipeId, recipe.name)}
+      />
 
       {/* Frequent / Recent 1-tap list */}
       <Stack gap="sm">
@@ -1462,7 +1495,9 @@ function RecentAndSearchPanel({
                     </span>
                     <Badge variant="secondary" size="xs">
                       {item.sourceKind === "manual"
-                        ? "Quick"
+                        ? item.fdcId == null
+                          ? "Quick Add"
+                          : "USDA"
                         : item.sourceKind === "recipe"
                           ? "Recipe"
                           : item.sourceKind === "product"

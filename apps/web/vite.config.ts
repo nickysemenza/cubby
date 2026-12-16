@@ -33,17 +33,29 @@ const resolveR2PublicUrl = (localOrigin: string | undefined) =>
   localOrigin ?? productionR2PublicUrl;
 
 const clientCodeSplittingGroups = [
-  {
-    name: "phosphor-icons",
-    // The generated `~/ui/icons/<name>.gen.ts` wrappers ride with their glyphs; alone,
-    // each would be its own tiny chunk.
-    test: /[\\/]@phosphor-icons[\\/]react[\\/]|[\\/]src[\\/]ui[\\/]icons[\\/][^\\/]+\.gen\.ts$/,
+  // Keep each dependency layer separate. Splitting a mixed group can
+  // create circular imports and leave Product actions with undefined icons.
+  ...[
+    {
+      name: "phosphor-icons",
+      test: /[\\/]src[\\/]ui[\\/]icons[\\/][^\\/]+\.gen\.ts$/,
+    },
+    {
+      name: "phosphor-components",
+      test: /[\\/]@phosphor-icons[\\/]react[\\/]dist[\\/]csr[\\/]/,
+    },
+    {
+      name: "phosphor-definitions",
+      test: /[\\/]@phosphor-icons[\\/]react[\\/]dist[\\/]defs[\\/]/,
+    },
+  ].map((layer) => ({
+    ...layer,
     entriesAware: true,
     entriesAwareMergeThreshold: 16384,
     maxSize: 131072,
     minShareCount: 2,
     includeDependenciesRecursively: false,
-  },
+  })),
   {
     name: "es-toolkit",
     test: /[\\/]es-toolkit[\\/]/,
@@ -505,8 +517,8 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
     resolve: { tsconfigPaths: true },
     // Consolidate the CLIENT build's request fan-out. Default Rolldown splitting
     // gives each route its own chunk (correct, keep) but also hoists every shared
-    // leaf module into its own chunk. Shared Phosphor modules use an entry-aware
-    // group with a 16KiB merge threshold and 128KiB source-size budget. Excluding
+    // leaf module into its own chunk. Shared Phosphor modules use entry-aware
+    // groups with a 16KiB merge threshold and 128KiB source-size budget. Excluding
     // recursive dependencies keeps React and app modules out of the icon group;
     // minShareCount leaves route-only icons on their existing lazy boundaries.
     // Grouping the whole icon library instead made a 612KB shared chunk.

@@ -61,6 +61,8 @@ package struct PhotoMatchOwners: Hashable, Sendable {
 nonisolated package enum PhotoLibrarySessionAccess: Sendable, Hashable {
     case readWrite
     case readOnly
+    /// Attach browsing checks visible and selected photos only.
+    case attach
 }
 
 @Observable
@@ -383,7 +385,9 @@ package final class PhotoMatchStore {
         classifiedRevision += 1
     }
 
-    package func refresh(client: CubbyClient, priorityIDs: Set<String>? = nil) async {
+    package func refresh(
+        client: CubbyClient, priorityIDs: Set<String>? = nil, scheduleRepair: Bool = true
+    ) async {
         if let loadingTask { await loadingTask.value; return }
         repairTask?.cancel(); registrationTask?.cancel()
         isRepairing = false
@@ -440,7 +444,7 @@ package final class PhotoMatchStore {
                     }
                 }
                 revision += 1
-                if allowsRepair {
+                if allowsRepair && scheduleRepair {
                     let repairs = document.repair.compactMap { row in
                         URL(string: row.originalUrl).map { (id: row.id, url: $0) }
                     }

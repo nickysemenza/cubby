@@ -176,7 +176,15 @@ describe("diary food identity reads", () => {
 
   it("suggests repeated recipes with what is left of the newest batch", async () => {
     const world = await setup();
+    const base = await insertFieldsFixture(ctx.db, "recipe", {
+      name: "Base stew",
+    });
+    const variation = await insertFieldsFixture(ctx.db, "recipe", {
+      name: "Seasonal stew",
+      forkedFromRecipeId: base.id,
+    });
     const dish = await insertFieldsFixture(ctx.db, "recipe", {
+      forkedFromRecipeId: variation.id,
       name: "Synthetic stew",
       servings: 4,
       yield: { value: 1000, unit: "g" },
@@ -217,6 +225,10 @@ describe("diary food identity reads", () => {
     expect(recipeSuggestions).toEqual([
       {
         recipeId: dish.shortcode,
+        baseRecipeId: base.shortcode,
+        recentPreparations: [
+          expect.objectContaining({ mealRecipeId: open.batch.id }),
+        ],
         name: "Synthetic stew",
         reason: expect.stringMatching(/^(frequent|recent)$/),
         // One helping each: the newer one wins the tie.
@@ -243,6 +255,14 @@ describe("diary food identity reads", () => {
       .set({ closedAt: new Date() })
       .where(eq(mealRecipe.id, open.batch.id));
     expect((await read()).recipeSuggestions[0]?.recentPreparation).toBeNull();
+    const first = await cook(3, 150);
+    const second = await cook(1, 400);
+    expect(
+      (await read()).recipeSuggestions[0]?.recentPreparations,
+    ).toMatchObject([
+      { mealRecipeId: second.batch.id, remainingGrams: 600 },
+      { mealRecipeId: first.batch.id, remainingGrams: 850 },
+    ]);
   });
 
   it("keeps serving and weight bounds for suggested recipes and leftovers", async () => {
@@ -491,7 +511,15 @@ describe("diary food identity reads", () => {
       "1 serving = 50 g · 100 kcal/serving · 200 kcal/100 g · package label",
     );
 
+    const base = await insertFieldsFixture(ctx.db, "recipe", {
+      name: "Base stew",
+    });
+    const variation = await insertFieldsFixture(ctx.db, "recipe", {
+      name: "Seasonal stew",
+      forkedFromRecipeId: base.id,
+    });
     const dish = await insertFieldsFixture(ctx.db, "recipe", {
+      forkedFromRecipeId: variation.id,
       name: "Synthetic stew",
       servings: 4,
       yield: { value: 1000, unit: "g" },

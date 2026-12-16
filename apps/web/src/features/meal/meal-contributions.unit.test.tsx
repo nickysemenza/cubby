@@ -83,7 +83,6 @@ describe("meal contributions", () => {
         }}
         nutrient="kcal"
         label="Calories"
-        unit="kcal"
       />,
     );
     const trigger = screen.getByRole("button", { name: "Explain calories" });

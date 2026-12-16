@@ -11,7 +11,10 @@ import {
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import type { MealType } from "@cubby/schemas/meal-classification";
-import type { MealFoodNutrients } from "@cubby/schemas/meal-fields";
+import type {
+  MealFoodNutrients,
+  StoredMealEntryEvidence,
+} from "@cubby/schemas/meal-fields";
 import type {
   MealFoodAmount,
   MealIntakeState,
@@ -62,6 +65,7 @@ export interface DiaryFoodRow {
   nutrients: MealFoodNutrients | null;
   amount: MealFoodAmount | null;
   isEstimate: boolean;
+  evidence: StoredMealEntryEvidence | null;
   intakeState: MealIntakeState;
   createdAt: Date;
 }
@@ -159,6 +163,7 @@ export async function readPersonFoodRows(
             : null,
         amount: optionalAmountFromColumns(entry),
         isEstimate: entry.isEstimate,
+        evidence: entry.evidence,
         intakeState: resolved.state,
         createdAt: entry.createdAt,
       },

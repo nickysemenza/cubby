@@ -1,11 +1,14 @@
+import type { MealPreparationYieldBasis } from "@cubby/schemas/meal";
 import {
   hasKnownEstimate,
   estimateCoverage,
   type MeasureEstimate,
   type MeasureEstimateCoverage,
+  type NutritionTotals,
 } from "@cubby/schemas/nutrition";
 
 import { formatCount } from "~/lib/number-format";
+import { compactCostText } from "~/lib/nutrition-format";
 
 export function alternativeCoverage(
   estimate: MeasureEstimate,
@@ -221,3 +224,147 @@ export function supportedNutritionPoint(
     ? estimate.lower
     : null;
 }
+
+// ── Figures with their qualifiers stated once ────────────────────────────────
+
+export const MEAL_MEASURES = {
+  kcal: { label: "Calories", unit: "kcal" },
+  protein: { label: "Protein", unit: "g" },
+  carbs: { label: "Carbs", unit: "g" },
+  fat: { label: "Fat", unit: "g" },
+  fiber: { label: "Fiber", unit: "g" },
+  cost: { label: "Cost", unit: "" },
+} as const;
+
+export type MealMeasure = keyof typeof MEAL_MEASURES;
+
+export const mealMeasureEstimate = (
+  totals: NutritionTotals,
+  measure: MealMeasure,
+): MeasureEstimate =>
+  measure === "cost" ? totals.cost : totals.nutrition[measure];
+
+/**
+ * The figure or range alone; a known subtotal keeps its `+`. Coverage and
+ * proxy qualifiers belong to `mealMeasureNotes`, once for the whole group.
+ */
+export function mealMeasureText(
+  estimate: MeasureEstimate,
+  measure: MealMeasure,
+  target?: number | null,
+): { text: string; spoken: string } {
+  if (!hasKnownEstimate(estimate)) {
+    const label =
+      measure === "cost" &&
+      estimate.status === "unavailable" &&
+      estimate.reason === "no_data"
+        ? "No price"
+        : (estimateQualification(estimate) ?? "No data");
+    return { text: label, spoken: label };
+  }
+  const partial = estimate.status === "partial";
+  if (measure === "cost") {
+    const text = compactCostText(estimate);
+    const spoken = text
+      .replace("–", " to ")
+      .replace("≈", "approximately ")
+      .replace(/\+$/, "");
+    return { text, spoken: partial ? `${spoken}, known subtotal` : spoken };
+  }
+  const { unit } = MEAL_MEASURES[measure];
+  const bounds = amountRange(
+    estimate.lower,
+    estimate.upper ?? estimate.lower,
+    measure === "kcal" ? 0 : 1,
+    target ?? undefined,
+  );
+  return {
+    text: `${bounds.text}${partial ? "+" : ""} ${unit}`,
+    spoken: `${bounds.spoken} ${unit === "g" ? "grams" : "kilocalories"}${partial ? ", known subtotal" : ""}`,
+  };
+}
+
+/** Every qualifier of a group of figures, each said once and naming its figures when it is not all of them. */
+export function mealMeasureNotes(
+  rows: readonly {
+    measure: MealMeasure;
+    estimate: MeasureEstimate;
+    incompleteAlternatives?: boolean;
+  }[],
+  rough = false,
+): string[] {
+  const known = rows.flatMap(({ estimate, ...row }) =>
+    hasKnownEstimate(estimate) ? [{ ...row, estimate }] : [],
+  );
+  const scoped = (note: string, matches: readonly (typeof known)[number][]) =>
+    matches.length === 0
+      ? []
+      : [
+          matches.length === known.length
+            ? note
+            : `${note} (${matches.map(({ measure }) => MEAL_MEASURES[measure].label.toLowerCase()).join(", ")})`,
+        ];
+  const missing = known.filter(({ estimate }) =>
+    hasMissingAlternatives(estimate),
+  );
+  const coverageNote = (label: "Proxy" | "Coverage") => {
+    const matches = missing.filter(
+      ({ estimate }) =>
+        (estimate.coverage.alternativesCovered === 1) === (label === "Proxy"),
+    );
+    const fractions = matches
+      .map(({ estimate: { coverage } }) => ({
+        share:
+          (coverage.alternativesCovered ?? 0) /
+          (coverage.alternativesTotal ?? 1),
+        text: `${coverage.alternativesCovered}/${coverage.alternativesTotal}`,
+      }))
+      .toSorted((a, b) => a.share - b.share);
+    const low = fractions[0]?.text;
+    const high = fractions.at(-1)?.text;
+    return scoped(
+      low === high ? `${label} ${low}` : `${label} ${low} to ${high}`,
+      matches,
+    );
+  };
+  return [
+    ...coverageNote("Proxy"),
+    ...coverageNote("Coverage"),
+    ...scoped(
+      "Includes incomplete source choices",
+      known.filter(
+        ({ estimate, incompleteAlternatives }) =>
+          incompleteAlternatives && !hasMissingAlternatives(estimate),
+      ),
+    ),
+    ...scoped(
+      "Known subtotal",
+      known.filter(({ estimate }) => estimate.status === "partial"),
+    ),
+    ...scoped(
+      "Includes inferred zero",
+      known.filter(
+        ({ estimate }) =>
+          estimate.status === "complete" &&
+          !hasMissingAlternatives(estimate) &&
+          (estimate.coverage.inferredZero ?? 0) > 0,
+      ),
+    ),
+    ...(rough ? ["Rough estimate"] : []),
+  ];
+}
+
+const YIELD_BASIS_LABELS = {
+  actual: "weighed",
+  estimated: "estimated",
+  recipe: "from the recipe",
+} satisfies Record<
+  Exclude<MealPreparationYieldBasis["kind"], "missing">,
+  string
+>;
+
+/** What a batch made, keeping a range as a range and naming where it came from. */
+export const preparationYieldText = (basis: MealPreparationYieldBasis) =>
+  basis.kind === "missing"
+    ? "Yield not entered"
+    : `Made ${amountRange(basis.lowerGrams, basis.upperGrams ?? basis.lowerGrams, 0).text} g, ${YIELD_BASIS_LABELS[basis.kind]}`;

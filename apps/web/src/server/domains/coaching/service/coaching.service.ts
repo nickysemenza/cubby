@@ -202,12 +202,16 @@ async function sha256Hex(value: string): Promise<string> {
     .join("");
 }
 
-function extractEstimateValue(estimate: MeasureEstimate): number | null {
+function extractEstimateValue(
+  estimate: MeasureEstimate,
+  allowCalorieProxy = false,
+): number | null {
   if (estimate.status !== "complete") return null;
   const { coverage, lower, upper } = estimate;
   if (
     coverage.covered !== coverage.total ||
-    coverage.alternativesCovered !== coverage.alternativesTotal
+    (coverage.alternativesCovered !== coverage.alternativesTotal &&
+      (!allowCalorieProxy || !coverage.alternativesCovered))
   ) {
     return null;
   }
@@ -217,7 +221,7 @@ function extractEstimateValue(estimate: MeasureEstimate): number | null {
 }
 
 /** Bumped whenever `extractDiaryDay` output changes shape or meaning. */
-const DIARY_EXTRACT_VERSION = "d5";
+const DIARY_EXTRACT_VERSION = "d6";
 const DIARY_CACHE_TTL_MS = 21 * 24 * 60 * 60 * 1000;
 const DIARY_CACHE_JITTER_DAYS = 7;
 /** Dirty days closer than this are hydrated in one range read. */
@@ -260,6 +264,16 @@ function extractDiaryDay(
   }
 
   const kcalEst = person.totals.nutrition.kcal;
+  // A missing alternative brand is not a missing food. Use only supported
+  // calorie estimates and keep the stricter macro and target rules intact.
+  const kcal = eatenFoodCount > 0 ? extractEstimateValue(kcalEst, true) : null;
+  if (
+    kcal != null &&
+    kcalEst.status === "complete" &&
+    kcalEst.coverage.alternativesCovered !== kcalEst.coverage.alternativesTotal
+  ) {
+    eatenHasEstimates = true;
+  }
   const kcalStatus = eatenFoodCount === 0 ? "empty" : kcalEst.status;
   const eaten = eatenFoodCount > 0;
   const macro = (estimate: MeasureEstimate) =>
@@ -268,7 +282,7 @@ function extractDiaryDay(
   return {
     input: {
       date,
-      kcal: macro(kcalEst),
+      kcal,
       kcalStatus,
       proteinG: macro(person.totals.nutrition.protein),
       carbsG: macro(person.totals.nutrition.carbs),

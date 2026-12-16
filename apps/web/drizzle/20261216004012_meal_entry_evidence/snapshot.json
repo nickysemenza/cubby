@@ -1,0 +1,76 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "0100f8d7-c730-47f1-b2bc-a5c33a608fb5",
+  "prevIds": [
+    "2f3f8f6c-7865-498d-a963-59ea013aea0d"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "MealFoodEntry",
+        "evidence"
+      ],
+      "writes": [
+        "s|col|public.MealFoodEntry.evidence",
+        "n|col|public.MealFoodEntry.evidence",
+        "e|col|public.MealFoodEntry.evidence"
+      ],
+      "reads": [
+        "n|tbl|public.MealFoodEntry",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "MealFoodEntry"
+      ],
+      "writes": [
+        "s|ck|public.MealFoodEntry.MealFoodEntry_evidence_check",
+        "n|ck|public.MealFoodEntry.MealFoodEntry_evidence_check",
+        "e|ck|public.MealFoodEntry.MealFoodEntry_evidence_check",
+        "n|con|public.MealFoodEntry.MealFoodEntry_evidence_check"
+      ],
+      "reads": [
+        "n|tbl|public.MealFoodEntry",
+        "n|sch|public",
+        "n|col|public.MealFoodEntry.evidence"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "MealFoodEntry",
+        "name": "evidence",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "MealFoodEntry",
+        "name": "MealFoodEntry_evidence_check",
+        "value": "\"evidence\" IS NULL OR (jsonb_typeof(\"evidence\") = 'object' AND \"evidence\" <> '{}'::jsonb)",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

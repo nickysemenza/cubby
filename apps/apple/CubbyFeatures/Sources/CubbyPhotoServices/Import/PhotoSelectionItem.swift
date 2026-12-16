@@ -17,6 +17,7 @@ package nonisolated struct PhotoSelectionItem: Identifiable, Sendable {
     package let preview: CGImage
     package let capturedAt: Date?
     private let queryOverride: HashQuery?
+    package var cachedFile: PhotoFile?
     package var existingImageID: ImageCode?
     package var approvedCandidates: Set<ImageCode> = []
 
@@ -47,9 +48,10 @@ package nonisolated struct PhotoSelectionItem: Identifiable, Sendable {
     }
 
     package func materialize(progress: (@Sendable (Double) -> Void)? = nil) async throws -> PhotoFile {
+        if let cachedFile { return cachedFile }
         switch source {
-        case .library(let asset): try await PhotoLibraryIO.shared.file(for: asset, progress: progress)
-        case .file(let file): file
+        case .library(let asset): return try await PhotoLibraryIO.shared.file(for: asset, progress: progress)
+        case .file(let file): return file
         }
     }
 

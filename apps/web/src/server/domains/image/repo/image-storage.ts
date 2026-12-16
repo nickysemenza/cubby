@@ -84,8 +84,13 @@ import {
   toPublicErrorPayload,
 } from "~/server/errors/app-error";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { orderedPublication } from "~/server/lib/ordered-publication";
 
 const log = createLogger("image-storage");
+
+// Each batch can read ahead by one photo. Use the native R2 object's actual
+// size header to keep the read-ahead buffer small, independent of client claims.
+const MAX_ATTACHMENT_READ_AHEAD_BYTES = 4 * 1024 * 1024;
 
 /**
  * The member and browser key a Browser Companion upload was presigned for.
@@ -672,6 +677,7 @@ const readStagedUpload = async <TDatabase>(
   uploadId: string,
   /** Set only by the Browser Companion's reservation-consuming attach. */
   browserKey?: BrowserUploadKey,
+  publicationTurn?: Promise<void>,
 ): Promise<{
   bytes: Buffer;
   contentType: string;
@@ -740,8 +746,33 @@ const readStagedUpload = async <TDatabase>(
       `Upload ${uploadId} has no stored object — the presigned PUT did not complete.`,
     );
   }
+  const length = response.headers.get("content-length");
+  const size = length === null ? NaN : Number(length);
+  if (size > MAX_IMAGE_UPLOAD_BYTES) {
+    await response.body?.cancel().catch(() => undefined);
+    throw createAppError(
+      "IMAGE_ATTACH_FAILED",
+      `File exceeds ${MAX_IMAGE_UPLOAD_BYTES} bytes`,
+    );
+  }
+  const canReadAhead =
+    Number.isSafeInteger(size) &&
+    size >= 0 &&
+    size <= MAX_ATTACHMENT_READ_AHEAD_BYTES;
+  if (publicationTurn && !canReadAhead) await publicationTurn;
+  const limit =
+    publicationTurn && canReadAhead
+      ? MAX_ATTACHMENT_READ_AHEAD_BYTES
+      : MAX_IMAGE_UPLOAD_BYTES;
+  const bytes = await ports.externalFetch
+    .readResponseWithLimit(response, limit)
+    .catch((error) => {
+      if (error instanceof ExternalFetchError)
+        throw createAppError("IMAGE_ATTACH_FAILED", error.message, error);
+      throw error;
+    });
   return {
-    bytes: Buffer.from(await response.arrayBuffer()),
+    bytes: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
     // The declared type, not the response's: R2 echoes whatever the PUT set,
     // and the downstream allowlist + `inspectImageFile` are what actually decide
     // whether the bytes are what they claim to be.
@@ -812,11 +843,20 @@ const readAttachmentSource = async <TDatabase>(
   ports: ImageStoragePorts<TDatabase>,
   db: TDatabase,
   input: McpAttachFileInput,
+  publicationTurn: Promise<void> | undefined,
 ): Promise<AttachmentSource> => {
   if (input.uploadId) {
-    const staged = await readStagedUpload(ports, db, input.uploadId);
+    const staged = await readStagedUpload(
+      ports,
+      db,
+      input.uploadId,
+      undefined,
+      publicationTurn,
+    );
     return { ...staged, sourceFilename: staged.filename };
   }
+  // URL and inline sources lack a trusted size before reading the body.
+  if (publicationTurn) await publicationTurn;
   if (input.data) {
     const decoded = decodeBase64File(input.data, input.contentType);
     return { ...decoded };
@@ -1248,7 +1288,8 @@ const attachFileToEntityWithPorts = async <TDatabase>(
     }
   }
 
-  const source = await readAttachmentSource(ports, db, input);
+  const publicationTurn = orderedPublication.getStore();
+  const source = await readAttachmentSource(ports, db, input, publicationTurn);
   const record = await reserveAttachmentFile(
     ports,
     db,
@@ -1281,6 +1322,7 @@ const attachFileToEntityWithPorts = async <TDatabase>(
     detachedImageKeys?: string[];
   };
   try {
+    if (publicationTurn) await publicationTurn;
     created = await ports.repository.createOrReuseAttachedImage(
       db,
       {

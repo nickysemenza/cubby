@@ -52,6 +52,23 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   "nutrition_read.items[].mealRecipeId",
   "nutrition_read.items[].perMeal[].mealRecipeId",
   "nutrition_read.decisionNodes[].mealRecipeId",
+  // Meal reads return the same handles, only on the meal's own rows.
+  "entity_read.item.recipes[].id",
+  "entity_read.item.foodEntries[].id",
+  "entity_read.items[].recipes[].id",
+  "entity_read.items[].foodEntries[].id",
+  // One diary row: a food entry's id, or a portion's recipe occurrence.
+  "nutrition_read.meals[].foods[].entry.id",
+  "nutrition_read.meals[].foods[].entry.mealRecipeId",
+  "nutrition_read.items[].entry.id",
+  "nutrition_read.items[].entry.mealRecipeId",
+  "nutrition_read.rows[].entry.id",
+  "nutrition_read.rows[].entry.mealRecipeId",
+  "nutrition.rows[].entry.id",
+  "nutrition.rows[].entry.mealRecipeId",
+  // nutrition.log_meal receipts name the rows it created.
+  "nutrition.foods[].id",
+  "nutrition.preparations[].mealRecipeId",
   // A Needs you question has no shortcode; machinery.decide takes this row id.
   "machinery_read.items[].id",
   "machinery_read.groups[].sample.id",

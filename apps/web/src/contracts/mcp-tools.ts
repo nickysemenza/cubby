@@ -54,6 +54,7 @@ import {
 } from "~/contracts/mcp-projections";
 import { ENTITY_PREVIEW_RESOURCE } from "~/contracts/mcp.contract";
 import { mcpContract } from "~/contracts/mcp.contract";
+import { mealContract } from "~/contracts/meal.contract";
 import { photoImportContract } from "~/contracts/photo-import.contract";
 import { productContract } from "~/contracts/product.contract";
 import {
@@ -344,6 +345,10 @@ const summarizePhotoProposals = (list: PhotoGroupProposalList) => ({
 });
 
 export const MCP_ACTION_OVERRIDES = {
+  // Already compacted by nutrient detail. Generic row selection drops nutrition.
+  "meal.intakeRange": mcpActionOverride(mealContract.ops.intakeRange, {
+    page: { items: "items", fullRows: true },
+  }),
   "health.browse": mcpActionOverride(healthContract.ops.browse, {
     page: { items: "samples", fullRows: true },
   }),

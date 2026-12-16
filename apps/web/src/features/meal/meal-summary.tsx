@@ -1,6 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type {
-  MealRecipeId,
   MealShortcode,
   RecipeShortcode,
 } from "@cubby/schemas/identifiers";
@@ -9,7 +8,9 @@ import {
   contributesToShoppingList,
   MEAL_TYPE_LABELS,
 } from "@cubby/schemas/meal-classification";
+import { getErrorMessage } from "@cubby/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { cn } from "cn";
 import { useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -24,32 +25,42 @@ import {
 } from "~/lib/quantity-presentation";
 import { toggleInSet } from "~/lib/toggle-in-set";
 import { useHouseholdToday } from "~/lib/use-household-today";
-import { DateDisplay } from "~/ui/data-ink/date-display";
 import { DualCostSummaryInline } from "~/ui/data-ink/dual-cost-display";
 import { UnitSystemSwitch } from "~/ui/data-ink/quantity-display";
-import { FullRecordBridgeFooter } from "~/ui/domain/summary-blocks";
+import {
+  FullRecordBridgeFooter,
+  SummarySection,
+} from "~/ui/domain/summary-blocks";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
 import { AddIcon } from "~/ui/icons/add.gen";
 import { ContactSheetIcon } from "~/ui/icons/contact-sheet.gen";
 import { DecrementIcon } from "~/ui/icons/decrement.gen";
 import { MealIcon } from "~/ui/icons/meal.gen";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { LoadingLine } from "~/ui/primitives/loading-line";
-import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { AddFoodDialog } from "./add-food-dialog";
-import { MealMacroInline, MealTotalDisclosure } from "./meal-contributions";
 import {
-  hasMissingAlternatives,
-  supportedNutritionPoint,
-} from "./meal-measurement";
-import { PreparationDecisionImpact } from "./meal-preparation/decision-impact";
-import { PortionSheet } from "./meal-preparation/portion-sheet";
+  DIARY_STATUS_LABELS,
+  diaryFoodKey,
+  resolveFoodStatus,
+} from "./diary-model";
+import { FoodAmountReadout } from "./food-amount-editor";
+import {
+  isEatenFood,
+  MealFoodSource,
+  MealMacroInline,
+  MeasureFigures,
+} from "./meal-contributions";
+import { hasMealPhotos, MealPhotos, picturesOf } from "./meal-photos";
+import { MealPreparationOverlays } from "./meal-preparation/preparation-overlays";
+import { PreparedDishes } from "./meal-preparation/prepared-dishes";
 import { RecipeFoodDialog } from "./meal-preparation/recipe-food-dialog";
 import { useMealPreparationController } from "./meal-preparation/use-meal-preparation-controller";
 import { ShoppingMatrix } from "./shopping-matrix";
@@ -62,112 +73,22 @@ import {
 import { useInvalidateMeals } from "./use-meal-mutations";
 
 type MealDetail = DetailRecordOf<"meal">;
-type MealSummaryMode = "matrix" | "menu";
+type MealSummaryMode = "meal" | "shopping";
 
 const MODE_OPTIONS: readonly (PickerOption & { value: MealSummaryMode })[] = [
+  { value: "meal", label: "Meal", icon: <MealIcon className="size-4" /> },
   {
-    value: "matrix",
-    label: "Matrix",
+    value: "shopping",
+    label: "Shopping",
     icon: <ContactSheetIcon className="size-4" />,
   },
-  { value: "menu", label: "Menu", icon: <MealIcon className="size-4" /> },
 ];
 
 const SCALE_STEP = 0.5;
 
 const scaleLabel = (scale: number): string => `×${formatCount(scale, 2)}`;
 
-// ── Per-diner nutrition ─────────────────────────────────────────────────────
-
-function useMealNutrition(mealId: MealShortcode) {
-  return useQuery(mealOperations.getNutrition.queryOptions({ mealId }));
-}
-
-/** A diner's protein / carbs / fat as a 2px energy-split bar. */
-function MacroSplitBar({ person }: { person: MealNutritionPerson }) {
-  const n = person.totals.nutrition;
-  const p = supportedNutritionPoint(n.protein);
-  const c = supportedNutritionPoint(n.carbs);
-  const f = supportedNutritionPoint(n.fat);
-  if (p == null || c == null || f == null || person.hasEstimates) return null;
-  if (
-    eatenFoods(person).some((food) =>
-      (["protein", "carbs", "fat"] as const).some((key) =>
-        hasMissingAlternatives(food.totals.nutrition[key]),
-      ),
-    )
-  )
-    return null;
-  const protein = p * 4;
-  const carbs = c * 4;
-  const fat = f * 9;
-  const total = protein + carbs + fat;
-  if (total <= 0) return null;
-  const segments = [
-    { key: "protein", value: protein, className: "bg-chart-1" },
-    { key: "carbs", value: carbs, className: "bg-chart-3" },
-    { key: "fat", value: fat, className: "bg-chart-5" },
-  ];
-  return (
-    <span aria-hidden className="flex h-1 w-full overflow-hidden bg-well">
-      {segments.map((segment) => (
-        <span
-          key={segment.key}
-          className={segment.className}
-          style={{ width: `${(segment.value / total) * 100}%` }}
-        />
-      ))}
-    </span>
-  );
-}
-
-function eatenFoods(person: MealNutritionPerson) {
-  return person.foods.filter(
-    (food) =>
-      food.intakeState === "logged" || food.intakeState === "assumed_eaten",
-  );
-}
-
-function DinerMacroRow({ person }: { person: MealNutritionPerson }) {
-  const foods = eatenFoods(person);
-  return (
-    <div className="grid min-w-0 grid-cols-[minmax(0,8rem)_minmax(0,1fr)] items-start gap-x-3 border-b border-border py-1 text-xs">
-      <span className="truncate font-medium text-foreground">
-        {person.eater.name}
-      </span>
-      <div className="flex min-w-0 flex-col gap-1">
-        <MacroSplitBar person={person} />
-        <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-          <MealMacroInline
-            nutrition={person.totals.nutrition}
-            foods={foods}
-            rough={person.hasEstimates}
-          />
-        </span>
-        <MealTotalDisclosure totals={person.totals} foods={foods} />
-      </div>
-    </div>
-  );
-}
-
-function DinerMacroBar({ mealId }: { mealId: MealShortcode }) {
-  const query = useMealNutrition(mealId);
-  const people = query.data?.people ?? [];
-  if (query.isPending) return <LoadingLine label="Loading portions…" />;
-  if (people.length === 0) return null;
-  return (
-    <section aria-label="Per-diner nutrition" className="min-w-0">
-      <h3 className="mb-1 text-2xs tracking-wide text-muted-foreground uppercase">
-        Per diner
-      </h3>
-      {people.map((person) => (
-        <DinerMacroRow key={person.eater.id} person={person} />
-      ))}
-    </section>
-  );
-}
-
-// ── Matrix mode ─────────────────────────────────────────────────────────────
+// ── Shopping mode ─────────────────────────────────────────────────────────────
 
 function useUpdateMealRecipe(mealId: MealShortcode) {
   const queryClient = useQueryClient();
@@ -242,20 +163,16 @@ function RecipeScaleSteppers({ meal }: { meal: MealDetail }) {
 
 function MealMatrixMode({ meal }: { meal: MealDetail }) {
   const mealId = meal.id;
-  const mealKind = fieldValueOf(meal.fields.mealKind) ?? "cooked";
   const [unitPreference, setUnitPreference] = useUnitSystemPreference();
   // Local Have toggles: a checked row is on hand, so it leaves the checkout.
   const [have, setHave] = useState<ReadonlySet<string>>(new Set());
-  const canShop =
-    meal.recipes.length > 0 && contributesToShoppingList(mealKind);
-  const shoppingQuery = useQuery({
-    ...mealOperations.getShoppingList.queryOptions({
+  const shoppingQuery = useQuery(
+    mealOperations.getShoppingList.queryOptions({
       from: meal.date,
       to: meal.date,
       excludedMealIds: [],
     }),
-    enabled: canShop,
-  });
+  );
 
   const excludedSiblingMeals = useMemo(() => {
     const excluded = new Set<string>();
@@ -301,19 +218,12 @@ function MealMatrixMode({ meal }: { meal: MealDetail }) {
 
   return (
     <Stack gap="md">
-      <div className="grid min-w-0 gap-6 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-        <section aria-label="Recipes and scale" className="min-w-0">
-          <h3 className="mb-1 text-2xs tracking-wide text-muted-foreground uppercase">
-            Recipes
-          </h3>
-          {meal.recipes.length > 0 ? (
-            <RecipeScaleSteppers meal={meal} />
-          ) : (
-            <Description size="xs">No recipes planned yet.</Description>
-          )}
-        </section>
-        <DinerMacroBar mealId={mealId} />
-      </div>
+      <section aria-label="Recipes and scale" className="min-w-0">
+        <h3 className="mb-1 text-sm font-semibold text-foreground-strong">
+          Recipes
+        </h3>
+        <RecipeScaleSteppers meal={meal} />
+      </section>
       <Row
         align="center"
         justify="between"
@@ -351,11 +261,7 @@ function MealMatrixMode({ meal }: { meal: MealDetail }) {
           />
         </Row>
       </Row>
-      {!canShop ? (
-        <Description size="xs">
-          This meal doesn't add anything to the shopping list.
-        </Description>
-      ) : shoppingQuery.isPending ? (
+      {shoppingQuery.isPending ? (
         <LoadingLine align="center" label="Loading shopping matrix…" />
       ) : matrixModel && matrixModel.columns.length > 0 ? (
         <>
@@ -380,259 +286,167 @@ function MealMatrixMode({ meal }: { meal: MealDetail }) {
   );
 }
 
-// ── Menu mode ───────────────────────────────────────────────────────────────
+// ── Meal mode ───────────────────────────────────────────────────────────────
 
-function DinerPortionCards({ mealId }: { mealId: MealShortcode }) {
-  const query = useMealNutrition(mealId);
-  const people = query.data?.people ?? [];
-  if (query.isPending) return <LoadingLine label="Loading portions…" />;
-  if (people.length === 0) {
-    return (
-      <Description size="xs">
-        No portions logged yet — add food to record who ate what.
-      </Description>
-    );
-  }
+/** Each person's share of the meal: totals that open their sources, then their portions. */
+function EaterPortions({ person }: { person: MealNutritionPerson }) {
+  const eaten = person.foods.filter(isEatenFood);
+  const projected = person.foods.filter(
+    (food) => food.intakeState !== "skipped",
+  );
+  const hasPlans = projected.length > eaten.length;
   return (
-    <div className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
-      {people.map((person) => {
-        const foods = eatenFoods(person);
-        return (
-          <div
-            key={person.eater.id}
-            className="flex min-w-0 flex-col gap-1 border-t border-hairline-strong pt-2"
-          >
-            <Row align="baseline" justify="between" gap="sm">
-              <span className="font-editorial text-base text-foreground">
-                {person.eater.name}
-              </span>
-            </Row>
-            <MacroSplitBar person={person} />
-            <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-              <MealMacroInline
-                nutrition={person.totals.nutrition}
-                foods={foods}
-                rough={person.hasEstimates}
-              />
-            </span>
-            <MealTotalDisclosure totals={person.totals} foods={foods} />
-            {person.foods.length > 0 ? (
-              <span className="text-xs text-muted-foreground">
-                {person.foods.map((food) => food.name).join(" · ")}
-              </span>
-            ) : null}
-          </div>
-        );
-      })}
-    </div>
+    <section
+      aria-label={`${person.eater.name} at this meal`}
+      className="min-w-0 space-y-2"
+    >
+      <h4 className="text-base font-semibold text-foreground-strong">
+        <EntityRefLink
+          entity="ledgerParty"
+          id={person.eater.id}
+          name={person.eater.name}
+          bare
+        />
+      </h4>
+      {eaten.length > 0 ? (
+        <MeasureFigures
+          label={person.eater.name}
+          totals={person.totals}
+          foods={eaten}
+          rough={person.hasEstimates}
+        />
+      ) : null}
+      {hasPlans ? (
+        <div>
+          <p className="m-0 text-2xs text-muted-foreground">
+            {eaten.length > 0 ? "With plans" : "Planned"}
+          </p>
+          <MeasureFigures
+            label={`${person.eater.name} with plans`}
+            totals={person.projectedTotals}
+            foods={projected}
+            rough={person.projectedHasEstimates}
+          />
+        </div>
+      ) : null}
+      <ul className="m-0 list-none divide-y divide-border border-t border-border p-0">
+        {person.foods.map((food) => {
+          const status = resolveFoodStatus(food);
+          return (
+            <li key={diaryFoodKey(food)} className="min-w-0 py-2">
+              <p className="m-0 flex flex-wrap items-baseline gap-x-2 text-sm font-medium break-words text-foreground-strong">
+                <MealFoodSource food={food} />
+                {status !== "logged" ? (
+                  <Badge variant="secondary" size="xs">
+                    {DIARY_STATUS_LABELS[status]}
+                  </Badge>
+                ) : null}
+              </p>
+              <FoodAmountReadout amount={food.amount} estimate={food} />
+              {person.foods.length > 1 ? (
+                <p className="m-0 font-mono text-2xs text-muted-foreground tabular-nums">
+                  <MealMacroInline
+                    nutrition={food.totals.nutrition}
+                    cost={food.totals.cost}
+                    rough={food.isEstimate}
+                  />
+                </p>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 
-function MealMenuMode({
-  meal,
-  onAddFood,
-  onAddLeftovers,
-  leftovers,
-}: {
-  meal: MealDetail;
-  onAddFood: () => void;
-  onAddLeftovers: () => void;
-  leftovers: readonly {
-    mealRecipeId: MealRecipeId;
-    recipe: { id: RecipeShortcode; name: string };
-    sourceMeal: { id: MealShortcode; date: string; name: string | null };
-  }[];
-}) {
-  const mealType = fieldValueOf(meal.fields.mealType);
-  const title = meal.name ?? (mealType ? MEAL_TYPE_LABELS[mealType] : "Meal");
-  return (
-    <article className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-6 rounded-sheet border border-border bg-sheet px-5 py-6 sm:px-8">
-      <header className="flex flex-col items-center gap-1 text-center">
-        <span className="text-2xs tracking-wide text-muted-foreground uppercase">
-          <DateDisplay start={meal.date} />
-        </span>
-        <h2 className="font-editorial text-3xl leading-tight tracking-tight text-foreground">
-          {title}
-        </h2>
-        {mealType && meal.name ? (
-          <span className="font-editorial text-sm text-muted-foreground italic">
-            {MEAL_TYPE_LABELS[mealType]}
-          </span>
-        ) : null}
-      </header>
-      <section aria-label="Menu" className="flex flex-col gap-3">
-        {meal.recipes.length === 0 && leftovers.length === 0 ? (
-          <Description className="text-center">
-            Nothing on the menu yet.
-          </Description>
-        ) : null}
-        <ol className="m-0 flex list-none flex-col gap-3 p-0">
-          {meal.recipes.map((mealRecipe, index) => (
-            <li
-              key={mealRecipe.id}
-              className="flex items-baseline justify-center gap-3 text-center"
-            >
-              <span
-                aria-hidden
-                className="font-editorial text-sm text-muted-foreground italic"
-              >
-                {index + 1}.
-              </span>
-              <EntityRefLink
-                entity="recipe"
-                id={mealRecipe.recipe.id}
-                name={mealRecipe.recipe.name}
-                bare
-                className="font-editorial text-lg"
-              />
-              {mealRecipe.scale !== 1 ? (
-                <span className="rounded-chip bg-well px-1.5 font-mono text-2xs text-muted-foreground tabular-nums">
-                  {scaleLabel(mealRecipe.scale)}
-                </span>
-              ) : null}
-            </li>
-          ))}
-        </ol>
-        {leftovers.length > 0 ? (
-          <Row align="center" justify="center" gap="xs" wrap>
-            <span className="text-xs text-muted-foreground">Leftovers:</span>
-            {leftovers.map((prep) => (
-              <span
-                key={prep.mealRecipeId}
-                className="inline-flex items-center gap-1 rounded-chip border border-border px-1.5 py-0.5 text-xs"
-              >
-                <EntityRefLink
-                  entity="recipe"
-                  id={prep.recipe.id}
-                  name={prep.recipe.name}
-                  bare
-                />
-                <span className="text-muted-foreground">from</span>
-                <EntityRefLink
-                  entity="meal"
-                  id={prep.sourceMeal.id}
-                  name={prep.sourceMeal.name ?? prep.sourceMeal.date}
-                  bare
-                />
-              </span>
-            ))}
-          </Row>
-        ) : null}
-      </section>
-      <section
-        aria-label="Diners"
-        className="flex flex-col gap-2 border-t border-border pt-4"
-      >
-        <h3 className="text-center font-editorial text-sm text-muted-foreground italic">
-          At the table
-        </h3>
-        <DinerPortionCards mealId={meal.id} />
-      </section>
-      <Row justify="center" gap="sm" wrap className="print:hidden">
-        <Button type="button" size="sm" onClick={onAddFood}>
-          <AddIcon />
-          Add food
-        </Button>
+function MealTable({ mealId }: { mealId: MealShortcode }) {
+  const query = useQuery(mealOperations.getNutrition.queryOptions({ mealId }));
+  if (query.error)
+    return (
+      <Row gap="sm" align="center" wrap>
+        <p role="alert" className="m-0 text-sm text-destructive">
+          Couldn’t load portions. {getErrorMessage(query.error)}
+        </p>
         <Button
           type="button"
           variant="outline"
           size="sm"
-          onClick={onAddLeftovers}
+          onClick={() => void query.refetch()}
         >
-          <AddIcon />
-          Add leftovers
+          Retry
         </Button>
       </Row>
-    </article>
+    );
+  if (!query.data) return <LoadingLine label="Loading portions…" />;
+  if (query.data.people.length === 0)
+    return (
+      <Description size="xs">
+        No portions logged yet. Add food to record who ate what.
+      </Description>
+    );
+  return (
+    <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,20rem),1fr))] gap-x-8 gap-y-6">
+      {query.data.people.map((person) => (
+        <EaterPortions key={person.eater.id} person={person} />
+      ))}
+    </div>
   );
 }
 
-// ── Overlays ────────────────────────────────────────────────────────────────
-
-function LeftoverOverlays({
+function MealDishes({
+  meal,
   preparation,
-  currentMealId,
 }: {
+  meal: MealDetail;
   preparation: ReturnType<typeof useMealPreparationController>;
-  currentMealId: MealShortcode;
 }) {
-  const selected = preparation.selectedPreparation;
+  if (preparation.view) {
+    return preparation.view.preparations.length > 0 ? (
+      <PreparedDishes
+        preparations={preparation.view.preparations}
+        onOpenPortions={preparation.openCurrentPreparation}
+      />
+    ) : (
+      <Description size="xs">No recipes or leftovers on this meal.</Description>
+    );
+  }
+  if (!preparation.loadError) return <LoadingLine label="Loading dishes…" />;
   return (
-    <>
-      <Overlay
-        open={preparation.sourcePickerOpen}
-        onOpenChange={preparation.setSourcePickerOpen}
-        title="Add leftovers"
-        description="Choose a recipe prepared in another recent meal, including another meal from the same day."
-        onCancel={() => {
-          preparation.setSourcePickerOpen(false);
-          preparation.setSourceSelectionId(null);
-        }}
-        primary={{
-          label: "Continue",
-          disabled: preparation.selectedSourceChoice == null,
-          onClick: preparation.chooseSource,
-        }}
-      >
-        {preparation.isLoadingSourceChoices ? (
-          <LoadingLine align="center" label="Loading prepared recipes…" />
-        ) : preparation.sourceChoices.length ? (
-          <Picker
-            mode="choose"
-            options={preparation.sourceChoices.map(({ value, label }) => ({
-              value,
-              label,
-            }))}
-            value={preparation.selectedSourceChoice?.value ?? null}
-            onValueChange={preparation.setSourceSelectionId}
-            label="Prepared recipe"
-            placeholder="Choose a prepared recipe"
+    <div className="space-y-1 text-sm">
+      {meal.recipes.map(({ id, recipe }) => (
+        <p key={id} className="m-0">
+          <EntityRefLink
+            entity="recipe"
+            id={recipe.id}
+            name={recipe.name}
+            bare
           />
-        ) : (
-          <Description>
-            No prepared recipes are available from another recent meal.
-          </Description>
-        )}
-      </Overlay>
-      {selected ? (
-        <PortionSheet
-          source={selected}
-          currentMealId={currentMealId}
-          targetMeals={preparation.targetMeals}
-          eaters={preparation.eaters}
-          open
-          onOpenChange={(open) => {
-            if (!open) preparation.closePreparation();
-          }}
-          isSaving={preparation.isSaving}
-          onSave={preparation.save}
-          isUpdatingDecisions={preparation.isUpdatingDecisions}
-          onUpdateDecisions={(decisions) =>
-            preparation.setDecisionReview({
-              mealId: selected.sourceMeal.id,
-              mealRecipeId: selected.mealRecipeId,
-              previous: selected.decisions,
-              decisions,
-            })
-          }
-        />
-      ) : null}
-      {preparation.decisionReview && (
-        <PreparationDecisionImpact
-          request={preparation.decisionReview}
-          onDismiss={() => preparation.setDecisionReview(null)}
-          onSave={preparation.saveDecisions}
-        />
-      )}
-    </>
+        </p>
+      ))}
+      <Row gap="sm" align="center" wrap>
+        <p role="alert" className="m-0 text-destructive">
+          Couldn’t load batches and yields.{" "}
+          {getErrorMessage(preparation.loadError)}
+        </p>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => void preparation.refetchPreparations()}
+        >
+          Retry
+        </Button>
+      </Row>
+    </div>
   );
 }
 
 /**
- * The meal's curated Summary lens. Matrix (default for planned meals) is the
- * shopping workbench: recipe scale steppers, per-diner macros, and a local
- * Have/Buy matrix that recalculates the checkout. Menu (default once the meal
- * is past) is the warm tasting-menu card of what was served and who ate it.
+ * The meal's curated Summary lens: its photos beside the dishes and batches,
+ * then who ate what. A meal still to be cooked opens on Shopping instead, the
+ * scale steppers and a local Have/Buy matrix that recalculates the checkout;
+ * one that buys nothing, such as leftovers, has no Shopping view to offer.
  */
 export const MealSummary: EntitySummaryComponent<"meal"> = ({
   record: meal,
@@ -640,10 +454,15 @@ export const MealSummary: EntitySummaryComponent<"meal"> = ({
   fullRecordLinks,
 }) => {
   const today = useHouseholdToday();
+  const images = fieldValueOf(meal.fields.displayImages);
+  const canShop =
+    meal.recipes.length > 0 &&
+    contributesToShoppingList(fieldValueOf(meal.fields.mealKind) ?? "cooked");
+  const toCook = today != null && meal.date >= today && !hasMealPhotos(images);
   const [chosenMode, setChosenMode] = useState<MealSummaryMode | null>(null);
-  const defaultMode: MealSummaryMode =
-    today != null && meal.date < today ? "menu" : "matrix";
-  const mode = chosenMode ?? defaultMode;
+  const mode: MealSummaryMode = canShop
+    ? (chosenMode ?? (toCook ? "shopping" : "meal"))
+    : "meal";
   const invalidate = useInvalidateMeals();
   const preparation = useMealPreparationController({
     mealId: meal.id,
@@ -654,13 +473,9 @@ export const MealSummary: EntitySummaryComponent<"meal"> = ({
   const [recipeFoodId, setRecipeFoodId] = useState<RecipeShortcode | null>(
     null,
   );
-  const leftovers = useMemo(
-    () =>
-      (preparation.view?.preparations ?? []).filter(
-        (prep) => prep.sourceMeal.id !== meal.id,
-      ),
-    [preparation.view?.preparations, meal.id],
-  );
+  const mealType = fieldValueOf(meal.fields.mealType);
+  const name = meal.name ?? (mealType ? MEAL_TYPE_LABELS[mealType] : "Meal");
+  const pictured = picturesOf(images).length > 0;
 
   return (
     <Stack gap="lg" className="min-w-0">
@@ -671,49 +486,63 @@ export const MealSummary: EntitySummaryComponent<"meal"> = ({
         wrap
         className="print:hidden"
       >
-        <Picker
-          mode="segmented"
-          label="Meal summary view"
-          options={MODE_OPTIONS}
-          value={mode}
-          onValueChange={(next) => {
-            if (next === "matrix" || next === "menu") setChosenMode(next);
-          }}
-        />
-        {mode === "matrix" ? (
-          <Row align="center" gap="sm">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={preparation.beginAddPreparedPortion}
-            >
-              <AddIcon />
-              Add leftovers
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => setAddFoodOpen(true)}
-            >
-              <AddIcon />
-              Add food
-            </Button>
-          </Row>
-        ) : null}
-      </Row>
-      <div className="min-w-0">
-        {mode === "matrix" ? (
-          <MealMatrixMode meal={meal} />
-        ) : (
-          <MealMenuMode
-            meal={meal}
-            leftovers={leftovers}
-            onAddFood={() => setAddFoodOpen(true)}
-            onAddLeftovers={preparation.beginAddPreparedPortion}
+        {canShop ? (
+          <Picker
+            mode="segmented"
+            label="Meal summary view"
+            options={MODE_OPTIONS}
+            value={mode}
+            onValueChange={(next) => {
+              if (next === "shopping" || next === "meal") setChosenMode(next);
+            }}
           />
-        )}
-      </div>
+        ) : null}
+        <Row align="center" gap="sm">
+          <Button type="button" size="sm" onClick={() => setAddFoodOpen(true)}>
+            <AddIcon />
+            Add food
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={preparation.beginAddPreparedPortion}
+          >
+            <AddIcon />
+            Add leftovers
+          </Button>
+        </Row>
+      </Row>
+      {mode === "shopping" ? (
+        <MealMatrixMode meal={meal} />
+      ) : (
+        <>
+          <div
+            className={cn(
+              "grid min-w-0 gap-6",
+              pictured && "md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]",
+            )}
+          >
+            {pictured ? (
+              <MealPhotos
+                mealId={meal.id}
+                mealName={name}
+                images={images}
+                className="self-start"
+              />
+            ) : null}
+            <section aria-label="Dishes" className="min-w-0">
+              <h3 className="mb-1 text-sm font-semibold text-foreground-strong">
+                Dishes
+              </h3>
+              <MealDishes meal={meal} preparation={preparation} />
+            </section>
+          </div>
+          <SummarySection title="Who ate what">
+            <MealTable mealId={meal.id} />
+          </SummarySection>
+        </>
+      )}
       <FullRecordBridgeFooter
         items={fullRecordLinks}
         onOpenFullRecord={onOpenFullRecord}
@@ -735,7 +564,10 @@ export const MealSummary: EntitySummaryComponent<"meal"> = ({
         recipeId={recipeFoodId}
         onClose={() => setRecipeFoodId(null)}
       />
-      <LeftoverOverlays preparation={preparation} currentMealId={meal.id} />
+      <MealPreparationOverlays
+        preparation={preparation}
+        currentMealId={meal.id}
+      />
     </Stack>
   );
 };

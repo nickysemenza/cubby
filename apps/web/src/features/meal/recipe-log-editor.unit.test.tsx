@@ -37,9 +37,22 @@ const batch: DiaryRecentPreparation = {
   remainingServings: 2,
   totalYieldGrams: 800,
 };
+const olderBatch: DiaryRecentPreparation = {
+  mealRecipeId: mealRecipeId.parse("00000000-0000-4000-8000-000000000002"),
+  mealId: testShortcode("meal", "MEL-2BBB"),
+  cookedOn: "2026-12-11",
+  remainingGrams: 250,
+  remainingGramsUpper: 350,
+  remainingServings: 1,
+  remainingServingsUpper: 2,
+  totalYieldGrams: 600,
+};
 const subject = { kind: "recipe", recipeId } as const;
 
-async function setup(options?: { closedAt?: Date | null }) {
+async function setup(options?: {
+  closedAt?: Date | null;
+  cooks?: DiaryRecentPreparation[];
+}) {
   const client = new QueryClient({
     defaultOptions: { queries: { staleTime: Infinity, enabled: false } },
   });
@@ -50,28 +63,37 @@ async function setup(options?: { closedAt?: Date | null }) {
       yield: { value: 800, unit: "g" },
     } as unknown as DetailRecordOf<"recipe">,
   );
-  client.setQueryData(meal.getPreparations.queryOptions({ mealId }).queryKey, {
-    preparations: [
+  for (const summary of options?.cooks ?? [batch]) {
+    client.setQueryData(
+      meal.getPreparations.queryOptions({ mealId: summary.mealId }).queryKey,
       {
-        mealRecipeId: batch.mealRecipeId,
-        preparedHere: true,
-        sourceMeal: { id: mealId, date: batch.cookedOn, name: null },
-        recipe: { id: recipeId, name: "Lentil stew" },
-        scale: 1,
-        closedAt: options?.closedAt ?? null,
-        recipeServings: 4,
-        recipeYield: { value: 800, unit: "g" },
-        yieldBasis: { kind: "recipe", lowerGrams: 800, upperGrams: 800 },
-        totals: manualFoodTotals({}),
-        sourceSummary: {
-          unassignedGrams: 400,
-          assignedShare: { status: "complete", lower: 0.5, upper: 0.5 },
-        },
-        warnings: [],
-        portions: [],
+        preparations: [
+          {
+            mealRecipeId: summary.mealRecipeId,
+            preparedHere: true,
+            sourceMeal: {
+              id: summary.mealId,
+              date: summary.cookedOn,
+              name: null,
+            },
+            recipe: { id: recipeId, name: "Lentil stew" },
+            scale: 1,
+            closedAt: options?.closedAt ?? null,
+            recipeServings: 4,
+            recipeYield: { value: 800, unit: "g" },
+            yieldBasis: { kind: "recipe", lowerGrams: 800, upperGrams: 800 },
+            totals: manualFoodTotals({}),
+            sourceSummary: {
+              unassignedGrams: summary.remainingGrams,
+              assignedShare: { status: "complete", lower: 0.5, upper: 0.5 },
+            },
+            warnings: [],
+            portions: [],
+          },
+        ],
       },
-    ],
-  });
+    );
+  }
   client.setQueryData(
     diary.usualAmounts.queryOptions({
       subjects: [subject],
@@ -112,6 +134,7 @@ async function setup(options?: { closedAt?: Date | null }) {
             { id: second, name: "Sam" },
           ]}
           recentPreparation={batch}
+          recentPreparations={options?.cooks}
           onSaved={saved}
           onCancel={vi.fn()}
         />
@@ -192,6 +215,50 @@ describe("Recipe logging", () => {
     expect(
       screen.getByLabelText("Actual cooked yield (g, optional)"),
     ).toBeInTheDocument();
+  });
+
+  it("lists distinct cooks and logs portions from the selected older batch", async () => {
+    const mutationFn = vi.fn().mockResolvedValue({ mealId });
+    const options = diary.logRecipe.mutationOptions();
+    vi.spyOn(diary.logRecipe, "mutationOptions").mockReturnValue({
+      ...options,
+      mutationFn,
+    });
+    await setup({ cooks: [batch, olderBatch, olderBatch] });
+    expect(
+      screen.getByRole("button", { name: /Cooked Dec 13.*400 g/ }),
+    ).toHaveAttribute("aria-pressed", "true");
+    const older = screen.getByRole("button", {
+      name: /Cooked Dec 11.*250.*350 g.*1.*2 servings left/,
+    });
+    fireEvent.click(older);
+    expect(older).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByLabelText("Alex’s portion")).toHaveValue("150");
+    expect(mutationFn).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Log for both" }));
+    await waitFor(() =>
+      expect(mutationFn).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          mode: "existingPreparation",
+          mealRecipeId: olderBatch.mealRecipeId,
+        }),
+        expect.anything(),
+      ),
+    );
+  });
+
+  it("requires another cook choice if the selected batch closes during editing", async () => {
+    const { client } = await setup({ cooks: [batch, olderBatch] });
+    client.setQueryData(
+      meal.getPreparations.queryOptions({ mealId }).queryKey,
+      { preparations: [] },
+    );
+
+    expect(await screen.findByText(/choose another batch/i)).toBeVisible();
+    const save = screen.getByRole("button", { name: "Log for both" });
+    expect(save).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: /Cooked Dec 11/ }));
+    expect(save).toBeEnabled();
   });
 
   it("shows new-batch controls and notice when a live refresh closes the leftover", async () => {

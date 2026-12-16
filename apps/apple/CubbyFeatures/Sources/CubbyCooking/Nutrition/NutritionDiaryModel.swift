@@ -310,9 +310,7 @@ final class NutritionDiaryModel {
                     }
                     guard let t = response?.days.first(where: { $0.date.rawValue == targetDay })?.targets
                     else { continue }
-                    targets[person.id] = NutritionBudgetTarget(
-                        calories: Double(t.kcal), protein: Double(t.protein ?? 0),
-                        carbs: Double(t.carbs ?? 0), fat: Double(t.fat ?? 0))
+                    targets[person.id] = NutritionBudgetTarget(t)
                 }
             }
             await loadFoodMarks()
@@ -710,12 +708,13 @@ final class NutritionDiaryModel {
 
     // MARK: - Search & Barcode Lookup (No Inventory Side Effects)
 
-    func searchFoods(_ query: String) async throws -> [FoodSearchHit] {
+    func searchFoods(_ query: String, catalogOnly: Bool = false) async throws -> [FoodSearchHit] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
 
         async let catalogHits = client.search(
-            trimmed, kinds: [.product, .ingredient, .recipe], limit: 20)
+            trimmed, kinds: catalogOnly ? [.product, .ingredient] : [.product, .ingredient, .recipe],
+            limit: 20)
         async let usdaPage = try? client.list(
             EntityCatalog[.usdaFood], page: 1, pageSize: 10, sort: nil,
             filters: EntityFilterState(["nameFilter": [trimmed]]))

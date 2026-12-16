@@ -1,9 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import type {
-  MealRecipeId,
-  MealShortcode,
-  RecipeShortcode,
-} from "@cubby/schemas/identifiers";
+import type { MealRecipeId, RecipeShortcode } from "@cubby/schemas/identifiers";
 import {
   contributesToShoppingList,
   MEAL_KIND_LABELS,
@@ -13,7 +9,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 
-import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityDetailFor } from "~/entity/entity-detail";
 import { DetailAction } from "~/entity/entity-detail/detail-action-bar";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
@@ -33,17 +28,14 @@ import { HierarchyIcon } from "~/ui/icons/hierarchy.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { showErrorToast } from "~/ui/primitives/error-details";
-import { LoadingLine } from "~/ui/primitives/loading-line";
-import { Overlay } from "~/ui/surfaces/overlay";
-import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { AddFoodDialog } from "./add-food-dialog";
 import { MealDependencyTree } from "./meal-dependency-tree";
 import { MealNutritionSummary } from "./meal-nutrition-summary";
-import { PreparationDecisionImpact } from "./meal-preparation/decision-impact";
-import { PortionSheet } from "./meal-preparation/portion-sheet";
+import { MealPreparationOverlays } from "./meal-preparation/preparation-overlays";
+import { PreparedDishes } from "./meal-preparation/prepared-dishes";
 import { RecipeFoodDialog } from "./meal-preparation/recipe-food-dialog";
 import { useMealPreparationController } from "./meal-preparation/use-meal-preparation-controller";
 import { buildMealDetailTree } from "./meal-tree-model";
@@ -226,6 +218,9 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
     [preparation.view?.preparations, mealId],
   );
 
+  const onlyLeftovers =
+    meal.recipes.length === 0 && leftoverPreparations.length > 0;
+
   const canShowMatrix = matrixModel != null && matrixModel.columns.length > 0;
   const effectiveMode: CompositionMode =
     mode === "matrix" && canShowMatrix ? "matrix" : "tree";
@@ -286,7 +281,7 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
         {effectiveMode === "matrix" ? toolbarControls : null}
       </Row>
 
-      {meal.recipes.length === 0 ? (
+      {onlyLeftovers ? null : meal.recipes.length === 0 ? (
         <Row align="center" justify="between" gap="sm" wrap>
           <Description>
             {effectiveMealMealKind === "cooked"
@@ -355,41 +350,28 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
       )}
 
       {leftoverPreparations.length > 0 ? (
-        <Panel tone="muted" className="px-3 py-2">
-          <Row align="center" justify="between" gap="sm" wrap>
-            <Row align="center" gap="xs" wrap className="min-w-0 text-xs">
-              <span className="font-medium text-muted-foreground">
-                Leftovers served here:
-              </span>
-              {leftoverPreparations.map((prep) => (
-                <Row
-                  key={prep.mealRecipeId}
-                  align="center"
-                  gap="xs"
-                  className="inline-flex"
-                >
-                  <EntityRefLink
-                    entity="recipe"
-                    id={prep.recipe.id}
-                    name={prep.recipe.name}
-                    bare
-                    className="font-medium"
-                  />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    onClick={() =>
-                      preparation.openCurrentPreparation(prep.mealRecipeId)
-                    }
-                  >
-                    Edit portions
-                  </Button>
-                </Row>
-              ))}
-            </Row>
+        <section aria-label="Leftovers served here" className="min-w-0">
+          <Row align="baseline" justify="between" gap="sm" wrap>
+            <h3 className="text-sm font-medium text-foreground">
+              Leftovers served here
+            </h3>
+            {onlyLeftovers ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={preparation.beginAddPreparedPortion}
+              >
+                <AddIcon className="size-3.5" />
+                Add leftovers
+              </Button>
+            ) : null}
           </Row>
-        </Panel>
+          <PreparedDishes
+            preparations={leftoverPreparations}
+            onOpenPortions={preparation.openCurrentPreparation}
+          />
+        </section>
       ) : null}
 
       <MealPreparationOverlays
@@ -436,85 +418,6 @@ export const MealNutrition: DetailSlotComponent<"meal"> = ({
     </>
   );
 };
-
-function MealPreparationOverlays({
-  preparation,
-  currentMealId,
-}: {
-  preparation: ReturnType<typeof useMealPreparationController>;
-  currentMealId: MealShortcode;
-}) {
-  const selected = preparation.selectedPreparation;
-  return (
-    <>
-      <Overlay
-        open={preparation.sourcePickerOpen}
-        onOpenChange={preparation.setSourcePickerOpen}
-        title="Add leftovers"
-        description="Choose a recipe prepared in another recent meal, including another meal from the same day."
-        onCancel={() => {
-          preparation.setSourcePickerOpen(false);
-          preparation.setSourceSelectionId(null);
-        }}
-        primary={{
-          label: "Continue",
-          disabled: preparation.selectedSourceChoice == null,
-          onClick: preparation.chooseSource,
-        }}
-      >
-        {preparation.isLoadingSourceChoices ? (
-          <LoadingLine align="center" label="Loading prepared recipes…" />
-        ) : preparation.sourceChoices.length ? (
-          <Picker
-            mode="choose"
-            options={preparation.sourceChoices.map(({ value, label }) => ({
-              value,
-              label,
-            }))}
-            value={preparation.selectedSourceChoice?.value ?? null}
-            onValueChange={preparation.setSourceSelectionId}
-            label="Prepared recipe"
-            placeholder="Choose a prepared recipe"
-          />
-        ) : (
-          <Description>
-            No prepared recipes are available from another recent meal.
-          </Description>
-        )}
-      </Overlay>
-      {selected ? (
-        <PortionSheet
-          source={selected}
-          currentMealId={currentMealId}
-          targetMeals={preparation.targetMeals}
-          eaters={preparation.eaters}
-          open
-          onOpenChange={(open) => {
-            if (!open) preparation.closePreparation();
-          }}
-          isSaving={preparation.isSaving}
-          onSave={preparation.save}
-          isUpdatingDecisions={preparation.isUpdatingDecisions}
-          onUpdateDecisions={(decisions) =>
-            preparation.setDecisionReview({
-              mealId: selected.sourceMeal.id,
-              mealRecipeId: selected.mealRecipeId,
-              previous: selected.decisions,
-              decisions,
-            })
-          }
-        />
-      ) : null}
-      {preparation.decisionReview && (
-        <PreparationDecisionImpact
-          request={preparation.decisionReview}
-          onDismiss={() => preparation.setDecisionReview(null)}
-          onSave={preparation.saveDecisions}
-        />
-      )}
-    </>
-  );
-}
 
 export const MealActions: DetailSlotComponent<"meal"> = ({ record: meal }) => {
   const mealId = meal.id;

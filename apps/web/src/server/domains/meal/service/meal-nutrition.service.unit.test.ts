@@ -199,6 +199,7 @@ describe("meal nutrition intake unification", () => {
               name: "Oatmeal",
               nutrients: { kcal: 300, protein: 12 },
               isEstimate: false,
+              evidence: null,
               intakeIntent: "logged",
               intakeUpdatedAt: clock.asOf,
               createdAt: clock.asOf,
@@ -229,6 +230,7 @@ describe("meal nutrition intake unification", () => {
               name: "Skipped pastry",
               nutrients: { kcal: 200, protein: 4 },
               isEstimate: true,
+              evidence: null,
               intakeIntent: "skipped",
               intakeUpdatedAt: clock.asOf,
               createdAt: clock.asOf,
@@ -259,6 +261,7 @@ describe("meal nutrition intake unification", () => {
               name: "Planned gelato",
               nutrients: { kcal: 250, protein: 5 },
               isEstimate: true,
+              evidence: null,
               intakeIntent: "planned",
               intakeUpdatedAt: clock.asOf,
               createdAt: clock.asOf,
@@ -379,16 +382,28 @@ describe("meal nutrition intake unification", () => {
       mealTypeByMealId: new Map(),
       coaching: { review: null, targets: null },
     });
+    expect(day.nutrients?.find((row) => row.key === "sodium")).toEqual({
+      key: "sodium",
+      actual: null,
+      projected: null,
+    });
     expect(day.contributors).toEqual({
       actual: {
         largest: [
           {
+            mealId: lunchCode,
             name: "Stir fry",
             intakeState: "assumed_eaten",
             kcal: 500,
             gapReasons: [],
           },
-          { name: "Oatmeal", intakeState: "logged", kcal: 300, gapReasons: [] },
+          {
+            mealId: breakfastCode,
+            name: "Oatmeal",
+            intakeState: "logged",
+            kcal: 300,
+            gapReasons: [],
+          },
         ],
         gaps: [],
         gapCount: 0,
@@ -396,21 +411,30 @@ describe("meal nutrition intake unification", () => {
       projected: {
         largest: [
           {
+            mealId: lunchCode,
             name: "Stir fry",
             intakeState: "assumed_eaten",
             kcal: 500,
             gapReasons: [],
           },
           {
+            mealId: dinnerCode,
             name: "Stir fry",
             intakeState: "planned",
             kcal: 500,
             gapReasons: [],
           },
-          { name: "Oatmeal", intakeState: "logged", kcal: 300, gapReasons: [] },
+          {
+            mealId: breakfastCode,
+            name: "Oatmeal",
+            intakeState: "logged",
+            kcal: 300,
+            gapReasons: [],
+          },
         ],
         gaps: [
           {
+            mealId: dinnerCode,
             name: "Planned gelato",
             intakeState: "planned",
             kcal: 250,
@@ -465,6 +489,7 @@ describe("meal nutrition intake unification", () => {
               name: "Past legacy food",
               nutrients: { kcal: 420 },
               isEstimate: false,
+              evidence: null,
               intakeIntent: null,
               intakeUpdatedAt: null,
               createdAt: clock.asOf,
@@ -494,6 +519,7 @@ describe("meal nutrition intake unification", () => {
               name: "Future planned food",
               nutrients: { kcal: 550 },
               isEstimate: false,
+              evidence: null,
               intakeIntent: "planned",
               intakeUpdatedAt: clock.asOf,
               createdAt: clock.asOf,

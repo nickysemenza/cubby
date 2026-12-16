@@ -3,57 +3,49 @@ import CubbyKit
 import SwiftUI
 
 /// Explains one nutrient's total: the foods that make up most of it, the foods whose own range could
-/// move it most, and every food whose value is missing.
-struct NutrientContributionsDisclosure: View {
-    let foods: [MealNutritionFood]
+/// move it most, and every food whose value is missing. Each name opens that food's own evidence, so
+/// the enclosing stack must handle `DiaryEntrySelection`.
+struct NutrientContributionsView: View {
+    let entries: [DiaryEntrySelection]
 
-    @State private var isExpanded = false
     @State private var nutrient: DiaryNutrient = .calories
 
-    private var contributions: NutrientContributions<JSONValue> {
+    private var contributions: NutrientContributions<String> {
         NutrientContributions(
-            foods.map { food in
+            entries.map { entry in
                 .init(
-                    id: food.id, name: food.name,
-                    amount: food.totals.map(nutrient.amount) ?? .missing)
+                    id: entry.id, name: entry.food.name,
+                    amount: entry.food.totals.map(nutrient.amount) ?? .missing)
             })
     }
 
     var body: some View {
-        if !foods.isEmpty {
-            DisclosureGroup(isExpanded: $isExpanded) {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-                    Picker("Nutrient", selection: $nutrient) {
-                        ForEach(DiaryNutrient.allCases) { Text($0.label).tag($0) }
-                    }
-                    .pickerStyle(.menu)
-                    .frame(minHeight: CubbyTokens.hitTarget)
-                    NutrientContributionsList(contributions: contributions, style: nutrient.style)
-                        .id(nutrient)
+        if !entries.isEmpty {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                Picker("Nutrient", selection: $nutrient) {
+                    ForEach(DiaryNutrient.allCases) { Text($0.label).tag($0) }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, CubbyTokens.Space.xs)
-            } label: {
-                HStack(spacing: CubbyTokens.Space.xs) {
-                    Image(.breakdown)
-                        .font(.caption)
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
-                        .accessibilityHidden(true)
-                    Text("What makes up this total")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(CubbyTokens.foreground)
-                }
+                .pickerStyle(.menu)
+                .frame(minHeight: CubbyTokens.hitTarget)
+                NutrientContributionsList(
+                    contributions: contributions, style: nutrient.style,
+                    sources: Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                )
+                .id(nutrient)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("nutrition.contributions")
         }
     }
 }
 
 private struct NutrientContributionsList: View {
-    typealias Contributions = NutrientContributions<JSONValue>
+    typealias Contributions = NutrientContributions<String>
 
     let contributions: Contributions
     let style: MeasureStyle
+    let sources: [String: DiaryEntrySelection]
 
     @State private var showsAll = false
 
@@ -113,19 +105,40 @@ private struct NutrientContributionsList: View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(title).cubbyEyebrow().accessibilityAddTraits(.isHeader)
             ForEach(entries) { entry in
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                        name(entry).lineLimit(1)
-                        Spacer(minLength: CubbyTokens.Space.sm)
-                        figure(value(entry)).lineLimit(1)
+                if let source = sources[entry.id] {
+                    NavigationLink(value: source) {
+                        HStack(spacing: CubbyTokens.Space.xs) {
+                            row(entry, value: value(entry)).frame(maxWidth: .infinity, alignment: .leading)
+                            Image(.chevronRight)
+                                .font(.caption2)
+                                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                .accessibilityHidden(true)
+                        }
+                        .frame(minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
                     }
-                    VStack(alignment: .leading, spacing: 2) {
-                        name(entry).fixedSize(horizontal: false, vertical: true)
-                        figure(value(entry)).fixedSize(horizontal: false, vertical: true)
-                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(entry.name): \(spoken(entry))")
+                    .accessibilityHint("Shows where this food's nutrition comes from")
+                } else {
+                    row(entry, value: value(entry))
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(entry.name): \(spoken(entry))")
                 }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(entry.name): \(spoken(entry))")
+            }
+        }
+    }
+
+    private func row(_ entry: Contributions.Entry, value: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                name(entry).lineLimit(1)
+                Spacer(minLength: CubbyTokens.Space.sm)
+                figure(value).lineLimit(1)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                name(entry).fixedSize(horizontal: false, vertical: true)
+                figure(value).fixedSize(horizontal: false, vertical: true)
             }
         }
     }

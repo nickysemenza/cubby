@@ -32,6 +32,7 @@ import {
   type MeasureEstimate,
   type NutritionTotals,
 } from "@cubby/schemas/nutrition";
+import { TIER1_NUTRIENT_KEYS } from "@cubby/usda";
 import { groupBy } from "es-toolkit";
 
 import { plainDateDaysBetween } from "~/lib/household-date";
@@ -50,6 +51,7 @@ import {
   type UsualServingRow,
 } from "~/server/domains/diary/repo/reads";
 import type { DiaryRecipeRow } from "~/server/domains/diary/repo/recipe-reads";
+import { draftEvidence } from "~/server/domains/meal/repo/evidence";
 
 /** One estimate as a number when exact, `pending`, null when unavailable, else bounds. */
 export function compactEstimateValue(
@@ -75,6 +77,10 @@ export function compactEstimateValue(
     ...(inferredZero ? { inferredZero } : {}),
   };
 }
+
+const additionalNutrients = TIER1_NUTRIENT_KEYS.filter(
+  (key) => !diaryMacroKeys.some((macro) => macro === key),
+);
 
 const UNKNOWN_MACROS: DiaryMacros = {
   kcal: null,
@@ -122,6 +128,7 @@ function calorieContributor(food: MealNutritionFood): DiaryCalorieContributor {
   }
   if (food.isEstimate) gapReasons.push("estimated");
   return {
+    mealId: food.meal.id,
     name: food.name,
     intakeState: food.intakeState,
     kcal: compactEstimateValue(kcal),
@@ -205,6 +212,17 @@ export function diaryDay(params: {
     projectedNutrition: person
       ? macros(person.projectedTotals)
       : UNKNOWN_MACROS,
+    ...(person && projectedFoods.length > 0
+      ? {
+          nutrients: additionalNutrients.map((key) => ({
+            key,
+            actual: compactEstimateValue(person.totals.nutrition[key]),
+            projected: compactEstimateValue(
+              person.projectedTotals.nutrition[key],
+            ),
+          })),
+        }
+      : {}),
     ...(projectedFoods.length > 0
       ? {
           contributors: {
@@ -268,34 +286,34 @@ function draftOf(
   ledgerPartyId: LedgerPartyShortcode,
   amount: MealFoodAmount | null,
 ): DiaryFoodDraft | null {
-  const isEstimate = row.isEstimate;
+  const repeated = draftEvidence(
+    row.evidence,
+    row.amount?.value === amount?.value && row.amount?.unit === amount?.unit,
+  );
+  const common = {
+    ledgerPartyId,
+    isEstimate: row.isEstimate,
+    ...(repeated ? { evidence: repeated } : {}),
+  };
   if (row.sourceKind === "manual")
     return row.nutrients && row.name.trim()
       ? {
+          ...common,
           sourceKind: "manual",
           ...(row.fdcId ? { fdcId: row.fdcId } : {}),
-          ledgerPartyId,
           name: row.name.trim(),
           nutrients: row.nutrients,
           amount,
-          isEstimate,
         }
       : null;
   if (!amount) return null;
   return row.sourceKind === "product"
-    ? {
-        sourceKind: "product",
-        ledgerPartyId,
-        productId: row.productId!,
-        amount,
-        isEstimate,
-      }
+    ? { ...common, sourceKind: "product", productId: row.productId!, amount }
     : {
+        ...common,
         sourceKind: "ingredient",
-        ledgerPartyId,
         ingredientId: row.ingredientId!,
         amount,
-        isEstimate,
       };
 }
 
@@ -359,6 +377,16 @@ const repeatReason = (rows: readonly unknown[]) =>
     ? ("frequent" as const)
     : ("recent" as const);
 
+// A generic manual label can stand for an entirely different food each time.
+// Keep it in history without learning a recurring food or combination from it.
+function isNamedFood(row: DiaryFoodRow) {
+  return (
+    row.sourceKind !== "manual" ||
+    row.fdcId != null ||
+    !/^(quick[ -]?add|new barcode food)$/i.test(row.name.trim())
+  );
+}
+
 /** A person's direct foods for one slot, best first. Rows arrive newest first. */
 export function rankFoodSuggestions(params: {
   rows: readonly DiaryFoodRow[];
@@ -370,7 +398,11 @@ export function rankFoodSuggestions(params: {
     row: DiaryFoodRow,
   ) => { onHand: boolean; stockEntries: number } | null;
 }): DiaryFoodSuggestion[] {
-  return rankRepeats({ ...params, keyOf: foodSourceKey })
+  return rankRepeats({
+    ...params,
+    rows: params.rows.filter(isNamedFood),
+    keyOf: foodSourceKey,
+  })
     .flatMap(({ key, rows, inSlot }): DiaryFoodSuggestion[] => {
       const latest = rows[0]!;
       const learned = learnUsualServing(rows, params.mealType);
@@ -445,6 +477,7 @@ export function findCombinations(params: {
   for (const row of params.rows) {
     if (
       row.mealType !== params.mealType ||
+      !isNamedFood(row) ||
       !counted(row) ||
       row.date > params.date
     )

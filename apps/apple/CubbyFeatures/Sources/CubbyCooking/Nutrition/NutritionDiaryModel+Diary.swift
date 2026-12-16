@@ -54,16 +54,33 @@ extension NutritionDiaryModel {
             case .partial: .partial
             default: .empty
             }
+        // With nothing eaten there is no contribution, rather than a missing one.
+        var actual = MacroRollup()
+        if day.eaten > 0 {
+            actual.calories = MeasuredAmount(day.nutrition.kcal)
+            actual.protein = MeasuredAmount(day.nutrition.protein)
+            actual.carbs = MeasuredAmount(day.nutrition.carbs)
+            actual.fat = MeasuredAmount(day.nutrition.fat)
+            actual.fiber = MeasuredAmount(day.nutrition.fiber)
+            actual.hasEstimates = day.hasEstimates
+            actual.entryCount = day.eaten
+        }
+        var projected = MacroRollup()
+        if day.eaten + day.planned > 0 {
+            projected.calories = MeasuredAmount(day.projectedNutrition.kcal)
+            projected.protein = MeasuredAmount(day.projectedNutrition.protein)
+            projected.carbs = MeasuredAmount(day.projectedNutrition.carbs)
+            projected.fat = MeasuredAmount(day.projectedNutrition.fat)
+            projected.fiber = MeasuredAmount(day.projectedNutrition.fiber)
+            projected.hasEstimates = day.projectedHasEstimates
+            projected.entryCount = day.eaten + day.planned
+        }
         return DiaryWeekDaySummary(
             date: day.date.rawValue, status: status, entries: day.entries, eaten: day.eaten,
-            planned: day.planned, skipped: day.skipped,
-            // With nothing eaten there is no contribution, rather than a missing one.
-            eatenCalories: day.eaten > 0 ? MeasuredAmount(day.nutrition.kcal) : .empty,
-            projectedCalories: day.eaten + day.planned > 0
-                ? MeasuredAmount(day.projectedNutrition.kcal) : .empty,
-            hasEstimates: day.hasEstimates || day.projectedHasEstimates,
+            planned: day.planned, skipped: day.skipped, actual: actual, projected: projected,
             review: day.review?.completeness, reviewNote: day.review?.note,
-            targetKcal: day.targets?.kcal)
+            target: day.targets.map(NutritionBudgetTarget.init), contributors: day.contributors,
+            nutrients: day.nutrients ?? [])
     }
 
     // MARK: - Day review
@@ -323,5 +340,14 @@ extension NutritionDiaryModel {
         if target == current { return slot.title.lowercased() }
         let date = DatePresentation.format(day: target, as: .weekdayMonthDay) ?? target
         return "\(slot.title.lowercased()), \(date)"
+    }
+}
+
+extension NutritionBudgetTarget {
+    /// A macro the program leaves unset is stored as zero, which reads as "no goal".
+    init(_ targets: DiaryTargets) {
+        self.init(
+            calories: targets.kcal, protein: targets.protein ?? 0, carbs: targets.carbs ?? 0,
+            fat: targets.fat ?? 0)
     }
 }

@@ -4,30 +4,31 @@ import CubbyKit
 import CubbyRecordUI
 import SwiftUI
 
-/// Secondary capture paths below the budget card. Search, Barcode, Photo, and Voice live in the
-/// persistent bottom bar (`DiaryCaptureBar`); this row keeps Quick macros, Portions/Leftovers,
-/// Repeat, and multi-select one tap away.
+/// Capture paths beside the search bar. Leftovers lead, with how many batches are open, because a
+/// shared dish is logged from them most often.
 struct DiaryQuickCaptureBar: View {
-    let hasLeftovers: Bool
+    let openBatches: Int
     let onQuickMacros: () -> Void
     let onLeftovers: () -> Void
     let onRepeatDay: () -> Void
-    let onSelect: () -> Void
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: CubbyTokens.Space.sm) {
-                CubbyButton("Quick macros", icon: .calories, role: .secondary, action: onQuickMacros)
-                    .accessibilityIdentifier("nutrition.action.quickMacros")
                 CubbyButton(
-                    hasLeftovers ? "Leftovers" : "Portions",
+                    openBatches > 0 ? "Leftovers (\(openBatches))" : "Portions",
                     icon: .split, role: .secondary, action: onLeftovers
                 )
+                .accessibilityLabel(
+                    openBatches > 0
+                        ? "Portions and leftovers, \(openBatches) open \(openBatches == 1 ? "batch" : "batches")"
+                        : "Shared portions"
+                )
                 .accessibilityIdentifier("nutrition.action.leftovers")
+                CubbyButton("Quick macros", icon: .calories, role: .secondary, action: onQuickMacros)
+                    .accessibilityIdentifier("nutrition.action.quickMacros")
                 CubbyButton("Repeat", icon: .copy, role: .secondary, action: onRepeatDay)
                     .accessibilityIdentifier("nutrition.action.repeatDay")
-                CubbyButton("Select", icon: .checkbox, role: .quiet, action: onSelect)
-                    .accessibilityIdentifier("nutrition.action.select")
             }
             .padding(.vertical, 2)
         }
@@ -117,6 +118,8 @@ struct DiarySelectionBar: View {
     let canRepeat: Bool
     let onMove: () -> Void
     let onCopy: () -> Void
+    let canResolveDuplicates: Bool
+    let onResolveDuplicates: () -> Void
     let onDelete: () -> Void
     let onDone: () -> Void
 
@@ -128,19 +131,15 @@ struct DiarySelectionBar: View {
                 .lineLimit(1)
                 .layoutPriority(1)
             Spacer(minLength: CubbyTokens.Space.xs)
-            CubbyButton("Move", icon: .transfer, role: .secondary, action: onMove)
-                .disabled(count == 0)
-            CubbyButton("Copy", icon: .copy, role: .secondary, action: onCopy)
-                .disabled(count == 0 || !canRepeat)
-            Button(role: .destructive, action: onDelete) {
-                Image(.delete)
-                    .frame(width: CubbyTokens.hitTarget, height: CubbyTokens.hitTarget)
-                    .contentShape(Rectangle())
+            Menu("Actions") {
+                Button("Move", action: onMove)
+                Button("Copy", action: onCopy).disabled(!canRepeat)
+                if canResolveDuplicates {
+                    Button("Review duplicates", action: onResolveDuplicates)
+                }
+                Button("Remove selected", role: .destructive, action: onDelete)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(CubbyTokens.destructive)
             .disabled(count == 0)
-            .accessibilityLabel("Remove selected")
             Button("Done", action: onDone)
                 .font(.subheadline.weight(.semibold))
                 .keyboardShortcut(.cancelAction)
@@ -162,216 +161,237 @@ struct DiaryRowActions {
     let onRepeatMeal: (NutritionMeal) -> Void
     let onMoveOrCopy: ([DiaryEntrySelection], DiaryMoveCopySheet.Mode) -> Void
     let onDeleteFood: (MealNutritionFood, String) -> Void
+    let onShowSources: (DiaryEntrySelection) -> Void
 }
 
-/// Clock-ordered meal slots for the personal or household Diary (Breakfast, Lunch, Snack, Dinner,
-/// plus Brunch/Dessert/Other meals when populated). Dinner sits naturally within the meal flow.
+/// The day's meals in clock order, each with its photos, then one row to start the meals that are
+/// not there yet.
 struct DiaryMealListView: View {
     let model: NutritionDiaryModel
     let actions: DiaryRowActions
     @Binding var selection: Set<String>?
 
-    private var visibleSlots: [DiaryMealSlot] {
-        var slots = DiaryMealSlot.primarySlots
-        for extra in [DiaryMealSlot.brunch, .dessert, .unslotted] {
-            let hasMeals = !model.meals(in: extra).isEmpty || !model.mealRows(in: extra).isEmpty
-            if hasMeals {
-                slots.append(extra)
-            }
-        }
-        return slots.sorted { lhs, rhs in
-            let lIdx = DiaryMealSlot.allCases.firstIndex(of: lhs) ?? 99
-            let rIdx = DiaryMealSlot.allCases.firstIndex(of: rhs) ?? 99
-            return lIdx < rIdx
-        }
-    }
-
     var body: some View {
+        let all = model.mealCards
+        let cards = all.filter { !$0.isBlank }
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-            ForEach(visibleSlots) { slot in
-                DiaryMealSlotCard(slot: slot, model: model, actions: actions, selection: $selection)
+            ForEach(cards) { card in
+                DiaryMealCardView(card: card, model: model, actions: actions, selection: $selection)
+            }
+            if selection == nil {
+                let used = Set(cards.map(\.slot))
+                DiaryAddMealRow(
+                    slots: DiaryMealSlot.primarySlots.filter { !used.contains($0) },
+                    isDayEmpty: cards.isEmpty
+                ) { slot in
+                    actions.onLogInSlot(slot, all.first { $0.slot == slot }?.mealID)
+                }
             }
         }
     }
 }
 
-private struct DiaryMealSlotCard: View {
-    let slot: DiaryMealSlot
+/// The everyday meals with nothing on them, as one row instead of an empty card each.
+private struct DiaryAddMealRow: View {
+    let slots: [DiaryMealSlot]
+    let isDayEmpty: Bool
+    let onAdd: (DiaryMealSlot) -> Void
+
+    var body: some View {
+        if !slots.isEmpty {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                Text(isDayEmpty ? "Nothing logged yet. Start a meal." : "Add a meal")
+                    .font(.subheadline)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
+                    ForEach(slots) { slot in
+                        CubbyButton(slot.title, icon: slot.icon, role: .secondary) { onAdd(slot) }
+                            .accessibilityLabel("Add to \(slot.title.lowercased())")
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("nutrition.diary.addMeal")
+        }
+    }
+}
+
+private struct DiaryMealCardView: View {
+    let card: DiaryMealCard
     let model: NutritionDiaryModel
     let actions: DiaryRowActions
     @Binding var selection: Set<String>?
 
-    private var slotMeals: [NutritionMeal] {
-        model.meals(in: slot)
-    }
-
-    private var slotMealRows: [EntityRow] {
-        model.mealRows(in: slot)
-    }
-
-    private var primaryMealID: String? {
-        slotMeals.first?.id ?? slotMealRows.first?.id
-    }
-
-    private var entriesForCurrentScope: [DiaryEntrySelection] {
-        switch model.scope {
-        case .person(let personID):
-            guard let person = model.people.first(where: { $0.id == personID }) ?? model.primaryPerson else {
-                return []
-            }
-            return model.foods(in: slot, for: person.id).map {
-                DiaryEntrySelection(food: $0, personID: person.id)
-            }
-        case .both:
-            return model.people.flatMap { person in
-                model.foods(in: slot, for: person.id).map {
-                    DiaryEntrySelection(food: $0, personID: person.id)
-                }
-            }
-        }
-    }
-
-    private var plannedRecipeNamesWithoutPortions:
-        [(mealID: String, recipeName: String, mealRecipeID: String)]
-    {
-        let assignedMealRecipeIDs: Set<String> = Set(
-            entriesForCurrentScope.compactMap { entry in
-                if case .recipe(let r) = entry.food { return r.mealRecipeId }
-                return nil
-            }
-        )
-        var unportioned: [(String, String, String)] = []
-        for row in slotMealRows {
-            for item in row.raw["recipes"]?.arrayValue ?? [] {
-                guard let mealRecipeID = item["id"]?.stringValue,
-                    !assignedMealRecipeIDs.contains(mealRecipeID)
-                else { continue }
-                let name = item["recipe"]?["name"]?.stringValue ?? "Planned recipe"
-                unportioned.append((row.id, name, mealRecipeID))
-            }
-        }
-        return unportioned
-    }
-
-    private var slotRollup: MacroRollup {
-        MacroRollup(foods: entriesForCurrentScope.map(\.food).filter(\.countsAsProjected))
-    }
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var isSelecting: Bool { selection != nil }
+    private var showsEveryone: Bool { model.scope == .both }
 
     var body: some View {
         SheetCard(padding: 0, spacing: 0) {
             header
-            if entriesForCurrentScope.isEmpty && plannedRecipeNamesWithoutPortions.isEmpty {
-                if !isSelecting { emptySlotRow }
-            } else {
-                ForEach(entriesForCurrentScope) { entry in
+            ForEach(DiaryFoodGroup.groups(card.entries)) { group in
+                SheetCardDivider(inset: CubbyTokens.Space.md)
+                if let shared = group.entries.first, group.entries.count > 1, showsEveryone {
+                    DiarySharedFoodTitle(food: shared.food, mark: model.mark(for: shared.food.markKey))
+                    ForEach(group.entries) { foodRow($0, isShared: true) }
+                } else {
+                    ForEach(group.entries) { foodRow($0, isShared: false) }
+                }
+            }
+            if !isSelecting {
+                if card.entries.isEmpty, !card.otherEaters.isEmpty {
                     SheetCardDivider(inset: CubbyTokens.Space.md)
-                    DiaryFoodRowView(
-                        entry: entry,
-                        person: model.people.first(where: { $0.id == entry.personID })
-                            ?? NutritionPersonOption(id: entry.personID, name: ""),
-                        mark: model.mark(for: entry.food.markKey),
-                        showPersonBadge: model.scope == .both,
-                        hasOtherPerson: model.people.count > 1,
-                        selection: $selection,
-                        setIntent: { intent in
-                            Task { await model.setIntent(intent, food: entry.food, personID: entry.personID) }
-                        },
-                        onEdit: { actions.onEditFood(entry.food, entry.personID) },
-                        onLogForOtherPerson: { actions.onLogAgainForOtherPerson(entry.food, entry.personID) },
-                        onAdjustRecipePortion: { mealRecipeID in
-                            actions.onAdjustSharedPortions(
-                                slot, entry.food.meal?.id ?? primaryMealID, mealRecipeID)
-                        },
-                        onMove: { actions.onMoveOrCopy([entry], .move) },
-                        onCopy: { actions.onMoveOrCopy([entry], .copy) },
-                        onDelete: { actions.onDeleteFood(entry.food, entry.personID) }
-                    )
+                    Text("\(card.otherEaters.formatted(.list(type: .and))) ate this. No portion for you yet.")
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(CubbyTokens.Space.md)
                 }
-                if !isSelecting {
-                    ForEach(plannedRecipeNamesWithoutPortions, id: \.mealRecipeID) { item in
-                        SheetCardDivider(inset: CubbyTokens.Space.md)
-                        unportionedRecipeRow(item)
-                    }
+                ForEach(card.unportioned) { recipe in
+                    SheetCardDivider(inset: CubbyTokens.Space.md)
+                    unportionedRecipeRow(recipe)
                 }
             }
         }
     }
 
-    private var header: some View {
-        HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
-            Image(slot.icon)
-                .font(.subheadline)
-                .foregroundStyle(AppDomain.cook.color)
-                .frame(width: 24, height: 24)
-                .background(
-                    AppDomain.cook.surface, in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip)
-                )
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
-                    Text(slot.title)
-                        .font(.cubbyTitle)
-                        .foregroundStyle(CubbyTokens.foreground)
-                        .accessibilityAddTraits(.isHeader)
-                    if let meal = slotMeals.first, let customName = meal.name, !customName.isEmpty,
-                        customName.caseInsensitiveCompare(slot.title) != .orderedSame
-                    {
-                        Text("· \(customName)")
-                            .font(.caption)
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
-                            .lineLimit(1)
-                    }
-                }
-                if slotRollup.entryCount > 0 {
-                    subtotalLine
-                }
-            }
-
-            Spacer(minLength: CubbyTokens.Space.xs)
-
-            if isSelecting {
-                selectAllButton
-            } else {
-                if let meal = slotMeals.first {
-                    mealMenu(meal)
-                }
-                Button {
-                    actions.onLogInSlot(slot, primaryMealID)
-                } label: {
-                    Image(.add)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(CubbyTokens.interaction)
-                        .frame(width: CubbyTokens.hitTarget, height: CubbyTokens.hitTarget)
-                        .background(CubbyTokens.linkSurface, in: Circle().inset(by: 6))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Add food to \(slot.title)")
-            }
-        }
-        .padding(.horizontal, CubbyTokens.Space.md)
-        .padding(.vertical, CubbyTokens.Space.sm)
-    }
-
-    /// Meal subtotal: calories as the figure, macros as quieter grams.
-    private var subtotalLine: some View {
-        let rollup = slotRollup
-        return WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
-            DiaryMacroFacts(rollup: rollup)
-        }
-        .font(.caption.monospacedDigit())
-        .foregroundStyle(CubbyTokens.graphiteSecondary)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(
-            "\(slot.title) subtotal: \(rollup.spokenSummary())"
+    private func foodRow(_ entry: DiaryEntrySelection, isShared: Bool) -> some View {
+        DiaryFoodRowView(
+            entry: entry,
+            person: model.people.first(where: { $0.id == entry.personID })
+                ?? NutritionPersonOption(id: entry.personID, name: ""),
+            mark: model.mark(for: entry.food.markKey),
+            showPersonBadge: showsEveryone,
+            isUnderSharedTitle: isShared,
+            hasOtherPerson: model.people.count > 1,
+            selection: $selection,
+            setIntent: { intent in
+                Task { await model.setIntent(intent, food: entry.food, personID: entry.personID) }
+            },
+            onEdit: { actions.onEditFood(entry.food, entry.personID) },
+            onLogForOtherPerson: { actions.onLogAgainForOtherPerson(entry.food, entry.personID) },
+            onAdjustRecipePortion: { mealRecipeID in
+                actions.onAdjustSharedPortions(card.slot, card.mealID, mealRecipeID)
+            },
+            onShowSources: { actions.onShowSources(entry) },
+            onMove: { actions.onMoveOrCopy([entry], .move) },
+            onCopy: { actions.onMoveOrCopy([entry], .copy) },
+            onDelete: { actions.onDeleteFood(entry.food, entry.personID) }
         )
     }
 
+    private var header: some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                    MealLeadPhoto(photos: card.photos, mealName: card.title, isWide: true)
+                    identity
+                    HStack(spacing: CubbyTokens.Space.xs) { controls }
+                }
+            } else {
+                HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
+                    MealLeadPhoto(photos: card.photos, mealName: card.title)
+                    identity
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 0) { controls }
+                }
+            }
+        }
+        .padding(.leading, CubbyTokens.Space.md)
+        .padding(.trailing, CubbyTokens.Space.xs)
+        .padding(.vertical, CubbyTokens.Space.md)
+    }
+
+    private var identity: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            if card.name != nil {
+                Label(card.slot.title, icon: card.slot.icon)
+                    .font(.cubbyLabel)
+                    .foregroundStyle(AppDomain.cook.color)
+            }
+            title
+            shares
+        }
+    }
+
+    @ViewBuilder private var title: some View {
+        if let mealID = card.mealID, !isSelecting {
+            NavigationLink(value: Route.entityDetail(.meal, id: mealID)) { titleText }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens the meal with its photos, yields and portions")
+        } else {
+            titleText
+        }
+    }
+
+    private var titleText: some View {
+        Text(card.title)
+            .font(.cubbyTitle)
+            .foregroundStyle(CubbyTokens.foreground)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    /// What each person in view gets from this meal.
+    @ViewBuilder private var shares: some View {
+        if showsEveryone {
+            ForEach(model.people) { person in
+                let foods = card.entries.filter { $0.personID == person.id }.map(\.food)
+                if !foods.isEmpty { shareLine(DiaryShare(foods: foods), name: person.name) }
+            }
+        } else if !card.entries.isEmpty {
+            shareLine(DiaryShare(foods: card.entries.map(\.food)), name: nil)
+        }
+    }
+
+    private func shareLine(_ share: DiaryShare, name: String?) -> some View {
+        WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
+            if let name {
+                Text(name)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+            }
+            Text(share.nutrition.label(.calories))
+                .font(.caption.weight(.semibold).monospacedDigit())
+                .foregroundStyle(CubbyTokens.foreground)
+            Text("P \(share.nutrition.label(.protein))")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+            if let cost = share.costLabel {
+                Text(cost)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(name ?? card.title) total: \(share.spoken)")
+    }
+
+    @ViewBuilder private var controls: some View {
+        if isSelecting {
+            selectAllButton
+        } else {
+            if let mealID = card.mealID { mealMenu(mealID) }
+            Button {
+                actions.onLogInSlot(card.slot, card.mealID)
+            } label: {
+                Image(.add)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(CubbyTokens.interaction)
+                    .frame(width: CubbyTokens.hitTarget, height: CubbyTokens.hitTarget)
+                    .background(CubbyTokens.linkSurface, in: Circle().inset(by: 6))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Add food to \(card.title)")
+        }
+    }
+
     private var selectAllButton: some View {
-        let keys = Set(entriesForCurrentScope.map(\.id))
+        let keys = Set(card.entries.map(\.id))
         let allSelected = !keys.isEmpty && keys.isSubset(of: selection ?? [])
         return Button(allSelected ? "Deselect" : "Select all") {
             guard var current = selection else { return }
@@ -381,35 +401,39 @@ private struct DiaryMealSlotCard: View {
         .font(.caption.weight(.medium))
         .disabled(keys.isEmpty)
         .frame(minHeight: CubbyTokens.hitTarget)
+        .padding(.trailing, CubbyTokens.Space.sm)
     }
 
-    private func mealMenu(_ meal: NutritionMeal) -> some View {
+    private func mealMenu(_ mealID: String) -> some View {
         Menu {
-            Button {
-                actions.onRepeatMeal(meal)
-            } label: {
-                Label("Repeat meal", icon: .copy)
+            NavigationLink(value: Route.entityDetail(.meal, id: mealID)) {
+                Label("Open meal", icon: .open)
             }
-            if !entriesForCurrentScope.isEmpty {
+            Button {
+                actions.onAdjustSharedPortions(card.slot, mealID, nil)
+            } label: {
+                Label("Shared portions & leftovers", icon: .split)
+            }
+            Divider()
+            if let meal = card.meal {
                 Button {
-                    actions.onMoveOrCopy(entriesForCurrentScope, .move)
+                    actions.onRepeatMeal(meal)
+                } label: {
+                    Label("Repeat meal", icon: .copy)
+                }
+            }
+            if !card.entries.isEmpty {
+                Button {
+                    actions.onMoveOrCopy(card.entries, .move)
                 } label: {
                     Label("Move meal…", icon: .transfer)
                 }
                 Button {
-                    actions.onMoveOrCopy(entriesForCurrentScope, .copy)
+                    actions.onMoveOrCopy(card.entries, .copy)
                 } label: {
                     Label("Copy foods…", icon: .copy)
                 }
-                .disabled(entriesForCurrentScope.contains { $0.food.foodEntryID == nil })
-            }
-            Button {
-                actions.onAdjustSharedPortions(slot, meal.id, nil)
-            } label: {
-                Label("Shared portions & leftovers", icon: .split)
-            }
-            NavigationLink(value: Route.entityDetail(.meal, id: meal.id)) {
-                Label("Open meal record", icon: .open)
+                .disabled(card.entries.contains { $0.food.foodEntryID == nil })
             }
         } label: {
             Image(.more)
@@ -419,44 +443,23 @@ private struct DiaryMealSlotCard: View {
                 .contentShape(Rectangle())
         }
         .menuIndicator(.hidden)
-        .accessibilityLabel("\(slot.title) actions")
+        .accessibilityLabel("\(card.title) actions")
     }
 
-    private var emptySlotRow: some View {
+    private func unportionedRecipeRow(_ recipe: DiaryMealCard.UnportionedRecipe) -> some View {
         Button {
-            actions.onLogInSlot(slot, primaryMealID)
-        } label: {
-            HStack(spacing: CubbyTokens.Space.xs) {
-                Text("Add to \(slot.title.lowercased())")
-                    .font(.subheadline)
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
-                Spacer()
-                Text("Log")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(CubbyTokens.interaction)
-            }
-            .padding(.horizontal, CubbyTokens.Space.md)
-            .frame(minHeight: CubbyTokens.rowHeight)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func unportionedRecipeRow(
-        _ item: (mealID: String, recipeName: String, mealRecipeID: String)
-    ) -> some View {
-        Button {
-            actions.onAdjustSharedPortions(slot, item.mealID, item.mealRecipeID)
+            actions.onAdjustSharedPortions(card.slot, card.mealID, recipe.id)
         } label: {
             HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
                 Image(.recipe)
                     .font(.caption)
                     .foregroundStyle(AppDomain.cook.color)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(item.recipeName)
+                    Text(recipe.name)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(CubbyTokens.foreground)
-                    Text("Planned on this meal — set portions to count toward budgets")
+                    Text("Nobody has a portion yet. Set portions to count it.")
                         .font(.caption)
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
@@ -472,17 +475,61 @@ private struct DiaryMealSlotCard: View {
     }
 }
 
+/// A dish more than one person ate, named once above each person's portion.
+private struct DiarySharedFoodTitle: View {
+    let food: MealNutritionFood
+    let mark: DiaryFoodMark?
+
+    @ScaledMetric(relativeTo: .subheadline) private var thumbSize: CGFloat = 28
+
+    var body: some View {
+        HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
+            Thumb(
+                url: mark?.imageURL, size: thumbSize, symbol: food.diaryIcon, emoji: mark?.emoji,
+                contentMode: .fill
+            )
+            .accessibilityHidden(true)
+            DiaryFoodName(food: food)
+        }
+        .padding(.horizontal, CubbyTokens.Space.md)
+        .padding(.top, CubbyTokens.Space.sm)
+    }
+}
+
+/// A food's name, linked to its record where it has one.
+struct DiaryFoodName: View {
+    let food: MealNutritionFood
+
+    var body: some View {
+        Group {
+            if let reference {
+                RecordReferenceLink(ref: reference)
+            } else {
+                Text(food.name).foregroundStyle(CubbyTokens.foreground)
+            }
+        }
+        .font(.subheadline.weight(.semibold))
+    }
+
+    private var reference: RecordReference? {
+        food.markKey.map { RecordReference(entity: $0.entity, id: $0.id, title: food.name) }
+    }
+}
+
 private struct DiaryFoodRowView: View {
     let entry: DiaryEntrySelection
     let person: NutritionPersonOption
     let mark: DiaryFoodMark?
     let showPersonBadge: Bool
+    /// The dish is already named above, so the row names the person instead.
+    let isUnderSharedTitle: Bool
     let hasOtherPerson: Bool
     @Binding var selection: Set<String>?
     let setIntent: (MealIntakeIntent) -> Void
     let onEdit: () -> Void
     let onLogForOtherPerson: () -> Void
     let onAdjustRecipePortion: (String) -> Void
+    let onShowSources: () -> Void
     let onMove: () -> Void
     let onCopy: () -> Void
     let onDelete: () -> Void
@@ -518,7 +565,7 @@ private struct DiaryFoodRowView: View {
                     .foregroundStyle(isSelected ? CubbyTokens.interaction : CubbyTokens.graphiteSecondary)
                     .accessibilityHidden(true)
             }
-            if !dynamicTypeSize.isAccessibilitySize {
+            if !dynamicTypeSize.isAccessibilitySize, !isUnderSharedTitle {
                 Thumb(
                     url: mark?.imageURL, size: thumbSize, symbol: food.diaryIcon, emoji: mark?.emoji,
                     contentMode: .fill
@@ -548,6 +595,7 @@ private struct DiaryFoodRowView: View {
         .accessibilityAction(named: "Mark eaten") { setIntent(.logged) }
         .accessibilityAction(named: "Plan for mealtime") { setIntent(.planned) }
         .accessibilityAction(named: "Skip") { setIntent(.skipped) }
+        .accessibilityAction(named: "Nutrition and sources") { onShowSources() }
         .accessibilityAction(named: "Move") { onMove() }
         .accessibilityActions { if recipeMealRecipeID == nil { Button("Copy", action: onCopy) } }
         .accessibilityAction(named: "Remove") { onDelete() }
@@ -567,9 +615,15 @@ private struct DiaryFoodRowView: View {
 
     private func titleLine(state: NutritionEntryState) -> some View {
         WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
-            foodTitle
-            if showPersonBadge, !person.name.isEmpty {
-                StatusPill(text: person.name, tone: .neutral)
+            if isUnderSharedTitle {
+                Text(person.name)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(CubbyTokens.foreground)
+            } else {
+                DiaryFoodName(food: food)
+                if showPersonBadge, !person.name.isEmpty {
+                    StatusPill(text: person.name, tone: .neutral)
+                }
             }
             if isLeftover {
                 StatusPill(text: "Leftovers", tone: .neutral, symbol: .history)
@@ -593,6 +647,12 @@ private struct DiaryFoodRowView: View {
                     rollup[$0].bounds != nil && rollup[$0].hasUnknownContribution
                 }) {
                     SummaryFloorMarker()
+                }
+                if let cost = DiaryShare(foods: [food]).costLabel {
+                    Text(cost)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        .accessibilityLabel("Cost \(MeasuredText.spoken(food.cost, style: .currency))")
                 }
             }
             if let source = food.sourceLabel {
@@ -640,6 +700,9 @@ private struct DiaryFoodRowView: View {
                 Label("Edit amount", icon: .edit)
             }
         }
+        Button(action: onShowSources) {
+            Label("Nutrition and sources", icon: .breakdown)
+        }
         Button(action: onMove) {
             Label("Move to…", icon: .transfer)
         }
@@ -660,28 +723,6 @@ private struct DiaryFoodRowView: View {
         Divider()
         Button(role: .destructive, action: onDelete) {
             Label(recipeMealRecipeID == nil ? "Remove food" : "Remove portion", icon: .delete)
-        }
-    }
-
-    @ViewBuilder private var foodTitle: some View {
-        switch food {
-        case .recipe(let r):
-            RecordReferenceLink(ref: RecordReference(entity: .recipe, id: r.recipeId, title: food.name))
-                .font(.subheadline.weight(.semibold))
-        case .product(let p):
-            RecordReferenceLink(
-                ref: RecordReference(entity: .product, id: p.productId.rawValue, title: food.name)
-            )
-            .font(.subheadline.weight(.semibold))
-        case .ingredient(let i):
-            RecordReferenceLink(
-                ref: RecordReference(entity: .ingredient, id: i.ingredientId, title: food.name)
-            )
-            .font(.subheadline.weight(.semibold))
-        case .manual, .unrecognized:
-            Text(food.name)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(CubbyTokens.foreground)
         }
     }
 

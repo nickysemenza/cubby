@@ -1,0 +1,218 @@
+import Charts
+import CubbyDesignSystem
+import CubbyKit
+import SwiftUI
+
+/// One nutrient per day: a solid bar for what was certainly eaten, a lighter top for the rest of a
+/// range, and a faint extension for what is planned. A day whose value is unknown is marked, never
+/// drawn as zero.
+struct NutrientTrendChart: View {
+    let trend: NutrientTrend
+    /// Every date of the period, so a day that has not loaded leaves a gap.
+    let dates: [String]
+
+    @State private var selectedDate: String?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private struct Bar: Identifiable {
+        var id: String { day.date }
+        let day: NutrientTrend.Day
+        let certain: Double
+        let possible: Double
+        let planned: Double
+        let isUnknown: Bool
+
+        init(_ day: NutrientTrend.Day) {
+            self.day = day
+            certain = day.actual.bounds?.lower ?? 0
+            possible = max(certain, day.actual.bounds?.upper ?? 0)
+            planned = max(possible, day.projected.bounds?.upper ?? 0)
+            isUnknown =
+                (day.hasEaten && day.actual.bounds == nil)
+                || (!day.hasEaten && day.hasPlanned && day.projected.bounds == nil)
+        }
+    }
+
+    private var bars: [Bar] { trend.days.filter { $0.hasEaten || $0.hasPlanned }.map(Bar.init) }
+    private var selected: NutrientTrend.Day? { trend.days.first { $0.date == selectedDate } }
+
+    /// About five labels, however long the period is.
+    private var labelledDates: [String] {
+        let wanted = dynamicTypeSize.isAccessibilitySize ? 3 : 5
+        let step = max(1, Int((Double(dates.count) / Double(wanted)).rounded(.up)))
+        return stride(from: 0, to: dates.count, by: step).map { dates[$0] }
+    }
+
+    var body: some View {
+        let bars = bars
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            if bars.isEmpty {
+                WellInset {
+                    Text("No food in this period")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(CubbyTokens.foreground)
+                    Text("Days without entries stay blank rather than counting as zero.")
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                if let selected { readout(selected) }
+                chart(bars).dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                legend(bars)
+            }
+        }
+    }
+
+    private func chart(_ bars: [Bar]) -> some View {
+        Chart {
+            if let goal = trend.goal {
+                RuleMark(y: .value("Goal", goal.target))
+                    .foregroundStyle(CubbyTokens.positive.opacity(0.65))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+            }
+            if let selectedDate {
+                RuleMark(x: .value("Selected day", selectedDate))
+                    .foregroundStyle(CubbyTokens.hairlineStrong)
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            }
+            ForEach(bars) { bar in
+                segment(bar, from: 0, to: bar.certain, opacity: 1)
+                segment(bar, from: bar.certain, to: bar.possible, opacity: 0.5)
+                segment(bar, from: bar.possible, to: bar.planned, opacity: 0.2)
+                if bar.isUnknown {
+                    PointMark(x: .value("Day", bar.id), y: .value("Amount", 0))
+                        .symbol(.circle)
+                        .symbolSize(28)
+                        .foregroundStyle(CubbyTokens.warning)
+                } else if bar.day.actual.isPartial {
+                    PointMark(x: .value("Day", bar.id), y: .value("Amount", bar.possible))
+                        .symbol(.diamond)
+                        .symbolSize(28)
+                        .foregroundStyle(CubbyTokens.warning)
+                }
+            }
+        }
+        .chartXScale(domain: dates)
+        .chartXSelection(value: $selectedDate)
+        .chartXAxis {
+            AxisMarks(values: labelledDates) { value in
+                if let day = value.as(String.self) {
+                    AxisValueLabel {
+                        Text(DatePresentation.format(day: day, as: .monthDay) ?? day)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    }
+                }
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
+                    .foregroundStyle(CubbyTokens.hairline)
+                if let number = value.as(Double.self) {
+                    AxisValueLabel {
+                        Text(ValueFormat.number(number))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    }
+                }
+            }
+        }
+        .frame(height: dynamicTypeSize.isAccessibilitySize ? 210 : 184)
+        .accessibilityRepresentation {
+            VStack {
+                Text("\(trend.nutrient.label) by day")
+                ForEach(trend.days) { Text(spoken($0)) }
+            }
+        }
+    }
+
+    private func segment(
+        _ bar: Bar, from start: Double, to end: Double, opacity: Double
+    ) -> some ChartContent {
+        BarMark(
+            x: .value("Day", bar.id), yStart: .value("From", start), yEnd: .value("To", end),
+            width: .ratio(0.62)
+        )
+        .foregroundStyle(trend.nutrient.fill.opacity(opacity))
+    }
+
+    private func readout(_ day: NutrientTrend.Day) -> some View {
+        let style = trend.nutrient.style
+        return WellInset {
+            WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
+                Text(title(day))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(CubbyTokens.foreground)
+                Text(
+                    day.hasEaten
+                        ? "Eaten \(MeasuredText.label(day.actual, style: style, estimated: day.isEstimated))"
+                        : "Nothing eaten"
+                )
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(CubbyTokens.foreground)
+                if day.hasPlanned {
+                    Text("With planned \(MeasuredText.label(day.projected, style: style))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+                if day.isReviewedIncomplete {
+                    Text("Reviewed as incomplete")
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken(day))
+    }
+
+    private func title(_ day: NutrientTrend.Day) -> String {
+        DatePresentation.format(day: day.date, as: .weekdayMonthDay) ?? day.date
+    }
+
+    private func spoken(_ day: NutrientTrend.Day) -> String {
+        let style = trend.nutrient.style
+        let eaten =
+            day.hasEaten
+            ? MeasuredText.spoken(day.actual, style: style, estimated: day.isEstimated) : "nothing eaten"
+        let planned =
+            day.hasPlanned ? ", with planned \(MeasuredText.spoken(day.projected, style: style))" : ""
+        let review = day.isReviewedIncomplete ? ", reviewed as incomplete" : ""
+        return "\(title(day)): \(eaten)\(planned)\(review)"
+    }
+
+    private func legend(_ bars: [Bar]) -> some View {
+        WrappingFactsLayout(spacing: CubbyTokens.Space.md) {
+            swatch(trend.nutrient.fill, "Eaten")
+            if bars.contains(where: { $0.possible > $0.certain }) {
+                swatch(trend.nutrient.fill.opacity(0.5), "Upper end of a range")
+            }
+            if bars.contains(where: { $0.planned > $0.possible && $0.day.hasPlanned }) {
+                swatch(trend.nutrient.fill.opacity(0.2), "Planned")
+            }
+            if let goal = trend.goal {
+                let target = MeasuredText.label(
+                    MeasuredAmount(known: goal.target), style: trend.nutrient.style)
+                swatch(CubbyTokens.positive, "Goal \(target)")
+            }
+            if bars.contains(where: { $0.isUnknown || $0.day.actual.isPartial }) {
+                swatch(CubbyTokens.warning, "Some values missing")
+            }
+        }
+    }
+
+    private func swatch(_ color: Color, _ label: String) -> some View {
+        HStack(spacing: CubbyTokens.Space.xs) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(color)
+                .frame(width: 10, height: 10)
+                .accessibilityHidden(true)
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}

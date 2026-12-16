@@ -1,9 +1,4 @@
-import type {
-  DiaryCalorieContributors,
-  DiaryCalorieGapReason,
-  DiaryWeekDay,
-  DiaryWeekOut,
-} from "@cubby/schemas/diary";
+import type { DiaryWeekDay, DiaryWeekOut } from "@cubby/schemas/diary";
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import { cn } from "cn";
 
@@ -11,8 +6,8 @@ import { REVIEW_CHOICE_LABELS } from "~/features/coaching/coaching-model";
 import { formatCalendarDay } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
-import { Disclosure } from "~/ui/surfaces/disclosure";
 
+import { DiaryNutrientWeek } from "./diary-nutrient-week";
 import { amountRange } from "./meal-measurement";
 
 function bounds(value: DiaryWeekDay["nutrition"]["kcal"] | undefined) {
@@ -60,7 +55,7 @@ function describeDay(day: DiaryWeekDay) {
     day.eaten > 0 ? `${formatCount(day.eaten)} eaten` : null,
     day.planned > 0 ? `${formatCount(day.planned)} planned` : null,
     day.skipped > 0 ? `${formatCount(day.skipped)} skipped` : null,
-    day.hasEstimates ? "includes estimates" : null,
+    day.eaten + day.planned > 0 ? dayCompleteness(day).label : null,
     day.eaten > 0
       ? describeCalories(day.nutrition.kcal, day.targets?.kcal)
       : null,
@@ -72,60 +67,34 @@ function describeDay(day: DiaryWeekDay) {
     .join(", ");
 }
 
-const CALORIE_GAP_LABELS = {
-  no_data: "Nutrition missing",
-  yield_missing: "Yield missing",
-  totals_missing: "Totals pending",
-  totals_stale: "Totals stale",
-  partial: "Known subtotal",
-  missing_alternatives: "Some alternatives lack nutrition",
-  estimated: "Rough estimate",
-} satisfies Record<DiaryCalorieGapReason, string>;
+type DayCompleteness = { label: string; short: string; rank: number };
 
-function CalorieContributors({
-  heading,
-  rows,
-}: {
-  heading: string;
-  rows: DiaryCalorieContributors;
-}) {
-  if (rows.largest.length === 0 && rows.gapCount === 0) return null;
-  return (
-    <section className="grid gap-1 text-xs">
-      <h4 className="font-medium">{heading}</h4>
-      <ul className="grid gap-0.5">
-        {rows.largest.map((row, index) => (
-          // oxlint-disable-next-line react/no-array-index-key -- Snapshot rank disambiguates repeat entries of the same food.
-          <li key={`${row.name}-${index}`}>
-            {row.name} · {describeCalories(row.kcal, undefined)}
-            {row.intakeState === "planned" && " · Planned"}
-            {row.intakeState === "assumed_eaten" && " · Assumed eaten"}
-          </li>
-        ))}
-      </ul>
-      {rows.gapCount > 0 && (
-        <div className="text-muted-foreground">
-          <h5 className="font-medium">Gaps and estimates</h5>
-          <ul className="grid gap-0.5">
-            {rows.gaps.map((row, index) => (
-              // oxlint-disable-next-line react/no-array-index-key -- Snapshot rank disambiguates repeat entries of the same food.
-              <li key={`${row.name}-${index}`}>
-                {row.name} ·{" "}
-                {row.gapReasons
-                  .map((reason) => CALORIE_GAP_LABELS[reason])
-                  .join(" · ")}
-                {row.intakeState === "planned" && " · Planned"}
-                {row.intakeState === "assumed_eaten" && " · Assumed eaten"}
-              </li>
-            ))}
-          </ul>
-          {rows.gapCount > rows.gaps.length && (
-            <p>{formatCount(rows.gapCount - rows.gaps.length)} more</p>
-          )}
-        </div>
-      )}
-    </section>
-  );
+/**
+ * How far a day's calories can be trusted, in the words coaching uses: known
+ * calories with incomplete brand coverage are an estimate, missing food is a gap.
+ */
+function dayCompleteness(day: DiaryWeekDay): DayCompleteness {
+  const eaten = day.eaten > 0;
+  const kcal = eaten ? day.nutrition.kcal : day.projectedNutrition.kcal;
+  if (!eaten && day.planned === 0) {
+    const label = day.review
+      ? REVIEW_CHOICE_LABELS[day.review.completeness]
+      : DAY_LABELS.empty;
+    return { label, short: day.review ? "Reviewed" : "None", rank: 0 };
+  }
+  if (kcal === "pending")
+    return { label: "Calories pending", short: "Pending", rank: 4 };
+  if (kcal == null || (typeof kcal === "object" && kcal.partial))
+    return { label: "Missing calories", short: "Gaps", rank: 5 };
+  if (
+    (eaten ? day.hasEstimates : day.projectedHasEstimates) ||
+    (typeof kcal === "object" &&
+      ((kcal.alternativesTotal ?? 0) > (kcal.alternativesCovered ?? 0) ||
+        (kcal.inferredZero ?? 0) > 0))
+  )
+    return { label: "Estimated", short: "Est.", rank: 3 };
+  if (!eaten) return { label: "Planned", short: "Plan", rank: 2 };
+  return { label: "Calories known", short: "Known", rank: 1 };
 }
 
 export function DiaryWeekStrip({
@@ -143,12 +112,6 @@ export function DiaryWeekStrip({
   from: string;
   onSelect: (date: string) => void;
 }) {
-  const explanations = members.flatMap((member, index) => {
-    const day = weeks[index]?.data?.days.find((entry) => entry.date === date);
-    return day?.contributors
-      ? [{ member, planned: day.planned, contributors: day.contributors }]
-      : [];
-  });
   const strip = (
     <nav
       aria-label="Diary week"
@@ -170,6 +133,10 @@ export function DiaryWeekStrip({
                 : "Loading status",
           };
         });
+        // Several people share one caption; it names whoever is least complete.
+        const completeness = details
+          .flatMap(({ day }) => (day ? [dayCompleteness(day)] : []))
+          .toSorted((left, right) => right.rank - left.rank)[0];
         const detailLabel = details
           .map(({ name, label }) =>
             members.length > 1 ? `${name}, ${label}` : label,
@@ -275,25 +242,18 @@ export function DiaryWeekStrip({
                 })}
               </span>
             ) : null}
-            <span
-              aria-hidden="true"
-              className="hidden min-h-4 text-2xs md:block"
-            >
-              {details
-                .map(
-                  ({ day }) =>
-                    coverageNote(day?.nutrition.kcal) ||
-                    coverageNote(day?.projectedNutrition.kcal),
-                )
-                .find(Boolean) ||
-                (details.length === 1 && details[0]?.day
-                  ? details[0].day.review
-                    ? REVIEW_CHOICE_LABELS[details[0].day.review.completeness]
-                    : DAY_LABELS[details[0].day.status]
-                  : details.some(({ day }) => day != null)
-                    ? `${formatCount(details.reduce((count, { day }) => count + (day?.eaten ?? 0), 0))} eaten`
-                    : null)}
-            </span>
+            {completeness ? (
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "min-h-4 max-w-full truncate text-2xs",
+                  completeness.rank === 5 && "text-warning-ink",
+                )}
+              >
+                <span className="sm:hidden">{completeness.short}</span>
+                <span className="hidden sm:inline">{completeness.label}</span>
+              </span>
+            ) : null}
           </button>
         );
       })}
@@ -302,29 +262,15 @@ export function DiaryWeekStrip({
   return (
     <>
       {strip}
-      {explanations.length > 0 && (
-        <Disclosure summary="Explain selected day's calories" keepFolded>
-          <div className="grid gap-3">
-            {explanations.map(({ member, planned, contributors }) => (
-              <div key={member.id} className="grid gap-2">
-                {members.length > 1 && (
-                  <h3 className="text-sm font-medium">{member.name}</h3>
-                )}
-                <CalorieContributors
-                  heading="Largest eaten contributions"
-                  rows={contributors.actual}
-                />
-                {planned > 0 && (
-                  <CalorieContributors
-                    heading="Largest contributions with plans"
-                    rows={contributors.projected}
-                  />
-                )}
-              </div>
-            ))}
-          </div>
-        </Disclosure>
-      )}
+      <DiaryNutrientWeek
+        weeks={members.flatMap((member, index) => {
+          const week = weeks[index]?.data;
+          return week && week.ledgerPartyId === member.id
+            ? [{ name: member.name, week }]
+            : [];
+        })}
+        onSelect={onSelect}
+      />
     </>
   );
 }

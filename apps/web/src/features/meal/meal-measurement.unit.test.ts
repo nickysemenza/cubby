@@ -6,6 +6,9 @@ import {
   assessMealGoal,
   headroomText,
   mealEstimateText,
+  mealMeasureNotes,
+  mealMeasureText,
+  preparationYieldText,
   supportedNutritionPoint,
 } from "./meal-measurement";
 
@@ -100,5 +103,65 @@ describe("meal measurements", () => {
     expect(supportedNutritionPoint(proxy)).toBeNull();
     expect(supportedNutritionPoint(range(80, 120))).toBeNull();
     expect(supportedNutritionPoint(range(0, null))).toBe(0);
+  });
+
+  it("keeps ranges in the figures and says shared qualifiers once", () => {
+    const covered = (covered: number, total: number): MeasureEstimate => ({
+      status: "complete",
+      lower: 20,
+      upper: 24,
+      coverage: {
+        covered: 1,
+        total: 1,
+        alternativesCovered: covered,
+        alternativesTotal: total,
+      },
+    });
+    const protein = covered(4, 7);
+    expect(mealMeasureText(protein, "protein").text).toBe("20–24 g");
+    expect(
+      mealMeasureNotes([
+        { measure: "protein", estimate: protein },
+        { measure: "fat", estimate: covered(4, 7) },
+      ]),
+    ).toEqual(["Coverage 4/7"]);
+    expect(
+      mealMeasureNotes(
+        [
+          { measure: "protein", estimate: protein },
+          { measure: "fat", estimate: covered(3, 7) },
+          { measure: "carbs", estimate: covered(1, 4) },
+          { measure: "kcal", estimate: range(100, null) },
+        ],
+        true,
+      ),
+    ).toEqual([
+      "Proxy 1/4 (carbs)",
+      "Coverage 3/7 to 4/7 (protein, fat)",
+      "Rough estimate",
+    ]);
+  });
+
+  it("marks known subtotals on the figure and keeps cost and yield ranges", () => {
+    const subtotal: MeasureEstimate = {
+      status: "partial",
+      lower: 1.2,
+      upper: 1.4,
+      coverage: { covered: 1, total: 2 },
+    };
+    expect(mealMeasureText(subtotal, "cost")).toEqual({
+      text: "$1.20–$1.40+",
+      spoken: "$1.20 to $1.40, known subtotal",
+    });
+    expect(
+      mealMeasureText({ ...subtotal, lower: 300, upper: 340 }, "kcal").text,
+    ).toBe("300–340+ kcal");
+    expect(
+      preparationYieldText({
+        kind: "recipe",
+        lowerGrams: 1150,
+        upperGrams: 1250,
+      }),
+    ).toBe("Made 1,150–1,250 g, from the recipe");
   });
 });

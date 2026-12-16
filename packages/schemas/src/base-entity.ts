@@ -1,7 +1,15 @@
 import { RELATIVE_DATE_PATTERN } from "@cubby/shared";
 import { withNativeMeta } from "@cubby/shared/native-schema-meta";
 import { z } from "zod";
+
 import { dateTime } from "./codec";
+
+export const operationReceiptKey = z
+  .string()
+  .regex(/^[ -~]+$/u)
+  .trim()
+  .min(1)
+  .max(200);
 
 /**
  * Shared building blocks for entity schemas, so the fields every entity carries

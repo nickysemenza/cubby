@@ -4,12 +4,23 @@ import { mealFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/enti
 import {
   compactNutrientEstimate,
   compactNutrition,
+  logMealInput,
+  logMealOut,
 } from "@cubby/schemas/diary";
 import {
   ledgerPartyShortcode,
   mealShortcode,
 } from "@cubby/schemas/identifiers";
 import * as schemas from "@cubby/schemas/meal";
+import {
+  applyEntryChangeInput,
+  applyEntryChangeOut,
+  entryChangeOut,
+  intakeRangeInput,
+  intakeRangeOut,
+  mealEntryFields,
+  previewEntryChangeInput,
+} from "@cubby/schemas/meal-entry-change";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
@@ -87,15 +98,8 @@ const dailyIntakeOut = z.object({
       foods: z
         .array(
           z.object({
-            name: z.string(),
-            grams: z.number().nullable(),
-            amount: schemas.mealFoodAmount.nullable(),
-            sourceKind: z.enum(["recipe", "product", "ingredient", "manual"]),
-            isEstimate: z.boolean(),
-            intakeState: schemas.mealIntakeState,
-            intakeIntent: schemas.mealIntakeIntent.nullable(),
+            ...mealEntryFields,
             nextTransitionAt: dateTime.nullable(),
-            nutrition: compactNutrition,
           }),
         )
         .optional(),
@@ -134,6 +138,10 @@ export const mealContract = defineContract(
       invalidates: ["meal"],
     }),
     saveFood: mutation({
+      native: {
+        method: "saveDiaryFood",
+        doc: "Save one direct food and preserve omitted evidence.",
+      },
       description:
         "Add or update a food entry on a Meal using its declared amount and nutrition fields. Read daily_intake afterward to confirm the saved meal.",
       command: { label: "Save food", confirmation: null },
@@ -265,9 +273,60 @@ export const mealContract = defineContract(
     /** One person's daily nutrition, one line per meal plus a daily total. */
     dailyIntake: query({
       description:
-        "One person's daily nutrition with one line per meal, actual consumed totals (`nutrition`), and projected totals (`projectedNutrition`). Defaults to macros: kcal plus protein/carbs/fat/fiber in grams. Set includeFoods for food breakdowns with per-food `intakeState` (`logged`, `assumed_eaten`, `planned`, `skipped`), or nutrition=full for all nutrients. Uses a single `asOf` instant in the household timezone: explicit logs count immediately, planned entries count in projection until usual household mealtime then assume eaten, and skipped entries are excluded. No assigned intake returns nutrition=null and meals=[]. Nutrient null means unavailable, pending means not calculated, and partial bounds describe only known contributions (not bounds on missing food). Exact values are numbers; ranges retain lower/upper. No cost or preparation detail is included.",
+        "One person's daily nutrition with one line per meal, actual consumed totals (`nutrition`), and projected totals (`projectedNutrition`). Defaults to macros: kcal plus protein/carbs/fat/fiber in grams. Set includeFoods for food breakdowns with per-food `intakeState` (`logged`, `assumed_eaten`, `planned`, `skipped`), its `entry` handle for later edits, source references, nutrition provenance and original evidence, or nutrition=full for all nutrients. Uses a single `asOf` instant in the household timezone: explicit logs count immediately, planned entries count in projection until usual household mealtime then assume eaten, and skipped entries are excluded. No assigned intake returns nutrition=null and meals=[]. Nutrient null means unavailable, pending means not calculated, and partial bounds describe only known contributions (not bounds on missing food). Exact values are numbers; ranges retain lower/upper. No cost or preparation detail is included.",
       input: dailyIntakeInput,
       output: dailyIntakeOut,
+    }),
+    /** One person's entries across many days, one compact row each. */
+    intakeRange: query({
+      native: {
+        method: "diaryIntakeRange",
+        doc: "Page through intake for one person, including source evidence.",
+      },
+      description:
+        "One person's diary entries across up to 731 days, one compact row per food or recipe portion, oldest day first. Each row carries its `entry` handle, source references, amount, intake state and original evidence, so this finds entries to relink or deduplicate without reading each day. `sourceKinds` narrows to, for example, manual entries. Defaults to kcal only. Follow nextCursor with the same inputs; every page resolves intake states at the first page's `asOf`. Rows include skipped and planned entries, so add up days with nutrition_read.daily_intake instead.",
+      input: intakeRangeInput,
+      output: intakeRangeOut,
+    }),
+    /** Compute a relink or duplicate removal without writing it. */
+    previewEntryChange: query({
+      native: {
+        method: "previewDiaryEntryChange",
+        doc: "Compare selected rows and daily totals before applying any changes.",
+      },
+      description:
+        "Review a correction to existing diary entries before nutrition.apply_entry_change. `relink` points direct food entries at the Product or Ingredient they really were; `resolveDuplicates` keeps one row and removes others of the same eater and day. Returns each row before and after, nutrients that become unknown, day totals per eater, and the `fingerprint` to apply. The recorded amount is used as entered: supply a reviewed `amount` when its unit means nothing to the target. Evidence is kept but never used to convert. Nothing is matched or merged automatically.",
+      input: previewEntryChangeInput,
+      output: entryChangeOut,
+    }),
+    applyEntryChange: mutation({
+      native: {
+        method: "applyDiaryEntryChange",
+        doc: "Apply exactly the change reviewed by the member.",
+      },
+      description:
+        "Apply a reviewed nutrition_read.preview_entry_change by its `fingerprint`. The change is recomputed under lock and refused with CONFLICT, writing nothing, when an entry, the target, its conversions or its nutrition differ from the preview; preview again and have the person review the new result. Linked entries follow later catalog edits automatically.",
+      command: {
+        label: "Apply entry change",
+        confirmation:
+          "Relink or remove the reviewed diary entries? Removed entries leave the day's totals.",
+      },
+      input: applyEntryChangeInput,
+      output: applyEntryChangeOut,
+      invalidates: ["meal"],
+    }),
+    /** Everything one person or table ate at once, on one meal. */
+    logMeal: mutation({
+      native: {
+        method: "logDiaryMeal",
+        doc: "Log foods and recipe portions together under one retry key.",
+      },
+      description:
+        "Log one eating event in a single call: direct foods plus portions of existing or newly cooked recipe batches, for one or more eaters. Everything lands on the one Meal for `date` and `mealType` (or `targetMealId`), or nothing is written. `idempotencyKey` is required: reuse it only to retry the same event. Keep what the person originally said in a food's `evidence` (serving, grams, local time, label nutrients, estimate basis); it never changes the calculation. Omit unknown nutrients, and send 0 only for a known zero. Returns the new child ids in input order.",
+      command: { label: "Log meal", confirmation: null },
+      input: logMealInput,
+      output: logMealOut,
+      invalidates: ["meal"],
     }),
     /** `getPreparations` with every totals block trimmed to `nutrition`. */
     preparationsDetail: query({

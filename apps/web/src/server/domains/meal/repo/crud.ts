@@ -479,7 +479,7 @@ export const createMealWithEntityId = defineMutationWriter({
           await requestDerivedCatchUp(tx);
       }
       if (data.pendingImageIds && data.pendingImageIds.length > 0) {
-        const resolvedImageIds = await resolveAllPresent(
+        const resolvedImageIds = await resolveAllOrThrow(
           tx,
           "image",
           data.pendingImageIds,

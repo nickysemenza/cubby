@@ -11,6 +11,7 @@ import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { getErrorMessage } from "@cubby/shared";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { cn } from "cn";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -30,59 +31,55 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { AddFoodDialog } from "./add-food-dialog";
 import { FoodAmountReadout } from "./food-amount-editor";
-import { MealTotalDisclosure, SpokenMeasure } from "./meal-contributions";
-import { hasMissingAlternatives, mealEstimateText } from "./meal-measurement";
+import {
+  isEatenFood,
+  MeasureFigures,
+  SpokenMeasure,
+} from "./meal-contributions";
+import {
+  MEAL_MEASURES,
+  mealMeasureEstimate,
+  mealMeasureNotes,
+  mealMeasureText,
+} from "./meal-measurement";
 import { MealNutritionEstimates } from "./meal-nutrition";
 
-const MACROS = [
-  { key: "kcal", label: "Calories", unit: "kcal" },
-  { key: "protein", label: "Protein", unit: "g" },
-  { key: "carbs", label: "Carbs", unit: "g" },
-  { key: "fat", label: "Fat", unit: "g" },
-] as const;
+const MACROS = ["kcal", "protein", "carbs", "fat"] as const;
 
+/** One food's macros as plain figures that wrap to the column they sit in. */
 function Macros({
   totals,
-  prominent = false,
   estimated = false,
-  foods,
 }: {
   totals: NutritionTotals;
-  prominent?: boolean;
   estimated?: boolean;
-  foods?: readonly MealNutritionFood[];
 }) {
+  const rows = [...MACROS, "cost" as const].map((measure) => ({
+    measure,
+    estimate: mealMeasureEstimate(totals, measure),
+  }));
+  const notes = mealMeasureNotes(rows, estimated);
   return (
-    <dl className="grid grid-cols-4 gap-2">
-      {MACROS.map(({ key, label, unit }) => {
-        const text = mealEstimateText(
-          totals.nutrition[key],
-          key === "kcal" ? "kcal" : "macro",
-          unit,
-          {
-            rough: estimated,
-            incompleteAlternatives: foods?.some((food) =>
-              hasMissingAlternatives(food.totals.nutrition[key]),
-            ),
-          },
-        );
-        return (
-          <div key={key} className="min-w-0">
-            <dt className="text-xs text-muted-foreground">{label}</dt>
-            <dd
-              className={`${prominent ? "text-xl font-semibold" : "text-sm"} tabular-nums`}
-            >
-              <SpokenMeasure {...text} />
+    <>
+      <dl className="m-0 grid grid-cols-[repeat(auto-fit,minmax(5.5rem,1fr))] gap-x-4 gap-y-1">
+        {rows.map(({ measure, estimate }) => (
+          <div key={measure} className="min-w-0">
+            <dt className="text-2xs text-muted-foreground">
+              {MEAL_MEASURES[measure].label}
+            </dt>
+            <dd className="m-0 text-sm break-words tabular-nums">
+              <SpokenMeasure {...mealMeasureText(estimate, measure)} />
             </dd>
           </div>
-        );
-      })}
-    </dl>
+        ))}
+      </dl>
+      {notes.length > 0 ? (
+        <p className="m-0 mt-0.5 text-2xs text-muted-foreground">
+          {notes.join(" · ")}
+        </p>
+      ) : null}
+    </>
   );
-}
-
-function isEaten(food: MealNutritionFood) {
-  return food.intakeState === "logged" || food.intakeState === "assumed_eaten";
 }
 
 function FoodName({ food }: { food: MealNutritionFood }) {
@@ -139,7 +136,9 @@ function MealHeading({
   meal: heading,
   meals,
   foods,
+  person,
 }: {
+  person: string;
   meal: MealNutritionFood["meal"];
   foods: readonly MealNutritionFood[];
   meals: MealNutritionPerson["meals"];
@@ -160,14 +159,13 @@ function MealHeading({
       {meals
         .filter((m) => m.meal.id === heading.id)
         .map((m) => (
-          <div key={m.meal.id}>
-            <Macros
-              totals={m.totals}
-              estimated={m.hasEstimates}
-              foods={foods}
-            />
-            <MealTotalDisclosure totals={m.totals} foods={foods} />
-          </div>
+          <MeasureFigures
+            key={m.meal.id}
+            label={person}
+            totals={m.totals}
+            rough={m.hasEstimates}
+            foods={foods}
+          />
         ))}
     </div>
   );
@@ -276,12 +274,18 @@ function NutritionPeople({
       </p>
     );
   const partial = people.some((p) =>
-    MACROS.some(({ key }) => p.totals.nutrition[key].status === "partial"),
+    MACROS.some((key) => p.totals.nutrition[key].status === "partial"),
   );
-  const anyEstimates = people.some((p) => p.hasEstimates);
   return (
     <Stack gap="md">
-      <div className={compact ? "grid gap-4" : "grid gap-6 xl:grid-cols-2"}>
+      <div
+        className={cn(
+          "grid",
+          compact
+            ? "gap-4"
+            : "grid-cols-[repeat(auto-fit,minmax(min(100%,26rem),1fr))] gap-6",
+        )}
+      >
         {people.map((person) => (
           <section
             key={person.eater.id}
@@ -296,18 +300,13 @@ function NutritionPeople({
                 bare
               />
             </h3>
-            <div className="rounded-well border border-hairline-soft bg-well/40 px-3 py-3">
-              <Macros
-                totals={person.totals}
-                prominent={!compact}
-                estimated={person.hasEstimates}
-                foods={person.foods.filter(isEaten)}
-              />
-              <MealTotalDisclosure
-                totals={person.totals}
-                foods={person.foods.filter(isEaten)}
-              />
-            </div>
+            <MeasureFigures
+              label={person.eater.name}
+              totals={person.totals}
+              size={compact ? "compact" : "prominent"}
+              rough={person.hasEstimates}
+              foods={person.foods.filter(isEatenFood)}
+            />
             {!compact && (
               <>
                 {(showMeals
@@ -319,7 +318,8 @@ function NutritionPeople({
                       <MealHeading
                         meal={group.meal}
                         meals={person.meals}
-                        foods={group.foods.filter(isEaten)}
+                        person={person.eater.name}
+                        foods={group.foods.filter(isEatenFood)}
                       />
                     )}
                     <RecordList aria-label={`${person.eater.name} foods`}>
@@ -357,27 +357,27 @@ function NutritionPeople({
                               ) : null}
                             </span>
                           }
+                          secondary={
+                            <FoodAmountReadout
+                              amount={food.amount}
+                              estimate={food}
+                            />
+                          }
                           trailing={
-                            <Row align="center" gap="xs">
-                              <FoodAmountReadout
-                                amount={food.amount}
-                                estimate={food}
-                              />
-                              {(food.sourceKind !== "recipe" ||
-                                recipeEditingAvailable) &&
-                              onEdit ? (
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="icon-sm"
-                                  className="size-6 text-muted-foreground hover:text-foreground"
-                                  aria-label={`Edit ${food.name} portion for ${person.eater.name}`}
-                                  onClick={() => onEdit(person, food)}
-                                >
-                                  <EditIcon className="size-3.5" />
-                                </Button>
-                              ) : null}
-                            </Row>
+                            (food.sourceKind !== "recipe" ||
+                              recipeEditingAvailable) &&
+                            onEdit ? (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-sm"
+                                className="size-11 text-muted-foreground hover:text-foreground sm:size-6"
+                                aria-label={`Edit ${food.name} portion for ${person.eater.name}`}
+                                onClick={() => onEdit(person, food)}
+                              >
+                                <EditIcon className="size-3.5" />
+                              </Button>
+                            ) : null
                           }
                           detail={
                             <FoodDetail
@@ -405,18 +405,11 @@ function NutritionPeople({
           </section>
         ))}
       </div>
-      {(partial || anyEstimates) && (
+      {partial ? (
         <Description size="xs">
-          {[
-            partial
-              ? "+ means a known subtotal; some food nutrition is missing. — means unavailable."
-              : null,
-            anyEstimates ? "~ includes a rough estimate." : null,
-          ]
-            .filter(Boolean)
-            .join(" ")}
+          + marks a known subtotal; some food in it has no nutrition data.
         </Description>
-      )}
+      ) : null}
     </Stack>
   );
 }

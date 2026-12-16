@@ -30,6 +30,61 @@ struct FoodIdentityTests {
         #expect(FoodIdentityPresentation.usdaFacts(raw, kcalPer100: 45).contains("45 kcal / 100 ml"))
     }
 
+    @Test func recipeFamiliesKeepRankedChoicesAndSeparateMatchingNames() throws {
+        let variant = try suggestion(id: "variation", name: "Seeded loaf", base: "base")
+        let other = try suggestion(id: "unrelated", name: "Seeded loaf")
+        let base = try suggestion(id: "base", name: "Test loaf", base: "base")
+        let groups = RecipeSuggestionFamily.group([variant, other, base])
+        #expect(groups.map(\.id) == ["base", "unrelated"])
+        #expect(groups.map(\.title) == ["Test loaf", "Seeded loaf"])
+        #expect(groups.first?.recipes.map(\.recipeId) == ["variation", "base"])
+    }
+
+    @Test func openCooksPreserveIdentityBoundsUnknownsAndLegacyFallback() throws {
+        let newest: JSONValue = [
+            "mealRecipeId": "cook-2", "mealId": "meal-1", "cookedOn": "2026-01-02",
+            "remainingGrams": .null, "remainingServings": .null, "totalYieldGrams": .null,
+        ]
+        let older: JSONValue = [
+            "mealRecipeId": "cook-1", "mealId": "meal-2", "cookedOn": "2026-01-01",
+            "remainingGrams": .null, "remainingGramsUpper": 150,
+            "remainingServings": 1, "remainingServingsUpper": 2, "totalYieldGrams": 500,
+        ]
+        let modern = try suggestion(id: "base", legacy: newest, cooks: [newest, older])
+        #expect(modern.openCooks.map(\.mealRecipeId) == ["cook-2", "cook-1"])
+        #expect(modern.openCooks.first?.gramsLeft == nil)
+        #expect(modern.openCooks.last?.gramsLeft == MeasuredBounds(lower: 0, upper: 150))
+        #expect(modern.openCooks.last?.servingsLeft == MeasuredBounds(lower: 1, upper: 2))
+        let legacy = try suggestion(id: "base", legacy: older)
+        #expect(legacy.openCooks.map(\.mealRecipeId) == ["cook-1"])
+        let empty = try suggestion(id: "base", legacy: older, cooks: [])
+        #expect(empty.openCooks.isEmpty)
+    }
+
+    private func suggestion(
+        id: String, name: String = "Test loaf", base: String? = nil,
+        legacy: JSONValue = .null, cooks: [JSONValue]? = nil
+    ) throws -> DiaryRecipeSuggestion {
+        var fields: [String: JSONValue] = [
+            "recipeId": .string(id), "name": .string(name), "reason": "recent",
+            "usualAmount": .null, "timesLogged": 1, "timesInMealType": 1, "lastLoggedOn": "2026-01-01",
+            "servings": .null, "yieldGrams": .null, "kcalPerServing": .null, "recentPreparation": legacy,
+        ]
+        fields["baseRecipeId"] = base.map(JSONValue.string)
+        fields["recentPreparations"] = cooks.map(JSONValue.array)
+        return try JSONValue.object(fields).decoded()
+    }
+
+    @Test func quickAddsAndUSDASnapshotsKeepDifferentSourceLabels() {
+        let manual = RecentFrequentFood(
+            id: "manual-example", name: "Example food", source: .manual(nutrients: ["kcal": 100]),
+            lastAmount: nil, lastEaterID: nil, count: 1, lastDate: "2026-01-01", isEstimate: false)
+        var usda = manual
+        usda.fdcID = 123
+        #expect(manual.sourceLabel == "Quick Add")
+        #expect(usda.sourceLabel == "USDA")
+    }
+
     @Test func servingUsesLabelOrExplicitServingMappingAndNeverPackageCount() {
         #expect(
             FoodIdentityPresentation.packageServingWeight([
@@ -63,8 +118,9 @@ struct FoodIdentityTests {
     }
 
     @Test func recipePortionsDefaultToLeftoversWhenAPreparationExists() {
-        #expect(!RecipeQuickLogSheet.defaultsToNewBatch(preparationID: "example-preparation"))
-        #expect(RecipeQuickLogSheet.defaultsToNewBatch(preparationID: nil))
+        let choice = RecipeQuickLogSheet.BatchChoice(preparationID: "example-preparation")
+        #expect(choice == .existing("example-preparation"))
+        #expect(RecipeQuickLogSheet.BatchChoice(preparationID: nil) == .new)
     }
 
     @Test func sameDayEditImpactShowsTheDateOnce() {

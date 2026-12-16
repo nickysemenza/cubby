@@ -6,6 +6,7 @@ import {
   type DiaryMoveInput,
   type DiarySavePreparationInput,
   diaryMoveOut,
+  type LogMealInput,
 } from "@cubby/schemas/diary";
 import {
   type MealId,
@@ -33,7 +34,10 @@ import {
   recipe,
 } from "~/server/db/schema";
 import { lockLedgerPartiesForReference } from "~/server/domains/ledger-party/repo/ledger-party-reference";
-import { saveMealFoodsTx } from "~/server/domains/meal/repo/food";
+import {
+  insertMealFoodsTx,
+  resolveUsdaSources,
+} from "~/server/domains/meal/repo/food";
 import { saveMealRecipePreparationTx } from "~/server/domains/meal/repo/portions";
 import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-helpers";
 import { createAppError } from "~/server/errors/app-error";
@@ -65,7 +69,7 @@ type TargetMealInput = {
   targetMealId?: DiaryMoveInput["targetMealId"];
 };
 
-async function resolveTargetMeal(
+export async function resolveTargetMeal(
   tx: DrizzleTransaction,
   actor: ActorContext,
   input: TargetMealInput,
@@ -363,19 +367,20 @@ export async function logDiaryFoodsTx(
 ) {
   await lockSlot(tx, input);
   const target = await resolveTargetMeal(tx, actor, input);
-  const mealId = parseShortcodeFor("meal", target.shortcode);
-  const result = await saveMealFoodsTx(
+  const saved = await insertMealFoodsTx(
     tx,
+    target,
     input.entries.map((entry) => ({
       ...entry,
-      mealId,
       intakeIntent: input.intakeIntent,
     })),
     actor,
-    usdaClient,
-    resolvedSources,
+    resolvedSources ?? (await resolveUsdaSources(input.entries, usdaClient)),
   );
-  return { ...result, mealId };
+  return {
+    saved: saved.length,
+    mealId: parseShortcodeFor("meal", target.shortcode),
+  };
 }
 
 export async function saveDiaryPreparationTx(
@@ -419,11 +424,14 @@ function scaleForServings(servings: number, recipeServings: number): number {
   return Number((rounded + step).toPrecision(6));
 }
 
+/** One batch and its portions, without the slot they are eaten in. */
+type PreparationToServe = LogMealInput["preparations"][number];
+
 /** Write the batch a `newBatch` log cooks, at the meal it is eaten at. */
 async function createBatch(
   tx: DrizzleTransaction,
   mealId: MealId,
-  input: Extract<DiaryLogRecipeInput, { mode: "newBatch" }>,
+  input: Extract<PreparationToServe, { mode: "newBatch" }>,
 ): Promise<MealRecipeId> {
   const recipeId = await resolveOrThrow(tx, "recipe", input.recipeId);
   const [source] = await tx
@@ -459,26 +467,15 @@ async function createBatch(
 }
 
 /**
- * Eat a recipe in one diary slot, from an open batch or a new one. Meal,
- * batch, yield, and portions commit together or not at all. A person who
- * already ate from the batch at this meal gets the amount added on.
+ * Serve portions at a resolved meal from an open batch or a new one. A person
+ * who already ate from the batch at this meal gets the amount added on.
  */
-export async function logDiaryRecipeTx(
+export async function servePreparationTx(
   tx: DrizzleTransaction,
-  input: DiaryLogRecipeInput,
+  target: TargetMeal,
+  input: PreparationToServe,
   actor: ActorContext,
-): Promise<DiaryLogRecipeOut> {
-  await lockSlot(tx, input);
-  // Same order as the preparation writer: people, then meals, then the batch.
-  await lockLedgerPartiesForReference(
-    tx,
-    input.portions.map((portion) => portion.ledgerPartyId),
-  );
-  const createdBatch = input.mode === "newBatch";
-  const target = await resolveTargetMeal(tx, actor, input, {
-    mealKind: createdBatch ? "cooked" : "leftovers",
-    lockTarget: false,
-  });
+) {
   const mealId = parseShortcodeFor("meal", target.shortcode);
   const mealRecipeId =
     input.mode === "newBatch"
@@ -501,10 +498,8 @@ export async function logDiaryRecipeTx(
     "serveMore",
   );
   return {
-    mealId,
     mealRecipeId,
-    createdMeal: target.created,
-    createdBatch,
+    createdBatch: input.mode === "newBatch",
     savedPortions: input.portions.map((portion, index) => ({
       ledgerPartyId: portion.ledgerPartyId,
       ...portions[index]!,
@@ -513,8 +508,34 @@ export async function logDiaryRecipeTx(
   };
 }
 
+/**
+ * Eat a recipe in one diary slot, from an open batch or a new one. Meal,
+ * batch, yield, and portions commit together or not at all.
+ */
+export async function logDiaryRecipeTx(
+  tx: DrizzleTransaction,
+  input: DiaryLogRecipeInput,
+  actor: ActorContext,
+): Promise<DiaryLogRecipeOut> {
+  await lockSlot(tx, input);
+  // Same order as the preparation writer: people, then meals, then the batch.
+  await lockLedgerPartiesForReference(
+    tx,
+    input.portions.map((portion) => portion.ledgerPartyId),
+  );
+  const target = await resolveTargetMeal(tx, actor, input, {
+    mealKind: input.mode === "newBatch" ? "cooked" : "leftovers",
+    lockTarget: false,
+  });
+  return {
+    mealId: parseShortcodeFor("meal", target.shortcode),
+    createdMeal: target.created,
+    ...(await servePreparationTx(tx, target, input, actor)),
+  };
+}
+
 // Take the same lock as other Diary writes before any source row locks.
-async function lockSlot(tx: DrizzleTransaction, input: TargetMealInput) {
+export async function lockSlot(tx: DrizzleTransaction, input: TargetMealInput) {
   if (!input.targetMealId) {
     if (!input.mealType)
       throw createAppError(

@@ -150,31 +150,28 @@ extension DiaryHistorySubject {
 }
 
 extension MealNutritionFood {
-    var sourceLabel: String? {
-        let provenance: NutritionProvenance?
-        let fallback: String?
+    var provenance: NutritionProvenance? {
         switch self {
-        case .product(let food):
-            provenance = food.nutritionProvenance.valueIfPresent ?? nil
-            fallback = nil
-        case .ingredient(let food):
-            provenance = food.nutritionProvenance.valueIfPresent ?? nil
-            fallback = nil
-        case .recipe(let food):
-            provenance = food.nutritionProvenance.valueIfPresent ?? nil
-            fallback = "Recipe"
-        case .manual(let food):
-            provenance = food.nutritionProvenance.valueIfPresent ?? nil
-            fallback = "Manual"
-        case .unrecognized:
-            return nil
+        case .product(let food): food.nutritionProvenance.valueIfPresent ?? nil
+        case .ingredient(let food): food.nutritionProvenance.valueIfPresent ?? nil
+        case .recipe(let food): food.nutritionProvenance.valueIfPresent ?? nil
+        case .manual(let food): food.nutritionProvenance.valueIfPresent ?? nil
+        case .unrecognized: nil
         }
+    }
+
+    var sourceLabel: String? {
         switch provenance?.source {
         case .label: return "Label"
         case .usda: return "USDA"
         case .recipe: return "Recipe"
         case .manual: return "Manual"
-        case .unrecognized, nil: return fallback
+        case .unrecognized, nil: break
+        }
+        switch self {
+        case .recipe: return "Recipe"
+        case .manual: return "Manual"
+        case .product, .ingredient, .unrecognized: return nil
         }
     }
 }

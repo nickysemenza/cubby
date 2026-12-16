@@ -19,11 +19,11 @@ struct MealNutritionPeopleView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var hasPartialEstimate: Bool {
-        summary.people.contains(where: { $0.totals.macros.containsPartialEstimate })
+        summary.people.contains { $0.shownTotals.macros.containsPartialEstimate }
     }
 
     private var hasRoughEstimate: Bool {
-        summary.people.contains(where: \.hasEstimates)
+        summary.people.contains(where: \.shownHasEstimates)
     }
 
     private var footerNote: String? {
@@ -44,11 +44,8 @@ struct MealNutritionPeopleView: View {
         } else if layout == .sections {
             ForEach(Array(summary.people.enumerated()), id: \.element.id) { index, person in
                 Section {
-                    MacroGrid(
-                        totals: person.totals.macros, prominent: true,
-                        estimated: person.hasEstimates
-                    )
-                    .padding(.vertical, CubbyTokens.Space.xs)
+                    personTotals(person)
+                        .padding(.vertical, CubbyTokens.Space.xs)
                     personFoods(person)
                 } header: {
                     RecordReferenceLink(
@@ -99,13 +96,21 @@ struct MealNutritionPeopleView: View {
         }
     }
 
+    private func personTotals(_ person: MealNutritionPerson) -> some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            if person.hasPlannedEntries {
+                StatusPill(text: "Includes planned", tone: .neutral, symbol: .pending)
+            }
+            MacroGrid(
+                totals: person.shownTotals.macros, cost: person.shownTotals.cost, prominent: true,
+                estimated: person.shownHasEstimates)
+        }
+    }
+
     private func personPanel(_ person: MealNutritionPerson) -> some View {
         GroupBox {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-                MacroGrid(
-                    totals: person.totals.macros, prominent: true,
-                    estimated: person.hasEstimates
-                )
+                personTotals(person)
                 personFoods(person)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -121,6 +126,11 @@ struct MealNutritionPeopleView: View {
                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                     foodLink(food)
                         .font(.cubbyTitle)
+                    if !food.countsAsActual {
+                        StatusPill(
+                            text: food.diaryState.label, tone: food.diaryState.pillTone,
+                            symbol: food.diaryState.icon)
+                    }
                     if food.isEstimate {
                         Text("Est.")
                             .font(.caption2.weight(.medium))
@@ -141,7 +151,7 @@ struct MealNutritionPeopleView: View {
                     .foregroundStyle(.secondary)
             }
             if let totals = food.totals {
-                MacroGrid(totals: totals.macros, estimated: food.isEstimate)
+                MacroGrid(totals: totals.macros, cost: totals.cost, estimated: food.isEstimate)
             } else if case .unrecognized(let raw) = food {
                 Text("Unsupported food response: \(String(describing: raw))")
                     .font(.caption).textSelection(.enabled)
@@ -178,7 +188,11 @@ struct MealNutritionPeopleView: View {
             mealLink(meal)
                 .font(.cubbyTitle)
             if let subtotal = person.meals.first(where: { $0.meal.id == meal.id }) {
-                MacroGrid(totals: subtotal.totals.macros, estimated: subtotal.hasEstimates)
+                MacroGrid(
+                    totals: person.hasPlannedEntries
+                        ? subtotal.projectedTotals.macros : subtotal.totals.macros,
+                    estimated: person.hasPlannedEntries
+                        ? subtotal.projectedHasEstimates : subtotal.hasEstimates)
             }
         }
         .padding(.top, CubbyTokens.Space.xs)
@@ -202,7 +216,10 @@ package struct MealNutritionCompactView: View {
             ForEach(summary.people) { person in
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                     Text(person.name).font(.cubbyTitle)
-                    MacroGrid(totals: person.totals.macros, estimated: person.hasEstimates)
+                    if person.hasPlannedEntries {
+                        StatusPill(text: "Includes planned", tone: .neutral, symbol: .pending)
+                    }
+                    MacroGrid(totals: person.shownTotals.macros, estimated: person.shownHasEstimates)
                 }
                 .padding(.vertical, CubbyTokens.Space.xs)
             }
@@ -210,8 +227,16 @@ package struct MealNutritionCompactView: View {
     }
 }
 
+extension MealNutritionPerson {
+    /// With plans on the meal, the eaten totals alone would read as zero for food still ahead.
+    fileprivate var shownTotals: MealTotals { hasPlannedEntries ? projectedTotals : totals }
+    fileprivate var shownHasEstimates: Bool { hasPlannedEntries ? projectedHasEstimates : hasEstimates }
+}
+
 private struct MacroGrid: View {
     let totals: MacroSummary
+    /// Shown only when some price is known or still being worked out.
+    var cost: MeasureEstimate?
     var prominent = false
     var estimated = false
 
@@ -220,7 +245,13 @@ private struct MacroGrid: View {
             facts: [
                 fact(.calories, totals.calories), fact(.protein, totals.protein), fact(.carbs, totals.carbs),
                 fact(.fat, totals.fat),
-            ], prominent: prominent)
+            ] + costFact, prominent: prominent)
+    }
+
+    private var costFact: [NutrientFact] {
+        let amount = MeasuredAmount(cost)
+        guard amount.bounds != nil || amount.hasPending else { return [] }
+        return [NutrientFact(id: "cost", label: "Cost", amount: amount, style: .currency)]
     }
 
     private func fact(_ nutrient: DiaryNutrient, _ estimate: MeasureEstimate) -> NutrientFact {

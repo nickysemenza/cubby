@@ -82,13 +82,7 @@ nonisolated package struct PhotoMatchMembership: Sendable {
         return stored.isEmpty ? .unmatched : .possible
     }
 
-    package func owners(for id: String, confidence: DedupCandidate.Confidence) -> [String] {
-        stored(id).filter { $0.confidence == confidence }
-            .flatMap { directOwnersByImageID[$0.id.rawValue] ?? [] }
-    }
-
-    /// Whether `item` belongs in `scope`. Attach mode narrows `.suggested` to the target record
-    /// and never re-suggests a photo already strongly linked to it.
+    /// Attach mode suggests visual candidates for the target and nearby captures.
     package func includes(
         _ item: PhotoGridAssetItem, in scope: PhotoPickerScope, target: PhotoAttachTarget?
     ) -> Bool {
@@ -98,41 +92,33 @@ nonisolated package struct PhotoMatchMembership: Sendable {
         case .new: return kind(for: item.id) == .unmatched
         case .suggested:
             guard let target else { return kind(for: item.id) == .possible }
-            return isSuggested(item, for: target)
+            return targetDistance(for: item.id, target: target) != nil
+                || target.isNearReferenceDate(item.creationDate)
         }
     }
 
-    package func isSuggested(_ item: PhotoGridAssetItem, for target: PhotoAttachTarget) -> Bool {
-        let kind = kind(for: item.id)
-        if kind == .strong, owners(for: item.id, confidence: .strong).contains(target.shortcode) {
-            return false
-        }
-        if kind == .possible, owners(for: item.id, confidence: .possible).contains(target.shortcode) {
-            return true
-        }
-        return target.isNearReferenceDate(item.creationDate)
+    private func targetDistance(for id: String, target: PhotoAttachTarget) -> Int? {
+        stored(id).lazy
+            .filter { directOwnersByImageID[$0.id.rawValue]?.contains(target.shortcode) == true }
+            .map(\.distance).min()
     }
 
     /// Attach mode's "Suggested for <record>" strip, at most `limit` photos: photos with a possible
     /// match to the target record first (closest hash first), then photos captured near its
-    /// reference date (closest capture time first). Photos already strongly linked to the target
-    /// are left out. A pure pass over `months`, so callers run it off the main actor.
+    /// reference date (closest capture time first). A pure pass over the existing grid snapshots,
+    /// so callers run it off the main actor.
     package func suggestions(
         for target: PhotoAttachTarget, in months: [PhotoMonthSectionSnapshot], limit: Int
     ) -> [PhotoGridAssetItem] {
         var possible: [(item: PhotoGridAssetItem, distance: Int)] = []
         var nearby: [(item: PhotoGridAssetItem, gap: TimeInterval)] = []
         for month in months {
-            for item in month.items where isSuggested(item, for: target) {
-                if kind(for: item.id) == .possible,
-                    owners(for: item.id, confidence: .possible).contains(target.shortcode)
-                {
-                    let distance =
-                        stored(item.id)
-                        .filter { directOwnersByImageID[$0.id.rawValue]?.contains(target.shortcode) == true }
-                        .map(\.distance).min() ?? .max
+            for item in month.items {
+                if let distance = targetDistance(for: item.id, target: target) {
                     possible.append((item, distance))
-                } else if let referenceDate = target.referenceDate, let creationDate = item.creationDate {
+                } else if let referenceDate = target.referenceDate, let creationDate = item.creationDate,
+                    target.isNearReferenceDate(creationDate)
+                {
                     nearby.append((item, abs(creationDate.timeIntervalSince(referenceDate))))
                 }
             }

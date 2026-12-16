@@ -4,7 +4,8 @@ import CubbyDesignSystem
 import CubbyKit
 import SwiftUI
 
-/// The Meal Summary: Matrix | Menu. Matrix is the workbench before cooking (each recipe at its
+/// The Meal Summary: the meal's photos, then Matrix | Menu, then each batch's yield and portions.
+/// Matrix is the workbench before cooking (each recipe at its
 /// meal scale, the ingredient × recipe cross-tab with a unit switch and a Have | Buy pantry
 /// override, the recipe cost beside the meal's energy, and each diner's macros). Menu is the
 /// table card after (courses in serif, what else was eaten and by whom, the diners' plates).
@@ -25,12 +26,14 @@ package struct MealSummaryView: View {
     package var body: some View {
         let facts = MealSummaryFacts(raw: row.raw)
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
+            MealGallery(photos: MealPhotos.attachments(in: row))
             ChoiceStrip("Meal view", selection: $mode, options: [(.matrix, "Matrix"), (.menu, "Menu")])
                 .accessibilityIdentifier("meal.summary.mode")
             switch mode {
             case .matrix: MealMatrixLens(mealID: row.id, facts: facts)
             case .menu: MealMenuLens(mealID: row.id, facts: facts)
             }
+            MealYieldSection(mealID: row.id)
         }
     }
 }

@@ -32,7 +32,10 @@ for entry in "$kit_dir"/*; do
   targets+=("$entry")
 done
 targets+=(apps/apple/App apps/apple/CubbyFeatures/Package.swift apps/apple/CubbyFeatures/Sources apps/apple/CubbyFeatures/Tests apps/apple/CubbyKit/Package.swift apps/apple/CubbyKit/Sources/cubby apps/apple/CubbyKit/Sources/CubbyAPISupport apps/apple/CubbyKit/Sources/CubbyHTTP apps/apple/CubbyKit/Sources/CubbyKitPhoto apps/apple/CubbyKit/Sources/CubbyKitWorkflows apps/apple/CubbyKit/Sources/CubbyKitUmbrella apps/apple/CubbyKit/Tests)
-swift format lint --parallel --strict --configuration apps/apple/.swift-format --recursive "${targets[@]}"
+# Keep local format checks single-process across large Swift workspaces.
+lint_args=(--strict)
+if [ -n "${CI:-}" ]; then lint_args+=(--parallel); fi
+swift format lint "${lint_args[@]}" --configuration apps/apple/.swift-format --recursive "${targets[@]}"
 
 # Generated id enums carry every manifest and wire vocabulary; a string compare on
 # their raw value compiles after a rename and silently stops matching.

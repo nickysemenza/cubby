@@ -697,8 +697,9 @@ describe("MCP protocol smoke", () => {
     const serialized = JSON.stringify(result.structuredContent);
 
     expect(result.isError).not.toBe(true);
-    expect(serialized).not.toContain(mealRecipe.id);
-    expect(serialized).not.toContain(foodEntry.id);
+    // A meal's own rows have no shortcode; these ids are their edit handles.
+    expect(serialized).toContain(mealRecipe.id);
+    expect(serialized).toContain(foodEntry.id);
     expect(serialized).toContain(mealRecipe.recipeId);
     expect(result.structuredContent).toMatchObject({
       items: [
