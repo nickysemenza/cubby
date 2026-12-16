@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 
-import type { McpAttachFileInput } from "@cubby/schemas/image";
+import {
+  MAX_IMAGE_UPLOAD_BYTES,
+  type McpAttachFileInput,
+} from "@cubby/schemas/image";
 import { testEntityId, testShortcode } from "@cubby/schemas/testing";
 import { ExternalFetchError } from "@cubby/shared/external-fetch";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
@@ -597,6 +600,28 @@ describe("attachFileToEntity", () => {
       }),
     ).rejects.toThrow(/not a staged upload/);
     expect(storage.uploaded).toEqual([]);
+  });
+
+  it("cancels an oversized staged object before reserving or copying it", async () => {
+    let cancelled = false;
+    storage.stagedObject = new Response(
+      new ReadableStream({
+        cancel: () => {
+          cancelled = true;
+        },
+      }),
+      { headers: { "content-length": String(MAX_IMAGE_UPLOAD_BYTES + 1) } },
+    );
+
+    await expect(
+      service.attachFileToEntity(database, {
+        ...attachmentTarget,
+        uploadId: stagedUploadCode,
+      }),
+    ).rejects.toThrow(`File exceeds ${MAX_IMAGE_UPLOAD_BYTES} bytes`);
+    expect(cancelled).toBe(true);
+    expect(storage.createdPending).toEqual([]);
+    expect(storage.deletedKeys).toEqual([]);
   });
 
   it("removes an orphaned object when the association transaction fails", async () => {

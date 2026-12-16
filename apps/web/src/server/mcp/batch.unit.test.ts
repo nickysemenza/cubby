@@ -1,9 +1,11 @@
 import type { McpToolCallEvent } from "@cubby/schemas/telemetry";
 import { McpServer } from "@modelcontextprotocol/server";
+import { fromAny } from "@total-typescript/shoehorn";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { MCP_ACTION_OVERRIDES } from "~/contracts/mcp-tools";
+import { createDatabase } from "~/server/db/database-runtime";
 import { withErrorReporting } from "~/server/errors/report-error";
 
 import {
@@ -147,6 +149,79 @@ describe("MCP batch actions", () => {
       );
     },
   );
+
+  it.each([
+    { scenario: "independent presigns", action: "create_file_upload", peak: 2 },
+    {
+      scenario: "presigns in a shared transaction",
+      action: "create_file_upload",
+      transaction: true,
+      peak: 1,
+    },
+    {
+      scenario: "attachments in a shared transaction",
+      transaction: true,
+      peak: 1,
+    },
+    { scenario: "duplicate staged uploads", uploadId: "IMG-2222", peak: 1 },
+    { scenario: "repeated cover replacement", entityId: "CKB-2222", peak: 1 },
+    {
+      scenario: "repeated attachment key",
+      idempotencyKey: "attachment",
+      peak: 1,
+    },
+    { scenario: "distinct staged uploads in one gallery", peak: 2 },
+  ])("bounds image batch concurrency for $scenario", async (test) => {
+    const db = createDatabase(() =>
+      fromAny({ client: test.transaction ? { rollback() {} } : {} }),
+    );
+    const principal = mcpTestPrincipal({
+      db,
+      headers: new Headers({ "idempotency-key": "photo-batch" }),
+    });
+    const items = ["IMG-2222", test.uploadId ?? "IMG-3333"].map((uploadId) => ({
+      entityId: test.entityId ?? "MEL-2222",
+      idempotencyKey: test.idempotencyKey,
+      uploadId,
+    }));
+    let active = 0;
+    let peak = 0;
+    const output = await runMcpBatch(
+      {
+        name: `image.${test.action ?? "attach_file"}`,
+        key: "items",
+        mutation: true,
+        itemInput: z.object({
+          entityId: z.string(),
+          uploadId: z.string(),
+          idempotencyKey: z.string().optional(),
+        }),
+        itemOutput: itemOutputSchema,
+        reference: (item) => item.id,
+        run: async (_item, member, _detail, index) => {
+          peak = Math.max(peak, ++active);
+          await new Promise((resolve) =>
+            setTimeout(resolve, index === 0 ? 10 : 1),
+          );
+          active--;
+          return {
+            id: member.context.headers.get("idempotency-key"),
+            value: index,
+          };
+        },
+      },
+      { items, resultDetail: "summary", execution: undefined },
+      principal,
+    );
+    expect(peak).toBe(test.peak);
+    expect(output.results).toEqual(
+      [0, 1].map((index) => ({
+        index,
+        status: "succeeded",
+        reference: `photo-batch/${index}`,
+      })),
+    );
+  });
 
   it("emits command entity attribution for an ordinary write", async () => {
     const emit = vi.fn((_event: McpToolCallEvent) => undefined);
