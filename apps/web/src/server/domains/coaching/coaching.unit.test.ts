@@ -1544,6 +1544,20 @@ describe("coaching incremental replay", () => {
         mean: 1800,
       },
     });
+    const proxy = {
+      ...ranged.coverage,
+      alternativesCovered: 1,
+      alternativesTotal: 3,
+    };
+    fx.kcalEstimates.set("2026-05-29", { ...ranged, coverage: proxy });
+    fx.kcalEstimates.set("2026-05-30", {
+      ...ranged,
+      coverage: { ...proxy, alternativesCovered: 0, mean: 2000 },
+    });
+    fx.kcalEstimates.set("2026-05-31", {
+      ...ranged,
+      coverage: { ...proxy, mean: 2000 },
+    });
     const overview = await fx.service.getOverview(fx.owner, {
       asOfDate: "2026-05-31",
       rangeDays: 7,
@@ -1552,7 +1566,13 @@ describe("coaching incremental replay", () => {
       overview.series.find((day) => day.date === date)?.intakeKcal;
     expect(intake("2026-05-26")).toBeNull();
     expect(intake("2026-05-27")).toBe(1900);
-    expect(intake("2026-05-28")).toBeNull();
+    expect(intake("2026-05-28")).toBe(1800);
+    expect(
+      overview.series.find((day) => day.date === "2026-05-28")?.hasEstimates,
+    ).toBe(true);
+    expect(intake("2026-05-29")).toBeNull();
+    expect(intake("2026-05-30")).toBeNull();
+    expect(intake("2026-05-31")).toBe(2000);
   });
 
   it("rejects a pathological replay span before hydrating Diary evidence", async () => {

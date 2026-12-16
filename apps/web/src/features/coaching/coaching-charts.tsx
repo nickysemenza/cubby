@@ -9,6 +9,7 @@ import type {
   LineCustomSvgLayerProps,
   LineSvgLayer,
 } from "@nivo/line";
+import { Link } from "@tanstack/react-router";
 import { useMemo } from "react";
 
 import { formatCalendarDay } from "~/lib/date-format";
@@ -1514,6 +1515,31 @@ export function ExpenditureIntakeChart({
           )}
           <ResumeProgress overview={overview} />
         </div>
+      )}
+      {estimatedDates.size > 0 && (
+        <Disclosure
+          summary="Which days include estimates?"
+          className="text-sm text-foreground-secondary"
+        >
+          <p>
+            Estimates can come from a logged portion or from using a known brand
+            when another brand lacks calories. Open a day to see the foods
+            behind its total.
+          </p>
+          <ul className="max-h-48 overflow-y-auto">
+            {[...estimatedDates].reverse().map((date) => (
+              <li key={date}>
+                <Link
+                  to="/meals"
+                  search={{ view: "nutrition", date }}
+                  className="inline-flex min-h-11 items-center underline"
+                >
+                  {formatCalendarDay(date, "dateShort")}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </Disclosure>
       )}
       {!hasAnyEnergy ? (
         <EmptyState
