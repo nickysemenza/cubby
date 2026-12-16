@@ -213,6 +213,14 @@
     > button,
     > [data-slot="field"] > button:nth-child(n + 3) {
       justify-self: start;
+      /* Longer suggestion labels must fit the assist column. */
+      max-width: 100%;
+      min-height: var(--ledger-label-height);
+      height: auto;
+      line-height: 1.25;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      text-align: start;
     }
   }
 
