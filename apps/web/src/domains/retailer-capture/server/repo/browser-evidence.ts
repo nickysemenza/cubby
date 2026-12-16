@@ -83,7 +83,6 @@ async function resolveTarget(
   approval: BrowserEvidenceApproval,
   nextPage: number,
   automatic = false,
-  parcelReview = false,
 ): Promise<{
   target: BrowserEvidenceTarget;
   binding: string;
@@ -96,7 +95,6 @@ async function resolveTarget(
       approval.shipment,
       approval.carrier,
       automatic,
-      parcelReview,
     );
     return (
       parcel && {
@@ -243,7 +241,6 @@ async function authorizedTarget(
     input.approval,
     input.nextPage,
     input.automatic,
-    input.parcelReview,
   );
   if (!resolved || resolved.covered || resolved.binding !== input.binding)
     return null;
@@ -331,6 +328,9 @@ async function parcelReviewDue(
     if (result.status === "delivered") return false;
     hours = result.status === "out_for_delivery" ? 1 : 4;
   } else if (prior.status === "failed" && result?.kind === "refused") {
+    // Discovery has revalidated this exact binding. A new scan can make an
+    // aged-out parcel current again without changing its tracking number.
+    if (result.reason === "scope_changed") return true;
     if (result.reason === "permission" || result.reason === "challenge") {
       // A freshly opted-in replacement browser can resume on its own grant.
       if (input.grantId !== grant.grantId || !input.parcelReview) return true;
@@ -408,14 +408,7 @@ async function approveBrowserEvidence(
     eq(run.ledgerPartyId, grant.member.ledgerPartyId),
   );
   const reviewingParcel = parcelReview && approval.kind === "carrier_tracking";
-  const target = await resolveTarget(
-    tx,
-    grant.member,
-    approval,
-    1,
-    automatic,
-    reviewingParcel,
-  );
+  const target = await resolveTarget(tx, grant.member, approval, 1, automatic);
   const destination = target && browserEvidenceDestination(target.target);
   if (
     !destination ||

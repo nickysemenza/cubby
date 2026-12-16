@@ -7,6 +7,7 @@ import { eq, and, desc, isNotNull, sql } from "drizzle-orm";
 
 import type { CaptureMember } from "~/domains/retailer-capture/server/repo/grants";
 import { memberOwnsPurchase } from "~/domains/retailer-capture/server/repo/purchase-scope";
+import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -16,9 +17,26 @@ import {
   carrierFamilyName,
   normalizeTrackingNumber,
 } from "./carrier-recognition";
-import { loadShipmentDeliveryStates } from "./delivery-state";
+import {
+  loadShipmentDeliveryStates,
+  type ShipmentDeliveryState,
+} from "./delivery-state";
 
-const recentParcel = sql`${shipment.createdAt} > now() - interval '30 days'`;
+// A historical import can create a new row for an expired tracking number.
+// Prefer the parcel's own dates. The purchase dates an otherwise undated label.
+function currentParcel(
+  state: ShipmentDeliveryState | undefined,
+  purchaseDate: string | null,
+  cutoff: string,
+) {
+  if (!state || state.lifecycle === "closed") return false;
+  const day =
+    [state.lastEventDay, state.etaDay]
+      .filter((date): date is string => !!date)
+      .sort()
+      .at(-1) ?? purchaseDate;
+  return !!day && day >= cutoff;
+}
 
 /** Only a live, member-owned Purchase shipment with an explicit carrier can be read. */
 export async function readBrowserCarrierTarget(
@@ -27,10 +45,10 @@ export async function readBrowserCarrierTarget(
   shipmentCode: string,
   carrier: BrowserEvidenceCarrier,
   automatic: boolean,
-  parcelReview = false,
 ) {
-  const [row] = await repositoryQueries(db)
+  const [record] = await repositoryQueries(db)
     .select({
+      purchaseDate: purchase.date,
       shipmentId: shipment.id,
       purchaseId: purchase.id,
       carrierId: vendor.id,
@@ -44,7 +62,6 @@ export async function readBrowserCarrierTarget(
       and(
         eq(shipment.shortcode, shipmentCode),
         automatic ? eq(shipment.purpose, "incoming") : undefined,
-        automatic && parcelReview ? recentParcel : undefined,
         memberOwnsPurchase(member),
         notDeleted(shipment),
         notDeleted(purchase),
@@ -53,8 +70,10 @@ export async function readBrowserCarrierTarget(
     )
     .for("share", { of: [shipment, purchase, vendor] })
     .limit(1);
+  if (!record) return null;
+  const { purchaseDate, ...row } = record;
   if (
-    !row?.trackingNumber ||
+    !row.trackingNumber ||
     carrierFamilyName(row.carrierName)?.toLowerCase() !== carrier
   )
     return null;
@@ -67,6 +86,15 @@ export async function readBrowserCarrierTarget(
   const state = (await loadShipmentDeliveryStates(db, [row.shipmentId])).get(
     row.shipmentId,
   );
+  if (
+    automatic &&
+    !currentParcel(
+      state,
+      purchaseDate,
+      shiftPlainDate(householdLocalDate(), -30),
+    )
+  )
+    return null;
   return { row, target, covered: state?.lifecycle === "closed" };
 }
 
@@ -82,6 +110,7 @@ export async function carrierCandidates(
     .select({
       id: shipment.id,
       code: shipment.shortcode,
+      purchaseDate: purchase.date,
       name: vendor.name,
       number: shipment.trackingNumber,
     })
@@ -96,7 +125,6 @@ export async function carrierCandidates(
         notDeleted(vendor),
         eq(shipment.purpose, "incoming"),
         isNotNull(shipment.trackingNumber),
-        recentParcel,
         parcelReview
           ? undefined
           : sql`not exists (select 1 from ${run} where ${run.actorUserId} = ${member.userId}
@@ -110,28 +138,33 @@ export async function carrierCandidates(
           and ${run.input}->'result'->>'reason' = ${browserEvidenceRefusal.enum.redirect}) is not true)`,
       ),
     )
-    .orderBy(desc(shipment.createdAt), desc(shipment.id));
+    .orderBy(desc(purchase.date), desc(shipment.id));
   // A page of newer closed or unsupported shipments must not hide open ones.
-  // Batch lifecycle reads for the member's 30-day window. The grant fence
+  // Batch lifecycle reads before applying the 30-day window. The grant fence
   // still revalidates the selected parcel and its number under lock.
-  const candidates = rows.flatMap(({ id, code, name, number }) => {
-    const family = carrierFamilyName(name)?.toLowerCase();
-    const carrier = enabled.find((value) => value === family);
-    if (
-      !carrier ||
-      !number ||
-      !browserEvidenceDestination({
-        kind: "carrier_tracking",
-        carrier,
-        trackingNumber: normalizeTrackingNumber(number),
-      })
-    )
-      return [];
-    return [{ id, code, carrier }];
-  });
+  const candidates = rows.flatMap(
+    ({ id, code, name, number, purchaseDate }) => {
+      const family = carrierFamilyName(name)?.toLowerCase();
+      const carrier = enabled.find((value) => value === family);
+      if (
+        !carrier ||
+        !number ||
+        !browserEvidenceDestination({
+          kind: "carrier_tracking",
+          carrier,
+          trackingNumber: normalizeTrackingNumber(number),
+        })
+      )
+        return [];
+      return [{ id, code, carrier, purchaseDate }];
+    },
+  );
   const states = await loadShipmentDeliveryStates(
     db,
     candidates.map((row) => row.id),
   );
-  return candidates.filter((row) => states.get(row.id)?.lifecycle !== "closed");
+  const cutoff = shiftPlainDate(householdLocalDate(), -30);
+  return candidates.filter((row) =>
+    currentParcel(states.get(row.id), row.purchaseDate, cutoff),
+  );
 }

@@ -17,7 +17,11 @@ import { admitMailImport } from "~/domains/purchase-import/server/repo/mail-impo
 import { setMailImport } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { readRun } from "~/domains/run/server/repo/run";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
-import { admissionClockOffset } from "~/lib/household-date";
+import {
+  admissionClockOffset,
+  householdLocalDate,
+  shiftPlainDate,
+} from "~/lib/household-date";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { account as connectedAccount } from "~/server/db/auth.schema";
 import {
@@ -595,13 +599,17 @@ describe("browser evidence acquisition", () => {
     } = await setup();
     const buy = await insert(db, "purchase", {
       displayLabel: "Fixture order",
-      date: "2026-12-15",
+      date: householdLocalDate(),
       vendorId: vendor.id,
       vendorAccountId: account.id,
     });
     const carrier = await insert(db, "vendor", { name: "UPS" });
     const number = "1Z0000000000000000";
-    const recordParcels = (numbers: string[], delivered: boolean) =>
+    const recordParcels = (
+      numbers: string[],
+      delivered: boolean,
+      day = shiftPlainDate(householdLocalDate(), -1),
+    ) =>
       recordShipmentEvidence(
         db,
         {
@@ -609,7 +617,7 @@ describe("browser evidence acquisition", () => {
             kind: "tracking_page",
             url: "https://tracking.example/package",
             externalKey: delivered ? "closed" : "parcel-" + numbers[0],
-            capturedAt: "2026-12-14T18:00:00Z",
+            capturedAt: day + "T18:00:00Z",
             content: "Synthetic parcels " + numbers.join(", "),
           },
           purchaseId: parseShortcodeFor("purchase", buy.shortcode),
@@ -629,7 +637,7 @@ describe("browser evidence acquisition", () => {
                   ? ("delivered" as const)
                   : ("carrier_possession" as const),
                 timeBasis: "stated_event",
-                time: { kind: "instant", value: "2026-12-14T17:00:00Z" },
+                time: { kind: "instant", value: day + "T17:00:00Z" },
                 rawStatus: "Synthetic pickup",
                 location: null,
                 carrierId: null,
@@ -641,7 +649,21 @@ describe("browser evidence acquisition", () => {
         },
         ctx.actor,
       );
+    // Imported today, but the parcel last moved long before this tracking window.
+    await recordParcels(
+      ["1Z7777777777777777"],
+      false,
+      shiftPlainDate(householdLocalDate(), -90),
+    );
+    expect(
+      await send({ action: "claim", version, carriers: ["ups"] }),
+    ).toMatchObject({ claim: null });
     const created = await recordParcels([number], false);
+    // An older row with a fresh scan remains eligible.
+    await repositoryQueries(db)
+      .update(shipment)
+      .set({ createdAt: new Date("2000-01-01T00:00:00Z") })
+      .where(eq(shipment.shortcode, created.shipmentIds[0]!));
     // Newer deliveries should not crowd an active parcel out of discovery.
     await recordParcels(
       Array.from(
@@ -947,6 +969,14 @@ describe("browser evidence acquisition", () => {
     ).toMatchObject({ accepted: true, verifiedStatus: "delivered" });
     expect(await review(at("2026-12-19T18:00:00Z"))).toMatchObject({
       claim: null,
+    });
+    // The reclassified parcel can be reviewed once its scope is restored.
+    await repositoryQueries(db)
+      .update(shipment)
+      .set({ purpose: "incoming" })
+      .where(eq(shipment.shortcode, other.shipmentIds[0]!));
+    expect(await review(at("2026-12-19T18:01:00Z"))).toMatchObject({
+      claim: { target: { trackingNumber: "1Z9999999999999999" } },
     });
     expect(await repositoryQueries(db).select().from(purchase)).toHaveLength(1);
     expect(await repositoryQueries(db).select().from(expense)).toHaveLength(0);
