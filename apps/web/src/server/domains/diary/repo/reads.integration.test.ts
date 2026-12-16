@@ -57,6 +57,14 @@ describe("diary personalization reads", () => {
         ...amountToColumns({ value: date === days[2] ? 140 : 80, unit: "g" }),
         intakeIntent: "logged",
       });
+      await insertAndReturn(ctx.db, mealFoodEntry, {
+        mealId: breakfast.id,
+        ledgerPartyId: party.id,
+        sourceKind: "manual",
+        name: "Quick Add",
+        nutrients: { kcal: 50 },
+        intakeIntent: "logged",
+      });
     }
     const clock = createIntakeClock(new Date("2024-05-04T18:00:00Z"));
     const rows = await readPersonFoodRows(ctx.db, {
@@ -65,7 +73,7 @@ describe("diary personalization reads", () => {
       to: "2024-05-04",
       clock,
     });
-    expect(rows).toHaveLength(6);
+    expect(rows).toHaveLength(9);
 
     const foods = rankFoodSuggestions({
       rows,

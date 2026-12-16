@@ -359,6 +359,16 @@ const repeatReason = (rows: readonly unknown[]) =>
     ? ("frequent" as const)
     : ("recent" as const);
 
+// A generic manual label can stand for an entirely different food each time.
+// Keep it in history without learning a recurring food or combination from it.
+function isNamedFood(row: DiaryFoodRow) {
+  return (
+    row.sourceKind !== "manual" ||
+    row.fdcId != null ||
+    !/^(quick[ -]?add|new barcode food)$/i.test(row.name.trim())
+  );
+}
+
 /** A person's direct foods for one slot, best first. Rows arrive newest first. */
 export function rankFoodSuggestions(params: {
   rows: readonly DiaryFoodRow[];
@@ -370,7 +380,11 @@ export function rankFoodSuggestions(params: {
     row: DiaryFoodRow,
   ) => { onHand: boolean; stockEntries: number } | null;
 }): DiaryFoodSuggestion[] {
-  return rankRepeats({ ...params, keyOf: foodSourceKey })
+  return rankRepeats({
+    ...params,
+    rows: params.rows.filter(isNamedFood),
+    keyOf: foodSourceKey,
+  })
     .flatMap(({ key, rows, inSlot }): DiaryFoodSuggestion[] => {
       const latest = rows[0]!;
       const learned = learnUsualServing(rows, params.mealType);
@@ -445,6 +459,7 @@ export function findCombinations(params: {
   for (const row of params.rows) {
     if (
       row.mealType !== params.mealType ||
+      !isNamedFood(row) ||
       !counted(row) ||
       row.date > params.date
     )
