@@ -346,19 +346,22 @@ async function parcelReviewDue(
       result.reason === "unavailable" ||
       result.reason === "redirect"
     ) {
-      const [previous] = prior.predecessorRunId
-        ? await repositoryQueries(db)
-            .select({ id: run.id })
-            .from(run)
-            .where(
-              and(
-                eq(run.id, prior.predecessorRunId),
-                eq(run.status, "failed"),
-                sql`${run.input}->'result'->>'reason' in (${browserEvidenceRefusal.enum.timeout}, ${browserEvidenceRefusal.enum.unavailable}, ${browserEvidenceRefusal.enum.redirect})`,
-              ),
-            )
-            .limit(1)
-        : [];
+      // Only consecutive failures of the current reader earn the longer backoff.
+      const [previous] =
+        input.parcelReview && prior.predecessorRunId
+          ? await repositoryQueries(db)
+              .select({ id: run.id })
+              .from(run)
+              .where(
+                and(
+                  eq(run.id, prior.predecessorRunId),
+                  sql`${run.input}->>'parcelReview' = 'true'`,
+                  eq(run.status, "failed"),
+                  sql`${run.input}->'result'->>'reason' in (${browserEvidenceRefusal.enum.timeout}, ${browserEvidenceRefusal.enum.unavailable}, ${browserEvidenceRefusal.enum.redirect})`,
+                ),
+              )
+              .limit(1)
+          : [];
       hours = previous ? 12 : 1;
     } else {
       return false;

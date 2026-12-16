@@ -970,12 +970,56 @@ describe("browser evidence acquisition", () => {
     expect(await review(at("2026-12-19T18:00:00Z"))).toMatchObject({
       claim: null,
     });
+    // A legacy redirect followed by an unreadable page is not a pair of
+    // failed parcel reviews. Keep the first cooldown on upgrade.
+    const upgradeNumber = "1Z6666666666666666";
+    await recordParcels([upgradeNumber], false);
+    const upgradeAt = at("2026-12-19T19:00:00Z");
+    const legacy = await send(poll, upgradeAt);
+    if (legacy.action !== "claim" || !legacy.claim)
+      throw new Error("Expected legacy lookup");
+    expect(
+      await send(
+        {
+          action: "report",
+          version,
+          run: legacy.claim.run,
+          lease: legacy.claim.lease,
+          result: { kind: "refused", reason: "redirect" },
+        },
+        upgradeAt,
+      ),
+    ).toMatchObject({ accepted: true });
+    const canonical = await handleBrowserEvidence(
+      db,
+      primary,
+      poll,
+      upgradeAt,
+      true,
+    );
+    if (canonical.action !== "claim" || !canonical.claim)
+      throw new Error("Expected canonical lookup");
+    expect(
+      await refuse(canonical.claim, upgradeAt, "unavailable"),
+    ).toMatchObject({ accepted: true });
+    expect(await review(at("2026-12-19T19:59:00Z"))).toMatchObject({
+      claim: null,
+    });
+    const upgraded = await review(at("2026-12-19T20:00:00Z"));
+    expect(upgraded).toMatchObject({
+      claim: { target: { trackingNumber: upgradeNumber } },
+    });
+    if (upgraded.action !== "claim" || !upgraded.claim)
+      throw new Error("Expected first parcel review");
+    expect(
+      await refuse(upgraded.claim, at("2026-12-19T20:00:00Z"), "challenge"),
+    ).toMatchObject({ accepted: true });
     // The reclassified parcel can be reviewed once its scope is restored.
     await repositoryQueries(db)
       .update(shipment)
       .set({ purpose: "incoming" })
       .where(eq(shipment.shortcode, other.shipmentIds[0]!));
-    expect(await review(at("2026-12-19T18:01:00Z"))).toMatchObject({
+    expect(await review(at("2026-12-19T20:01:00Z"))).toMatchObject({
       claim: { target: { trackingNumber: "1Z9999999999999999" } },
     });
     expect(await repositoryQueries(db).select().from(purchase)).toHaveLength(1);
