@@ -1,5 +1,6 @@
 import type {
   BrowserEvidenceResult,
+  BrowserReceiptPreview as Receipt,
   BrowserEvidenceTarget,
   BrowserTrackingStatus,
 } from "@cubby/schemas/browser-repair";
@@ -11,6 +12,7 @@ type DomRead =
       identity: string;
       orderFound: boolean;
       nextPageUrl: string | null;
+      receipt?: Receipt;
     }
   | { kind: "tracking"; trackingNumber: string; status: BrowserTrackingStatus }
   | Extract<BrowserEvidenceResult, { kind: "refused" }>;
@@ -20,6 +22,7 @@ type DomRead =
 export async function readEvidenceDocument(
   expectedUrl: string,
   target: BrowserEvidenceTarget | { kind: "enroll_order" },
+  allowReceipt = false,
 ): Promise<DomRead> {
   const documentUrl = location.href;
   const actual = new URL(documentUrl);
@@ -99,6 +102,176 @@ export async function readEvidenceDocument(
       return amazon || expected.origin === "https://www.ebay.com"
         ? { kind: "profile", identity }
         : { kind: "refused", reason: "identity" };
+    const orderNumber = target.orderNumber;
+    const readReceipt = (history: Element): Receipt | undefined => {
+      const record = (value: unknown) =>
+        value && typeof value === "object" && !Array.isArray(value)
+          ? (value as Record<string, unknown>)
+          : undefined;
+      const schemaContext = (value: unknown) =>
+        value === "https://schema.org" || value === "https://schema.org/";
+      const isType = (value: unknown, type: string) =>
+        value === type || value === `https://schema.org/${type}`;
+      const minor = (value: unknown) => {
+        if (typeof value !== "string" && typeof value !== "number") return;
+        const match = /^(\d{1,6})(?:\.(\d{1,2}))?$/u.exec(String(value));
+        if (!match) return;
+        const cents =
+          Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
+        return cents >= 1 && cents <= 99_999_999 ? cents : undefined;
+      };
+      const hasAdjustment = (value: Record<string, unknown>) =>
+        Object.keys(value).some((key) =>
+          /discount|coupon|refund|return|cancel|credit|adjust|replac|substitut|chargeback|tax|gift|shipping|surcharge/iu.test(
+            key,
+          ),
+        );
+
+      const orders: Record<string, unknown>[] = [];
+      let budget = 100_000;
+      const collect = (node: unknown, context: boolean, depth: number) => {
+        if (depth > 5) return;
+        if (Array.isArray(node)) {
+          for (const item of node) collect(item, context, depth + 1);
+          return;
+        }
+        const value = record(node);
+        if (!value) return;
+        const trustedContext = Object.hasOwn(value, "@context")
+          ? schemaContext(value["@context"])
+          : context;
+        const types: unknown[] = Array.isArray(value["@type"])
+          ? value["@type"]
+          : [value["@type"]];
+        if (
+          types.some((type) => isType(type, "Order")) &&
+          value.orderNumber === orderNumber
+        )
+          orders.push(trustedContext && types.length === 1 ? value : {});
+        collect(value["@graph"], trustedContext, depth + 1);
+        collect(value.mainEntity, trustedContext, depth + 1);
+      };
+      for (const script of document.querySelectorAll(
+        'script[type="application/ld+json"]',
+      )) {
+        if (!document.head.contains(script) && !history.contains(script))
+          continue;
+        const source = script.textContent ?? "";
+        budget -= source.length;
+        if (budget < 0) return;
+        try {
+          collect(JSON.parse(source), false, 0);
+        } catch {
+          return;
+        }
+      }
+      const [order] = orders;
+      if (
+        orders.length !== 1 ||
+        !order ||
+        !isType(order.orderStatus, "OrderDelivered") ||
+        hasAdjustment(order) ||
+        order.acceptedOffer !== undefined ||
+        order.partOfInvoice !== undefined
+      )
+        return;
+      const due = record(order.totalPaymentDue);
+      if (
+        Object.hasOwn(order, "totalPaymentDue") &&
+        (!due ||
+          !isType(due["@type"], "PriceSpecification") ||
+          due["@context"] !== undefined ||
+          hasAdjustment(due))
+      )
+        return;
+      const totalMinor = due ? minor(due.price) : minor(order.price);
+      if (
+        !totalMinor ||
+        (due ?? order).priceCurrency !== "USD" ||
+        (Object.hasOwn(order, "price") && minor(order.price) !== totalMinor) ||
+        (Object.hasOwn(order, "priceCurrency") && order.priceCurrency !== "USD")
+      )
+        return;
+
+      const items: unknown[] = Array.isArray(order.orderedItem)
+        ? order.orderedItem
+        : [order.orderedItem];
+      if (!items.length || items.length > 20) return;
+      const lines: Receipt["lines"] = [];
+      const titles = new Set<string>();
+      const parseLine = (item: unknown) => {
+        const line = record(item);
+        const product = record(line?.orderedItem);
+        const price = record(line?.priceSpecification);
+        if (
+          !line ||
+          !isType(line["@type"], "OrderItem") ||
+          line["@context"] !== undefined ||
+          hasAdjustment(line) ||
+          (line.orderItemStatus !== undefined &&
+            !isType(line.orderItemStatus, "OrderDelivered")) ||
+          !product ||
+          !isType(product["@type"], "Product") ||
+          product["@context"] !== undefined ||
+          !price ||
+          !isType(price["@type"], "UnitPriceSpecification") ||
+          price["@context"] !== undefined ||
+          hasAdjustment(price) ||
+          price.priceCurrency !== "USD" ||
+          Object.hasOwn(price, "referenceQuantity") ||
+          Object.hasOwn(price, "minPrice") ||
+          Object.hasOwn(price, "maxPrice")
+        )
+          return;
+        const quantity = line.orderQuantity;
+        const unitMinor = minor(price.price);
+        const title = product.name;
+        if (
+          typeof quantity !== "number" ||
+          !Number.isInteger(quantity) ||
+          quantity < 1 ||
+          quantity > 999 ||
+          !unitMinor ||
+          typeof title !== "string" ||
+          !title.trim() ||
+          title.length > 160 ||
+          /[<>@\p{C}]|:\/\/|\bwww\.|(?:\d[ .()+-]*){7}|\b(?:ship(?:ping)? to|billing address|account number|p\.?\s*o\.?\s*box|post office box|custom(?:ized)? (?:label|print|name)|personalized)\b/iu.test(
+            title,
+          ) ||
+          /\b\d+\s+(?:[\p{L}\d.]+\s+){1,4}(?:street|st|avenue|ave|road|rd|drive|dr|lane|ln|boulevard|blvd|court|ct)\b/iu.test(
+            title,
+          )
+        )
+          return;
+        const cleanTitle = title.trim();
+        return { title: cleanTitle, quantity, unitMinor };
+      };
+      for (const item of items) {
+        const parsed = parseLine(item);
+        if (!parsed) return;
+        const key = parsed.title.normalize("NFKC").toLowerCase();
+        if (titles.has(key)) return;
+        titles.add(key);
+        lines.push(parsed);
+      }
+      if (
+        lines.reduce((sum, line) => sum + line.quantity * line.unitMinor, 0) !==
+        totalMinor
+      )
+        return;
+      return { orderNumber, currency: "USD", totalMinor, lines };
+    };
+    const foundOrder = (history: Element, exactLink: boolean): DomRead => {
+      const receipt =
+        allowReceipt && exactLink ? readReceipt(history) : undefined;
+      return {
+        kind: "order",
+        identity,
+        orderFound: true,
+        nextPageUrl: null,
+        ...(receipt ? { receipt } : {}),
+      };
+    };
     if (amazon) {
       const history = document.querySelector(
         "main, [role='main'], #ordersContainer",
@@ -113,9 +286,9 @@ export async function readEvidenceDocument(
       )
         return { kind: "refused", reason: "unavailable" };
       // Match inside the isolated world. Never navigate to a guessed order.
-      const match = [
+      const matches = [
         ...history.querySelectorAll<HTMLAnchorElement>("a[href]"),
-      ].some((link) => {
+      ].filter((link) => {
         const detail = URL.parse(link.href);
         return (
           show(link) &&
@@ -125,9 +298,15 @@ export async function readEvidenceDocument(
           detail.searchParams.get("orderID") === target.orderNumber
         );
       });
-      return match
-        ? { kind: "order", identity, orderFound: true, nextPageUrl: null }
-        : { kind: "refused", reason: "identity" };
+      const [match] = matches;
+      if (!match) return { kind: "refused", reason: "identity" };
+      const detail = new URL(match.href);
+      return foundOrder(
+        history,
+        matches.every((link) => link.href === match.href) &&
+          !detail.username &&
+          !detail.password,
+      );
     }
 
     const main = document.querySelector("main, [role='main']");
@@ -156,12 +335,23 @@ export async function readEvidenceDocument(
         /^\d{2}-\d{5}-\d{5}$/u.test(url.searchParams.get("orderId") ?? "")
       );
     });
-    const orderFound = orderLinks.some(
+    const matches = orderLinks.filter(
       (link) =>
         new URL(link.href).searchParams.get("orderId") === target.orderNumber,
     );
-    if (orderFound)
-      return { kind: "order", identity, orderFound, nextPageUrl: null };
+    const [match] = matches;
+    if (match) {
+      const detail = new URL(match.href);
+      return foundOrder(
+        main,
+        expected.origin === "https://www.ebay.com" &&
+          matches.every((link) => link.href === match.href) &&
+          !detail.username &&
+          !detail.password &&
+          !detail.port &&
+          detail.searchParams.getAll("orderId").length === 1,
+      );
+    }
 
     const next = main.querySelector<HTMLAnchorElement>(
       "a[rel='next'], a.pagination__next",

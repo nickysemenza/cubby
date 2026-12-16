@@ -1035,6 +1035,7 @@ type AgentCommandClaimResponse = {
   command: ClaimedAgentCommand | null;
   pendingCount: number;
   evidence?: unknown;
+  receiptPreview?: boolean;
 };
 
 async function reportAgentCommandResult(
@@ -1890,6 +1891,7 @@ async function executeEvidenceClaim(
   connection: Connection,
   grantId: string,
   claim: BrowserEvidenceClaim,
+  allowReceipt: boolean,
 ) {
   const url = browserEvidenceDestination(claim.target)?.href;
   if (!url) return;
@@ -1940,13 +1942,17 @@ async function executeEvidenceClaim(
     });
     if (ack?.action !== "report" || !ack.accepted || !(await localGrant()))
       return;
+    const receipt =
+      result.kind === "missing_order" ? result.receipt : undefined;
     const detail =
       result.kind === "refused"
         ? "Check stopped: " + result.reason
         : result.kind === "carrier_tracking"
           ? result.status.replaceAll("_", " ")
           : result.orderFound
-            ? "Order found"
+            ? receipt
+              ? "Receipt preview"
+              : "Order found"
             : result.hasNextPage
               ? "Checking more orders"
               : "Order not found";
@@ -1960,6 +1966,20 @@ async function executeEvidenceClaim(
         outcome: result.kind === "refused" ? "needs_human" : "saved",
         detail,
         entityShortcode: claim.run,
+        ...(receipt
+          ? {
+              total: receipt.totalMinor / 100,
+              productCount: receipt.lines.length,
+              previews: receipt.lines.map((line) => ({
+                title:
+                  line.quantity +
+                  " × " +
+                  line.title +
+                  " · $" +
+                  ((line.unitMinor * line.quantity) / 100).toFixed(2),
+              })),
+            }
+          : {}),
       },
       grantId,
     );
@@ -2010,7 +2030,7 @@ async function executeEvidenceClaim(
         .executeScript({
           target: { tabId: guarded.tabId },
           func: readEvidenceDocument,
-          args: [url, claim.target],
+          args: [url, claim.target, allowReceipt],
         })
         .catch(() => []);
       const observation = read?.result;
@@ -2062,6 +2082,9 @@ async function executeEvidenceClaim(
         finalUrl: after.url,
         accountIdentityDigest: observation.identity,
         orderFound: observation.orderFound,
+        ...(allowReceipt && observation.receipt
+          ? { receipt: observation.receipt }
+          : {}),
         hasNextPage: observation.nextPageUrl !== null,
       });
       return;
@@ -2150,6 +2173,7 @@ export async function runAgentCommands(
               connection,
               initiatingGrantId,
               evidence.data.claim,
+              res?.ok === true && res.body.receiptPreview === true,
             );
             executed += 1;
           }

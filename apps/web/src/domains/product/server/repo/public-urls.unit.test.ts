@@ -1,11 +1,9 @@
 import type { ProductId } from "@cubby/schemas/identifiers";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 
 import type { Database } from "~/server/db";
 
 import { resolveProductPublicUrls } from "./public-urls";
-
-vi.mock("~/server/db/helpers/core", () => ({ getDb: () => ({}) }));
 
 // Every URL and identifier here is synthetic.
 const PRODUCT = "00000000-0000-4000-8000-0000000000aa" as ProductId;

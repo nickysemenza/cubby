@@ -5,6 +5,7 @@ import {
 } from "@cubby/schemas/browser-companion";
 import {
   parseEntityId,
+  parseShortcodeFor,
   userId as userIdSchema,
 } from "@cubby/schemas/identifiers";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -752,5 +753,31 @@ describe("capture browser evidence protocol", () => {
       ).status,
     ).toBe(403);
     expect(browserEvidence).toHaveBeenCalledTimes(1);
+    browserEvidence.mockResolvedValueOnce({
+      action: "claim",
+      version: 1,
+      claim: {
+        run: parseShortcodeFor("run", "RUN-AAAA"),
+        lease: GRANT_ID,
+        expiresAt: new Date().toISOString(),
+        target: {
+          kind: "missing_order",
+          orderNumber: "12-34567-89012",
+          page: 1,
+          accountIdentityDigest: "1".repeat(64),
+        },
+      },
+    });
+    const order = await call(
+      { evidence: { action: "claim", version: 1 } },
+      { [BROWSER_GRANT_HEADER]: GRANT_ID },
+    );
+    expect(order.body).toMatchObject({
+      receiptPreview: true,
+      evidence: {
+        action: "claim",
+        claim: { target: { kind: "missing_order" } },
+      },
+    });
   });
 });

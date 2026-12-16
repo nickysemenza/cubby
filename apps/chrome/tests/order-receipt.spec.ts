@@ -1,0 +1,209 @@
+import { sha256Hex } from "@cubby/schemas/values/sha256";
+import { expect, test, type Page } from "@playwright/test";
+
+import { readEvidenceDocument } from "../src/background-evidence.ts";
+
+const orderNumber = "12-34567-89012";
+const amazonOrderNumber = "123-4567890-1234567";
+const item = {
+  "@type": "OrderItem",
+  orderQuantity: 2,
+  orderedItem: { "@type": "Product", name: "Fixture Kettle" },
+  priceSpecification: {
+    "@type": "UnitPriceSpecification",
+    price: "12.35",
+    priceCurrency: "USD",
+  },
+};
+const order = {
+  "@context": "https://schema.org",
+  "@type": "Order",
+  orderNumber,
+  orderStatus: "https://schema.org/OrderDelivered",
+  price: "24.70",
+  priceCurrency: "USD",
+  orderedItem: [item],
+};
+
+async function read(
+  page: Page,
+  json: unknown,
+  options: {
+    allowReceipt?: boolean;
+    account?: string;
+    retailer?: "amazon" | "ebay";
+    linkQuery?: string;
+    repeated?: boolean;
+  } = {},
+) {
+  const amazon = options.retailer === "amazon";
+  const number = amazon ? amazonOrderNumber : orderNumber;
+  const account = amazon ? "amzn1.account.FIXTURE1234" : "fixture-buyer";
+  const identity = await sha256Hex(`${amazon ? "amazon" : "ebay"}:${account}`);
+  const origin = amazon ? "https://www.amazon.com" : "https://www.ebay.com";
+  const url = `${origin}${amazon ? "/your-orders/orders" : "/mye/myebay/purchase"}`;
+  const detail = amazon
+    ? `/your-orders/order-details?orderID=${number}`
+    : `https://vod.ebay.com/vod/FetchOrderDetails?orderId=${number}`;
+  const profile = amazon ? "/gp/profile/" : "/usr/";
+  const body = `<!doctype html><title>Orders</title>
+    <script type="application/ld+json">${JSON.stringify(json).replaceAll("<", "\\u003c")}</script>
+    <nav id="${amazon ? "nav-al-your-account" : "gh-ug"}">
+      <a href="${profile}${options.account ?? account}">Profile</a>
+    </nav>
+    <main><h1>${amazon ? "Your Orders" : "Purchase history"}</h1>
+      <a href="${detail}${options.linkQuery ?? ""}">Order details</a>
+      ${options.repeated ? `<a href="${detail}">Details again</a>` : ""}
+      <p>Fixture private notes</p>
+    </main>`;
+  await page.route("**/*", (route) =>
+    route.request().url() === url
+      ? route.fulfill({ contentType: "text/html", body })
+      : route.abort(),
+  );
+  await page.goto(url);
+  const result = await page.evaluate(
+    `(${readEvidenceDocument.toString()})(${JSON.stringify(url)}, ${JSON.stringify(
+      {
+        kind: "missing_order",
+        accountIdentityDigest: identity,
+        orderNumber: number,
+        page: 1,
+      },
+    )}${options.allowReceipt === undefined ? "" : `, ${options.allowReceipt}`})`,
+  );
+  return {
+    result,
+    found: { kind: "order", identity, orderFound: true, nextPageUrl: null },
+  };
+}
+
+for (const retailer of ["amazon", "ebay"] as const) {
+  test(`projects the exact ${retailer} receipt and omits private fields`, async ({
+    page,
+  }) => {
+    const number = retailer === "amazon" ? amazonOrderNumber : orderNumber;
+    const json = {
+      "@context": order["@context"],
+      "@graph": [
+        { ...order, orderNumber: "00-00000-00000" },
+        {
+          ...order,
+          orderNumber: number,
+          customer: { name: "Fixture Customer" },
+          billingAddress: { streetAddress: "123 Fixture Avenue" },
+          accountId: "private-fixture-account",
+        },
+      ],
+    };
+    const { result, found } = await read(page, json, {
+      retailer,
+      allowReceipt: true,
+    });
+    expect(result).toEqual({
+      ...found,
+      receipt: {
+        orderNumber: number,
+        currency: "USD",
+        totalMinor: 2470,
+        lines: [{ title: "Fixture Kettle", quantity: 2, unitMinor: 1235 }],
+      },
+    });
+  });
+}
+
+test("identical links still identify one order", async ({ page }) => {
+  const { result } = await read(page, order, {
+    allowReceipt: true,
+    repeated: true,
+  });
+  expect(result).toMatchObject({ receipt: { totalMinor: 2470 } });
+});
+
+test("omits receipt by default", async ({ page }) => {
+  const { result, found } = await read(page, order);
+  expect(result).toEqual(found);
+});
+
+test("refuses an account mismatch", async ({ page }) => {
+  const { result } = await read(page, order, {
+    allowReceipt: true,
+    account: "another-fixture-buyer",
+  });
+  expect(result).toEqual({ kind: "refused", reason: "identity" });
+});
+
+test("omits receipt for duplicated order ID query parameters", async ({
+  page,
+}) => {
+  const { result, found } = await read(page, order, {
+    allowReceipt: true,
+    linkQuery: "&orderId=00-00000-00000",
+  });
+  expect(result).toEqual(found);
+});
+
+const unsupported = {
+  "other order": { ...order, orderNumber: "00-00000-00000" },
+  "conflicting records": [order, { ...order, price: "22.00" }],
+  "postal details": {
+    ...order,
+    orderedItem: [
+      {
+        ...item,
+        orderedItem: { ...item.orderedItem, name: "Label for PO Box 42" },
+      },
+    ],
+  },
+  "duplicate records": [order, order],
+  "redefined schema context": {
+    ...order,
+    "@context": { Order: "https://example.test/Order" },
+  },
+  "duplicate lines": { ...order, price: "49.40", orderedItem: [item, item] },
+  "missing quantity": {
+    ...order,
+    orderedItem: [{ ...item, orderQuantity: undefined }],
+  },
+  "missing explicit unit price": {
+    ...order,
+    orderedItem: [{ ...item, priceSpecification: undefined }],
+  },
+  "unreconciled total": { ...order, price: "24.71" },
+  "non-USD price": { ...order, priceCurrency: "CAD" },
+  "ambiguous status": { ...order, orderStatus: undefined },
+  "line cancellation": {
+    ...order,
+    orderedItem: [{ ...item, orderItemStatus: "OrderCancelled" }],
+  },
+  "refund evidence": { ...order, refundAmount: "1.00" },
+  "discount evidence": { ...order, discount: "1.00" },
+  "injected markup in title": {
+    ...order,
+    orderedItem: [
+      {
+        ...item,
+        orderedItem: { ...item.orderedItem, name: "</script><b>Fixture</b>" },
+      },
+    ],
+  },
+  "private data in title": {
+    ...order,
+    orderedItem: [
+      {
+        ...item,
+        orderedItem: {
+          ...item.orderedItem,
+          name: "Fixture buyer@example.test",
+        },
+      },
+    ],
+  },
+};
+
+for (const [name, json] of Object.entries(unsupported)) {
+  test(`omits receipt for ${name}`, async ({ page }) => {
+    const { result, found } = await read(page, json, { allowReceipt: true });
+    expect(result).toEqual(found);
+  });
+}

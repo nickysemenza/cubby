@@ -83,6 +83,31 @@ const browserTrackingStatus = z.enum([
 ]);
 export type BrowserTrackingStatus = z.infer<typeof browserTrackingStatus>;
 
+// Only the matching order's printed fields. Never a page bundle, payment
+// details, account names, URLs or another order on the same history page.
+const receiptMinor = z.int().min(1).max(99_999_999);
+const receiptPreview = z.strictObject({
+  orderNumber,
+  currency: z.literal("USD"),
+  totalMinor: receiptMinor,
+  lines: z
+    .array(
+      z.strictObject({
+        title: z
+          .string()
+          .trim()
+          .min(1)
+          .max(160)
+          .regex(/^[^\p{Cc}\p{Cf}]+$/u),
+        quantity: z.int().min(1).max(999),
+        unitMinor: receiptMinor,
+      }),
+    )
+    .min(1)
+    .max(20),
+});
+export type BrowserReceiptPreview = z.infer<typeof receiptPreview>;
+
 const browserEvidenceResult = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("missing_order"),
@@ -90,6 +115,7 @@ const browserEvidenceResult = z.discriminatedUnion("kind", [
     accountIdentityDigest: identityDigest,
     orderFound: z.boolean(),
     hasNextPage: z.boolean(),
+    receipt: receiptPreview.optional(),
   }),
   z.strictObject({
     kind: z.literal("carrier_tracking"),
@@ -163,6 +189,7 @@ const retainedResult = z.discriminatedUnion("kind", [
     kind: z.literal("missing_order"),
     orderFound: z.boolean(),
     pagesRead: page,
+    receipt: receiptPreview.optional(),
   }),
   z.strictObject({
     kind: z.literal("carrier_tracking"),

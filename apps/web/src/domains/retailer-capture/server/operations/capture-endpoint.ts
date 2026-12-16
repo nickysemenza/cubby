@@ -798,6 +798,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     z.object({ evidence: evidenceClaimRequest.optional() }).optional(),
     browserAgentCommandClaimOut.extend({
       evidence: browserEvidenceResponse.optional(),
+      receiptPreview: z.literal(true).optional(),
     }),
     async (grant, input, request, headers) => {
       const evidence = input?.evidence;
@@ -821,9 +822,15 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
           "Only Chrome can claim browser evidence.",
           headers,
         );
+      const response = await deps.browserEvidence(grant, evidence);
       return {
         ...pending,
-        evidence: await deps.browserEvidence(grant, evidence),
+        evidence: response,
+        // Keep the strict v1 claim intact for installed clients.
+        ...(response.action === "claim" &&
+        response.claim?.target.kind === "missing_order"
+          ? { receiptPreview: true as const }
+          : {}),
       };
     },
   );

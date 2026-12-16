@@ -65,6 +65,7 @@ export type MockCubby = {
   callsTo(path: string): Call[];
   setEvidence(
     handler: (request: BrowserEvidenceRequest) => BrowserEvidenceResponse,
+    receiptPreview?: boolean,
   ): void;
   uploads: Map<string, { contentType: string; bytes: number }>;
   config: MockConfig;
@@ -163,6 +164,7 @@ export async function startMockCubby(): Promise<MockCubby> {
     runCount: 0,
   };
   let origin = "";
+  let receiptPreview = false;
   let handleEvidence:
     | ((request: BrowserEvidenceRequest) => BrowserEvidenceResponse)
     | undefined;
@@ -444,7 +446,11 @@ export async function startMockCubby(): Promise<MockCubby> {
       if (!request) return;
       const answer = handleEvidence(request);
       return reply(path, browserEvidenceResponse, answer, (_status, result) =>
-        send(200, { ...manual, evidence: result }),
+        send(200, {
+          ...manual,
+          evidence: result,
+          ...(receiptPreview && { receiptPreview: true }),
+        }),
       );
     }
     if (path === "/api/capture/evidence" && handleEvidence) {
@@ -598,7 +604,8 @@ export async function startMockCubby(): Promise<MockCubby> {
     },
     callsTo: (path: string) =>
       state.calls.filter((call) => call.path === "/api/capture/" + path),
-    setEvidence(handler) {
+    setEvidence(handler, support = false) {
+      receiptPreview = support;
       handleEvidence = handler;
     },
     get uploads() {
