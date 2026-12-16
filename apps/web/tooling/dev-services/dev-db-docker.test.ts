@@ -15,7 +15,7 @@ test("Docker dev down stops the owned server and refuses a foreign one", async (
       Name: "/cubby-dev-pg",
       State: { Status: "running", StartedAt: "2026-01-01T00:00:00Z" },
       Config: {
-        Image: "docker.io/pgvector/pgvector:pg17",
+        Image: "docker.io/library/postgres:17",
         Env: [
           "POSTGRES_USER=postgres",
           "POSTGRES_PASSWORD=password",
@@ -29,7 +29,7 @@ test("Docker dev down stops the owned server and refuses a foreign one", async (
     };
     await writeFile(
       path.join(directory, "docker"),
-      `#!${process.execPath}\nimport fs from 'node:fs';\nconst args = process.argv.slice(2);\nfs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');\nif(args[0]==='ps') console.log('synthetic-container');\nif(args[0]==='inspect') { const entry=${JSON.stringify(config)}; if(process.env.FOREIGN_DB) entry.Config.Image='docker.io/library/postgres:17'; console.log(JSON.stringify([entry])); }\n`,
+      `#!${process.execPath}\nimport fs from 'node:fs';\nconst args = process.argv.slice(2);\nfs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');\nif(args[0]==='ps') console.log('synthetic-container');\nif(args[0]==='inspect') { const entry=${JSON.stringify(config)}; if(process.env.FOREIGN_DB) entry.Config.Image='docker.io/library/postgres:16'; console.log(JSON.stringify([entry])); }\n`,
       { mode: 0o755 },
     );
     const run = (foreign: boolean, address?: string, command = "down") =>

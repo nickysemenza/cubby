@@ -40,7 +40,7 @@ test("reset preserves consistent database overrides across repeated owned bindin
       networks: [{ ipv4Address: "192.168.1.50/24" }],
     },
     configuration: {
-      image: { reference: "docker.io/pgvector/pgvector:pg17" },
+      image: { reference: "docker.io/library/postgres:17" },
       initProcess: {
         environment: [
           "POSTGRES_USER=postgres",
