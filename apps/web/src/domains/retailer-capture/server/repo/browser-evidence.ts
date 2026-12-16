@@ -256,20 +256,11 @@ function invalidReceipt(
     (!result.orderFound ||
       result.hasNextPage ||
       receipt.orderNumber !== expectedOrder ||
-      ((receipt.taxMinor !== undefined ||
-        receipt.lines.some((line) => line.asin)) &&
-        (browserEvidenceOrderRetailer(expectedOrder) !== "amazon" ||
-          receipt.taxMinor === undefined ||
-          receipt.lines.some((line) => !line.asin) ||
-          new Set(receipt.lines.map((line) => line.asin)).size !==
-            receipt.lines.length)) ||
       conservationRefusal({
         currency: receipt.currency,
         total: receipt.totalMinor / 100,
         subtotal: null,
-        charges: receipt.taxMinor
-          ? [{ kind: "tax", label: "Tax", amount: receipt.taxMinor / 100 }]
-          : [],
+        charges: [],
         payments: [],
         lines: receipt.lines.map(({ quantity, unitMinor }) => ({
           quantity,
@@ -771,22 +762,7 @@ export async function handleBrowserEvidence(
       });
       return { action, version, accepted: false };
     }
-    if (action === "check") {
-      const matchesDetail = () => {
-        const expected = request.detailTarget;
-        return (
-          !expected ||
-          (target.kind === "missing_order" &&
-            expected.orderNumber === target.orderNumber &&
-            expected.accountIdentityDigest === target.accountIdentityDigest)
-        );
-      };
-      return {
-        action,
-        version,
-        accepted: matchesDetail(),
-      };
-    }
+    if (action === "check") return { action, version, accepted: true };
 
     const result = request.result;
     if (result.kind === "refused") {

@@ -162,6 +162,7 @@ export function compactPageBundle(limits: {
   text: number;
   recipeHtml: number;
   mode?: BundleReadMode;
+  sectionHint?: string;
   sharedPlatformHosts?: readonly string[];
   jsonLdSchema: {
     fields: Record<string, readonly string[]>;
@@ -586,6 +587,27 @@ export function compactPageBundle(limits: {
       document.body ?? document.documentElement,
       NodeFilter.SHOW_TEXT,
     );
+    // Move the same bounded, filtered walk to a visible heading. Treat the
+    // hint literally. Ambiguous or missing headings keep the original view.
+    const hint = clean(limits.sectionHint).toLowerCase();
+    if (hint && mode === "evidence") {
+      const matches = [
+        ...document.querySelectorAll("h1,h2,h3,h4,h5,h6,[role=heading]"),
+      ].filter(
+        (el) =>
+          visible(el) &&
+          !el.closest(SITE_CHROME) &&
+          !el.closest(CART_SIDEBAR) &&
+          !isInSupportLinkCluster(el) &&
+          clean(walkText(el)).toLowerCase() === hint,
+      );
+      if (
+        matches.length === 1 &&
+        matches[0] &&
+        walker.root.contains(matches[0])
+      )
+        walker.currentNode = matches[0];
+    }
     let lastParent: Element | null | undefined = undefined;
     let lastElement: Element | null = null;
     let lastAnchor: Element | null = null;

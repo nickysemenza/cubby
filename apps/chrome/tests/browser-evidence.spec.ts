@@ -18,8 +18,6 @@ async function setup(
   html: string,
   options: {
     receiptPreview?: boolean;
-    detail?: string;
-    revokeAfterHistory?: boolean;
     revokedBeforeNavigation?: boolean;
     restricted?: boolean;
   } = {},
@@ -40,17 +38,6 @@ async function setup(
     (url) => url.origin === origin.origin,
     (route) => {
       visits += 1;
-      if (
-        options.detail &&
-        target.kind === "missing_order" &&
-        route.request().url() ===
-          "https://www.amazon.com/your-orders/order-details?orderID=" +
-            target.orderNumber
-      )
-        return route.fulfill({
-          contentType: "text/html",
-          body: options.detail,
-        });
       if (!browserEvidenceUrlMatches(target, route.request().url()))
         return route.fulfill({ status: 404 });
       return route.fulfill({ contentType: "text/html", body: html });
@@ -59,36 +46,27 @@ async function setup(
   const requests: BrowserEvidenceRequest[] = [];
   const results: BrowserEvidenceResult[] = [];
   let given = false;
-  harness.mock.setEvidence(
-    (request) => {
-      requests.push(request);
-      switch (request.action) {
-        case "claim": {
-          const next = given ? null : claim;
-          given = true;
-          return { action: "claim", version: 1, claim: next };
-        }
-        case "check":
-          return {
-            action: "check",
-            version: 1,
-            accepted:
-              !options.revokedBeforeNavigation &&
-              !(
-                options.revokeAfterHistory &&
-                requests.filter((x) => x.action === "check").length >= 3
-              ),
-          };
-        case "report":
-          results.push(request.result);
-          return { action: "report", version: 1, accepted: true };
-        default:
-          throw new Error(`Unexpected evidence action: ${request.action}`);
+  harness.mock.setEvidence((request) => {
+    requests.push(request);
+    switch (request.action) {
+      case "claim": {
+        const next = given ? null : claim;
+        given = true;
+        return { action: "claim", version: 1, claim: next };
       }
-    },
-    options.receiptPreview,
-    Boolean(options.detail),
-  );
+      case "check":
+        return {
+          action: "check",
+          version: 1,
+          accepted: !options.revokedBeforeNavigation,
+        };
+      case "report":
+        results.push(request.result);
+        return { action: "report", version: 1, accepted: true };
+      default:
+        throw new Error(`Unexpected evidence action: ${request.action}`);
+    }
+  }, options.receiptPreview);
   return {
     harness,
     visits: () => visits,
@@ -370,59 +348,3 @@ for (const receiptPreview of [false, true])
       }
     },
   );
-
-for (const mode of ["supported", "revoked", "switched", "legacy"] as const) {
-  test("Amazon history to authorized detail: " + mode, async () => {
-    const account = "A1234567890";
-    const nav = (id: string) =>
-      `<div id="a-page"><script type="text/javascript">/* $Nav.declare('config.fixedBarBeacon', { customerId: "${id}" }) */</script></div>`;
-    const order = "123-1234567-1234567";
-    const target = {
-      kind: "missing_order",
-      accountIdentityDigest: await sha256Hex("amazon:" + account),
-      orderNumber: order,
-      page: 1,
-    } as const;
-    const fixture = await setup(
-      target,
-      nav(account) +
-        `<section class="your-orders-content-container"><h1>Your Orders</h1><a href="/your-orders/order-details?orderID=${order}&ref=discard">Details</a></section>`,
-      {
-        receiptPreview: true,
-        revokeAfterHistory: mode === "revoked",
-        ...(mode === "legacy"
-          ? {}
-          : {
-              detail:
-                nav(mode === "switched" ? "A9876543210" : account) +
-                `<main>Order placed January 5, 2031 Order # ${order}<div>Grand Total: $4.25</div><section data-component="shipments"><h4>Delivered yesterday</h4><div data-component="purchasedItems"><a href="/dp/SYN0000001">Fixture</a><span data-component="unitPrice">$4.00 $4.00</span></div></section></main>`,
-            }),
-      },
-    );
-    try {
-      await fixture.start();
-      if (mode === "revoked") {
-        await expect
-          .poll(
-            () => fixture.requests.filter((r) => r.action === "check").length,
-          )
-          .toBeGreaterThanOrEqual(3);
-        expect(fixture.results).toHaveLength(0);
-      } else {
-        await expect.poll(() => fixture.results.length).toBe(1);
-        expect(fixture.results[0]).toMatchObject(
-          mode === "switched"
-            ? { kind: "refused", reason: "identity" }
-            : { kind: "missing_order", orderFound: true },
-        );
-        const report = fixture.requests.find((r) => r.action === "report");
-        expect(Boolean(report?.detail)).toBe(mode === "supported");
-      }
-      expect(fixture.visits()).toBe(
-        mode === "legacy" || mode === "revoked" ? 1 : 2,
-      );
-    } finally {
-      await fixture.harness.cleanup();
-    }
-  });
-}

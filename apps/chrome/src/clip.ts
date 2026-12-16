@@ -150,6 +150,7 @@ let cachedJsonLdSchema: ReturnType<CaptureWasm["json_ld_schema"]> | null = null;
 export async function readBundle(
   tabId: number,
   modeOrLight: boolean | BundleReadMode = "evidence",
+  sectionHint?: string | null,
 ): Promise<PageBundle | null> {
   const mode: BundleReadMode =
     typeof modeOrLight === "boolean"
@@ -170,6 +171,7 @@ export async function readBundle(
       mode === "evidence"
         ? {
             ...BUNDLE_LIMITS,
+            ...(sectionHint ? { sectionHint } : {}),
             mode,
             jsonLdSchema,
           }

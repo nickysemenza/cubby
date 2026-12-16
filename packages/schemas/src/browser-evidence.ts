@@ -86,11 +86,10 @@ export type BrowserTrackingStatus = z.infer<typeof browserTrackingStatus>;
 // Only the matching order's printed fields. Never a page bundle, payment
 // details, account names, URLs or another order on the same history page.
 const receiptMinor = z.int().min(1).max(99_999_999);
-export const receiptPreview = z.strictObject({
+const receiptPreview = z.strictObject({
   orderNumber,
   currency: z.literal("USD"),
   totalMinor: receiptMinor,
-  taxMinor: z.int().min(0).max(99_999_999).optional(),
   lines: z
     .array(
       z.strictObject({
@@ -102,10 +101,6 @@ export const receiptPreview = z.strictObject({
           .regex(/^[^\p{Cc}\p{Cf}]+$/u),
         quantity: z.int().min(1).max(999),
         unitMinor: receiptMinor,
-        asin: z
-          .string()
-          .regex(/^[A-Z0-9]{10}$/)
-          .optional(),
       }),
     )
     .min(1)
@@ -113,45 +108,6 @@ export const receiptPreview = z.strictObject({
 });
 export type BrowserReceiptPreview = z.infer<typeof receiptPreview>;
 
-const orderDetailEvidence = z.strictObject({
-  date: z.string().regex(/^[A-Za-z]{3,9} \d{1,2}, \d{4}$/u),
-  orderNumber: z.string().regex(amazonOrderNumber),
-  status: z
-    .array(
-      z
-        .string()
-        .regex(
-          /^(?:delivered|arriving|shipped|pending|canceled|returned|refunded)$/iu,
-        ),
-    )
-    .min(1)
-    .max(20),
-  summary: z
-    .array(
-      z
-        .string()
-        .max(110)
-        .regex(
-          /^(?:item\(s\) subtotal|shipping & handling|total before tax|estimated tax to be collected|grand total|discount|promotion|gift card|refund|credit|fee)\s*:?\s*[-+$\d,. ]+$/iu,
-        ),
-    )
-    .min(1)
-    .max(16),
-  items: z
-    .array(
-      z.strictObject({
-        asin: z.string().regex(/^[A-Z0-9]{10}$/u),
-        price: z
-          .string()
-          .max(16)
-          .regex(/^\$[\d,]+\.\d\d$/u),
-        quantity: z.string().regex(/^(?:\d{1,3})?$/u),
-      }),
-    )
-    .min(1)
-    .max(20),
-});
-export type OrderDetailEvidence = z.infer<typeof orderDetailEvidence>;
 const browserEvidenceResult = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("missing_order"),
@@ -194,9 +150,6 @@ export const browserEvidenceRequest = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("check"),
     version: protocol,
-    detailTarget: z
-      .strictObject({ orderNumber, accountIdentityDigest: identityDigest })
-      .optional(),
     run: runShortcode,
     lease: z.uuid(),
   }),
@@ -206,7 +159,6 @@ export const browserEvidenceRequest = z.discriminatedUnion("action", [
     run: runShortcode,
     lease: z.uuid(),
     result: browserEvidenceResult,
-    detail: orderDetailEvidence.optional(),
   }),
   z.strictObject({
     action: z.literal("approve"),
@@ -261,7 +213,6 @@ export const browserEvidenceResponse = z.discriminatedUnion("action", [
     action: z.literal("report"),
     version: protocol,
     accepted: z.boolean(),
-    receipt: receiptPreview.optional(),
   }),
   z.strictObject({
     action: z.literal("approve"),

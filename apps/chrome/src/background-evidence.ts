@@ -18,7 +18,6 @@ type DomRead =
       orderFound: boolean;
       nextPageUrl: string | null;
       receipt?: Receipt;
-      detailUrl?: string;
     }
   | { kind: "tracking"; trackingNumber: string; status: BrowserTrackingStatus }
   | Extract<BrowserEvidenceResult, { kind: "refused" }>;
@@ -29,7 +28,6 @@ export async function readEvidenceDocument(
   expectedUrl: string,
   target: BrowserEvidenceTarget | { kind: "enroll_order" },
   allowReceipt = false,
-  allowDetail = false,
 ): Promise<DomRead> {
   const documentUrl = location.href;
   const actual = new URL(documentUrl);
@@ -341,22 +339,7 @@ export async function readEvidenceDocument(
         !detail.username &&
         !detail.password &&
         !detail.hash;
-      const found = foundOrder(history, exact);
-      // Only a visible, matching link from the verified history may authorize
-      // the detail read. Strip referral and tracking parameters locally.
-      if (
-        allowReceipt &&
-        allowDetail &&
-        exact &&
-        found.kind === "order" &&
-        !found.receipt
-      ) {
-        detail.search = new URLSearchParams({
-          orderID: orderNumber,
-        }).toString();
-        return { ...found, detailUrl: detail.href };
-      }
-      return found;
+      return foundOrder(history, exact);
     }
 
     const main = document.querySelector("main, [role='main']");
@@ -479,4 +462,27 @@ export async function readEvidenceDocument(
   return statuses.size === 1 && status
     ? { kind: "tracking", trackingNumber: target.trackingNumber, status }
     : { kind: "refused", reason: "unavailable" };
+}
+
+export async function inspectOrderAccount(tabId: number, url: string) {
+  if (
+    ["https://www.amazon.com", "https://www.ebay.com"].includes(
+      new URL(url).origin,
+    )
+  ) {
+    const [profile] = await chrome.scripting
+      .executeScript({
+        target: { tabId },
+        func: readEvidenceDocument,
+        args: [url, { kind: "enroll_order" }],
+      })
+      .catch(() => []);
+    const result = profile?.result;
+    return result?.kind === "profile"
+      ? "recognized"
+      : result?.kind === "refused"
+        ? result.reason
+        : "unavailable";
+  }
+  return undefined;
 }

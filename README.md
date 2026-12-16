@@ -60,6 +60,7 @@ These are standing decisions. Any proposal that contradicts one is rejected.
 5. **Cubby acts first, accepted history stands, and nights stay quiet.** [Agent write authority](docs/adr/0031-member-sessions-answer-record-gaps.md#authority) and [open work](docs/guide/work-queue.md#open-work) govern automatic writes, [accepted history stands](docs/adr/0032-accepted-history-stands.md), and [one answer covers its group](docs/guide/entity-connections.md#standing-answers). New automatic work waits from 23:00 to 07:00 Pacific so Neon can sleep.
 6. **Never retain unrelated mail bodies.** Keep sender, subject, and received date for every scanned Email, and drop body and attachments when unrelated.
 7. **Awesome without overkill.** Keep rare imports interactive. Extend an existing workflow before adding a new one. Share code when a second real use removes duplication. Keep daily and device-specific actions native. Link directly to web reviews for rare complex decisions.
+8. **Browser work belongs to Runs.** Give AI the goal and the current page. Let it choose each authorized step, inspect the result, extract evidence and recover when the page changes. Use shared browser tools. Avoid site-specific parsers, selectors and click scripts. Enforce access and ledger rules once across sites. When computer use succeeds in the same session and Cubby fails, treat the gap as a bug.
 
 ### Product direction
 

@@ -799,7 +799,6 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     browserAgentCommandClaimOut.extend({
       evidence: browserEvidenceResponse.optional(),
       receiptPreview: z.literal(true).optional(),
-      orderDetailPreview: z.literal(true).optional(),
     }),
     async (grant, input, request, headers) => {
       const evidence = input?.evidence;
@@ -830,7 +829,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         // Keep the strict v1 claim intact for installed clients.
         ...(response.action === "claim" &&
         response.claim?.target.kind === "missing_order"
-          ? { receiptPreview: true as const, orderDetailPreview: true as const }
+          ? { receiptPreview: true as const }
           : {}),
       };
     },

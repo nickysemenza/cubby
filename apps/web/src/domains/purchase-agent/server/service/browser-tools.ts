@@ -598,7 +598,9 @@ const rereadSchema = z.toJSONSchema(
       .trim()
       .max(200)
       .optional()
-      .describe("Optional section heading or area of interest."),
+      .describe(
+        "An exact visible heading to start the text at, useful on truncated pages. Missing or repeated headings return the usual view.",
+      ),
     reason: z
       .string()
       .trim()
