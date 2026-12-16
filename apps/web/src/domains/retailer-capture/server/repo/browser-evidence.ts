@@ -18,6 +18,7 @@ import { browserHostMatchesDomain } from "@cubby/schemas/values/browser-domains"
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, asc, eq, isNull, sql, type SQL } from "drizzle-orm";
 
+import { missingOrderWaits } from "~/domains/purchase-import/server/repo/mail-import-run";
 import {
   carrierCandidates,
   readBrowserCarrierTarget,
@@ -53,11 +54,28 @@ const evidenceRuns = and(
   isNull(run.retiredAt),
 );
 
+async function discoveryAccount(
+  db: Database,
+  member: CaptureMember,
+  retailer: "amazon" | "ebay",
+) {
+  const accounts = (await memberAccounts(db, member)).filter((account) =>
+    [
+      ...account.browserDomains,
+      URL.parse(account.website ?? "")?.hostname,
+    ].some(
+      (host) => host === `www.${retailer}.com` || host === `${retailer}.com`,
+    ),
+  );
+  return accounts.length === 1 ? accounts[0] : undefined;
+}
+
 async function resolveTarget(
   db: Database,
   member: CaptureMember,
   approval: BrowserEvidenceApproval,
   nextPage: number,
+  automatic = false,
 ): Promise<{
   target: BrowserEvidenceTarget;
   binding: string;
@@ -84,6 +102,12 @@ async function resolveTarget(
   if (!account) return null;
   const retailer = browserEvidenceOrderRetailer(approval.orderNumber);
   if (!retailer || (retailer === "amazon" && nextPage !== 1)) return null;
+  if (
+    automatic &&
+    (await discoveryAccount(db, member, retailer))?.vendorAccountId !==
+      account.vendorAccountId
+  )
+    return null;
   const domain = `${retailer}.com`;
   const hosts = [
     ...account.browserDomains,
@@ -105,6 +129,57 @@ async function resolveTarget(
       ? observedOrderKeys(db, member, [vendorId], [approval.orderNumber])
       : null,
   ]);
+  // The approval follows a specific source. Losing that source never
+  // converts unattended work into a member-approved history search.
+  let source: string[] = [];
+  if (automatic) {
+    const matches = [...purchases.values()].flat();
+    const [match] = matches;
+    if (match) {
+      if (
+        matches.length !== 1 ||
+        orderStatusOf(match.state) !== "unitemized" ||
+        !(
+          await repositoryQueries(db)
+            .select({ id: purchase.id })
+            .from(purchase)
+            .where(
+              and(
+                eq(purchase.id, parseEntityId("purchase", match.id)),
+                eq(
+                  purchase.vendorAccountId,
+                  parseEntityId("vendorAccount", account.vendorAccountId),
+                ),
+                sql`${purchase.date} >= current_date - 30`,
+              ),
+            )
+        ).length
+      )
+        return null;
+      source = [match.id];
+    } else {
+      const [wait] = await missingOrderWaits(
+        db,
+        member,
+        account,
+        approval.orderNumber,
+      );
+      if (
+        !wait ||
+        (
+          observations ??
+          (await observedOrderKeys(
+            db,
+            member,
+            [vendorId],
+            [approval.orderNumber],
+          ))
+        ).size
+      )
+        return null;
+      source = [wait.id, wait.checksum];
+    }
+  }
   // A retained receipt establishes existence for an eBay history search.
   // An Amazon detail read can still be useful when the record is incomplete.
   const covered = observations
@@ -133,6 +208,7 @@ async function resolveTarget(
         account.vendorAccountId,
         account.vendorId,
         approval.accountIdentityDigest,
+        ...source,
       ]),
     ),
     covered,
@@ -156,6 +232,7 @@ async function authorizedTarget(
     grant.member,
     input.approval,
     input.nextPage,
+    input.automatic,
   );
   if (!resolved || resolved.covered || resolved.binding !== input.binding)
     return null;
@@ -199,7 +276,7 @@ async function approveBrowserEvidence(
     eq(run.actorUserId, grant.member.userId),
     eq(run.ledgerPartyId, grant.member.ledgerPartyId),
   );
-  const target = await resolveTarget(tx, grant.member, approval, 1);
+  const target = await resolveTarget(tx, grant.member, approval, 1, automatic);
   const destination = target && browserEvidenceDestination(target.target);
   if (
     !destination ||
@@ -229,8 +306,28 @@ async function approveBrowserEvidence(
     .limit(1);
   if (prior) {
     const input = browserEvidenceRunInput.safeParse(prior.input);
-    if (automatic && input.success && input.data.binding === target.binding)
+    // One automatic order search across all profiles, including after a
+    // refusal or cancellation. Only a member may start another attempt.
+    if (
+      automatic &&
+      (approval.kind === "missing_order" ||
+        (input.success && input.data.binding === target.binding))
+    )
       return { action, version, run: null, state: "already_covered" };
+    const manualFollowup =
+      !automatic &&
+      approval.kind === "missing_order" &&
+      input.success &&
+      input.data.automatic &&
+      input.data.approval.kind === "missing_order" &&
+      input.data.approval.accountIdentityDigest ===
+        approval.accountIdentityDigest &&
+      input.data.grantId === grant.grantId;
+    const retryMiss =
+      manualFollowup &&
+      prior.status === "completed" &&
+      input.data.result?.kind === "missing_order" &&
+      !input.data.result.orderFound;
     const active = ["running", "paused", "paused_offline"].includes(
       prior.status,
     );
@@ -241,7 +338,8 @@ async function approveBrowserEvidence(
     if (
       input.success &&
       input.data.grantId === grant.grantId &&
-      input.data.binding === target.binding &&
+      (input.data.binding === target.binding ||
+        (manualFollowup && !retryMiss)) &&
       ((active && !expired) || prior.status === "completed")
     ) {
       return {
@@ -251,7 +349,11 @@ async function approveBrowserEvidence(
         state: prior.status === "completed" ? "already_covered" : "waiting",
       };
     }
-    if (!expired && !["cancelled", "failed"].includes(prior.status))
+    if (
+      !retryMiss &&
+      !expired &&
+      !["cancelled", "failed"].includes(prior.status)
+    )
       return { action, version, run: null, state: "unavailable" };
     await q
       .update(run)
@@ -375,16 +477,12 @@ async function discoverOrders(
   digest: string,
   now: Date,
 ) {
-  const accounts = (await memberAccounts(tx, grant.member)).filter((account) =>
-    [
-      ...account.browserDomains,
-      URL.parse(account.website ?? "")?.hostname,
-    ].some(
-      (host) => host === `www.${retailer}.com` || host === `${retailer}.com`,
-    ),
+  const account = await discoveryAccount(tx, grant.member, retailer);
+  if (!account) return false;
+  const vendorAccount = parseShortcodeFor(
+    "vendorAccount",
+    account.vendorAccountShortcode,
   );
-  const [account] = accounts;
-  if (!account || accounts.length !== 1) return false;
   const candidates = await repositoryQueries(tx)
     .select({ id: purchase.id, orderNumber: purchase.orderId })
     .from(purchase)
@@ -416,6 +514,21 @@ async function discoverOrders(
     const state = states.get(id);
     if (!orderNumber || !state || orderStatusOf(state) !== "unitemized")
       continue;
+    if (await requestOrder(orderNumber)) return true;
+  }
+  for (const { orderNumber } of await missingOrderWaits(
+    tx,
+    grant.member,
+    account,
+  )) {
+    if (
+      browserEvidenceOrderRetailer(orderNumber) === retailer &&
+      (await requestOrder(orderNumber))
+    )
+      return true;
+  }
+  return false;
+  async function requestOrder(orderNumber: string) {
     const approved = await approveBrowserEvidence(
       tx,
       grant,
@@ -423,17 +536,13 @@ async function discoverOrders(
         kind: "missing_order",
         orderNumber,
         accountIdentityDigest: digest,
-        vendorAccount: parseShortcodeFor(
-          "vendorAccount",
-          account.vendorAccountShortcode,
-        ),
+        vendorAccount,
       },
       now,
       true,
     );
-    if (approved.state === "waiting") return true;
+    return approved.state === "waiting";
   }
-  return false;
 }
 
 async function discoverEvidence(

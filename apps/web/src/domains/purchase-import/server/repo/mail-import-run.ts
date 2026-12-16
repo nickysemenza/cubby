@@ -1768,6 +1768,97 @@ const waitedSourceSettledSql = sql`SELECT at, evidence FROM (
       WHERE line."purchaseId" = p.id AND ${notDeleted("line")})) = (${waitingOn("totalMinor")})::bigint
 ) source WHERE at IS NOT NULL ORDER BY at DESC, evidence LIMIT 1`;
 
+/** Only an untouched, explicit order wait can request a browser lookup.
+ * Reuse import's current-outcome, member-intent and already-settled checks.
+ * No message text, address or mailbox identifier leaves this owner. */
+export async function missingOrderWaits(
+  db: Database,
+  member: { ledgerPartyId: LedgerPartyId; userId: string },
+  seller: { vendorId: string; vendorShortcode: string },
+  number?: string,
+) {
+  const rows = await getDb(db)
+    .select({
+      id: emailTable.id,
+      checksum: emailTable.checksum,
+      mailbox: emailTable.mailboxId,
+      sender: emailTable.sender,
+      vendorId: orderMail.vendorId,
+      orderNumber: sql<string>`${emailTable.orderKeys}->>0`,
+    })
+    .from(emailTable)
+    .innerJoin(
+      orderMail,
+      and(
+        eq(orderMail.id, emailTable.orderMailId),
+        eq(orderMail.ledgerPartyId, emailTable.ledgerPartyId),
+        eq(orderMail.rawChecksum, emailTable.checksum),
+      ),
+    )
+    .innerJoin(sql`LATERAL (${newestWaitOutcome}) newest`, sql`true`)
+    .innerJoin(run, eq(run.id, emailTable.runId))
+    .where(
+      and(
+        eq(emailTable.ledgerPartyId, member.ledgerPartyId),
+        notDeleted(emailTable),
+        eq(emailTable.executionPolicy, "import"),
+        eq(emailTable.classification, "related"),
+        eq(emailTable.searchOrigin, "discovery"),
+        isNull(emailTable.contentClearedAt),
+        sql`${emailTable.receivedAt} >= current_date - 30`,
+        eq(emailTable.mailKeysChecksum, emailTable.checksum),
+        sql`${emailTable.orderKeys} = jsonb_build_array(${waitingOn("orderId")})`,
+        number ? sql`${emailTable.orderKeys}->>0 = ${number}` : undefined,
+        // Inferred waits can lack a Vendor. A verified sender below must
+        // then supply it. Never override a conflicting explicit wait.
+        sql`${waitingOn("kind")} = ${"order"}`,
+        sql`(${waitingOn("vendorId")} IS NULL OR ${waitingOn("vendorId")} = ${seller.vendorId})`,
+        sql`${run.id} = newest."runId"`,
+        eq(run.ledgerPartyId, member.ledgerPartyId),
+        eq(run.purpose, "mail_import"),
+        inArray(run.status, ENDED_MAIL_IMPORT_STATUSES),
+        notDeleted(run),
+        isNull(run.retiredAt),
+        heldUnsettledSql(),
+        retainedEmailImportContentCondition(),
+        untouchedAutomaticUnresolved(),
+        sql`NOT EXISTS (${waitedSourceSettledSql})`,
+      ),
+    )
+    .orderBy(asc(emailTable.id));
+  if (!rows.length) return [];
+  const mailboxes = new Set<string>();
+  for (const target of await listMemberMailboxes(db)) {
+    if (
+      target.ledgerPartyId === member.ledgerPartyId &&
+      target.userId === member.userId &&
+      (await mailImportEnabled(db, target.mailboxId, true))
+    )
+      mailboxes.add(target.mailboxId);
+  }
+  const live = rows.filter((row) => mailboxes.has(row.mailbox));
+  const senders = live.flatMap((row) =>
+    !row.vendorId && row.sender ? [row.sender] : [],
+  );
+  const verified = new Set(
+    (senders.length ? await readSenderAttributions(db, senders) : [])
+      .filter(
+        (row) =>
+          row.state === "verified" && row.vendorId === seller.vendorShortcode,
+      )
+      .map((row) => row.sender),
+  );
+  return live.flatMap((row) =>
+    (
+      row.vendorId
+        ? row.vendorId === seller.vendorId
+        : verified.has(senderAddress(row.sender) ?? "")
+    )
+      ? [{ orderNumber: row.orderNumber, id: row.id, checksum: row.checksum }]
+      : [],
+  );
+}
+
 /** Admission rechecks this original's current wait after taking the write gate. */
 async function currentExactOrderWait(
   tx: DrizzleTransaction,
