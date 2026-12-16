@@ -41,13 +41,13 @@ const referenceSections: DocSection[] = [
   },
 ];
 
-const DOCS_PREFIX = "../../../../../docs/guide/";
+const DOCS_PREFIX = "../../../../../../docs/guide/";
 const markdownModules = import.meta.glob<string>(
-  "../../../../../docs/guide/**/*.md",
+  "../../../../../../docs/guide/**/*.md",
   { query: "?url", import: "default" },
 );
 const serverMarkdown = import.meta.env.SSR
-  ? import.meta.glob<string>("../../../../../docs/guide/**/*.md", {
+  ? import.meta.glob<string>("../../../../../../docs/guide/**/*.md", {
       query: "?raw",
       import: "default",
     })

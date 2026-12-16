@@ -5,7 +5,7 @@ import { expect, it } from "vite-plus/test";
 
 import { NON_VISUAL_UI_FILES, UI_SPECIMENS } from "./catalog";
 
-const src = join(import.meta.dirname, "../../..");
+const src = join(import.meta.dirname, "../../../..");
 
 it("registers every ui/ component file exactly once", () => {
   const onDisk = globSync("ui/**/*.tsx", { cwd: src })
