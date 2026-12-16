@@ -3716,24 +3716,35 @@ function tokenSetCorroboratesTitle(
 ): boolean {
   const uniqueTokens = [...new Set(extractAlnumTokens(title))];
   const numericTokens: string[] = [];
+  const unitTokens: string[] = [];
   const wordTokens: string[] = [];
   for (const tok of uniqueTokens) {
     if (hasAsciiDigit(tok)) {
       numericTokens.push(tok);
       continue;
     }
-    if (
-      tok.length >= 2 &&
-      !EXPENSE_TITLE_STOP_WORDS.has(tok) &&
-      !EXPENSE_TITLE_UNIT_TOKENS.has(tok)
-    ) {
+    if (EXPENSE_TITLE_UNIT_TOKENS.has(tok)) {
+      unitTokens.push(tok);
+      continue;
+    }
+    if (tok.length >= 2 && !EXPENSE_TITLE_STOP_WORDS.has(tok)) {
       wordTokens.push(tok);
     }
   }
-  if (numericTokens.length === 0 && wordTokens.length === 0) return false;
-  // Require every quantity/size/model number token (e.g. "12" vs "16", "2pk" vs "4pk").
+  if (
+    numericTokens.length === 0 &&
+    unitTokens.length === 0 &&
+    wordTokens.length === 0
+  ) {
+    return false;
+  }
+  // Require every quantity/size/model number and measurement unit token
+  // independently of word overlap (blocks "12 oz" vs "16 oz" AND "5 lb" vs "5 kg").
   for (const numTok of numericTokens) {
     if (!tokenSet.has(numTok)) return false;
+  }
+  for (const unitTok of unitTokens) {
+    if (!tokenSet.has(unitTok)) return false;
   }
   if (wordTokens.length === 0) return true;
   // Evaluate distinguishing word tokens independently of shared quantities/units
