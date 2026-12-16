@@ -46,6 +46,7 @@ import { getEntityGraph } from "~/server/generic/entity-graph/repo/entity-graph"
 import { getConnectedRecords } from "~/server/generic/entity-links/repo/connected-records";
 
 import {
+  carrierCaptureEvidence,
   carrierFormatEvidence,
   retainedCarrierClaim,
   assessCarrierPacket,
@@ -2225,6 +2226,102 @@ describe("Shipment retained evidence", () => {
       `Synthetic Relay Carrier\nTracking ID\n${number}`,
     );
     expect(literal.primary.conflict).toBe(true);
+  });
+
+  it.each([
+    [
+      "Amazon Shipping",
+      "TBA123456789012",
+      "Amazon Logistics Tracking Number: TBA123456789012",
+    ],
+    [
+      "TForce",
+      "990001234567",
+      "Tracking Number: 990001234567\nCarrier: TForce",
+    ],
+    [
+      "YunExpress",
+      "YT0000123456789012",
+      "Tracking ID: YT0000123456789012 | Shipped via YunExpress",
+    ],
+    [
+      "UniUni",
+      "UUS0000123456789012",
+      "UniUni\nTracking Number\nUUS0000123456789012",
+    ],
+    [
+      "Newgistics",
+      "0000123456789012345678",
+      "Tracking Number: 0000123456789012345678\nShipping Carrier: Newgistics",
+    ],
+  ])(
+    "assigns %s from the retained attribution",
+    async (name, number, content) => {
+      await memberImportWorld(ctx.db, ctx.actor);
+      const carrier = await createRepoIdentity(ctx, "vendor", { name });
+      const input = capture(
+        "explicit-carrier",
+        [{ ...packet(number), carrierName: null }],
+        undefined,
+        content,
+      );
+      const result = await recordShipmentEvidence(ctx.db, input, ctx.actor);
+      expect(result.unresolvedPackages).toEqual([]);
+      expect(result.shipmentIds).toHaveLength(1);
+      const [row] = await getDb(ctx.db)
+        .select({ carrier: vendor.shortcode })
+        .from(shipment)
+        .innerJoin(vendor, eq(shipment.carrierId, vendor.id))
+        .where(eq(shipment.shortcode, result.shipmentIds[0]!));
+      expect(row?.carrier).toBe(carrier.output.id);
+    },
+  );
+
+  it("uses a retained Prestige parcel link even when tracking is pending", async () => {
+    const prestige = await createRepoIdentity(ctx, "vendor", {
+      name: "Prestige",
+    });
+    await createRepoIdentity(ctx, "vendor", { name: "TForce" });
+    const number = "PX0000123456";
+    const href = `https://www.packagetrackr.com/track/Prestige/${number}`;
+    const assess = (content: string, trackingNumber = number, url?: string) =>
+      assessCarrierPacket(
+        ctx.db,
+        { trackingNumber, extraTrackingNumbers: [] },
+        carrierCaptureEvidence({
+          source: { kind: "tracking_page", content, url },
+        }),
+      );
+    const page = `<p>Info Pending</p><a href="${href}">Track package</a>`;
+    expect((await assess(page)).primary.carrier?.code).toBe(prestige.output.id);
+    expect(
+      (await assess(`<p>${number}</p><p>Info Pending</p>`, number, href))
+        .primary.carrier?.code,
+    ).toBe(prestige.output.id);
+    expect(
+      (await assess("<p>Info Pending</p>", number, href)).primary.carrier,
+    ).toBeNull();
+    expect((await assess(page, "PX000012345")).primary.carrier).toBeNull();
+    const lookalike = page.replace(
+      "packagetrackr.com",
+      "packagetrackr.com.example",
+    );
+    expect((await assess(lookalike)).primary.carrier).toBeNull();
+    expect(
+      (await assess("TForce order\nTracking Number: " + number)).primary
+        .carrier,
+    ).toBeNull();
+    expect(
+      (await assess("Tracking Number: " + number + "\nCarrier: not Prestige"))
+        .primary.carrier,
+    ).toBeNull();
+    expect(
+      (
+        await assess(
+          `${page}<p>Tracking Number: ${number}<br>Carrier: TForce</p>`,
+        )
+      ).primary,
+    ).toEqual({ carrier: null, conflict: true });
   });
 
   it("keeps explicit source package reassignment through subsequent replay", async () => {

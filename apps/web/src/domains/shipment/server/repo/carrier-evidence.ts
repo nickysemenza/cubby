@@ -145,6 +145,12 @@ const referencePattern = (value: string) =>
 /** Label wording before a carrier name: "Carrier:", "Shipped via", a table "Carrier" heading. */
 const CARRIER_ATTRIBUTION_LABEL =
   "(?:shipping\\s+|delivery\\s+)?carrier(?:\\s*:\\s*|\\s+)|(?:shipped|shipping|delivered|delivery|sent|dispatched)\\s+(?:via|with|by)\\s+";
+const TRACKING_LABEL =
+  "(?:tracking(?:\\s*(?:number|no\\.?|id))?\\s*[:#]?|trk\\s*#)";
+const ATTRIBUTION_SEPARATOR = "[\\s;,.·:—|-]+";
+
+const trackingThenCarrier = (reference: string, carrier: string) =>
+  `^\\s*${TRACKING_LABEL}\\s*${reference}${ATTRIBUTION_SEPARATOR}(?:${CARRIER_ATTRIBUTION_LABEL})${carrier}\\s*[.;]?\\s*$`;
 
 /** Verify positive package attribution, not just a brand and number in the same excerpt. */
 export function retainedCarrierClaim(
@@ -193,17 +199,18 @@ export function retainedCarrierClaim(
     ? `(?:\\s+${escapePattern(claim.service).replaceAll(/\s+/g, "\\s+")})?`
     : "";
   const carrier = `(?<![a-z0-9_-])${name}${service}(?![a-z0-9_-])`;
-  const tracking = `(?:tracking(?:\\s*(?:number|no\\.?|id))?\\s*[:#]?|trk\\s*#)\\s*${reference}`;
+  const tracking = `${TRACKING_LABEL}\\s*${reference}`;
   // Only complete, bounded attribution statements authorize writes. A clipped
   // quote such as "UPS tracking …" inside "Maybe UPS tracking …" is not proof.
-  const separator = "[\\s;,.·:—|-]+";
+  const separator = ATTRIBUTION_SEPARATOR;
   const attribution = `(?:${CARRIER_ATTRIBUTION_LABEL})?${carrier}`;
   const rebrand = "(?:\\s*\\(\\s*(?:formerly|previously)\\b[^)]{0,60}\\))?";
   if (
     new RegExp(
       `^\\s*${attribution}${rebrand}${separator}${tracking}\\s*[.;]?\\s*$`,
       "i",
-    ).test(context)
+    ).test(context) ||
+    new RegExp(trackingThenCarrier(reference, carrier), "i").test(context)
   )
     return true;
   // A table or card lays a known carrier family's name directly above or beside
@@ -364,8 +371,11 @@ export async function assessCarrierPacket(
         claim.evidence.href,
         claim.trackingNumber,
       );
-      const linkCarrier = named ? await resolveCarrierName(db, named) : null;
-      if (!linkCarrier || carrier?.id !== linkCarrier.id) continue;
+      if (!named) continue;
+      if (claim.carrierName !== named) {
+        const linkCarrier = await resolveCarrierName(db, named);
+        if (!linkCarrier || carrier?.id !== linkCarrier.id) continue;
+      }
     } else {
       if (!source.texts.some((text) => retainedCarrierClaim(claim, text)))
         continue;
@@ -547,12 +557,13 @@ export function carrierClaimsConflict(
   return [...byReference.values()].some((identities) => identities.size > 1);
 }
 
-/** Only links in the checksum-verified Email original are independent URL evidence.
- * The submitted tracking-page URL and strings synthesized during extraction are not.
+/** Read links from the original Email or tracking page. A Packagetrackr page's
+ * exact Prestige route also counts when its visible text repeats the reference.
  */
 export function carrierCaptureEvidence(capture: {
   source: {
     kind: string;
+    url?: string | null;
     content?: string | null;
     carrierName?: string | null;
     carrierCode?: string | null;
@@ -596,9 +607,28 @@ export function carrierCaptureEvidence(capture: {
   }
   if (capture.source.kind !== "email") {
     const content = capture.source.content ?? "";
+    const compact = htmlWasm.compact_email_html(content);
+    const links: CarrierSourceEvidence["links"] =
+      capture.source.kind === "tracking_page"
+        ? compact.links.filter(({ href }) =>
+            prestigeTrackingNumber(trackingUrl(href)),
+          )
+        : [];
+    const href =
+      capture.source.kind === "tracking_page" ? capture.source.url : null;
+    const number = href ? prestigeTrackingNumber(trackingUrl(href)) : null;
+    if (
+      href &&
+      number &&
+      !links.some((link) => link.href === href) &&
+      new RegExp(referencePattern(number), "i").test(
+        compact.text.replace(/https?:\/\/\S+/gi, ""),
+      )
+    )
+      links.push({ href, text: number });
     return {
-      texts: [content, htmlWasm.compact_email_html(content).text],
-      links: [],
+      texts: [content, compact.text],
+      links,
     };
   }
   if (capture.extractedEvidence) {
@@ -616,14 +646,7 @@ export function carrierCaptureEvidence(capture: {
   };
 }
 
-/** Bounded documented/public tracking routes, not a number-format or existence check.
- * FedEx's published fulfillment example: developer-sandbox.supplychain.fedex.com/sandbox/getorder.
- * UPS's public tracker: www.ups.com/track. Unsupported routes remain unproven.
- */
-function carrierTrackingLink(
-  href: string,
-  number: string,
-): ShipmentCarrierFamily | null {
+function trackingUrl(href: string): URL | null {
   let url: URL;
   try {
     url = new URL(href);
@@ -632,6 +655,28 @@ function carrierTrackingLink(
   }
   if (url.protocol !== "https:" || url.username || url.password || url.port)
     return null;
+  return url;
+}
+
+/** The aggregator route names both the dispatched carrier and its reference. */
+function prestigeTrackingNumber(url: URL | null): string | null {
+  if (!url || !/^(?:www\.)?packagetrackr\.com$/.test(url.hostname)) return null;
+  return (
+    /^\/track\/prestige\/(px[0-9a-z]{4,37})\/?$/iu
+      .exec(url.pathname)?.[1]
+      ?.toUpperCase() ?? null
+  );
+}
+
+/** Bounded public tracking routes that identify a parcel and its carrier. */
+function carrierTrackingLink(
+  href: string,
+  number: string,
+): ShipmentCarrierFamily | "Prestige" | null {
+  const url = trackingUrl(href);
+  if (!url) return null;
+  const wanted = normalizeTrackingNumber(number);
+  if (prestigeTrackingNumber(url) === wanted) return "Prestige";
   const host = url.hostname.replace(/^www\./, "").toLowerCase();
   const keys =
     host === "ups.com" && /^\/track\/?$/.test(url.pathname)
@@ -655,7 +700,6 @@ function carrierTrackingLink(
   const family = carrierFromHost(href);
   if (!family || family === "UPS" || family === "FedEx" || family === "USPS")
     return null;
-  const wanted = normalizeTrackingNumber(number);
   const named = [
     ...url.pathname.split("/"),
     ...url.searchParams.values(),
@@ -679,36 +723,38 @@ function sourceCarrierClaims(
 ): ShipmentCarrierClaim[] {
   const claims: ShipmentCarrierClaim[] = [];
   for (const number of references) {
+    const reference = referencePattern(number);
+    const containsReference = new RegExp(reference, "i");
+    const reversed = new RegExp(trackingThenCarrier(reference, "(.+?)"), "i");
+    const labeled = new RegExp(
+      `^\\s*(${CARRIER_ATTRIBUTION_LABEL})?(.+?)${ATTRIBUTION_SEPARATOR}${TRACKING_LABEL}\\s*${reference}`,
+      "i",
+    );
+    // A known carrier family can also sit beside the number without a label.
+    const beside = new RegExp(
+      `^\\s*(${CARRIER_ATTRIBUTION_LABEL})?([^\\n]+?)${ATTRIBUTION_SEPARATOR}${reference}\\s*$`,
+      "i",
+    );
     for (const text of source.texts) {
       const lines = text.split("\n");
       for (let index = 0; index < lines.length; index++) {
-        for (let length = 1; length <= 4; length++) {
+        for (
+          let length = 1;
+          length <= 4 && index + length <= lines.length;
+          length++
+        ) {
           const quote = lines.slice(index, index + length).join("\n");
-          if (
-            quote.length > 500 ||
-            !new RegExp(referencePattern(number), "i").test(quote)
-          )
-            continue;
-          const attribution =
-            quote.match(
-              new RegExp(
-                `^\\s*(${CARRIER_ATTRIBUTION_LABEL})?(.+?)[\\s;,.·:—|-]+(?:tracking(?:\\s*(?:number|no\\.?|id))?\\s*[:#]?|trk\\s*#)\\s*${referencePattern(number)}`,
-                "i",
-              ),
-            ) ??
-            // A known carrier family laid out beside its number, without a label.
-            quote.match(
-              new RegExp(
-                `^\\s*(${CARRIER_ATTRIBUTION_LABEL})?([^\\n]+?)[\\s;,.·:—|-]+${referencePattern(number)}\\s*$`,
-                "i",
-              ),
-            );
-          const name = attribution?.[2]
+          if (quote.length > 500 || !containsReference.test(quote)) continue;
+          const attribution = labeled.exec(quote) ?? beside.exec(quote);
+          const carrierAfterTracking = reversed.exec(quote)?.[1];
+          const name = (carrierAfterTracking ?? attribution?.[2])
             ?.replace(/\s*\(\s*(?:formerly|previously)\b[^)]*\)\s*$/i, "")
             .trim();
           if (
             !name ||
-            (!attribution?.[1] && !readsAsCarrierName(name)) ||
+            (!carrierAfterTracking &&
+              !attribution?.[1] &&
+              !readsAsCarrierName(name)) ||
             /^(?:broker|merchant|seller|label provider)\s*:/i.test(name) ||
             intermediaryName.test(name)
           )
@@ -808,6 +854,7 @@ export async function loadCarrierHistory(
             string | null
           >`${shipmentSourceCapture.source}->>'trackingNumber'`,
           kind: sql<string>`${shipmentSourceCapture.source}->>'kind'`,
+          url: sql<string | null>`${shipmentSourceCapture.source}->>'url'`,
           content: sql<
             string | null
           >`${shipmentSourceCapture.source}->>'content'`,
