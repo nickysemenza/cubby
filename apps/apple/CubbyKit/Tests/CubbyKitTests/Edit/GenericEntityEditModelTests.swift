@@ -683,13 +683,31 @@ struct GenericEntityEditModelTests {
         let model = GenericEntityEditModel(
             descriptor: EntityCatalog[.product], mode: .create(prefill: [:]), client: try makeClient())
         let sections = model.sections
+        #expect(sections.first?.id == "identity")
         #expect(!sections.isEmpty)
         let placed = Set(sections.flatMap(\.fields))
         #expect(placed == Set(model.visibleFields.map(\.key)))
         #expect(model.visibleFields.allSatisfy { $0.inCreate && $0.controlKind != nil })
     }
 
-    @Test(arguments: [EntityKey.ingredient, .meal])
+    @Test func expenseProductSelectionSwitchesPresentedFields() throws {
+        let model = GenericEntityEditModel(
+            descriptor: EntityCatalog[.expense], mode: .create(prefill: [:]), client: try makeClient())
+        #expect(model.sections.flatMap(\.fields).contains("lineKind"))
+        #expect(!model.sections.flatMap(\.fields).contains("productQuantity"))
+        #expect(model.visibleFields.contains { $0.key == "productQuantity" })
+
+        model.draft["lineKind"] = "principal"
+        model.draft["productId"] = "PRD-2345"
+        #expect(!model.sections.flatMap(\.fields).contains("lineKind"))
+        #expect(model.sections.flatMap(\.fields).contains("productQuantity"))
+        #expect(model.createBody()["lineKind"] == "principal")
+
+        model.draft["productId"] = .null
+        #expect(model.sections.flatMap(\.fields).contains("lineKind"))
+    }
+
+    @Test(arguments: [EntityKey.cookbook, .meal])
     func smallEditorsUseOneMainSection(key: EntityKey) throws {
         let model = GenericEntityEditModel(
             descriptor: EntityCatalog[key], mode: .create(prefill: [:]), client: try makeClient())

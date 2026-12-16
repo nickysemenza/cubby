@@ -116,6 +116,17 @@ export const { definition, readSchemas } = defineEntityModel({
     edit: {
       sections: [
         {
+          id: "connections",
+          title: "Connections",
+          fields: [
+            "projectId",
+            "subjectProductId",
+            "parentTaskId",
+            "trade",
+            "blockedByIds",
+          ],
+        },
+        {
           id: "schedule",
           title: "Schedule",
           fields: ["due", "completedOn"],

@@ -108,8 +108,8 @@ import {
   possibleVendorLabel,
   sourceRefsLabel,
 } from "~/server/entity-kernel/repo/detail-display-labels";
-import { readMutationById } from "~/server/entity-kernel/repo/mutation-writer";
 import {
+  readMutationById,
   asActor,
   createEntityReader,
   defineMutationWriter,

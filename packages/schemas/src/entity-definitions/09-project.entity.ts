@@ -364,6 +364,11 @@ export const { definition, readSchemas } = defineEntityModel({
     edit: {
       sections: [
         {
+          id: "connections",
+          title: "Connections",
+          fields: ["parentProjectId", "blockedByIds"],
+        },
+        {
           id: "defaults",
           title: "Defaults",
           fields: ["locations", "assigneeId", "defaultTrade"],

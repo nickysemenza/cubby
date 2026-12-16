@@ -64,8 +64,8 @@ import {
   product,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { readMutationById } from "~/server/entity-kernel/repo/mutation-writer";
 import {
+  readMutationById,
   type MutationReceipt,
   defineMutationWriter,
 } from "~/server/entity-kernel/repo/repository";

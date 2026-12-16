@@ -32,8 +32,8 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { assertNoDependents } from "~/server/db/helpers/query";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { expense, project, task } from "~/server/db/schema";
-import { readMutationById } from "~/server/entity-kernel/repo/mutation-writer";
 import {
+  readMutationById,
   savedAuthoredColumns,
   defineMutationWriter,
   type MutationReceipt,

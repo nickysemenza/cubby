@@ -199,11 +199,11 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   };
   const fieldsNode = (
     <EntityEditFieldScopeProvider fieldScope={request.fieldScope}>
-      {request.fieldScope ? (
+      {request.fieldScope || !presentation.Fields ? (
         <EntityIntentFields
           entity={request.entity}
           intent={request.intent}
-          mode="edit"
+          mode={request.operation === "create" ? "create" : "edit"}
           record={record}
         />
       ) : (
@@ -334,7 +334,11 @@ export function EntityEditDialogContent<E extends EditableEntity>({
           : "",
         presentation.description({ context, record }),
       )}
-      size={presentation.size ?? "md"}
+      size={
+        request.fieldScope
+          ? "md"
+          : (presentation.size ?? (intentFields.length > 6 ? "lg" : "md"))
+      }
       bodyMode="form"
       pending={pending}
       primary={{

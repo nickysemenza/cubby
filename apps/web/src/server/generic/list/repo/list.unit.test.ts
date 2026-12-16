@@ -1,3 +1,4 @@
+import { entitySchema } from "@cubby/schemas/entity";
 import { and, getTableColumns, isNotNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -9,6 +10,8 @@ import { taskRepositoryReadSchema } from "~/entity/generated/entity-schema-bindi
 import type { Database } from "~/server/db";
 import { createDatabase } from "~/server/db/database-runtime";
 import { product, productCategory, task } from "~/server/db/schema";
+import { loadKernelScaffoldLookup } from "~/server/entity-kernel/scaffold-loader";
+import { SEARCH_KEYWORDS } from "~/server/generated/search-keywords.gen";
 import { renderWhereSql } from "~/server/testing/mock-db";
 
 import { ListContext } from "./field-compiler";
@@ -389,4 +392,19 @@ describe("listScaffold", () => {
       ]);
     });
   });
+});
+
+it("uses every declared lexical keyword in its search document", async () => {
+  const lookup = await loadKernelScaffoldLookup();
+  for (const [key, columns] of Object.entries(SEARCH_KEYWORDS)) {
+    const port = lookup(entitySchema.parse(key))?.search;
+    const query = renderWhereSql(
+      port?.document({
+        types: sql`NULL`,
+        requested: undefined,
+        bounded: () => sql`TRUE`,
+      }),
+    );
+    for (const column of columns) expect(query).toContain(`."${column}"::text`);
+  }
 });

@@ -72,6 +72,15 @@ export const { definition, readSchemas } = defineEntityModel(
     // only `inventoryListItemOut`/`inventoryWithLocationAndProductOut` (see
     // `inventoryDisplayName` in packages/schemas/src/inventory.ts) carry it.
     presentation: {
+      edit: {
+        sections: [
+          {
+            id: "ownership-and-source",
+            title: "Ownership and source",
+            fields: ["ownerLedgerPartyId", "sourcePurchaseId"],
+          },
+        ],
+      },
       searchFacts: ["verifiedAt", "amount"],
       titleField: "displayName",
       domain: "pantry",

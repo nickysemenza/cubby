@@ -88,7 +88,7 @@ export interface EntityEditorPresentation<E extends EditableEntity> {
   }): string;
   submitLabel?: string;
   size?: ComponentProps<typeof Overlay>["size"];
-  Fields: ComponentType<EntityEditorFieldsProps>;
+  Fields?: ComponentType<EntityEditorFieldsProps>;
   /**
    * Per-entity extension of the shell's generic image block, consulted only
    * when the intent roster mounts that block (`pendingImageIds`). Called
@@ -111,17 +111,6 @@ const resultName = (
   return parsed.name || fallback;
 };
 
-function ExpenseSettleFields({ record }: EntityEditorFieldsProps) {
-  return (
-    <EntityIntentFields
-      entity="expense"
-      intent="settle"
-      mode="edit"
-      record={record}
-    />
-  );
-}
-
 function IngredientCaptureFields(props: EntityEditorFieldsProps) {
   return (
     <>
@@ -130,34 +119,6 @@ function IngredientCaptureFields(props: EntityEditorFieldsProps) {
         <LazyIngredientDuplicateNameHint {...props} />
       </Suspense>
     </>
-  );
-}
-
-/** Location fields use the declared capture and full intents. */
-function LocationFields({ record }: EntityEditorFieldsProps) {
-  const editing = record !== undefined;
-  return (
-    <EntityIntentFields
-      entity="location"
-      intent={editing ? "full" : "capture"}
-      mode={editing ? "edit" : "create"}
-    />
-  );
-}
-
-/**
- * Product's rich fields are entirely generic now (`inspector.edit.sections`
- * declares its section grammar) — the only bespoke piece left is the `media`
- * hook below (Identify product, manuals, label images).
- */
-function ProductFields({ record }: EntityEditorFieldsProps) {
-  return (
-    <EntityIntentFields
-      entity="product"
-      intent="full"
-      mode={record ? "edit" : "create"}
-      record={record}
-    />
   );
 }
 
@@ -234,55 +195,11 @@ function FinancialTransactionFields(props: EntityEditorFieldsProps) {
   return EditorFields ? <EditorFields {...props} /> : null;
 }
 
-type EntityEditorPresentationKey =
-  | "meal:create:capture"
-  | "task:create:capture"
-  | "expense:create:capture"
-  | "expense:update:settle"
-  | "project:create:capture"
-  | "vendor:create:capture"
-  | "purchase:create:capture"
-  | "product:create:full"
-  | "product:update:full"
-  | "financialAccount:create:capture"
-  | "financialAccount:update:full"
-  | "financialTransaction:create:capture"
-  | "financialTransaction:update:full"
-  | "ingredient:create:capture"
-  | "ingredient:update:full"
-  | "inventory:create:capture"
-  | "inventory:update:full"
-  | "location:create:capture"
-  | "location:update:full";
-
-interface PresentationEntityByKey {
-  "meal:create:capture": "meal";
-  "task:create:capture": "task";
-  "expense:create:capture": "expense";
-  "expense:update:settle": "expense";
-  "project:create:capture": "project";
-  "vendor:create:capture": "vendor";
-  "purchase:create:capture": "purchase";
-  "product:create:full": "product";
-  "product:update:full": "product";
-  "financialAccount:create:capture": "financialAccount";
-  "financialAccount:update:full": "financialAccount";
-  "financialTransaction:create:capture": "financialTransaction";
-  "financialTransaction:update:full": "financialTransaction";
-  "ingredient:create:capture": "ingredient";
-  "ingredient:update:full": "ingredient";
-  "inventory:create:capture": "inventory";
-  "inventory:update:full": "inventory";
-  "location:create:capture": "location";
-  "location:update:full": "location";
-}
-
 const presentations = {
   "meal:create:capture": {
     title: () => "New Meal",
     description: () =>
       "Plan a meal onto the calendar — add recipes once it's created.",
-    Fields: () => <EntityIntentFields entity="meal" intent="capture" />,
     successMessage: (result) => {
       if (typeof result.name === "string" && result.name)
         return `Added "${result.name}"`;
@@ -295,7 +212,6 @@ const presentations = {
     title: () => "New Task",
     description: () =>
       "Add a step to work through — optionally attach it to a project or product.",
-    Fields: () => <EntityIntentFields entity="task" intent="capture" />,
     successMessage: (result) => `Added "${resultName(result, "task")}"`,
   },
   "expense:create:capture": {
@@ -307,7 +223,6 @@ const presentations = {
       context.disposition === true
         ? EXPENSE_DISPOSITION_EDITOR.description
         : "Log what you bought (or plan to) — the fastest way to keep a project's cost honest.",
-    Fields: () => <EntityIntentFields entity="expense" intent="capture" />,
     successMessage: (result) => `Logged "${resultName(result, "expense")}"`,
   },
   "expense:update:settle": {
@@ -315,7 +230,6 @@ const presentations = {
     description: () =>
       "Log the final cost and date — this moves the expense off the Planned list.",
     submitLabel: "Mark purchased",
-    Fields: ExpenseSettleFields,
     successMessage: (result) =>
       `Marked "${resultName(result, "expense")}" purchased`,
   },
@@ -324,21 +238,18 @@ const presentations = {
       context.parentProjectId ? "New Sub-project" : "New Project",
     description: () =>
       "Start tracking a household undertaking — tasks and expenses attach to it afterward.",
-    Fields: () => <EntityIntentFields entity="project" intent="capture" />,
     successMessage: (result) => `Added "${resultName(result, "project")}"`,
   },
   "vendor:create:capture": {
     title: () => "New Vendor",
     description: () =>
       "A place money goes. Purchases attach to it afterward; all spend lives on their expenses.",
-    Fields: () => <EntityIntentFields entity="vendor" intent="capture" />,
     successMessage: (result) => `Added "${resultName(result, "vendor")}"`,
   },
   "purchase:create:capture": {
     title: () => "New Purchase",
     description: () =>
       "One vendor order or receipt event. Its Expenses are the categorized spend lines added afterward, and every dollar lives on them.",
-    Fields: () => <EntityIntentFields entity="purchase" intent="capture" />,
     successMessage: (result) =>
       `Logged purchase ${typeof result.orderId === "string" && result.orderId ? result.orderId : result.id}`,
   },
@@ -347,7 +258,6 @@ const presentations = {
     description: () =>
       "Add the thing you own to track what you have and what it's worth. Scan a barcode or add one by hand.",
     size: "lg",
-    Fields: ProductFields,
     media: (input) => getEntityWebPlugin("product")?.editorMedia?.(input) ?? {},
     successMessage: (result) => `Added "${resultName(result, "product")}"`,
   },
@@ -357,7 +267,6 @@ const presentations = {
     description: () => "",
     submitLabel: "Save changes",
     size: "lg",
-    Fields: ProductFields,
     media: (input) => getEntityWebPlugin("product")?.editorMedia?.(input) ?? {},
     successMessage: () => "Product updated",
   },
@@ -402,15 +311,11 @@ const presentations = {
     title: () => "Edit Ingredient",
     description: () => "Aliases replace the complete alternate-name list.",
     submitLabel: "Save changes",
-    Fields: () => (
-      <EntityIntentFields entity="ingredient" intent="full" mode="edit" />
-    ),
     successMessage: () => "Ingredient updated",
   },
   "inventory:create:capture": {
     title: () => "Add to Inventory",
     description: () => "Record an approximate quantity at a physical location.",
-    Fields: () => <EntityIntentFields entity="inventory" intent="capture" />,
     successMessage: () => "Added to inventory",
   },
   "inventory:update:full": {
@@ -418,16 +323,12 @@ const presentations = {
     description: () =>
       "Move it, correct the quantity, or flip it between stock and installed.",
     submitLabel: "Save changes",
-    Fields: () => (
-      <EntityIntentFields entity="inventory" intent="full" mode="edit" />
-    ),
     successMessage: () => "Inventory item updated",
   },
   "location:create:capture": {
     title: () => "Create New Location",
     description: () =>
       "Alternate names, tags, and photos can be added afterward from the location's own page.",
-    Fields: LocationFields,
     successMessage: (result) => `Added "${resultName(result, "location")}"`,
   },
   "location:update:full": {
@@ -435,49 +336,15 @@ const presentations = {
     description: () => "Aliases and tags each replace their complete list.",
     submitLabel: "Save changes",
     size: "lg",
-    Fields: LocationFields,
     successMessage: () => "Location updated",
   },
 } satisfies {
-  [K in EntityEditorPresentationKey]: EntityEditorPresentation<
-    PresentationEntityByKey[K]
-  >;
+  [
+    K in `${EditableEntity}:${EntityEditOperation}:${string}`
+  ]?: K extends `${infer E extends EditableEntity}:${string}`
+    ? EntityEditorPresentation<E>
+    : never;
 };
-
-/**
- * The presentation every entity gets without a hand-written one: the
- * intent's declared fields in model order (`EntityIntentFields`), titled from
- * the manifest singular. A bespoke entry above wins when it exists — it
- * carries copy or a field layout the declaration cannot express.
- */
-const genericFieldComponents = new Map<
-  string,
-  ComponentType<EntityEditorFieldsProps>
->();
-
-/** Callers build edit requests during render and the dialog mounts `Fields` as
- * an element type, so a fresh function per request would remount every field
- * whenever a background refetch rerenders the page, closing an open picker and
- * dropping its typed query. */
-function genericFields(
-  entity: EditableEntity,
-  intent: string,
-  isUpdate: boolean,
-): ComponentType<EntityEditorFieldsProps> {
-  const key = `${entity}:${intent}:${isUpdate}`;
-  const cached = genericFieldComponents.get(key);
-  if (cached) return cached;
-  const Fields = ({ record }: EntityEditorFieldsProps) => (
-    <EntityIntentFields
-      entity={entity}
-      record={record}
-      intent={intent}
-      mode={isUpdate ? "edit" : "create"}
-    />
-  );
-  genericFieldComponents.set(key, Fields);
-  return Fields;
-}
 
 function genericPresentation<E extends EditableEntity>(
   queryClient: QueryClient,
@@ -493,7 +360,6 @@ function genericPresentation<E extends EditableEntity>(
     title: () => (isUpdate ? `Edit ${singular}` : `New ${singular}`),
     description: () => "",
     submitLabel: isUpdate ? "Save changes" : "Create",
-    Fields: genericFields(input.entity, input.intent, isUpdate),
     successMessage: () =>
       isUpdate ? `${singular} updated` : `${singular} created`,
   };

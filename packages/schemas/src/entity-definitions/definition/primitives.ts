@@ -128,7 +128,6 @@ export type CompiledEditSection = {
   id: string;
   title: string | null;
   fields: readonly string[];
-  collapsed: boolean;
 };
 
 /** Option value → glyph pair, resolved from the declared enum options. */

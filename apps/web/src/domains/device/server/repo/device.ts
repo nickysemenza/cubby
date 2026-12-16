@@ -29,8 +29,8 @@ import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { device, deviceInstall } from "~/server/db/schema";
-import { readMutationById } from "~/server/entity-kernel/repo/mutation-writer";
 import {
+  readMutationById,
   asActor,
   createEntityCrud,
   defineMutationWriter,

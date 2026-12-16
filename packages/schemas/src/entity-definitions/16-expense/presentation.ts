@@ -300,6 +300,17 @@ export const expensePresentation = defineEntityPresentation({
   edit: {
     sections: [
       {
+        id: "classification",
+        title: "Classification",
+        fields: ["spendingCategoryId", "economicRole"],
+      },
+      {
+        id: "currency",
+        title: "Currency",
+        fields: ["sourceCurrency", "sourceCostMinor"],
+      },
+      { id: "sharing", title: "Sharing", fields: ["beneficiaries", "funders"] },
+      {
         id: "details",
         title: "Details",
         fields: [

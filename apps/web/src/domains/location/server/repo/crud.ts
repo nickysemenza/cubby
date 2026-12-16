@@ -85,8 +85,8 @@ import {
   resolveEntityDisplayImages,
   resolveEntityDisplayImageLists,
 } from "~/server/entity-kernel/repo/entity-display-image";
-import { readMutationById } from "~/server/entity-kernel/repo/mutation-writer";
 import {
+  readMutationById,
   type MutationReceipt,
   createEntityReader,
   defineMutationWriter,

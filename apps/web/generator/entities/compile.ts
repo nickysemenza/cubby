@@ -2364,6 +2364,28 @@ const validateStoredTotalResults = (
   }
 };
 
+function compileSearchKeywords(
+  declaration: EntityDeclarationMetadata,
+  fieldModel: CompiledEntity["fieldModel"],
+  context: string,
+) {
+  return (declaration.model?.fields ?? []).flatMap((field) => {
+    if (!field.searchKeyword) return [];
+    const stored = fieldModel.storage.find((item) => item.key === field.key);
+    if (
+      !declaration.search.enabled ||
+      !stored ||
+      !field.output ||
+      (field.kind !== "text" && field.kind !== "enum")
+    ) {
+      throw new EntityDeclarationError(
+        `${context}.fields[${field.key}].searchKeyword requires a searchable public text or enum column.`,
+      );
+    }
+    return [stored.column];
+  });
+}
+
 export const compileEntity = (
   value: unknown,
   index: number,
@@ -2883,6 +2905,7 @@ export const compileEntity = (
     fieldModel,
     table,
     dataQuality,
+    searchKeywords: compileSearchKeywords(declaration, fieldModel, context),
     searchInputs: declaration.search.inputs,
     classificationPolicies: declaration.capabilities.classificationPolicies,
   };

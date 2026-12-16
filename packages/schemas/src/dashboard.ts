@@ -1,6 +1,6 @@
 import { mapRecord } from "@cubby/schemas/values/record";
 import { z } from "zod";
-import { countableEntities } from "./generated/entity-roster.gen";
+import { countableEntities } from "./generated/countable-entities.gen";
 
 export const dashboardCountsOut = z.object({
   ...mapRecord(countableEntities, () => z.number().int()),

@@ -463,6 +463,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         {
           key: "type",
+          searchKeyword: true,
           column: { specialized: "enum:type" },
           kind: "enum",
           // Auto-suggest is manifest-driven (`control.suggest`) now, not the

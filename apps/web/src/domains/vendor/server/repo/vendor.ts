@@ -135,8 +135,8 @@ import { decision } from "~/server/db/tables/field-provenance";
 import { agentHintsLabel } from "~/server/entity-kernel/repo/detail-display-labels";
 import { resolveEntityAttachments } from "~/server/entity-kernel/repo/entity-display-image";
 import { patchEntityRows } from "~/server/entity-kernel/repo/entity-patch";
-import { readMutationById } from "~/server/entity-kernel/repo/mutation-writer";
 import {
+  readMutationById,
   createEntityReader,
   defineMutationWriter,
   type MutationReceipt,

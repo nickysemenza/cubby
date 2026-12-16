@@ -43,8 +43,8 @@ import {
   shipmentItem,
   vendor,
 } from "~/server/db/schema";
-import { readMutationById } from "~/server/entity-kernel/repo/mutation-writer";
 import {
+  readMutationById,
   createEntityCrud,
   defineRepository,
   asActor,

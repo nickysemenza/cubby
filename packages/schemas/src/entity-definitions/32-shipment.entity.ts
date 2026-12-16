@@ -363,6 +363,7 @@ const { definition, readSchemas } = defineEntityModel({
         // holds the Shipment, a Purchase gaining this order id links it.
         audit: true,
         key: "orderId",
+        searchKeyword: true,
         column: true,
         kind: "text",
         nullable: true,
@@ -475,6 +476,7 @@ const { definition, readSchemas } = defineEntityModel({
       {
         audit: true,
         key: "notes",
+        searchKeyword: true,
         column: true,
         kind: "text",
         nullable: true,

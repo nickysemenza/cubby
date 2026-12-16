@@ -104,6 +104,25 @@ export const { definition, readSchemas } = defineEntityModel({
   table: "ProductCategory",
   identifiers: { brand: "ProductCategoryId", shortcode: "CAT-" },
   presentation: {
+    edit: {
+      sections: [
+        {
+          id: "spending-category",
+          title: "Spending category",
+          fields: ["spendingCategoryMode", "spendingCategoryId"],
+        },
+        {
+          id: "defaults",
+          title: "Defaults",
+          fields: ["feature", "stockTracked", "commodity"],
+        },
+        {
+          id: "organization",
+          title: "Organization",
+          fields: ["parentId", "emoji", "sortOrder"],
+        },
+      ],
+    },
     recordEmojiField: "emoji",
     recordGlyph: { field: "effectiveFeature", options: "feature" },
     titleField: "name",

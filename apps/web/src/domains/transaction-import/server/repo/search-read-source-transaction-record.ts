@@ -13,6 +13,7 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { sourceTransactionRecord as searchTablesourceTransactionRecord } from "~/server/db/schema";
 import { sourceTransactionRecord } from "~/server/db/schema";
+import { storedKeywords } from "~/server/generic/search/repo/search-read-port";
 import type {
   EmbeddingLoadOptions,
   SearchableEntityText,
@@ -71,7 +72,7 @@ export const sourceTransactionRecordSearch = {
   document: ({ types, requested, bounded }) => sql`
       SELECT 'sourceTransactionRecord', r.id::text, r.shortcode,
         COALESCE(NULLIF(r."rawDescription", ''), r.merchant, r."accountDescriptor"), r."accountDescriptor",
-        r.source, ARRAY[r."externalId"]::text[], ARRAY[r.merchant, r."sourceCategory", r.notes]::text[]
+        r.source, ARRAY[r."externalId"]::text[], ${storedKeywords("sourceTransactionRecord", "r")} || ARRAY[r.notes]::text[]
       FROM ${sourceObservationFacts} r WHERE ${notDeleted(alias(searchTablesourceTransactionRecord, "r"))} AND 'sourceTransactionRecord' IN (${types}) AND ${requested?.match({ entity: "sourceTransactionRecord", id: sql`r.id` }) ?? sql`TRUE`} AND ${bounded(sql`r."createdAt"`)}`,
   embedding: loadEmbeddingText,
 } satisfies SearchReadPort;

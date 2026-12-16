@@ -17,6 +17,7 @@ import { location } from "~/server/db/schema";
 import { withOptionalLimit } from "~/server/generic/embedding/repo/embedding-load-options";
 import { buildLocationEmbeddingText } from "~/server/generic/embedding/repo/semantic/text";
 import { executeSearchDocumentSql } from "~/server/generic/search/repo/search-document";
+import { storedKeywords } from "~/server/generic/search/repo/search-read-port";
 import type {
   EmbeddingLoadOptions,
   SearchableEntityText,
@@ -112,7 +113,7 @@ export const locationSearch = {
   document: ({ types, requested, bounded }) => sql`
       SELECT ${entitySchema.enum.location}, l."id"::text, l."shortcode", l."name",
         (SELECT string_agg(path.name, ' › ' ORDER BY path.depth DESC) FROM location_path path WHERE path."rootId" = l.id AND path.depth > 0),
-        l."type", l."aliases", ARRAY[l."type"]::text[]
+        l."type", l."aliases", ${storedKeywords("location", "l")}
       FROM "Location" l WHERE ${notDeleted(alias(searchTablelocation, "l"))} AND ${entitySchema.enum.location} IN (${types}) AND ${requested?.match({ entity: "location", id: sql`l."id"` }) ?? sql`TRUE`} AND ${bounded(sql`l."createdAt"`)}`,
   prefix: ({ types, requested }) => sql`WITH RECURSIVE location_path AS (
  SELECT l.id AS "rootId", l.id, l."parentId", l.name, 0 AS depth, ARRAY[l.id] AS path FROM "Location" l

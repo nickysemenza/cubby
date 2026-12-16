@@ -758,6 +758,18 @@ export const renderEntityMetadataArtifacts = (
         },
       ),
     ),
+    // The freshness Durable Object loads at Worker startup. Keep its count
+    // schema independent of the full entity roster and UI metadata.
+    artifact("packages/schemas/src/generated/countable-entities.gen.ts", {
+      consts: [
+        {
+          name: "countableEntities",
+          value: entities
+            .filter(({ descriptor }) => descriptor.countable === true)
+            .map(({ key }) => key),
+        },
+      ],
+    }),
     artifact("packages/schemas/src/generated/entity-roster.gen.ts", {
       imports: [typeImport(["EntityRosterData"])],
       consts: [
@@ -862,14 +874,14 @@ export const renderEntityMetadataArtifacts = (
             ),
           ),
         },
-        ...(
-          ["auditable", "searchable", "embeddable", "countable"] as const
-        ).map((trait) => ({
-          name: `${trait}Entities`,
-          value: entities
-            .filter(({ descriptor }) => descriptor[trait] === true)
-            .map(({ key }) => key),
-        })),
+        ...(["auditable", "searchable", "embeddable"] as const).map(
+          (trait) => ({
+            name: `${trait}Entities`,
+            value: entities
+              .filter(({ descriptor }) => descriptor[trait] === true)
+              .map(({ key }) => key),
+          }),
+        ),
         ...["gallery", "cover", "logo"].map((storage) => ({
           name: `${storage}Entities`,
           value: entities

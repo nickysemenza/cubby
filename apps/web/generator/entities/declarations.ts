@@ -1,8 +1,6 @@
 import {
   ENTITY_IDENTITIES,
   ENTITY_KEYS,
-  IMAGE_ASSOCIATION_STORAGE,
-  SHORTCODE_PREFIX,
 } from "@cubby/schemas/values/entity-identities";
 import { compileEntityDeclarations } from "./compile.ts";
 import { readdir } from "node:fs/promises";
@@ -99,12 +97,6 @@ const validateEntityIdentitiesParity = (
   const byKey = new Map<string, (typeof ENTITY_IDENTITIES)[number]>(
     ENTITY_IDENTITIES.map((entry) => [entry.key, entry]),
   );
-  const shortcodeByKey = new Map<string, string>(
-    Object.entries(SHORTCODE_PREFIX),
-  );
-  const imageStorageByKey = new Map<string, string>(
-    Object.entries(IMAGE_ASSOCIATION_STORAGE),
-  );
   for (const entity of entities) {
     const identity = byKey.get(entity.key);
     if (!identity) {
@@ -116,12 +108,6 @@ const validateEntityIdentitiesParity = (
     if (identity.shortcode !== actualShortcode) {
       throw new EntityDeclarationError(
         `${entity.key} shortcode mismatch: entity-identities.ts has ${String(identity.shortcode)}, declaration has ${String(actualShortcode)}`,
-      );
-    }
-    const prefixValue = shortcodeByKey.get(entity.key) ?? null;
-    if (prefixValue !== actualShortcode) {
-      throw new EntityDeclarationError(
-        `${entity.key} SHORTCODE_PREFIX mismatch: ${String(prefixValue)} vs ${String(actualShortcode)}`,
       );
     }
     const actualBasePath = entity.route?.basePath ?? null;
@@ -137,12 +123,6 @@ const validateEntityIdentitiesParity = (
     if (identity.imageStorage !== actualImageStorage) {
       throw new EntityDeclarationError(
         `${entity.key} imageStorage mismatch: entity-identities.ts has ${String(identity.imageStorage)}, declaration has ${String(actualImageStorage)}`,
-      );
-    }
-    const storageEntry = imageStorageByKey.get(entity.key) ?? null;
-    if (storageEntry !== actualImageStorage) {
-      throw new EntityDeclarationError(
-        `${entity.key} IMAGE_ASSOCIATION_STORAGE mismatch: ${String(storageEntry)} vs ${String(actualImageStorage)}`,
       );
     }
   }

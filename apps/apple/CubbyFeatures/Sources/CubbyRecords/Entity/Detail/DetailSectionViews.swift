@@ -489,6 +489,7 @@ struct FieldsSectionView: View {
     let keys: [String]
     var summary = false
     @Environment(AppModel.self) private var appModel
+    @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.detailInlineEdit) private var inlineEditEnabled
     @State private var resolutionReview: ResolutionActionRequest?
     @State private var inlineSession: InlineEditSession?
@@ -561,8 +562,13 @@ struct FieldsSectionView: View {
             InlineFieldEditor(session: session) { finishEditing(session) }
         } else {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                HStack(spacing: CubbyTokens.Space.xs) {
+                let layout =
+                    textSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.xs))
+                    : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.xs))
+                layout {
                     fieldRow(field)
+                        .labeledContentStyle(DetailFieldContentStyle())
                     FieldValueStatus(raw: row.raw, field: field)
                 }
                 FieldProvenanceCaption(raw: row.raw, field: field)
@@ -768,7 +774,7 @@ struct FieldsSectionView: View {
             LabeledContent {
                 RecordReferenceLink(
                     ref: RecordReference(reference), style: .field, showsMark: reference.emoji != nil,
-                    alignment: .trailing,
+                    alignment: textSize.isAccessibilitySize ? .leading : .trailing,
                     hasMenu: false)
             } label: {
                 FieldExplanationLabel(
@@ -779,12 +785,15 @@ struct FieldsSectionView: View {
             proseRow(field, value: value)
         } else if let value = displayText(field) {
             LabeledContent {
-                VStack(alignment: .trailing, spacing: CubbyTokens.Space.xs) {
+                VStack(
+                    alignment: textSize.isAccessibilitySize ? .leading : .trailing,
+                    spacing: CubbyTokens.Space.xs
+                ) {
                     HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                         if let url = externalURL(field, value: value) {
                             Link(value, destination: url)
                                 .foregroundStyle(.tint)
-                                .multilineTextAlignment(.trailing)
+                                .multilineTextAlignment(textSize.isAccessibilitySize ? .leading : .trailing)
                         } else if let option = EntityFieldValue.option(
                             in: row.raw, field: field, surface: "detail"),
                             let chip = StatusPill(text: value, option: option)
@@ -795,7 +804,7 @@ struct FieldsSectionView: View {
                         {
                             DateDisplay(date, compact: true)
                                 .textSelection(.enabled)
-                                .multilineTextAlignment(.trailing)
+                                .multilineTextAlignment(textSize.isAccessibilitySize ? .leading : .trailing)
                                 .foregroundStyle(.secondary)
                         } else {
                             Text(value)
@@ -805,7 +814,7 @@ struct FieldsSectionView: View {
                                         : field.controlKind == .textarea ? .body : .subheadline
                                 )
                                 .textSelection(.enabled)
-                                .multilineTextAlignment(.trailing)
+                                .multilineTextAlignment(textSize.isAccessibilitySize ? .leading : .trailing)
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -1308,6 +1317,23 @@ struct EntityJournalEntryRow: View {
     }
 }
 
+private struct DetailFieldContentStyle: LabeledContentStyle {
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    func makeBody(configuration: Configuration) -> some View {
+        if textSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                configuration.label
+                configuration.content
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            LabeledContent(configuration)
+                .labeledContentStyle(.automatic)
+        }
+    }
+}
+
 // MARK: - Raw record
 
 /// A field's server-composed display rows (`display.itemsPath`): the title, second line, and
@@ -1315,6 +1341,7 @@ struct EntityJournalEntryRow: View {
 struct DetailDisplayRows: View {
     let label: String
     let rows: [DetailDisplayRow]
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
@@ -1330,7 +1357,12 @@ struct DetailDisplayRows: View {
     }
 
     private func content(_ item: DetailDisplayRow) -> some View {
-        HStack(alignment: .firstTextBaseline) {
+        let stacked = textSize.isAccessibilitySize
+        let layout =
+            stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.xs))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm))
+        return layout {
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title)
                 if let subtitle = item.subtitle, !subtitle.isEmpty {
@@ -1338,9 +1370,9 @@ struct DetailDisplayRows: View {
                 }
             }
             if let trailing = item.trailing, !trailing.isEmpty {
-                Spacer(minLength: CubbyTokens.Space.sm)
+                if !stacked { Spacer(minLength: 0) }
                 Text(trailing).font(.cubbyLabel).foregroundStyle(.secondary)
-                    .multilineTextAlignment(.trailing)
+                    .multilineTextAlignment(stacked ? .leading : .trailing)
             }
         }
         .accessibilityElement(children: .combine)

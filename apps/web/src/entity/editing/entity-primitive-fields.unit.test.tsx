@@ -501,6 +501,23 @@ function ExpenseCaptureFields({
   );
 }
 
+function PlantEditor({ days }: { days: number | null }) {
+  const form = useForm({ defaultValues: { daysFromSowMin: days } });
+  return (
+    <FormProvider {...form}>
+      <button
+        type="button"
+        onClick={() =>
+          form.setError("daysFromSowMin", { message: "Check the sowing date" })
+        }
+      >
+        Reject date
+      </button>
+      <EntityIntentFields entity="plant" intent="full" mode="edit" />
+    </FormProvider>
+  );
+}
+
 describe("EntityIntentFields", () => {
   let harness: ReturnType<typeof createBrowserTestHarness>;
 
@@ -510,6 +527,24 @@ describe("EntityIntentFields", () => {
 
   afterEach(() => {
     harness.dispose();
+  });
+
+  it("opens an empty group when a field is rejected", async () => {
+    render(<PlantEditor days={null} />, { wrapper: harness.wrapper });
+    const trigger = screen.getByRole("button", { name: "Days to harvest" });
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(screen.getByRole("button", { name: "Reject date" }));
+    await waitFor(() =>
+      expect(trigger).toHaveAttribute("aria-expanded", "true"),
+    );
+  });
+
+  it("opens the entire group when one numeric value is filled", () => {
+    render(<PlantEditor days={45} />, { wrapper: harness.wrapper });
+    expect(
+      screen.getByRole("button", { name: "Days to harvest" }),
+    ).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByLabelText("From transplant (max)")).toBeInTheDocument();
   });
 
   it("hides lineKind once a product is picked and shows productQuantity instead (hiddenWhen)", () => {

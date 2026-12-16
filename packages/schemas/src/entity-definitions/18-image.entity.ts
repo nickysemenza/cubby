@@ -557,6 +557,7 @@ export const { definition, readSchemas } = defineEntityModel(
           },
         }),
         readField("contentType", "text", z.string(), {
+          searchKeyword: true,
           column: true,
           display: {
             columnGroup: "File",

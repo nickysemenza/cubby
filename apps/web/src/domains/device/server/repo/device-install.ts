@@ -19,8 +19,8 @@ import { withTransaction } from "~/server/db/helpers/core";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { deviceInstall } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { readMutationById } from "~/server/entity-kernel/repo/mutation-writer";
 import {
+  readMutationById,
   asActor,
   createEntityCrud,
   defineMutationWriter,

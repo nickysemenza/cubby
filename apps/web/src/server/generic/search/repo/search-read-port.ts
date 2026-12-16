@@ -7,6 +7,18 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import type { Requested } from "~/server/db/helpers/requested";
+import { SEARCH_KEYWORDS } from "~/server/generated/search-keywords.gen";
+
+/** Preserve declared order and qualify physical column names in joined queries. */
+export function storedKeywords(
+  entity: keyof typeof SEARCH_KEYWORDS,
+  alias: string,
+) {
+  const columns = SEARCH_KEYWORDS[entity].map(
+    (column) => sql`${sql.identifier(alias)}.${sql.identifier(column)}::text`,
+  );
+  return sql`ARRAY[${sql.join(columns, sql`, `)}]::text[]`;
+}
 
 export type SearchableEntityText = {
   entityKind: SearchableEntity;

@@ -807,9 +807,6 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
                 id: sectionId,
                 title: nonEmptyString().optional(),
                 fields: z.array(fieldKey).min(1).optional(),
-                /** Render the section's body behind a disclosure that
-                 * starts closed (a rarely-used section, e.g. Nutrition). */
-                collapsed: flag(false),
               })
               .superRefine((section, context) => {
                 const named =
@@ -829,10 +826,10 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
                     message: "needs a title and fields",
                   });
               })
-              .transform(({ id, title, fields, collapsed }) =>
+              .transform(({ id, title, fields }) =>
                 title === undefined || fields === undefined
-                  ? { id, title: null, fields: null, collapsed }
-                  : { id, title, fields, collapsed },
+                  ? { id, title: null, fields: null }
+                  : { id, title, fields },
               ),
           )
           .optional()

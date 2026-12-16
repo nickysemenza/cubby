@@ -245,24 +245,28 @@ Declare a stored field once in `model.fields`, as in
 }
 ```
 
-- Use `column: true` for ordinary storage. Put SQL options on the field, e.g.
-  `column: { specialized: "minor-unit-money" }`. Tables always get identity and lifecycle
-  columns. Include their fields with `...recordBaseFields(idSchema)` or declare
-  `id`, `shortcode`, `createdAt`, `updatedAt` and `deletedAt` explicitly. Inventory keeps its distinct primary key brand through
-  `identifiers.storageBrandOverride`. Address columns by name.
-- Validation controls writes independently of storage. Shipment stores read-only
-  tracking data. Gallery accepts pending image IDs without a column. Omit
-  `column` for computed fields and external reads such as USDA Food.
-- A form with `fields.full: "all-updates"` includes every update field. A detail
-  section with `fields: "stored-updates"` includes stored, detail-visible output
-  fields with update schemas. Both follow field order. List keys explicitly for
-  other orders, subsets or mixed sections, as in
+- Set SQL options on `column`, e.g. `{ specialized: "minor-unit-money" }`.
+  Include identity and lifecycle fields with `...recordBaseFields(idSchema)`
+  or declare `id`, `shortcode`, `createdAt`, `updatedAt`, `deletedAt`. Inventory
+  uses `identifiers.storageBrandOverride`. Address columns by name.
+- Validation grants writes independently. Shipment stores read-only tracking
+  data. Gallery accepts pending image IDs without a column.
+- `fields.full: "all-updates"` includes all update fields in order.
+  `fields: "stored-updates"` limits detail to stored, detail-visible outputs
+  with update schemas. List exceptions explicitly, as in
   [Shipment](packages/schemas/src/entity-definitions/32-shipment.entity.ts).
-  Declare search, filters and specialized writes where the feature needs them.
+- Group controls in `presentation.edit.sections`. Unassigned fields lead unless
+  you place `{ id: "main" }`. Filled, required or invalid groups open on both clients.
+- Plant's ingredient filter follows the inverse relationship. Specify filters
+  for custom order, scope or labels. Keep delete and merge decisions on edges.
+- With `storedKeywords` in the search query, mark public text or enum
+  columns `searchKeyword: true` for lexical search. Keep joins in domain SQL.
 
-Run `pnpm generate` and check the database migration for storage changes.
+Run `pnpm generate` and check migrations. Register identities once in
+`values/entity-identities.ts`. Use `extensions.ports.repository: "stored"`
+for plain stored create and update, or a module exporting `<key>Repository`
+for custom reads, writes, search, reports or merges.
 
-Set `extensions.ports.repository` to the module exporting `<key>Repository`.
 The generator wires reads, writes and [reports](docs/guide/operator-inspector.md#deep-inspectors).
 Declare delete and merge policies on the edges. Web plugins load on demand
 from `apps/web/src/domains/<kebab-case-key>/ui/plugin.tsx` (`shop` for `shopOrder`).

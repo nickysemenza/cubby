@@ -147,6 +147,8 @@ struct InlineFieldEditorSheet: View {
             Form {
                 InlineFieldEditor(session: session, inSheet: true) { dismiss() }
             }
+            .formStyle(.grouped)
+            .keyboardDismissBar()
             .navigationTitle(session.field.label)
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)

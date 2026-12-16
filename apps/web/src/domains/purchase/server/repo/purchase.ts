@@ -212,8 +212,8 @@ import {
   vendorAccount,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
-import { readMutationById } from "~/server/entity-kernel/repo/mutation-writer";
 import {
+  readMutationById,
   type MutationReceipt,
   createEntityReader,
   defineMutationWriter,
