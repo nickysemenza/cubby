@@ -147,6 +147,10 @@ test("panel retains the same Pi case and history while unknown tabs stay local",
         .getByRole("link", { name: purchase.title ?? "" }),
     ).toBeVisible();
 
+    // Exercise wider fallback fonts even on machines with narrow system fonts.
+    await panel.addStyleTag({
+      content: ".entity-link {font-family: monospace; letter-spacing: .45px}",
+    });
     for (const [width, colorScheme] of [
       [320, "dark"],
       [560, "light"],

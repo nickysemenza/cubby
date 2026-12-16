@@ -1207,6 +1207,8 @@ button.secondary:hover:not(:disabled),
 
 .entity-links {
   display: inline-flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 10px;
   font-size: 12px;
@@ -1217,7 +1219,7 @@ button.secondary:hover:not(:disabled),
   color: var(--brand-link);
   text-decoration: none;
   font-weight: 560;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .entity-link:hover,
