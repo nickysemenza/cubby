@@ -104,10 +104,13 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
     )
       ? saved.value
       : null;
-  const unit = basis === "ml" ? "mL" : "g";
+  const hasServing = rows.some(({ mappings }) =>
+    mappings.some((m) => m.a.unit === "serving" || m.b.unit === "serving"),
+  );
+  const unit = view === "serving" ? "serving" : basis === "ml" ? "mL" : "g";
   const amount = {
-    value: view === "recipe" && common ? common : 100,
-    unit: basis,
+    value: view === "serving" ? 1 : view === "recipe" && common ? common : 100,
+    unit: view === "serving" ? "serving" : basis,
   };
   const { nutrition } = calculateFoodAmount(amount, {
     kind: "ingredient",
@@ -281,15 +284,18 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
       <FoodHistory
         subject={{ kind: "ingredient", ingredientId: ingredient.id }}
       />
-      {common ? (
+      {common || hasServing ? (
         <Picker
           mode="segmented"
           label="Nutrition basis"
           options={[
-            { value: "recipe", label: `Recipe · ${common} ${unit}` },
-            { value: "100", label: `100 ${unit}` },
+            ...(common
+              ? [{ value: "recipe", label: `Recipe · ${common} ${basis}` }]
+              : []),
+            { value: "100", label: `100 ${basis}` },
+            ...(hasServing ? [{ value: "serving", label: "1 serving" }] : []),
           ]}
-          value={view}
+          value={view === "recipe" && !common ? "100" : view}
           onValueChange={(next) => {
             if (next) setView(next);
           }}
@@ -307,6 +313,12 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
             servingLabel={`Per ${amount.value} ${unit} · ${products.length} ${products.length === 1 ? "product" : "products"}`}
             explain={setSelected}
           />
+          {view === "serving" && (
+            <Description>
+              One labeled serving of each eligible product. Serving weights can
+              differ between products.
+            </Description>
+          )}
           {selected && detail(selected)}
           {density.length > 0 && (
             <Description>
@@ -341,14 +353,23 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
             <Stack gap="md">
               {rows.map(({ product, evidence, mappings }) => {
                 const { food, labelNutrition } = product;
-                const totals = calculateFoodAmount(amount, {
+                const calculation = calculateFoodAmount(amount, {
                   kind: "product",
                   product,
-                }).totals;
+                });
+                const totals = calculation.totals;
                 return (
                   <Stack gap="xs" key={product.id}>
                     <EntityRefLink entity="product" data={product} />
                     {product.stocked && <Description>In stock</Description>}
+                    {view === "serving" && (
+                      <Description>
+                        1 serving ·{" "}
+                        {hasKnownEstimate(calculation.weight)
+                          ? formatEstimate(calculation.weight, "macro", "g")
+                          : "weight unavailable"}
+                      </Description>
+                    )}
                     {!Object.keys(evidence.nutrients).length ? (
                       <Description>
                         Missing nutrition · add a package label or link a USDA

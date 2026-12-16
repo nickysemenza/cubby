@@ -37,6 +37,7 @@ import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
 import { ingredientRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.ingredient.gen";
+import { ingredientServingComparison } from "~/lib/ingredient-serving";
 import { ingredientSources } from "~/lib/ingredient-sources";
 import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
 import { normalizeSearchText } from "~/lib/search-normalization";
@@ -719,6 +720,12 @@ export const ingredientScaffold = listScaffold("ingredient", ingredient, {
               nutritionComparison: {
                 unit,
                 per100,
+                serving: ingredientServingComparison({
+                  naKinds: rawIngredientOutput.shape.naKinds.parse(
+                    exclusions.get(row.id) ?? [],
+                  ),
+                  product: products,
+                }),
                 products: products.map((p) => ({
                   productId: p.id,
                   name: p.name,
