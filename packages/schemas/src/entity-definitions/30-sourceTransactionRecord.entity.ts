@@ -5,7 +5,13 @@ import {
   sourceOccurrenceIdentityKind,
   sourceOccurrenceReviewState,
 } from "../source-occurrence-fields";
-import { readField, readOnly, timestampField } from "./field-policy";
+import {
+  identityColumns,
+  lifecycleColumns,
+  readField,
+  readOnly,
+  timestampField,
+} from "./field-policy";
 import { capitalize } from "@cubby/schemas/values/text-case";
 import { z } from "zod";
 import { dateTime } from "../codec";
@@ -1002,8 +1008,7 @@ export const { definition, readSchemas } = defineEntityModel({
       },
     ],
     storage: [
-      { key: "id", specialized: "primary-key:SourceTransactionRecordId" },
-      { key: "shortcode", specialized: "shortcode" },
+      ...identityColumns("SourceTransactionRecordId"),
       "eventId",
       "factFingerprint",
       "batchId",
@@ -1044,9 +1049,7 @@ export const { definition, readSchemas } = defineEntityModel({
       { key: "reviewState", defaultValue: "ready" },
       { key: "version", defaultValue: 1 },
       "identityProof",
-      { key: "createdAt" },
-      { key: "updatedAt", specialized: "updated-at" },
-      { key: "deletedAt" },
+      ...lifecycleColumns,
       "retiredAt",
     ],
 
@@ -1259,10 +1262,6 @@ export const { definition, readSchemas } = defineEntityModel({
   },
   filters: {
     audit: true,
-    schema: {
-      module: "@cubby/schemas/source-transaction-record",
-      export: "sourceTransactionRecordFilterFields",
-    },
     descriptors: [
       {
         columnId: "withdrawnAt",
@@ -1444,15 +1443,9 @@ export const { definition, readSchemas } = defineEntityModel({
   },
   extensions: {
     ports: {
-      reports: {
-        module: "~/domains/transaction-import/server/repo/report-bindings",
-        export: "reportBindings",
-      },
-      repository: {
-        module:
-          "~/domains/transaction-import/server/repo/source-transaction-record",
-        export: "sourceTransactionRecordRepository",
-      },
+      reports: true,
+      repository:
+        "~/domains/transaction-import/server/repo/source-transaction-record",
     },
   },
 });

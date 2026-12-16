@@ -2,6 +2,8 @@ import { presenceOptions } from "./filter-helpers";
 import { fkEdge, unsupported } from "./edges";
 import { attachedImageInputs } from "./image-description-inputs";
 import {
+  identityColumns,
+  lifecycleColumns,
   entitySelect,
   optionalVal,
   readOnly,
@@ -443,18 +445,12 @@ const { definition, readSchemas } = defineEntityModel({
       ...recordBaseFields(deviceShortcode),
     ],
     storage: [
-      {
-        key: "id",
-        specialized: "primary-key:DeviceId",
-      },
-      { key: "shortcode", specialized: "shortcode" },
+      ...identityColumns("DeviceId"),
       "name",
       { key: "platform", specialized: "enum:platform" },
       "ledgerPartyId",
       "productId",
-      { key: "createdAt" },
-      { key: "updatedAt", specialized: "updated-at" },
-      "deletedAt",
+      ...lifecycleColumns,
     ],
 
     derived: {
@@ -599,10 +595,7 @@ const { definition, readSchemas } = defineEntityModel({
   },
   extensions: {
     ports: {
-      repository: {
-        module: "~/domains/device/server/repo/device",
-        export: "deviceRepository",
-      },
+      repository: "~/domains/device/server/repo/device",
     },
   },
 });

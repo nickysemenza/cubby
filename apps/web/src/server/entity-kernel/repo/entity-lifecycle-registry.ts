@@ -14,9 +14,7 @@ export interface EntityLifecycleRegistryEntry {
 
 /**
  * Runtime lifecycle policies come from the compiled kernel bindings; a
- * read-only entity's repository still declares the policy its own workflow
- * deletes under (cookbook). Entity literals remain authoritative for the
- * operation owner.
+ * read-only repository can still have a workflow-owned delete (cookbook).
  */
 export const ENTITY_LIFECYCLE_REGISTRY: EntityLifecycleRegistryEntry[] =
   generatedEntityKernelEntities.flatMap((entity) => {

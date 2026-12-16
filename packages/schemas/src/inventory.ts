@@ -12,8 +12,7 @@ import { withFieldEnvelopes } from "./field-envelope";
 import { rawReceivingInventoryStock } from "./inventory-raw-read";
 import { tradeSchema } from "./task-fields";
 import { z } from "zod";
-import { relatedFilterFieldsByEntity } from "./generated/related-view-filters.gen";
-import { auditDateFilterFields, plainDate } from "./base-entity";
+import { plainDate } from "./base-entity";
 import { mutationSideEffectsSchema } from "./mutation-side-effects";
 import { positiveAmount } from "./codec";
 import {
@@ -24,10 +23,7 @@ import {
 } from "./identifiers";
 import { duplicateUniqueProductSchema } from "./problems";
 import { inventoryPlacement as cycleSafeInventoryPlacement } from "./inventory-fields";
-import {
-  generatedInventoryItemFieldSchemas,
-  generatedInventoryItemFilterFields,
-} from "./generated/entity-field-schemas.inventory.gen";
+import { generatedInventoryItemFieldSchemas } from "./generated/entity-field-schemas.inventory.gen";
 import { inventoryOwnershipSelection } from "./inventory-ownership";
 
 export { positiveAmount } from "./codec";
@@ -50,13 +46,7 @@ export { positiveAmount } from "./codec";
 export type { InventoryPlacement } from "@cubby/schemas/values/category-theme";
 export const inventoryPlacement = cycleSafeInventoryPlacement;
 
-export const inventoryFilterFields = {
-  ...auditDateFilterFields,
-  ...relatedFilterFieldsByEntity.inventory,
-  ...generatedInventoryItemFilterFields,
-};
-
-export const inventoryFiltersSchema = z.object(inventoryFilterFields);
+export { inventoryFiltersSchema } from "@cubby/schemas/entities/inventory";
 
 /**
  * `"<product name> · <location name>"`, or just the product name when the

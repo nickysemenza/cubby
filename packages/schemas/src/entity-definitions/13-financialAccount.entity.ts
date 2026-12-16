@@ -5,6 +5,8 @@ import {
 } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import {
+  identityColumns,
+  lifecycleColumns,
   defaultVal,
   entitySelect,
   hiddenField,
@@ -494,11 +496,7 @@ const { definition, readSchemas } = defineEntityModel({
       displayItemsField("fundingPeriodItems", "Funding periods"),
     ],
     storage: [
-      {
-        key: "id",
-        specialized: "primary-key:FinancialAccountId",
-      },
-      { key: "shortcode", specialized: "shortcode" },
+      ...identityColumns("FinancialAccountId"),
       "name",
       {
         key: "identity",
@@ -561,9 +559,7 @@ const { definition, readSchemas } = defineEntityModel({
         defaultValue: false,
       },
       "notes",
-      { key: "createdAt" },
-      { key: "updatedAt", specialized: "updated-at" },
-      "deletedAt",
+      ...lifecycleColumns,
     ],
 
     rows: {
@@ -831,15 +827,8 @@ const { definition, readSchemas } = defineEntityModel({
   },
   extensions: {
     ports: {
-      reports: {
-        module: "~/domains/financial-account/server/repo/report-bindings",
-        export: "reportBindings",
-      },
-      repository: {
-        module: "~/domains/financial-account/server/repo/financial-account",
-        export: "financialAccountRepository",
-      },
-      search: "document",
+      reports: true,
+      repository: "~/domains/financial-account/server/repo/financial-account",
     },
   },
 });

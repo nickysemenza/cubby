@@ -2675,7 +2675,6 @@ export const deleteProducts = (
     );
     const removal = await deleteByPolicy(tx, {
       entity: "product",
-      policy: DECLARED_EDGE_DELETE_POLICIES.product,
       ids,
       actor,
       overrides: DECLARED_EDGE_DELETE_HOOKS.product.overrides,

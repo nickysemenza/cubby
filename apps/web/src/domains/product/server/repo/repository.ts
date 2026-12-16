@@ -22,8 +22,6 @@ import {
 import { productSchemaBindings } from "~/entity/generated/entity-schema-bindings.product.gen";
 import type { Database } from "~/server/db";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
-import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/generated/declared-edges.gen";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import {
   bindShortcodeResolver,
@@ -57,10 +55,6 @@ async function linkedProductIngredientIds(db: Database, shortcodes: string[]) {
 export const productRepository = defineRepository("product", {
   schemas: productSchemaBindings,
   updatePolicy: { recordFields: ["price", "fdc_id", "labelNutrition", "kind"] },
-  lifecycle: {
-    delete: DECLARED_EDGE_DELETE_POLICIES.product,
-    merge: DECLARED_EDGE_MERGE_POLICIES.product,
-  },
   scaffold: productScaffold,
   create: async (ctx, data) => {
     const { output: result, entityId } = await createProductWithSideEffects(

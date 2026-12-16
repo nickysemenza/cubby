@@ -1,5 +1,7 @@
 import { fkEdge } from "./edges";
 import {
+  identityColumns,
+  lifecycleColumns,
   defaultVal,
   entitySelect,
   hiddenField,
@@ -996,11 +998,7 @@ export const { definition, readSchemas } = defineEntityModel(
           key: "itemizationExpectation",
           specialized: "enum:itemizationExpectation",
         },
-        {
-          key: "id",
-          specialized: "primary-key:FinancialTransactionId",
-        },
-        { key: "shortcode", specialized: "shortcode" },
+        ...identityColumns("FinancialTransactionId"),
         "accountId",
         "ledgerTransferId",
         { key: "kind", specialized: "enum:kind" },
@@ -1017,9 +1015,7 @@ export const { definition, readSchemas } = defineEntityModel(
         "rawDescription",
         "sourceCategory",
         "notes",
-        { key: "createdAt" },
-        { key: "updatedAt", specialized: "updated-at" },
-        "deletedAt",
+        ...lifecycleColumns,
       ],
 
       rows: {
@@ -1666,16 +1662,9 @@ export const { definition, readSchemas } = defineEntityModel(
     },
     extensions: {
       ports: {
-        reports: {
-          module: "~/domains/financial-transaction/server/repo/report-bindings",
-          export: "reportBindings",
-        },
-        repository: {
-          module:
-            "~/domains/financial-transaction/server/repo/financial-transaction",
-          export: "financialTransactionRepository",
-        },
-        search: "document",
+        reports: true,
+        repository:
+          "~/domains/financial-transaction/server/repo/financial-transaction",
       },
     },
   },

@@ -6,6 +6,8 @@ import {
 import { fkEdge } from "./edges";
 import { borrowedImagesField } from "./image-fields";
 import {
+  identityColumns,
+  lifecycleColumns,
   aliasList,
   entitySelect,
   idField,
@@ -543,11 +545,7 @@ export const { definition, readSchemas } = defineEntityModel(
         { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
       ],
       storage: [
-        {
-          key: "id",
-          specialized: "primary-key:IngredientId",
-        },
-        { key: "shortcode", specialized: "shortcode" },
+        ...identityColumns("IngredientId"),
         "name",
         {
           key: "aliases",
@@ -577,9 +575,7 @@ export const { definition, readSchemas } = defineEntityModel(
           specialized: "enum:derivedPart",
           enum: { values: [...derivedPart.options] },
         },
-        { key: "createdAt" },
-        { key: "updatedAt", specialized: "updated-at" },
-        "deletedAt",
+        ...lifecycleColumns,
       ],
 
       derived: {
@@ -608,16 +604,7 @@ export const { definition, readSchemas } = defineEntityModel(
       intents: {
         fields: {
           capture: ["name", "aliases", "usuallyOnHand"],
-          full: [
-            "name",
-            "aliases",
-            "naKinds",
-            "usuallyOnHand",
-            "derivedFromIngredientId",
-            "yieldFactor",
-            "nutritionMode",
-            "derivedPart",
-          ],
+          full: "all-updates",
           identity: ["name", "aliases"],
         },
         create: ["capture", "full"],
@@ -966,15 +953,8 @@ export const { definition, readSchemas } = defineEntityModel(
         { kind: "semantic", label: "Similar meaning", weight: 1, limit: 8 },
       ],
       ports: {
-        reports: {
-          module: "~/domains/ingredient/server/repo/report-bindings",
-          export: "reportBindings",
-        },
-        repository: {
-          module: "~/domains/ingredient/server/repo/repository",
-          export: "ingredientRepository",
-        },
-        search: "document",
+        reports: true,
+        repository: "~/domains/ingredient/server/repo/repository",
       },
     },
   },

@@ -1,6 +1,12 @@
 import { relatedFilterTriplet } from "./filter-helpers";
 import { fkEdge } from "./edges";
-import { defaultVal, recordBaseFields, requiredVal } from "./field-policy";
+import {
+  identityColumns,
+  lifecycleColumns,
+  defaultVal,
+  recordBaseFields,
+  requiredVal,
+} from "./field-policy";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { selectControlOptions } from "./select-control-options.js";
 import { ledgerPartyShortcode } from "../identifier-fields.js";
@@ -1008,11 +1014,7 @@ const { definition, readSchemas } = defineEntityModel({
       ...recordBaseFields(ledgerPartyShortcode),
     ],
     storage: [
-      {
-        key: "id",
-        specialized: "primary-key:LedgerPartyId",
-      },
-      { key: "shortcode", specialized: "shortcode" },
+      ...identityColumns("LedgerPartyId"),
       "name",
       {
         key: "kind",
@@ -1023,9 +1025,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
       },
       "notes",
-      { key: "createdAt" },
-      { key: "updatedAt", specialized: "updated-at" },
-      "deletedAt",
+      ...lifecycleColumns,
     ],
 
     sort: {
@@ -1034,7 +1034,7 @@ const { definition, readSchemas } = defineEntityModel({
     },
     intents: {
       fields: {
-        full: ["name", "kind", "notes"],
+        full: "all-updates",
       },
       create: ["full"],
       update: ["full"],
@@ -1175,14 +1175,8 @@ const { definition, readSchemas } = defineEntityModel({
   },
   extensions: {
     ports: {
-      reports: {
-        module: "~/domains/ledger-party/server/repo/report-bindings",
-        export: "reportBindings",
-      },
-      repository: {
-        module: "~/domains/ledger-party/server/repo/ledger-party.repository",
-        export: "ledgerPartyRepository",
-      },
+      reports: true,
+      repository: "~/domains/ledger-party/server/repo/ledger-party.repository",
     },
   },
 });

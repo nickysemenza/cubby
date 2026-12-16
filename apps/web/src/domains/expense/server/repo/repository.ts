@@ -1,7 +1,6 @@
 import { recomputeRecipesForPriceAffectedProducts } from "~/domains/expense/server/repo/price-affected-recipes";
 import { expenseSchemaBindings } from "~/entity/generated/entity-schema-bindings.expense.gen";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 
 import {
   createExpense,
@@ -12,7 +11,6 @@ import { expenseScaffold } from "./lookup";
 
 export const expenseRepository = defineRepository("expense", {
   schemas: expenseSchemaBindings,
-  lifecycle: { delete: DECLARED_EDGE_DELETE_POLICIES.expense },
   scaffold: expenseScaffold,
   create: async (ctx, data) => {
     const result = await createExpense(

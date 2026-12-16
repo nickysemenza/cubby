@@ -39,7 +39,6 @@ import {
 } from "~/server/entity-kernel/repo/repository";
 import { createEntityReader } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import {
   type AuditChangeMap,
@@ -481,13 +480,9 @@ const refuseEffectiveMembers =
  * Returns the R2 keys of images the cascade reaped, for the caller to drop
  * after this commit — an object delete has no rollback.
  */
-export const deleteProjects = policyDelete(
-  "project",
-  DECLARED_EDGE_DELETE_POLICIES.project,
-  {
-    overrides: DECLARED_EDGE_DELETE_HOOKS.project.overrides,
-  },
-);
+export const deleteProjects = policyDelete("project", {
+  overrides: DECLARED_EDGE_DELETE_HOOKS.project.overrides,
+});
 
 export const refuseProjectTaskMembership = refuseEffectiveMembers(
   fetchLiveProjectTasks,

@@ -11,8 +11,6 @@ import {
   asActor,
   defineRepository,
 } from "~/server/entity-kernel/repo/repository";
-import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/generated/declared-edges.gen";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import {
@@ -26,10 +24,6 @@ import {
 
 export const vendorRepository = defineRepository("vendor", {
   schemas: vendorSchemaBindings,
-  lifecycle: {
-    delete: DECLARED_EDGE_DELETE_POLICIES.vendor,
-    merge: DECLARED_EDGE_MERGE_POLICIES.vendor,
-  },
   scaffold: vendorScaffold,
   create: asActor(createVendor),
   update: asActor(updateVendor),

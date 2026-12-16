@@ -74,7 +74,6 @@ import {
 } from "~/server/entity-kernel/repo/repository";
 import { createEntityCrud } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { hierarchyDescendantsSql } from "~/server/generic/list/repo/hierarchy";
@@ -789,7 +788,6 @@ export async function loadCategorySummaries(
 
 export const productCategoryRepository = defineRepository("productCategory", {
   schemas: productCategorySchemaBindings,
-  lifecycle: { delete: DECLARED_EDGE_DELETE_POLICIES.productCategory },
   scaffold: productCategoryScaffold,
   create: asActor(createProductCategory),
   update: asActor(updateProductCategory),

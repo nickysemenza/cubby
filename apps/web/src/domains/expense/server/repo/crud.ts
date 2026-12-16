@@ -85,7 +85,6 @@ import {
   type MutationReceipt,
 } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import {
   computeChanges,
   logAuditEntries,
@@ -1213,7 +1212,6 @@ const removeExpensesWithPurchaseEffects = async (
     // transaction; the purchase and pricing effects around it are expense's.
     const { deleted } = await deleteByPolicy(tx, {
       entity: "expense",
-      policy: DECLARED_EDGE_DELETE_POLICIES.expense,
       ids,
       actor,
     });

@@ -1,6 +1,8 @@
 import { booleanOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import {
+  identityColumns,
+  lifecycleColumns,
   aliasList,
   defaultVal,
   entitySelect,
@@ -497,8 +499,7 @@ const { definition, readSchemas } = defineEntityModel({
     ],
     storage: [
       "emoji",
-      { key: "id", specialized: "primary-key:SpendingCategoryId" },
-      { key: "shortcode", specialized: "shortcode" },
+      ...identityColumns("SpendingCategoryId"),
       "name",
       { key: "aliases", defaultValue: "'{}'::text[]" },
       "parentId",
@@ -513,9 +514,7 @@ const { definition, readSchemas } = defineEntityModel({
         defaultValue: "unknown",
       },
       "stockTracked",
-      "createdAt",
-      { key: "updatedAt", specialized: "updated-at" },
-      "deletedAt",
+      ...lifecycleColumns,
     ],
 
     sort: { fields: ["name", "updatedAt"] },
@@ -527,15 +526,7 @@ const { definition, readSchemas } = defineEntityModel({
           "itemizationExpectation",
           "productExpectation",
         ],
-        full: [
-          "emoji",
-          "name",
-          "aliases",
-          "parentId",
-          "itemizationExpectation",
-          "productExpectation",
-          "stockTracked",
-        ],
+        full: "all-updates",
       },
       create: ["capture", "full"],
       update: ["full"],
@@ -627,10 +618,7 @@ const { definition, readSchemas } = defineEntityModel({
   },
   extensions: {
     ports: {
-      repository: {
-        module: "~/domains/spending-category/server/repo/spending-category",
-        export: "spendingCategoryRepository",
-      },
+      repository: "~/domains/spending-category/server/repo/spending-category",
     },
   },
 });

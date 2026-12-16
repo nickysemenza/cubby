@@ -1,6 +1,8 @@
 import { presenceOptions, relatedFilterTriplet } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import {
+  identityColumns,
+  lifecycleColumns,
   defaultVal,
   entitySelect,
   hiddenField,
@@ -1104,11 +1106,7 @@ Rules:
     ],
     storage: [
       "emoji",
-      {
-        key: "id",
-        specialized: "primary-key:ProjectId",
-      },
-      { key: "shortcode", specialized: "shortcode" },
+      ...identityColumns("ProjectId"),
       "name",
       {
         key: "status",
@@ -1145,9 +1143,7 @@ Rules:
       "endDate",
       "notes",
       "portfolioUrl",
-      { key: "createdAt" },
-      { key: "updatedAt", specialized: "updated-at" },
-      "deletedAt",
+      ...lifecycleColumns,
     ],
 
     rows: {
@@ -1909,15 +1905,8 @@ Rules:
       { kind: "semantic", label: "Similar meaning", weight: 1, limit: 8 },
     ],
     ports: {
-      reports: {
-        module: "~/domains/project/server/repo/report-bindings",
-        export: "reportBindings",
-      },
-      repository: {
-        module: "~/domains/project/server/repo/repository",
-        export: "projectRepository",
-      },
-      search: "document",
+      reports: true,
+      repository: "~/domains/project/server/repo/repository",
     },
   },
 });

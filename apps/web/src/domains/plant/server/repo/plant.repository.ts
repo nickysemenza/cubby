@@ -6,10 +6,6 @@ import {
   asActor,
   defineRepository,
 } from "~/server/entity-kernel/repo/repository";
-import {
-  DECLARED_EDGE_DELETE_POLICIES,
-  DECLARED_EDGE_MERGE_POLICIES,
-} from "~/server/generated/declared-edges.gen";
 
 import {
   createPlant,
@@ -34,10 +30,6 @@ const plantMergeSummary = z.object({
 export const plantRepository = defineRepository("plant", {
   schemas: plantSchemaBindings,
   updatePolicy: { recordFields: [] },
-  lifecycle: {
-    delete: DECLARED_EDGE_DELETE_POLICIES.plant,
-    merge: DECLARED_EDGE_MERGE_POLICIES.plant,
-  },
   scaffold: plantScaffold,
   create: asActor(createPlant),
   update: asActor(updatePlant),

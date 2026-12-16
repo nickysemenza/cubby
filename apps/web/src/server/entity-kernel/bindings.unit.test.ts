@@ -3,6 +3,10 @@ import { describe, expect, it } from "vite-plus/test";
 import { mock } from "~/lib/test/mock-schema";
 import { loadEntityReadBinding } from "~/server/entity-kernel/read-binding";
 import {
+  DECLARED_EDGE_DELETE_POLICIES,
+  DECLARED_EDGE_MERGE_POLICIES,
+} from "~/server/generated/declared-edges.gen";
+import {
   ENTITY_SCHEMA_BINDINGS,
   ENTITY_REPOSITORY_READ_SCHEMAS,
 } from "~/server/generated/entity-bindings.gen";
@@ -34,6 +38,20 @@ describe("entity kernel bindings", () => {
       },
     );
     expect(failures).toEqual([]);
+  });
+
+  it("preserves workflow deletes without enabling operations on immutable records", () => {
+    expect(ENTITY_KERNEL_BINDINGS.cookbook.lifecycle.delete).toBe(
+      DECLARED_EDGE_DELETE_POLICIES.cookbook,
+    );
+    expect(ENTITY_KERNEL_BINDINGS.cookbook.repository.delete).toBeUndefined();
+    expect(ENTITY_KERNEL_BINDINGS.email.lifecycle).toEqual({ delete: {} });
+    expect(
+      ENTITY_KERNEL_BINDINGS.deviceInstall.lifecycle.merge,
+    ).toBeUndefined();
+    expect(ENTITY_KERNEL_BINDINGS.plant.lifecycle.merge).toBe(
+      DECLARED_EDGE_MERGE_POLICIES.plant,
+    );
   });
 
   it("keeps merge capability and incoming-edge policy inseparable", () => {

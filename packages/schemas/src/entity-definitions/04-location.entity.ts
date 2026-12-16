@@ -2,6 +2,8 @@ import { presenceOptions, relatedFilterTriplet } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { galleryImagesField, galleryWriteFields } from "./image-fields";
 import {
+  identityColumns,
+  lifecycleColumns,
   aliasList,
   entitySelect,
   optionalVal,
@@ -656,11 +658,7 @@ Rules:
         { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
       ],
       storage: [
-        {
-          key: "id",
-          specialized: "primary-key:LocationId",
-        },
-        { key: "shortcode", specialized: "shortcode" },
+        ...identityColumns("LocationId"),
         "name",
         {
           key: "aliases",
@@ -672,9 +670,7 @@ Rules:
           defaultValue: "'{}'::text[]",
           specialized: "text-array",
         },
-        { key: "createdAt" },
-        { key: "updatedAt", specialized: "updated-at" },
-        "deletedAt",
+        ...lifecycleColumns,
         "lastBulkInventory",
         "parentId",
         "productId",
@@ -1259,15 +1255,8 @@ Rules:
         { kind: "semantic", label: "Similar meaning", weight: 1, limit: 8 },
       ],
       ports: {
-        reports: {
-          module: "~/domains/location/server/repo/report-bindings",
-          export: "reportBindings",
-        },
-        repository: {
-          module: "~/domains/location/server/repo/repository",
-          export: "locationRepository",
-        },
-        search: "document",
+        reports: true,
+        repository: "~/domains/location/server/repo/repository",
       },
     },
   },

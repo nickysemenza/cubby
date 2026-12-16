@@ -88,7 +88,6 @@ import {
   isUniqueViolation,
   runWithConflictRecovery,
 } from "~/server/errors/db-errors";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
@@ -759,7 +758,6 @@ export const deleteCookbook = async (
 
   const { detachedImageKeys } = await deleteByPolicy(db, {
     entity: "cookbook",
-    policy: DECLARED_EDGE_DELETE_POLICIES.cookbook,
     ids: [id],
     actor,
     overrides: (

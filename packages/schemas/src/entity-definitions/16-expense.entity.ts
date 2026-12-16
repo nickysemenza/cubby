@@ -1,6 +1,8 @@
 import { fkEdge } from "./edges";
 import { borrowedImagesField } from "./image-fields";
 import {
+  identityColumns,
+  lifecycleColumns,
   defaultVal,
   entitySelect,
   hiddenField,
@@ -913,11 +915,7 @@ Rules:
         specialized: "enum:economicRole",
         defaultValue: "vendor",
       },
-      {
-        key: "id",
-        specialized: "primary-key:ExpenseId",
-      },
-      { key: "shortcode", specialized: "shortcode" },
+      ...identityColumns("ExpenseId"),
       "name",
       { key: "cost", specialized: "minor-unit-money" },
       "sourceCurrency",
@@ -942,9 +940,7 @@ Rules:
       "productId",
       { key: "productQuantity", specialized: "double-precision" },
       "purchaseId",
-      { key: "createdAt" },
-      { key: "updatedAt", specialized: "updated-at" },
-      "deletedAt",
+      ...lifecycleColumns,
     ],
 
     stored: {
@@ -1634,15 +1630,8 @@ Rules:
   },
   extensions: {
     ports: {
-      reports: {
-        module: "~/domains/expense/server/repo/report-bindings",
-        export: "reportBindings",
-      },
-      repository: {
-        module: "~/domains/expense/server/repo/repository",
-        export: "expenseRepository",
-      },
-      search: "document",
+      reports: true,
+      repository: "~/domains/expense/server/repo/repository",
     },
   },
 });

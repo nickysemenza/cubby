@@ -1,7 +1,5 @@
 import { z } from "zod";
 
-export type UnionOf<T extends readonly unknown[]> = T[number];
-
 type LiteralObjectShape<Spec extends Readonly<Record<string, string>>> = {
   [K in keyof Spec]: z.ZodLiteral<Spec[K]>;
 };

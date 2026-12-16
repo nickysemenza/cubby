@@ -1,7 +1,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { ledgerSourceClaimInput } from "@cubby/schemas/ledger-transfer";
+import { ledgerSourceClaimInput } from "@cubby/schemas/ledger-transfer-fields";
 import { importWriterInput } from "@cubby/schemas/purchase-import";
 import { importSourceKind } from "@cubby/schemas/purchase-import";
 import { nullableMinorToMoney } from "@cubby/schemas/values/money";

@@ -64,7 +64,7 @@ import {
 } from "./identifiers";
 import { mealFilterFields } from "./meal";
 import { plantingFilterFields } from "./planting";
-import { shipmentFilterFields } from "./shipment";
+import { shipmentFilterFields } from "@cubby/schemas/entity-contracts/shipment";
 import { mealKindSchema, mealTypeSchema } from "./meal-classification";
 import { measureEstimate } from "./nutrition";
 import { plantingOut } from "@cubby/schemas/entities/planting";
