@@ -82,10 +82,24 @@ const composeFinancialSettlementSection = (
         value: { type: "money", amount: settlement.postedTotal },
       },
       {
-        label: "Projected",
+        label: "Linked bank total",
         value: { type: "money", amount: settlement.projectedTotal },
       },
-      ...(settlement.delta == null
+      ...(settlement.expectedRemainder === 0
+        ? []
+        : [
+            {
+              label: "Expected remainder",
+              value:
+                settlement.expectedRemainder == null
+                  ? { type: "text" as const, text: "Pricing incomplete" }
+                  : {
+                      type: "money" as const,
+                      amount: settlement.expectedRemainder,
+                    },
+            },
+          ]),
+      ...(settlement.status !== "mismatch" || settlement.delta == null
         ? []
         : [
             {

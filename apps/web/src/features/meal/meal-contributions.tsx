@@ -536,6 +536,7 @@ export function MeasureFigures({
   const [open, setOpen] = useState<MealMeasure | null>(null);
   const rows = measureRows(totals, measures, foods);
   const notes = mealMeasureNotes(rows, rough);
+  if (totals.stale) notes.unshift("Stale · linked food totals may change");
   const selected = foods.length > 0 ? open : null;
   return (
     <div className="min-w-0">

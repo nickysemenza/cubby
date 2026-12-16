@@ -172,7 +172,7 @@ describe("meal nutrition intake unification", () => {
             recipeId: recipeCode,
             name: "Stir fry",
             recipeTotals: toStoredTotals(batchTotals(1000, 80)),
-            totalsComputedAt: new Date("2026-08-14T00:00:00Z"),
+            totalsComputedAt: null,
             recipeYield: null,
             recipeServings: 2,
             scale: 1,
@@ -298,6 +298,8 @@ describe("meal nutrition intake unification", () => {
     expect(out.people).toHaveLength(1);
 
     const person = out.people[0]!;
+    expect(person.totals.stale).toBeUndefined();
+    expect(person.projectedTotals.stale).toBe(true);
     // Actual = Oatmeal (300) + elapsed lunch stir fry (500) = 800 kcal; 12 + 40 = 52 g protein
     expect(person.totals.nutrition.kcal).toMatchObject({
       status: "complete",

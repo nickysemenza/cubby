@@ -127,7 +127,11 @@ type IntakeEvidence = {
 };
 
 function intakeEvidence(
-  entries: readonly { estimate: MeasureEstimate; rough: boolean }[],
+  entries: readonly {
+    estimate: MeasureEstimate;
+    rough: boolean;
+    stale?: boolean;
+  }[],
 ): IntakeEvidence {
   let supportedLower: number | null = entries.length === 0 ? 0 : null;
   let incompleteAlternatives = false;
@@ -138,11 +142,17 @@ function intakeEvidence(
     const incomplete = hasMissingAlternatives(estimate);
     incompleteAlternatives ||= incomplete;
     rough ||= entry.rough;
-    if (hasKnownEstimate(estimate) && !entry.rough && !incomplete) {
+    if (
+      hasKnownEstimate(estimate) &&
+      !entry.rough &&
+      !entry.stale &&
+      !incomplete
+    ) {
       supportedLower = (supportedLower ?? 0) + estimate.lower;
     }
     fullySupported &&=
       !entry.rough &&
+      !entry.stale &&
       !incomplete &&
       (estimate.status === "complete" ||
         (estimate.status === "unavailable" &&
@@ -205,6 +215,7 @@ export function computeDiaryPersonBudget(
         foods.map((food) => ({
           estimate: food.totals.nutrition[key],
           rough: food.isEstimate,
+          stale: food.totals.stale,
         })),
       );
     const actualEvidence = evidenceFor(actualFoods);

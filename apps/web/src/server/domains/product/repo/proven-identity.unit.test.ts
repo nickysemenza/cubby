@@ -309,6 +309,25 @@ describe("evaluateProvenIdentityMatch", () => {
     ).toMatchObject({ proven: true, basis: "exact_variant_id" });
   });
 
+  it("abstains on conflicting verified barcodes even with a shared ASIN", () => {
+    const asins = ["B0ABCDEFGH"];
+    expect(
+      evaluateProvenIdentityMatch(
+        { name: "Foxtail Oat Mix", asins, gtins: [GTIN] },
+        { name: "Foxtail Oat Mix", asins, gtins: ["012345678905"] },
+      ),
+    ).toMatchObject({ proven: false, conflicts: ["GTIN"] });
+  });
+
+  it("abstains on different serving counts with the same structured identity", () => {
+    expect(
+      evaluateProvenIdentityMatch(
+        jacket({ name: "Foxtail Oat Mix 8 servings" }),
+        jacket({ name: "Foxtail Oat Mix 16 servings" }),
+      ),
+    ).toMatchObject({ proven: false, conflicts: ["net quantity"] });
+  });
+
   it("requires name corroboration for a shared issuer SKU", () => {
     const sku = [{ source: "wide-retail", externalId: "WR-778" }];
     expect(

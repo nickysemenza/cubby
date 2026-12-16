@@ -641,6 +641,9 @@ private struct DiaryFoodRowView: View {
         let amount = food.amountDescription
         return WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
             if let totals = food.totals {
+                if totals.stale == true {
+                    StatusPill(text: "Stale nutrition", tone: .warning)
+                }
                 let rollup = rollup(totals)
                 DiaryMacroFacts(rollup: rollup)
                 if DiaryNutrient.allCases.dropLast().contains(where: {

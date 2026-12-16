@@ -56,7 +56,7 @@ export const purchasePresentation = defineEntityPresentation({
       {
         kind: "fields",
         id: "settled",
-        title: "Settled",
+        title: "Settlement",
         fields: ["financialReconciliationLabel"],
       },
       {

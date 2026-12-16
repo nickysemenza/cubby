@@ -39,7 +39,7 @@ const fixtureUsda = () => {
         }),
   );
 };
-const fixtureComputes: DerivedComputes = {
+export const fixtureComputes: DerivedComputes = {
   ...derivedComputes,
   "product.food": (db, ids) =>
     productFoodCompute({

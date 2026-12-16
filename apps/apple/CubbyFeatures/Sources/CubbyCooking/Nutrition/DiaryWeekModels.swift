@@ -56,6 +56,8 @@ struct DiaryWeekDaySummary: Identifiable, Hashable, Sendable {
 
 /// A `meal.saveFoods` entry before its meal is known, with an editable amount.
 struct DiaryLogDraft: Identifiable, Hashable, Sendable {
+    typealias Assignment = (personID: String, amount: (value: Double, unit: String)?, scale: Double)
+
     enum Source: Hashable, Sendable {
         case product(id: String)
         case ingredient(id: String)
@@ -107,13 +109,16 @@ struct DiaryLogDraft: Identifiable, Hashable, Sendable {
     }
 
     /// A serving for the chosen meal. Manual nutrients scale with an edited amount.
-    func entry(originalAmount: DiaryAmount? = nil) -> JSONValue {
+    func entry(
+        originalAmount: DiaryAmount? = nil, manualScale: Double = 1, editingID: String? = nil
+    ) -> JSONValue {
         var body: [String: JSONValue] = [
             "amount": .null,
             "ledgerPartyId": .string(personID),
             "sourceKind": .string(sourceKind),
             "isEstimate": .bool(isEstimate),
         ]
+        if let editingID { body["id"] = .string(editingID) }
         switch source {
         case .product(let id):
             body["productId"] = .string(id)
@@ -121,12 +126,11 @@ struct DiaryLogDraft: Identifiable, Hashable, Sendable {
             body["ingredientId"] = .string(id)
         case .manual(let nutrients):
             if let fdcID {
-                body["sourceKind"] = .string("usda")
                 body["fdcId"] = .number(Double(fdcID))
                 break
             }
             body["name"] = .string(name)
-            let factor = Self.scale(from: originalAmount, to: amount)
+            let factor = Self.scale(from: originalAmount, to: amount) ?? manualScale
             var scaled: [String: JSONValue] = [:]
             for (key, value) in nutrients {
                 scaled[key] = .number((max(0, value * factor) * 10).rounded() / 10)
@@ -141,13 +145,29 @@ struct DiaryLogDraft: Identifiable, Hashable, Sendable {
         switch source {
         case .product: "product"
         case .ingredient: "ingredient"
-        case .manual: "manual"
+        case .manual: fdcID == nil ? "manual" : "usda"
         }
     }
 
-    private static func scale(from original: DiaryAmount?, to edited: DiaryAmount?) -> Double {
-        guard let original, let edited, original.unit == edited.unit, original.value > 0 else { return 1 }
+    private static func scale(from original: DiaryAmount?, to edited: DiaryAmount?) -> Double? {
+        guard let original, let edited, original.unit == edited.unit, original.value > 0 else { return nil }
         return edited.value / original.value
+    }
+
+    func entries(for assignments: [Assignment], editingID: String? = nil) throws -> [JSONValue] {
+        try assignments.map { assignment in
+            var portion = self
+            portion.personID = assignment.personID
+            portion.amount = assignment.amount.map { DiaryAmount(value: $0.value, unit: $0.unit) }
+            guard portion.isComplete else { throw IncompletePortion() }
+            return portion.entry(
+                originalAmount: amount, manualScale: assignment.scale,
+                editingID: assignments.count == 1 ? editingID : nil)
+        }
+    }
+
+    private struct IncompletePortion: LocalizedError {
+        var errorDescription: String? { "Enter a valid portion for this food." }
     }
 
     /// The draft that re-logs a diary food as it was, or `nil` for recipe portions.
@@ -168,7 +188,7 @@ struct DiaryLogDraft: Identifiable, Hashable, Sendable {
             self.init(
                 id: food.diaryKey(personID: personID), name: m.name, source: .manual(nutrients: m.nutrients),
                 personID: personID, amount: amount, isEstimate: m.isEstimate,
-                fdcID: (m.nutritionProvenance.valueIfPresent ?? nil)?.usda?.fdcId)
+                fdcID: (m.nutritionProvenance.valueIfPresent ?? nil)?.usda?.fdcId ?? m.usda?.food.fdcId)
         case .recipe, .unrecognized:
             return nil
         }

@@ -36,9 +36,12 @@ describe("financial transaction evidence SQL size", () => {
   });
 
   it("projects accepted orders once per evidence probe", () => {
-    expect(occurrences(read, '"SourceOrderObservation"')).toBeLessThanOrEqual(
-      9,
-    );
+    // A separate primary-key lookup validates the retained shipment proof.
+    const proof = '"SourceOrderObservation" proof_source';
+    expect(occurrences(read, proof)).toBe(1);
+    expect(
+      occurrences(read.replace(proof, ""), '"SourceOrderObservation"'),
+    ).toBeLessThanOrEqual(9);
     expect(occurrences(read, '"Decision"')).toBeLessThanOrEqual(6);
     expect(occurrences(read, '"Entity"')).toBeLessThanOrEqual(9);
   });

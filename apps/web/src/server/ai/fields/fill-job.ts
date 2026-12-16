@@ -61,6 +61,7 @@ import {
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { answer } from "~/server/db/tables/field-provenance";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
+import { fieldWriteRevision } from "~/server/generic/audit-log/repo/field-write";
 import { publishBrandResearchCollision } from "~/server/generic/data-quality/repo/exceptions";
 import { formatQueryEmbeddingText } from "~/server/generic/embedding/repo/semantic/hash";
 import {
@@ -68,7 +69,7 @@ import {
   queryEmbeddingSpec,
   semanticEmbeddingsConfigured,
 } from "~/server/generic/embedding/service/semantic/embeddings";
-import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
+import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 import {
   locationDescriptionInput,
@@ -77,8 +78,9 @@ import {
 } from "./analysis";
 import type { FieldAskInput } from "./field-question";
 import {
-  FIELD_RESEARCH_FEATURE,
   fieldAnswer,
+  fieldAnswerHash,
+  fieldResearchHash,
   type FieldAnswer,
 } from "./repo/field-answer";
 import { loadInheritedFields } from "./repo/inherited-fields";
@@ -96,7 +98,7 @@ import {
 } from "./repo/precedents";
 
 /** The rules a job write is stamped with; the `fields` reconciler's last version. */
-const FIELD_FILL_VERSION = 7;
+const FIELD_FILL_VERSION = 8;
 
 const ASSIGNMENT = sqlEnumConstant(decisionChannel, "assignment");
 const VETO = sqlEnumConstant(decisionChannel, "veto");
@@ -303,12 +305,6 @@ async function readQueryEmbedding(
   return vector ?? null;
 }
 
-const answerHash = (feature: string, promptVersion: string, input: unknown) =>
-  sha256CanonicalJson(jsonSnapshot.parse({ feature, promptVersion, input }));
-
-/** The research Answer's prompt version (ADR 0031). */
-export const FIELD_RESEARCH_PROMPT_VERSION = "1";
-
 async function storedAnswer(db: Database, inputHash: string) {
   const [row] = await repositoryQueries(db)
     .select({ output: answer.output })
@@ -316,25 +312,6 @@ async function storedAnswer(db: Database, inputHash: string) {
     .where(eq(answer.inputHash, inputHash));
   return row?.output;
 }
-
-/**
- * The research question's `Answer` key: the field's basis without the field
- * itself (`research-record.ts`), so research that changes the basis retires it.
- */
-export const fieldResearchHash = (input: {
-  entity: string;
-  field: string;
-  recordId: string;
-  row: Record<string, unknown>;
-}) =>
-  answerHash(FIELD_RESEARCH_FEATURE, FIELD_RESEARCH_PROMPT_VERSION, {
-    entity: input.entity,
-    field: input.field,
-    recordId: input.recordId,
-    row: Object.fromEntries(
-      Object.entries(input.row).filter(([key]) => key !== input.field),
-    ),
-  });
 
 /** The field question's Answer: the stored one for this input, or a new one. */
 async function fieldQuestionAnswer(
@@ -347,10 +324,10 @@ async function fieldQuestionAnswer(
   | { kind: "skipped"; reason: string }
 > {
   const feature = FIELD_SUGGESTION_FEATURE;
-  const inputHash = await answerHash(
+  const inputHash = await fieldAnswerHash(
     feature.feature,
     feature.promptVersion,
-    input,
+    input.entity === "product" ? { ...input, basisVersion: 1 } : input,
   );
   const stored = fieldAnswer.safeParse(await storedAnswer(db, inputHash));
   if (stored.success)
@@ -375,7 +352,7 @@ async function fieldQuestionAnswer(
         feature: feature.feature,
         producer: "model",
         promptVersion: feature.promptVersion,
-        output,
+        output: { ...output, basisHash: researchHash },
         runId,
         field: input.field,
         recordKey: recordScopeKey(input.entity, input.recordId),
@@ -407,7 +384,7 @@ async function fieldQuestionAnswer(
       feature: feature.feature,
       producer: "model",
       promptVersion: feature.promptVersion,
-      output,
+      output: { ...output, basisHash: researchHash },
       model: produced.value.model ?? null,
       tier: produced.value.tier ?? null,
       costMicros: produced.costMicros,
@@ -505,6 +482,17 @@ async function writeFieldValue(
       version: FIELD_FILL_VERSION,
       inputs: [{ kind: "answer", inputHash }],
     };
+    const revision = await fieldWriteRevision(
+      tx,
+      plan.entity,
+      recordId,
+      field.key,
+    );
+    if (revision !== null)
+      provenance.inputs.push({
+        kind: "field_write_revision",
+        revision: String(BigInt(revision) + 1n),
+      });
     // SAFETY: the plan lists only columns of this table.
     await repositoryQueries(tx)
       .update(plan.table)
@@ -760,7 +748,7 @@ export async function runRecordAnalysisJob(
   const question = await analysisQuestion(db, { ...input, recordId });
   if (!question) return { inputHash: null, produced: false };
   const { feature } = question;
-  const inputHash = await answerHash(
+  const inputHash = await fieldAnswerHash(
     feature.feature,
     feature.promptVersion,
     question.input,

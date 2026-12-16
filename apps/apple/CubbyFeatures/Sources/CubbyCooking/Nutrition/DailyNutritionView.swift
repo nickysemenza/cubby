@@ -407,33 +407,14 @@ package struct DailyNutritionView: View {
     private func duplicateFoodForOtherPerson(_ food: MealNutritionFood, from personID: String) async {
         guard let diary,
             let other = diary.people.first(where: { $0.id != personID }),
-            let mealID = food.meal?.id
+            let meal = food.meal,
+            let draft = DiaryLogDraft(food: food, personID: other.id)
         else { return }
-        let slot = food.meal.map(DiaryMealSlot.from(meal:)) ?? defaultSlot
-        let amount = food.amount.map { ($0.value, $0.unit) }
+        let amount = draft.amount.map { (value: $0.value, unit: $0.unit) }
         do {
-            switch food {
-            case .product(let p):
-                try await diary.saveFoodEntries(
-                    slot: slot, existingMealID: mealID, sourceKind: "product",
-                    productID: p.productId.rawValue,
-                    assignments: [(other.id, amount ?? (1, "serving"), 1.0)],
-                    isEstimate: p.isEstimate)
-            case .ingredient(let i):
-                try await diary.saveFoodEntries(
-                    slot: slot, existingMealID: mealID, sourceKind: "ingredient",
-                    ingredientID: i.ingredientId,
-                    assignments: [(other.id, amount ?? (1, "serving"), 1.0)],
-                    isEstimate: i.isEstimate)
-            case .manual(let m):
-                try await diary.saveFoodEntries(
-                    slot: slot, existingMealID: mealID, sourceKind: "manual",
-                    manualName: m.name, manualNutrients: m.nutrients,
-                    assignments: [(other.id, amount, 1.0)],
-                    isEstimate: m.isEstimate)
-            case .recipe, .unrecognized:
-                return
-            }
+            try await diary.saveFoodDraft(
+                draft, slot: .from(meal: meal), existingMealID: meal.id,
+                assignments: [(other.id, amount, 1)])
             actionError = nil
         } catch {
             actionError = error.userMessage

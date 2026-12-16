@@ -49,7 +49,7 @@ export const fieldAuthorityContract = defineContract(
         doc: "Keep Cubby's value, clear a wrong one, or let Cubby decide a field.",
       },
       description:
-        "Keep a value Cubby set (it becomes yours), clear a wrong value Cubby set so it can try again, or release your value so Cubby may decide this field.",
+        "Keep a value Cubby set, undo an audited Cubby change and veto its value, or release your value so Cubby may decide this field.",
       input: fieldAuthorityActionInput,
       output: fieldAuthorityActionOut,
       invalidates: FIELD_WRITE_INVALIDATES,
@@ -62,7 +62,7 @@ export const fieldAuthorityContract = defineContract(
     }),
     research: mutation({
       description:
-        "A Member session records its researched value for a field Cubby fills, with the sources it read and its sourced finding as notes, appended in the same write. Refused when the field's research basis changed since it was read, or when another record's value decides the field. Cubby applies it under the same rule as its own answers (saved on its own at confidence 0.85 or above, otherwise left for review in the record's machinery); it is never a member's decision, so a person's value or veto still wins. Gives up Cubby's own queued or unknown Asks for the same question.",
+        "A Member session records its researched value for a field Cubby fills, with the sources it read and its sourced finding as notes, appended in the same write. Refused when the field's research basis changed since it was read, or when another record's value decides the field. The field's policy governs review and automatic application. A person's value or veto still wins. Gives up Cubby's own queued or unknown Asks for the same question.",
       input: fieldResearchInput,
       output: fieldResearchOut,
       invalidates: FIELD_WRITE_INVALIDATES,

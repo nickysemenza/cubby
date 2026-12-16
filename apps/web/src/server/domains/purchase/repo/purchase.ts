@@ -260,6 +260,8 @@ import {
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { sha256CanonicalJson } from "~/server/lib/canonical-json";
 
+import { pendingShipmentEvidence } from "./pending-shipment";
+
 /** Actual spend is always `SUM(Expense.cost)`, never `statedTotal`. */
 const purchaseExpenses = () =>
   related(expense, (e) => eq(e.purchaseId, outer(purchase.id)));
@@ -563,6 +565,7 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
       };
       const financials = bind.ids(async (page) => ({
         aggregates: await aggregates.load(page),
+        pending: await pendingShipmentEvidence(page.db, purchaseIds(page.ids)),
         financial: await loadPurchaseFinancialAggregates(
           page.db,
           purchaseIds(page.ids),
@@ -762,6 +765,15 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
               ),
               ...financial,
             });
+            const pending = loaded.pending.get(row.id);
+            if (
+              pending &&
+              financialReconciliation.expectedRemainder != null &&
+              pending <= financialReconciliation.expectedRemainder &&
+              !financial.outstandingTransactionCount &&
+              financialReconciliation.status !== "mismatch"
+            )
+              financialReconciliation.pendingShipmentAmount = pending;
             return {
               reconciliation,
               financialReconciliation,

@@ -69,7 +69,7 @@ describe("meal measurements", () => {
         "macro",
         "g",
       ).text,
-    ).toBe("Stale · recalculating");
+    ).toBe("Stale");
     expect(
       mealEstimateText(
         { status: "unavailable", reason: "no_data" },

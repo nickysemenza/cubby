@@ -59,6 +59,7 @@ function Macros({
     estimate: mealMeasureEstimate(totals, measure),
   }));
   const notes = mealMeasureNotes(rows, estimated);
+  if (totals.stale) notes.unshift("Stale · linked food totals may change");
   return (
     <>
       <dl className="m-0 grid grid-cols-[repeat(auto-fit,minmax(5.5rem,1fr))] gap-x-4 gap-y-1">

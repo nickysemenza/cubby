@@ -50,13 +50,14 @@ const canonicalAllocations = (
     amount: number;
     confirmsMerchant?: boolean;
   }[],
+  includeConfirmation = true,
 ) =>
   JSON.stringify(
     rows
       .map((row) => [
         row.purchaseId,
         cents(row.amount),
-        row.confirmsMerchant ?? true,
+        includeConfirmation ? (row.confirmsMerchant ?? true) : null,
       ])
       .sort((left, right) => String(left[0]).localeCompare(String(right[0]))),
   );
@@ -139,10 +140,16 @@ export async function applyFinancialSettlementAllocation(
             },
             actor,
           );
-      return {
-        transactionId: input.transactionId,
-        allocations: input.allocations,
-      };
+      const allocations = await readCurrent();
+      if (
+        canonicalAllocations(allocations, false) !==
+        canonicalAllocations(input.allocations, false)
+      )
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "The saved settlement allocations differ from the reviewed correction.",
+        );
+      return { transactionId: input.transactionId, allocations };
     }),
   );
 }

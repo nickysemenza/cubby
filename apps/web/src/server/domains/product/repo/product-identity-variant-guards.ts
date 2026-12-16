@@ -126,6 +126,8 @@ const CONTAINER_COUNT_NOUNS: Readonly<Record<string, string>> = {
   tubes: "tube",
   pair: "pair",
   pairs: "pair",
+  serving: "serving",
+  servings: "serving",
 };
 
 const CONTAINER_NOUN_PATTERN = Object.keys(CONTAINER_COUNT_NOUNS)

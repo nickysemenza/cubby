@@ -19,9 +19,14 @@ const base: FinancialReconciliationInput = {
 describe("calculateFinancialReconciliation", () => {
   it.each([
     {
-      name: "unknown without settlement evidence",
-      input: { ...base, transactionCount: 0 },
-      status: "unknown",
+      name: "pending with priced spend and no linked bank rows",
+      input: {
+        ...base,
+        transactionCount: 0,
+        postedTotal: 0,
+        projectedTotal: 0,
+      },
+      status: "pending",
       delta: null,
     },
     {
@@ -113,5 +118,88 @@ describe("calculateFinancialReconciliation", () => {
     if (delta === null) expect(result.delta).toBeNull();
     // oxlint-disable-next-line vitest/no-conditional-expect -- The data-dependent branch determines whether this optional case is applicable.
     else expect(result.delta).toBeCloseTo(delta);
+  });
+});
+
+describe("expected settlement remainder", () => {
+  const receipt = {
+    ...base,
+    settleableExpenseTotal: 60,
+    postedTotal: 40,
+    verifiedPostedTotal: 40,
+    projectedTotal: 40,
+    partialProofTotal: 60,
+  };
+
+  it("keeps linked pending bank evidence separate from the ledger remainder", () => {
+    expect(
+      calculateFinancialReconciliation({
+        ...receipt,
+        transactionCount: 2,
+        outstandingTransactionCount: 1,
+        projectedTotal: 60,
+      }),
+    ).toMatchObject({
+      status: "partly_settled",
+      expectedRemainder: 20,
+      postedTotal: 40,
+      projectedTotal: 60,
+    });
+  });
+
+  it("retains overpayments and reopens an unexplained remainder after a ledger change", () => {
+    expect(
+      calculateFinancialReconciliation({
+        ...receipt,
+        postedTotal: 70,
+        verifiedPostedTotal: 70,
+        projectedTotal: 70,
+      }),
+    ).toMatchObject({ status: "mismatch", expectedRemainder: -10 });
+    expect(
+      calculateFinancialReconciliation({
+        ...receipt,
+        settleableExpenseTotal: 65,
+      }),
+    ).toMatchObject({ status: "mismatch", expectedRemainder: 25 });
+  });
+
+  it("deducts a refund only when its allocation posts", () => {
+    const delayed = {
+      ...receipt,
+      settleableExpenseTotal: 50,
+      postedTotal: 60,
+      verifiedPostedTotal: 60,
+      transactionCount: 2,
+      outstandingTransactionCount: 1,
+      projectedTotal: 50,
+    };
+    expect(calculateFinancialReconciliation(delayed)).toMatchObject({
+      status: "pending",
+      expectedRemainder: -10,
+      postedRefundTotal: 0,
+    });
+    expect(
+      calculateFinancialReconciliation({
+        ...delayed,
+        postedTotal: 50,
+        verifiedPostedTotal: 50,
+        postedRefundTotal: -10,
+        outstandingTransactionCount: 0,
+      }),
+    ).toMatchObject({
+      status: "match",
+      expectedRemainder: 0,
+      postedRefundTotal: -10,
+    });
+  });
+
+  it("does not reduce the remainder with a broken allocation set", () => {
+    expect(
+      calculateFinancialReconciliation({
+        ...receipt,
+        verifiedPostedTotal: 0,
+      }),
+    ).toMatchObject({ status: "mismatch", expectedRemainder: 60 });
   });
 });

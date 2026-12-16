@@ -20,16 +20,22 @@ import {
   recordScopeKey,
 } from "~/server/ai/fields/repo/provenance-keys";
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
-import { emptyFieldProposal } from "~/server/ai/policy/field-rules";
+import {
+  emptyFieldProposal,
+  fieldJson,
+  valueKey,
+} from "~/server/ai/policy/field-rules";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
+import { fieldResearchHash } from "./field-answer";
 import { fieldPlan, type FieldsRow } from "./plan";
 import { readStoredRows } from "./stored-field";
 
 const ASSIGNMENT = sqlEnumConstant(decisionChannel, "assignment");
+const VETO = sqlEnumConstant(decisionChannel, "veto");
 
 const proposal = z.object({
   value: z.string(),
@@ -57,12 +63,17 @@ async function readUsedAnswer(
   entity: ShortcodeEntity,
   recordId: string,
   field: string,
+  researchHash?: string,
 ) {
   const result = await repositoryQueries(db).execute<FieldsRow>(sql`
     SELECT ${answerId} AS id, a."inputHash", a."createdAt" AS at, a.output
     FROM "Answer" a
     WHERE a."recordKey" = ${recordScopeKey(entity, recordId)} AND a.field = ${field}
-      AND a.feature = ${FIELD_SUGGESTION_FEATURE.feature}
+      AND (
+        (a.feature = ${FIELD_SUGGESTION_FEATURE.feature}
+          AND ${entity !== "product" ? sql`TRUE` : sql`a.output->>'basisHash' = ${researchHash ?? null}`})
+        OR a."inputHash" = ${researchHash ?? null}
+      )
     ORDER BY a."createdAt" DESC
     LIMIT 1`);
   return usedAnswer.safeParse(result.rows[0]).data ?? null;
@@ -132,21 +143,45 @@ export async function readFieldGuess(
 ): Promise<FieldGuess | null> {
   const plan = fieldPlan(entity, field);
   if (!plan) return null;
-  const [assignment, answer, storedRows] = await Promise.all([
+  const [assignment, storedRows] = await Promise.all([
     readAssignment(db, entity, recordId, field),
-    readUsedAnswer(db, entity, recordId, field),
-    readStoredRows(db, plan.entity, [recordId], [field]),
+    readStoredRows(db, plan.entity, [recordId], [...plan.field.basis, field]),
   ]);
   const stored = storedRows.get(recordId);
+  if (!stored || (assignment && assignment.kind !== "release")) return null;
+  const researchHash =
+    entity === "product"
+      ? await fieldResearchHash({
+          entity,
+          field,
+          recordId,
+          row: Object.fromEntries(
+            plan.field.basis.map((key) => [key, fieldJson(stored[key])]),
+          ),
+        })
+      : undefined;
+  const answer = await readUsedAnswer(
+    db,
+    entity,
+    recordId,
+    field,
+    researchHash,
+  );
   const guess = answer?.output.proposal;
   if (
     !guess ||
     emptyFieldProposal(guess.value) ||
-    !stored ||
-    (assignment && assignment.kind !== "release") ||
     String(stored[field] ?? "") === guess.value
   )
     return null;
+  const vetoes = await repositoryQueries(db).execute<{ value: unknown }>(sql`
+    SELECT DISTINCT ON (d.slot) d.value FROM "Decision" d
+    WHERE d.channel = ${VETO} AND d.subject = ${recordScopeKey(entity, recordId)}
+      AND d.field = ${field}
+    ORDER BY d.slot, d.at DESC, d.id DESC`);
+  const wasVetoed = (value: string) =>
+    vetoes.rows.some((row) => valueKey(row.value) === value);
+  if (wasVetoed(guess.value)) return null;
   const reference = plan.field.reference;
   return {
     suggestionId: answer.id,
@@ -154,7 +189,9 @@ export async function readFieldGuess(
     value: await publicValue(db, reference, guess.value),
     confidence: guess.confidence,
     runnerUp:
-      guess.runnerUp && !emptyFieldProposal(guess.runnerUp.value)
+      guess.runnerUp &&
+      !emptyFieldProposal(guess.runnerUp.value) &&
+      !wasVetoed(guess.runnerUp.value)
         ? {
             value: await publicValue(db, reference, guess.runnerUp.value),
             confidence: guess.runnerUp.confidence,

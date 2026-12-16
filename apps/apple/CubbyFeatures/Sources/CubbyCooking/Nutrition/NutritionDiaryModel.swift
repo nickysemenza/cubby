@@ -439,31 +439,17 @@ final class NutritionDiaryModel {
 
     // MARK: - Mutations (Existing Operations Only)
 
-    func saveUsdaFoodEntries(
+    func saveFoodDraft(
+        _ draft: DiaryLogDraft,
         slot: DiaryMealSlot,
         existingMealID: String?,
-        editingID: String?,
-        fdcID: Int,
-        assignments: [(personID: String, amount: (value: Double, unit: String)?, scale: Double)],
-        isEstimate: Bool
+        editingID: String? = nil,
+        assignments: [DiaryLogDraft.Assignment]
     ) async throws {
         isMutating = true
         defer { isMutating = false }
 
-        let entries = assignments.compactMap { assignment -> JSONValue? in
-            guard let amount = assignment.amount else { return nil }
-            var body: [String: JSONValue] = [
-                "sourceKind": .string("usda"),
-                "fdcId": .number(Double(fdcID)),
-                "ledgerPartyId": .string(assignment.personID),
-                "amount": .object(["value": .number(amount.value), "unit": .string(amount.unit)]),
-                "isEstimate": .bool(isEstimate),
-            ]
-            if let editingID, assignments.count == 1 {
-                body["id"] = .string(editingID)
-            }
-            return .object(body)
-        }
+        let entries = try draft.entries(for: assignments, editingID: editingID)
         try await saveBatch(entries, slot: slot, mealID: existingMealID)
     }
 
