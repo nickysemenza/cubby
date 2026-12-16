@@ -1,12 +1,15 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { foodSummary } from "@cubby/usda";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { shiftPlainDate } from "~/lib/household-date";
 import { createIntakeClock } from "~/lib/meal-intake";
+import { makeProduct } from "~/lib/recipe-costing.fixtures";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import {
+  mealFoodEntry,
   mealRecipePortion,
   recipeSection,
   recipeSectionIngredient,
@@ -27,8 +30,13 @@ import {
   approveNutritionRepair,
 } from "./nutrition-repair";
 import { discoverNutritionRepairs } from "./nutrition-repair-discovery";
+import { discoverFoods } from "./nutrition-usda";
 
 describe("nutrition repair review", () => {
+  const usda = {
+    findFoodsBatch: async () => [],
+    listFoods: async () => ({ data: [], count: 0 }),
+  };
   const ctx = withTestDb();
   it("keeps packages without meal history out of daily review", async () => {
     const ing = await createIngredientFixture(
@@ -44,7 +52,7 @@ describe("nutrition repair review", () => {
       }),
       ctx.actor,
     );
-    expect((await discoverNutritionRepairs(ctx.db)).staged).toBe(0);
+    expect((await discoverNutritionRepairs(ctx.db, usda)).staged).toBe(0);
   });
   it("stages a single linked package from a recent portion with its saved quantity", async () => {
     const ing = await insertFieldsFixture(ctx.db, "ingredient", {
@@ -89,8 +97,8 @@ describe("nutrition repair review", () => {
       amountValue: 60,
       amountUnit: "g",
     });
-    expect((await discoverNutritionRepairs(ctx.db)).staged).toBe(1);
-    expect((await discoverNutritionRepairs(ctx.db)).staged).toBe(0);
+    expect((await discoverNutritionRepairs(ctx.db, usda)).staged).toBe(1);
+    expect((await discoverNutritionRepairs(ctx.db, usda)).staged).toBe(0);
     const list = await readNeedsYouQuestions(ctx.db, {
       clusterKey: "nutrition-repair:" + ing.shortcode,
     });
@@ -100,6 +108,230 @@ describe("nutrition repair review", () => {
     expect(preview.portions[0]?.mealId).toBe(meal.shortcode);
     expect(preview.recipes[0]?.amount).toContain("75");
     expect(preview.products[0]?.change.packageAmount?.value).toBe(500);
+  });
+  it("keeps a bag separate from a sibling with known nutrition", async () => {
+    const ing = await createIngredientFixture(
+      ctx.db,
+      { name: "Grains" },
+      ctx.actor,
+    );
+    const bag = await createProductFixture(
+      ctx.db,
+      makeProductInput({ name: "Grains bag", ingredientId: ing.id }),
+      ctx.actor,
+    );
+    await createProductFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Loose grains",
+        ingredientId: ing.id,
+        labelNutrition: {
+          servingGrams: 30,
+          nutrients: { kcal: 120 },
+          source: null,
+        },
+      }),
+      ctx.actor,
+    );
+    await stageNutritionRepair(ctx.db, {
+      ingredientId: ing.id,
+      products: [
+        {
+          id: bag.id,
+          source: "Net weight",
+          packageAmount: { value: 500, unit: "g" },
+        },
+      ],
+    });
+    const list = await readNeedsYouQuestions(ctx.db, {
+      clusterKey: "nutrition-repair:" + ing.id,
+    });
+    const preview = await previewNutritionRepair(ctx.db, {
+      questionId: list.items[0]!.id,
+    });
+    expect(
+      preview.comparisons.find((c) => c.basis === "1 package"),
+    ).toMatchObject({
+      productId: bag.id,
+      after: expect.stringContaining("500 g · Unknown kcal"),
+    });
+  });
+  it("checks generic form, refreshes USDA evidence and only saves a reviewed FDC link", async () => {
+    const ing = await createIngredientFixture(
+      ctx.db,
+      { name: "Blackberries" },
+      ctx.actor,
+    );
+    const fruit = await createProductFixture(
+      ctx.db,
+      makeProductInput({ name: "Organic Blackberries", ingredientId: ing.id }),
+      ctx.actor,
+    );
+    const food = foodSummary.parse({
+      ...makeProduct("Berries", { nutrientsPer100: { "208": 43 } }).food,
+      fdc_id: 123456,
+      foodInfo: {
+        description: "Blackberries, raw",
+        data_type: "sr_legacy_food",
+      },
+    });
+    const lookup = {
+      findFoodsBatch: async () => [food],
+      listFoods: async () => ({ data: [food], count: 1 }),
+    };
+    const row = {
+      name: "Organic Blackberries",
+      ingredientName: "Blackberries",
+      rowId: fruit.entityId,
+      hasLabelNutrition: false,
+      fdc: null,
+    };
+    expect(
+      (
+        await discoverFoods(
+          ctx.db,
+          [{ ...row, name: "Frozen Blackberries" }],
+          lookup,
+        )
+      ).size,
+    ).toBe(0);
+    const match = (await discoverFoods(ctx.db, [row], lookup)).get(row.rowId)!;
+    expect(match.fdcId).toBe(food.fdc_id);
+    await stageNutritionRepair(
+      ctx.db,
+      { ingredientId: ing.id, products: [{ id: fruit.id, ...match }] },
+      lookup,
+    );
+    const list = await readNeedsYouQuestions(ctx.db, {
+      clusterKey: "nutrition-repair:" + ing.id,
+    });
+    const questionId = list.items[0]!.id;
+    const preview = await previewNutritionRepair(
+      ctx.db,
+      { questionId },
+      lookup,
+    );
+    expect(preview.comparisons[0]?.after).toContain("43 kcal");
+    await expect(
+      approveNutritionRepair(
+        ctx.db,
+        ctx.actor,
+        { questionId, revision: preview.revision },
+        usda,
+      ),
+    ).rejects.toThrow(/changed/);
+    expect(
+      await approveNutritionRepair(
+        ctx.db,
+        ctx.actor,
+        { questionId, revision: preview.revision },
+        lookup,
+      ),
+    ).toEqual({ applied: 1 });
+  });
+  it("uses a matching barcode serving and refuses a different code", async () => {
+    const ing = await createIngredientFixture(
+      ctx.db,
+      { name: "Cereal" },
+      ctx.actor,
+    );
+    const item = await createProductFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Morning flakes",
+        ingredientId: ing.id,
+        barcode: "012345678905",
+      }),
+      ctx.actor,
+    );
+    const food = foodSummary.parse({
+      ...makeProduct("Flakes", { nutrientsPer100: { "208": 400 } }).food,
+      fdc_id: 123456,
+      brandedFoodInfo: {
+        brand_owner: null,
+        brand_name: "Morning",
+        branded_food_category: null,
+        ingredients: null,
+        gtin_upc: "012345678905",
+        serving: {
+          serving_size: 30,
+          serving_size_unit: "g",
+          household_serving_fulltext: null,
+        },
+      },
+    });
+    const lookup = { ...usda, findFoodsBatch: async () => [food] };
+    const row = {
+      name: "Morning flakes",
+      ingredientName: "Cereal",
+      rowId: item.entityId,
+      hasLabelNutrition: false,
+      fdc: null,
+    };
+    const match = (await discoverFoods(ctx.db, [row], lookup)).get(row.rowId)!;
+    expect(match.source).toContain("30 g");
+    const proposal = {
+      ingredientId: ing.id,
+      products: [{ id: item.id, ...match }],
+    };
+    await stageNutritionRepair(ctx.db, proposal, lookup);
+    const list = await readNeedsYouQuestions(ctx.db, {
+      clusterKey: "nutrition-repair:" + ing.id,
+    });
+    const questionId = list.items[0]!.id;
+    const preview = await previewNutritionRepair(
+      ctx.db,
+      { questionId },
+      lookup,
+    );
+    expect(
+      preview.comparisons.find((c) => c.basis === "1 serving")?.after,
+    ).toContain("30 g · 120 kcal");
+    food.brandedFoodInfo!.gtin_upc = "036000291452";
+    await expect(
+      previewNutritionRepair(ctx.db, { questionId }, lookup),
+    ).rejects.toThrow(/changed/);
+  });
+  it("finds an explicit serving from a direct log today without turning it into a package", async () => {
+    const ing = await createIngredientFixture(
+      ctx.db,
+      { name: "Oats" },
+      ctx.actor,
+    );
+    const item = await createProductFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Oats box · serving size 35 g",
+        ingredientId: ing.id,
+      }),
+      ctx.actor,
+    );
+    const meal = await insertFieldsFixture(ctx.db, "meal", {
+      date: createIntakeClock().today,
+    });
+    const eater = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Example",
+      kind: "member",
+    });
+    await insertAndReturn(ctx.db, mealFoodEntry, {
+      mealId: meal.id,
+      ledgerPartyId: eater.id,
+      productId: item.entityId,
+      sourceKind: "product",
+      amountValue: 20,
+      amountUnit: "g",
+      intakeIntent: "logged",
+    });
+    expect((await discoverNutritionRepairs(ctx.db, usda)).staged).toBe(1);
+    const list = await readNeedsYouQuestions(ctx.db, {
+      clusterKey: "nutrition-repair:" + ing.id,
+    });
+    const preview = await previewNutritionRepair(ctx.db, {
+      questionId: list.items[0]!.id,
+    });
+    expect(preview.portions[0]?.mealId).toBe(meal.shortcode);
+    expect(preview.products[0]?.change.servingGrams).toBe(35);
+    expect(preview.products[0]?.change.packageAmount).toBeUndefined();
   });
   async function setup() {
     const ing = await createIngredientFixture(

@@ -19,12 +19,19 @@ import {
   singlePackageAmount,
 } from "./nutrition-repair-discovery";
 
+vi.mock("./nutrition-usda", () => ({
+  discoverFoods: vi.fn(async () => new Map()),
+}));
 vi.mock("./nutrition-label-evidence", () => ({
   labelEvidence: vi.fn(async () => new Map()),
 }));
-vi.mock("./nutrition-repair", () => ({ stageNutritionRepair: vi.fn() }));
+vi.mock("./nutrition-repair", () => ({
+  COUNT_UNITS: ["each"],
+  stageNutritionRepair: vi.fn(),
+}));
 
 const db = fromPartial<Database>({});
+const usda = { findFoodsBatch: vi.fn(), listFoods: vi.fn() };
 const limit = vi.fn();
 
 beforeEach(() => {
@@ -60,6 +67,10 @@ describe("single-container nutrition repair discovery", () => {
     ["Cereal box 400g", { value: 400, unit: "g" }],
     ["Granola bag 1 pound", { value: 1, unit: "lb" }],
     ["Granola 11 oz", null],
+    ["Tomatoes can 400 g", { value: 400, unit: "g" }],
+    ["Flour, 2 lb", { value: 2, unit: "lb" }],
+    ["Flakes box serving size 35 g", null],
+    ["Cereal box 20 g per serving", null],
     ["Granola bag 11 oz, pack of 4", null],
     ["Granola pouch 4 x 11 oz", null],
     ["Granola bag 11 oz / 312 g", null],
@@ -91,11 +102,15 @@ describe("single-container nutrition repair discovery", () => {
       },
     ]);
     vi.mocked(labelEvidence).mockResolvedValueOnce(new Map([["grain", label]]));
-    await discoverNutritionRepairs(db);
-    expect(stageNutritionRepair).toHaveBeenCalledWith(db, {
-      ingredientId,
-      products: [{ id, label, source: label.source }],
-    });
+    await discoverNutritionRepairs(db, usda);
+    expect(stageNutritionRepair).toHaveBeenCalledWith(
+      db,
+      {
+        ingredientId,
+        products: [{ id, label, source: label.source }],
+      },
+      usda,
+    );
   });
   it("groups products by ingredient and skips an ambiguous multipack", async () => {
     const ingredientId = testShortcode("ingredient", "grouped-oats");
@@ -116,7 +131,7 @@ describe("single-container nutrition repair discovery", () => {
         name: "Oat granola 12 oz box pack of 3",
       },
     ]);
-    expect(await discoverNutritionRepairs(db)).toEqual({
+    expect(await discoverNutritionRepairs(db, usda)).toEqual({
       considered: 3,
       staged: 1,
     });
@@ -145,7 +160,7 @@ describe("single-container nutrition repair discovery", () => {
       })),
     );
     vi.mocked(stageNutritionRepair).mockResolvedValueOnce({ staged: false });
-    expect(await discoverNutritionRepairs(db)).toEqual({
+    expect(await discoverNutritionRepairs(db, usda)).toEqual({
       considered: 6,
       staged: 3,
     });

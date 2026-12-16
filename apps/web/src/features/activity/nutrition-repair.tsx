@@ -71,6 +71,14 @@ export function NutritionRepair({
                 g
               </p>
             ) : null}
+            {change.fdcId ? (
+              <a
+                className="text-link underline"
+                href={`https://fdc.nal.usda.gov/food-details/${change.fdcId}/nutrients`}
+              >
+                USDA FDC {change.fdcId}
+              </a>
+            ) : null}
             {change.label ? (
               <Disclosure summary="Label nutrients per serving">
                 {Object.entries(change.label.nutrients).map(([key, value]) =>
@@ -94,33 +102,36 @@ export function NutritionRepair({
                 </span>
               ) : null}
             </p>
+            {chosen.includes(id) ? (
+              <div
+                aria-live="polite"
+                aria-busy={busy}
+                className="mt-2 space-y-1 tabular-nums"
+              >
+                {read.isPlaceholderData
+                  ? "Updating…"
+                  : data.comparisons
+                      .filter((row) => row.productId === id)
+                      .map((row) => (
+                        <div key={row.basis}>
+                          <strong>{row.basis}</strong>{" "}
+                          {row.before === row.after ? (
+                            <span>{row.after}</span>
+                          ) : (
+                            <>
+                              <span className="text-muted-foreground">
+                                {row.before}
+                              </span>{" "}
+                              → {row.after}
+                            </>
+                          )}
+                        </div>
+                      ))}
+              </div>
+            ) : null}
           </div>
         </div>
       ))}
-      {chosen.length ? (
-        <>
-          <p className="font-medium">Ingredient estimate · before → after</p>
-          <div
-            aria-live="polite"
-            aria-busy={busy}
-            className="space-y-2 tabular-nums"
-          >
-            {read.isPlaceholderData
-              ? "Updating…"
-              : data.comparisons.map((row) => (
-                  <div key={row.basis}>
-                    <strong>{row.basis}</strong>
-                    <div className="text-muted-foreground">{row.before}</div>
-                    <div>→ {row.after}</div>
-                  </div>
-                ))}
-          </div>
-          <p className="text-xs text-muted-foreground">
-            Counts show formulations with data. A package can contain several
-            servings.
-          </p>
-        </>
-      ) : null}
       {data.recipes.length || data.portions.length ? (
         <Disclosure summary="Recipes and recent portions that may change">
           <p className="text-xs text-muted-foreground">
