@@ -70,7 +70,6 @@ import {
 } from "~/server/entity-kernel/repo/repository";
 import { createEntityReader } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { requestDerivedCatchUp } from "~/server/generic/derived/repo/rebuild";
@@ -593,7 +592,6 @@ export const removeSourcedPortions = async (
 export const deleteMeals = (db: Database, ids: MealId[], actor: ActorContext) =>
   deleteByPolicy(db, {
     entity: "meal",
-    policy: DECLARED_EDGE_DELETE_POLICIES.meal,
     ids,
     actor,
     ...DECLARED_EDGE_DELETE_HOOKS.meal,

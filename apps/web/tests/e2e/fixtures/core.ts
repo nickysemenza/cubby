@@ -52,12 +52,14 @@ const fixtureSessionSchema = z.object({
 
 type FixtureUserId = ReturnType<typeof testUserId>;
 
-let fixtureDb: Database | undefined;
+let fixture:
+  | { database: Database; pool: ReturnType<typeof createPostgresPool> }
+  | undefined;
 
 const fixtureUserIds = new WeakMap<object, Promise<FixtureUserId>>();
 
 export function getFixtureDb(): Database {
-  if (fixtureDb) return fixtureDb;
+  if (fixture) return fixture.database;
   const connectionString =
     process.env.E2E_DATABASE_URL ?? process.env.DATABASE_URL;
   if (!connectionString) {
@@ -75,11 +77,18 @@ export function getFixtureDb(): Database {
     relations: relationalSchema,
     paramsInErrors: true,
   });
-  fixtureDb = createDatabase(() => ({
+  const database = createDatabase(() => ({
     client,
     withConnection: (run) => run(client),
   }));
-  return fixtureDb;
+  fixture = { database, pool };
+  return database;
+}
+
+export async function closeFixtureDb(): Promise<void> {
+  const active = fixture;
+  fixture = undefined;
+  await active?.pool.end();
 }
 
 export function fixtureUserId(page: Page): Promise<FixtureUserId> {

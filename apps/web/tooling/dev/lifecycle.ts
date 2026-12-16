@@ -19,6 +19,7 @@ function processAlive(pid: number): boolean {
 export function devLifecycle(): Plugin {
   return {
     name: "cubby-dev-lifecycle",
+    enforce: "pre",
     apply: "serve",
     configureServer(server) {
       const supervisorPid = Number(process.env.CUBBY_DEV_SUPERVISOR_PID);
@@ -28,7 +29,13 @@ export function devLifecycle(): Plugin {
       const touch = () => {
         lastActivity = Date.now();
       };
-      server.middlewares.use((_req, _res, next) => {
+      server.middlewares.use((req, _res, next) => {
+        // Miniflare reserves /cdn-cgi/* before our Worker sees it. Pass
+        // local image requests through to the Worker's R2 adapter.
+        if (req.url?.startsWith("/cdn-cgi/image/")) {
+          req.url = req.url.replace("/cdn-cgi/image/", "/__dev/image/");
+          req.originalUrl = req.url;
+        }
         touch();
         next();
       });

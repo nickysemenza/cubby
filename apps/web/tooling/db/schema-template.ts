@@ -1,64 +1,77 @@
-import { IntegreSQLClient } from "@devoxa/integresql-client";
-import { drizzle } from "drizzle-orm/node-postgres";
 import { Client } from "pg";
-import { migrateDatabase } from "./db-migrate";
-import { hashSchemaTemplateInputs } from "./schema-template-inputs";
-import { testServiceConfig } from "../test/test-service-config";
 
-export const templateClient = () =>
-  new IntegreSQLClient({ url: testServiceConfig().url });
-
-export function templateConnectionUrl(config: {
-  username: string;
-  password: string;
-  database: string;
-}): string {
-  const { host, port } = testServiceConfig();
-  return templateClient().databaseConfigToConnectionUrl({
-    ...config,
-    host,
-    port,
-  });
-}
-
-/** Identifiers are supplied by IntegreSQL or the guarded dev profile. */
 export function databaseIdentifier(name: string): string {
-  if (!/^[a-z0-9_]+$/u.test(name))
+  if (!/^[a-z0-9_]{1,63}$/u.test(name))
     throw new Error(`Invalid local database name: ${name}`);
   return `"${name}"`;
 }
 
-/** Every consumer starts from the same immutable, migration-keyed schema. */
-export async function cloneSchemaTemplate(target: string): Promise<void> {
-  if (!/^integresql_template_[0-9a-f]{40}$/u.test(target))
-    throw new Error("Schema clones require an IntegreSQL template target");
-  const client = templateClient();
-  const hash = hashSchemaTemplateInputs();
-  await client.initializeTemplate(hash, async (config) => {
-    const connection = new Client({
-      connectionString: templateConnectionUrl(config),
-    });
-    await connection.connect();
+export function databaseUrl(adminUrl: string, name: string): string {
+  databaseIdentifier(name);
+  const url = new URL(adminUrl);
+  url.pathname = `/${name}`;
+  return url.href;
+}
+
+export async function withPostgresClient<T>(
+  url: string,
+  run: (client: Client) => Promise<T>,
+): Promise<T> {
+  const client = new Client({ connectionString: url });
+  try {
+    await client.connect();
+    return await run(client);
+  } finally {
+    await client.end();
+  }
+}
+
+export async function dropDatabase(admin: Client, name: string): Promise<void> {
+  await admin.query(
+    `DROP DATABASE IF EXISTS ${databaseIdentifier(name)} WITH (FORCE)`,
+  );
+}
+
+/**
+ * Serialize initialization across workers. A sealed database is ready to
+ * clone and cannot gain sessions. PostgreSQL releases the lock if a builder
+ * dies, so its successor can rebuild an unfinished template.
+ */
+export async function prepareDatabaseTemplate(
+  adminUrl: string,
+  name: string,
+  seed: (url: string) => Promise<void>,
+  source = "template0",
+): Promise<void> {
+  const target = databaseIdentifier(name);
+  const template = databaseIdentifier(source);
+  await withPostgresClient(adminUrl, async (admin) => {
+    await admin.query("SELECT pg_advisory_lock(hashtextextended($1, 0))", [
+      name,
+    ]);
+    const {
+      rows: [existing],
+    } = await admin.query<{ datallowconn: boolean }>(
+      "SELECT datallowconn FROM pg_database WHERE datname = $1",
+      [name],
+    );
+    if (existing?.datallowconn === false) return;
+    if (existing) await dropDatabase(admin, name);
+    await admin.query(`CREATE DATABASE ${target} TEMPLATE ${template}`);
     try {
-      await migrateDatabase(
-        drizzle({ client: connection, paramsInErrors: true }),
-      );
-    } finally {
-      await connection.end();
+      await seed(databaseUrl(adminUrl, name));
+      await admin.query(`ALTER DATABASE ${target} ALLOW_CONNECTIONS false`);
+    } catch (error) {
+      try {
+        await dropDatabase(admin, name);
+      } catch (cleanupError) {
+        throw new AggregateError(
+          [error, cleanupError],
+          `Failed to prepare and drop ${name}`,
+          { cause: cleanupError },
+        );
+      }
+      throw error;
     }
   });
-  const lease = await client.api.getTestDatabase(hash);
-  const adminUrl = new URL(templateConnectionUrl(lease.database.config));
-  adminUrl.pathname = "/postgres";
-  const admin = new Client({ connectionString: adminUrl.href });
-  await admin.connect();
-  try {
-    await admin.query(`DROP DATABASE IF EXISTS ${databaseIdentifier(target)}`);
-    await admin.query(
-      `CREATE DATABASE ${databaseIdentifier(target)} TEMPLATE ${databaseIdentifier(lease.database.config.database)}`,
-    );
-  } finally {
-    await admin.end();
-    await client.api.reuseTestDatabase(hash, lease.id);
-  }
 }

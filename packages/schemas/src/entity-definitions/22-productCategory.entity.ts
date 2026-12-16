@@ -2,6 +2,8 @@ import { booleanOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { attachedImageInputs } from "./image-description-inputs";
 import {
+  identityColumns,
+  lifecycleColumns,
   aliasList,
   defaultVal,
   entitySelect,
@@ -725,11 +727,7 @@ Rules:
         defaultValue: "inherit",
       },
       "spendingCategoryId",
-      {
-        key: "id",
-        specialized: "primary-key:ProductCategoryId",
-      },
-      { key: "shortcode", specialized: "shortcode" },
+      ...identityColumns("ProductCategoryId"),
       "name",
       {
         key: "aliases",
@@ -741,9 +739,7 @@ Rules:
       { key: "feature", specialized: "enum:feature" },
       "stockTracked",
       "commodity",
-      { key: "createdAt" },
-      { key: "updatedAt", specialized: "updated-at" },
-      "deletedAt",
+      ...lifecycleColumns,
     ],
 
     derived: {
@@ -762,16 +758,7 @@ Rules:
         // The spending-classification workspace owns parentId,
         // spendingCategoryMode and spendingCategoryId after creation: a change
         // is previewed and applied there. Create takes parentId from capture.
-        full: [
-          "emoji",
-          "name",
-          "aliases",
-          "description",
-          "sortOrder",
-          "feature",
-          "stockTracked",
-          "commodity",
-        ],
+        full: "all-updates",
         identity: ["emoji", "name"],
       },
       create: ["capture", "full"],
@@ -1007,10 +994,7 @@ Rules:
   },
   extensions: {
     ports: {
-      repository: {
-        module: "~/domains/product-category/server/repo/product-category",
-        export: "productCategoryRepository",
-      },
+      repository: "~/domains/product-category/server/repo/product-category",
     },
   },
 });

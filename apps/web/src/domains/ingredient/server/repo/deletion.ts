@@ -17,7 +17,6 @@ import {
   recipeSection,
   recipeSectionIngredient,
 } from "~/server/db/schema";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
 
@@ -82,7 +81,6 @@ export const deleteIngredients = (
 ) =>
   deleteByPolicy(db, {
     entity: "ingredient",
-    policy: DECLARED_EDGE_DELETE_POLICIES.ingredient,
     ids,
     actor,
     ...DECLARED_EDGE_DELETE_HOOKS.ingredient,

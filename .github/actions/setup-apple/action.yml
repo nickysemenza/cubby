@@ -3,7 +3,7 @@ description: >-
   Prepare a macOS runner for a native build: select the .xcode-version Xcode,
   restore or build the CubbyFFI
   slices, install the Apple tools with an optional SPM clone cache, and restore
-  the shared simulator compilation cache.
+  the shared host and simulator compilation cache.
 inputs:
   ffi-targets:
     {
@@ -13,7 +13,7 @@ inputs:
   ffi-profile: { default: release, description: build-rust.sh Cargo profile }
   sentry-cli: { default: "false", description: Install sentry-cli for archives }
   build-cache:
-    { default: "false", description: Restore simulator compilation cache }
+    { default: "false", description: Restore the Apple compiler cache }
 outputs:
   toolchain-hash: { value: "${{ steps.toolchain.outputs.hash }}" }
   spm-clones-cache-hit: { value: "${{ steps.spm-cache.outputs.cache-hit }}" }
@@ -40,9 +40,9 @@ runs:
       shell: bash
       run: |
         sudo xcode-select --switch "/Applications/Xcode_$(cat .xcode-version).app/Contents/Developer"
-        xcodebuild -version
-        xcrun swift --version
-        echo "hash=$(xcodebuild -version 2>&1 | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+        version="$(xcodebuild -version)"
+        printf '%s\n' "$version"
+        echo "hash=$(printf '%s\n' "$version" | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
     - name: Configure Apple Rust build
       id: rust
@@ -57,9 +57,9 @@ runs:
           exit 1
         fi
         case "$PROFILE" in
-          release | dist) ;;
+          ci | release | dist) ;;
           *)
-            echo "::error::ffi-profile must be release or dist"
+            echo "::error::ffi-profile must be ci, release, or dist"
             exit 1
             ;;
         esac
@@ -87,8 +87,9 @@ runs:
       shell: bash
       run: |
         rustup toolchain install --profile minimal --no-self-update
-        rustc -vV
-        echo "hash=$(rustc -vV | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+        version="$(rustc -vV)"
+        printf '%s\n' "$version"
+        echo "hash=$(printf '%s\n' "$version" | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
     # Hash committed FFI inputs plus Xcode and Rust toolchains directly so a
     # warm FFI hit avoids running `cargo metadata` over the network (~13s).
@@ -182,9 +183,17 @@ runs:
           echo "bindgen-ready=true" >> "$GITHUB_OUTPUT"
         fi
 
-    - name: Check committed UniFFI bindings
+    - name: Verify generated UniFFI files
       shell: bash
-      run: git diff --exit-code -- apps/apple/CubbyKit/Sources/CubbyFFI/cubby_ffi.swift
+      run: |
+        for path in \
+          apps/apple/CubbyKit/Sources/CubbyFFI/cubby_ffi.swift \
+          apps/apple/CubbyKit/Frameworks/CubbyFFI.xcframework/Info.plist; do
+          if [[ ! -s "$path" ]]; then
+            echo "::error::Missing generated UniFFI file: $path"
+            exit 1
+          fi
+        done
 
     - name: Save target-specific Apple FFI output
       if: success() && steps.ffi-cache.outputs.cache-hit != 'true'
@@ -261,8 +270,9 @@ runs:
         # Must list exactly the save step's paths: the cache version hashes them.
         path: ${{ steps.paths.outputs.value }}
         # Both host tests and simulator builds share this content-addressed CAS.
-        # Only successful compiler cache entries cross runners.
-        key: xcode-apple-v9-${{ runner.os }}-${{ steps.toolchain.outputs.hash }}-${{ steps.packages.outputs.hash }}-${{ hashFiles('apps/apple/project.yml', 'apps/apple/App/**', 'apps/apple/CubbyFeatures/**', '!apps/apple/CubbyFeatures/.build/**', 'apps/apple/CubbyKit/**', '!apps/apple/CubbyKit/.build/**') }}-${{ hashFiles('apps/apple/tooling/apple-check.sh', 'apps/apple/tooling/apple-build-check.ts', 'apps/apple/tooling/apple.ts') }}
+        # Swift imports the FFI headers (hashed above). Linking the Rust archive
+        # happens outside the compiler cache, so its bytes do not key the CAS.
+        key: xcode-apple-v9-${{ runner.os }}-${{ steps.toolchain.outputs.hash }}-${{ steps.packages.outputs.hash }}-${{ hashFiles('apps/apple/project.yml', 'apps/apple/safari-check.yml', 'apps/apple/safari-targets.yml', 'apps/apple/App/**', 'apps/apple/CubbyFeatures/**', '!apps/apple/CubbyFeatures/.build/**', 'apps/apple/CubbyKit/**', '!apps/apple/CubbyKit/.build/**', '!apps/apple/CubbyKit/Frameworks/**') }}-${{ hashFiles('apps/apple/tooling/apple-check.sh', 'apps/apple/tooling/apple-build-check.ts', 'apps/apple/tooling/apple.ts') }}
         # Prefer the same package graph, then reuse matching compiler entries
         # across graph changes. Never restore a different toolchain or build database.
         restore-keys: |

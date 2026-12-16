@@ -72,7 +72,6 @@ import {
   defineMutationWriter,
 } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import {
   computeChanges,
   logAuditEntry,
@@ -797,7 +796,6 @@ export const deleteInventoryEntries = (
 ) =>
   deleteByPolicy(db, {
     entity: "inventory",
-    policy: DECLARED_EDGE_DELETE_POLICIES.inventory,
     ids,
     actor,
   });

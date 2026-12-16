@@ -342,15 +342,7 @@ export const { definition, readSchemas } = defineEntityModel(
       merge: false,
       mcp: ["get", "list"],
     },
-    extensions: {
-      ports: {
-        repository: null,
-        references: {
-          label: { module: "~/entity/entities", export: "entityLabel" },
-          resolver: null,
-        },
-      },
-    },
+    extensions: { ports: {} },
   },
   (base) => ({
     output: base,

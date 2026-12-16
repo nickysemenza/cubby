@@ -3,7 +3,6 @@ import {
   asActor,
   defineRepository,
 } from "~/server/entity-kernel/repo/repository";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import {
@@ -17,7 +16,6 @@ const mealShortcodes = bindShortcodeResolver("meal");
 
 export const mealRepository = defineRepository("meal", {
   schemas: mealSchemaBindings,
-  lifecycle: { delete: DECLARED_EDGE_DELETE_POLICIES.meal },
   scaffold: mealScaffold,
   create: asActor(createMealWithEntityId),
   update: async (ctx, id, data) => {

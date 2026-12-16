@@ -1,6 +1,5 @@
 import { imageSchemaBindings } from "~/entity/generated/entity-schema-bindings.image.gen";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import { deleteImages, imageScaffold, updateImage } from "./image";
@@ -10,7 +9,6 @@ const imageShortcodes = bindShortcodeResolver("image");
 /** Images are created by the upload workflow, never as a row CRUD action. */
 export const imageRepository = defineRepository("image", {
   schemas: imageSchemaBindings,
-  lifecycle: { delete: DECLARED_EDGE_DELETE_POLICIES.image },
   scaffold: imageScaffold,
   update: async (ctx, shortcode, data) => {
     const entityId = await imageShortcodes.one(ctx.db, shortcode);

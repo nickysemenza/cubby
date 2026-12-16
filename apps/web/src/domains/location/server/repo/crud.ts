@@ -95,7 +95,6 @@ import {
   isUniqueViolation,
   type UnparsedDatabaseError,
 } from "~/server/errors/db-errors";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import {
   computeChanges,
@@ -624,7 +623,6 @@ export const deleteLocations = (
 ) =>
   deleteByPolicy(db, {
     entity: "location",
-    policy: DECLARED_EDGE_DELETE_POLICIES.location,
     ids,
     actor,
     ...DECLARED_EDGE_DELETE_HOOKS.location,

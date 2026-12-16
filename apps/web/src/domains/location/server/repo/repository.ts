@@ -2,7 +2,6 @@ import { locationSchemaBindings } from "~/entity/generated/entity-schema-binding
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { registerLocationImageChange } from "~/server/entity-kernel/repo/mutation-side-effects";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -20,7 +19,6 @@ const locationShortcodes = bindShortcodeResolver("location");
  */
 export const locationRepository = defineRepository("location", {
   schemas: locationSchemaBindings,
-  lifecycle: { delete: DECLARED_EDGE_DELETE_POLICIES.location },
   scaffold: locationScaffold,
   create: (ctx, data) =>
     withTransactionDatabase(ctx.db, async (db) => {

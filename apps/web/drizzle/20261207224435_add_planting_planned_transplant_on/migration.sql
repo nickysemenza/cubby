@@ -1,1 +1,0 @@
-ALTER TABLE "Planting" ADD COLUMN "plannedTransplantOn" date;

@@ -44,7 +44,6 @@ import {
 import { decision } from "~/server/db/tables/field-provenance";
 import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { createAppError } from "~/server/errors/app-error";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import {
   computeChanges,
   logAuditEntry,
@@ -589,7 +588,6 @@ export async function rejectPurchaseEventWhere<K extends PurchaseEventTable>(
       if (entity === "expense") {
         await deleteByPolicy(tx, {
           entity: "expense",
-          policy: DECLARED_EDGE_DELETE_POLICIES.expense,
           ids: newlyRemovedIds.map((id) => parseEntityId("expense", id)),
           actor,
         });

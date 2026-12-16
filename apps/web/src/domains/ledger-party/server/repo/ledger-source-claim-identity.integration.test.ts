@@ -1,7 +1,7 @@
 import {
   ledgerSourceClaimInput,
   type LedgerSourceClaimInput,
-} from "@cubby/schemas/ledger-transfer";
+} from "@cubby/schemas/ledger-transfer-fields";
 import { eq } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";

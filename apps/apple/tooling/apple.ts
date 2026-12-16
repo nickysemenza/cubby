@@ -184,6 +184,7 @@ export function cleanApple(root: string, apply: boolean) {
   const paths = [
     "DerivedData",
     "DerivedData-Host",
+    "DerivedData-Safari",
     "SourcePackages",
     "CubbyKit/.build",
     "CubbyFeatures/.build",
@@ -512,7 +513,7 @@ const main = () => {
       return cleanApple(ROOT, options.apply);
     case "build-check":
       if (options.rest.length !== 1)
-        throw new Error("build-check requires host or app");
+        throw new Error("build-check requires host, safari, or app");
       return runBuildCheck(options.rest[0]);
     case "cli":
       return cli(options);

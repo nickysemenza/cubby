@@ -105,23 +105,49 @@ const buildMetadataSchemas = () => {
       capabilities: entityCapabilitiesMetadataSchema,
       extensions: entityExtensionsMetadataSchema,
     })
-    .transform((declaration) => ({
-      ...declaration,
-      route:
-        declaration.route === null
-          ? null
-          : {
-              ...declaration.route,
-              create:
-                declaration.route.create === undefined
-                  ? declaration.fields?.create !== null &&
-                    declaration.fields !== null &&
-                    declaration.model?.intents?.create.includes("capture")
-                    ? ("dialog" as const)
-                    : undefined
-                  : (declaration.route.create ?? undefined),
-            },
-    }));
+    .transform(({ extensions, ...declaration }) => {
+      const { repository, reports, ...ports } = extensions.ports;
+      return {
+        ...declaration,
+        extensions: {
+          ...extensions,
+          ports: {
+            ...ports,
+            repository:
+              repository === null
+                ? null
+                : {
+                    module: repository,
+                    export: `${declaration.key}Repository`,
+                  },
+            reports:
+              reports && repository
+                ? {
+                    module: repository.replace(
+                      /\/repo(?:\/[^/]+)?$/u,
+                      "/repo/report-bindings",
+                    ),
+                    export: "reportBindings",
+                  }
+                : null,
+          },
+        },
+        route:
+          declaration.route === null
+            ? null
+            : {
+                ...declaration.route,
+                create:
+                  declaration.route.create === undefined
+                    ? declaration.fields?.create !== null &&
+                      declaration.fields !== null &&
+                      declaration.model?.intents?.create.includes("capture")
+                      ? ("dialog" as const)
+                      : undefined
+                    : (declaration.route.create ?? undefined),
+              },
+      };
+    });
 
   return {
     declaration: entityDeclarationMetadataSchema,

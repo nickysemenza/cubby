@@ -124,7 +124,7 @@ installDaytime();
  * File-level teardown for the integration project (a vitest `setupFiles`
  * entry, so this `afterAll` is scoped to the whole test file).
  *
- * `withTestDb()` caches one IntegreSQL database per file; this hands it back
+ * `withTestDb()` caches one PostgreSQL database per file; this drops it
  * when the file finishes. Registering it here rather than inside `withTestDb()`
  * is what makes it file-scoped — see `closeTestDb`.
  */
@@ -132,8 +132,11 @@ afterAll(async () => {
   const pool = moduleDatabase.pool;
   moduleDatabase.pool = undefined;
   moduleDatabase.client = undefined;
-  await pool?.end();
-  await closeTestDb();
+  try {
+    await pool?.end();
+  } finally {
+    await closeTestDb();
+  }
 });
 
 afterEach(() => {

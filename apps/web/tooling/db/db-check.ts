@@ -5,7 +5,6 @@ import { join } from "node:path";
 
 import { sql } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
-import { Client } from "pg";
 
 import { renderDeclaredDerivedViews } from "../../src/server/workflows/derived-views";
 import { renderDerivedDdl } from "../db-ddl/derived-ddl";
@@ -13,7 +12,16 @@ import { drizzleSchema as schema } from "../../src/server/db/drizzle-schema";
 import { diffSchemaCatalogs, readSchemaCatalog } from "./db-catalog";
 import { ensureDbExtensions } from "./db-extensions";
 import { MIGRATIONS_FOLDER, migrateDatabase } from "./db-migrate";
-import { testServiceConfig } from "../test/test-service-config";
+import {
+  testServiceConfig,
+  validateTestAdminUrl,
+} from "../test/test-service-config";
+import {
+  databaseIdentifier,
+  databaseUrl,
+  dropDatabase,
+  withPostgresClient,
+} from "./schema-template";
 
 /**
  * `pnpm db:check`: the committed migrations are the only way a database gets
@@ -55,21 +63,17 @@ async function withScratchDatabase<T>(
   label: string,
   run: (url: string) => Promise<T>,
 ): Promise<T> {
-  const name = `cubby_db_check_${label}_${randomBytes(4).toString("hex")}`;
-  const admin = new Client({ connectionString: adminUrl });
-  await admin.connect();
-  try {
-    await admin.query(`CREATE DATABASE "${name}"`);
-    const url = new URL(adminUrl);
-    url.pathname = `/${name}`;
+  const name = `${testServiceConfig().prefix}check_${label}_${randomBytes(4).toString("hex")}`;
+  return withPostgresClient(adminUrl, async (admin) => {
+    await admin.query(
+      `CREATE DATABASE ${databaseIdentifier(name)} TEMPLATE template0`,
+    );
     try {
-      return await run(url.toString());
+      return await run(databaseUrl(adminUrl, name));
     } finally {
-      await admin.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+      await dropDatabase(admin, name);
     }
-  } finally {
-    await admin.end();
-  }
+  });
 }
 
 async function withDb(
@@ -128,10 +132,9 @@ async function checkAgainstProduction(adminUrl: string): Promise<string[]> {
 }
 
 async function main(): Promise<number> {
-  const { host, port } = testServiceConfig();
-  const adminUrl =
-    process.env.DB_CHECK_ADMIN_URL ??
-    `postgresql://postgres:password@${host}:${port}/postgres`;
+  const adminUrl = validateTestAdminUrl(
+    process.env.DB_CHECK_ADMIN_URL ?? testServiceConfig().url,
+  );
   const started = Date.now();
   const problems: string[] = [];
   const checks = process.argv.includes("--against-production")

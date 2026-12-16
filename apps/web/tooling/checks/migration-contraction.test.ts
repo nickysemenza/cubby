@@ -9,24 +9,9 @@ import {
 
 const drizzleDir = join(import.meta.dirname, "../../drizzle");
 
-test("migrations after the gate carry a marker on every contraction", () => {
+test("migrations carry a marker on every contraction", () => {
   const found = checkMigrationContractions(drizzleDir);
   expect(found.length ? formatContractions(found) : "").toBe("");
-});
-
-test("the scanner recognizes contractions already in merged history", () => {
-  const found = checkMigrationContractions(drizzleDir, "");
-  expect(found).toContainEqual(
-    expect.objectContaining({
-      migration: "20261207210309_drop_dead_tables_and_diagnostic_cache",
-      kind: "drop table",
-      table: "Suggestion",
-    }),
-  );
-  // The baseline drops only scratch tables it creates itself.
-  expect(
-    found.filter((item) => item.migration.endsWith("_0000_baseline")),
-  ).toEqual([]);
 });
 
 test("flags drops, renames and schema moves of tables the migration did not create", () => {

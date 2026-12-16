@@ -10,6 +10,7 @@ import type {
   EntityTableRelation,
   EntityStorageField,
 } from "../declarations.ts";
+import { declarationModules, EntityDeclarationError } from "../declarations.ts";
 import { sqlTemplate } from "../table-storage.ts";
 import {
   renderStorageColumn,
@@ -489,9 +490,21 @@ export const renderChildEdgesArtifact = (
   const body = members.length
     ? `export type ChildTableEdge =\n${members.join("\n")};\n`
     : "export type ChildTableEdge = never;\n";
+  const definitions = entities.map(({ key }) => {
+    const declaration = declarationModules.get(key);
+    if (!declaration)
+      throw new EntityDeclarationError(`Missing declaration for ${key}`);
+    return `  | typeof import(${JSON.stringify(declaration.path)}).definition`;
+  });
   return {
     relativePath: "packages/schemas/src/entity-definitions/child-edges.gen.ts",
-    source: rawSource(generatedHeader + body),
+    source: rawSource(
+      generatedHeader +
+        body +
+        `
+export type EntityDefinitions =
+${definitions.join("\n")};\n`,
+    ),
   };
 };
 

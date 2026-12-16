@@ -58,13 +58,12 @@ test.describe("signed out", () => {
 
 test("browser receives a Vite HMR update without navigation", async ({
   page,
-  hmrSession,
 }) => {
   const fixture = path.join(
-    hmrSession.profile.stateDir,
+    import.meta.dirname,
     `hmr-probe-${randomUUID().slice(0, 8)}.ts`,
   );
-  const moduleURL = `/@fs${fixture}`;
+  const moduleURL = `/tests/e2e/${path.basename(fixture)}`;
   const module = (value: string) =>
     `export const marker=${JSON.stringify(value)};\nif(import.meta.hot){ import.meta.hot.accept(next=>{ window.__cubbyHmrProbe=next.marker; }); }\n`;
   try {
@@ -90,9 +89,11 @@ test("browser receives a Vite HMR update without navigation", async ({
 
 test("the USDA release object and UPC cache serve their synthetic fixtures", async ({
   request,
+  baseURL,
 }) => {
   const call = async (operation: string, input?: unknown) => {
     const response = await request.post(`/api/operations/${operation}`, {
+      headers: { Origin: new URL("/", baseURL).origin },
       data: { operation, ...(input === undefined ? {} : { input }) },
     });
     expect(response.status(), await response.text()).toBe(200);
@@ -105,7 +106,7 @@ test("the USDA release object and UPC cache serve their synthetic fixtures", asy
   expect(parsed.usdaFoodsAvailable).toBe(true);
   // Three foundation foods and one branded food (tooling/dev/usda-synthetic-release.ts).
   expect(parsed.usdaFoods).toBe(4);
-  const food = await call("usdaFood.detail", { id: "9900001" });
+  const food = await call("usda-food.detail", { id: 9900001 });
   expect(foodSummaryWithLinkedProducts.parse(food).foodInfo.description).toBe(
     "Synthetic rolled oats",
   );

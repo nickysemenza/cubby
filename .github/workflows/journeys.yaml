@@ -79,21 +79,8 @@ jobs:
         with:
           path: ${{ steps.runner-paths.outputs.paths }}
           key: agent-device-apple-runner-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.apple.outputs.toolchain-hash }}-${{ steps.runner-host.outputs.hash }}-${{ hashFiles('.github/workflows/journeys.yaml', 'node_modules/agent-device/package.json') }}
-      - name: Start native PostgreSQL 17
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
-        run: |
-          set -euo pipefail
-          brew install postgresql@17
-          pg_bin="$(brew --prefix postgresql@17)/bin"
-          echo "$pg_bin" >> "$GITHUB_PATH"
-          "$pg_bin/initdb" -D "$RUNNER_TEMP/cubby-sim-pg" -A trust -U postgres --set=default_toast_compression=lz4
-          "$pg_bin/pg_ctl" -D "$RUNNER_TEMP/cubby-sim-pg" -l "$RUNNER_TEMP/cubby-sim-pg.log" -o '-h 127.0.0.1 -p 55432' start
-          "$pg_bin/psql" -h 127.0.0.1 -p 55432 -U postgres -d postgres -c "ALTER USER postgres WITH PASSWORD 'password'"
       - name: Run native read and write against a disposable database
         env:
-          CUBBY_SIM_DB_EXTERNAL: "1"
           CI: "1"
           SIMULATOR_JOURNEY: ${{ inputs.journey == 'simulator-inputs' && 'inputs' || 'search' }}
         run: |

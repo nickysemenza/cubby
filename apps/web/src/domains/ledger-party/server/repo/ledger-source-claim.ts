@@ -4,7 +4,7 @@ import type { ExpenseId, LedgerTransferId } from "@cubby/schemas/identifiers";
 import {
   ledgerSourceClaimNormalizedEvidence,
   type LedgerSourceClaimInput,
-} from "@cubby/schemas/ledger-transfer";
+} from "@cubby/schemas/ledger-transfer-fields";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, eq, inArray } from "drizzle-orm";

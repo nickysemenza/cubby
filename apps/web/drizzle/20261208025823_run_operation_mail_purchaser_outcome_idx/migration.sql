@@ -1,1 +1,0 @@
-CREATE INDEX "RunOperation_mail_purchaser_outcome_idx" ON "RunOperation" (("result" #>> '{target,entityId}')) WHERE "kind" = 'target_outcome' AND ("result" #> '{mailOutcome,purchaserGroup}' IS NOT NULL OR "result" #>> '{mailOutcome,judgment,question}' = 'purchaser');

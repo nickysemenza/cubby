@@ -4,6 +4,10 @@ packages:
 
 # Preserve the existing install-script allowlist and warning-only policy.
 allowBuilds:
+  "@embedded-postgres/darwin-arm64@17.12.0-beta.19": true
+  "@embedded-postgres/darwin-x64@17.12.0-beta.19": true
+  "@embedded-postgres/linux-arm64@17.12.0-beta.19": true
+  "@embedded-postgres/linux-x64@17.12.0-beta.19": true
   "@google/genai": false
   "@openrouter/sdk": false
   "@prisma/client": false

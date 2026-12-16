@@ -59,7 +59,7 @@ import {
   assertSimulatorAdminUrl,
   assertSimulatorDatabaseName,
 } from "../native/sim-db-guard";
-import { testServiceConfig } from "../test/test-service-config";
+import { isTestDatabaseUrl } from "../test/test-service-config";
 import { taxonomyShortcode } from "../test/product-category-fixtures";
 import {
   buildKernelContext,
@@ -100,7 +100,7 @@ const readFixtureImageFromDisk: FixtureImageReader = async (label) => {
   );
 };
 
-/** Only the guarded dev/native targets or an IntegreSQL test lease may seed. */
+/** Only the guarded dev/native targets or a PostgreSQL test lease may seed. */
 function assertHouseholdDatabase(pool: Pool) {
   const url = new URL(pool.options.connectionString ?? "");
   const name = url.pathname.slice(1);
@@ -115,17 +115,9 @@ function assertHouseholdDatabase(pool: Pool) {
     assertSimulatorAdminUrl(admin.href);
     return;
   }
-  const config = testServiceConfig();
-  if (
-    url.protocol !== "postgresql:" ||
-    url.hostname !== config.host ||
-    Number(url.port || 5432) !== config.port ||
-    !/^integresql_(?:test_[0-9a-f]{40}_[0-9]+|template_[0-9a-f]{40})$/u.test(
-      name,
-    )
-  )
+  if (!isTestDatabaseUrl(url.href))
     throw new Error(
-      "Connected household seeding requires a guarded dev/native database or an IntegreSQL test lease",
+      "Connected household seeding requires a guarded dev/native database or a PostgreSQL test lease",
     );
 }
 

@@ -26,7 +26,6 @@ import {
   recipeSectionIngredientOption,
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
-import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/generated/declared-edges.gen";
 import {
   finalizeMerge,
   resolveMergeTargets,
@@ -248,7 +247,6 @@ export const mergeIngredients = async (
     // would abort the HARD delete below, tombstones included.
     await applyMergePolicy(tx, {
       entity: "ingredient",
-      policy: DECLARED_EDGE_MERGE_POLICIES.ingredient,
       keepId: target,
       loserIds: uniqueAliases,
       liveOnly: false,

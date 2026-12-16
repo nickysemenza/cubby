@@ -11,12 +11,10 @@ import { drizzle as drizzleNodePostgres } from "drizzle-orm/node-postgres";
  * prepared the `browser` template.
  */
 export async function createE2EDatabase(): Promise<DatabaseLease> {
-  console.log("[E2E Worker] Getting fresh database from IntegreSQL...");
+  console.log("[E2E Worker] Cloning PostgreSQL test database...");
   const { lease } = await leaseDatabase("browser", async ({ databaseUrl }) => {
     const seedPool = createPostgresPool({ connectionString: databaseUrl });
     try {
-      // Seeded in the checked-out database rather than the IntegreSQL template
-      // so a cached older template is repaired before a worker starts.
       await seedBaseWorld(
         drizzleNodePostgres({ client: seedPool, paramsInErrors: true }),
       );

@@ -1,5 +1,7 @@
 import { fkEdge } from "./edges";
 import {
+  identityColumns,
+  lifecycleColumns,
   defaultVal,
   entitySelect,
   hiddenField,
@@ -319,19 +321,13 @@ const { definition, readSchemas } = defineEntityModel({
       { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
     ],
     storage: [
-      {
-        key: "id",
-        specialized: "primary-key:LedgerTransferId",
-      },
-      { key: "shortcode", specialized: "shortcode" },
+      ...identityColumns("LedgerTransferId"),
       "fromPartyId",
       "toPartyId",
       { key: "amount", specialized: "minor-unit-money" },
       "date",
       "notes",
-      { key: "createdAt" },
-      { key: "updatedAt", specialized: "updated-at" },
-      "deletedAt",
+      ...lifecycleColumns,
     ],
 
     sort: {
@@ -374,10 +370,6 @@ const { definition, readSchemas } = defineEntityModel({
   },
   filters: {
     audit: true,
-    schema: {
-      module: "@cubby/schemas/ledger-transfer",
-      export: "ledgerTransferFilterFields",
-    },
     descriptors: [
       {
         columnId: "q",
@@ -449,10 +441,7 @@ const { definition, readSchemas } = defineEntityModel({
   },
   extensions: {
     ports: {
-      repository: {
-        module: "~/domains/ledger-transfer/server/repo/ledger-transfer",
-        export: "ledgerTransferRepository",
-      },
+      repository: "~/domains/ledger-transfer/server/repo/ledger-transfer",
     },
   },
 });

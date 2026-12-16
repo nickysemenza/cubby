@@ -127,16 +127,6 @@ test("Nx restores only the private contract snapshot, never live generated files
   assert.equal(project.targets.generate.cache, false);
 });
 
-test("test-services.ts IntegreSQL image digest matches CI", () => {
-  const ci = read(".github/workflows/ci.yaml");
-  const testServices = read("apps/web/tooling/dev-services/test-services.ts");
-  const pattern = /ghcr\.io\/allaboutapps\/integresql@sha256:[0-9a-f]{64}/u;
-  const ciImage = pattern.exec(ci)?.[0];
-  const localImage = pattern.exec(testServices)?.[0];
-  assert.ok(ciImage, "Missing IntegreSQL digest in ci.yaml");
-  assert.equal(localImage, ciImage);
-});
-
 test("parse_statement_csv.py emits batches matching recordSourceTransactionRecordsInput", () => {
   const work = mkdtempSync(join(tmpdir(), "cubby-parse-csv-"));
   try {

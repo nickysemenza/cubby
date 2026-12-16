@@ -1,0 +1,3 @@
+name: CubbySafariCheck
+include:
+  - safari-targets.yml

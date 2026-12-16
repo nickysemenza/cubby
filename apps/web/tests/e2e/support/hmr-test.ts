@@ -68,12 +68,15 @@ export const test = base.extend<
     await assertHmrRuntimeIdentity(hmrSession);
     // Server modules capture environment at import time; load only after the
     // session worker fixture binds this checkout's verified profile.
-    const [{ executeEntity }, { createEntity }, { fixtureKernelContext }] =
-      await Promise.all([
-        import("~/server/entity-kernel/execute"),
-        import("#web/tooling/factories/create.ts"),
-        import("../fixtures/core"),
-      ]);
+    const [
+      { executeEntity },
+      { createEntity },
+      { fixtureKernelContext, getFixtureDb },
+    ] = await Promise.all([
+      import("~/server/entity-kernel/execute"),
+      import("#web/tooling/factories/create.ts"),
+      import("../fixtures/core"),
+    ]);
     const run = randomUUID().slice(0, 8);
     const faker = fakerFromSeed(hashSeed(...testInfo.titlePath, run));
     const created: Array<{ entity: CreatableEntity; id: string }> = [];
@@ -85,6 +88,19 @@ export const test = base.extend<
           faker,
         });
         created.push({ entity, id: record.id });
+        // Direct fixture writes bypass the Worker's background indexing.
+        if (entity === "task") {
+          const { refreshSearchDocument } =
+            await import("~/server/generic/search/repo/search-document");
+          const { resolveOrThrow } =
+            await import("~/server/generic/shortcode/repo/shortcode-resolver");
+          const db = getFixtureDb();
+          await refreshSearchDocument(
+            db,
+            "task",
+            await resolveOrThrow(db, "task", record.id),
+          );
+        }
         return record;
       },
       cleanup: async () => {

@@ -2,9 +2,6 @@ import { z } from "zod";
 
 import { plantShortcode } from "./identifiers";
 import { gardenCropKey } from "./garden-guide";
-import { plantFilterFields as plantBaseFilterFields } from "@cubby/schemas/entities/plant";
-
-export const plantFilterFields = plantBaseFilterFields;
 
 /** `entity.resolve`: a cultivar or species name, optionally scoped to a crop. */
 export const resolvePlantsInput = z.object({

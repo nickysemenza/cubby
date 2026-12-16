@@ -11,16 +11,12 @@
  * it. The marker records a review; this check never infers compatibility.
  *
  * Tables the same migration creates (temporary copies, reshape scratch) are
- * exempt. Migrations up to `CHECKED_AFTER` predate the gate and are immutable.
+ * exempt.
  *
  *   node apps/web/tooling/checks/migration-contraction.ts
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-
-/** The last migration merged before this gate; its SQL bytes are immutable. */
-export const CHECKED_AFTER =
-  "20261208025823_run_operation_mail_purchaser_outcome_idx";
 
 const MARKER = /--\s*cubby:contract\s+\S/u;
 
@@ -182,13 +178,9 @@ export function findUnmarkedContractions(
   );
 }
 
-/** Every unmarked contraction in migrations newer than `checkedAfter`. */
-export function checkMigrationContractions(
-  drizzleDir: string,
-  checkedAfter = CHECKED_AFTER,
-): Contraction[] {
+export function checkMigrationContractions(drizzleDir: string): Contraction[] {
   return readdirSync(drizzleDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name > checkedAfter)
+    .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
     .sort()
     .flatMap((migration) =>

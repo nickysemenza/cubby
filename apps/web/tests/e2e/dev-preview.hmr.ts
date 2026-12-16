@@ -20,7 +20,7 @@ for (const entity of ["task", "product"] as const) {
       page
         .getByRole("group", { name: "Preview state" })
         .getByRole("button", {
-          name: `${{ error: "Error", empty: "Empty", edge: "Edge rows" }[state]} view`,
+          name: { error: "Error", empty: "Empty", edge: "Edge rows" }[state],
           exact: true,
         })
         .click();
@@ -28,8 +28,12 @@ for (const entity of ["task", "product"] as const) {
     await page.goto(`/__dev/preview?entity=${entity}&state=loading`, {
       waitUntil: "domcontentloaded",
     });
+    // The route's loading status disappears when the list mounts. Verify
+    // the table's own skeleton rows while its fixture is pending.
     await expect(
-      page.getByRole("main").getByRole("status", { name: "Loading" }),
+      page
+        .locator('main tbody tr[aria-hidden="true"] [data-slot="table-cell"]')
+        .first(),
     ).toBeVisible();
     await expect(page.locator(recordLink(list))).toHaveCount(0);
 
@@ -68,12 +72,12 @@ test("an owned fixture reaches the HMR list and cleanup removes it", async ({
   const name = owned.name("task");
   await owned.create("task", { name, trade: "other" });
   const search = `/tasks?searchQuery=${encodeURIComponent(name)}`;
-  await page.goto(search);
+  await page.goto(search, { waitUntil: "domcontentloaded" });
   const link = page.getByRole("link", { name, exact: true });
   await expect(link).toBeVisible();
 
   await owned.cleanup();
-  await page.goto(search);
+  await page.goto(search, { waitUntil: "domcontentloaded" });
   await expect(page.locator('main [data-slot="empty-state"]')).toBeVisible();
   await expect(link).toHaveCount(0);
 });

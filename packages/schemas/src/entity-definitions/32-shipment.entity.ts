@@ -1,6 +1,12 @@
 import { booleanOptions, presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
-import { readField, readOnly, timestampField } from "./field-policy";
+import {
+  identityColumns,
+  lifecycleColumns,
+  readField,
+  readOnly,
+  timestampField,
+} from "./field-policy";
 import type { ColorToken, EnumIcon } from "@cubby/schemas/values/enum-palette";
 import { capitalize } from "@cubby/schemas/values/text-case";
 import { z } from "zod";
@@ -591,8 +597,7 @@ const { definition, readSchemas } = defineEntityModel({
       { output: false, key: "shortcode", kind: "text" },
     ],
     storage: [
-      { key: "id", specialized: "primary-key:ShipmentId" },
-      { key: "shortcode", specialized: "shortcode" },
+      ...identityColumns("ShipmentId"),
       "name",
       "purchaseId",
       "orderId",
@@ -611,9 +616,7 @@ const { definition, readSchemas } = defineEntityModel({
       },
       { key: "purpose", defaultValue: "unknown" },
       "notes",
-      "createdAt",
-      { key: "updatedAt", specialized: "updated-at" },
-      "deletedAt",
+      ...lifecycleColumns,
     ],
 
     derived: {
@@ -692,10 +695,6 @@ const { definition, readSchemas } = defineEntityModel({
   },
   filters: {
     audit: true,
-    schema: {
-      module: "@cubby/schemas/shipment",
-      export: "shipmentFilterFields",
-    },
     descriptors: [
       {
         columnId: "purchaseAssociationReviewed",
@@ -901,14 +900,8 @@ const { definition, readSchemas } = defineEntityModel({
   },
   extensions: {
     ports: {
-      reports: {
-        module: "~/domains/shipment/server/repo/report-bindings",
-        export: "reportBindings",
-      },
-      repository: {
-        module: "~/domains/shipment/server/repo/entity-repository",
-        export: "shipmentRepository",
-      },
+      reports: true,
+      repository: "~/domains/shipment/server/repo/entity-repository",
     },
   },
 });

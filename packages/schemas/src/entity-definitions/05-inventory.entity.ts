@@ -2,6 +2,8 @@ import { relatedFilterTriplet } from "./filter-helpers";
 import { borrowedImagesField } from "./image-fields";
 import { historicalDateRangePresets } from "../date-range";
 import {
+  identityColumns,
+  lifecycleColumns,
   defaultVal,
   entitySelect,
   idField,
@@ -608,17 +610,11 @@ export const { definition, readSchemas } = defineEntityModel(
         { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
       ],
       storage: [
-        {
-          key: "id",
-          specialized: "primary-key:InventoryItemId",
-        },
-        { key: "shortcode", specialized: "shortcode" },
+        ...identityColumns("InventoryItemId"),
         "productId",
         // Stored as `amountValue` + `amountUnit`; the wire shape stays `{ value, unit }`.
         { key: "amount", specialized: "amount-columns" },
-        { key: "createdAt" },
-        { key: "updatedAt", specialized: "updated-at" },
-        "deletedAt",
+        ...lifecycleColumns,
         "locationId",
         "verifiedAt",
         {
@@ -869,10 +865,6 @@ export const { definition, readSchemas } = defineEntityModel(
     },
     filters: {
       audit: true,
-      schema: {
-        module: "@cubby/schemas/inventory",
-        export: "inventoryFilterFields",
-      },
       descriptors: [
         {
           columnId: "productId",
@@ -1272,11 +1264,7 @@ export const { definition, readSchemas } = defineEntityModel(
           module: "~/domains/inventory/server/repo/field-envelope",
           export: "projectInventoryFieldEnvelopes",
         },
-        repository: {
-          module: "~/domains/inventory/server/repo/repository",
-          export: "inventoryRepository",
-        },
-        search: "document",
+        repository: "~/domains/inventory/server/repo/repository",
       },
     },
   },

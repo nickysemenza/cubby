@@ -114,7 +114,9 @@ if ! xcode-select -p >/dev/null 2>&1; then
   exit 1
 fi
 
-xcodegen generate --spec apps/apple/project.yml --use-cache
+if [ "$mode" != safari ]; then
+  xcodegen generate --spec apps/apple/project.yml --use-cache
+fi
 
 # The build-check runner uses only Node builtins so macOS CI needs no pnpm install.
 node apps/apple/tooling/apple-build-check.ts "$mode"

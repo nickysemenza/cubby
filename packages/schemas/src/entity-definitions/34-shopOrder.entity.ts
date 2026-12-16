@@ -2,7 +2,12 @@ import { z } from "zod";
 import { dateTime } from "../codec";
 import { shortcodeSchema } from "../identifier-fields";
 import { defineEntity, defineEntityModel } from "./definition";
-import { readField, recordBaseFields } from "./field-policy";
+import {
+  identityColumns,
+  lifecycleColumns,
+  readField,
+  recordBaseFields,
+} from "./field-policy";
 import { presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 
@@ -354,8 +359,7 @@ const { definition, readSchemas } = defineEntityModel({
       }),
     ],
     storage: [
-      { key: "id", specialized: "primary-key:ShopOrderId" },
-      { key: "shortcode", specialized: "shortcode" },
+      ...identityColumns("ShopOrderId"),
       "ledgerPartyId",
       "linkedPurchaseId",
       "vendorId",
@@ -380,9 +384,7 @@ const { definition, readSchemas } = defineEntityModel({
       "rawPayload",
       { key: "firstSeenAt", defaultOverride: "now" },
       { key: "lastSyncedAt", defaultOverride: "now" },
-      "createdAt",
-      { key: "updatedAt", specialized: "updated-at" },
-      "deletedAt",
+      ...lifecycleColumns,
     ],
     sort: { fields: ["placedAt", "lastSyncedAt", "displayName"] },
   },
@@ -469,14 +471,8 @@ const { definition, readSchemas } = defineEntityModel({
   search: false,
   extensions: {
     ports: {
-      reports: {
-        module: "~/domains/shop/server/repo/report-bindings",
-        export: "reportBindings",
-      },
-      repository: {
-        module: "~/domains/shop/server/repo/shop-order-read",
-        export: "shopOrderRepository",
-      },
+      reports: true,
+      repository: "~/domains/shop/server/repo/shop-order-read",
     },
   },
 });

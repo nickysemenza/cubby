@@ -2,6 +2,8 @@ import { presenceOptions, relatedFilterTriplet } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { galleryImagesField, galleryWriteFields } from "./image-fields";
 import {
+  identityColumns,
+  lifecycleColumns,
   defaultVal,
   entitySelect,
   hiddenField,
@@ -731,11 +733,7 @@ export const { definition, readSchemas } = defineEntityModel({
       { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
     ],
     storage: [
-      {
-        key: "id",
-        specialized: "primary-key:TaskId",
-      },
-      { key: "shortcode", specialized: "shortcode" },
+      ...identityColumns("TaskId"),
       "name",
       {
         key: "status",
@@ -766,9 +764,7 @@ export const { definition, readSchemas } = defineEntityModel({
       "completedOn",
       { key: "trade", specialized: "enum:trade" },
       { key: "sortOrder", specialized: "double-precision" },
-      { key: "createdAt" },
-      { key: "updatedAt", specialized: "updated-at" },
-      "deletedAt",
+      ...lifecycleColumns,
     ],
 
     derived: {
@@ -1764,15 +1760,8 @@ export const { definition, readSchemas } = defineEntityModel({
   },
   extensions: {
     ports: {
-      reports: {
-        module: "~/domains/task/server/repo/report-bindings",
-        export: "reportBindings",
-      },
-      repository: {
-        module: "~/domains/task/server/repo/repository",
-        export: "taskRepository",
-      },
-      search: "document",
+      reports: true,
+      repository: "~/domains/task/server/repo/repository",
     },
   },
 });

@@ -6,7 +6,7 @@ export type LocalStorageEnv = Pick<
 >;
 
 const s3Prefix = "/__local-storage/s3/";
-const transformPrefix = "/cdn-cgi/image/";
+const transformPrefix = "/__dev/image/";
 const methods = "GET, HEAD, PUT, DELETE, OPTIONS";
 
 function response(

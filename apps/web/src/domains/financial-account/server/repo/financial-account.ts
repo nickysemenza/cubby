@@ -71,7 +71,6 @@ import {
 } from "~/server/entity-kernel/repo/repository";
 import { createEntityCrud } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { loadFinancialAccountTransactionEvidence } from "~/server/generic/field-explanation/repo/field-explanation-evidence";
 import { listScaffold } from "~/server/generic/list/repo/list";
@@ -782,7 +781,6 @@ export const updateFinancialAccount = defineMutationWriter({
 
 export const financialAccountRepository = defineRepository("financialAccount", {
   schemas: financialAccountSchemaBindings,
-  lifecycle: { delete: DECLARED_EDGE_DELETE_POLICIES.financialAccount },
   scaffold: financialAccountScaffold,
   create: asActor(createFinancialAccount),
   update: asActor(updateFinancialAccount),

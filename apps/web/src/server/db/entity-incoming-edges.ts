@@ -8,10 +8,27 @@ import {
 } from "@cubby/schemas/entity-manifest";
 import { type AnyColumn, eq, type SQL } from "drizzle-orm";
 
-import { ENTITY_EDGE_OVERRIDES } from "~/server/generated/declared-edges.gen";
+import {
+  DECLARED_EDGE_DELETE_POLICIES,
+  DECLARED_EDGE_MERGE_POLICIES,
+  ENTITY_EDGE_OVERRIDES,
+} from "~/server/generated/declared-edges.gen";
 
 import type { EdgeScope, EntityEdge } from "./entity-edge-types";
 import { ENTITY_EDGES } from "./entity-edges";
+
+export function declaredPolicy(entity: Entity, operation: "delete" | "merge") {
+  const policies: Partial<
+    Record<Entity, Readonly<Record<string, OperationDisposition>>>
+  > =
+    operation === "delete"
+      ? DECLARED_EDGE_DELETE_POLICIES
+      : DECLARED_EDGE_MERGE_POLICIES;
+  const policy = policies[entity];
+  if (!policy)
+    throw new Error(`Missing declared ${operation} policy for ${entity}`);
+  return policy;
+}
 
 export interface IncomingEdge {
   /** The FK column, on the referencing table, that points at this entity's `id`. */
