@@ -27,10 +27,6 @@ import {
   iosSimulatorDeviceType,
   selectIOSSimulator,
 } from "cubby/tooling/apple-simulator-selection";
-import {
-  reapOrphanedSimulatorDaemons,
-  slimSimulatorIfAvailable,
-} from "../../../apple/tooling/apple-sim-hygiene.ts";
 import { operationCall } from "../../tests/e2e/support/operation";
 import type { WorkerdRuntime } from "../workerd/workerd-runtime";
 import { createNativeE2ERun, repoRoot, webRoot } from "./native-e2e-runtime";
@@ -1260,12 +1256,10 @@ async function main(): Promise<void> {
       const bootAndPrepareSimulator = async () => {
         // Simulator startup runs after Swift compilation finishes so it never
         // competes with Xcode's compiler workers on hosted runners.
-        reapOrphanedSimulatorDaemons();
         const bootStarted = performance.now();
-        const bootedNow = device.state !== "Booted";
-        if (bootedNow) await run("xcrun", ["simctl", "boot", device.udid]);
+        if (device.state !== "Booted")
+          await run("xcrun", ["simctl", "boot", device.udid]);
         await run("xcrun", ["simctl", "bootstatus", device.udid, "-b"]);
-        if (bootedNow) slimSimulatorIfAvailable(device.udid);
         phases.push({
           name: "simulator-boot",
           durationMs: Math.round(performance.now() - bootStarted),

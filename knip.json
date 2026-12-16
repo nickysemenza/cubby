@@ -130,9 +130,9 @@
     "packages/schemas/src/generated/entity-metadata.*.gen.ts": ["exports"],
     "packages/schemas/src/values/shortcode-named.ts": ["exports", "types"]
   },
-  // System tools, never npm dependencies: simulator slimming, the Mac import
-  // harness's screenshots, and the Rust toolchain's wasm-pack.
-  "ignoreBinaries": ["screencapture", "simslim", "wasm-pack"],
+  // System tools, never npm dependencies: the Apple test-service runtime, the
+  // Mac import harness's screenshots, and the Rust toolchain's wasm-pack.
+  "ignoreBinaries": ["screencapture", "wasm-pack"],
   // wasm-pack output; packages/design-tokens is CSS and JSON with no code.
   "ignoreWorkspaces": ["packages/wasm", "packages/design-tokens"],
   // With no direct `typescript`/`tsrs` dependency (`tsrs` comes from `vite-plus`),

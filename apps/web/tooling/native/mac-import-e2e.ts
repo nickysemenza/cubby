@@ -5,8 +5,8 @@ import { pollUntil } from "../../src/lib/retry.ts";
 import { z } from "zod";
 import { APPLE_APP_IDENTITIES } from "@cubby/schemas/values/apple-app-identity";
 import {
-  acquireAppleBuildLock,
   appleBuildArguments,
+  xcodebuildCommand,
 } from "../../../apple/tooling/apple-build-check.ts";
 import { withKitPackageResolution } from "./apple-package-resolution";
 import { localTestEnvironment } from "../e2e/e2e-process-env";
@@ -298,33 +298,26 @@ async function main(): Promise<void> {
     })
       .trim()
       .replaceAll("\n", "; ");
-    await withKitPackageResolution(repoRoot, async () => {
-      const releaseBuildLock = acquireAppleBuildLock("mac-import-e2e");
-      try {
-        await run("xcodebuild", [
-          "-project",
-          "apps/apple/Cubby.xcodeproj",
-          "-scheme",
-          "Cubby-macOS",
-          "-configuration",
-          "Debug",
-          "-destination",
-          "platform=macOS",
-          ...appleBuildArguments(
-            path.join(repoRoot, "apps/apple"),
-            derivedData,
-          ),
-          "-skipPackagePluginValidation",
-          "CODE_SIGNING_ALLOWED=NO",
-          "ENABLE_DEBUG_DYLIB=NO",
-          `CUBBY_APP_PRODUCT_NAME=${APPLE_APP_IDENTITIES.production.productName}`,
-          `CUBBY_CALLBACK_SCHEME=${APPLE_APP_IDENTITIES.production.callbackScheme}`,
-          `PRODUCT_BUNDLE_IDENTIFIER=${bundleID}`,
-          "build",
-        ]);
-      } finally {
-        releaseBuildLock();
-      }
+    await withKitPackageResolution(repoRoot, () => {
+      const [command, args] = xcodebuildCommand([
+        "-project",
+        "apps/apple/Cubby.xcodeproj",
+        "-scheme",
+        "Cubby-macOS",
+        "-configuration",
+        "Debug",
+        "-destination",
+        "platform=macOS",
+        ...appleBuildArguments(path.join(repoRoot, "apps/apple"), derivedData),
+        "-skipPackagePluginValidation",
+        "CODE_SIGNING_ALLOWED=NO",
+        "ENABLE_DEBUG_DYLIB=NO",
+        `CUBBY_APP_PRODUCT_NAME=${APPLE_APP_IDENTITIES.production.productName}`,
+        `CUBBY_CALLBACK_SCHEME=${APPLE_APP_IDENTITIES.production.callbackScheme}`,
+        `PRODUCT_BUNDLE_IDENTIFIER=${bundleID}`,
+        "build",
+      ]);
+      return run(command, args);
     });
     phase = "native-signature";
     const entitlements = path.join(artifacts, "Cubby-e2e.entitlements");

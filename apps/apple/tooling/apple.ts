@@ -33,15 +33,10 @@ import { installedApprovalVerifier } from "./lib/mac-app-approval.ts";
 import { installMacApp, stopMacAppProcesses } from "./lib/mac-app-install.ts";
 import { spawnSync } from "node:child_process";
 import {
-  acquireAppleBuildLock,
   appleBuildArguments,
-  parseBuildCheckArgs,
   runBuildCheck,
+  xcodebuildCommand,
 } from "./apple-build-check.ts";
-import {
-  reapOrphanedSimulatorDaemons,
-  slimSimulatorIfAvailable,
-} from "./apple-sim-hygiene.ts";
 import { checkApple } from "./apple-validation.ts";
 
 import { captureSyncChecked, runSyncChecked } from "cubby/tooling/run";
@@ -193,7 +188,6 @@ export function cleanApple(root: string, apply: boolean) {
   const paths = [
     "DerivedData",
     "DerivedData-Host",
-    "DerivedData-Mac",
     "DerivedData-Safari",
     "SourcePackages",
     "CubbyKit/.build",
@@ -242,36 +236,29 @@ const xcodebuild = (
   options: Options,
 ) => {
   const isSimulator = destination.includes("iOS Simulator");
-  const release = acquireAppleBuildLock(`apple:${scheme}`);
-  try {
-    return run("xcodebuild", [
-      "-project",
-      PROJECT,
-      "-scheme",
-      scheme,
-      "-configuration",
-      "Debug",
-      "-destination",
-      destination,
-      ...appleBuildArguments(APPLE, DERIVED),
-      // Automatic signing (project.yml) may need to mint a profile for a new
-      // device or a rotated team certificate. -allowProvisioningUpdates alone
-      // refreshes profiles but never registers a device, so a machine that has
-      // never been added to the team (a fresh Mac, an unseen iPhone) fails with
-      // "isn't registered" → "No profiles found"; the second flag adds it.
-      ...(isSimulator
-        ? []
-        : [
-            "-allowProvisioningUpdates",
-            "-allowProvisioningDeviceRegistration",
-          ]),
-      ...(options.verbose || options.timing ? [] : ["-quiet"]),
-      ...(options.timing ? ["-showBuildTimingSummary"] : []),
-      "build",
-    ]);
-  } finally {
-    release();
-  }
+  const [command, args] = xcodebuildCommand([
+    "-project",
+    PROJECT,
+    "-scheme",
+    scheme,
+    "-configuration",
+    "Debug",
+    "-destination",
+    destination,
+    ...appleBuildArguments(APPLE, DERIVED),
+    // Automatic signing (project.yml) may need to mint a profile for a new
+    // device or a rotated team certificate. -allowProvisioningUpdates alone
+    // refreshes profiles but never registers a device, so a machine that has
+    // never been added to the team (a fresh Mac, an unseen iPhone) fails with
+    // "isn't registered" → "No profiles found"; the second flag adds it.
+    ...(isSimulator
+      ? []
+      : ["-allowProvisioningUpdates", "-allowProvisioningDeviceRegistration"]),
+    ...(options.verbose || options.timing ? [] : ["-quiet"]),
+    ...(options.timing ? ["-showBuildTimingSummary"] : []),
+    "build",
+  ]);
+  return run(command, args);
 };
 
 const openSimulatorInterface = () => run("open", ["-a", "Device Hub"]);
@@ -472,12 +459,10 @@ const pickSimulator = (name: string | undefined) => {
 };
 
 const sim = (options: Options) => {
-  reapOrphanedSimulatorDaemons();
   const simulator = pickSimulator(options.sim);
   // Boot returns as soon as the device starts coming up, so kicking it off
   // first overlaps the boot with the build; bootstatus below waits for it.
-  const bootedNow = simulator.state !== "Booted";
-  if (bootedNow) {
+  if (simulator.state !== "Booted") {
     run("xcrun", ["simctl", "boot", simulator.udid]);
   }
   ensureGenerate();
@@ -490,9 +475,6 @@ const sim = (options: Options) => {
     options,
   );
   run("xcrun", ["simctl", "bootstatus", simulator.udid, "-b"]);
-  if (bootedNow) {
-    slimSimulatorIfAvailable(simulator.udid);
-  }
   openSimulatorInterface();
   run("xcrun", [
     "simctl",
@@ -544,10 +526,10 @@ const main = () => {
   switch (options.command) {
     case "clean":
       return cleanApple(ROOT, options.apply);
-    case "build-check": {
-      const { scope, onlyTesting } = parseBuildCheckArgs(options.rest);
-      return runBuildCheck(scope, { onlyTesting });
-    }
+    case "build-check":
+      if (options.rest.length !== 1)
+        throw new Error("build-check requires host, safari, or app");
+      return runBuildCheck(options.rest[0]);
     case "cli":
       return cli(options);
     case "mac":
@@ -560,10 +542,10 @@ const main = () => {
       return gen();
     case "test":
       return test();
-    case "check": {
-      const { scope, onlyTesting } = parseBuildCheckArgs(options.rest);
-      return checkApple(ROOT, scope, onlyTesting);
-    }
+    case "check":
+      if (options.rest.length > 1)
+        throw new Error("usage: pnpm apple check [host|app|lint]");
+      return checkApple(ROOT, options.rest[0]);
     case "help":
     case "--help":
     case "-h":

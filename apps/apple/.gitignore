@@ -5,7 +5,6 @@ CubbySafariCheck.xcodeproj/
 xcuserdata/
 DerivedData/
 DerivedData-Host/
-DerivedData-Mac/
 DerivedData-Safari/
 CubbyKit/Frameworks/
 App/SafariExtension/dist/
