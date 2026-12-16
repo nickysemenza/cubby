@@ -554,6 +554,15 @@ describe("Shipment retained evidence", () => {
         "purchaseId",
         "carrierId",
       ]);
+      const missing = await shipmentScaffold.read(ctx.db, {
+        filters: { vendorIdPresenceFilter: "none" },
+        sorts: [],
+        pagination: { pageIndex: 0, pageSize: 10 },
+        projection: ["id"],
+      });
+      expect(missing.data.map((row) => row.id)).toEqual(
+        match ? [] : result.shipmentIds,
+      );
       const facet = await shipmentScaffold.countBy(ctx.db, {}, "vendorId");
       expect(
         facet?.kind === "values" &&
