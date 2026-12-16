@@ -112,6 +112,7 @@ export type DiaryPersonBudget = {
   projectedFoods: readonly MealNutritionFood[];
   targets: DiaryTargets | undefined;
   macros: Record<DiaryMacroKey, DiaryMacroBudgetRow>;
+  cost: { actual: MeasureEstimate; projected: MeasureEstimate };
   counts: Record<DiaryFoodStatus, number>;
   hasEstimates: boolean;
   completeness: DiaryDayCompleteness;
@@ -252,6 +253,10 @@ export function computeDiaryPersonBudget(
     projectedFoods,
     targets,
     macros,
+    cost: {
+      actual: actualCount === 0 ? EMPTY_INTAKE : actualTotals.cost,
+      projected: projectedCount === 0 ? EMPTY_INTAKE : projectedTotals.cost,
+    },
     counts,
     hasEstimates,
     completeness,

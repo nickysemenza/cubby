@@ -4,7 +4,7 @@ import type {
   ProductShortcode,
   RecipeShortcode,
 } from "@cubby/schemas/identifiers";
-import type { MealFoodAmount } from "@cubby/schemas/meal";
+import type { MealFoodAmount, MealNutritionFood } from "@cubby/schemas/meal";
 import {
   hasKnownEstimate,
   type MeasureEstimate,
@@ -112,7 +112,7 @@ export function FoodAmountReadout({
   estimate: FoodAmountEstimate;
 }) {
   return (
-    <span className="grid justify-items-end gap-0.5 tabular-nums">
+    <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 tabular-nums">
       <span className="text-sm text-foreground">
         {amount ? formatFoodAmount(amount) : "Amount not entered"}
       </span>
@@ -157,6 +157,24 @@ export function foodNutritionSource(provenance: NutritionProvenance) {
       return "Recipe";
     case "manual":
       return "Manual";
+  }
+}
+
+/** Where to repair a food whose calories are unknown; hand-entered food has no source record. */
+export function foodNutritionFix(
+  food: MealNutritionFood,
+): FoodNutritionFix | null {
+  switch (food.sourceKind) {
+    case "recipe":
+      return food.grams == null
+        ? { kind: "batch", mealId: food.sourceMealId }
+        : { kind: "recipe", recipeId: food.recipeId };
+    case "product":
+      return { kind: "product", productId: food.productId };
+    case "ingredient":
+      return { kind: "ingredient", ingredientId: food.ingredientId };
+    case "manual":
+      return null;
   }
 }
 

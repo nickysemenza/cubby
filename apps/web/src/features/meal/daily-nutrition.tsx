@@ -4,15 +4,11 @@ import type {
   LedgerPartyShortcode,
   MealShortcode,
 } from "@cubby/schemas/identifiers";
-import type {
-  MealNutritionFood,
-  MealNutritionPerson,
-} from "@cubby/schemas/meal";
+import type { MealNutritionFood } from "@cubby/schemas/meal";
 import {
   MEAL_TYPE_LABELS,
   type MealType,
 } from "@cubby/schemas/meal-classification";
-import { hasKnownEstimate } from "@cubby/schemas/nutrition";
 import { getErrorMessage } from "@cubby/shared";
 import {
   onlineManager,
@@ -22,14 +18,11 @@ import {
 } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 
-import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useMemberToneLookup } from "~/entity/components/member-full-name";
-import { entityDetailLink } from "~/entity/entities";
 import { useEntityOptions } from "~/entity/hooks/use-entity-options";
-import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { NutritionTrend } from "~/features/coaching/nutrition-trend";
 import { diary } from "~/integrations/tanstack-query/generated/domains/diary.gen";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
@@ -38,58 +31,48 @@ import { formatCalendarDay } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
 import { useHouseholdToday } from "~/lib/use-household-today";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
+import type { Icon } from "~/ui/icon";
 import { ActivityIcon } from "~/ui/icons/activity.gen";
 import { AddIcon } from "~/ui/icons/add.gen";
-import { AdjustIcon } from "~/ui/icons/adjust.gen";
 import { CaloriesIcon } from "~/ui/icons/calories.gen";
 import { CameraIcon } from "~/ui/icons/camera.gen";
 import { CookIcon } from "~/ui/icons/cook.gen";
 import { CopyIcon } from "~/ui/icons/copy.gen";
-import { DeleteIcon } from "~/ui/icons/delete.gen";
-import { EditIcon } from "~/ui/icons/edit.gen";
 import { LabelsIcon } from "~/ui/icons/labels.gen";
+import { MoreIcon } from "~/ui/icons/more.gen";
 import { PeopleIcon } from "~/ui/icons/people.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "~/ui/primitives/dropdown-menu";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "~/ui/primitives/tabs";
-import { Disclosure } from "~/ui/surfaces/disclosure";
 import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
-import { SunroomSheet } from "~/ui/surfaces/sunroom";
 
 import { AddFoodDialog } from "./add-food-dialog";
 import { DiaryBudgetStrip } from "./diary-budget-strip";
 import { DiaryDayReview } from "./diary-day-review";
 import {
+  DiaryMealEntry,
+  type DiaryFoodActions,
+  type DirectFood,
+} from "./diary-meal-entry";
+import {
   computeDiaryPersonBudget,
-  DIARY_STATUS_LABELS,
-  diaryFoodKey,
-  mealSlotDisplayName,
-  resolveFoodStatus,
   sortMealsChronologically,
-  type DiaryFoodStatus,
   type DiaryPersonBudget,
 } from "./diary-model";
 import { DiaryTransferDialog } from "./diary-transfer-dialog";
 import { DiaryWeekStrip } from "./diary-week-strip";
 import { FastLogSheet, type FastLogMode } from "./fast-log-sheet";
-import {
-  foodNutritionSource,
-  FoodNutritionFixLink,
-  FoodAmountReadout,
-} from "./food-amount-editor";
-import {
-  EstimateEvidence,
-  MealMacroInline,
-  MealTotalDisclosure,
-  SpokenMeasure,
-} from "./meal-contributions";
-import { hasMissingAlternatives, mealEstimateText } from "./meal-measurement";
-import { MealNutritionEstimates } from "./meal-nutrition";
 import { NutritionSummary } from "./meal-nutrition-summary";
 import { mealTypeIcon } from "./meal-options";
 import { RepeatDiaryDialog } from "./repeat-diary-dialog";
@@ -106,65 +89,13 @@ const QUICK_SLOTS: readonly MealType[] = [
   "dinner",
 ];
 
+const MORE_LOG_MODES = [
+  { mode: "barcode", label: "Scan barcode", Icon: LabelsIcon },
+  { mode: "voice", label: "Voice", Icon: ActivityIcon },
+  { mode: "quick", label: "Quick macros", Icon: CaloriesIcon },
+] as const satisfies readonly { mode: FastLogMode; label: string; Icon: Icon }[];
+
 type MemberView = LedgerPartyShortcode | "both";
-
-function sourceBadgeLabel(food: MealNutritionFood): string {
-  switch (food.sourceKind) {
-    case "product":
-      return "Product";
-    case "ingredient":
-      return "Ingredient";
-    case "recipe":
-      return "Recipe";
-    case "manual":
-      return "Quick";
-  }
-}
-
-function sourceEstimateCopy(food: MealNutritionFood): string {
-  switch (food.sourceKind) {
-    case "product":
-      return food.isEstimate
-        ? "Logged as a rough estimate; totals follow the product’s current nutrition and unit mappings."
-        : "Entered amount stays fixed; nutrition follows the product’s current label and USDA mappings.";
-    case "ingredient":
-      return food.isEstimate
-        ? "Logged as a rough estimate; totals follow the ingredient’s linked products."
-        : "Entered amount stays fixed; nutrition follows the ingredient’s linked products.";
-    case "recipe":
-      return "Entered portion stays fixed; nutrition follows the recipe and preparation yield.";
-    case "manual":
-      return food.isEstimate
-        ? "Nutrition was entered directly as a rough estimate."
-        : "Nutrition was entered directly for this serving.";
-  }
-}
-
-function statusBadgeVariant(
-  status: DiaryFoodStatus,
-): "info" | "secondary" | "warning" | "outline" {
-  switch (status) {
-    case "planned":
-      return "info";
-    case "assumed":
-      return "outline";
-    case "skipped":
-      return "warning";
-    case "logged":
-      return "secondary";
-  }
-}
-
-function FoodTitleLink({ food }: { food: MealNutritionFood }) {
-  if (food.sourceKind === "manual") return <span>{food.name}</span>;
-  const ref =
-    food.sourceKind === "recipe"
-      ? { entity: "recipe" as const, id: food.recipeId }
-      : food.sourceKind === "ingredient"
-        ? { entity: "ingredient" as const, id: food.ingredientId }
-        : { entity: "product" as const, id: food.productId };
-  return <EntityRefLink {...ref} name={food.name} />;
-}
 
 const subscribeOnline = (notify: () => void) => onlineManager.subscribe(notify);
 const readOnline = () => onlineManager.isOnline() && navigator.onLine;
@@ -328,7 +259,6 @@ function Diary({
     mode: FastLogMode;
     mealId?: MealShortcode | null;
     mealType?: MealType | null;
-    who?: MemberView;
   } | null>(null);
   const [repeatOpen, setRepeatOpen] = useState(false);
   const [transfer, setTransfer] = useState<{
@@ -370,14 +300,20 @@ function Diary({
     [nutritionQuery.data?.meals],
   );
 
-  const presentSlotTypes = useMemo(
-    () =>
-      new Set(
-        dayMeals
-          .map((m) => fieldValueOf(m.fields.mealType))
-          .filter((slot): slot is MealType => slot != null),
-      ),
-    [dayMeals],
+  const missingQuickSlots = useMemo(() => {
+    const present = new Set(
+      dayMeals.map((entry) => fieldValueOf(entry.fields.mealType)),
+    );
+    return QUICK_SLOTS.filter((slot) => !present.has(slot));
+  }, [dayMeals]);
+
+  // Photos and the meal's kind live on the meal records, not the nutrition read.
+  const dayRecords = useQuery(
+    meal.getByDateRange.queryOptions({ from: selectedDate, to: selectedDate }),
+  );
+  const mealRows = useMemo(
+    () => new Map((dayRecords.data ?? []).map((row) => [row.id, row])),
+    [dayRecords.data],
   );
 
   const move = (days: number) =>
@@ -409,10 +345,7 @@ function Diary({
     }));
   }, [activeView, householdMembers, nutritionQuery.data?.people]);
 
-  const handleCopyToPartner = (
-    food: Exclude<MealNutritionFood, { sourceKind: "recipe" }>,
-    partnerId: LedgerPartyShortcode,
-  ) => {
+  const copyToEater = (food: DirectFood, partnerId: LedgerPartyShortcode) => {
     if (food.sourceKind === "product" && food.amount) {
       copyFoodToPartner.mutate({
         mealId: food.meal.id,
@@ -443,6 +376,29 @@ function Diary({
         isEstimate: food.isEstimate,
       });
     }
+  };
+
+  const openBalancer = (
+    food: Extract<MealNutritionFood, { sourceKind: "recipe" }>,
+  ) =>
+    setBalancerTarget({
+      targetMealId: food.meal.id,
+      sourceMealId: food.sourceMealId,
+      mealRecipeId: food.mealRecipeId,
+    });
+  const foodActions: DiaryFoodActions = {
+    onEdit: (food, eater) => {
+      if (food.sourceKind === "recipe") openBalancer(food);
+      else setEditingFood({ food, eaterId: eater.id });
+    },
+    onTransfer: (food, eater, action) =>
+      setTransfer({ food, memberId: eater.id, action }),
+    onRemove: (food) => {
+      if (!removeFood.isPending)
+        removeFood.mutate({ mealId: food.meal.id, id: food.id });
+    },
+    onCopyToEater: (food, eater) => copyToEater(food, eater.id),
+    onBalance: openBalancer,
   };
 
   return (
@@ -492,7 +448,7 @@ function Diary({
                   aria-pressed={activeView === member.id}
                   onClick={() => setSelectedView(member.id)}
                   className={cn(
-                    "min-h-8 rounded-[calc(var(--brand-radius-control)-2px)] px-2.5 py-1 text-xs font-medium transition-colors",
+                    "min-h-11 rounded-[calc(var(--brand-radius-control)-2px)] px-2.5 py-1 text-xs font-medium transition-colors sm:min-h-8",
                     activeView === member.id
                       ? "bg-sheet text-foreground-strong shadow-[var(--shadow-sheet)]"
                       : "text-foreground-secondary hover:text-foreground",
@@ -506,7 +462,7 @@ function Diary({
                 aria-pressed={activeView === "both"}
                 onClick={() => setSelectedView("both")}
                 className={cn(
-                  "inline-flex min-h-8 items-center gap-1 rounded-[calc(var(--brand-radius-control)-2px)] px-2.5 py-1 text-xs font-medium transition-colors",
+                  "inline-flex min-h-11 items-center gap-1 rounded-[calc(var(--brand-radius-control)-2px)] px-2.5 py-1 text-xs font-medium transition-colors sm:min-h-8",
                   activeView === "both"
                     ? "bg-sheet text-foreground-strong shadow-[var(--shadow-sheet)]"
                     : "text-foreground-secondary hover:text-foreground",
@@ -534,88 +490,97 @@ function Diary({
         onSelect={onDateChange}
       />
 
-      <div className="sticky top-0 z-10 grid gap-2 bg-canvas">
-        <Row
-          gap="xs"
-          align="center"
-          wrap
-          as="fieldset"
-          aria-label="Food logging"
-          className="min-w-0 py-1"
+      <Row
+        gap="xs"
+        align="center"
+        as="fieldset"
+        aria-label="Food logging"
+        className="sticky top-0 z-10 m-0 min-w-0 bg-canvas py-1"
+      >
+        <Button
+          type="button"
+          className="min-h-11 min-w-0 flex-1 sm:min-h-8 sm:flex-none"
+          onClick={() => setFastLog({ mode: "recent" })}
         >
-          <Button type="button" onClick={() => setFastLog({ mode: "recent" })}>
-            <AddIcon className="size-4" />
-            Search food
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setFastLog({ mode: "barcode" })}
-          >
-            <LabelsIcon className="size-3.5" />
-            Barcode
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setFastLog({ mode: "photo" })}
-          >
-            <CameraIcon className="size-3.5" />
-            Photo
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setFastLog({ mode: "voice" })}
-          >
-            <ActivityIcon className="size-3.5" />
-            Voice
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setFastLog({ mode: "quick" })}
-          >
-            <CaloriesIcon className="size-3.5" />
-            Quick macros
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setFastLog({ mode: "leftovers" })}
-          >
-            <CookIcon className="size-3.5" />
-            Leftovers
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setRepeatOpen(true)}
-          >
-            <CopyIcon className="size-3.5" />
-            Repeat day or meal
-          </Button>
-        </Row>
-
-        {nutritionQuery.data ? (
-          <DiaryBudgetStrip
-            budgets={
-              activeView === "both"
-                ? budgets
-                : activeBudget
-                  ? [activeBudget]
-                  : []
+          <AddIcon className="size-4" />
+          Add food
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          className="min-h-11 sm:min-h-8"
+          onClick={() => setFastLog({ mode: "photo" })}
+        >
+          <CameraIcon className="size-4" />
+          Photo
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          className="min-h-11 sm:min-h-8"
+          onClick={() => setFastLog({ mode: "leftovers" })}
+        >
+          <CookIcon className="size-4" />
+          Leftovers
+        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                className="size-11 sm:size-8"
+                aria-label="More ways to log"
+              />
             }
-            showMembers={activeView === "both"}
-          />
-        ) : null}
-      </div>
+          >
+            <MoreIcon className="size-4" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {MORE_LOG_MODES.map(({ mode, label, Icon }) => (
+              <DropdownMenuItem
+                key={mode}
+                className="min-h-11 sm:min-h-8"
+                onClick={() => setFastLog({ mode })}
+              >
+                <Icon />
+                {label}
+              </DropdownMenuItem>
+            ))}
+            <DropdownMenuItem
+              className="min-h-11 sm:min-h-8"
+              onClick={() => setRepeatOpen(true)}
+            >
+              <CopyIcon />
+              Repeat day or meal
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </Row>
+
+      {nutritionQuery.data ? (
+        <DiaryBudgetStrip
+          budgets={
+            activeView === "both"
+              ? budgets
+              : activeBudget
+                ? [activeBudget]
+                : []
+          }
+          showMembers={activeView === "both"}
+        />
+      ) : null}
+
+      {signedInPartyCode &&
+      selectedDate <= today &&
+      peopleToRender.some(({ member }) => member.id === signedInPartyCode) ? (
+        <DiaryDayReview
+          key={selectedDate}
+          date={selectedDate}
+          memberId={signedInPartyCode as LedgerPartyShortcode}
+        />
+      ) : null}
 
       {nutritionQuery.error ? (
         <Row gap="sm" align="center">
@@ -636,79 +601,67 @@ function Diary({
       ) : nutritionQuery.isLoading ? (
         <LoadingLine label="Loading diary…" />
       ) : (
-        <>
-          {/* Diary meal timeline */}
-          <div
-            className={cn(
-              "grid gap-6",
-              activeView === "both" && peopleToRender.length > 1
-                ? "lg:grid-cols-2"
-                : "grid-cols-1",
-            )}
-          >
-            {peopleToRender.map(({ member, person }) => {
-              const partner =
-                householdMembers.find((m) => m.id !== member.id) ?? null;
+        <section aria-label="Meals" className="min-w-0">
+          {dayMeals.length === 0 ? (
+            <p className="m-0 text-sm font-medium text-foreground-strong">
+              No meals yet.
+            </p>
+          ) : (
+            dayMeals.map((entry) => {
+              const row = mealRows.get(entry.id);
               return (
-                <MemberDiaryTimeline
-                  key={member.id}
-                  review={
-                    member.id === signedInPartyCode && selectedDate <= today ? (
-                      <DiaryDayReview
-                        key={selectedDate}
-                        date={selectedDate}
-                        memberId={member.id}
-                      />
-                    ) : null
+                <DiaryMealEntry
+                  key={entry.id}
+                  meal={entry}
+                  mealKind={row ? fieldValueOf(row.fields.mealKind) : null}
+                  images={row ? fieldValueOf(row.fields.displayImages) : null}
+                  recipes={row?.recipes.map(({ recipe }) => recipe) ?? []}
+                  eaters={peopleToRender}
+                  members={householdMembers}
+                  onAdd={() =>
+                    setFastLog({ mode: "recent", mealId: entry.id })
                   }
-                  member={member}
-                  partner={partner}
-                  showMemberHeader={activeView === "both"}
-                  person={person}
-                  dayMeals={dayMeals}
-                  presentSlotTypes={presentSlotTypes}
-                  onAddToMeal={(mealId) =>
-                    setFastLog({ mode: "recent", mealId, who: member.id })
-                  }
-                  onAddToSlot={(mealType) =>
-                    setFastLog({ mode: "recent", mealType, who: member.id })
-                  }
-                  onTransferFood={(food, action) =>
-                    setTransfer({ food, memberId: member.id, action })
-                  }
-                  onEditFood={(food) => {
-                    if (food.sourceKind === "recipe") {
-                      setBalancerTarget({
-                        targetMealId: food.meal.id,
-                        sourceMealId: food.sourceMealId,
-                        mealRecipeId: food.mealRecipeId,
-                      });
-                    } else {
-                      setEditingFood({ food, eaterId: member.id });
-                    }
-                  }}
-                  onRemoveFood={(food) => {
-                    if (!removeFood.isPending) {
-                      removeFood.mutate({ mealId: food.meal.id, id: food.id });
-                    }
-                  }}
-                  onCopyToPartner={
-                    partner
-                      ? (food) => handleCopyToPartner(food, partner.id)
-                      : undefined
-                  }
-                  onBalanceRecipe={(food) =>
-                    setBalancerTarget({
-                      targetMealId: food.meal.id,
-                      sourceMealId: food.sourceMealId,
-                      mealRecipeId: food.mealRecipeId,
-                    })
-                  }
+                  actions={foodActions}
                 />
               );
-            })}
-          </div>
-        </>
+            })
+          )}
+          {dayRecords.isError && dayMeals.length > 0 ? (
+            <Description size="xs">
+              Meal photos couldn’t load. Portions and totals are unaffected.
+            </Description>
+          ) : null}
+          {missingQuickSlots.length > 0 ? (
+            <Row
+              gap="xs"
+              align="center"
+              wrap
+              className="border-t border-border pt-3"
+            >
+              <span className="text-xs text-muted-foreground">
+                Start another meal
+              </span>
+              {missingQuickSlots.map((slot) => {
+                const Icon = mealTypeIcon(slot);
+                return (
+                  <Button
+                    key={slot}
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="min-h-11 sm:min-h-0"
+                    onClick={() =>
+                      setFastLog({ mode: "recent", mealType: slot })
+                    }
+                  >
+                    <Icon className="size-3.5" />
+                    {MEAL_TYPE_LABELS[slot]}
+                  </Button>
+                );
+              })}
+            </Row>
+          ) : null}
+        </section>
       )}
 
       {/* Overlays */}
@@ -718,7 +671,7 @@ function Diary({
         initialMode={fastLog?.mode ?? "recent"}
         initialMealId={fastLog?.mealId ?? null}
         initialMealType={fastLog?.mealType ?? null}
-        initialWho={fastLog?.who ?? activeView}
+        initialWho={activeView}
         dayMeals={dayMeals}
         budgets={budgets}
         onClose={() => setFastLog(null)}
@@ -756,508 +709,6 @@ function Diary({
         />
       ) : null}
     </Stack>
-  );
-}
-
-function MemberDiaryTimeline({
-  member,
-  review,
-  partner,
-  showMemberHeader,
-  person,
-  dayMeals,
-  presentSlotTypes,
-  onAddToMeal,
-  onAddToSlot,
-  onEditFood,
-  onTransferFood,
-  onRemoveFood,
-  onCopyToPartner,
-  onBalanceRecipe,
-}: {
-  review: ReactNode;
-  member: { id: LedgerPartyShortcode; name: string };
-  partner: { id: LedgerPartyShortcode; name: string } | null;
-  showMemberHeader: boolean;
-  person: MealNutritionPerson | null;
-  dayMeals: readonly MealNutritionFood["meal"][];
-  presentSlotTypes: ReadonlySet<MealType>;
-  onAddToMeal: (mealId: MealShortcode) => void;
-  onAddToSlot: (mealType: MealType) => void;
-  onTransferFood: (food: MealNutritionFood, action: "move" | "copy") => void;
-  onEditFood: (food: MealNutritionFood) => void;
-  onRemoveFood: (
-    food: Exclude<MealNutritionFood, { sourceKind: "recipe" }>,
-  ) => void;
-  onCopyToPartner?: (
-    food: Exclude<MealNutritionFood, { sourceKind: "recipe" }>,
-  ) => void;
-  onBalanceRecipe: (
-    food: Extract<MealNutritionFood, { sourceKind: "recipe" }>,
-  ) => void;
-}) {
-  const invalidate = useInvalidateMeals();
-  const update = useMutation(
-    meal.setIntakeIntent.mutationOptions({
-      onSuccess: () => {
-        invalidate();
-      },
-      onError: () => toast.error("Couldn’t update this portion. Try again."),
-    }),
-  );
-  const foodsByMealId = useMemo(() => {
-    const map = new Map<MealShortcode, MealNutritionFood[]>();
-    for (const food of person?.foods ?? []) {
-      const list = map.get(food.meal.id);
-      if (list) list.push(food);
-      else map.set(food.meal.id, [food]);
-    }
-    return map;
-  }, [person?.foods]);
-
-  const mealSummaryById = useMemo(
-    () => new Map((person?.meals ?? []).map((m) => [m.meal.id, m])),
-    [person?.meals],
-  );
-
-  const missingQuickSlots = QUICK_SLOTS.filter(
-    (slot) => !presentSlotTypes.has(slot),
-  );
-
-  return (
-    <section aria-label={`${member.name} diary`} className="min-w-0">
-      <Stack gap="sm">
-        {showMemberHeader ? (
-          <h3 className="text-sm font-semibold text-foreground-strong">
-            <EntityRefLink
-              entity="ledgerParty"
-              id={member.id}
-              name={member.name}
-              bare
-            />
-          </h3>
-        ) : null}
-
-        {review}
-
-        {dayMeals.length === 0 ? (
-          <div className="border-y border-border py-3">
-            <Stack gap="sm">
-              <p className="text-sm font-medium text-foreground-strong">
-                No meals yet.
-              </p>
-              <Row gap="xs" wrap>
-                {QUICK_SLOTS.map((slot) => {
-                  const Icon = mealTypeIcon(slot);
-                  return (
-                    <Button
-                      key={slot}
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => onAddToSlot(slot)}
-                    >
-                      <Icon className="size-3.5" />
-                      {MEAL_TYPE_LABELS[slot]}
-                    </Button>
-                  );
-                })}
-              </Row>
-            </Stack>
-          </div>
-        ) : (
-          dayMeals.map((m) => {
-            const mealType = fieldValueOf(m.fields.mealType);
-            const SlotIcon = mealTypeIcon(mealType);
-            const foods = foodsByMealId.get(m.id) ?? [];
-            const summary = mealSummaryById.get(m.id);
-            const actualFoods = foods.filter(
-              (food) =>
-                food.intakeState === "logged" ||
-                food.intakeState === "assumed_eaten",
-            );
-            const projectedFoods = foods.filter(
-              (food) => food.intakeState !== "skipped",
-            );
-            const hasPlans = projectedFoods.length > actualFoods.length;
-            const projectedKcal =
-              summary && hasPlans
-                ? mealEstimateText(
-                    summary.projectedTotals.nutrition.kcal,
-                    "kcal",
-                    "kcal",
-                    {
-                      rough: summary.projectedHasEstimates,
-                      incompleteAlternatives: projectedFoods.some((food) =>
-                        hasMissingAlternatives(food.totals.nutrition.kcal),
-                      ),
-                    },
-                  )
-                : null;
-
-            return (
-              <SunroomSheet key={m.id} className="overflow-hidden">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
-                  <Row align="center" gap="xs" wrap className="min-w-0">
-                    <SlotIcon className="size-4 shrink-0 text-muted-foreground" />
-                    <h4 className="truncate text-sm font-semibold text-foreground-strong">
-                      <EntityRefLink
-                        entity="meal"
-                        id={m.id}
-                        name={mealSlotDisplayName(m)}
-                        bare
-                      />
-                    </h4>
-                    {mealType && m.name ? (
-                      <Badge variant="secondary" size="xs">
-                        {MEAL_TYPE_LABELS[mealType]}
-                      </Badge>
-                    ) : null}
-                  </Row>
-
-                  <Row align="center" gap="sm" wrap>
-                    {summary ? (
-                      <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                        {actualFoods.length > 0 ? (
-                          <MealMacroInline
-                            nutrition={summary.totals.nutrition}
-                            foods={actualFoods}
-                            rough={summary.hasEstimates}
-                          />
-                        ) : (
-                          "Nothing logged"
-                        )}
-                        {projectedKcal ? (
-                          <span className="block text-2xs">
-                            <SpokenMeasure
-                              text={`With plans · ${projectedKcal.text}`}
-                              spoken={`With plans. ${projectedKcal.spoken}`}
-                            />
-                          </span>
-                        ) : null}
-                      </span>
-                    ) : null}
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      aria-label={`Add food to ${mealSlotDisplayName(m)} for ${member.name}`}
-                      onClick={() => onAddToMeal(m.id)}
-                    >
-                      <AddIcon className="size-3" />
-                      Add
-                    </Button>
-                  </Row>
-                </div>
-
-                {summary && projectedFoods.length > 0 ? (
-                  <div className="px-3 pt-1">
-                    <MealTotalDisclosure
-                      totals={summary.totals}
-                      foods={actualFoods}
-                    />
-                    {hasPlans ? (
-                      <MealTotalDisclosure
-                        totals={summary.projectedTotals}
-                        foods={projectedFoods}
-                        projected
-                      />
-                    ) : null}
-                  </div>
-                ) : null}
-
-                {foods.length === 0 ? (
-                  <p className="px-3 py-2 text-xs text-muted-foreground">
-                    No portions yet.
-                  </p>
-                ) : (
-                  <ul className="m-0 flex list-none flex-col divide-y divide-border p-0">
-                    {foods.map((food) => {
-                      const status = resolveFoodStatus(food);
-                      return (
-                        <li key={diaryFoodKey(food)} className="px-3 py-2.5">
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="min-w-0 flex-1">
-                              <Row align="center" gap="xs" wrap>
-                                <span
-                                  className={cn(
-                                    "text-sm font-medium break-words text-foreground-strong",
-                                    status === "skipped" && "line-through",
-                                  )}
-                                >
-                                  <FoodTitleLink food={food} />
-                                </span>
-                                <Badge variant="secondary" size="xs">
-                                  {sourceBadgeLabel(food)}
-                                </Badge>
-                                {status !== "logged" ? (
-                                  <Badge
-                                    variant={statusBadgeVariant(status)}
-                                    size="xs"
-                                  >
-                                    {DIARY_STATUS_LABELS[status]}
-                                  </Badge>
-                                ) : null}
-                                {food.isEstimate ? (
-                                  <Badge variant="outline" size="xs">
-                                    Est.
-                                  </Badge>
-                                ) : null}
-                              </Row>
-                              <div className="mt-0.5 font-mono text-2xs text-muted-foreground tabular-nums">
-                                <MealMacroInline
-                                  nutrition={food.totals.nutrition}
-                                />
-                              </div>
-                            </div>
-
-                            <Row align="center" gap="xs" className="shrink-0">
-                              <FoodAmountReadout
-                                amount={food.amount}
-                                estimate={food}
-                              />
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon-sm"
-                                className="size-7 text-muted-foreground hover:text-foreground"
-                                aria-label={`Edit ${food.name} portion for ${member.name}`}
-                                onClick={() => onEditFood(food)}
-                              >
-                                <EditIcon className="size-3.5" />
-                              </Button>
-                            </Row>
-                          </div>
-
-                          <Disclosure
-                            summary="Nutrition source and actions"
-                            keepFolded
-                            className="mt-1.5 text-2xs"
-                          >
-                            <div className="mt-2 flex flex-col gap-2.5 border-t border-border pt-2.5">
-                              <Description size="xs">
-                                {food.nutritionProvenance && (
-                                  <span className="block font-medium">
-                                    <ShortcodeProse>
-                                      {foodNutritionSource(
-                                        food.nutritionProvenance,
-                                      )}
-                                    </ShortcodeProse>
-                                  </span>
-                                )}
-                                {sourceEstimateCopy(food)}
-                                {food.intakeSource === "planned_elapsed"
-                                  ? " Counted as eaten after the meal’s usual time. Change the status below if needed."
-                                  : food.intakeSource === "legacy_inferred"
-                                    ? " Meal timing determines the status of this older entry."
-                                    : null}
-                              </Description>
-                              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                                {(
-                                  [
-                                    "kcal",
-                                    "protein",
-                                    "carbs",
-                                    "fat",
-                                    "fiber",
-                                  ] as const
-                                ).map((key) => (
-                                  <div key={key}>
-                                    <span className="text-xs capitalize">
-                                      {key === "kcal" ? "Calories" : key}
-                                    </span>
-                                    <EstimateEvidence
-                                      estimate={food.totals.nutrition[key]}
-                                      unit={key === "kcal" ? "kcal" : "g"}
-                                    />
-                                  </div>
-                                ))}
-                              </div>
-                              <Row gap="xs" wrap>
-                                {(
-                                  ["logged", "planned", "skipped"] as const
-                                ).map((intent) => (
-                                  <Button
-                                    key={intent}
-                                    size="xs"
-                                    variant={
-                                      status === intent
-                                        ? "secondary"
-                                        : "outline"
-                                    }
-                                    aria-pressed={status === intent}
-                                    disabled={
-                                      update.isPending || status === intent
-                                    }
-                                    onClick={() =>
-                                      update.mutate(
-                                        food.sourceKind === "recipe"
-                                          ? {
-                                              entryKind: "recipePortion",
-                                              mealId: food.meal.id,
-                                              mealRecipeId: food.mealRecipeId,
-                                              ledgerPartyId: member.id,
-                                              intakeIntent: intent,
-                                            }
-                                          : {
-                                              entryKind: "food",
-                                              mealId: food.meal.id,
-                                              id: food.id,
-                                              intakeIntent: intent,
-                                            },
-                                      )
-                                    }
-                                  >
-                                    {intent === "logged"
-                                      ? "Eaten"
-                                      : intent === "planned"
-                                        ? "Planned"
-                                        : "Skipped"}
-                                  </Button>
-                                ))}
-                              </Row>
-                              {food.amount &&
-                                !hasKnownEstimate(food.totals.nutrition.kcal) &&
-                                food.sourceKind !== "manual" && (
-                                  <Description size="xs">
-                                    Calories unavailable for this amount.{" "}
-                                    <FoodNutritionFixLink
-                                      fix={
-                                        food.sourceKind === "recipe"
-                                          ? food.grams == null
-                                            ? {
-                                                kind: "batch",
-                                                mealId: food.sourceMealId,
-                                              }
-                                            : {
-                                                kind: "recipe",
-                                                recipeId: food.recipeId,
-                                              }
-                                          : food.sourceKind === "product"
-                                            ? {
-                                                kind: "product",
-                                                productId: food.productId,
-                                              }
-                                            : {
-                                                kind: "ingredient",
-                                                ingredientId: food.ingredientId,
-                                              }
-                                      }
-                                    />
-                                  </Description>
-                                )}
-                              <MealNutritionEstimates totals={food.totals} />
-                              <Row gap="xs" wrap>
-                                <Button
-                                  type="button"
-                                  size="xs"
-                                  variant="outline"
-                                  onClick={() => onEditFood(food)}
-                                >
-                                  <EditIcon className="size-3" />
-                                  {food.sourceKind === "recipe"
-                                    ? "Adjust portion"
-                                    : "Edit amount"}
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="xs"
-                                  variant="outline"
-                                  onClick={() => onTransferFood(food, "move")}
-                                >
-                                  Move
-                                </Button>
-                                {food.sourceKind !== "recipe" && (
-                                  <Button
-                                    type="button"
-                                    size="xs"
-                                    variant="outline"
-                                    onClick={() => onTransferFood(food, "copy")}
-                                  >
-                                    Copy
-                                  </Button>
-                                )}
-                                {food.sourceKind === "recipe" ? (
-                                  <Button
-                                    type="button"
-                                    size="xs"
-                                    variant="outline"
-                                    onClick={() => onBalanceRecipe(food)}
-                                  >
-                                    <AdjustIcon className="size-3" />
-                                    Balance both budgets
-                                  </Button>
-                                ) : null}
-                                {food.sourceKind !== "recipe" &&
-                                partner &&
-                                onCopyToPartner ? (
-                                  <Button
-                                    type="button"
-                                    size="xs"
-                                    variant="outline"
-                                    onClick={() => onCopyToPartner(food)}
-                                  >
-                                    <PeopleIcon className="size-3" />
-                                    Log for {partner.name} too
-                                  </Button>
-                                ) : null}
-                                {food.sourceKind !== "recipe" ? (
-                                  <Button
-                                    type="button"
-                                    size="xs"
-                                    variant="ghost"
-                                    onClick={() => onRemoveFood(food)}
-                                  >
-                                    <DeleteIcon className="size-3" />
-                                    Remove
-                                  </Button>
-                                ) : null}
-                                {food.sourceKind === "recipe" &&
-                                food.sourceMealId !== food.meal.id ? (
-                                  <Link
-                                    {...entityDetailLink(
-                                      "meal",
-                                      food.sourceMealId,
-                                    )}
-                                    className="inline-flex items-center px-2 py-1 text-2xs text-link hover:underline"
-                                  >
-                                    Source batch meal
-                                  </Link>
-                                ) : null}
-                              </Row>
-                            </div>
-                          </Disclosure>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </SunroomSheet>
-            );
-          })
-        )}
-
-        {dayMeals.length > 0 && missingQuickSlots.length > 0 ? (
-          <Row gap="xs" align="center" wrap className="pt-1">
-            <span className="text-2xs text-muted-foreground">Quick add:</span>
-            {missingQuickSlots.map((slot) => {
-              const Icon = mealTypeIcon(slot);
-              return (
-                <Button
-                  key={slot}
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => onAddToSlot(slot)}
-                >
-                  <Icon className="size-3" />+ {MEAL_TYPE_LABELS[slot]}
-                </Button>
-              );
-            })}
-          </Row>
-        ) : null}
-      </Stack>
-    </section>
   );
 }
 
