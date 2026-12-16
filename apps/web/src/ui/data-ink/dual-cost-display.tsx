@@ -21,14 +21,20 @@ export function DualCostSummaryInline({
 }) {
   if (summary.pricedCount === 0) return null;
 
-  const usedText = `~${formatCurrency(summary.usedTotal)}`;
+  const usedText =
+    summary.usedUnknownCount === summary.pricedCount
+      ? "Unknown"
+      : `~${formatCurrency(summary.usedTotal)}${summary.usedUnknownCount > 0 ? " (partial)" : ""}`;
   const checkoutText = `~${formatCurrency(summary.checkoutTotal)}`;
   const overageText = `${summary.overageDelta >= 0 ? "+" : "-"}${formatCurrency(Math.abs(summary.overageDelta))}`;
 
   // A partial checkout total is shown beside the used total, with what it omits.
   const anyCheckout = summary.checkoutUnknownCount < summary.pricedCount;
   const showCheckout =
-    anyCheckout && (summary.hasOverages || summary.checkoutUnknownCount > 0);
+    anyCheckout &&
+    (summary.hasOverages ||
+      summary.checkoutUnknownCount > 0 ||
+      summary.usedUnknownCount > 0);
 
   const label = (
     <span
@@ -52,7 +58,9 @@ export function DualCostSummaryInline({
           </span>
         </>
       ) : (
-        <span>{usedText} est.</span>
+        <span>
+          {usedText} {anyCheckout ? "est." : "used"}
+        </span>
       )}
       {showCoverage && summary.unpricedCount > 0 ? (
         <span className="font-sans text-2xs text-muted-foreground">
@@ -80,7 +88,9 @@ export function DualCostSummaryInline({
             <span className="text-right font-mono tabular-nums">
               {usedText}
             </span>
-            {showCheckout ? (
+            {showCheckout &&
+            summary.usedUnknownCount === 0 &&
+            summary.checkoutUnknownCount === 0 ? (
               <>
                 <span className="text-muted-foreground">
                   Whole packages at checkout

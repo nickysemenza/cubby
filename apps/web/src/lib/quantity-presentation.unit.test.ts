@@ -125,6 +125,15 @@ describe("computeDualCost", () => {
     expect(summary.overageDelta).toBeCloseTo(-5.0);
   });
 
+  it("keeps a known checkout when the portion has no price", () => {
+    expect(
+      computeDualCost([{ estimatedCost: null, checkoutCost: 2 }]),
+    ).toMatchObject({
+      usedUnknownCount: 1,
+      checkoutTotal: 2,
+      checkoutUnknownCount: 0,
+    });
+  });
   it("never fills an unknown checkout with the used cost", () => {
     const summary = computeDualCost([
       { estimatedCost: 1.5, checkoutCost: null },

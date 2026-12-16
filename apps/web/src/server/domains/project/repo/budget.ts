@@ -167,3 +167,33 @@ export function isCoveredByAncestorEstimate(
   }
   return false;
 }
+
+/** The percentage needs a single budget. A definite overrun must clear its upper end. */
+export function budgetIndicators(row: {
+  actual: number;
+  committed: number;
+  credits: number;
+  estimate: number | null;
+  estimateUpper: number | null;
+  budgetBalance: number | null;
+}) {
+  const projected = dollars(
+    cents(row.actual) + cents(row.committed) - cents(row.credits),
+  );
+  const estimate = row.estimate;
+  return {
+    projected,
+    remaining: row.budgetBalance,
+    percentUsed:
+      row.budgetBalance === null ||
+      estimate === null ||
+      estimate <= 0 ||
+      (row.estimateUpper != null && row.estimateUpper > estimate)
+        ? null
+        : Math.round((projected / estimate) * 100),
+    overBudget:
+      row.budgetBalance !== null &&
+      estimate !== null &&
+      projected > (row.estimateUpper ?? estimate),
+  };
+}

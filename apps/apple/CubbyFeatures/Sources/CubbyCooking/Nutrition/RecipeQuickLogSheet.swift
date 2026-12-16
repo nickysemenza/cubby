@@ -382,12 +382,13 @@ struct RecipeQuickLogSheet: View {
         let servings: MeasuredBounds?
         if let summary, summary.sharedGrams == 0, case .complete(let share) = summary.assignedShare {
             // The most that is left follows from the least that was assigned.
-            servings = batchServings.map { count in
-                MeasuredBounds(
-                    lower: count.lower * max(0, 1 - (share.upper ?? share.lower)),
-                    upper: count.upper * max(0, 1 - share.lower)
-                )
-            } ?? suggested?.servingsLeft
+            servings =
+                batchServings.map { count in
+                    MeasuredBounds(
+                        lower: count.lower * max(0, 1 - (share.upper ?? share.lower)),
+                        upper: count.upper * max(0, 1 - share.lower)
+                    )
+                } ?? suggested?.servingsLeft
         } else {
             servings = suggested?.servingsLeft
         }

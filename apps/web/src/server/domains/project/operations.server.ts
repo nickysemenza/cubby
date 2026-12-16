@@ -15,6 +15,7 @@ import type { z } from "zod";
 import { projectContract } from "~/contracts/project.contract";
 import type { Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
+import { budgetIndicators } from "~/server/domains/project/repo/budget";
 import { createProjectFromTasks } from "~/server/domains/project/repo/create-from-tasks";
 import { projectDashboardSummary } from "~/server/domains/project/repo/dashboard-summary";
 import { getProjectDependencyGraph } from "~/server/domains/project/repo/dependency-graph";
@@ -169,29 +170,9 @@ function projectBudget(
   analytics: Awaited<ReturnType<typeof projectPortfolioAnalytics>>,
 ) {
   const projects = analytics.costVsEstimate
-    .map((row) => {
-      const projected = dollars(
-        cents(row.actual) + cents(row.committed) - cents(row.credits),
-      );
-      const estimate = row.estimate;
-      return {
-        ...row,
-        projected,
-        remaining: row.budgetBalance,
-        percentUsed:
-          row.budgetBalance === null ||
-          estimate === null ||
-          estimate <= 0 ||
-          (row.estimateUpper != null && row.estimateUpper > estimate)
-            ? null
-            : Math.round((projected / estimate) * 100),
-        overBudget:
-          row.budgetBalance !== null &&
-          estimate !== null &&
-          projected > (row.estimateUpper ?? estimate),
-      };
-    })
+    .map((row) => ({ ...row, ...budgetIndicators(row) }))
     .sort((a, b) => {
+      if (a.overBudget !== b.overBudget) return a.overBudget ? -1 : 1;
       if (a.remaining === null || b.remaining === null) {
         if (a.remaining === b.remaining) return b.projected - a.projected;
         return a.remaining === null ? 1 : -1;

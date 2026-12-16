@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   assignProjectBudgets,
   budgetRootIds,
+  budgetIndicators,
   isCoveredByAncestorEstimate,
   type ProjectBudgetRow,
   projectBudgetBalance,
@@ -145,4 +146,32 @@ describe("project budgets", () => {
     expect(isCoveredByAncestorEstimate(rowsById, pid("extra"))).toBe(false);
     expect(isCoveredByAncestorEstimate(rowsById, pid("a"))).toBe(false);
   });
+});
+
+it("nets refunds before judging a budget and withholds uncertain overruns", () => {
+  const row = {
+    actual: 120,
+    committed: 0,
+    credits: 30,
+    estimate: 100,
+    estimateUpper: null,
+    budgetBalance: 10,
+  };
+  expect(budgetIndicators(row)).toEqual({
+    projected: 90,
+    remaining: 10,
+    percentUsed: 90,
+    overBudget: false,
+  });
+  expect(
+    budgetIndicators({ ...row, credits: 0, budgetBalance: null }),
+  ).toMatchObject({ remaining: null, percentUsed: null, overBudget: false });
+  expect(
+    budgetIndicators({
+      ...row,
+      credits: 0,
+      estimateUpper: 125,
+      budgetBalance: -20,
+    }),
+  ).toMatchObject({ percentUsed: null, overBudget: false });
 });

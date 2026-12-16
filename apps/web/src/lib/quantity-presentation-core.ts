@@ -530,6 +530,7 @@ export type DualCostSummary = {
   unpricedCount: number;
   /** Priced items with no known package price: `checkoutTotal` leaves them out. */
   checkoutUnknownCount: number;
+  usedUnknownCount: number;
 };
 
 /**
@@ -546,6 +547,7 @@ export function computeDualCost(
   let overageDelta = 0;
   let pricedCount = 0;
   let checkoutUnknownCount = 0;
+  let usedUnknownCount = 0;
 
   for (const item of items) {
     const used =
@@ -574,6 +576,7 @@ export function computeDualCost(
 
     if (used == null && checkout == null) continue;
     pricedCount += 1;
+    if (used == null) usedUnknownCount += 1;
     usedTotal += used ?? 0;
     checkoutTotal += checkout ?? 0;
     if (checkout == null) checkoutUnknownCount += 1;
@@ -592,5 +595,6 @@ export function computeDualCost(
     totalCount,
     unpricedCount: Math.max(0, totalCount - pricedCount),
     checkoutUnknownCount,
+    usedUnknownCount,
   };
 }
