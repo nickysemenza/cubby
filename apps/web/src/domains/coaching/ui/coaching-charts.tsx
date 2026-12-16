@@ -8,6 +8,7 @@ import { Link } from "@tanstack/react-router";
 import type { EChartsCoreOption } from "echarts/core";
 import { useMemo } from "react";
 
+import { BODY_WEIGHT_UNIT, kgToLb } from "~/lib/body-weight";
 import {
   escapeTooltipHtml,
   orchardAxisStyle,
@@ -37,14 +38,12 @@ import {
   HOLD_REASON_LABELS,
   INTAKE_SOURCE_LABELS,
   WEIGHT_SOURCE_LABELS,
-  type WeightUnit,
   confidenceBadgeVariant,
   formatKcal,
   formatResumeCriterion,
   formatSignedWeightDelta,
   formatWeight,
   formatWeightVelocity,
-  kgToUnit,
 } from "./coaching-model";
 
 const TREND_COLOR = "var(--chart-1)";
@@ -290,13 +289,11 @@ function dotSwatchHtml(
 
 export function WeightTrendChart({
   series,
-  unit,
   targetWeightKg,
   hasHistoricalData = false,
   projectedWeightPoints,
 }: {
   series: readonly CoachingDailyStateOut[];
-  unit: WeightUnit;
   targetWeightKg: number | null;
   hasHistoricalData?: boolean;
   projectedWeightPoints: readonly CoachingProjectedPoint[];
@@ -338,15 +335,15 @@ export function WeightTrendChart({
       if (day.trendWeightKg != null) latestTrend = day;
       const trend =
         day.trendWeightKg != null
-          ? Math.round(kgToUnit(day.trendWeightKg, unit) * 100) / 100
+          ? Math.round(kgToLb(day.trendWeightKg) * 100) / 100
           : null;
       const scale =
         day.scaleWeightKg != null
-          ? Math.round(kgToUnit(day.scaleWeightKg, unit) * 100) / 100
+          ? Math.round(kgToLb(day.scaleWeightKg) * 100) / 100
           : null;
       const bench =
         day.benchmarks?.trendWeightKg != null
-          ? Math.round(kgToUnit(day.benchmarks.trendWeightKg, unit) * 100) / 100
+          ? Math.round(kgToLb(day.benchmarks.trendWeightKg) * 100) / 100
           : null;
 
       if (scale != null) lastWeighIn = day.date;
@@ -371,7 +368,7 @@ export function WeightTrendChart({
     }
 
     if (targetWeightKg != null && numericValues.length > 0) {
-      numericValues.push(kgToUnit(targetWeightKg, unit));
+      numericValues.push(kgToLb(targetWeightKg));
     }
 
     const anchor = trendPts.findLast((point) => point.y != null);
@@ -379,7 +376,7 @@ export function WeightTrendChart({
       .filter((point) => anchor && point.date > anchor.x)
       .map((point) => ({
         x: point.date,
-        y: Math.round(kgToUnit(point.projectedWeightKg, unit) * 100) / 100,
+        y: Math.round(kgToLb(point.projectedWeightKg) * 100) / 100,
       }));
     const hasProj = anchor != null && futurePoints.length > 0;
     const projMap = new Map<string, number>();
@@ -408,7 +405,7 @@ export function WeightTrendChart({
             ? WEIGHT_SOURCE_LABELS[day.weightSource]
             : null;
           parts.push(
-            `Measured ${formatWeight(day.scaleWeightKg, unit, 1)}${src ? ` (${src})` : ""}`,
+            `Measured ${formatWeight(day.scaleWeightKg, 1)}${src ? ` (${src})` : ""}`,
           );
         } else if (day.trendWeightKg != null) {
           parts.push("No weigh-in · Carried trend");
@@ -418,12 +415,11 @@ export function WeightTrendChart({
             day.trendWeightKg != null
               ? formatSignedWeightDelta(
                   day.trendWeightKg - day.benchmarks.trendWeightKg,
-                  unit,
                   2,
                 )
               : null;
           parts.push(
-            `Imported ${formatWeight(day.benchmarks.trendWeightKg, unit, 1)}${delta ? ` (Δ ${delta})` : ""}`,
+            `Imported ${formatWeight(day.benchmarks.trendWeightKg, 1)}${delta ? ` (Δ ${delta})` : ""}`,
           );
         }
         const primaryKg =
@@ -434,7 +430,7 @@ export function WeightTrendChart({
         return {
           key: day.date,
           label: formatCalendarDay(day.date, "dateShort"),
-          value: Math.round(kgToUnit(primaryKg, unit) * 100) / 100,
+          value: Math.round(kgToLb(primaryKg) * 100) / 100,
           color: day.trendWeightKg != null ? TREND_COLOR : SCALE_COLOR,
           detail: parts.join(" · "),
         };
@@ -448,7 +444,7 @@ export function WeightTrendChart({
       projectionByDate: projMap,
       rows: tableRows,
       xTickSet: new Set(selectSparseDateTicks(combinedDates, 4)),
-      yBounds: niceBounds(numericValues, unit === "lb" ? 4 : 2, {
+      yBounds: niceBounds(numericValues, 4, {
         stepCandidates: [0.5, 1, 2, 5, 10, 20],
       }),
       hasBenchmark: hasBench,
@@ -462,10 +458,9 @@ export function WeightTrendChart({
         (point) => point.y != null && !carried.has(point.x),
       ),
     };
-  }, [projectedWeightPoints, series, targetWeightKg, unit]);
+  }, [projectedWeightPoints, series, targetWeightKg]);
 
-  const targetInUnit =
-    targetWeightKg != null ? kgToUnit(targetWeightKg, unit) : null;
+  const targetLb = targetWeightKg != null ? kgToLb(targetWeightKg) : null;
 
   const option = useMemo((): EChartsCoreOption => {
     const axis = orchardAxisStyle(tokens);
@@ -502,7 +497,7 @@ export function WeightTrendChart({
       lineStyle: { color: trendColor, width: 2.25 },
       data: active,
       markLine:
-        targetInUnit != null
+        targetLb != null
           ? {
               silent: true,
               symbol: "none",
@@ -512,13 +507,13 @@ export function WeightTrendChart({
                 type: [4, 4],
               },
               label: {
-                formatter: `Target ${formatWeight(targetWeightKg, unit, 1)}`,
+                formatter: `Target ${formatWeight(targetWeightKg, 1)}`,
                 position: "insideStartTop",
                 color: tokens.mutedForeground,
                 fontFamily: tokens.fontMono,
                 fontSize: 11,
               },
-              data: [{ yAxis: targetInUnit }],
+              data: [{ yAxis: targetLb }],
             }
           : undefined,
     });
@@ -593,22 +588,22 @@ export function WeightTrendChart({
           if (trendVal != null) {
             const isCarried = carriedDates.has(rawDate);
             lines.push(
-              `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${lineSwatchHtml(trendColor, { dashed: isCarried })}<span>${isCarried ? "Carried trend" : "Trend estimate"}</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(`${formatCount(trendVal, 1)} ${unit}`)}</strong></div>`,
+              `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${lineSwatchHtml(trendColor, { dashed: isCarried })}<span>${isCarried ? "Carried trend" : "Trend estimate"}</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(`${formatCount(trendVal, 1)} ${BODY_WEIGHT_UNIT}`)}</strong></div>`,
             );
           }
           if (scaleVal != null) {
             lines.push(
-              `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${dotSwatchHtml(scaleColor)}<span>Measured scale</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(`${formatCount(scaleVal, 1)} ${unit}`)}</strong></div>`,
+              `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${dotSwatchHtml(scaleColor)}<span>Measured scale</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(`${formatCount(scaleVal, 1)} ${BODY_WEIGHT_UNIT}`)}</strong></div>`,
             );
           }
           if (projVal != null && rawDate !== latestTrendDay?.date) {
             lines.push(
-              `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${lineSwatchHtml(trendColor, { dotted: true })}<span>${escapeTooltipHtml(GOAL_PACE_SERIES_ID)}</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(`${formatCount(projVal, 1)} ${unit}`)}</strong></div>`,
+              `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${lineSwatchHtml(trendColor, { dotted: true })}<span>${escapeTooltipHtml(GOAL_PACE_SERIES_ID)}</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(`${formatCount(projVal, 1)} ${BODY_WEIGHT_UNIT}`)}</strong></div>`,
             );
           }
           if (benchVal != null) {
             lines.push(
-              `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${lineSwatchHtml(benchColor, { dashed: true })}<span>${escapeTooltipHtml(IMPORTED_TREND_SERIES_ID)}</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(`${formatCount(benchVal, 1)} ${unit}`)}</strong></div>`,
+              `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${lineSwatchHtml(benchColor, { dashed: true })}<span>${escapeTooltipHtml(IMPORTED_TREND_SERIES_ID)}</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(`${formatCount(benchVal, 1)} ${BODY_WEIGHT_UNIT}`)}</strong></div>`,
             );
           }
           if (day) {
@@ -622,7 +617,7 @@ export function WeightTrendChart({
                   : "No weigh-in";
             const vel =
               day.weightVelocityKgPerWeek != null
-                ? ` · ${formatWeightVelocity(day.weightVelocityKgPerWeek, unit)}`
+                ? ` · ${formatWeightVelocity(day.weightVelocityKgPerWeek)}`
                 : "";
             lines.push(
               `<div style="margin-top:4px;padding-top:4px;border-top:1px solid ${tokens.border};font-size:11px;color:${tokens.mutedForeground};">${escapeTooltipHtml(foot + vel)}</div>`,
@@ -667,9 +662,8 @@ export function WeightTrendChart({
     carriedDates,
     hasBenchmark,
     hasProjection,
-    targetInUnit,
+    targetLb,
     targetWeightKg,
-    unit,
     dayByDate,
     latestTrendDay,
     xTickSet,
@@ -683,7 +677,7 @@ export function WeightTrendChart({
           ? `${formatCount(weighInCount)} measured ${weighInCount === 1 ? "weigh-in" : "weigh-ins"}`
           : "No new weigh-ins · Carried trend",
         latestTrendDay?.weightVelocityKgPerWeek != null
-          ? formatWeightVelocity(latestTrendDay.weightVelocityKgPerWeek, unit)
+          ? formatWeightVelocity(latestTrendDay.weightVelocityKgPerWeek)
           : null,
       ]
         .filter(Boolean)
@@ -691,7 +685,7 @@ export function WeightTrendChart({
 
   const chartAriaLabel = !hasAnyWeight
     ? "Weight trend chart: no weigh-ins in this window"
-    : `Weight trend chart: ${formatCount(weighInCount)} measured weigh-ins${latestTrendDay?.trendWeightKg != null ? `, latest trend ${formatWeight(latestTrendDay.trendWeightKg, unit, 1)}` : ""}${targetWeightKg != null ? `, target ${formatWeight(targetWeightKg, unit, 1)}` : ""}`;
+    : `Weight trend chart: ${formatCount(weighInCount)} measured weigh-ins${latestTrendDay?.trendWeightKg != null ? `, latest trend ${formatWeight(latestTrendDay.trendWeightKg, 1)}` : ""}${targetWeightKg != null ? `, target ${formatWeight(targetWeightKg, 1)}` : ""}`;
 
   return (
     <ChartCard
@@ -707,7 +701,7 @@ export function WeightTrendChart({
       meta={meta}
       rows={rows}
       rowsLabel="Daily weight trend and scale weigh-ins"
-      formatValue={(value) => `${formatCount(value, 1)} ${unit}`}
+      formatValue={(value) => `${formatCount(value, 1)} ${BODY_WEIGHT_UNIT}`}
       total={null}
       legend={
         hasAnyWeight ? (
@@ -745,9 +739,9 @@ export function WeightTrendChart({
                 Imported benchmark
               </span>
             )}
-            {targetInUnit != null && (
+            {targetLb != null && (
               <span className="font-mono tabular-nums">
-                Target {formatWeight(targetWeightKg, unit, 1)}
+                Target {formatWeight(targetWeightKg, 1)}
               </span>
             )}
           </p>
@@ -821,19 +815,13 @@ export function ResumeProgress({
 
 function ExpenditureUpdateExplanation({
   update,
-  unit,
   held,
 }: {
   update: CoachingUpdateBreakdown;
-  unit: WeightUnit;
   held: boolean;
 }) {
   const date = formatCalendarDay(update.date, "monthDay");
-  const weightChange = formatWeight(
-    Math.abs(update.trendWeightDeltaKg),
-    unit,
-    2,
-  );
+  const weightChange = formatWeight(Math.abs(update.trendWeightDeltaKg), 2);
   const movement =
     update.trendWeightDeltaKg === 0
       ? "held steady"
@@ -882,9 +870,9 @@ function ExpenditureUpdateExplanation({
               Trend weight change → implied daily storage
             </dt>
             <dd>
-              {formatWeight(update.trendWeightStartKg, unit, 4)} →{" "}
-              {formatWeight(update.trendWeightEndKg, unit, 4)} (
-              {formatSignedWeightDelta(update.trendWeightDeltaKg, unit, 4)}) ·{" "}
+              {formatWeight(update.trendWeightStartKg, 4)} →{" "}
+              {formatWeight(update.trendWeightEndKg, 4)} (
+              {formatSignedWeightDelta(update.trendWeightDeltaKg, 4)}) ·{" "}
               {kcalPerDay(update.impliedDailyStorageKcal)}
             </dd>
           </div>
@@ -917,11 +905,9 @@ function ExpenditureUpdateExplanation({
 
 export function ExpenditureIntakeChart({
   overview,
-  unit,
   activeTargetKcal,
 }: {
   overview: ExpenditureOverview;
-  unit: WeightUnit;
   activeTargetKcal: number | null;
 }) {
   const tokens = useChartTokens();
@@ -1590,7 +1576,6 @@ export function ExpenditureIntakeChart({
       {overview.latestUpdateBreakdown && (
         <ExpenditureUpdateExplanation
           update={overview.latestUpdateBreakdown}
-          unit={unit}
           held={paused}
         />
       )}

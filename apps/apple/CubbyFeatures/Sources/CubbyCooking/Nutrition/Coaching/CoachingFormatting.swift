@@ -3,36 +3,14 @@ import CubbyKit
 import Foundation
 import SwiftUI
 
-/// Weight display preference for coaching surfaces. API values stay in kilograms; the UI converts
-/// cleanly at display and input boundaries.
-package enum CoachingWeightUnit: String, CaseIterable, Hashable, Sendable {
-    case lb
-    case kg
+/// Body weight is stored in kilograms and always displayed in pounds (household preference).
+/// Cooking and ingredient masses stay metric.
+package enum BodyWeight {
+    package static let label = "lb"
+    private static let poundsPerKilogram = 2.20462262185
 
-    package static var systemDefault: Self {
-        Locale.autoupdatingCurrent.measurementSystem == .metric ? .kg : .lb
-    }
-
-    package var label: String {
-        switch self {
-        case .lb: "lb"
-        case .kg: "kg"
-        }
-    }
-
-    package func displayValue(fromKg kg: Double) -> Double {
-        switch self {
-        case .lb: kg * 2.20462262185
-        case .kg: kg
-        }
-    }
-
-    package func kilograms(fromDisplay value: Double) -> Double {
-        switch self {
-        case .lb: value / 2.20462262185
-        case .kg: value
-        }
-    }
+    package static func pounds(fromKg kg: Double) -> Double { kg * poundsPerKilogram }
+    package static func kilograms(fromPounds pounds: Double) -> Double { pounds / poundsPerKilogram }
 }
 
 /// Time window options for trend and expenditure charts.
@@ -59,26 +37,26 @@ enum CoachingFormat {
     static let maxGainRatePct = 1.0
     static let defaultWeekendDays: [DayCalorieDistributionWeekendDaysItem] = [.sat, .sun]
 
-    static func weight(_ kg: Double?, unit: CoachingWeightUnit) -> String {
+    static func weight(_ kg: Double?) -> String {
         guard let kg else { return "—" }
-        let value = unit.displayValue(fromKg: kg)
-        return "\(decimal(value, fractionDigits: 1)) \(unit.label)"
+        let value = BodyWeight.pounds(fromKg: kg)
+        return "\(decimal(value, fractionDigits: 1)) \(BodyWeight.label)"
     }
 
-    static func signedWeightDelta(_ kg: Double?, unit: CoachingWeightUnit, suffix: String = "") -> String {
+    static func signedWeightDelta(_ kg: Double?, suffix: String = "") -> String {
         guard let kg else { return "—" }
-        let value = unit.displayValue(fromKg: kg)
+        let value = BodyWeight.pounds(fromKg: kg)
         let rounded = (value * 100).rounded() / 100
         let sign = rounded > 0 ? "+" : ""
-        return "\(sign)\(decimal(rounded, fractionDigits: 2)) \(unit.label)\(suffix)"
+        return "\(sign)\(decimal(rounded, fractionDigits: 2)) \(BodyWeight.label)\(suffix)"
     }
 
-    static func velocity(_ kgPerWeek: Double?, unit: CoachingWeightUnit) -> String {
+    static func velocity(_ kgPerWeek: Double?) -> String {
         guard let kgPerWeek else { return "—" }
-        let value = unit.displayValue(fromKg: kgPerWeek)
+        let value = BodyWeight.pounds(fromKg: kgPerWeek)
         let rounded = (value * 100).rounded() / 100
         let sign = rounded > 0 ? "+" : ""
-        return "\(sign)\(decimal(rounded, fractionDigits: 2)) \(unit.label)/wk"
+        return "\(sign)\(decimal(rounded, fractionDigits: 2)) \(BodyWeight.label)/wk"
     }
 
     static func kcal(_ value: Double?) -> String {
@@ -276,8 +254,8 @@ enum CoachingFormat {
         }
     }
 
-    static func updateExplanation(_ update: CoachingUpdateBreakdown, unit: CoachingWeightUnit) -> String {
-        let change = signedWeightDelta(update.trendWeightDeltaKg, unit: unit)
+    static func updateExplanation(_ update: CoachingUpdateBreakdown) -> String {
+        let change = signedWeightDelta(update.trendWeightDeltaKg)
         let dayCount = update.windowDays == 1 ? "1 day" : "\(update.windowDays) days"
         let storage = update.impliedDailyStorageKcal
         let storageDetail =
@@ -703,7 +681,6 @@ struct CoachingSwitchReadiness: Equatable, Sendable {
         overview: CoachingOverviewOut,
         healthStatus: HealthStatus?,
         replay: CoachingReplayComparison,
-        weightUnit: CoachingWeightUnit
     ) -> Self {
         let coverage = overview.coverageSummary
         let unmet = overview.resumeCriteria.filter { !$0.satisfied }
@@ -815,7 +792,7 @@ struct CoachingSwitchReadiness: Equatable, Sendable {
             var parts: [String] = []
             if let weight = replay.trendWeight {
                 parts.append(
-                    "trend MAE \(CoachingFormat.weight(weight.meanAbsoluteDelta, unit: weightUnit)) over \(weight.overlapDays)d"
+                    "trend MAE \(CoachingFormat.weight(weight.meanAbsoluteDelta)) over \(weight.overlapDays)d"
                 )
             }
             if let exp = replay.expenditure {

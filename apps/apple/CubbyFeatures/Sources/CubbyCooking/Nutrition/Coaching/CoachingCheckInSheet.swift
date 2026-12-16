@@ -14,7 +14,6 @@ package struct CoachingCheckInSheet: View {
     package let checkInDate: PlainDate?
     private let recordedCheckIn: CoachingCheckInOut?
     package let calorieFloorKcal: Int
-    package let weightUnit: CoachingWeightUnit
     package let onChanged: @MainActor () async -> Void
 
     @Environment(AppModel.self) private var appModel
@@ -50,7 +49,6 @@ package struct CoachingCheckInSheet: View {
         checkInDate: PlainDate?,
         recordedCheckIn: CoachingCheckInOut? = nil,
         calorieFloorKcal: Int,
-        weightUnit: CoachingWeightUnit,
         onChanged: @escaping @MainActor () async -> Void
     ) {
         self.memberId = memberId
@@ -59,7 +57,6 @@ package struct CoachingCheckInSheet: View {
         self.checkInDate = checkInDate
         self.recordedCheckIn = recordedCheckIn
         self.calorieFloorKcal = max(calorieFloorKcal, CoachingFormat.minCalorieFloorKcal)
-        self.weightUnit = weightUnit
         self.onChanged = onChanged
     }
 
@@ -464,10 +461,10 @@ package struct CoachingCheckInSheet: View {
 
             LabeledContent {
                 HStack(spacing: CubbyTokens.Space.xs) {
-                    Text(CoachingFormat.weight(proposal.trendWeightKg, unit: weightUnit))
+                    Text(CoachingFormat.weight(proposal.trendWeightKg))
                         .font(.cubbyData)
                     if let velocity = proposal.weightVelocityKgPerWeek {
-                        Text("(\(CoachingFormat.velocity(velocity, unit: weightUnit)))")
+                        Text("(\(CoachingFormat.velocity(velocity)))")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                     }

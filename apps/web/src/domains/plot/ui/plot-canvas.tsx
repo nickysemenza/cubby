@@ -270,7 +270,7 @@ function hasAnyFiniteValue(series: readonly PlotSeriesOut[]): boolean {
 }
 
 function usesScaledYAxis(unit: PlotSeriesOut["unit"]): boolean {
-  return unit === "kilograms" || unit === "bpm" || unit === "ms";
+  return unit === "pounds" || unit === "bpm" || unit === "ms";
 }
 
 function hasCurrentGapData(s: PlotSeriesOut): boolean {
@@ -1163,7 +1163,7 @@ export function PlotCanvas({
       const useBar =
         plottedSeries.length === 1 &&
         s.metric !== "spending_cumulative" &&
-        s.unit !== "kilograms" &&
+        s.unit !== "pounds" &&
         s.unit !== "bpm" &&
         s.unit !== "ms" &&
         s.unit !== "percent";

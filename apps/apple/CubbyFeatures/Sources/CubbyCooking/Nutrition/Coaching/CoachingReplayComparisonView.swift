@@ -10,7 +10,6 @@ import SwiftUI
 package struct CoachingReplayComparisonView: View {
     package let overview: CoachingOverviewOut
     package let healthStatus: HealthStatus?
-    package let weightUnit: CoachingWeightUnit
     package let isRecomputing: Bool
     package let recomputeNotice: String?
     package let recomputeError: String?
@@ -21,7 +20,6 @@ package struct CoachingReplayComparisonView: View {
     package init(
         overview: CoachingOverviewOut,
         healthStatus: HealthStatus?,
-        weightUnit: CoachingWeightUnit,
         isRecomputing: Bool,
         recomputeNotice: String?,
         recomputeError: String?,
@@ -29,7 +27,6 @@ package struct CoachingReplayComparisonView: View {
     ) {
         self.overview = overview
         self.healthStatus = healthStatus
-        self.weightUnit = weightUnit
         self.isRecomputing = isRecomputing
         self.recomputeNotice = recomputeNotice
         self.recomputeError = recomputeError
@@ -45,7 +42,6 @@ package struct CoachingReplayComparisonView: View {
             overview: overview,
             healthStatus: healthStatus,
             replay: replay,
-            weightUnit: weightUnit
         )
     }
 
@@ -205,8 +201,8 @@ package struct CoachingReplayComparisonView: View {
             return (
                 day.date.rawValue,
                 date,
-                weightUnit.displayValue(fromKg: computed),
-                weightUnit.displayValue(fromKg: imported)
+                BodyWeight.pounds(fromKg: computed),
+                BodyWeight.pounds(fromKg: imported)
             )
         }
         return VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
@@ -220,8 +216,8 @@ package struct CoachingReplayComparisonView: View {
 
             if pairs.count >= 2 {
                 let allVals = pairs.flatMap { [$0.computed, $0.imported] }
-                let minV = (allVals.min() ?? 0) - (weightUnit == .lb ? 1.0 : 0.5)
-                let maxV = (allVals.max() ?? 100) + (weightUnit == .lb ? 1.0 : 0.5)
+                let minV = (allVals.min() ?? 0) - 1.0
+                let maxV = (allVals.max() ?? 100) + 1.0
                 Chart {
                     ForEach(pairs, id: \.id) { row in
                         LineMark(
@@ -260,21 +256,21 @@ package struct CoachingReplayComparisonView: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Trend weight replay comparison chart")
                 .accessibilityValue(
-                    "Latest computed \(CoachingFormat.weight(metric.latestComputed, unit: weightUnit)) vs imported \(CoachingFormat.weight(metric.latestImported, unit: weightUnit)), mean absolute difference \(CoachingFormat.weight(metric.meanAbsoluteDelta, unit: weightUnit))."
+                    "Latest computed \(CoachingFormat.weight(metric.latestComputed)) vs imported \(CoachingFormat.weight(metric.latestImported)), mean absolute difference \(CoachingFormat.weight(metric.meanAbsoluteDelta))."
                 )
             }
 
             LabeledContent("Latest computed (\(CoachingFormat.shortDay(metric.latestDate)))") {
-                Text(CoachingFormat.weight(metric.latestComputed, unit: weightUnit)).font(.cubbyData)
+                Text(CoachingFormat.weight(metric.latestComputed)).font(.cubbyData)
             }
             LabeledContent("Latest imported") {
-                Text(CoachingFormat.weight(metric.latestImported, unit: weightUnit)).font(.cubbyData)
+                Text(CoachingFormat.weight(metric.latestImported)).font(.cubbyData)
             }
             LabeledContent("Mean difference (computed − imported)") {
-                Text(CoachingFormat.signedWeightDelta(metric.meanDelta, unit: weightUnit)).font(.cubbyData)
+                Text(CoachingFormat.signedWeightDelta(metric.meanDelta)).font(.cubbyData)
             }
             LabeledContent("Mean absolute difference") {
-                Text(CoachingFormat.weight(metric.meanAbsoluteDelta, unit: weightUnit)).font(.cubbyData)
+                Text(CoachingFormat.weight(metric.meanAbsoluteDelta)).font(.cubbyData)
             }
             if let source = metric.source {
                 Text("Benchmark source: \(source)")

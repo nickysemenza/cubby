@@ -20,7 +20,7 @@ describe("plot icon & unit presentation", () => {
       hours: "h",
       minutes: "min",
       kcal: "kcal",
-      kilograms: "kg",
+      pounds: "lb",
       grams: "g",
       bpm: "bpm",
       ms: "ms",

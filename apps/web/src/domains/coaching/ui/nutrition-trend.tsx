@@ -8,7 +8,7 @@ import {
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { coaching } from "~/integrations/tanstack-query/generated/domains/coaching.gen";
@@ -61,7 +61,6 @@ import {
   EXPENDITURE_STATUS_LABELS,
   HOLD_REASON_LABELS,
   INTAKE_SOURCE_LABELS,
-  type WeightUnit,
   formatGrams,
   formatKcal,
   formatWeight,
@@ -87,8 +86,6 @@ const EPHEMERAL_QUERY = {
   retry: false,
   refetchOnReconnect: "always",
 } as const;
-
-const WEIGHT_UNIT_KEY = "cubby.coaching.weight-unit";
 
 const RANGE_OPTIONS = [
   { days: 14, label: "14D" },
@@ -163,14 +160,12 @@ function ProgramSummarySection({
   program,
   asOfDate,
   isOwner,
-  unit,
   showMigrationDetails,
   onEdit,
 }: {
   program: CoachingProgramOut | null;
   asOfDate: string;
   isOwner: boolean;
-  unit: WeightUnit;
   showMigrationDetails: boolean;
   onEdit: () => void;
 }) {
@@ -221,9 +216,9 @@ function ProgramSummarySection({
                 context:
                   program.goalKind === "maintain"
                     ? program.targetWeightKg != null
-                      ? `Target ${formatWeight(program.targetWeightKg, unit, 1)}`
+                      ? `Target ${formatWeight(program.targetWeightKg, 1)}`
                       : "Hold steady weight"
-                    : `${program.goalKind === "lose" ? "-" : "+"}${formatCount(program.weeklyRatePct, 2)}%/wk${program.targetWeightKg != null ? ` · Target ${formatWeight(program.targetWeightKg, unit, 1)}` : ""}`,
+                    : `${program.goalKind === "lose" ? "-" : "+"}${formatCount(program.weeklyRatePct, 2)}%/wk${program.targetWeightKg != null ? ` · Target ${formatWeight(program.targetWeightKg, 1)}` : ""}`,
               },
               {
                 label: "Mode & floor",
@@ -344,11 +339,9 @@ function ProgramSummarySection({
 
 function OverviewSummaryNumbers({
   overview,
-  unit,
   latestScale,
 }: {
   overview: CoachingOverviewOut;
-  unit: WeightUnit;
   latestScale: CoachingOverviewOut["series"][number] | null;
 }) {
   const coverage = overview.coverageSummary;
@@ -359,10 +352,10 @@ function OverviewSummaryNumbers({
     latest?.trendWeightKg != null
       ? [
           latest.weightVelocityKgPerWeek != null
-            ? formatWeightVelocity(latest.weightVelocityKgPerWeek, unit)
+            ? formatWeightVelocity(latest.weightVelocityKgPerWeek)
             : "Velocity needs 5+ days",
           latestScale
-            ? `Scale ${formatWeight(latestScale.scaleWeightKg, unit, 1)} · ${formatCalendarDay(latestScale.date, "monthDay")}`
+            ? `Scale ${formatWeight(latestScale.scaleWeightKg, 1)} · ${formatCalendarDay(latestScale.date, "monthDay")}`
             : null,
         ]
           .filter(Boolean)
@@ -437,7 +430,7 @@ function OverviewSummaryNumbers({
         {
           label: "Trend weight",
           icon: WeightIcon,
-          value: formatWeight(latest?.trendWeightKg, unit, 1),
+          value: formatWeight(latest?.trendWeightKg, 1),
           context: weightContext,
         },
         {
@@ -466,12 +459,10 @@ function OverviewSummaryNumbers({
 }
 
 function CoachingMemberContent({
-  unit,
   healthConnected,
   overview,
   onRefresh,
 }: {
-  unit: WeightUnit;
   healthConnected: boolean | null;
   overview: CoachingOverviewOut;
   onRefresh: () => void;
@@ -623,23 +614,17 @@ function CoachingMemberContent({
         </Alert>
       )}
 
-      <OverviewSummaryNumbers
-        overview={overview}
-        unit={unit}
-        latestScale={latestScale}
-      />
+      <OverviewSummaryNumbers overview={overview} latestScale={latestScale} />
 
       <div className="grid gap-6 xl:grid-cols-2">
         <WeightTrendChart
           series={overview.series}
-          unit={unit}
           targetWeightKg={program?.targetWeightKg ?? null}
           hasHistoricalData={showMigrationTools}
           projectedWeightPoints={overview.projectedWeightPoints}
         />
         <ExpenditureIntakeChart
           overview={overview}
-          unit={unit}
           activeTargetKcal={program?.activeTargetKcal ?? null}
         />
       </div>
@@ -658,7 +643,6 @@ function CoachingMemberContent({
           isOwner={isOwner}
           program={program}
           pendingCheckIn={overview.pendingCheckIn}
-          unit={unit}
           onDecided={onRefresh}
         />
       </div>
@@ -667,24 +651,22 @@ function CoachingMemberContent({
         program={program}
         asOfDate={overview.asOfDate}
         isOwner={isOwner}
-        unit={unit}
         showMigrationDetails={showMigrationTools}
         onEdit={() => setEditorOpen(true)}
       />
 
       {showMigrationTools && (
         <div className="grid gap-6 xl:grid-cols-2">
-          <ReplayComparisonSection overview={overview} unit={unit} />
+          <ReplayComparisonSection overview={overview} />
           <SwitchReadinessSection
             overview={overview}
             healthConnected={healthConnected}
-            unit={unit}
             onEditProgram={isOwner ? () => setEditorOpen(true) : undefined}
           />
         </div>
       )}
 
-      <CheckInHistory checkIns={overview.recentCheckIns} unit={unit} />
+      <CheckInHistory checkIns={overview.recentCheckIns} />
 
       <footer className="border-t border-border pt-3">
         <Description size="xs">
@@ -696,7 +678,7 @@ function CoachingMemberContent({
 
       {isOwner && editorOpen && (
         <CoachingProgramEditor
-          key={`${overview.member.id}:${programVersionKey}:${unit}`}
+          key={`${overview.member.id}:${programVersionKey}`}
           open={editorOpen}
           onOpenChange={setEditorOpen}
           memberId={overview.member.id}
@@ -708,7 +690,6 @@ function CoachingMemberContent({
           }
           latestExpenditureKcal={latest?.expenditureKcal ?? null}
           lastExpenditureUpdateDate={overview.lastExpenditureUpdateDate}
-          unit={unit}
           hasHistoricalData={showMigrationTools}
           onSaved={onRefresh}
         />
@@ -730,26 +711,8 @@ export function NutritionTrend({
 } = {}) {
   const [internalMember, setInternalMember] = useState<LedgerPartyShortcode>();
   const [rangeDays, setRangeDays] = useState<RangeDays>(30);
-  const [unit, setUnit] = useState<WeightUnit>("kg");
 
   const selectedMember = hideMemberPicker ? externalMember : internalMember;
-
-  useEffect(() => {
-    try {
-      if (window.localStorage.getItem(WEIGHT_UNIT_KEY) === "lb") setUnit("lb");
-    } catch {
-      // SILENT: The default remains usable when storage is unavailable.
-    }
-  }, []);
-
-  function selectWeightUnit(next: WeightUnit) {
-    setUnit(next);
-    try {
-      window.localStorage.setItem(WEIGHT_UNIT_KEY, next);
-    } catch {
-      // SILENT: The selection still applies for this screen.
-    }
-  }
 
   const healthStatus = useQuery({
     ...health.status.queryOptions({ member: selectedMember }),
@@ -827,18 +790,6 @@ export function NutritionTrend({
               label: option.label,
             }))}
           />
-
-          <Picker
-            mode="segmented"
-            compact
-            label="Weight unit"
-            value={unit}
-            onValueChange={(val) => val && selectWeightUnit(val as WeightUnit)}
-            options={[
-              { value: "kg", label: "kg" },
-              { value: "lb", label: "lb" },
-            ]}
-          />
         </Row>
       </Row>
 
@@ -857,7 +808,6 @@ export function NutritionTrend({
       ) : (
         <CoachingMemberContent
           key={selectedMember ?? "current"}
-          unit={unit}
           healthConnected={healthStatus.data?.connected ?? null}
           overview={
             rangeDays === 3650

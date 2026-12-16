@@ -74,7 +74,7 @@ describe("trimLeadingEmptyBuckets", () => {
     const series = [
       makeSeries({
         metric: "coaching_trend_weight",
-        unit: "kilograms",
+        unit: "pounds",
         aggregation: "avg",
         missingPolicy: "gap",
         values: [null, 0],

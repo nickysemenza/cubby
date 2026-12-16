@@ -53,7 +53,6 @@ import {
   REVIEW_CHOICE_HINTS,
   REVIEW_CHOICE_LABELS,
   SAFETY_ADJUSTMENT_LABELS,
-  type WeightUnit,
   confidenceBadgeVariant,
   formatGrams,
   formatKcal,
@@ -482,10 +481,8 @@ function GlyphCaption({
 
 function ProposalBreakdown({
   proposal,
-  unit,
 }: {
   proposal: CheckInProposalSnapshot;
-  unit: WeightUnit;
 }) {
   return (
     <Stack gap="md">
@@ -545,8 +542,8 @@ function ProposalBreakdown({
             Trend weight & expenditure
           </GlyphCaption>
           <p className="font-mono text-sm text-foreground-strong tabular-nums">
-            {formatWeight(proposal.trendWeightKg, unit, 1)} (
-            {formatWeightVelocity(proposal.weightVelocityKgPerWeek, unit)})
+            {formatWeight(proposal.trendWeightKg, 1)} (
+            {formatWeightVelocity(proposal.weightVelocityKgPerWeek)})
           </p>
           <Description size="xs" className="font-mono tabular-nums">
             {proposal.expenditureKcal != null
@@ -620,14 +617,12 @@ export function WeeklyCheckInSection({
   isOwner,
   program,
   pendingCheckIn,
-  unit,
   onDecided,
 }: {
   memberId: LedgerPartyShortcode;
   isOwner: boolean;
   program: CoachingProgramOut | null;
   pendingCheckIn: CheckInProposalSnapshot | null;
-  unit: WeightUnit;
   onDecided: () => void;
 }) {
   const [actionMode, setActionMode] = useState<"accept" | "edit" | "skip">(
@@ -809,7 +804,6 @@ export function WeeklyCheckInSection({
                       previewQuery.data.existingDecision?.proposal ??
                       previewQuery.data.liveProposal
                     }
-                    unit={unit}
                   />
                 </SunroomSheet>
               )}
@@ -843,7 +837,7 @@ export function WeeklyCheckInSection({
               </Alert>
             )}
 
-            <ProposalBreakdown proposal={pendingCheckIn} unit={unit} />
+            <ProposalBreakdown proposal={pendingCheckIn} />
 
             {isOwner ? (
               <Stack gap="md" className="border-t border-border pt-3">
@@ -1055,10 +1049,8 @@ export function WeeklyCheckInSection({
 
 export function CheckInHistory({
   checkIns,
-  unit,
 }: {
   checkIns: readonly CoachingCheckInOut[];
-  unit: WeightUnit;
 }) {
   const [openDate, setOpenDate] = useState<string | null>(null);
 
@@ -1118,7 +1110,7 @@ export function CheckInHistory({
                         <span>Reason: “{item.editedReason}”</span>
                       )}
                     </Row>
-                    <ProposalBreakdown proposal={item.proposal} unit={unit} />
+                    <ProposalBreakdown proposal={item.proposal} />
                   </Stack>
                 </Disclosure>
               </div>

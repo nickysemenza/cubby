@@ -36,6 +36,7 @@ import {
   type WeightEvidenceSource,
 } from "@cubby/schemas/coaching";
 
+import { kgToLb } from "~/lib/body-weight";
 import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
 
 /**
@@ -1983,7 +1984,7 @@ function computeGoalOffset(params: {
       step: {
         key: "goal_pace",
         title: "Weight-loss goal offset",
-        detail: `Target pace -${cappedRate.toFixed(2)}%/week (${weeklyKg.toFixed(2)} kg/week) implies ${Math.round(deltaKcal)} kcal/day relative to expenditure.`,
+        detail: `Target pace -${cappedRate.toFixed(2)}%/week (${kgToLb(weeklyKg).toFixed(2)} lb/week) implies ${Math.round(deltaKcal)} kcal/day relative to expenditure.`,
         value: Math.round(deltaKcal),
         unit: "kcal/day",
       },
@@ -2002,7 +2003,7 @@ function computeGoalOffset(params: {
       step: {
         key: "goal_pace",
         title: "Weight-gain goal offset",
-        detail: `Target pace +${cappedRate.toFixed(2)}%/week (+${weeklyKg.toFixed(2)} kg/week) implies +${Math.round(deltaKcal)} kcal/day relative to expenditure.`,
+        detail: `Target pace +${cappedRate.toFixed(2)}%/week (+${kgToLb(weeklyKg).toFixed(2)} lb/week) implies +${Math.round(deltaKcal)} kcal/day relative to expenditure.`,
         value: Math.round(deltaKcal),
         unit: "kcal/day",
       },
@@ -2018,7 +2019,7 @@ function computeGoalOffset(params: {
         step: {
           key: "maintenance_drift",
           title: "Maintenance range nudge",
-          detail: `Trend weight is ${Math.abs(driftKg).toFixed(2)} kg ${driftKg > 0 ? "below" : "above"} target ${program.targetWeightKg.toFixed(1)} kg; applying a gentle ${nudge >= 0 ? "+" : ""}${Math.round(nudge)} kcal/day nudge.`,
+          detail: `Trend weight is ${kgToLb(Math.abs(driftKg)).toFixed(2)} lb ${driftKg > 0 ? "below" : "above"} target ${kgToLb(program.targetWeightKg).toFixed(1)} lb; applying a gentle ${nudge >= 0 ? "+" : ""}${Math.round(nudge)} kcal/day nudge.`,
           value: Math.round(nudge),
           unit: "kcal/day",
         },
@@ -2157,10 +2158,10 @@ export function buildCheckInProposal(params: {
       title: "Trend weight",
       detail:
         vel != null
-          ? `Smoothed trend weight is ${latest.trendWeightKg.toFixed(2)} kg (${vel >= 0 ? "+" : ""}${vel.toFixed(2)} kg/week causal pace).`
-          : `Smoothed trend weight is ${latest.trendWeightKg.toFixed(2)} kg (insufficient span for weekly velocity).`,
-      value: roundTo(latest.trendWeightKg, 2),
-      unit: "kg",
+          ? `Smoothed trend weight is ${kgToLb(latest.trendWeightKg).toFixed(2)} lb (${vel >= 0 ? "+" : ""}${kgToLb(vel).toFixed(2)} lb/week causal pace).`
+          : `Smoothed trend weight is ${kgToLb(latest.trendWeightKg).toFixed(2)} lb (insufficient span for weekly velocity).`,
+      value: roundTo(kgToLb(latest.trendWeightKg), 2),
+      unit: "lb",
     });
   }
 

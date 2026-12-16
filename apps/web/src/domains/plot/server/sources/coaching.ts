@@ -6,6 +6,7 @@ import type {
 import type { ActorContext } from "@cubby/schemas/context";
 import type { PlotSeriesOut } from "@cubby/schemas/plot";
 
+import { kgToLb } from "~/lib/body-weight";
 import { plainDateDaysBetween } from "~/lib/household-date";
 
 import { bucketKeyForDate, pairCompareValues, type TimeSpine } from "../spine";
@@ -37,9 +38,9 @@ function extractDailyValue(
 ): number | null {
   switch (metric) {
     case "coaching_trend_weight":
-      return day.trendWeightKg;
+      return day.trendWeightKg == null ? null : kgToLb(day.trendWeightKg);
     case "coaching_scale_weight":
-      return day.scaleWeightKg;
+      return day.scaleWeightKg == null ? null : kgToLb(day.scaleWeightKg);
     case "coaching_expenditure":
       return day.expenditureKcal;
     case "coaching_intake":

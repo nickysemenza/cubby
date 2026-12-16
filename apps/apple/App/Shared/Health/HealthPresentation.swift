@@ -769,14 +769,19 @@ nonisolated enum HealthPresentation {
         case "ms": return "ms"
         case "mmHg": return "mmHg"
         case "%": return "%"
+        case "kg": return "lb"
         default: return raw
         }
     }
 
     /// HealthKit's canonical `%` unit stores fractions (`0.0...1.0`), e.g. `0.98` for `98%`.
+    /// Body mass syncs in kilograms but displays in pounds (household preference).
     static func displayNumericValue(_ value: Double, unit: String?) -> Double {
         if unit == "%", value >= 0, value <= 1 {
             return value * 100
+        }
+        if unit == "kg" {
+            return value * 2.20462262185
         }
         return value
     }

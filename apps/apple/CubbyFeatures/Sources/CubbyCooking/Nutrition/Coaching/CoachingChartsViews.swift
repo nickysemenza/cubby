@@ -10,7 +10,6 @@ struct WeightTrendChartView: View {
     let series: [CoachingDailyStateOut]
     let projectedWeightPoints: [CoachingProjectedPoint]
     let targetWeightKg: Double?
-    let weightUnit: CoachingWeightUnit
     var hasHistoricalData: Bool = false
 
     @State private var showImportedBenchmark = true
@@ -32,9 +31,9 @@ struct WeightTrendChartView: View {
     private var points: [Point] {
         series.compactMap { day in
             guard let date = HouseholdDay.date(from: day.date.rawValue) else { return nil }
-            let scale = day.scaleWeightKg.map { weightUnit.displayValue(fromKg: $0) }
-            let trend = day.trendWeightKg.map { weightUnit.displayValue(fromKg: $0) }
-            let benchmark = day.benchmarks?.trendWeightKg.map { weightUnit.displayValue(fromKg: $0) }
+            let scale = day.scaleWeightKg.map { BodyWeight.pounds(fromKg: $0) }
+            let trend = day.trendWeightKg.map { BodyWeight.pounds(fromKg: $0) }
+            let benchmark = day.benchmarks?.trendWeightKg.map { BodyWeight.pounds(fromKg: $0) }
             guard scale != nil || trend != nil || benchmark != nil else { return nil }
             return Point(
                 id: day.date.rawValue,
@@ -67,7 +66,7 @@ struct WeightTrendChartView: View {
             return Point(
                 id: projected.date.rawValue, date: date, plainDate: projected.date, scaleWeight: nil,
                 weightSource: nil, trendWeight: nil, velocity: nil, benchmarkTrend: nil,
-                projection: weightUnit.displayValue(fromKg: projected.projectedWeightKg)
+                projection: BodyWeight.pounds(fromKg: projected.projectedWeightKg)
             )
         }
     }
@@ -121,7 +120,7 @@ struct WeightTrendChartView: View {
     }
 
     private var targetDisplay: Double? {
-        targetWeightKg.map { weightUnit.displayValue(fromKg: $0) }
+        targetWeightKg.map { BodyWeight.pounds(fromKg: $0) }
     }
 
     private var yDomain: ClosedRange<Double> {
@@ -136,7 +135,7 @@ struct WeightTrendChartView: View {
         guard let minValue = values.min(), let maxValue = values.max() else {
             return 0...100
         }
-        let span = max(maxValue - minValue, weightUnit == .lb ? 2.0 : 1.0)
+        let span = max(maxValue - minValue, 2.0)
         let pad = span * 0.16
         return (minValue - pad)...(maxValue + pad)
     }
@@ -172,12 +171,12 @@ struct WeightTrendChartView: View {
                         .foregroundStyle(CubbyTokens.foreground)
                     if let projection = point.projection {
                         Text(
-                            "Goal pace (projected) \(CoachingFormat.decimal(projection, fractionDigits: 1)) \(weightUnit.label)"
+                            "Goal pace (projected) \(CoachingFormat.decimal(projection, fractionDigits: 1)) \(BodyWeight.label)"
                         )
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(CubbyTokens.positive)
                     } else if let trend = point.trendWeight {
-                        Text("Trend \(CoachingFormat.decimal(trend, fractionDigits: 1)) \(weightUnit.label)")
+                        Text("Trend \(CoachingFormat.decimal(trend, fractionDigits: 1)) \(BodyWeight.label)")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(CubbyTokens.interaction)
                     }
@@ -189,7 +188,7 @@ struct WeightTrendChartView: View {
                                 " (\(CoachingFormat.weightSourceLabel($0)))"
                             } ?? ""
                         Text(
-                            "Measured \(CoachingFormat.decimal(scale, fractionDigits: 1)) \(weightUnit.label)\(sourceSuffix)"
+                            "Measured \(CoachingFormat.decimal(scale, fractionDigits: 1)) \(BodyWeight.label)\(sourceSuffix)"
                         )
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(CubbyTokens.foregroundSecondary)
@@ -200,13 +199,13 @@ struct WeightTrendChartView: View {
                     }
                     if showImportedBenchmark, let benchmark = point.benchmarkTrend {
                         Text(
-                            "Imported \(CoachingFormat.decimal(benchmark, fractionDigits: 1)) \(weightUnit.label)"
+                            "Imported \(CoachingFormat.decimal(benchmark, fractionDigits: 1)) \(BodyWeight.label)"
                         )
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(CubbyTokens.foregroundSecondary)
                     }
                     if let velocity = point.velocity {
-                        Text(CoachingFormat.velocity(velocity, unit: weightUnit))
+                        Text(CoachingFormat.velocity(velocity))
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                     }
@@ -260,7 +259,7 @@ struct WeightTrendChartView: View {
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
                     .annotation(position: .top, alignment: .trailing) {
                         Text(
-                            "Goal \(CoachingFormat.decimal(targetDisplay, fractionDigits: 1)) \(weightUnit.label)"
+                            "Goal \(CoachingFormat.decimal(targetDisplay, fractionDigits: 1)) \(BodyWeight.label)"
                         )
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(CubbyTokens.positive)
@@ -437,16 +436,16 @@ struct WeightTrendChartView: View {
             let delta = last - first
             let sign = delta > 0 ? "+" : ""
             parts.append(
-                "Trend moved from \(CoachingFormat.decimal(first, fractionDigits: 1)) to \(CoachingFormat.decimal(last, fractionDigits: 1)) \(weightUnit.label) (\(sign)\(CoachingFormat.decimal(delta, fractionDigits: 1)) \(weightUnit.label))."
+                "Trend moved from \(CoachingFormat.decimal(first, fractionDigits: 1)) to \(CoachingFormat.decimal(last, fractionDigits: 1)) \(BodyWeight.label) (\(sign)\(CoachingFormat.decimal(delta, fractionDigits: 1)) \(BodyWeight.label))."
             )
         }
         if let targetDisplay {
             parts.append(
-                "Goal \(CoachingFormat.decimal(targetDisplay, fractionDigits: 1)) \(weightUnit.label).")
+                "Goal \(CoachingFormat.decimal(targetDisplay, fractionDigits: 1)) \(BodyWeight.label).")
         }
         if let projected = projectionPoints.last, let weight = projected.projection {
             parts.append(
-                "Goal pace (projected) \(CoachingFormat.decimal(weight, fractionDigits: 1)) \(weightUnit.label) on \(CoachingFormat.fullDate(projected.plainDate))."
+                "Goal pace (projected) \(CoachingFormat.decimal(weight, fractionDigits: 1)) \(BodyWeight.label) on \(CoachingFormat.fullDate(projected.plainDate))."
             )
         }
         return parts.joined(separator: " ")
