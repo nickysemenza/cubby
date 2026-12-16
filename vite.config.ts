@@ -1,5 +1,6 @@
 import { defineConfig } from "vite-plus";
 
+const WEB_SOURCE = ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"];
 const TEST_FILES = [
   "**/*.test.ts",
   "**/*.test.tsx",
@@ -57,6 +58,13 @@ const BASE_UI_RESTRICTED_PATTERN = {
   regex: "^@base-ui/react/(?:combobox|select|autocomplete|toggle-group)$",
   message: BASE_UI_PICKER_MESSAGE,
 };
+
+const WEB_IMPORT_PATTERNS = [D3_PATTERN, DRIZZLE_SEED_PATTERN];
+const PICKER_IMPORT_PATTERNS = [
+  ...WEB_IMPORT_PATTERNS,
+  BASE_UI_RESTRICTED_PATTERN,
+];
+const NO_SEED_IMPORTS = { paths: [DRIZZLE_SEED_PATH] };
 
 const ENTITY_DECLARATION_BOUNDARY_MESSAGE =
   "Entity declarations, and the helper modules they import, are the generator's input: they must not import generated artifacts, a canonical entity schema module (one built from generated field schemas), app code, or the WASM boundary. See docs/entities.md.";
@@ -289,7 +297,7 @@ export default defineConfig({
         },
       },
       {
-        files: ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
+        files: WEB_SOURCE,
         excludeFiles: [
           ...TEST_FILES,
           "**/*.fixtures.ts",
@@ -448,7 +456,7 @@ export default defineConfig({
         },
       },
       {
-        files: ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
+        files: WEB_SOURCE,
         excludeFiles: TEST_FILES,
         rules: {
           "cubby/no-dark-variant": "error",
@@ -461,12 +469,7 @@ export default defineConfig({
             "error",
             {
               paths: BASE_UI_RESTRICTED_PATHS,
-              patterns: [
-                D3_PATTERN,
-                DRIZZLE_SEED_PATTERN,
-                BASE_UI_RESTRICTED_PATTERN,
-                ...TEST_ONLY_IMPORTS,
-              ],
+              patterns: [...PICKER_IMPORT_PATTERNS, ...TEST_ONLY_IMPORTS],
             },
           ],
         },
@@ -480,17 +483,13 @@ export default defineConfig({
           "no-restricted-imports": [
             "error",
             {
-              patterns: [
-                D3_PATTERN,
-                DRIZZLE_SEED_PATTERN,
-                ...TEST_ONLY_IMPORTS,
-              ],
+              patterns: [...WEB_IMPORT_PATTERNS, ...TEST_ONLY_IMPORTS],
             },
           ],
         },
       },
       {
-        files: ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
+        files: WEB_SOURCE,
         excludeFiles: [
           ...TEST_FILES,
           "apps/web/src/ui/primitives/**",
@@ -501,7 +500,7 @@ export default defineConfig({
         },
       },
       {
-        files: ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
+        files: WEB_SOURCE,
         excludeFiles: [
           ...TEST_FILES,
           "apps/web/src/ui/data-ink/table/column-layout.ts",
@@ -511,7 +510,7 @@ export default defineConfig({
         },
       },
       {
-        files: ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
+        files: WEB_SOURCE,
         excludeFiles: [...TEST_FILES, "apps/web/src/lib/clipboard.ts"],
         rules: {
           "cubby/no-direct-clipboard-write": "error",
@@ -531,9 +530,7 @@ export default defineConfig({
             {
               paths: BASE_UI_RESTRICTED_PATHS,
               patterns: [
-                D3_PATTERN,
-                DRIZZLE_SEED_PATTERN,
-                BASE_UI_RESTRICTED_PATTERN,
+                ...PICKER_IMPORT_PATTERNS,
                 {
                   regex: "(^|/)ui/surfaces/page-wrapper(\\.tsx)?$",
                   message:
@@ -677,7 +674,7 @@ export default defineConfig({
         rules: {
           "cubby/no-disabled-or-retried-tests": "error",
           "cubby/no-pnpm-in-tests": "error",
-          "no-restricted-imports": ["error", { paths: [DRIZZLE_SEED_PATH] }],
+          "no-restricted-imports": ["error", NO_SEED_IMPORTS],
         },
       },
       {
@@ -699,7 +696,7 @@ export default defineConfig({
         ],
         excludeFiles: ["apps/web/tooling/test/test-setup.ts"],
         rules: {
-          "no-restricted-imports": ["error", { paths: [DRIZZLE_SEED_PATH] }],
+          "no-restricted-imports": ["error", NO_SEED_IMPORTS],
         },
       },
     ],

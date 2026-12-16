@@ -12,7 +12,7 @@ import { defineConfig, type TestProjectConfiguration } from "vite-plus";
 import { readR2PublicUrl } from "./tooling/workerd/cloudflare-public-config.ts";
 import { testShuffleSeed } from "./tooling/test/test-seed.ts";
 import {
-  BalancedShardSequencer,
+  ProjectSequencer,
   parseVitestShard,
   projectShardOwner,
 } from "./tooling/test/vitest-sequencer.ts";
@@ -26,18 +26,17 @@ if (
   process.env.CUBBY_VITEST_ENSURED === undefined &&
   process.env.NX_TASK_TARGET_PROJECT === undefined
 ) {
-  for (const target of ["wasm", "generate"])
-    try {
-      execFileSync(process.execPath, ["../../scripts/ensure.ts", target], {
-        cwd: import.meta.dirname,
-        stdio: "inherit",
-      });
-    } catch {
-      // The child printed the cause. Exit rather than throw: Knip loads this
-      // file, continues past a thrown error and reports every importer of the
-      // missing output as unused.
-      process.exit(1);
-    }
+  try {
+    execFileSync(process.execPath, ["../../scripts/ensure.ts", "web"], {
+      cwd: import.meta.dirname,
+      stdio: "inherit",
+    });
+  } catch {
+    // The child printed the cause. Exit rather than throw: Knip loads this
+    // file, continues past a thrown error and reports every importer of the
+    // missing output as unused.
+    process.exit(1);
+  }
   process.env.CUBBY_VITEST_ENSURED = "1";
 }
 
@@ -301,14 +300,12 @@ export default defineConfig({
     // CI runners are slower than local dev machines but should still fail
     // fast on a genuinely hung test; local runs keep Vitest's own default.
     testTimeout: process.env.CI ? 10_000 : 5000,
-    // Vitest 5 makes file ordering a root-only concern. BalancedShardSequencer
-    // bin-packs shards by file weight, isolates single-owner browser/workerd
-    // projects, starts heavy integration files first, and preserves seeded
-    // shuffling on every other project.
+    // Vitest partitions each project independently. Keep browser/workerd
+    // ownership, large integration files first and seeded ordering elsewhere.
     sequence: {
       shuffle: { files: true, tests: false },
       seed: sharedIsolationSeed,
-      sequencer: BalancedShardSequencer,
+      sequencer: ProjectSequencer,
     },
     projects: (
       [

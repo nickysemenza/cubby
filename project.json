@@ -45,7 +45,7 @@
       ]
     },
     "types": {
-      "command": "pnpm typecheck",
+      "command": "pnpm -r --workspace-concurrency=2 typecheck && node scripts/tsc.ts --noEmit -p tsconfig.json",
       "cache": true,
       "dependsOn": ["wasm", "generate"],
       "inputs": [
@@ -96,13 +96,18 @@
     },
     "bindings": {
       "command": "pnpm --filter @cubby/web types:check",
+      "dependsOn": ["generate"],
       "cache": true,
-      "inputs": ["gate"]
+      "inputs": ["gate", "generatedContent"]
     },
     "wasm": {
       "command": "node scripts/ensure.ts wasm --build",
       "cache": true,
       "inputs": [
+        "{workspaceRoot}/scripts/{ensure,wasm,rust-fingerprint}.ts",
+        "{workspaceRoot}/scripts/lib/tree-digest.ts",
+        "{workspaceRoot}/packages/wasm/*.{js,json}",
+        "{workspaceRoot}/packages/wasm/.gitignore",
         {
           "externalDependencies": []
         },
@@ -110,7 +115,7 @@
           "runtime": "node scripts/ensure.ts wasm --fingerprint"
         }
       ],
-      "outputs": ["{workspaceRoot}/packages/wasm"]
+      "outputs": ["{workspaceRoot}/packages/wasm/*/**/*"]
     },
     "apple-ffi": {
       "command": "node scripts/ensure.ts apple-ffi --build",

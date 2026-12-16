@@ -273,10 +273,7 @@ if (import.meta.main) {
   const root = new URL("../../../..", import.meta.url).pathname;
   const { resolveOwnedDevProfile } =
     await import("../dev-services/shared-postgres.ts");
-  const { ensureDevSeedArtifacts } =
-    await import("../dev-services/dev-seed-artifacts.ts");
   const profile = await resolveOwnedDevProfile(root);
-  await ensureDevSeedArtifacts(root);
   Object.assign(process.env, devProcessEnvironment(profile));
   const generationFile = join(profile.stateDir, "corpus-generation");
   if (process.argv.includes("--reseed")) {

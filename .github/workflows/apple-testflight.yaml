@@ -127,16 +127,14 @@ jobs:
         uses: ./.github/actions/setup-node-with-deps
         with:
           workspace-filter: "cubby @cubby/schemas..."
-          postinstall-generate: "false"
+          install-mode: defer-generation
       - name: Generate Apple inputs
         if: steps.preflight.outputs.needs_generate == 'true'
         run: pnpm generate
       - name: Hash generated Apple inputs
         id: gen-hash
         if: steps.preflight.outputs.needs_generate == 'true'
-        run: |
-          hash="$(node apps/apple/tooling/apple-release.ts hash-generated)"
-          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+        run: node apps/apple/tooling/apple-release.ts generated-outputs >> "$GITHUB_OUTPUT"
       - name: Report
         id: gate
         env:
@@ -171,12 +169,7 @@ jobs:
           name: apple-generated
           if-no-files-found: error
           retention-days: 3
-          # Their common root, apps/apple, is where the release legs restore them.
-          path: |
-            apps/apple/CubbyKit/Sources/CubbyKit/Generated
-            apps/apple/CubbyKit/Sources/CubbyAPISupport/Generated
-            apps/apple/CubbyKit/Sources/CubbyAPI/Models
-            apps/apple/Generated
+          path: ${{ steps.gen-hash.outputs.paths }}
 
   # One leg per platform archives, verifies, and uploads its own build, so
   # the Rust FFI build compiles only the target that platform needs. A failed

@@ -6,8 +6,6 @@ type VitestShard = {
   readonly count: number;
 };
 
-const FILE_BASE_WEIGHT_BYTES = 8_000;
-
 /**
  * Projects with heavy per-shard runtime startup (real Chromium for `capability`,
  * `workerd` for `workers`) run on one dedicated shard so the other shards skip
@@ -85,32 +83,20 @@ function seededShuffle<T>(items: readonly T[], seed: number): T[] {
   return result;
 }
 
-/**
- * Initial integration weight offsets per shard to balance fixed per-shard work:
- * shard 1 runs `capability` (Chromium), shard 2 runs `db-check`, shard 3 runs
- * `workers` (`workerd`).
- */
-function initialIntegrationWeights(count: number): number[] {
-  const weights = Array.from({ length: count }, () => 0);
-  if (count >= 4) {
-    weights[0] = 90_000;
-    weights[1] = 90_000;
-    weights[2] = 30_000;
+function groupByProject(files: TestSpecification[]) {
+  const groups = new Map<string, TestSpecification[]>();
+  for (const file of files) {
+    const name = file.project.name;
+    const group = groups.get(name);
+    if (group) group.push(file);
+    else groups.set(name, [file]);
   }
-  return weights;
+  return groups;
 }
 
-/**
- * Duration-balanced sharding and straggler-free ordering for Vitest CI shards.
- *
- * - Single-owner projects (`capability`, `workers`) stay on one shard.
- * - Every other project is partitioned per-project via Longest-Processing-Time-First
- *   bin-packing weighted by `FILE_BASE_WEIGHT_BYTES + fileSize`.
- * - Within `integration`, larger files start first so multi-worker forks never
- *   finish with a single long straggler tail; all other projects keep seeded
- *   shuffling to expose shared-graph order dependencies.
- */
-export class BalancedShardSequencer extends BaseSequencer {
+// Keep runtime-specific projects whole. Shard each other project independently
+// so the set of browser and workerd projects on this runner cannot affect it.
+export class ProjectSequencer extends BaseSequencer {
   override async shard(
     files: TestSpecification[],
   ): Promise<TestSpecification[]> {
@@ -118,46 +104,14 @@ export class BalancedShardSequencer extends BaseSequencer {
     if (!shard || shard.count <= 1) return files;
     const { index, count } = shard;
 
-    const byProject = new Map<string, TestSpecification[]>();
-    for (const spec of files) {
-      const name = spec.project.name;
-      const list = byProject.get(name);
-      if (list) list.push(spec);
-      else byProject.set(name, [spec]);
-    }
-
     const selected: TestSpecification[] = [];
-    for (const [projectName, specs] of byProject) {
+    for (const [projectName, specs] of groupByProject(files)) {
       const owner = projectShardOwner(projectName, count);
       if (owner !== null) {
         if (owner === index) selected.push(...specs);
         continue;
       }
-
-      const weighted = specs
-        .map((spec) => ({
-          spec,
-          weight: FILE_BASE_WEIGHT_BYTES + fileSizeBytes(spec.moduleId),
-        }))
-        .sort(
-          (a, b) =>
-            b.weight - a.weight ||
-            compareStrings(a.spec.moduleId, b.spec.moduleId),
-        );
-
-      const binWeights =
-        projectName === "integration"
-          ? initialIntegrationWeights(count)
-          : Array.from({ length: count }, () => 0);
-
-      for (const entry of weighted) {
-        let bestBin = 0;
-        for (let b = 1; b < count; b++) {
-          if (binWeights[b]! < binWeights[bestBin]!) bestBin = b;
-        }
-        binWeights[bestBin] = binWeights[bestBin]! + entry.weight;
-        if (bestBin + 1 === index) selected.push(entry.spec);
-      }
+      selected.push(...(await super.shard(specs)));
     }
     return selected;
   }
@@ -166,25 +120,15 @@ export class BalancedShardSequencer extends BaseSequencer {
     files: TestSpecification[],
   ): Promise<TestSpecification[]> {
     const seed = this.ctx.config.sequence.seed;
-    const groups = new Map<string, TestSpecification[]>();
-    for (const spec of files) {
-      const key = `${spec.project.config.sequence.groupOrder}\0${spec.project.name}`;
-      const list = groups.get(key);
-      if (list) list.push(spec);
-      else groups.set(key, [spec]);
-    }
-
-    const orderedKeys = [...groups.keys()].sort((a, b) => {
-      const [orderA, nameA] = a.split("\0");
-      const [orderB, nameB] = b.split("\0");
-      const diff = Number(orderA) - Number(orderB);
-      return diff !== 0 ? diff : compareStrings(nameA!, nameB!);
-    });
+    const groups = [...groupByProject(files)].sort(
+      ([nameA, a], [nameB, b]) =>
+        a[0]!.project.config.sequence.groupOrder -
+          b[0]!.project.config.sequence.groupOrder ||
+        compareStrings(nameA, nameB),
+    );
 
     const ordered: TestSpecification[] = [];
-    for (const key of orderedKeys) {
-      const specs = groups.get(key)!;
-      const projectName = specs[0]?.project.name;
+    for (const [projectName, specs] of groups) {
       if (projectName === "integration") {
         const largestFirst = [...specs].sort(
           (a, b) =>

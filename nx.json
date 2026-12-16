@@ -93,12 +93,7 @@
     // configuration that runs them. rust-toolchain.toml names a floating
     // channel, so the compiler version is keyed too.
     "rustGate": [
-      "{workspaceRoot}/crates/recipebridge/**/*",
-      "{workspaceRoot}/crates/cubby-media/**/*",
-      "{workspaceRoot}/crates/cubby-html/**/*",
-      "{workspaceRoot}/crates/cubby-capture/**/*",
-      "{workspaceRoot}/crates/cookbook-wasm/**/*",
-      "{workspaceRoot}/crates/cubby-ffi/**/*",
+      "{workspaceRoot}/crates/**/*",
       "{workspaceRoot}/Cargo.{toml,lock}",
       "{workspaceRoot}/rust-toolchain.toml",
       // Cargo, rustfmt, and Clippy read configuration from ancestor directories.
