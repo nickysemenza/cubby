@@ -9,6 +9,8 @@ import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
+import { CalendarConnectDialog } from "~/domains/calendar/ui/calendar-connect-dialog";
+import { MaintenanceSettings } from "~/domains/maintenance/ui/maintenance-settings";
 import { useEntityMetadata } from "~/entity/metadata";
 import { Page } from "~/entity/page/page";
 import { buildRecordComboboxItem } from "~/entity/picker/combobox-builders";
@@ -21,9 +23,7 @@ import { ParcelConnection } from "~/features/account/parcel-connection";
 import { PurchaseImportAgentConnection } from "~/features/account/purchase-import-agent-connection";
 import { ShopConnection } from "~/features/account/shop-connection";
 import { BrowserCompanionSettings } from "~/features/browser-companion/browser-companion-settings";
-import { CalendarConnectDialog } from "~/features/calendar/calendar-connect-dialog";
 import { MailImportSettings } from "~/features/email/mail-import-card";
-import { MaintenanceSettings } from "~/features/maintenance/maintenance-settings";
 import { rippleFor } from "~/integrations/tanstack-query/cache-tags";
 import { ledgerParty } from "~/integrations/tanstack-query/generated/domains/ledgerParty.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";

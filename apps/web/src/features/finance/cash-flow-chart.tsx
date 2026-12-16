@@ -3,8 +3,8 @@ import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import type { BarCustomLayerProps, BarDatum } from "@nivo/bar";
 import { type ReactNode, useMemo } from "react";
 
+import { monthLabel } from "~/domains/project/ui/project-formatting";
 import { RecordBucketLabel } from "~/entity/components/record-mark";
-import { monthLabel } from "~/features/project/project-formatting";
 import {
   nivoBarChrome,
   nivoChartTheme,

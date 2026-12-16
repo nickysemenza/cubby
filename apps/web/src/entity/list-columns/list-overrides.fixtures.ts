@@ -1,3 +1,5 @@
+import { taskListOverride } from "~/domains/task/ui/list-columns";
+
 import { cookbookListOverride } from "../../features/cookbook/list-columns";
 import { expenseListOverride } from "../../features/expense/list-columns";
 import {
@@ -12,7 +14,6 @@ import { mealListOverride } from "../../features/meal/list-columns";
 import { productListOverride } from "../../features/product/list-columns";
 import { purchaseListOverride } from "../../features/purchase/list-columns";
 import { recipeListOverride } from "../../features/recipe/list-columns";
-import { taskListOverride } from "../../features/task/list-columns";
 import type { ListOverrideRegistry } from "./types";
 
 /**

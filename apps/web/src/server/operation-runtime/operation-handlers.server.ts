@@ -35,6 +35,7 @@ type HandlerModule = Record<
 // `cloudflare:workers` into every importer's crawl, including browser tests.
 const modules = import.meta.glob<HandlerModule>([
   "../../domains/*/server/operations/*.server.ts",
+  "../../domains/*/server/operations.server.ts",
   "../domains/*/operations/*.server.ts",
   "../domains/*/operations.server.ts",
   "../generic/*/operations/*.server.ts",

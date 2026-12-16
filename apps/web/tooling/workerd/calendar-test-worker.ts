@@ -1,4 +1,4 @@
-import { CalendarFeedDurableObject } from "~/server/domains/calendar/operations/durable-object";
+import { CalendarFeedDurableObject } from "~/domains/calendar/server/operations/durable-object";
 
 export { CalendarFeedDurableObject };
 

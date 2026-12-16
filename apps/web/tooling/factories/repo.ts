@@ -8,9 +8,9 @@ import { createFinancialAccount } from "~/server/domains/financial-account/repo/
 import { createFinancialTransaction } from "~/server/domains/financial-transaction/repo/financial-transaction";
 import { createLedgerParty } from "~/server/domains/ledger-party/repo/ledger-party";
 import { createProductCategory } from "~/server/domains/product-category/repo/product-category";
-import { createProject } from "~/server/domains/project/repo/crud";
+import { createProject } from "~/domains/project/server/repo/crud";
 import { createPurchase } from "~/server/domains/purchase/repo/purchase";
-import { createTask, createTaskRead } from "~/server/domains/task/repo/crud";
+import { createTask, createTaskRead } from "~/domains/task/server/repo/crud";
 import { createVendor } from "~/server/domains/vendor/repo/vendor";
 import { createVendorAccount } from "~/server/domains/vendor-account/repo/vendor-account";
 

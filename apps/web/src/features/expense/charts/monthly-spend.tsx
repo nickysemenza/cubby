@@ -1,7 +1,7 @@
 import type { ExpenseMonthlyAggregate } from "@cubby/schemas/project";
 import { useMemo } from "react";
 
-import { monthLabel } from "~/features/project/project-formatting";
+import { monthLabel } from "~/domains/project/ui/project-formatting";
 import {
   nivoBarChrome,
   nivoChartTheme,

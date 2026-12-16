@@ -1,7 +1,7 @@
 import type { ExpenseCumulativePoint } from "@cubby/schemas/project";
 import { useMemo } from "react";
 
-import { monthLabel } from "~/features/project/project-formatting";
+import { monthLabel } from "~/domains/project/ui/project-formatting";
 import { SpendTrend } from "~/ui/data-ink/kit";
 import { Visualization } from "~/ui/data-ink/visualization";
 import { TrendIcon } from "~/ui/icons/trend.gen";

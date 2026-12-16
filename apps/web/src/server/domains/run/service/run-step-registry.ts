@@ -5,7 +5,7 @@ import type {
   StepRunPurpose,
 } from "@cubby/schemas/run-fields";
 
-import { maintenanceStepDrivers } from "~/server/domains/maintenance/service/maintenance-run";
+import { maintenanceStepDrivers } from "~/domains/maintenance/server/service/maintenance-run";
 
 import type { StepCounter, StepDriver } from "./step-driver";
 import { sweepStepDrivers } from "./sweep";

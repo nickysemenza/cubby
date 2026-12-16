@@ -10,6 +10,7 @@ import {
 } from "@cubby/schemas/search";
 import { sql } from "drizzle-orm";
 
+import { projectDerivedComputes } from "~/domains/project/server/repo/derived";
 import { shipmentDerivedComputes } from "~/domains/shipment/server/repo/event-summary";
 import { USDAClient } from "~/server/clients/usda";
 import type { Database } from "~/server/db";
@@ -30,7 +31,6 @@ import {
   computeProductReadFacts,
   productFoodCompute,
 } from "~/server/domains/product/repo/read-facts";
-import { projectDerivedComputes } from "~/server/domains/project/repo/derived";
 import { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
 import { commitRecipeTotals } from "~/server/domains/recipe/repo/totals";
 import { requestUsdaRelease } from "~/server/domains/usda-release/service/client";

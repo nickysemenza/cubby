@@ -19,13 +19,13 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
-import { getDb, withTransaction } from "~/server/db/helpers/core";
-import { entityLink, entityIdentity, product } from "~/server/db/schema";
 import {
   readProjectById,
   updateProject,
-} from "~/server/domains/project/repo/crud";
-import { readTask, updateTask } from "~/server/domains/task/repo/crud";
+} from "~/domains/project/server/repo/crud";
+import { readTask, updateTask } from "~/domains/task/server/repo/crud";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
+import { entityLink, entityIdentity, product } from "~/server/db/schema";
 import {
   createProductFixture as createProduct,
   makeProductInput,

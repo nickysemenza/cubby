@@ -3,6 +3,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import {
+  GoogleCalendarPicker,
+  useGrantGoogleCalendar,
+} from "~/domains/calendar/ui/google-calendar-picker";
 import { MemberAvatar } from "~/entity/components/member-avatar";
 import {
   ApiKeySettings,
@@ -15,10 +19,6 @@ import {
   authSessionsQuery,
   unwrapAuth,
 } from "~/features/account/account-queries";
-import {
-  GoogleCalendarPicker,
-  useGrantGoogleCalendar,
-} from "~/features/calendar/google-calendar-picker";
 import { rippleFor } from "~/integrations/tanstack-query/cache-tags";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { authClient } from "~/lib/auth-client";

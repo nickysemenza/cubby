@@ -30,6 +30,7 @@ import {
   productContract,
   productStreamsContract,
 } from "~/contracts/product.contract";
+import { listProductProjectUses } from "~/domains/project/server/repo/tools";
 import { abortError } from "~/lib/concurrency-limiter";
 import { fetchPageMarkdownWithBrowserFallback } from "~/server/clients/scraper";
 import { getDb } from "~/server/db/helpers/core";
@@ -82,7 +83,6 @@ import {
   getProductSummaries,
   getProductWithFood,
 } from "~/server/domains/product/repo/write/product-writes";
-import { listProductProjectUses } from "~/server/domains/project/repo/tools";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { lookupShopifyVariants } from "~/server/domains/shop/service/catalog";
 import {

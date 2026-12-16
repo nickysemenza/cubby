@@ -4,7 +4,7 @@ import type { ExecutionContext, MessageBatch } from "@cloudflare/workers-types";
 import { z } from "zod";
 
 import { withCfEnv } from "../../src/server/cf-env";
-import worker from "../../src/cf-server";
+import worker from "../../src/server/worker/cf-server";
 import { QUEUE_NAMES, localQueueNames } from "../../src/server/worker-identity";
 import { activeUsdaRelease } from "../../src/server/domains/usda-release/service/client";
 import { PREVIEW_DOCUMENT } from "./preview/document";
@@ -18,7 +18,7 @@ import { handleLocalStorageRequest, type LocalStorageEnv } from "./storage";
 import { seedUsdaRelease } from "./usda-synthetic-release";
 
 // Durable Objects, Workflows, and RPC exports remain the production classes.
-export * from "../../src/cf-server";
+export * from "../../src/server/worker/cf-server";
 
 type LocalDevEnv = Env &
   LocalStorageEnv & {

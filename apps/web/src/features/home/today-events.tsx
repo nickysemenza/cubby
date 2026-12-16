@@ -9,8 +9,8 @@ import {
   calendarEventLabel,
   calendarEventStyle,
   compactEventTime,
-} from "~/features/calendar/calendar-event-style";
-import { formatCalendarRecord } from "~/features/calendar/calendar-search";
+} from "~/domains/calendar/ui/calendar-event-style";
+import { formatCalendarRecord } from "~/domains/calendar/ui/calendar-search";
 import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
 import { shiftPlainDate } from "~/lib/household-date";
 

@@ -381,11 +381,7 @@ export default defineConfig({
         },
       },
       {
-        files: [
-          ...WEB_SERVER_TS,
-          "apps/web/src/cf-server.ts",
-          "packages/*/src/**/*.ts",
-        ],
+        files: [...WEB_SERVER_TS, "packages/*/src/**/*.ts"],
         excludeFiles: [
           ...TEST_FILES,
           "packages/worker-tracing/src/log.ts",

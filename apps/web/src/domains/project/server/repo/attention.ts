@@ -1,0 +1,536 @@
+/**
+ * Server-side "Needs Attention" detector for the Overview page — ports the
+ * client-side computation from `domains/project/ui/needs-attention.tsx` (overdue
+ * tasks, stalled projects, missing budgets) and adds four more rule types:
+ * past-due planned expenses, unclassified expenses, blocked work with no
+ * unblocked next task, and date-window drift (a manual override that now
+ * hides real derived work). See `projectAttentionTypeSchema` in
+ * packages/schemas/src/project.ts for the full rule enum.
+ *
+ * The Problems page computes this globally. The dashboard passes its matched
+ * project ids so project-owned results match the visible portfolio while
+ * unassigned task/expense results remain visible like the dashboard Data
+ * view. Keep the identity tree for ancestor estimates and parent labels; a
+ * scoped read loads only its selected rollup publications. Each publication
+ * already includes the complete subtree, including unmatched children.
+ *
+ * Expensive Project inputs come from published rollups. Missing roots are
+ * reported separately from findings; requested rules retain live Task and
+ * Expense checks.
+ */
+import type { ProjectId } from "@cubby/schemas/identifiers";
+import {
+  describeAttentionItem,
+  isLiveProjectStatus,
+  type ProjectAttentionDescribable,
+  type ProjectAttentionItem,
+  type ProjectAttentionReport,
+  projectAttentionReport,
+  type ProjectAttentionType,
+  projectAttentionItemSchema,
+} from "@cubby/schemas/project";
+import {
+  type SQL,
+  and,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm";
+
+import { isCoveredByAncestorEstimate } from "~/domains/project/server/repo/budget";
+import { loadStoredProjectRollups } from "~/domains/project/server/repo/subtree";
+import { readTaskActionability } from "~/domains/task/server/repo/actionability";
+import { generatedBrowserRoutes } from "~/entity/generated/entity-routes.gen";
+import {
+  householdDaysAgo,
+  householdLocalDate,
+  plainDateDaysBetween,
+} from "~/lib/household-date";
+import { effectiveTaskDueDate } from "~/lib/task-dates";
+import type { Database } from "~/server/db";
+import { effectiveFieldSql } from "~/server/db/computed/effective-field";
+import { plannedExpense } from "~/server/db/computed/expense-aggregate-sql";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { expense, task } from "~/server/db/schema";
+import {
+  expenseDerivedCostRead,
+  expenseDerivedMembershipSql,
+} from "~/server/domains/expense/repo/expense-derived-read";
+import {
+  effectiveExpenseProjectSql,
+  effectiveExpenseTradeSql,
+} from "~/server/domains/expense/repo/expense-inheritance";
+
+/** `stalled_project`'s no-activity window. */
+const STALE_ACTIVITY_DAYS = 30;
+
+/** `spend_below_estimate` fires when subtree actual spend is under this share. */
+const SPEND_BELOW_ESTIMATE_PERCENT = 10;
+
+/**
+ * List-facing names for project-grain attention rules. Both Problems and the
+ * Project list reuse this mapping instead of copying detector predicates.
+ */
+export const projectAttentionFilterTypes = {
+  stalled: "stalled_project",
+  missing_budget: "missing_budget",
+  spend_below_estimate: "spend_below_estimate",
+  blocked_no_next_action: "blocked_work",
+} as const;
+
+/**
+ * Build an item's stable `key`.
+ *
+ * Most rules emit at most one row per entity, so `type:entityId` identifies
+ * them. `date_window_drift` is the exception — it tests the start and end
+ * overrides independently, so a project narrowed on both sides emits two rows
+ * with the same type and entityId. Those pass a `discriminator`; without one
+ * the two rows collided as React keys and the list could silently drop a row.
+ * Any future rule that can fire twice for one entity must do the same.
+ */
+const attentionKey = (
+  type: ProjectAttentionType,
+  entityId: string,
+  discriminator?: string,
+): string =>
+  discriminator
+    ? `${type}:${entityId}:${discriminator}`
+    : `${type}:${entityId}`;
+
+/**
+ * Build one row. Exists so `description` is never hand-written at a rule site:
+ * every sentence comes from the shared `describeAttentionItem`, which is what
+ * keeps the Problems page, the projects dashboard and the MCP tools reading the
+ * same words. Rule sites supply identity plus the measurements they tested.
+ */
+const attentionItem = <T extends ProjectAttentionType>(
+  row: ProjectAttentionDescribable & { type: T } & {
+    severity: ProjectAttentionItem["severity"];
+    entityKind: ProjectAttentionItem["entityKind"];
+    entityId: string;
+    date: string | null;
+    amount: number | null;
+    // Parsed by `projectAttentionItemSchema` below, which brands the code.
+    parentProject?: { id: string; name: string };
+    discriminator?: string;
+  },
+): ProjectAttentionItem =>
+  projectAttentionItemSchema.parse({
+    key: attentionKey(row.type, row.entityId, row.discriminator),
+    type: row.type,
+    severity: row.severity,
+    name: row.name,
+    description: describeAttentionItem(row),
+    entityKind: row.entityKind,
+    entityId: row.entityId,
+    date: row.date,
+    amount: row.amount,
+    href: `${generatedBrowserRoutes[row.entityKind].routes.list}/${row.entityId}`,
+    parentProject: row.parentProject,
+    facts: row.facts,
+  });
+
+export async function computeAttentionItems(
+  db: Database,
+  options?: {
+    /** Matched dashboard projects; omitted means global Problems-page scope. */
+    projectIds?: ProjectId[];
+    /** Omitted means every rule; callers prepare only the evidence they consume. */
+    types?: readonly ProjectAttentionType[];
+  },
+): Promise<ProjectAttentionReport> {
+  const today = householdLocalDate();
+  const activityCutoff = householdDaysAgo(STALE_ACTIVITY_DAYS);
+  const items: ProjectAttentionItem[] = [];
+  const scopedProjectIds = options?.projectIds;
+  const wants = (type: ProjectAttentionType) =>
+    options?.types === undefined || options.types.includes(type);
+  const scopedOrInbox = (column: SQL) =>
+    scopedProjectIds === undefined
+      ? undefined
+      : scopedProjectIds.length > 0
+        ? or(inArray(column, scopedProjectIds), isNull(column))
+        : isNull(column);
+  const inProjectScope = (projectId: ProjectId | null) =>
+    scopedProjectIds === undefined ||
+    projectId === null ||
+    scopedProjectIds.includes(projectId);
+  const projectInScope = (projectId: ProjectId) =>
+    scopedProjectIds === undefined || scopedProjectIds.includes(projectId);
+
+  const overdueExpenseRead = expenseDerivedCostRead(
+    db,
+    scopedProjectIds === undefined
+      ? undefined
+      : {
+          projectIds: scopedProjectIds,
+          presence: "none",
+        },
+  );
+  const [
+    overdueTaskRows,
+    { allRows: allProjectRows, subtreeRollups, dateWindows, ownContentDates },
+    pastDueExpenseRows,
+    unclassifiedExpenseRows,
+    actionable,
+  ] = await Promise.all([
+    wants("overdue_task")
+      ? getDb(db)
+          .select({
+            id: task.id,
+            shortcode: task.shortcode,
+            name: task.name,
+            projectId: effectiveFieldSql<ProjectId | null>("task", "projectId"),
+            dueDate: task.dueDate,
+            dueEndDate: task.dueEndDate,
+          })
+          .from(task)
+          .where(
+            and(
+              notDeleted(task),
+              ne(task.status, "done"),
+              isNull(task.parentTaskId),
+              scopedOrInbox(
+                effectiveFieldSql<ProjectId | null>("task", "projectId"),
+              ),
+            ),
+          )
+      : [],
+    // Rule selection must preserve the same missing-publication disclosure.
+    loadStoredProjectRollups(db, undefined, scopedProjectIds),
+    wants("past_due_planned_expense")
+      ? overdueExpenseRead
+          .select({
+            id: expense.id,
+            shortcode: expense.shortcode,
+            name: expense.name,
+            projectId: effectiveExpenseProjectSql(),
+            date: expense.date,
+            // What the line was planned to cost — the card leads with the money,
+            // which is the whole reason an un-logged plan matters.
+            cost: overdueExpenseRead.cost,
+          })
+          .where(
+            and(
+              notDeleted(expense),
+              plannedExpense(),
+              isNotNull(expense.date),
+              lt(expense.date, today),
+            ),
+          )
+      : [],
+    wants("unclassified_expense")
+      ? getDb(db)
+          .select({
+            id: expense.id,
+            shortcode: expense.shortcode,
+            name: expense.name,
+            projectId: effectiveExpenseProjectSql(),
+            date: expense.date,
+          })
+          .from(expense)
+          .where(
+            and(
+              notDeleted(expense),
+              eq(effectiveExpenseTradeSql(), "other"),
+              eq(expense.lineKind, "principal"),
+              isNull(expense.cost),
+              scopedProjectIds === undefined
+                ? undefined
+                : expenseDerivedMembershipSql(sql`${expense.id}`, {
+                    projectIds: scopedProjectIds,
+                    presence: "none",
+                  }),
+            ),
+          )
+      : [],
+    wants("blocked_work") ? readTaskActionability(db) : [],
+  ]);
+  const projectRowById = new Map(allProjectRows.map((row) => [row.id, row]));
+  const parentProject = (projectId: ProjectId | null) => {
+    const project = projectId ? projectRowById.get(projectId) : undefined;
+    return project ? { id: project.shortcode, name: project.name } : undefined;
+  };
+  const inProgressProjectRows = allProjectRows.filter(
+    (row) => row.status === "in_progress" && projectInScope(row.id),
+  );
+
+  // 1. overdue_task — one item per open top-level task past its effective
+  // due date (`dueEndDate ?? dueDate`), matching needs-attention.tsx's
+  // per-task granularity (not aggregated per project).
+  if (wants("overdue_task")) {
+    for (const row of overdueTaskRows) {
+      const effectiveDue = effectiveTaskDueDate({
+        due: { start: row.dueDate, end: row.dueEndDate },
+      });
+      if (!effectiveDue || effectiveDue >= today) continue;
+      items.push(
+        attentionItem({
+          type: "overdue_task",
+          severity: "critical",
+          name: row.name,
+          entityKind: "task",
+          entityId: row.shortcode,
+          date: effectiveDue,
+          amount: null,
+          parentProject: parentProject(row.projectId),
+          facts: {
+            due: effectiveDue,
+            daysOverdue: plainDateDaysBetween(effectiveDue, today),
+          },
+        }),
+      );
+    }
+  }
+
+  // Activity uses the same own live Task end dates and Expense dates as the
+  // rollup's content bounds. Keep descendant activity and manual overrides out:
+  // a scheduled child or an override must not refresh a quiet parent.
+  // Undated tasks contribute no date; refunds and future dated work do.
+  if (wants("stalled_project")) {
+    for (const row of inProgressProjectRows) {
+      if (!ownContentDates.has(row.id)) continue;
+      const candidates = [
+        householdLocalDate(row.updatedAt),
+        ownContentDates.get(row.id)?.contentEnd,
+      ].filter((date): date is string => date != null);
+      const lastActivityDate = candidates.reduce((latest, date) =>
+        date > latest ? date : latest,
+      );
+      if (lastActivityDate >= activityCutoff) continue;
+      items.push(
+        attentionItem({
+          type: "stalled_project",
+          severity: "warning",
+          name: row.name,
+          entityKind: "project",
+          entityId: row.shortcode,
+          date: lastActivityDate,
+          amount: null,
+          facts: {
+            lastActivity: lastActivityDate,
+            daysSinceActivity: plainDateDaysBetween(lastActivityDate, today),
+            thresholdDays: STALE_ACTIVITY_DAYS,
+          },
+        }),
+      );
+    }
+  }
+
+  // 3. missing_budget — live projects with subtree actual+committed spend > 0
+  // and null subtree costEstimate. Reads the same batched rollup as project reads.
+  if (wants("missing_budget")) {
+    for (const row of allProjectRows) {
+      if (!projectInScope(row.id) || !isLiveProjectStatus(row.status)) continue;
+      const subtree = subtreeRollups.get(row.id);
+      if (!subtree) continue;
+      const spend = subtree.actualSpent + subtree.committedSpent;
+      if (spend <= 0 || subtree.costEstimate !== null) continue;
+      items.push(
+        attentionItem({
+          type: "missing_budget",
+          severity: "info",
+          name: row.name,
+          entityKind: "project",
+          entityId: row.shortcode,
+          date: null,
+          amount: spend,
+          facts: {
+            spend,
+            actualSpend: subtree.actualSpent,
+            committedSpend: subtree.committedSpent,
+          },
+        }),
+      );
+    }
+  }
+
+  // 3b. spend_below_estimate — a `done` project with its own estimate, no
+  // estimated ancestor (an ancestor's estimate already covers this subtree),
+  // and subtree actual spend under the threshold.
+  const appendSpendBelowEstimate = () => {
+    for (const row of allProjectRows) {
+      if (!projectInScope(row.id) || row.status !== "done") continue;
+      if (row.costEstimate === null) continue;
+      if (isCoveredByAncestorEstimate(projectRowById, row.id)) continue;
+      const subtree = subtreeRollups.get(row.id);
+      if (!subtree) continue;
+      // The subtree budget, so an extra sub-project's spend meets its own share.
+      const costEstimate = subtree.costEstimate ?? row.costEstimate;
+      if (costEstimate <= 0) continue;
+      const actualSpend = subtree.actualSpent;
+      if (actualSpend * 100 >= costEstimate * SPEND_BELOW_ESTIMATE_PERCENT)
+        continue;
+      items.push(
+        attentionItem({
+          type: "spend_below_estimate",
+          severity: "info",
+          name: row.name,
+          entityKind: "project",
+          entityId: row.shortcode,
+          date: null,
+          amount: actualSpend,
+          facts: {
+            costEstimate,
+            actualSpend,
+            thresholdPercent: SPEND_BELOW_ESTIMATE_PERCENT,
+          },
+        }),
+      );
+    }
+  };
+  if (wants("spend_below_estimate")) appendSpendBelowEstimate();
+
+  // 4. past_due_planned_expense
+  if (wants("past_due_planned_expense")) {
+    for (const row of pastDueExpenseRows) {
+      if (row.date === null) {
+        throw new Error("Past-due expense query returned a null date");
+      }
+      const plannedFor = row.date;
+      items.push(
+        attentionItem({
+          type: "past_due_planned_expense",
+          severity: "warning",
+          name: row.name,
+          entityKind: "expense",
+          entityId: row.shortcode,
+          date: plannedFor,
+          amount: row.cost,
+          parentProject: parentProject(row.projectId),
+          facts: {
+            plannedFor,
+            daysPastDue: plainDateDaysBetween(plannedFor, today),
+            cost: row.cost,
+          },
+        }),
+      );
+    }
+  }
+
+  // 5. unclassified_expense — trade left at the catch-all "other" AND no
+  // cost logged (costType itself stays a clean 3-value enum — no
+  // "uncategorized" value added there).
+  items.push(
+    ...unclassifiedExpenseRows.map((row) =>
+      attentionItem({
+        type: "unclassified_expense",
+        severity: "info",
+        name: row.name,
+        entityKind: "expense",
+        entityId: row.shortcode,
+        date: row.date,
+        amount: null,
+        parentProject: parentProject(row.projectId),
+        facts: { date: row.date },
+      }),
+    ),
+  );
+
+  // 6. blocked_work — in_progress project with >=1 blocked task and zero
+  // unblocked `next` tasks (no available next action).
+  const appendBlockedProjects = () => {
+    const projectsWithNext = new Set<ProjectId>();
+    const blockedTaskCounts = new Map<ProjectId, number>();
+    for (const row of actionable) {
+      if (!row.projectId || !inProjectScope(row.projectId)) continue;
+      if (row.state === "next") projectsWithNext.add(row.projectId);
+      if (row.state === "blocked")
+        blockedTaskCounts.set(
+          row.projectId,
+          (blockedTaskCounts.get(row.projectId) ?? 0) + 1,
+        );
+    }
+    for (const row of inProgressProjectRows) {
+      const blockedTasks = blockedTaskCounts.get(row.id) ?? 0;
+      if (blockedTasks <= 0 || projectsWithNext.has(row.id)) continue;
+      items.push(
+        attentionItem({
+          type: "blocked_work",
+          severity: "warning",
+          name: row.name,
+          entityKind: "project",
+          entityId: row.shortcode,
+          date: null,
+          amount: null,
+          facts: { blockedTasks },
+        }),
+      );
+    }
+  };
+  if (wants("blocked_work")) appendBlockedProjects();
+
+  // 7. date_window_drift — a manual startDate/endDate override that now hides
+  // real derived work (own tasks/expenses, folded up through live
+  // sub-projects). Checked independently per side; only a too-narrow override
+  // fires.
+  const appendDateWindowDrift = () => {
+    const pushDateDrift = (
+      row: (typeof allProjectRows)[number],
+      side: "start" | "end",
+      override: string,
+      derived: string,
+    ) => {
+      items.push(
+        attentionItem({
+          type: "date_window_drift",
+          severity: "info",
+          name: row.name,
+          entityKind: "project",
+          entityId: row.shortcode,
+          date: derived,
+          amount: null,
+          discriminator: side,
+          facts: {
+            side,
+            override,
+            derived,
+            daysHidden:
+              side === "start"
+                ? plainDateDaysBetween(derived, override)
+                : plainDateDaysBetween(override, derived),
+          },
+        }),
+      );
+    };
+    for (const row of allProjectRows) {
+      if (!projectInScope(row.id)) continue;
+      const window = dateWindows.get(row.id);
+      if (!window) continue;
+      if (
+        row.startDate != null &&
+        window.derivedStart != null &&
+        row.startDate > window.derivedStart
+      ) {
+        pushDateDrift(row, "start", row.startDate, window.derivedStart);
+      }
+      if (
+        row.endDate != null &&
+        window.derivedEnd != null &&
+        row.endDate < window.derivedEnd
+      ) {
+        pushDateDrift(row, "end", row.endDate, window.derivedEnd);
+      }
+    }
+  };
+  if (wants("date_window_drift")) appendDateWindowDrift();
+
+  return projectAttentionReport.parse({
+    items,
+    incompleteProjectIds: allProjectRows
+      .filter(
+        (row) =>
+          projectInScope(row.id) &&
+          (!subtreeRollups.has(row.id) ||
+            !dateWindows.has(row.id) ||
+            !ownContentDates.has(row.id)),
+      )
+      .map((row) => row.shortcode),
+  });
+}

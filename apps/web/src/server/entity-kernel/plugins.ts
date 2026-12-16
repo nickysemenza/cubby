@@ -152,11 +152,11 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "project",
-        (await import("~/server/domains/project/repo/repository"))
+        (await import("~/domains/project/server/repo/repository"))
           .projectRepository,
       ),
     reports: () =>
-      import("~/server/domains/project/repo/report-bindings").then(
+      import("~/domains/project/server/repo/report-bindings").then(
         (m) => m.reportBindings,
       ),
   },
@@ -165,10 +165,10 @@ const ENTITY_SERVER_PLUGIN_LOADERS = {
     load: async () =>
       pluginFromBinding(
         "task",
-        (await import("~/server/domains/task/repo/repository")).taskRepository,
+        (await import("~/domains/task/server/repo/repository")).taskRepository,
       ),
     reports: () =>
-      import("~/server/domains/task/repo/report-bindings").then(
+      import("~/domains/task/server/repo/report-bindings").then(
         (m) => m.reportBindings,
       ),
   },
@@ -677,7 +677,7 @@ export async function loadConversionCoverageHooks() {
 export async function loadProblemDiagnosticHooks() {
   const [{ readCachedUpcLookups }, { projectAttention }] = await Promise.all([
     import("~/server/domains/product/repo/upc-lookup-cache"),
-    import("~/server/domains/project/repo/lookup"),
+    import("~/domains/project/server/repo/lookup"),
   ]);
   return { readCachedUpcLookups, projectAttention };
 }
@@ -749,8 +749,8 @@ export async function loadProductProblemHooks() {
     import("~/server/domains/product/repo/ownership"),
     import("~/server/domains/product/repo/pricing"),
     import("~/server/domains/product/repo/unit-mappings"),
-    import("~/server/domains/project/repo/subtree"),
-    import("~/server/domains/project/repo/tools"),
+    import("~/domains/project/server/repo/subtree"),
+    import("~/domains/project/server/repo/tools"),
   ]);
   return {
     categoryFeatureSql,

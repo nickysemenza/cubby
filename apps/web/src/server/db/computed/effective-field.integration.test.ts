@@ -9,12 +9,12 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { projectScaffold } from "~/domains/project/server/repo/lookup";
+import { taskScaffold } from "~/domains/task/server/repo/lookup";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { project as projectTable, task as taskTable } from "~/server/db/schema";
 import { productCategoryScaffold } from "~/server/domains/product-category/repo/product-category";
-import { projectScaffold } from "~/server/domains/project/repo/lookup";
-import { taskScaffold } from "~/server/domains/task/repo/lookup";
 import { loadFieldResolutionEvidence } from "~/server/generic/field-explanation/repo/resolution-contributors";
 import {
   createInventoryFixture,

@@ -34,7 +34,7 @@ const receive = lazyEntityActionModule(
   () => import("./receive-expense-action"),
 );
 const tracker = lazyEntityActionModule(
-  () => import("../task/tracker-entity-actions"),
+  () => import("~/domains/task/ui/tracker-entity-actions"),
 );
 
 export const plugin = defineEntityWebPlugin("expense")({

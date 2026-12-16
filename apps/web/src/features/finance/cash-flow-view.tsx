@@ -11,6 +11,7 @@ import { hashKey, useSuspenseQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useId, useState } from "react";
 
+import { monthLabel } from "~/domains/project/ui/project-formatting";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { RecordBucketLabel } from "~/entity/components/record-mark";
 import {
@@ -22,7 +23,6 @@ import {
   type CashFlowSearch,
   cashFlowInputFromSearch,
 } from "~/features/finance/cash-flow-search";
-import { monthLabel } from "~/features/project/project-formatting";
 import { cashFlow } from "~/integrations/tanstack-query/generated/domains/cashFlow.gen";
 import { formatCurrency } from "~/lib/number-format";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";

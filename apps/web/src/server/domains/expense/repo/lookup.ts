@@ -8,6 +8,7 @@ import { and, eq, inArray, type SQL, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { QueryBuilder } from "drizzle-orm/pg-core";
 
+import { projectScaffold } from "~/domains/project/server/repo/lookup";
 import { expenseRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.expense.gen";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -26,7 +27,6 @@ import {
 } from "~/server/domains/expense/repo/expense-derived-read";
 import { expenseSearch } from "~/server/domains/expense/repo/search-read-expense";
 import { disposalPurchaseIds } from "~/server/domains/product/repo/ownership";
-import { projectScaffold } from "~/server/domains/project/repo/lookup";
 import {
   vendorLogoKeySql,
   vendorLogoSummary,

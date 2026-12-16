@@ -1643,7 +1643,7 @@ describe("expense repository — charge resolution on update", () => {
   //
   // It is not a hypothetical input shape, it is the ONLY shape the UI sends: both
   // Order # inline editors save `data: { orderId }` and nothing else
-  // (app/expenses/expenselist.tsx and features/project/shared.tsx), so typing an
+  // (app/expenses/expenselist.tsx and domains/project/ui/shared.tsx), so typing an
   // order number into the ledger's Order # cell did nothing on every
   // vendor-bearing row — breaking the central purchase-import workflow.
   //

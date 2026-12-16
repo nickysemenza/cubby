@@ -7,6 +7,7 @@ import { PARCEL_CAP_WARNING_AT } from "@cubby/schemas/parcel";
 import type { ProviderGateState } from "@cubby/schemas/provider-gate";
 import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
 
+import { googleCalendarErrorMessage } from "~/domains/calendar/server/repo/google-calendar-client";
 import { hasGoogleCalendarReadonlyScope } from "~/lib/google-auth";
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -20,7 +21,6 @@ import {
   run,
   shopSyncWindowReceipt,
 } from "~/server/db/retained-tables";
-import { googleCalendarErrorMessage } from "~/server/domains/calendar/repo/google-calendar-client";
 import { readMessageIntakeTimeline } from "~/server/domains/message-intake/repo/receipt-queries";
 import type { ExternalAccountRpc } from "~/server/generic/external-account/rpc";
 

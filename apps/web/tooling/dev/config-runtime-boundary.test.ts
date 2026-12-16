@@ -127,7 +127,10 @@ test("Cloudflare config keeps the runtime Job limits and identity loadable", asy
 // graph in Node or pulling implementations into the ambient Env compiler graph.
 test("configured live exports match the actual Worker re-exports", () => {
   const root = path.resolve(import.meta.dirname, "../..");
-  const source = readFileSync(path.join(root, "src/cf-server.ts"), "utf8");
+  const source = readFileSync(
+    path.join(root, "src/server/worker/cf-server.ts"),
+    "utf8",
+  );
   const actual = [
     ...source.matchAll(/export\s*\{([^}]+)\}\s*from\s*["'][^"']+["']/gu),
   ]

@@ -2,13 +2,13 @@ import type { ListSlotId } from "@cubby/schemas/entity-manifest";
 import { Link } from "@tanstack/react-router";
 import { useMemo } from "react";
 
+import { entityCalendar } from "~/domains/calendar/ui/entity-calendar";
 import type {
   ListSlotComponent,
   ListSlotProps,
 } from "~/entity/entity-list/list-slot-types";
 import { useAllEntityRecords } from "~/entity/hooks/use-all-entity-records";
 import { usePageCount } from "~/entity/page/page";
-import { entityCalendar } from "~/features/calendar/entity-calendar";
 import {
   plantingScheduleRows,
   yearWindow,

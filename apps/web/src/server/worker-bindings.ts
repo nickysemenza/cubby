@@ -1,9 +1,10 @@
 import type { Rpc } from "@cloudflare/workers-types";
 
+import type { CalendarFeedDurableObjectRpc } from "~/domains/calendar/server/operations/rpc";
+
 import type { ChatGptPlanRpc } from "./ai/chatgpt/rpc";
 import type { AiResponseCacheRpc } from "./ai/response-cache-rpc";
 import type { DatabaseFreshnessRpc } from "./db/freshness/rpc";
-import type { CalendarFeedDurableObjectRpc } from "./domains/calendar/operations/rpc";
 import type { ImageProcessingCompanionRpc } from "./domains/image-processing/operations/rpc";
 import type { PurchaseImportRunAgentRpc } from "./domains/purchase-agent/service/environment";
 import type { UsdaReleaseRpc } from "./domains/usda-release/operations/rpc";

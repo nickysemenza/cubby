@@ -5,11 +5,11 @@ import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { countUnembeddedEntities } from "~/domains/maintenance/server/service/maintenance.service";
 import { withAiInputs } from "~/server/ai/evaluation-inputs";
 import { setCfEnv } from "~/server/cf-env";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers/core";
-import { countUnembeddedEntities } from "~/server/domains/maintenance/service/maintenance.service";
 import { getEntityEmbeddingReadiness } from "~/server/generic/embedding/repo/entity-embedding";
 import { photoVectorId } from "~/server/generic/embedding/repo/semantic/hash";
 import {

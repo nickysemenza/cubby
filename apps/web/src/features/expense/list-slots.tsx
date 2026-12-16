@@ -1,8 +1,8 @@
 import type { ListSlotId } from "@cubby/schemas/entity-manifest";
 import { lazy, Suspense } from "react";
 
+import { entityCalendar } from "~/domains/calendar/ui/entity-calendar";
 import type { ListSlotComponent } from "~/entity/entity-list/list-slot-types";
-import { entityCalendar } from "~/features/calendar/entity-calendar";
 import { Skeleton } from "~/ui/primitives/skeleton";
 
 // The analytics view is entirely Nivo charts and its tab is unmounted until

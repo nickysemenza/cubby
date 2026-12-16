@@ -3,10 +3,10 @@ import { entitySchema } from "@cubby/schemas/entity";
 import { sql, type SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 
+import { projectStartDateRowsSql } from "~/domains/project/server/repo/start-date-sql";
 import { entityStoredDerivedDeclarations } from "~/server/db/derived-declarations";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { productCostViewSql } from "~/server/domains/product/repo/cost-sql";
-import { projectStartDateRowsSql } from "~/server/domains/project/repo/start-date-sql";
 
 /** View adapters use the same canonical SQL as domain reads; ownership stays on the manifest. */
 const viewQueries = new Map<string, SQL>([

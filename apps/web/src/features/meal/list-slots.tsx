@@ -1,11 +1,11 @@
 import type { ListSlotId } from "@cubby/schemas/entity-manifest";
 import { z } from "zod";
 
+import { entityCalendar } from "~/domains/calendar/ui/entity-calendar";
 import type {
   ListSlotComponent,
   ListSlotProps,
 } from "~/entity/entity-list/list-slot-types";
-import { entityCalendar } from "~/features/calendar/entity-calendar";
 import { householdLocalDate } from "~/lib/household-date";
 
 import { DailyNutrition } from "./daily-nutrition";

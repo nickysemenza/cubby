@@ -30,6 +30,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 
+import { maintenanceHistory } from "~/domains/task/server/repo/maintenance";
 import { householdLocalDate, plainDateDaysBetween } from "~/lib/household-date";
 import { runDecisionChoice } from "~/server/ai/decision-model";
 import { BROWSER_CONTEXT_MATCH_FEATURE } from "~/server/ai/policy/features";
@@ -47,7 +48,6 @@ import {
   findLiveRecipesBySourceUrls,
   recipeHasDisplayableImageSql,
 } from "~/server/domains/recipe/repo/source-url";
-import { maintenanceHistory } from "~/server/domains/task/repo/maintenance";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import {
   inventoryEntry,

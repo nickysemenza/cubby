@@ -1,4 +1,4 @@
-import { googleCalendarOperatorReport } from "~/server/domains/calendar/repo/google-calendar-health";
+import { googleCalendarOperatorReport } from "~/domains/calendar/server/repo/google-calendar-health";
 import {
   partyContributionSummary,
   partyHoldingsSummary,

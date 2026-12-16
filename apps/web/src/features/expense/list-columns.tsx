@@ -4,14 +4,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
+import {
+  expenseOrderIdColumn,
+  expenseVendorColumn,
+} from "~/domains/project/ui/shared";
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { entityMutationOptionsFactory } from "~/entity/entity-contracts";
 import { useUpdateMutation } from "~/entity/hooks/use-update-mutation";
 import { useEntityMetadata } from "~/entity/metadata";
-import {
-  expenseOrderIdColumn,
-  expenseVendorColumn,
-} from "~/features/project/shared";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 import { formatCurrency } from "~/lib/number-format";
 import {

@@ -65,7 +65,7 @@ const runRecordAnalysisJob = lazyJob(
   "runRecordAnalysisJob",
 );
 const calendarFeedStateFor = lazyJob(
-  () => import("~/server/domains/calendar/repo/client"),
+  () => import("~/domains/calendar/server/repo/client"),
   "calendarFeedStateFor",
 );
 const reconcileEmail = lazyJob(
@@ -100,7 +100,7 @@ const extractAndStoreImageMetadata = lazyJob(
   "extractAndStoreImageMetadata",
 );
 const launchMaintenanceRun = lazyJob(
-  () => import("~/server/domains/maintenance/service/maintenance.service"),
+  () => import("~/domains/maintenance/server/service/maintenance.service"),
   "launchMaintenanceRun",
 );
 const markMealRecipeDecisionTotalsStaleForWrite = lazyJob(
@@ -142,7 +142,7 @@ const registerShipmentWithParcel = lazyJob(
   "registerShipmentWithParcel",
 );
 const syncGoogleCalendars = lazyJob(
-  () => import("~/server/domains/calendar/repo/google-calendar-sync"),
+  () => import("~/domains/calendar/server/repo/google-calendar-sync"),
   "syncGoogleCalendars",
 );
 const runParcelSync = lazyJob(
@@ -465,7 +465,7 @@ async function runScheduledJob(
         break;
       case "calendar-sync": {
         const { googleCalendarOAuthConfigured } =
-          await import("~/server/domains/calendar/repo/google-calendar-client");
+          await import("~/domains/calendar/server/repo/google-calendar-client");
         if (googleCalendarOAuthConfigured()) {
           await syncGoogleCalendars(db, {
             trigger: "scheduled",

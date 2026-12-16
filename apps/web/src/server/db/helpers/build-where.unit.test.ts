@@ -20,6 +20,8 @@ import type {
 import type { PurchaseFilters } from "@cubby/schemas/purchase";
 import { describe, expect, it } from "vite-plus/test";
 
+import { projectScaffold } from "~/domains/project/server/repo/lookup";
+import { taskScaffold } from "~/domains/task/server/repo/lookup";
 import { expenseScaffold } from "~/server/domains/expense/repo/lookup";
 import { financialAccountScaffold } from "~/server/domains/financial-account/repo/financial-account";
 import { financialTransactionScaffold } from "~/server/domains/financial-transaction/repo/financial-transaction";
@@ -30,11 +32,9 @@ import { locationScaffold } from "~/server/domains/location/repo/crud";
 import type { LocationFilters } from "~/server/domains/location/repo/internal-types";
 import { mealScaffold } from "~/server/domains/meal/repo/crud";
 import { productScaffold } from "~/server/domains/product/repo/crud";
-import { projectScaffold } from "~/server/domains/project/repo/lookup";
 import { purchaseScaffold } from "~/server/domains/purchase/repo/purchase";
 import { recipeScaffold } from "~/server/domains/recipe/repo/crud";
 import type { RecipeFilters } from "~/server/domains/recipe/repo/internal-types";
-import { taskScaffold } from "~/server/domains/task/repo/lookup";
 import { mockWhereDatabase, renderWhereSql } from "~/server/testing/mock-db";
 
 /**

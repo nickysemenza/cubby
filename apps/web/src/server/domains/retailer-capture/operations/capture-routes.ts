@@ -22,6 +22,7 @@ import {
 } from "@cubby/shared/client-constants";
 import { and, desc, eq, ilike, isNull, or, sql } from "drizzle-orm";
 
+import { attachProjectResources } from "~/domains/project/server/repo/tools";
 import { householdLocalDate } from "~/lib/household-date";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import {
@@ -46,7 +47,6 @@ import {
   addRecipeToMeal,
   createMealWithEntityId,
 } from "~/server/domains/meal/repo/crud";
-import { attachProjectResources } from "~/server/domains/project/repo/tools";
 import { ingestRetailerCapture } from "~/server/domains/purchase-import/operations/ingest-retailer-capture";
 import { normalizeOrderKey } from "~/server/domains/purchase-money/repo/order-identity";
 import { loadSiblingVendorIds } from "~/server/domains/purchase-money/repo/sibling-vendors";

@@ -2,10 +2,10 @@ import { resolveExpenseLineKind } from "@cubby/schemas/expense-line-kind";
 import type { FieldResolutions } from "@cubby/schemas/field-resolution";
 import { z } from "zod";
 
+import { resolveDraftTaskFields } from "~/domains/task/server/repo/task-project-inheritance";
 import type { Database } from "~/server/db";
 import { resolveDraftExpenseFields } from "~/server/domains/expense/repo/expense-inheritance";
 import { resolveDraftEvidenceFields } from "~/server/domains/purchase/repo/purchase-evidence-policy";
-import { resolveDraftTaskFields } from "~/server/domains/task/repo/task-project-inheritance";
 
 export interface DraftSuggestionResolvers {
   resolveExpense: typeof resolveDraftExpenseFields;

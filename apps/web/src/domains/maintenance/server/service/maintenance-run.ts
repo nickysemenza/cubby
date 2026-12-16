@@ -1,0 +1,854 @@
+import { imageId, type ImageId } from "@cubby/schemas/identifiers";
+import type { RunStepError, RunStepMeta } from "@cubby/schemas/run-step";
+import { searchableEntitySchema } from "@cubby/schemas/search";
+import { z } from "zod";
+
+import { calendarFeedStateFor } from "~/domains/calendar/server/repo/client";
+import {
+  runMachineryRetentionPage,
+  type MachineryRetentionCursor,
+  type MachineryRetentionPhase,
+} from "~/domains/maintenance/server/repo/machinery-retention";
+import { getAppOrigin } from "~/server/cf-env";
+import type { Database } from "~/server/db";
+import { repairImageProcessingWork } from "~/server/domains/image-processing/service/image-processing-maintenance";
+import {
+  clearImageMetadataOutcomes,
+  countCullablePendingImages,
+  countImagesStaleMetadata,
+  cullPendingImageStorage,
+  markImageMetadataOutcome,
+  pendingCullCutoff,
+  selectImagesForMetadataExtraction,
+} from "~/server/domains/image/repo/image";
+import {
+  extractAndStoreImageMetadata,
+  type ExtractImageMetadataPorts,
+} from "~/server/domains/image/service/image-metadata-extraction.service";
+import { advanceWaitingPhotoRuns } from "~/server/domains/photo-import/repo/run/lifecycle";
+import { productionOrderMailAttachmentStorage } from "~/server/domains/purchase-import/repo/gmail/attachment-storage";
+import {
+  disposeUnrelatedOriginalsPage,
+  disposeExpiredSearchOriginalsPage,
+} from "~/server/domains/purchase-import/repo/gmail/persistence";
+import { refreshStaleMailKeysPage } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
+import type { StepDriversFor } from "~/server/domains/run/service/run-step-registry";
+import {
+  pageRetryRefs,
+  type StepContext,
+  type StepDriver,
+} from "~/server/domains/run/service/step-driver";
+import { isHouseholdGateRefusal } from "~/server/errors/db-errors";
+import { retireStillOrphanedSearchArtifacts } from "~/server/generic/embedding/repo/entity-embedding-cleanup";
+import { getSearchDocumentOrphanPage } from "~/server/generic/search/repo/search-document";
+import {
+  expireStaleRunsPageForMaintenance,
+  reconcileOrphanedHostedRuns,
+  retireCoordinators,
+} from "~/server/workflows/catch-up";
+import { runFailureText } from "~/server/workflows/runs/lifecycle";
+
+/** Uploads abandoned after presign; the same threshold the presign cull uses. */
+const PENDING_UPLOAD_HOURS = 24;
+/** Pause briefly and yield the next page when another writer holds the household gate. */
+const GATE_BUSY_WAIT_SECONDS = 15;
+const MAX_GATE_BUSY_RETRIES = 12;
+// Automatic retirement is disabled; the member must explicitly authorize disposal.
+const RETIRE_COORDINATORS_AFTER_MS: number | null = null;
+
+/** External seams a test replaces; everything else runs for real. */
+export type MaintenancePorts = {
+  metadata?: ExtractImageMetadataPorts;
+  pageSize?: { exif?: number };
+};
+
+const failureText = (error: unknown) =>
+  runFailureText(error instanceof Error ? error : String(error));
+
+const failure = (message: string, ref?: string): RunStepError => ({
+  at: new Date().toISOString(),
+  message,
+  ...(ref && { ref }),
+});
+
+/** Every cause of a (possibly aggregate) failure, each as its own error. */
+const failuresOf = (error: unknown): RunStepError[] =>
+  error instanceof AggregateError
+    ? error.errors.flatMap(failuresOf)
+    : [failure(failureText(error))];
+
+const detail = (values: Record<string, number | string | boolean>) => ({
+  detail: values,
+});
+
+/**
+ * A step whose work is one bounded call (a `tally` step: it has no stored
+ * population to count); failures stay on the step.
+ */
+function onceStep(
+  work: (context: StepContext) => Promise<{
+    done: number;
+    errors?: RunStepError[];
+    meta?: Pick<RunStepMeta, "detail">;
+    more?: boolean;
+  }>,
+): StepDriver {
+  return {
+    page: async (context) => {
+      let outcome;
+      try {
+        outcome = await work(context);
+      } catch (error) {
+        const errors = failuresOf(error);
+        return {
+          kind: "progress",
+          delta: { failed: errors.length },
+          errors,
+          done: true,
+        };
+      }
+      return {
+        kind: "progress",
+        delta: { done: outcome.done, failed: outcome.errors?.length ?? 0 },
+        ...(outcome.errors?.length && { errors: outcome.errors }),
+        ...(outcome.meta && { meta: outcome.meta }),
+        done: !outcome.more,
+      };
+    },
+  };
+}
+
+const SEARCH_CLEANUP_PAGE = 500;
+const searchCleanupCursor = z
+  .object({
+    entityKind: searchableEntitySchema.optional(),
+    entityId: z.uuid().optional(),
+  })
+  .nullable();
+
+/** Retire orphaned search documents; the cleanup drain then deletes their vectors. */
+function searchArtifactCleanupStep(): StepDriver {
+  return {
+    page: async ({ db, step }) => {
+      const cursor = searchCleanupCursor.parse(step.cursor ?? null) ?? {};
+      const page = await getSearchDocumentOrphanPage(db, {
+        cursor:
+          cursor.entityKind && cursor.entityId
+            ? { entityKind: cursor.entityKind, entityId: cursor.entityId }
+            : undefined,
+        pageSize: SEARCH_CLEANUP_PAGE,
+      });
+      const retired = await retireStillOrphanedSearchArtifacts(db, page.refs);
+      return {
+        kind: "progress",
+        delta: { done: retired },
+        ...(page.nextCursor ? { cursor: page.nextCursor } : {}),
+        done: !page.nextCursor,
+      };
+    },
+  };
+}
+
+const imageRef = (id: string) => `image:${id}`;
+const EXIF_DEFAULT_PAGE_SIZE = 8;
+const EXIF_PAGE_TIME_BUDGET_MS = 8_000;
+
+function exifStep(
+  ports: MaintenancePorts,
+): StepDriversFor<"maintenance">["exif"] {
+  const pageSize = ports.pageSize?.exif ?? EXIF_DEFAULT_PAGE_SIZE;
+  return {
+    count: async ({ db }) => {
+      // The keyset cursor walks the backlog once under this cutoff; rows
+      // that leave it end `removed`, later uploads wait for the next pass.
+      const boundary = new Date().toISOString();
+      return {
+        total: await countImagesStaleMetadata(db, boundary),
+        boundary,
+      };
+    },
+    page: async (context) => {
+      const { db, step } = context;
+      const retried = await pageRetryRefs(context, pageSize, async (refs) => {
+        const ids = refs.flatMap((ref) =>
+          ref.startsWith("image:")
+            ? [imageId.parse(ref.slice("image:".length))]
+            : [],
+        );
+        const readmitted = await clearImageMetadataOutcomes(db, ids);
+        const counts = await extractImages(db, readmitted, ports);
+        // A ref someone else already re-admitted or fixed is not retried.
+        counts.delta.skipped += refs.length - readmitted.length;
+        return { delta: counts.delta, errors: counts.errors };
+      });
+      if (retried) return retried;
+      const parsedCursor = z
+        .object({
+          createdAt: z.string(),
+          id: z.string(),
+          gateRetries: z.number().int().nonnegative().default(0),
+        })
+        .or(z.object({ gateRetries: z.number().int().nonnegative() }))
+        .nullable()
+        .parse(step.cursor ?? null);
+      const keyset =
+        parsedCursor && "createdAt" in parsedCursor
+          ? { createdAt: parsedCursor.createdAt, id: parsedCursor.id }
+          : null;
+      const priorRetries = parsedCursor?.gateRetries ?? 0;
+      const rows = await selectImagesForMetadataExtraction(
+        db,
+        pageSize,
+        keyset,
+        z.iso.datetime().nullable().parse(context.boundary),
+      );
+      const counts = await extractImages(
+        db,
+        rows.map((row) => row.id),
+        ports,
+        { deadline: performance.now() + EXIF_PAGE_TIME_BUDGET_MS },
+      );
+      const stoppedEarly = counts.processed < rows.length;
+      const nextKeyset =
+        counts.processed > 0
+          ? (rows[counts.processed - 1]?.cursor ?? keyset)
+          : keyset;
+      if (counts.gateBusy) {
+        const nextRetries = counts.processed > 0 ? 1 : priorRetries + 1;
+        if (nextRetries <= MAX_GATE_BUSY_RETRIES) {
+          return {
+            kind: "progress",
+            delta: counts.delta,
+            errors: counts.errors,
+            cursor: nextKeyset
+              ? { ...nextKeyset, gateRetries: nextRetries }
+              : { gateRetries: nextRetries },
+            waitSeconds: GATE_BUSY_WAIT_SECONDS,
+            done: false,
+          };
+        }
+        // Retry budget exhausted on a still-busy gate: record a failure without
+        // poisoning the image row's metadataOutcome so the next run can retry it.
+        const busyId = rows[counts.processed]?.id;
+        return {
+          kind: "progress",
+          delta: { ...counts.delta, failed: counts.delta.failed + 1 },
+          errors: [
+            ...counts.errors,
+            failure(
+              "EXIF/GPS extraction deferred after repeated write-gate contention",
+              busyId ? imageRef(busyId) : undefined,
+            ),
+          ],
+          cursor: nextKeyset,
+          done: true,
+        };
+      }
+      return {
+        kind: "progress",
+        delta: counts.delta,
+        errors: counts.errors,
+        cursor: nextKeyset,
+        done: !stoppedEarly && rows.length < pageSize,
+      };
+    },
+  };
+}
+
+/**
+ * Extracts each image directly; storage retries are bounded. A 404 is terminal at once
+ * (`original_missing`); any other failure becomes `extraction_failed` after
+ * the last attempt. Either way the row leaves the backlog with its raw error.
+ */
+async function extractImages(
+  db: Database,
+  ids: readonly ImageId[],
+  ports: MaintenancePorts,
+  options?: { deadline?: number },
+) {
+  const delta = { done: 0, failed: 0, skipped: 0 };
+  const errors: RunStepError[] = [];
+  let processed = 0;
+  let gateBusy = false;
+  for (const id of ids) {
+    if (
+      processed > 0 &&
+      options?.deadline !== undefined &&
+      performance.now() >= options.deadline
+    )
+      break;
+    try {
+      const outcome = await extractAndStoreImageMetadata(
+        db,
+        id,
+        ports.metadata,
+      );
+      if (outcome === "succeeded") delta.done += 1;
+      else if (outcome === "skipped") delta.skipped += 1;
+      else {
+        delta.failed += 1;
+        errors.push(failure(outcome.missing, imageRef(id)));
+      }
+    } catch (error) {
+      if (isHouseholdGateRefusal(error)) {
+        gateBusy = true;
+        break;
+      }
+      const message = `EXIF/GPS extraction failed: ${failureText(error)}`;
+      await markImageMetadataOutcome(db, id, "extraction_failed", message);
+      delta.failed += 1;
+      errors.push(failure(message, imageRef(id)));
+    }
+    processed += 1;
+  }
+  return { delta, errors, processed, gateBusy };
+}
+
+const expireRunsCursor = z.object({
+  updatedAt: z.string(),
+  id: z.uuid(),
+});
+
+/** Labels each retention phase; its keys are every phase the repo drains. */
+const RETENTION_ACTIONS = {
+  answers: "Pruning retired Answers",
+  answerRaw: "Clearing unread Answer payloads",
+  aiUsage: "Rolling up old AI usage",
+  runInputs: "Stripping old Run inputs",
+  runProgress: "Compacting finished mail discovery progress",
+  runLiveProgress: "Clearing old Run live progress",
+  runOperations: "Compacting ended Run operations",
+  mailHandlingReceipts: "Pruning old mail handling receipts",
+  emailClassificationObservations:
+    "Pruning superseded classification observations",
+  shipmentSourceCaptures: "Offloading legacy shipment capture HTML to R2",
+} as const satisfies Record<MachineryRetentionPhase, string>;
+
+const retentionCursor = z.object({
+  phase: z.enum([
+    "answers",
+    "answerRaw",
+    "aiUsage",
+    "runInputs",
+    "runProgress",
+    "runLiveProgress",
+    "runOperations",
+    "mailHandlingReceipts",
+    "emailClassificationObservations",
+    "shipmentSourceCaptures",
+  ] satisfies MachineryRetentionPhase[]),
+}) satisfies z.ZodType<MachineryRetentionCursor>;
+
+const runsStepCursor = z
+  .object({
+    phase: z.enum(["expire", "reconcile", "retention"]),
+    expireAfter: expireRunsCursor.nullable().default(null),
+    /** Where retention resumes; a retired Ask phase restarts at the first. */
+    retention: retentionCursor.nullable().catch(null).default(null),
+    expired: z.number().int().nonnegative().default(0),
+    reconciled: z.number().int().nonnegative().default(0),
+    answersPruned: z.number().int().nonnegative().default(0),
+    aiUsageRolledUp: z.number().int().nonnegative().default(0),
+    runInputsStripped: z.number().int().nonnegative().default(0),
+    runProgressCompacted: z.number().int().nonnegative().default(0),
+    runLiveProgressCleared: z.number().int().nonnegative().default(0),
+    answerRawCleared: z.number().int().nonnegative().default(0),
+    runOperationsCompacted: z.number().int().nonnegative().default(0),
+    mailHandlingReceiptsPruned: z.number().int().nonnegative().default(0),
+    classificationObservationsPruned: z.number().int().nonnegative().default(0),
+    shipmentCapturesOffloaded: z.number().int().nonnegative().default(0),
+    gateRetries: z.number().int().nonnegative().default(0),
+  })
+  .nullable();
+
+type RunsStepState = NonNullable<z.infer<typeof runsStepCursor>>;
+
+const RETENTION_COUNT_KEYS = [
+  "answersPruned",
+  "answerRawCleared",
+  "aiUsageRolledUp",
+  "runInputsStripped",
+  "runProgressCompacted",
+  "runLiveProgressCleared",
+  "runOperationsCompacted",
+  "mailHandlingReceiptsPruned",
+  "classificationObservationsPruned",
+  "shipmentCapturesOffloaded",
+] as const satisfies readonly (keyof RunsStepState)[];
+
+function runsStepMeta(state: RunsStepState) {
+  return detail({
+    ...(state.retention && { retentionPhase: state.retention.phase }),
+    expired: state.expired,
+    reconciled: state.reconciled,
+    answersPruned: state.answersPruned,
+    aiUsageRolledUp: state.aiUsageRolledUp,
+    runInputsStripped: state.runInputsStripped,
+    runProgressCompacted: state.runProgressCompacted,
+    runLiveProgressCleared: state.runLiveProgressCleared,
+    answerRawCleared: state.answerRawCleared,
+    runOperationsCompacted: state.runOperationsCompacted,
+    mailHandlingReceiptsPruned: state.mailHandlingReceiptsPruned,
+    classificationObservationsPruned: state.classificationObservationsPruned,
+    shipmentCapturesOffloaded: state.shipmentCapturesOffloaded,
+  });
+}
+
+/**
+ * Maintain live/stale Run lifecycle history (expiring stale Runs and
+ * reconciling orphaned hosted Runs) independently of retention paging so a
+ * history failure never blocks retention compaction.
+ */
+async function maintainRunHistory(
+  db: Database,
+  state: RunsStepState,
+): Promise<{
+  done: number;
+  skipped?: number;
+  errors: RunStepError[];
+  nextState: RunsStepState;
+  waitSeconds?: number;
+}> {
+  if (state.phase === "expire") {
+    try {
+      const expirePage = await expireStaleRunsPageForMaintenance(
+        db,
+        new Date(),
+        { after: state.expireAfter },
+      );
+      const errors = expirePage.failures.map((entry) =>
+        failure(
+          `Stale Run could not be moved to review: ${entry.error}`,
+          `run:${entry.runId}`,
+        ),
+      );
+      if (expirePage.gateBusy) {
+        const nextRetries = expirePage.expired > 0 ? 1 : state.gateRetries + 1;
+        if (nextRetries <= MAX_GATE_BUSY_RETRIES) {
+          return {
+            done: expirePage.expired,
+            errors,
+            waitSeconds: GATE_BUSY_WAIT_SECONDS,
+            nextState: {
+              ...state,
+              phase: "expire",
+              expireAfter: expirePage.nextAfter,
+              expired: state.expired + expirePage.expired,
+              gateRetries: nextRetries,
+            },
+          };
+        }
+        return {
+          done: expirePage.expired,
+          skipped: 1,
+          errors,
+          nextState: {
+            ...state,
+            phase: "reconcile",
+            expireAfter: null,
+            expired: state.expired + expirePage.expired,
+            gateRetries: 0,
+          },
+        };
+      }
+      return {
+        done: expirePage.expired,
+        errors,
+        nextState: {
+          ...state,
+          phase: expirePage.more ? "expire" : "reconcile",
+          expireAfter: expirePage.more ? expirePage.nextAfter : null,
+          expired: state.expired + expirePage.expired,
+          gateRetries: 0,
+        },
+      };
+    } catch (error) {
+      if (isHouseholdGateRefusal(error)) {
+        if (state.gateRetries < MAX_GATE_BUSY_RETRIES) {
+          return {
+            done: 0,
+            errors: [],
+            waitSeconds: GATE_BUSY_WAIT_SECONDS,
+            nextState: { ...state, gateRetries: state.gateRetries + 1 },
+          };
+        }
+        return {
+          done: 0,
+          skipped: 1,
+          errors: [],
+          nextState: {
+            ...state,
+            phase: "reconcile",
+            expireAfter: null,
+            gateRetries: 0,
+          },
+        };
+      }
+      return {
+        done: 0,
+        errors: failuresOf(error),
+        nextState: {
+          ...state,
+          phase: "reconcile",
+          expireAfter: null,
+          gateRetries: 0,
+        },
+      };
+    }
+  }
+  try {
+    const count = await reconcileOrphanedHostedRuns(db);
+    return {
+      done: count,
+      errors: [],
+      nextState: {
+        ...state,
+        phase: "retention",
+        expireAfter: null,
+        reconciled: state.reconciled + count,
+      },
+    };
+  } catch (error) {
+    return {
+      done: 0,
+      errors: failuresOf(error),
+      nextState: {
+        ...state,
+        phase: "retention",
+        expireAfter: null,
+      },
+    };
+  }
+}
+
+function runsStep(): StepDriver {
+  return {
+    page: async ({ db, step }) => {
+      const state: RunsStepState = runsStepCursor.parse(
+        step.cursor ?? null,
+      ) ?? {
+        phase: "expire" as const,
+        expireAfter: null,
+        retention: null,
+        expired: 0,
+        reconciled: 0,
+        answersPruned: 0,
+        aiUsageRolledUp: 0,
+        runInputsStripped: 0,
+        runProgressCompacted: 0,
+        runLiveProgressCleared: 0,
+        answerRawCleared: 0,
+        runOperationsCompacted: 0,
+        mailHandlingReceiptsPruned: 0,
+        classificationObservationsPruned: 0,
+        shipmentCapturesOffloaded: 0,
+        gateRetries: 0,
+      };
+      if (state.phase === "expire" || state.phase === "reconcile") {
+        const history = await maintainRunHistory(db, state);
+        return {
+          kind: "progress",
+          delta: {
+            done: history.done,
+            ...(history.skipped ? { skipped: history.skipped } : {}),
+            failed: history.errors.length,
+          },
+          ...(history.errors.length && { errors: history.errors }),
+          ...(history.waitSeconds !== undefined && {
+            waitSeconds: history.waitSeconds,
+          }),
+          cursor: history.nextState,
+          meta: runsStepMeta(history.nextState),
+          done: false,
+        };
+      }
+      try {
+        const retention = await runMachineryRetentionPage(db, {
+          cursor: state.retention,
+        });
+        const nextState: RunsStepState = {
+          ...state,
+          phase: "retention",
+          retention: retention.cursor,
+        };
+        let done = 0;
+        for (const key of RETENTION_COUNT_KEYS) {
+          nextState[key] = state[key] + retention[key];
+          done += retention[key];
+        }
+        return {
+          kind: "progress",
+          delta: { done },
+          cursor: retention.more ? nextState : null,
+          meta: runsStepMeta(nextState),
+          ...(retention.cursor && {
+            action: RETENTION_ACTIONS[retention.cursor.phase],
+          }),
+          done: !retention.more,
+        };
+      } catch (error) {
+        const errors = failuresOf(error);
+        return {
+          kind: "progress",
+          delta: { failed: errors.length },
+          errors,
+          meta: runsStepMeta(state),
+          done: true,
+        };
+      }
+    },
+  };
+}
+
+const retiredAttachmentCursor = z.object({
+  createdAt: z.string(),
+  id: z.uuid(),
+});
+
+const originalDisposalCursor = z
+  .object({
+    unrelatedAfter: z.uuid().nullable().default(null),
+    retiredAfter: retiredAttachmentCursor.nullable().default(null),
+    unrelatedDone: z.boolean().default(false),
+    expiredAfter: z.uuid().nullable().default(null),
+    expiredDone: z.boolean().default(false),
+    gateRetries: z.number().int().nonnegative().default(0),
+  })
+  .nullable();
+
+function originalDisposalStep(): StepDriver {
+  return {
+    page: async ({ db, step }) => {
+      const state = originalDisposalCursor.parse(step.cursor ?? null) ?? {
+        unrelatedAfter: null,
+        retiredAfter: null,
+        unrelatedDone: false,
+        expiredAfter: null,
+        expiredDone: false,
+        gateRetries: 0,
+      };
+      // Run unrelated and expired disposal sequentially so their mail-lane
+      // household gate writes never contend with each other.
+      const unrelatedResult = state.unrelatedDone
+        ? ({
+            status: "fulfilled",
+            value: {
+              cleared: 0,
+              more: false,
+              nextAfterId: null,
+              nextRetiredAfter: null,
+              gateBusy: false,
+            },
+          } as const)
+        : await disposeUnrelatedOriginalsPage(
+            db,
+            productionOrderMailAttachmentStorage,
+            {
+              afterId: state.unrelatedAfter,
+              retiredAfter: state.retiredAfter,
+            },
+          ).then(
+            (value) => ({ status: "fulfilled" as const, value }),
+            (reason: unknown) => ({ status: "rejected" as const, reason }),
+          );
+      const unrelatedBusy =
+        (unrelatedResult.status === "fulfilled" &&
+          unrelatedResult.value.gateBusy === true) ||
+        (unrelatedResult.status === "rejected" &&
+          isHouseholdGateRefusal(unrelatedResult.reason));
+      const expiredResult =
+        state.expiredDone || unrelatedBusy
+          ? ({
+              status: "fulfilled",
+              value: {
+                cleared: 0,
+                more: !state.expiredDone,
+                nextAfterId: state.expiredAfter,
+                gateBusy: false,
+              },
+            } as const)
+          : await disposeExpiredSearchOriginalsPage(
+              db,
+              productionOrderMailAttachmentStorage,
+              new Date(),
+              { afterId: state.expiredAfter },
+            ).then(
+              (value) => ({ status: "fulfilled" as const, value }),
+              (reason: unknown) => ({ status: "rejected" as const, reason }),
+            );
+      const expiredBusy =
+        (expiredResult.status === "fulfilled" &&
+          expiredResult.value.gateBusy === true) ||
+        (expiredResult.status === "rejected" &&
+          isHouseholdGateRefusal(expiredResult.reason));
+      const gateBusy = unrelatedBusy || expiredBusy;
+      const results = [unrelatedResult, expiredResult];
+      const errors = results.flatMap((result) =>
+        result.status === "rejected" && !isHouseholdGateRefusal(result.reason)
+          ? failuresOf(result.reason)
+          : [],
+      );
+      const doneCount = results.reduce(
+        (total, result) =>
+          total + (result.status === "fulfilled" ? result.value.cleared : 0),
+        0,
+      );
+      if (gateBusy) {
+        const nextRetries = doneCount > 0 ? 1 : state.gateRetries + 1;
+        if (nextRetries <= MAX_GATE_BUSY_RETRIES) {
+          const nextUnrelatedMore =
+            unrelatedBusy ||
+            (unrelatedResult.status === "fulfilled" &&
+              unrelatedResult.value.more);
+          const nextExpiredMore =
+            expiredBusy ||
+            (expiredResult.status === "fulfilled" && expiredResult.value.more);
+          return {
+            kind: "progress",
+            delta: { done: doneCount, failed: errors.length },
+            ...(errors.length && { errors }),
+            waitSeconds: GATE_BUSY_WAIT_SECONDS,
+            cursor: {
+              unrelatedAfter:
+                unrelatedResult.status === "fulfilled"
+                  ? unrelatedResult.value.nextAfterId
+                  : state.unrelatedAfter,
+              retiredAfter:
+                unrelatedResult.status === "fulfilled"
+                  ? (unrelatedResult.value.nextRetiredAfter ?? null)
+                  : state.retiredAfter,
+              unrelatedDone: !nextUnrelatedMore,
+              expiredAfter:
+                expiredResult.status === "fulfilled"
+                  ? expiredResult.value.nextAfterId
+                  : state.expiredAfter,
+              expiredDone: !nextExpiredMore,
+              gateRetries: nextRetries,
+            },
+            done: false,
+          };
+        }
+        return {
+          kind: "progress",
+          delta: { done: doneCount, skipped: 1, failed: errors.length },
+          ...(errors.length && { errors }),
+          cursor: null,
+          done: true,
+        };
+      }
+      const unrelatedMore =
+        unrelatedResult.status === "fulfilled" && unrelatedResult.value.more;
+      const expiredMore =
+        expiredResult.status === "fulfilled" && expiredResult.value.more;
+      const more = unrelatedMore || expiredMore;
+      return {
+        kind: "progress",
+        delta: { done: doneCount, failed: errors.length },
+        ...(errors.length && { errors }),
+        cursor: more
+          ? {
+              unrelatedAfter: unrelatedMore
+                ? unrelatedResult.value.nextAfterId
+                : null,
+              retiredAfter: unrelatedMore
+                ? (unrelatedResult.value.nextRetiredAfter ?? null)
+                : null,
+              unrelatedDone: !unrelatedMore,
+              expiredAfter: expiredMore
+                ? expiredResult.value.nextAfterId
+                : null,
+              expiredDone: !expiredMore,
+              gateRetries: 0,
+            }
+          : null,
+        done: !more,
+      };
+    },
+  };
+}
+
+/** One driver per declared maintenance step; the manifest owns their order. */
+export function maintenanceStepDrivers(
+  ports: MaintenancePorts = {},
+): StepDriversFor<"maintenance"> {
+  return {
+    "image-repair": onceStep(async ({ db }) => {
+      const repaired = await repairImageProcessingWork(db);
+      return {
+        done: repaired.orphans,
+        more: repaired.more,
+        meta: detail({
+          orphans: repaired.orphans,
+        }),
+      };
+    }),
+    exif: exifStep(ports),
+    "pending-uploads": {
+      // The age cutoff is fixed when the step counts, so the cull removes the
+      // counted uploads rather than ones that aged past it since.
+      count: async ({ db }) => {
+        const before = pendingCullCutoff(PENDING_UPLOAD_HOURS);
+        return {
+          total: await countCullablePendingImages(
+            db,
+            PENDING_UPLOAD_HOURS,
+            before,
+          ),
+          boundary: before.toISOString(),
+        };
+      },
+      page: async ({ db, step, boundary }) => {
+        if (!step.found) return { kind: "progress", done: true };
+        const before = z.iso.datetime().nullable().parse(boundary);
+        const culled = await cullPendingImageStorage(
+          db,
+          PENDING_UPLOAD_HOURS,
+          before ? new Date(before) : undefined,
+        );
+        return {
+          kind: "progress",
+          delta: { done: culled.count },
+          done: culled.count === 0 || step.done + culled.count >= step.found,
+        };
+      },
+    },
+    "photo-runs": onceStep(async ({ db }) => {
+      return { done: await advanceWaitingPhotoRuns(db) };
+    }),
+    coordinators: onceStep(async ({ db }) => {
+      if (RETIRE_COORDINATORS_AFTER_MS === null) return { done: 0 };
+      const retired = await retireCoordinators(
+        db,
+        new Date(Date.now() - RETIRE_COORDINATORS_AFTER_MS),
+      );
+      return { done: retired?.retired ?? 0 };
+    }),
+    runs: runsStep(),
+    "mail-keys": {
+      page: async ({ db, step }) => {
+        const afterId = z
+          .uuid()
+          .nullable()
+          .parse(step.cursor ?? null);
+        const page = await refreshStaleMailKeysPage(db, afterId);
+        return {
+          kind: "progress",
+          delta: { done: page.refreshed },
+          cursor: page.nextAfterId,
+          done: page.nextAfterId === null,
+        };
+      },
+    },
+    "original-disposal": originalDisposalStep(),
+    // Derived values rebuild through their own hourly pass (ADR 0025);
+    // this step owns the search artifacts no mark reaches: documents of
+    // records removed before their triggers existed, and retired vectors.
+    "derived-refresh": searchArtifactCleanupStep(),
+    calendar: onceStep(async () => {
+      const origin = getAppOrigin();
+      if (!origin) return { done: 0, meta: detail({ refreshed: false }) };
+      await (await calendarFeedStateFor(origin)).refreshNow("cron.daily");
+      return { done: 0, meta: detail({ refreshed: true }) };
+    }),
+  };
+}

@@ -32,6 +32,7 @@ import {
 } from "@cubby/shared/redundant-tokens";
 import { z } from "zod";
 
+import { projectNameOptions } from "~/domains/project/server/repo/lookup";
 import { basisText } from "~/server/ai/policy/field-basis-text";
 import {
   type ArrayPruneSuggestDecision,
@@ -63,7 +64,6 @@ import {
   listBoundCategoryFeatures,
   listProductCategoryTreeOptions,
 } from "~/server/domains/product-category/repo/product-category";
-import { projectNameOptions } from "~/server/domains/project/repo/lookup";
 import { spendingCategoryScaffold } from "~/server/domains/spending-category/repo/spending-category";
 import {
   sellerVendorOptions,

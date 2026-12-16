@@ -103,7 +103,7 @@ flowchart LR
    - `client.ts`: Typed stub lookup `externalAccountStub(env, provider, ledgerPartyId)` with `locationHint: "wnam"`.
 2. **Migrate Shop onto `ExternalAccountDurableObject`:**
    - Update [`apps/web/cloudflare.config.ts`](../../apps/web/cloudflare.config.ts): bind `EXTERNAL_ACCOUNT` (`ExternalAccountDurableObject`, SQLite), mark `ShopAccountDurableObject` with `state: "deleted"`, remove `SHOP_ACCOUNT` binding.
-   - Update [`apps/web/src/cf-server.ts`](../../apps/web/src/cf-server.ts), `worker-bindings.ts`, `cf-env.ts`, `durable-sql-rpc.ts`, and `apps/web/src/server/domains/shop/` (`account-store.ts`, `member-account.ts`, `shop.server.ts`, `sync.ts`) to use `EXTERNAL_ACCOUNT` keyed `shop:${ledgerPartyId}`.
+   - Update [`apps/web/src/server/worker/cf-server.ts`](../../apps/web/src/server/worker/cf-server.ts), `worker-bindings.ts`, `cf-env.ts`, `durable-sql-rpc.ts`, and `apps/web/src/server/domains/shop/` (`account-store.ts`, `member-account.ts`, `shop.server.ts`, `sync.ts`) to use `EXTERNAL_ACCOUNT` keyed `shop:${ledgerPartyId}`.
    - Update Shop worker tests (`durable-object.workers.test.ts` → `external-account-durable-object.workers.test.ts`) to cover both Shop OAuth/429 and Parcel quota/burst-alarm behavior.
 3. **Extend `WebFetchEgressDurableObject` (`/system/fetches`):**
    - [`packages/schemas/src/web-fetch.ts`](../../packages/schemas/src/web-fetch.ts): add `"tracking_api"` and `"shop_mcp"` to `webFetchCaller`.

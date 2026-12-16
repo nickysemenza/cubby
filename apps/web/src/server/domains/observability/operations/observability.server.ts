@@ -6,13 +6,13 @@ import {
 
 import { observabilityContract } from "~/contracts/observability.contract";
 import {
+  calendarFeedOrigin,
+  externalCalendarFeedStateFor,
+} from "~/domains/calendar/server/repo/client";
+import {
   PARCEL_QUOTAS,
   readParcelMeta,
 } from "~/domains/shipment/server/service/parcel/client";
-import {
-  calendarFeedOrigin,
-  externalCalendarFeedStateFor,
-} from "~/server/domains/calendar/repo/client";
 import { markActivitySeen } from "~/server/domains/observability/repo/activity-digest";
 import { readFinanceAnomalies } from "~/server/domains/observability/repo/finance-anomalies";
 import { readHouseholdPulse } from "~/server/domains/observability/repo/household-pulse";

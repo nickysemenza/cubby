@@ -186,7 +186,7 @@ async function dispatchHttp(
   )
     return withTrace("cf.caldav", async () =>
       (
-        await import("~/server/domains/calendar/repo/client")
+        await import("~/domains/calendar/server/repo/client")
       ).handleCalDavRequest(request),
     );
   if (
@@ -195,8 +195,8 @@ async function dispatchHttp(
   )
     return withTrace("cf.calendarFeed", async () => {
       const [{ createCalendarFeedHandler }, calendar] = await Promise.all([
-        import("~/server/domains/calendar/service/feed"),
-        import("~/server/domains/calendar/repo/client"),
+        import("~/domains/calendar/server/service/feed"),
+        import("~/domains/calendar/server/repo/client"),
       ]);
       return createCalendarFeedHandler(calendar.externalCalendarFeedStateFor)({
         request,

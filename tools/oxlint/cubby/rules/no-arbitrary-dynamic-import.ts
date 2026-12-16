@@ -16,7 +16,7 @@ const SANCTIONED_FILES = new Set<string>([
   "apps/web/src/server/worker/scheduled.ts",
 
   // Durable Object shells exported from cf-server.ts
-  "apps/web/src/server/domains/calendar/operations/durable-object.ts",
+  "apps/web/src/domains/calendar/server/operations/durable-object.ts",
   "apps/web/src/server/domains/purchase-import/operations/agent-host.ts",
   "apps/web/src/server/domains/shop/operations/account-actor.ts",
 
