@@ -235,6 +235,29 @@ export async function prepareStorage() {
   await ensureDefaultConnection();
 }
 
+const SESSION_RUN_KEYS = [
+  "activeRun",
+  "activeRuns",
+  "selectedRunShortcode",
+] as const;
+
+const SESSION_MEMBER_KEYS = [
+  "pendingCover",
+  "backfill",
+  "passiveSent",
+  ...SESSION_RUN_KEYS,
+] as const;
+
+function writeRunsInOrder<T>(write: () => Promise<T>): Promise<T> {
+  return navigator.locks.request("capture-session-runs", write);
+}
+
+async function clearMemberSessionState(): Promise<void> {
+  await writeRunsInOrder(async () => {
+    await chrome.storage.session.remove([...SESSION_MEMBER_KEYS]);
+  });
+}
+
 export const sameConnection = (
   left: Pick<Connection, "origin" | "installationId"> | null | undefined,
   right: Pick<Connection, "origin" | "installationId"> | null | undefined,
@@ -265,7 +288,14 @@ export async function writeConnection(
     const becomingRefused = Boolean(
       connection?.refusedAt && !current.connection?.refusedAt,
     );
-    if (!sameConnection(current.connection, connection) || becomingRefused) {
+    const becomingSignedOut = Boolean(
+      connection?.signedOut && !current.connection?.signedOut,
+    );
+    if (
+      !sameConnection(current.connection, connection) ||
+      becomingRefused ||
+      becomingSignedOut
+    ) {
       const storedSeq = await chrome.storage.local.get([
         "configSyncSeq",
         "configWrittenSeq",
@@ -292,13 +322,7 @@ export async function writeConnection(
         configWrittenSeq: nextSeq,
         ...(connection ? { installationId: connection.installationId } : {}),
       });
-      await chrome.storage.session.remove([
-        "pendingCover",
-        "backfill",
-        "passiveSent",
-        "activeRun",
-        "activeRuns",
-      ]);
+      await clearMemberSessionState();
     }
     if (connection) await chrome.storage.local.set({ connection });
     return true;
@@ -362,7 +386,7 @@ export function writeConfig(
   seq?: number,
 ): Promise<boolean> {
   return writeInOrder(async () => {
-    const { connection } = await readState();
+    const { connection, config: previousConfig } = await readState();
     if (
       !connection ||
       !sameConnection(connection, source) ||
@@ -378,6 +402,14 @@ export function writeConfig(
           ? configWrittenSeq
           : 0;
       if (seq < written) return false;
+    }
+    const grantChanged = Boolean(
+      previousConfig?.config.grant.id &&
+      previousConfig.config.grant.id !== cached.config.grant.id,
+    );
+    if (grantChanged) {
+      await chrome.storage.local.remove(["activity"]);
+      await clearMemberSessionState();
     }
     const deviceLabel = cached.config.grant.deviceLabel || null;
     const memberName = cached.config.member.name ?? null;
@@ -490,79 +522,81 @@ export function writeSession<K extends keyof SessionState>(
     : chrome.storage.session.set({ [key]: value });
 }
 
-export async function upsertActiveRun(run: ActiveRun): Promise<void> {
-  const session = await readSession();
-  const next = [
-    run,
-    ...session.activeRuns.filter((r) => r.runShortcode !== run.runShortcode),
-  ].slice(0, MAX_ACTIVE_RUNS);
-  await chrome.storage.session.set({
-    activeRuns: next,
-    selectedRunShortcode: run.runShortcode,
-    activeRun: run,
-  });
-}
-
-export async function markActiveRunTerminal(
-  runShortcode: string,
-): Promise<void> {
-  const session = await readSession();
-  let changed = false;
-  const next = session.activeRuns.map((r) => {
-    if (r.runShortcode !== runShortcode || r.terminal) return r;
-    changed = true;
-    return { ...r, terminal: true };
-  });
-  if (!changed) return;
-  const selected =
-    next.find((r) => r.runShortcode === session.selectedRunShortcode) ??
-    next[0] ??
-    null;
-  await chrome.storage.session.set({
-    activeRuns: next,
-    ...(selected ? { activeRun: selected } : {}),
-  });
-}
-
-export async function selectActiveRun(runShortcode: string): Promise<void> {
-  const session = await readSession();
-  const found = session.activeRuns.find((r) => r.runShortcode === runShortcode);
-  if (!found) return;
-  await chrome.storage.session.set({
-    selectedRunShortcode: found.runShortcode,
-    activeRun: found,
-  });
-}
-
-export async function dismissActiveRun(runShortcode?: string): Promise<void> {
-  const session = await readSession();
-  const targetCode = runShortcode ?? session.activeRun?.runShortcode ?? null;
-  if (!targetCode) {
-    await chrome.storage.session.remove([
-      "activeRun",
-      "activeRuns",
-      "selectedRunShortcode",
-    ]);
-    return;
-  }
-  const next = session.activeRuns.filter((r) => r.runShortcode !== targetCode);
-  const selected =
-    next.find((r) => r.runShortcode === session.selectedRunShortcode) ??
-    next[0] ??
-    null;
-  if (!selected) {
-    await chrome.storage.session.remove([
-      "activeRun",
-      "activeRuns",
-      "selectedRunShortcode",
-    ]);
-  } else {
+export function upsertActiveRun(run: ActiveRun): Promise<void> {
+  return writeRunsInOrder(async () => {
+    const session = await readSession();
+    const next = [
+      run,
+      ...session.activeRuns.filter((r) => r.runShortcode !== run.runShortcode),
+    ].slice(0, MAX_ACTIVE_RUNS);
     await chrome.storage.session.set({
       activeRuns: next,
-      selectedRunShortcode: selected.runShortcode,
-      activeRun: selected,
+      selectedRunShortcode: run.runShortcode,
+      activeRun: run,
     });
-  }
+  });
+}
+
+export function markActiveRunTerminal(runShortcode: string): Promise<void> {
+  return writeRunsInOrder(async () => {
+    const session = await readSession();
+    let changed = false;
+    const next = session.activeRuns.map((r) => {
+      if (r.runShortcode !== runShortcode || r.terminal) return r;
+      changed = true;
+      return { ...r, terminal: true };
+    });
+    if (!changed) return;
+    const selected =
+      next.find((r) => r.runShortcode === session.selectedRunShortcode) ??
+      next[0] ??
+      null;
+    await chrome.storage.session.set({
+      activeRuns: next,
+      ...(selected ? { activeRun: selected } : {}),
+    });
+  });
+}
+
+export function selectActiveRun(runShortcode: string): Promise<void> {
+  return writeRunsInOrder(async () => {
+    const session = await readSession();
+    const found = session.activeRuns.find(
+      (r) => r.runShortcode === runShortcode,
+    );
+    if (!found) return;
+    await chrome.storage.session.set({
+      selectedRunShortcode: found.runShortcode,
+      activeRun: found,
+    });
+  });
+}
+
+export function dismissActiveRun(runShortcode?: string): Promise<void> {
+  return writeRunsInOrder(async () => {
+    const session = await readSession();
+    const targetCode = runShortcode ?? session.activeRun?.runShortcode ?? null;
+    if (!targetCode) {
+      await chrome.storage.session.remove([...SESSION_RUN_KEYS]);
+      return;
+    }
+    const next = session.activeRuns.filter(
+      (r) => r.runShortcode !== targetCode,
+    );
+    const selected =
+      next.find((r) => r.runShortcode === session.selectedRunShortcode) ??
+      next[0] ??
+      null;
+    if (!selected) {
+      await chrome.storage.session.remove([...SESSION_RUN_KEYS]);
+    } else {
+      await chrome.storage.session.set({
+        activeRuns: next,
+        selectedRunShortcode: selected.runShortcode,
+        activeRun: selected,
+      });
+    }
+  });
 }
 
 /**

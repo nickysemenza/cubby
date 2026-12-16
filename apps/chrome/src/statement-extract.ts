@@ -129,9 +129,11 @@ export function extractVisibleStatementRows(): ExtractedStatementRow[] {
     if (sign === "-") {
       return { amount: -num, raw: first[0] };
     }
-    if (sign === "+" || hasCr) {
+    if (hasCr) {
       return { amount: num, isCredit: true, raw: first[0] };
     }
+    // Keep bare "+" positive without forcing `isCredit` so card statements that
+    // render charges as "+$12.34" stay governed by the card/depository sign mode.
     return { amount: num, raw: first[0] };
   };
 
@@ -174,6 +176,72 @@ export function extractVisibleStatementRows(): ExtractedStatementRow[] {
     (el) => !matchedEls.some((other) => other !== el && el.contains(other)),
   );
 
+  const scrubSensitiveTokens = (input: string): string =>
+    input
+      // Scrub masked card/account numbers (e.g. XXXX1234, ****-5678, ending in 1234).
+      .replace(/(?:ending\s+in\s+)?(?:[xX*•]{2,}[-\s]?)*\d{4,}\b/gu, " ")
+      // Scrub explicit account/card/reference/trace identifiers.
+      .replace(
+        /\b(?:acct|account|card|ref|reference|trace|conf|confirmation|routing|ach|wire|check)\s*(?:#|no\.?|id)?\s*[:#-]?\s*[a-z0-9*-]{3,}\b/giu,
+        " ",
+      )
+      .replace(/\s+/gu, " ")
+      .trim();
+
+  const extractCellDescription = (
+    el: HTMLElement,
+    dateRaw: string,
+    amountRaw: string,
+  ): string => {
+    const cells = Array.from(
+      el.querySelectorAll(
+        ":scope > td, :scope > [role='gridcell'], :scope > [role='cell']",
+      ),
+    );
+    if (cells.length >= 2) {
+      let best = "";
+      for (const cell of cells) {
+        if (!(cell instanceof HTMLElement) || !isVisible(cell)) continue;
+        const text = (cell.innerText || cell.textContent || "")
+          .replace(/\s+/gu, " ")
+          .trim();
+        if (!text || text === dateRaw || text === amountRaw) continue;
+        if (
+          /^(?:[+-]?\s*\$\s*[\d,]+\.\d{2}(?:\s*CR)?|\(\s*\$\s*[\d,]+\.\d{2}\s*\))$/iu.test(
+            text,
+          )
+        ) {
+          continue;
+        }
+        if (
+          /^(?:pending|posted|processing|debit|credit|cleared)$/iu.test(text)
+        ) {
+          continue;
+        }
+        const scrubbed = scrubSensitiveTokens(
+          text
+            .replace(dateRaw, " ")
+            .replace(amountRaw, " ")
+            .replace(/[+-]?\s*\$\s*[\d,]+\.\d{2}\s*(?:CR)?/giu, " "),
+        );
+        const alphaCount = (scrubbed.match(/[a-z]/giu) ?? []).length;
+        const bestAlpha = (best.match(/[a-z]/giu) ?? []).length;
+        if (alphaCount > bestAlpha) best = scrubbed;
+      }
+      if (best.length >= 2) return best.slice(0, 160);
+    }
+
+    const fallback = scrubSensitiveTokens(
+      (el.innerText || el.textContent || "")
+        .replace(/\s+/gu, " ")
+        .replace(dateRaw, " ")
+        .replace(amountRaw, " ")
+        .replace(/[+-]?\s*\$\s*[\d,]+\.\d{2}\s*(?:CR)?/giu, " ")
+        .replace(/\b(?:pending|posted|processing|debit|credit)\b/giu, " "),
+    );
+    return fallback.slice(0, 160);
+  };
+
   const out: ExtractedStatementRow[] = [];
   for (const el of leafRows) {
     if (out.length >= 150) break;
@@ -192,16 +260,7 @@ export function extractVisibleStatementRows(): ExtractedStatementRow[] {
       /\b(?:pending|processing|authorized)\b/iu.test(rawText) ||
       /\bpending\b/iu.test(sectionHeading);
 
-    const cleanedDesc = rawText
-      .replace(d.raw, " ")
-      .replace(a.raw, " ")
-      // Strip trailing balance currency numbers if present.
-      .replace(/[+-]?\s*\$\s*[\d,]+\.\d{2}\s*(?:CR)?/giu, " ")
-      .replace(/\b(?:pending|posted|processing|debit|credit)\b/giu, " ")
-      .replace(/\s+/gu, " ")
-      .trim()
-      .slice(0, 200);
-
+    const cleanedDesc = extractCellDescription(el, d.raw, a.raw);
     if (!cleanedDesc || cleanedDesc.length < 2) continue;
 
     out.push({

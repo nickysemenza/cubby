@@ -3184,12 +3184,24 @@ async function validateProposalScopeAndExpenses(
   return expensesByPurchase;
 }
 
-async function collectRunObservedUrls(
+type RunObservedPageEvidence = {
+  urls: Set<string>;
+  corpusLower: string;
+  digitsOnly: string;
+  identifierValues: Set<string>;
+};
+
+type RunObservedEvidence = {
+  urls: Set<string>;
+  pages: RunObservedPageEvidence[];
+};
+
+async function collectRunObservedEvidence(
   db: Database,
   runId: RunId,
   generation: string,
   initialUrl?: string | null,
-): Promise<Set<string>> {
+): Promise<RunObservedEvidence> {
   const rows = await repositoryQueries(db)
     .select({
       url: browserAgentCommand.url,
@@ -3204,20 +3216,64 @@ async function collectRunObservedUrls(
       ),
     );
   const urls = new Set<string>();
-  const add = (raw: string | null | undefined) => {
+  const addTo = (set: Set<string>, raw: string | null | undefined) => {
     const parsed = parseVerifiedBrowserUrl(raw);
-    if (parsed) urls.add(parsed.toString());
+    if (parsed) set.add(parsed.toString());
   };
-  add(initialUrl);
+  addTo(urls, initialUrl);
+  const pages: RunObservedPageEvidence[] = [];
   for (const row of rows) {
-    add(row.url);
-    add(row.observation?.url);
-    add(row.observation?.finalUrl);
-    for (const link of row.observation?.links ?? []) {
-      add(link.href);
+    const pageUrls = new Set<string>();
+    addTo(urls, row.url);
+    addTo(pageUrls, row.url);
+    const obs = row.observation;
+    if (!obs) continue;
+    addTo(urls, obs.url);
+    addTo(urls, obs.finalUrl);
+    addTo(pageUrls, obs.url);
+    addTo(pageUrls, obs.finalUrl);
+    for (const link of obs.links ?? []) {
+      addTo(urls, link.href);
+      addTo(pageUrls, link.href);
     }
+    const idValues = new Set<string>();
+    for (const rawVal of Object.values(obs.identifiers ?? {})) {
+      const trimmed = rawVal.trim();
+      if (trimmed) {
+        idValues.add(trimmed.toLowerCase());
+        const digits = trimmed.replace(/\D/gu, "");
+        if (digits) idValues.add(digits);
+      }
+    }
+    const corpusParts: string[] = [
+      obs.title ?? "",
+      ...(obs.headings ?? []),
+      obs.text ?? "",
+      obs.jsonLdSummary ?? "",
+      ...(obs.tables ?? []).flatMap((t) => [
+        ...(t.caption ? [t.caption] : []),
+        ...(t.rows ?? []).flat(),
+      ]),
+    ];
+    const corpusLower = corpusParts.join("\n").toLowerCase();
+    pages.push({
+      urls: pageUrls,
+      corpusLower,
+      digitsOnly: corpusLower.replace(/\D/gu, ""),
+      identifierValues: idValues,
+    });
   }
-  return urls;
+  return { urls, pages };
+}
+
+async function collectRunObservedUrls(
+  db: Database,
+  runId: RunId,
+  generation: string,
+  initialUrl?: string | null,
+): Promise<Set<string>> {
+  return (await collectRunObservedEvidence(db, runId, generation, initialUrl))
+    .urls;
 }
 
 function resolveProposalTerminalStatus(
@@ -3428,6 +3484,76 @@ type LineProductEvidence = {
   productUrl?: string;
 };
 
+const EXPENSE_TITLE_STOP_WORDS = new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "from",
+  "pack",
+  "item",
+  "order",
+  "purchase",
+  "qty",
+]);
+
+function significantTitleTokens(text: string): string[] {
+  return [
+    ...new Set(
+      text
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/gu, " ")
+        .trim()
+        .split(/\s+/u)
+        .filter((tok) => tok.length >= 3 && !EXPENSE_TITLE_STOP_WORDS.has(tok)),
+    ),
+  ];
+}
+
+function pageCorroboratesExpenseTitle(
+  page: RunObservedPageEvidence,
+  expenseTitle: string,
+): boolean {
+  const tokens = significantTitleTokens(expenseTitle);
+  if (tokens.length === 0) return false;
+  let hits = 0;
+  for (const tok of tokens) {
+    if (page.corpusLower.includes(tok)) hits++;
+  }
+  const required = Math.min(
+    tokens.length,
+    Math.max(1, Math.ceil(tokens.length * 0.5)),
+  );
+  return hits >= required;
+}
+
+function escapeRegexLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+function pageContainsIdentifier(
+  page: RunObservedPageEvidence,
+  kind: "gtin" | "sku",
+  value: string,
+): boolean {
+  const lower = value.toLowerCase();
+  if (page.identifierValues.has(lower)) return true;
+  if (kind === "gtin") {
+    // Match exact digit sequence bounded by non-digits (allowing optional
+    // hyphens/spaces between digit groups as printed on receipts/labels).
+    const pattern = new RegExp(
+      `(?<!\\d)${value.split("").join("[\\s-]*")}(?!\\d)`,
+      "u",
+    );
+    return pattern.test(page.corpusLower);
+  }
+  const skuPattern = new RegExp(
+    `(?<![a-z0-9])${escapeRegexLiteral(lower)}(?![a-z0-9])`,
+    "iu",
+  );
+  return skuPattern.test(page.corpusLower);
+}
+
 async function isVerifiedUniqueProductMatch(
   db: Database,
   member: CaptureMember,
@@ -3436,11 +3562,16 @@ async function isVerifiedUniqueProductMatch(
     existingShortcode: string;
     vendorId: VendorId | null;
     evidence?: LineProductEvidence;
-    observedUrls?: ReadonlySet<string>;
+    observedEvidence?: RunObservedEvidence;
   },
 ): Promise<boolean> {
-  const { expenseTitle, existingShortcode, vendorId, evidence, observedUrls } =
-    options;
+  const {
+    expenseTitle,
+    existingShortcode,
+    vendorId,
+    evidence,
+    observedEvidence,
+  } = options;
   const identifiers: Array<{
     kind: "gtin" | "sku";
     value: string;
@@ -3463,12 +3594,40 @@ async function isVerifiedUniqueProductMatch(
   const normalizedUrl = evidence?.productUrl
     ? (parseVerifiedBrowserUrl(evidence.productUrl)?.toString() ?? undefined)
     : undefined;
-  const verifiedUrl =
-    normalizedUrl && (!observedUrls || observedUrls.has(normalizedUrl))
-      ? normalizedUrl
-      : undefined;
+  if (evidence?.productUrl && !normalizedUrl) {
+    return false;
+  }
 
-  if (identifiers.length > 0 || verifiedUrl) {
+  // Every proposal-supplied identifier or URL must actually appear on a
+  // completed browser observation from this Run that also corroborates the
+  // target expense's title — never trust unverified LLM-supplied IDs for Tier 2.
+  const hasEvidence = identifiers.length > 0 || Boolean(normalizedUrl);
+  if (hasEvidence) {
+    if (!observedEvidence || observedEvidence.pages.length === 0) {
+      return false;
+    }
+    const corroboratingPages = observedEvidence.pages.filter((p) =>
+      pageCorroboratesExpenseTitle(p, expenseTitle),
+    );
+    if (corroboratingPages.length === 0) {
+      return false;
+    }
+    for (const id of identifiers) {
+      if (
+        !corroboratingPages.some((p) =>
+          pageContainsIdentifier(p, id.kind, id.value),
+        )
+      ) {
+        return false;
+      }
+    }
+    if (
+      normalizedUrl &&
+      !corroboratingPages.some((p) => p.urls.has(normalizedUrl))
+    ) {
+      return false;
+    }
+
     const scope = vendorId
       ? { vendorIds: [vendorId], exactVendorIds: [vendorId] }
       : { vendorIds: [], exactVendorIds: [] };
@@ -3476,7 +3635,7 @@ async function isVerifiedUniqueProductMatch(
       db,
       member,
       {
-        ...(verifiedUrl ? { url: verifiedUrl } : {}),
+        ...(normalizedUrl ? { url: normalizedUrl } : {}),
         ...(identifiers.length > 0 ? { identifiers } : {}),
       },
       scope,
@@ -3519,7 +3678,7 @@ async function classifyExistingProductLinkTier(
   prodInfo: PartitionProductInfo | undefined,
   vendorId: VendorId | null,
   evidence: LineProductEvidence | undefined,
-  observedUrls: ReadonlySet<string>,
+  observedEvidence: RunObservedEvidence,
 ): Promise<2 | 3> {
   if (!prodInfo) return 3;
   const uniqueExact = await isVerifiedUniqueProductMatch(db, member, {
@@ -3527,7 +3686,7 @@ async function classifyExistingProductLinkTier(
     existingShortcode,
     vendorId,
     evidence,
-    observedUrls,
+    observedEvidence,
   });
   return uniqueExact ? 2 : 3;
 }
@@ -3589,8 +3748,9 @@ async function classifyActionAutoTier(
   action: BrowserRepairAction,
   pInfo: PartitionPurchaseInfo | undefined,
   prodInfoByCode: ReadonlyMap<string, PartitionProductInfo>,
-  observedUrls: ReadonlySet<string>,
+  observedEvidence: RunObservedEvidence,
 ): Promise<1 | 2 | 3 | 4> {
+  const observedUrls = observedEvidence.urls;
   if (action.kind === "note_financial_discrepancy") return 4;
 
   if (action.kind === "record_browser_evidence") {
@@ -3649,7 +3809,7 @@ async function classifyActionAutoTier(
       prodInfoByCode.get(action.existingProductShortcode),
       pInfo?.vendorId ?? null,
       action.evidenceIdentifiers,
-      observedUrls,
+      observedEvidence,
     );
   }
   if (!action.createProduct) return 3;
@@ -3665,7 +3825,7 @@ async function partitionAutoApproveActions(
   db: Database,
   loaded: NonNullable<Awaited<ReturnType<typeof loadActivePurchaseRepairRun>>>,
   actions: readonly BrowserRepairAction[],
-  observedUrls: ReadonlySet<string>,
+  observedEvidence: RunObservedEvidence,
 ): Promise<{
   autoActionIds: string[];
   reviewActionIds: string[];
@@ -3715,7 +3875,7 @@ async function partitionAutoApproveActions(
       action,
       pInfo,
       prodInfoByCode,
-      observedUrls,
+      observedEvidence,
     );
     if (
       tier === 2 &&
@@ -3905,9 +4065,9 @@ export async function saveBrowserRepairProposal(
     input.proposal.actions,
   );
 
-  const [observedStagedKeys, observedUrls, settings] = await Promise.all([
+  const [observedStagedKeys, observedEvidence, settings] = await Promise.all([
     collectRunObservedStagedKeys(db, runId, input.generation),
-    collectRunObservedUrls(
+    collectRunObservedEvidence(
       db,
       runId,
       input.generation,
@@ -3915,6 +4075,7 @@ export async function saveBrowserRepairProposal(
     ),
     readMemberSettings(db, loaded.member),
   ]);
+  const observedUrls = observedEvidence.urls;
 
   validateProposalActionReferences(
     input.proposal.actions,
@@ -3989,7 +4150,7 @@ export async function saveBrowserRepairProposal(
         db,
         loaded,
         boundProposal.actions,
-        observedUrls,
+        observedEvidence,
       );
 
   // Prebind any staged images needed for immediate Tier 1-2 auto-apply outside the DB transaction.
@@ -4111,7 +4272,7 @@ export async function saveBrowserRepairProposal(
           decisionSource: "auto",
           tierByActionId: partition.tierByActionId,
           requireUnlinkedForAuto: true,
-          observedUrls,
+          observedEvidence,
           autoApprovedActionIds: partition.autoActionIds,
           pendingReviewActionIds: partition.reviewActionIds,
         });
@@ -5321,7 +5482,7 @@ type ApplyRepairContext = {
   decisionSource: "auto" | "member";
   tier?: 1 | 2 | 3 | 4;
   requireUnlinkedForAuto: boolean;
-  observedUrls?: ReadonlySet<string>;
+  observedEvidence?: RunObservedEvidence;
 };
 
 async function createProductForLinkAction(
@@ -5555,7 +5716,7 @@ async function applyLinkExpenseProductAction(
           existingShortcode: productShortcode,
           vendorId: ctx.vendorId,
           evidence: action.evidenceIdentifiers,
-          observedUrls: ctx.observedUrls,
+          observedEvidence: ctx.observedEvidence,
         },
       );
       if (!stillUniqueExact) {
@@ -6536,7 +6697,7 @@ async function executeProposalActionsInTx(opts: {
   decisionSource: "auto" | "member";
   tierByActionId?: ReadonlyMap<string, 1 | 2 | 3 | 4>;
   requireUnlinkedForAuto: boolean;
-  observedUrls?: ReadonlySet<string>;
+  observedEvidence?: RunObservedEvidence;
   priorOutcomes?: readonly BrowserRepairActionOutcome[];
   autoApprovedActionIds?: string[];
   pendingReviewActionIds?: string[];
@@ -6553,7 +6714,7 @@ async function executeProposalActionsInTx(opts: {
     decisionSource,
     tierByActionId,
     requireUnlinkedForAuto,
-    observedUrls,
+    observedEvidence,
     priorOutcomes,
     autoApprovedActionIds,
     pendingReviewActionIds,
@@ -6702,7 +6863,7 @@ async function executeProposalActionsInTx(opts: {
             ? { tier: tierByActionId.get(action.id) }
             : {}),
           requireUnlinkedForAuto,
-          ...(observedUrls ? { observedUrls } : {}),
+          ...(observedEvidence ? { observedEvidence } : {}),
         };
         return applySingleRepairAction(spCtx, action);
       });

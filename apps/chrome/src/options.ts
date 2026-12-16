@@ -476,11 +476,30 @@ function isRefreshedProposalStatus(status: string | null | undefined): boolean {
 }
 
 async function refreshCurrentPageAfterMutation() {
-  if (!page) return;
-  const st = await readState();
-  if (!st.connection || st.connection.refusedAt || st.connection.signedOut) {
+  // Never auto-transmit an unconfirmed/deferred tab or a tab the member
+  // switched to after the last explicit context check.
+  if (
+    !page ||
+    page.denied ||
+    (page.contextState !== "matched" && page.contextState !== "unmatched")
+  ) {
     return;
   }
+  const expectedUrl = page.url;
+  const st = await readState();
+  if (
+    st.paused ||
+    !st.connection ||
+    st.connection.refusedAt ||
+    st.connection.signedOut
+  ) {
+    return;
+  }
+  const [liveTab] = await chrome.tabs.query({
+    active: true,
+    currentWindow: true,
+  });
+  if (!liveTab?.url || liveTab.url !== expectedUrl) return;
   await loadPage(st, { mode: "active" });
 }
 
@@ -592,11 +611,17 @@ async function render() {
   connectionDot.classList.toggle("on", liveReady);
   connectionDot.classList.toggle("warn", usable && state.paused);
   const usableConn = usable && config ? connection : null;
-  const currentConnKey = connectionKeyOf(usableConn);
+  const currentConnKey = connectionKeyOf(usableConn, config?.grant.id ?? null);
   activeSearchConnection = usableConn;
   if (currentConnKey !== lastSearchConnectionKey) {
     lastSearchConnectionKey = currentConnKey;
     clearSearch();
+    statementAccountsLoadedForConn = null;
+    statementAccountsCache = [];
+    selectedProjectSaveTarget = null;
+    liveRunStatus = null;
+    liveRunStatusByCode.clear();
+    lastRunProposalStatusByCode.clear();
   }
   searchSection.hidden = !usable || !config;
   connectionStatus.textContent = !connection
@@ -3788,7 +3813,8 @@ function renderStatementDiffDrawer(state: ExtensionState, info: PageInfo) {
   const statusEl = byId("statement-status");
   const resultsEl = byId("statement-results");
 
-  const connKey = `${connection.origin}|${connection.installationId}`;
+  const grantId = state.config?.config.grant.id ?? "";
+  const connKey = `${connection.origin}|${connection.installationId}|${grantId}`;
   statementContext = {
     origin: connection.origin,
     connKey,
@@ -3844,9 +3870,10 @@ let activeSearchConnection: ExtensionState["connection"] = null;
 
 function connectionKeyOf(
   connection: ExtensionState["connection"],
+  grantId?: string | null,
 ): string | null {
   if (!connection || connection.refusedAt || connection.signedOut) return null;
-  return `${connection.origin}|${connection.installationId}`;
+  return `${connection.origin}|${connection.installationId}|${grantId ?? ""}`;
 }
 
 function clearSearch() {

@@ -14,6 +14,7 @@ import {
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import { recipeSourceValues } from "@cubby/schemas/recipe-shared";
+import { sourceMinorToMajor } from "@cubby/shared";
 import { DECISION_MODEL } from "@cubby/shared/ai/models";
 import {
   and,
@@ -549,19 +550,20 @@ async function hydrateProductMemory(
       unit: single ? single.amountUnit : null,
     };
   });
-  const hasLatestPrice =
+  const hasSourceCurrencyPrice =
     latest !== undefined &&
-    (latest.sourceCostMinor !== null || latest.cost !== null);
-  const lastPriceCurrency = hasLatestPrice
-    ? (latest.sourceCurrency ?? latest.purchaseCurrency ?? "USD")
-    : null;
-  const lastPrice = !hasLatestPrice
-    ? null
-    : latest.sourceCurrency && latest.sourceCostMinor !== null
-      ? Number(latest.sourceCostMinor) / 100
-      : latest.cost !== null
-        ? Number(latest.cost) / 100
-        : null;
+    Boolean(latest.sourceCurrency) &&
+    latest.sourceCostMinor !== null;
+  const lastPriceCurrency = hasSourceCurrencyPrice
+    ? latest.sourceCurrency!
+    : latest?.cost !== null && latest?.cost !== undefined
+      ? "USD"
+      : null;
+  const lastPrice = hasSourceCurrencyPrice
+    ? sourceMinorToMajor(latest.sourceCostMinor!, latest.sourceCurrency!)
+    : latest?.cost !== null && latest?.cost !== undefined
+      ? Number(latest.cost) / 100
+      : null;
   const lastUnitQuantity =
     latest?.productQuantity !== null &&
     latest?.productQuantity !== undefined &&

@@ -207,4 +207,45 @@ describe("statement-diff", () => {
       "FTX-DUP3",
     ]);
   });
+
+  it("flags contradictory merchant or pending Cubby status as ambiguous rather than matched", () => {
+    const out = diffStatementTransactions({
+      accountKind: "credit_card",
+      signMode: "auto",
+      rows: [
+        {
+          date: "2026-12-10",
+          description: "HARDWARE EMPORIUM",
+          amount: 25.0,
+          pending: false,
+        },
+        {
+          date: "2026-12-10",
+          description: "SYNTHETIC GROCER",
+          amount: 14.0,
+          pending: false,
+        },
+      ],
+      cubbyRows: [
+        cubbyRow({
+          id: "tx-other-merchant",
+          shortcode: "FTX-MM22",
+          amountMinor: 2500n,
+          merchant: "Coffee Roasters",
+          rawDescription: "COFFEE ROASTERS",
+        }),
+        cubbyRow({
+          id: "tx-still-pending",
+          shortcode: "FTX-PP33",
+          amountMinor: 1400n,
+          merchant: "Synthetic Grocer",
+          status: "pending",
+        }),
+      ],
+    });
+    expect(out.matched).toHaveLength(0);
+    expect(out.ambiguous).toHaveLength(2);
+    expect(out.ambiguous[0]?.candidateShortcodes).toEqual(["FTX-MM22"]);
+    expect(out.ambiguous[1]?.candidateShortcodes).toEqual(["FTX-PP33"]);
+  });
 });

@@ -8,9 +8,21 @@ import {
   parseShortcodeFor,
   type FinancialTransactionShortcode,
 } from "@cubby/schemas/identifiers";
-import { and, desc, eq, gte, isNull, lte, ne, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNull,
+  lte,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm";
 
-import { plainDateDaysBetween } from "~/lib/household-date";
+import { householdLocalDate, plainDateDaysBetween } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -333,7 +345,17 @@ export function diffStatementTransactions(options: {
       Math.abs(best.score - second.score) < 0.25 &&
       available.length > visibleSameCount;
 
-    if (isTied) {
+    const rowTokens = normalizeTokens(row.description);
+    const candTokens = normalizeTokens(
+      [best.candidate.merchant, best.candidate.rawDescription]
+        .filter(Boolean)
+        .join(" "),
+    );
+    const merchantContradicts =
+      rowTokens.size > 0 && candTokens.size > 0 && best.sim === 0;
+    const statusContradicts = best.candidate.status === "pending";
+
+    if (isTied || merchantContradicts || statusContradicts) {
       resolvedByIndex.set(entry.index, {
         bucket: "ambiguous",
         item: {
@@ -348,7 +370,11 @@ export function diffStatementTransactions(options: {
           candidateShortcodes: available
             .slice(0, 5)
             .map((c) => c.candidate.shortcode),
-          note: `Matches ${available.length} similar transactions in Cubby`,
+          note: isTied
+            ? `Matches ${available.length} similar transactions in Cubby`
+            : statusContradicts
+              ? "Cubby still shows this charge as pending"
+              : "Same amount & date, different merchant description",
         },
       });
       continue;
@@ -397,6 +423,15 @@ export function diffStatementTransactions(options: {
   };
 }
 
+function isDateInPartyPeriod(
+  isoDate: string,
+  period: { validFrom?: string | null; validTo?: string | null },
+): boolean {
+  if (period.validFrom && isoDate < period.validFrom) return false;
+  if (period.validTo && isoDate > period.validTo) return false;
+  return true;
+}
+
 /**
  * Read-only bank/card statement diff scoped to FinancialAccounts the
  * authenticated member is authorized to view. Zero writes, zero persistence.
@@ -407,6 +442,7 @@ export async function compareStatementTransactionsForMember(
   input: BrowserStatementDiffInput,
 ): Promise<BrowserStatementDiffOut> {
   const q = repositoryQueries(db);
+  const today = householdLocalDate();
 
   const [memberParty] = await q
     .select({ shortcode: ledgerParty.shortcode })
@@ -441,23 +477,31 @@ export async function compareStatementTransactionsForMember(
     .where(isNull(financialAccount.deletedAt))
     .orderBy(desc(financialAccount.updatedAt));
 
-  const authorizedAccounts = accountRows.filter((acct) => {
-    if (acct.ledgerPartyId === member.ledgerPartyId) return true;
-    if (acct.primaryCardholderId === member.ledgerPartyId) return true;
-    if (acct.ledgerPartyId && householdIds.has(acct.ledgerPartyId)) return true;
-    if (
-      memberParty?.shortcode &&
-      Array.isArray(acct.authorizedUsers) &&
-      acct.authorizedUsers.some(
-        (entry) => entry?.ledgerPartyId === memberParty.shortcode,
-      )
-    ) {
-      return true;
-    }
-    return false;
-  });
+  type AuthorizedAccountAccess = {
+    row: (typeof accountRows)[number];
+    fullAccess: boolean;
+    periods: Array<{ validFrom?: string | null; validTo?: string | null }>;
+  };
 
-  const accountOptions = authorizedAccounts.map((acct) => ({
+  const accessibleAccounts: AuthorizedAccountAccess[] = [];
+  for (const acct of accountRows) {
+    const fullAccess =
+      acct.ledgerPartyId === member.ledgerPartyId ||
+      acct.primaryCardholderId === member.ledgerPartyId ||
+      Boolean(acct.ledgerPartyId && householdIds.has(acct.ledgerPartyId));
+    const periods =
+      memberParty?.shortcode && Array.isArray(acct.authorizedUsers)
+        ? acct.authorizedUsers.filter(
+            (entry) => entry?.ledgerPartyId === memberParty.shortcode,
+          )
+        : [];
+    const activeNow = periods.some((p) => isDateInPartyPeriod(today, p));
+    if (fullAccess || activeNow) {
+      accessibleAccounts.push({ row: acct, fullAccess, periods });
+    }
+  }
+
+  const accountOptions = accessibleAccounts.map(({ row: acct }) => ({
     shortcode: parseShortcodeFor("financialAccount", acct.shortcode),
     name: acct.name,
     kind: acct.identity?.kind ?? "other",
@@ -476,15 +520,16 @@ export async function compareStatementTransactionsForMember(
     };
   }
 
-  const target = authorizedAccounts.find(
-    (acct) => acct.shortcode === input.accountShortcode,
+  const targetAccess = accessibleAccounts.find(
+    ({ row: acct }) => acct.shortcode === input.accountShortcode,
   );
-  if (!target) {
+  if (!targetAccess) {
     throw new ClipRefusal(
       "not_found",
       `Financial account ${input.accountShortcode} was not found.`,
     );
   }
+  const target = targetAccess.row;
 
   const selectedOption = {
     shortcode: parseShortcodeFor("financialAccount", target.shortcode),
@@ -505,6 +550,15 @@ export async function compareStatementTransactionsForMember(
     };
   }
 
+  const resolvedMode = effectiveSignMode(input.signMode, selectedOption.kind);
+  const targetAmounts = [
+    ...new Set(
+      input.transactions
+        .map((row) => normalizeStatementAmountMinor(row, resolvedMode))
+        .filter((amt) => amt !== 0n),
+    ),
+  ];
+
   let minDate = input.transactions[0]!.date;
   let maxDate = input.transactions[0]!.date;
   for (const row of input.transactions) {
@@ -514,50 +568,73 @@ export async function compareStatementTransactionsForMember(
   const windowStart = addDaysIso(minDate, -POSTING_TOLERANCE_DAYS);
   const windowEnd = addDaysIso(maxDate, POSTING_TOLERANCE_DAYS);
 
-  const txRows = await q
-    .select({
-      id: financialTransaction.id,
-      shortcode: financialTransaction.shortcode,
-      amount: financialTransaction.amount,
-      transactionDate: financialTransaction.transactionDate,
-      postedDate: financialTransaction.postedDate,
-      merchant: financialTransaction.merchant,
-      rawDescription: financialTransaction.rawDescription,
-      status: financialTransaction.status,
-      kind: financialTransaction.kind,
-    })
-    .from(financialTransaction)
-    .where(
-      and(
-        eq(financialTransaction.accountId, target.id),
-        isNull(financialTransaction.deletedAt),
-        ne(financialTransaction.status, "void"),
-        or(
-          and(
-            gte(financialTransaction.transactionDate, windowStart),
-            lte(financialTransaction.transactionDate, windowEnd),
-          ),
-          and(
-            gte(financialTransaction.postedDate, windowStart),
-            lte(financialTransaction.postedDate, windowEnd),
-          ),
-          sql`coalesce(${financialTransaction.transactionDate}, ${financialTransaction.postedDate}) BETWEEN ${windowStart} AND ${windowEnd}`,
-        ),
-      ),
-    )
-    .limit(500);
+  const txRows =
+    targetAmounts.length === 0
+      ? []
+      : await q
+          .select({
+            id: financialTransaction.id,
+            shortcode: financialTransaction.shortcode,
+            amount: financialTransaction.amount,
+            transactionDate: financialTransaction.transactionDate,
+            postedDate: financialTransaction.postedDate,
+            merchant: financialTransaction.merchant,
+            rawDescription: financialTransaction.rawDescription,
+            status: financialTransaction.status,
+            kind: financialTransaction.kind,
+          })
+          .from(financialTransaction)
+          .where(
+            and(
+              eq(financialTransaction.accountId, target.id),
+              isNull(financialTransaction.deletedAt),
+              ne(financialTransaction.status, "void"),
+              inArray(financialTransaction.amount, targetAmounts),
+              or(
+                and(
+                  gte(financialTransaction.transactionDate, windowStart),
+                  lte(financialTransaction.transactionDate, windowEnd),
+                ),
+                and(
+                  gte(financialTransaction.postedDate, windowStart),
+                  lte(financialTransaction.postedDate, windowEnd),
+                ),
+                sql`coalesce(${financialTransaction.transactionDate}, ${financialTransaction.postedDate}) BETWEEN ${windowStart} AND ${windowEnd}`,
+              ),
+            ),
+          )
+          .orderBy(
+            asc(
+              sql`coalesce(${financialTransaction.transactionDate}, ${financialTransaction.postedDate})`,
+            ),
+            asc(financialTransaction.id),
+          );
 
-  const cubbyCandidates: CubbyStatementCandidate[] = txRows.map((row) => ({
-    id: row.id,
-    shortcode: parseShortcodeFor("financialTransaction", row.shortcode),
-    amountMinor: BigInt(row.amount),
-    transactionDate: row.transactionDate,
-    postedDate: row.postedDate,
-    merchant: row.merchant,
-    rawDescription: row.rawDescription,
-    status: row.status,
-    kind: row.kind,
-  }));
+  const authorizedTxRows = targetAccess.fullAccess
+    ? txRows
+    : txRows.filter((row) => {
+        const effectiveDate = row.transactionDate ?? row.postedDate;
+        return Boolean(
+          effectiveDate &&
+          targetAccess.periods.some((p) =>
+            isDateInPartyPeriod(effectiveDate, p),
+          ),
+        );
+      });
+
+  const cubbyCandidates: CubbyStatementCandidate[] = authorizedTxRows.map(
+    (row) => ({
+      id: row.id,
+      shortcode: parseShortcodeFor("financialTransaction", row.shortcode),
+      amountMinor: BigInt(row.amount),
+      transactionDate: row.transactionDate,
+      postedDate: row.postedDate,
+      merchant: row.merchant,
+      rawDescription: row.rawDescription,
+      status: row.status,
+      kind: row.kind,
+    }),
+  );
 
   const diff = diffStatementTransactions({
     rows: input.transactions,

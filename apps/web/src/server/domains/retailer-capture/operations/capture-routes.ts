@@ -1379,8 +1379,10 @@ export function captureDepsForDatabase(
                 );
               }
               const currentNotes = proj.notes?.trim() ?? "";
+              const exactLinkMarker = `](${input.url})`;
+              const hasExactLink = currentNotes.includes(exactLinkMarker);
               const refLine = `- [${safeTitle || input.url}](${input.url})${noteText ? ` — ${noteText}` : ""}`;
-              if (!currentNotes.includes(input.url)) {
+              if (!hasExactLink || noteText) {
                 const nextNotes = currentNotes
                   ? `${currentNotes}\n${refLine}`
                   : refLine;
@@ -1498,8 +1500,10 @@ export function captureDepsForDatabase(
                 .limit(1);
               if (proj) {
                 const currentNotes = proj.notes?.trim() ?? "";
+                const exactTaskLink = `](${input.url}) (${taskShortcode})`;
+                const hasExactTaskLink = currentNotes.includes(exactTaskLink);
                 const refLine = `- [${safeTitle || input.url}](${input.url}) (${taskShortcode})${noteText ? ` — ${noteText}` : ""}`;
-                if (!currentNotes.includes(input.url)) {
+                if (!hasExactTaskLink || noteText) {
                   await executeEntity(
                     kernelContext(tx, actor),
                     entityBrowserMutationCommandSchema.parse({
@@ -1581,15 +1585,28 @@ export function captureDepsForDatabase(
               `Recipe ${input.recipeShortcode} was not found.`,
             );
           }
+          if (
+            input.servings !== undefined &&
+            input.scale === undefined &&
+            (!recipeRow.servings || recipeRow.servings <= 0)
+          ) {
+            throw new ClipRefusal(
+              "invalid_payload",
+              "This recipe has no recorded serving yield yet — leave servings blank to add at 1×.",
+            );
+          }
           const rawScale =
             input.scale ??
             (input.servings && recipeRow.servings && recipeRow.servings > 0
               ? input.servings / recipeRow.servings
               : 1);
-          const scale = Math.max(
-            0.05,
-            Math.min(20, Math.round(rawScale * 1000) / 1000),
-          );
+          if (rawScale < 0.05 || rawScale > 20) {
+            throw new ClipRefusal(
+              "invalid_payload",
+              "Requested servings are outside the supported scaling range (0.05× to 20×).",
+            );
+          }
+          const scale = Math.round(rawScale * 1000) / 1000;
           const [existing] = await repositoryQueries(tx)
             .select({ id: meal.id, shortcode: meal.shortcode })
             .from(meal)
@@ -1629,11 +1646,12 @@ export function captureDepsForDatabase(
             recipeServings: recipeRow.servings,
           };
         });
-      const scaleNote = input.servings
-        ? ` (${input.servings} servings)`
-        : appliedScale !== 1
-          ? ` (${appliedScale}×${recipeServings ? ` · ${Math.round(recipeServings * appliedScale * 10) / 10} servings` : ""})`
-          : "";
+      const scaleNote =
+        input.scale === undefined && input.servings !== undefined
+          ? ` (${input.servings} servings)`
+          : appliedScale !== 1
+            ? ` (${appliedScale}×${recipeServings ? ` · ${Math.round(recipeServings * appliedScale * 10) / 10} servings` : ""})`
+            : "";
       return {
         ok: true as const,
         summary: `Added to ${mealType} on ${date}${scaleNote}`,

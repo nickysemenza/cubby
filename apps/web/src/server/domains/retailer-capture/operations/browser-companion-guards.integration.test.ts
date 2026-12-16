@@ -85,7 +85,6 @@ import { ledgerCorroborates } from "./clip-vendor";
 import { matchProduct } from "./context-lookup";
 
 const ORIGIN = "https://cubby.example.test";
-const EXTENSION = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
 const SHOP_HOST = "shop.example.test";
 
 /** A real 1x1 PNG: image storage inspects the bytes it binds. */
@@ -621,7 +620,9 @@ describe("Browser Companion guards", () => {
       status: 422,
       body: { error: "invalid_payload" },
     });
-    expect(refused.headers.get("access-control-allow-origin")).toBe(EXTENSION);
+    expect(refused.headers.get("access-control-allow-origin")).toBe(
+      PINNED_CHROME_EXTENSION_ORIGIN,
+    );
     // Unconsumed staged uploads belonging to this grant are released after the
     // clip finishes, while another member's earlier failed clip never touched `key`.
     expect(
