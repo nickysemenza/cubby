@@ -1,4 +1,5 @@
 /** Location photo descriptions and ended-Run summaries are record Answers. */
+import { purchaseRepairRunInput } from "@cubby/schemas/browser-repair";
 import { VISIBLE_RUN_PURPOSES } from "@cubby/schemas/run-fields";
 
 import { structuredModelInput, type ModelInput } from "~/server/ai/model-asks";
@@ -13,6 +14,10 @@ type RunStepRow = typeof runStep.$inferSelect;
 
 /** An ended, member-visible Run that a summary describes. */
 export function summarizesRun(row: RunRow): row is RunRow & { endedAt: Date } {
+  if (row.purpose === "purchase_repair") {
+    const scope = purchaseRepairRunInput.safeParse(row.input).data;
+    if (scope?.targetKind === "product" && scope.publicResearch) return false;
+  }
   return !(
     !row.endedAt ||
     row.deletedAt ||
