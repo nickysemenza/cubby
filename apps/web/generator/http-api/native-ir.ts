@@ -28,7 +28,7 @@ export interface NativeWorkflowCommand {
 }
 
 /**
- * JSON Schema IR emitted by `cubby-checks:generate` and consumed by the pure
+ * JSON Schema IR emitted by `cubby-checks:gen-contracts` and consumed by the pure
  * JSON -> Swift `cubby-checks:gen-apple` target.
  */
 export interface NativeContract {

@@ -30,13 +30,6 @@ minimumReleaseAge: 0
 overrides:
   # Keep ordinary native QA and simulator journeys on the upstream runner fixes.
   agent-device: 0.21.29
-  # better-auth pins @better-auth/core to its own exact version while the
-  # @better-auth/* plugins peer on a caret range; auto-installed peers resolve
-  # to the newest patch, so whenever better-auth lags core (Renovate skips
-  # patches and holds releases 7 days) the tree gets two core copies and an
-  # unmet exact @better-fetch/fetch peer. Keep this equal to better-auth in
-  # apps/web; Renovate bumps both in the same grouped PR.
-  "@better-auth/core": 1.7.9
   # Native Cloudflare configuration and Build Output are a single cutover.
   "@cloudflare/vite-plugin": 2.0.1
   # GHSA-6qxp-vccf-f47h: bind MCP OAuth credentials to their issuer.

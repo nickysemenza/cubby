@@ -4,7 +4,6 @@ import { resolve } from "node:path";
 
 import {
   generatedHeader,
-  removeExtraArtifactsInScope,
   writeArtifacts,
   type EntityArtifacts,
 } from "../artifacts.ts";
@@ -59,15 +58,6 @@ const main = async () => {
   );
   const artifacts = renderAppleSwiftArtifacts(contract);
   const changed = await writeArtifacts(ROOT, artifacts);
-  const removed = await removeExtraArtifactsInScope(
-    ROOT,
-    artifacts.filter((artifact) =>
-      artifact.relativePath.startsWith(
-        "apps/apple/CubbyKit/Sources/CubbyAPI/Models/",
-      ),
-    ),
-    ["apps/apple/CubbyKit/Sources/CubbyAPI/Models/**/*.gen.swift"],
-  );
   const manifestPath = resolve(ROOT, APPLE_ARTIFACT_MANIFEST);
   const manifestSource = `${JSON.stringify(
     artifacts.map(({ relativePath }) => relativePath).sort(),
@@ -84,12 +74,9 @@ const main = async () => {
     await writeFile(manifestPath, manifestSource);
   }
   console.log(
-    changed.length === 0 && removed.length === 0
+    changed.length === 0
       ? "Generated Apple Swift artifacts are unchanged."
-      : [
-          `Generated ${changed.length} changed Apple Swift artifacts.`,
-          ...removed.map((path) => `Removed ${path}`),
-        ].join("\n"),
+      : `Generated ${changed.length} changed Apple Swift artifacts.`,
   );
 };
 
