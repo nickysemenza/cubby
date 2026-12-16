@@ -8,23 +8,23 @@
 //! `From<upstream>` impl is a **compile-time drift tripwire**.
 //!
 //! Upstream types whose serde shape already is the contract cross as-is:
-//! `ingredient`'s and `recipe-types`' `wasm` features derive Tsify on
+//! The `wasm` features of `ingredient` and `recipe` derive Tsify on
 //! `Confidence`, `IngredientUsage`, `IngredientItem`, `ItemsRelation`,
 //! `DensityQualifier`, `SubRecipeHint`, `DriftField`, `YieldUnitKind`,
 //! `ServingsRange`, and `RecipeTimes`.
 
 use ingredient::{
     Confidence, Decomposition, DensityQualifier, DriftField, Field, IngredientItem, ItemsRelation,
-    PARSER_VERSION, ParseDrift, ParseNotes, ParsedRecipeYield, Quantity, SubRecipeHint,
-    YieldUnitKind as IngYieldUnitKind, canonicalize_ingredient_name as canonicalize_name_str,
-    decompose as decompose_str, default_parser, from_str as parse_ingredient_str,
+    PARSER_VERSION, ParseDrift, ParseNotes, Quantity, SubRecipeHint,
+    canonicalize_ingredient_name as canonicalize_name_str, decompose as decompose_str,
+    default_parser, from_str as parse_ingredient_str,
     ingredient::Ingredient,
     parse_drift as compute_parse_drift, parse_yield as parse_yield_raw,
     rich_text::{Chunk, RichParser},
     unit::{Measure, Unit},
     usage::IngredientUsage,
 };
-use recipe_types::{RecipeYield, ServingsRange, YieldAmount, YieldUnitKind};
+use recipe::{RecipeYield, ServingsRange, YieldAmount, YieldUnitKind};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "wasm")]
 use tsify_next::Tsify;
@@ -265,35 +265,6 @@ impl From<RecipeYield> for WRecipeYield {
             raw,
             equivalents: equivalents.into_iter().map(WYieldAmount::from).collect(),
             servings,
-        }
-    }
-}
-
-impl From<ParsedRecipeYield> for WRecipeYield {
-    fn from(y: ParsedRecipeYield) -> Self {
-        Self {
-            raw: y.raw,
-            equivalents: y
-                .equivalents
-                .into_iter()
-                .map(|a| WYieldAmount {
-                    value: a.value,
-                    upper_value: a.upper_value,
-                    unit: a.unit,
-                    unit_kind: match a.unit_kind {
-                        IngYieldUnitKind::Serving => YieldUnitKind::Serving,
-                        IngYieldUnitKind::Count => YieldUnitKind::Count,
-                        IngYieldUnitKind::Weight => YieldUnitKind::Weight,
-                        IngYieldUnitKind::Volume => YieldUnitKind::Volume,
-                        IngYieldUnitKind::Batch => YieldUnitKind::Batch,
-                        IngYieldUnitKind::Other => YieldUnitKind::Other,
-                    },
-                })
-                .collect(),
-            servings: y.servings.map(|s| ServingsRange {
-                min: s.min,
-                max: s.max,
-            }),
         }
     }
 }

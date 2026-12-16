@@ -40,7 +40,7 @@
       "matchPackageNames": [
         "ingredient",
         "recipe-scraper",
-        "recipe-types",
+        "recipe",
         "cookbook"
       ],
       "enabled": true
@@ -50,7 +50,7 @@
       "matchPackageNames": [
         "ingredient",
         "recipe-scraper",
-        "recipe-types",
+        "recipe",
         "cookbook"
       ],
       "enabled": true,

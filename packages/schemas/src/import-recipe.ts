@@ -114,7 +114,7 @@ export const cookbookBundleMetadataSchema = z
 // but the EPUB extractor parses the model's freeform prose conservatively, so a
 // range ("1 to 2 hours") or an open-ended phrase ("overnight") keeps its string
 // and leaves the count absent. Snake-cased because these mirror the Rust
-// `recipe_types::RecipeTimes` JSON verbatim.
+// `recipe::RecipeTimes` JSON verbatim.
 const importRecipeTimes = z.object({
   active: z.string().optional(),
   total: z.string().optional(),
