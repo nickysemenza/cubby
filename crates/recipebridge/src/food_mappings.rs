@@ -588,10 +588,9 @@ pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> Produc
             .serving
             .as_ref()
             .and_then(|s| serving_mapping(food.fdc_id, s))
+            && (!mentions_serving(&serving) || !product.unit_mappings.iter().any(mentions_serving))
         {
-            if !mentions_serving(&serving) || !product.unit_mappings.iter().any(mentions_serving) {
-                shared.push(serving.to_pair());
-            }
+            shared.push(serving.to_pair());
         }
         if !product.unit_mappings.iter().any(mentions_serving)
             && let Some(serving) = food
