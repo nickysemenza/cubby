@@ -18,7 +18,7 @@ import { amountFormatter } from "~/server/generic/entity-report/repo/records";
 
 export type NutritionImpact = {
   recipes: Array<{ id: string; name: string; amount: string }>;
-  portions: Array<{ date: string; mealId: string; name: string }>;
+  portions: Array<{ id: string; date: string; mealId: string; name: string }>;
 };
 
 /**
@@ -65,7 +65,11 @@ export async function nutritionImpact(
       )
       .innerJoin(recipe, eq(recipe.id, recipeSection.recipeId))
       .where(matches)
-      .orderBy(asc(recipe.name), asc(recipe.shortcode))
+      .orderBy(
+        asc(recipe.name),
+        asc(recipe.shortcode),
+        asc(recipeSectionIngredient.id),
+      )
       .limit(1000),
     database
       .select({
@@ -101,7 +105,11 @@ export async function nutritionImpact(
           lte(meal.date, clock.today),
         ),
       )
-      .orderBy(desc(meal.date), desc(mealRecipePortion.createdAt))
+      .orderBy(
+        desc(meal.date),
+        desc(mealRecipePortion.createdAt),
+        asc(mealRecipePortion.id),
+      )
       .limit(4000),
     amountFormatter(),
   ]);
@@ -128,6 +136,7 @@ export async function nutritionImpact(
     return intake.countsAsActual
       ? [
           {
+            id: row.id,
             date: row.date,
             mealId: row.mealId,
             name: `${row.name} (${intake.state === "logged" ? "logged" : "assumed eaten"})`,

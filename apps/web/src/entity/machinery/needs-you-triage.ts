@@ -54,13 +54,15 @@ export function useNeedsYouDecision() {
   const decide = useMutation(machinery.decide.mutationOptions());
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
+  const markAnswered = (id: string) =>
+    setAnswered((previous) => new Set(previous).add(id));
   const apply = (item: NeedsYouQuestionWire, action: NeedsYouActionWire) => {
     setPendingKey(item.id);
     decide.mutate(
       { questionId: item.id, actionId: action.id },
       {
         onSuccess: (result) => {
-          setAnswered((previous) => new Set(previous).add(item.id));
+          markAnswered(item.id);
           if (result.notice) toast.success(result.notice);
         },
         onError: (error) =>
@@ -71,6 +73,7 @@ export function useNeedsYouDecision() {
   };
   return {
     apply,
+    markAnswered,
     pendingKey,
     /** Answered this session; the next read drops them for good. */
     answered,

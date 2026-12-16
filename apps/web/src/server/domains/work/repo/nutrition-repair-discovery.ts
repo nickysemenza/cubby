@@ -1,6 +1,18 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { mealIntakeIntent } from "@cubby/schemas/meal-shared";
-import { and, asc, eq, exists, gte, lt, notExists, sql } from "drizzle-orm";
+import type { ProductLabelNutrition } from "@cubby/schemas/nutrition";
+import {
+  and,
+  asc,
+  eq,
+  exists,
+  isNull,
+  or,
+  gte,
+  lt,
+  notExists,
+  sql,
+} from "drizzle-orm";
 
 import { shiftPlainDate } from "~/lib/household-date";
 import { createIntakeClock } from "~/lib/meal-intake";
@@ -9,6 +21,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   ingredient,
+  entityAttachment,
   meal,
   mealRecipe,
   mealRecipePortion,
@@ -20,6 +33,7 @@ import {
   recipeSectionIngredient,
 } from "~/server/db/schema";
 
+import { labelEvidence } from "./nutrition-label-evidence";
 import { stageNutritionRepair } from "./nutrition-repair";
 
 type PackageAmount = { value: number; unit: "oz" | "g" | "lb" | "kg" };
@@ -29,6 +43,13 @@ export function singlePackageAmount(name: string): PackageAmount | null {
   if (!/\b(?:bag|pouch|box)\b/iu.test(name)) return null;
   if (
     /\b(?:multipack|multi[- ]pack|pack|packs|bundle|case|variety|count|ct)\b|\d\s*[x×]\s*\d|\bfl\.?\s*oz\b|\bfluid\b/iu.test(
+      name,
+    )
+  )
+    return null;
+  // A range, fraction or nutrient claim is not a net package weight.
+  if (
+    /\d\s*(?:[-–—/,]|to)\s*\d|[¼½¾⅐-⅞]|\d\s*(?:g|grams?)\s*(?:of\s+)?(?:protein|sugars?|fiber|carbs?|fat|per\b)/iu.test(
       name,
     )
   )
@@ -148,9 +169,24 @@ export async function discoverNutritionRepairs(db: Database): Promise<{
         )}))`,
       ),
     );
+  const hasLabel = exists(
+    database
+      .select({ id: entityAttachment.imageId })
+      .from(entityAttachment)
+      .where(
+        and(
+          eq(entityAttachment.entityId, product.id),
+          eq(entityAttachment.purpose, "label"),
+          notDeleted(entityAttachment),
+        ),
+      ),
+  );
   const rows = await database
     .select({
       ingredientId: ingredient.shortcode,
+      rowId: product.id,
+      hasMapping: exists(packageMapping),
+      needsLabel: sql<boolean>`${product.labelNutrition} IS NULL AND ${hasLabel}`,
       productId: product.shortcode,
       name: product.name,
     })
@@ -164,8 +200,13 @@ export async function discoverNutritionRepairs(db: Database): Promise<{
         notDeleted(product),
         exists(recentRecipeUse),
         notExists(reviewedGroup),
-        notExists(packageMapping),
-        sql`${product.name} ~* '\\m(bag|pouch|box)\\M'`,
+        or(
+          and(
+            notExists(packageMapping),
+            sql`${product.name} ~* '\\m(bag|pouch|box)\\M'`,
+          ),
+          and(isNull(product.labelNutrition), hasLabel),
+        ),
       ),
     )
     // Rotate the bounded candidate window daily. Ambiguous titles that cannot
@@ -176,19 +217,32 @@ export async function discoverNutritionRepairs(db: Database): Promise<{
     )
     .limit(MAX_PRODUCTS_PER_PASS);
 
+  const labels = await labelEvidence(
+    db,
+    rows.filter((r) => r.needsLabel).map((r) => r.rowId),
+  );
   const groups = new Map<
     string,
-    Array<{ id: string; source: string; packageAmount: PackageAmount }>
+    Array<{
+      id: string;
+      source: string;
+      packageAmount?: PackageAmount;
+      label?: ProductLabelNutrition;
+    }>
   >();
   for (const row of rows) {
-    const packageAmount = singlePackageAmount(row.name);
-    if (!packageAmount) continue;
+    const packageAmount = row.hasMapping ? null : singlePackageAmount(row.name);
+    const label = labels.get(row.rowId);
+    if (!packageAmount && !label) continue;
     const group = groups.get(row.ingredientId) ?? [];
     if (group.length >= 20) continue;
     group.push({
       id: row.productId,
-      source: `Stored product title: “${row.name}”. Verify the single package net weight before approving.`,
-      packageAmount,
+      source: packageAmount
+        ? `Stored product title: “${row.name}”. Verify the single package net weight before approving.`
+        : (label?.source ?? "Package label"),
+      ...(packageAmount ? { packageAmount } : {}),
+      ...(label ? { label } : {}),
     });
     groups.set(row.ingredientId, group);
   }

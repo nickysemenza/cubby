@@ -12,12 +12,16 @@ import {
 import type { Database } from "~/server/db";
 import * as databaseCore from "~/server/db/helpers/core";
 
+import { labelEvidence } from "./nutrition-label-evidence";
 import { stageNutritionRepair } from "./nutrition-repair";
 import {
   discoverNutritionRepairs,
   singlePackageAmount,
 } from "./nutrition-repair-discovery";
 
+vi.mock("./nutrition-label-evidence", () => ({
+  labelEvidence: vi.fn(async () => new Map()),
+}));
 vi.mock("./nutrition-repair", () => ({ stageNutritionRepair: vi.fn() }));
 
 const db = fromPartial<Database>({});
@@ -51,10 +55,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("single-container nutrition repair discovery", () => {
   it.each([
-    [
-      "Protein-Packed Honey Oat Granola Bag Ready to Eat 11 oz",
-      { value: 11, unit: "oz" },
-    ],
+    ["Example Cereal Bag 11 oz", { value: 11, unit: "oz" }],
     ["Whole grain oats, 1.5 kilogram pouch", { value: 1.5, unit: "kg" }],
     ["Cereal box 400g", { value: 400, unit: "g" }],
     ["Granola bag 1 pound", { value: 1, unit: "lb" }],
@@ -64,10 +65,38 @@ describe("single-container nutrition repair discovery", () => {
     ["Granola bag 11 oz / 312 g", null],
     ["Milk box 8 fl oz", null],
     ["Granola bag 0 oz", null],
+    ["Granola bag 1/2 lb", null],
+    ["Cereal box 4–6 oz", null],
+    ["Granola pouch 12 g protein", null],
   ])("reads conservative package evidence from %s", (name, expected) => {
     expect(singlePackageAmount(name)).toEqual(expected);
   });
 
+  it("can propose a photo serving when the package weight is already known", async () => {
+    const ingredientId = testShortcode("ingredient", "rye");
+    const id = testShortcode("product", "rye-meal");
+    const label = {
+      servingGrams: 40,
+      nutrients: { kcal: 135 },
+      source: "Example package photo",
+    };
+    limit.mockResolvedValue([
+      {
+        ingredientId,
+        productId: id,
+        rowId: "grain",
+        name: "Rye meal bag 400 g",
+        needsLabel: true,
+        hasMapping: true,
+      },
+    ]);
+    vi.mocked(labelEvidence).mockResolvedValueOnce(new Map([["grain", label]]));
+    await discoverNutritionRepairs(db);
+    expect(stageNutritionRepair).toHaveBeenCalledWith(db, {
+      ingredientId,
+      products: [{ id, label, source: label.source }],
+    });
+  });
   it("groups products by ingredient and skips an ambiguous multipack", async () => {
     const ingredientId = testShortcode("ingredient", "grouped-oats");
     limit.mockResolvedValue([
