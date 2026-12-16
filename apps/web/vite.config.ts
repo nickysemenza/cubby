@@ -509,6 +509,10 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
     );
 
   const serverPort = Number(process.env.PORT) || 3000;
+  // Local `pnpm dev preview` builds are never uploaded to Cloudflare or Sentry;
+  // skip production-only sourcemaps, SSR minification, and Sentry tree-shaking.
+  const previewBuild =
+    command === "build" && process.env.CUBBY_DEV_PREVIEW_BUILD === "true";
 
   return {
     envDir: local ? (false as const) : ".",
@@ -549,7 +553,7 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
       client: {
         build: {
           // Sentry consumes these maps; build-cf moves them out of public assets.
-          sourcemap: "hidden",
+          sourcemap: previewBuild ? false : "hidden",
           rolldownOptions: {
             output: {
               codeSplitting: { groups: clientCodeSplittingGroups },
@@ -565,11 +569,11 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
         },
         build: {
           // Sentry consumes these maps; build-cf excludes them from cf upload.
-          sourcemap: true,
+          sourcemap: !previewBuild,
           // Vite leaves server output unminified by default; minified, the
           // Worker upload drops from ~30 MB to ~16 MB. Names are kept so error
           // names and stack frames stay readable.
-          minify: true,
+          minify: !previewBuild,
           rolldownOptions: {
             onLog: failOnUndefinedImport,
             // Worker chunk splitting must initialize Drizzle's Column before
@@ -583,11 +587,15 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
               // alone) keeps them one byte per character (#5075). Rolldown
               // escapes while printing, so source maps and Sentry debug IDs
               // describe the shipped text.
-              minify: {
-                compress: true,
-                mangle: true,
-                codegen: { asciiOnly: true },
-              },
+              ...(previewBuild
+                ? {}
+                : {
+                    minify: {
+                      compress: true,
+                      mangle: true,
+                      codegen: { asciiOnly: true },
+                    },
+                  }),
               keepNames: true,
               strictExecutionOrder: true,
               // Workers Issues fingerprints errors by their top stack frame's
@@ -699,7 +707,7 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
       // rewriting, client map archiving, and post-deploy uploads run in
       // tooling/workerd/build-cf.ts and tooling/workerd/upload-sentry-sourcemaps.ts so PR CI's
       // Nx-cached build output deploys directly without rebuilding on main.
-      ...(command === "build"
+      ...(command === "build" && !previewBuild
         ? [
             sentryTanstackStart({
               telemetry: false,

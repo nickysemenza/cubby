@@ -19,7 +19,7 @@
     "cubby": "node tools/cubby.ts",
     "dev": "vpx --tsconfig apps/web/tsconfig.json apps/web/tooling/dev/index.ts",
     "build": "NX_DAEMON=false nx run @cubby/web:build-cf --outputStyle=stream",
-    "check": "NX_DAEMON=false nx run-many --projects=cubby-checks --outputStyle=stream --targets=generate,design-tokens,types,lint,format,knip",
+    "check": "NX_DAEMON=false nx run-many --projects=cubby-checks --parallel=2 --outputStyle=stream --targets=generate,design-tokens,types,lint,format,knip",
     "typecheck": "NX_DAEMON=false nx run cubby-checks:types --outputStyle=stream",
     "generate": "node tools/design-tokens.ts && node tools/ensure.ts generate",
     "generate:force": "node tools/design-tokens.ts && node tools/ensure.ts generate --force",

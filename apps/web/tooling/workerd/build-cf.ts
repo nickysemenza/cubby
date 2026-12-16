@@ -144,31 +144,35 @@ async function buildCloudflare() {
     DEPLOY_TARGET: "cloudflare",
     NODE_ENV: "production",
   });
-  await prepareSentrySourcemaps();
-  // Sentry owns maps. Keep bundle maps for Sentry/diagnostics, but do not
-  // upload them again through cf (the combined map exceeds Cloudflare's limit).
-  const output = await readBuildOutput(webRoot);
-  for (const [directoryName, worker] of Object.entries(output.workers)) {
-    const { manifest, ...config } = worker.config;
-    if (!manifest) continue;
-    await writeWorkerConfig({
-      root: webRoot,
-      directoryName,
-      config,
-      manifest: {
-        ...manifest,
-        modules: Object.fromEntries(
-          Object.entries(manifest.modules).filter(
-            ([, module]) => module.type !== "sourcemap",
-          ),
-        ),
-      },
-    });
-  }
   const previewBuild = process.env.CUBBY_DEV_PREVIEW_BUILD === "true";
+  if (!previewBuild) {
+    await prepareSentrySourcemaps();
+    // Sentry owns maps. Keep bundle maps for Sentry/diagnostics, but do not
+    // upload them again through cf (the combined map exceeds Cloudflare's limit).
+    const output = await readBuildOutput(webRoot);
+    for (const [directoryName, worker] of Object.entries(output.workers)) {
+      const { manifest, ...config } = worker.config;
+      if (!manifest) continue;
+      await writeWorkerConfig({
+        root: webRoot,
+        directoryName,
+        config,
+        manifest: {
+          ...manifest,
+          modules: Object.fromEntries(
+            Object.entries(manifest.modules).filter(
+              ([, module]) => module.type !== "sourcemap",
+            ),
+          ),
+        },
+      });
+    }
+  }
   await Promise.all([
     checkClientBundle(webRoot, previewBuild),
-    Promise.resolve().then(() => checkServerClosure(webRoot, previewBuild)),
+    ...(previewBuild
+      ? []
+      : [Promise.resolve().then(() => checkServerClosure(webRoot, false))]),
   ]);
 }
 

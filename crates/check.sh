@@ -1,5 +1,10 @@
 #!/bin/sh
 
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/cubby/cargo-target}"
+if [ -z "${CI:-}" ]; then
+  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}"
+fi
+
 failed=0
 cargo fmt --all --check || failed=1
 

@@ -198,6 +198,13 @@ const integrationTests = [
 // workerd: one CI retry, reported as flaky, fixed or deleted on repeat. Node unit,
 // tooling and package suites never retry, so their flakes fail.
 const serviceRetry = process.env.CI ? 1 : 0;
+const nodeMaxWorkers = Number.parseInt(
+  process.env.VITEST_MAX_WORKERS ?? (process.env.CI ? "4" : "2"),
+  10,
+);
+if (!Number.isSafeInteger(nodeMaxWorkers) || nodeMaxWorkers < 1) {
+  throw new Error("VITEST_MAX_WORKERS must be a positive integer");
+}
 const integrationProject = {
   retry: serviceRetry,
   globalSetup: ["./tooling/test/test-setup.ts"],
@@ -206,6 +213,9 @@ const integrationProject = {
   // registers — see `closeTestDb` in tooling/test/test-setup.ts.
   setupFiles: ["./tooling/test/integration-teardown.ts"],
   pool: "forks" as const,
+  // Cap forked Postgres integration workers locally so parallel worktrees do
+  // not each fan out to `availableParallelism() - 1` forks against embedded PG.
+  maxWorkers: process.env.CI ? nodeMaxWorkers : Math.min(nodeMaxWorkers, 2),
   // The former per-file family resolver made 8 lumpy import-index
   // files carry 76 real contract files with an isolated fork each.
   // `isolate: false` shares one fork's module graph across a whole
@@ -234,13 +244,6 @@ const webTestEnv = {
   R2_PUBLIC_URL: "http://localhost:9000",
   BETTER_AUTH_SECRET: "synthetic-test-signing-secret",
 };
-const nodeMaxWorkers = Number.parseInt(
-  process.env.VITEST_MAX_WORKERS ?? "4",
-  10,
-);
-if (!Number.isSafeInteger(nodeMaxWorkers) || nodeMaxWorkers < 1) {
-  throw new Error("VITEST_MAX_WORKERS must be a positive integer");
-}
 export default defineConfig({
   define: {
     __R2_PUBLIC_URL__: JSON.stringify(readR2PublicUrl()),
@@ -427,11 +430,11 @@ export default defineConfig({
                 testTimeout: 20_000,
                 retry: serviceRetry,
                 isolate: false,
-                // A shared sequence group requires the Workers project's
-                // single-worker cap in CI as well as local runs.
-                ...(name === "capability"
-                  ? { maxWorkers: 1, sequence: { groupOrder: 3 } }
-                  : { sequence: { groupOrder: 5 } }),
+                // Cap both Chromium browser projects to one worker so preview
+                // runs do not launch `availableParallelism() - 1` headless
+                // browsers at once.
+                maxWorkers: 1,
+                sequence: { groupOrder: name === "capability" ? 3 : 5 },
               },
             }) satisfies TestProjectConfiguration,
         ),

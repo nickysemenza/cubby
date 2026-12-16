@@ -30,11 +30,11 @@ export default defineConfig<object, { workerdProfile: WorkerdProfile }>({
      whole-job rerun. A test reported flaky twice is fixed or deleted in the next
      PR, never quarantined; local runs keep failing fast. */
   retries: isCI ? 1 : 0,
-  /* Each worker owns an isolated database and harness. Three local macOS
-     workers made iPhone WebKit flake across four unrelated specs under host
-     contention, so macOS defaults to two and other hosts to one. Use
-     Playwright's --workers override, including CI's explicit two. */
-  workers: !isCI && process.platform === "darwin" ? 2 : 1,
+  /* Each worker owns an isolated database, browser, and workerd harness.
+     Default to one worker locally so parallel worktrees do not multiply
+     browser + workerd + Postgres stacks on a developer Mac; CI passes
+     --workers=2 explicitly. */
+  workers: 1,
   // Independent scenarios keep reporting after failures; shard timeouts bound dead harnesses.
   maxFailures: 0,
   /* Name the slowest spec files after the run; per-test page-load time is

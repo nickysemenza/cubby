@@ -5,15 +5,17 @@
 #   host    CubbyKit, CLI and design system tests on macOS (Apple PRs and manual CI)
 #   safari  Compile and verify CubbySafariExtension-macOS and CubbySafariExtension-iOS (Apple PRs)
 #   app     generic-simulator build of Cubby-iOS and its test targets (manual CI only, no tests run)
+#   mac     unsigned macOS Debug build of Cubby-macOS into DerivedData-Mac
 #   lint    native formatting
 #
 set -euo pipefail
 
 mode="${1:-}"
+shift || true
 case "$mode" in
-  host | safari | app | lint) ;;
+  host | safari | app | mac | lint) ;;
   *)
-    echo "usage: $0 host|safari|app|lint" >&2
+    echo "usage: $0 host|safari|app|mac|lint [--only-testing <target>]" >&2
     exit 2
     ;;
 esac
@@ -119,4 +121,4 @@ if [ "$mode" != safari ]; then
 fi
 
 # The build-check runner uses only Node builtins so macOS CI needs no pnpm install.
-node apps/apple/tooling/apple-build-check.ts "$mode"
+node apps/apple/tooling/apple-build-check.ts "$mode" "$@"

@@ -52,6 +52,9 @@ SWIFT_SHIM_DEST="$CUBBYKIT_ROOT/Sources/CubbyFFI/cubby_ffi.swift"
 
 CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/cubby/cargo-target}"
 export CARGO_TARGET_DIR
+if [[ -z "${CI:-}" ]]; then
+  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}"
+fi
 
 PROFILE="release"
 TARGETS_ARG="all"

@@ -85,16 +85,11 @@ const ENTITY_DECLARATION_BOUNDARY_MESSAGE =
 export default defineConfig({
   staged: {
     "*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}":
-      "vp lint --fix --no-error-on-unmatched-pattern",
-    "*": "vp fmt --no-error-on-unmatched-pattern",
+      "vp lint --fix --threads=2 --no-error-on-unmatched-pattern",
+    "*": "vp fmt --threads=2 --no-error-on-unmatched-pattern",
     // Any package.json (basename match) or the workspace file.
     "{package.json,pnpm-workspace.yaml}": () =>
       "pnpm install --lockfile-only --frozen-lockfile --ignore-scripts",
-    // Whole-repo unused-code check; --cache keeps a warm run near a second.
-    "*.{js,jsx,ts,tsx,mjs,cjs,mts,cts,css,json}": () => [
-      "knip --no-gitignore --treat-config-hints-as-errors --cache",
-      "pnpm knip:production",
-    ],
   },
   fmt: {
     printWidth: 80,
