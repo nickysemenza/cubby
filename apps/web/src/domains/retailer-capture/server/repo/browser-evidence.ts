@@ -89,6 +89,7 @@ async function resolveTarget(
       member,
       approval.shipment,
       approval.carrier,
+      automatic,
     );
     return (
       parcel && {
@@ -582,8 +583,15 @@ async function discoverEvidence(
   grantScope: SQL,
   quiet: boolean,
 ): Promise<BrowserEvidenceResponse> {
-  const { action, version } = request;
-  if (quiet) return { action, version, claim: null };
+  // Explicit wakes may continue an approved case overnight. Never discover
+  // new work or lease an unattended case in that window.
+  if (quiet)
+    return claimBrowserEvidence(
+      tx,
+      grant,
+      and(owner, grantScope, sql`${run.input}->>'automatic' is null`),
+      now,
+    );
   const carriers = request.carriers ?? [];
   const scope = and(
     owner,
@@ -606,16 +614,26 @@ async function discoverEvidence(
   )
     return claimBrowserEvidence(tx, grant, scope, now);
   if (!carriers.length) return pending;
-  for (const candidate of await carrierCandidates(tx, grant.member)) {
-    const carrier = carriers.find((value) => value === candidate.carrier);
-    if (!carrier) continue;
+  const settings = await lockMemberSettings(tx, grant.member, "share");
+  const enabled = carriers.filter((carrier) =>
+    isAllowedBrowserHost(
+      carrier === "usps" ? "tools.usps.com" : "www." + carrier + ".com",
+      settings,
+    ),
+  );
+  if (!enabled.length) return pending;
+  for (const { code, carrier } of await carrierCandidates(
+    tx,
+    grant.member,
+    enabled,
+  )) {
     const approved = await approveBrowserEvidence(
       tx,
       grant,
       {
         kind: "carrier_tracking",
         carrier,
-        shipment: parseShortcodeFor("shipment", candidate.code),
+        shipment: parseShortcodeFor("shipment", code),
       },
       now,
       true,
@@ -736,7 +754,7 @@ export async function handleBrowserEvidence(
     }
 
     if (
-      quiet ||
+      (quiet && input.automatic) ||
       row.status !== "paused_offline" ||
       row.dispatchEventId !== request.lease ||
       !eligibleState(input, now) ||

@@ -22,7 +22,7 @@ import {
   repositoryQueries,
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
-import { email, expense, purchase, run } from "~/server/db/schema";
+import { email, expense, purchase, run, shipment } from "~/server/db/schema";
 
 import { handleBrowserEvidence } from "./browser-evidence";
 import {
@@ -96,7 +96,9 @@ describe("browser evidence acquisition", () => {
   }
 
   it("shares one quiet case, leases only to the approved profile, and resumes after every verified page", async () => {
-    const { db, other, approval, send, now } = await setup();
+    const { db, other, approval, send: request } = await setup();
+    const now = at("2026-12-16T08:00:00Z"); // Midnight. Explicit checks still run.
+    const send = (input: BrowserEvidenceRequest) => request(input, now);
     const first = await send({ action: "approve", version, approval });
     expect(first).toMatchObject({ state: "waiting", run: expect.any(String) });
     expect(await send({ action: "approve", version, approval })).toEqual(first);
@@ -110,9 +112,6 @@ describe("browser evidence acquisition", () => {
     ).toMatchObject({ state: "unavailable", run: null });
     expect(
       await handleBrowserEvidence(db, other, { action: "claim", version }, now),
-    ).toMatchObject({ claim: null });
-    expect(
-      await send({ action: "claim", version }, at("2026-12-16T08:00:00Z")),
     ).toMatchObject({ claim: null });
 
     for (let page = 1; page <= 9; page += 1) {
@@ -328,6 +327,25 @@ describe("browser evidence acquisition", () => {
     return { db, q, mail, send, orderId, request, approval };
   }
 
+  it("leaves unattended orders asleep on a manual overnight wake", async () => {
+    const { send, request } = await missingOrder();
+    const night = at("2026-12-16T07:00:00Z");
+    expect(await send(request, night)).toMatchObject({ claim: null });
+    const first = await send(request, new Date(night.getTime() - 1000));
+    if (first.action !== "claim" || !first.claim?.automatic)
+      throw new Error("Missing automatic claim");
+    const { run, lease } = first.claim;
+    expect(
+      await send({ action: "check", version, run, lease }, night),
+    ).toMatchObject({ accepted: false });
+    expect(
+      await send(
+        request,
+        new Date(night.getTime() + BROWSER_EVIDENCE_LEASE_MS),
+      ),
+    ).toMatchObject({ claim: null });
+  });
+
   it("uses verified sender attribution for inferred waits and rejects late results after mailbox withdrawal", async () => {
     const { db, q, mail, send, orderId, request } = await missingOrder();
     const response = await send(request);
@@ -527,19 +545,19 @@ describe("browser evidence acquisition", () => {
     });
     const carrier = await insert(db, "vendor", { name: "UPS" });
     const number = "1Z0000000000000000";
-    const created = await recordShipmentEvidence(
-      db,
-      {
-        source: {
-          kind: "tracking_page",
-          url: "https://tracking.example/package",
-          externalKey: "parcel",
-          capturedAt: "2026-12-14T18:00:00Z",
-          content: "Synthetic pickup " + number,
-        },
-        purchaseId: parseShortcodeFor("purchase", buy.shortcode),
-        shipments: [
-          {
+    const recordParcels = (numbers: string[], delivered: boolean) =>
+      recordShipmentEvidence(
+        db,
+        {
+          source: {
+            kind: "tracking_page",
+            url: "https://tracking.example/package",
+            externalKey: delivered ? "closed" : "parcel-" + numbers[0],
+            capturedAt: "2026-12-14T18:00:00Z",
+            content: "Synthetic parcels " + numbers.join(", "),
+          },
+          purchaseId: parseShortcodeFor("purchase", buy.shortcode),
+          shipments: numbers.map((number) => ({
             shipmentId: null,
             sourceShipmentKey: number,
             distinctPackageEvidence: null,
@@ -551,7 +569,9 @@ describe("browser evidence acquisition", () => {
             observations: [
               {
                 sourceEventKey: "scan",
-                kind: "carrier_possession",
+                kind: delivered
+                  ? ("delivered" as const)
+                  : ("carrier_possession" as const),
                 timeBasis: "stated_event",
                 time: { kind: "instant", value: "2026-12-14T17:00:00Z" },
                 rawStatus: "Synthetic pickup",
@@ -561,10 +581,18 @@ describe("browser evidence acquisition", () => {
                 trackingNumber: number,
               },
             ],
-          },
-        ],
-      },
-      ctx.actor,
+          })),
+        },
+        ctx.actor,
+      );
+    const created = await recordParcels([number], false);
+    // Newer deliveries should not crowd an active parcel out of discovery.
+    await recordParcels(
+      Array.from(
+        { length: 24 },
+        (_, i) => "1Z" + String(i + 1).padStart(16, "0"),
+      ),
+      true,
     );
     expect(await send({ action: "claim", version })).toMatchObject({
       claim: null,
@@ -618,6 +646,23 @@ describe("browser evidence acquisition", () => {
         result: { kind: "carrier_tracking", status: "delivered" },
       },
     });
+    // A package reclassified after claim must no longer be read automatically.
+    const other = await recordParcels(["1Z9999999999999999"], false);
+    const next = await send({ action: "claim", version, carriers: ["ups"] });
+    if (next.action !== "claim" || !next.claim)
+      throw new Error("Expected another parcel");
+    await repositoryQueries(db)
+      .update(shipment)
+      .set({ purpose: "return" })
+      .where(eq(shipment.shortcode, other.shipmentIds[0]!));
+    expect(
+      await send({
+        action: "check",
+        version,
+        run: next.claim.run,
+        lease: next.claim.lease,
+      }),
+    ).toMatchObject({ accepted: false });
     expect(await repositoryQueries(db).select().from(purchase)).toHaveLength(1);
     expect(await repositoryQueries(db).select().from(expense)).toHaveLength(0);
   });

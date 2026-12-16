@@ -47,7 +47,7 @@ export async function readEvidenceDocument(
     ) ||
     (amazon &&
       !!document.querySelector(
-        "form[action*='/errors/validateCaptcha'], #captchacharacters, #auth-captcha-image, #auth-mfa-otpcode, #ap_password",
+        "form[action^='/checkpoint/'], form[action^='https://www.amazon.com/checkpoint/'], a[href^='/checkpoint/continue'], a[href^='https://www.amazon.com/checkpoint/continue'], form[action*='/errors/validateCaptcha'], #captchacharacters, #auth-captcha-image, #auth-mfa-otpcode, #ap_password",
       ));
   if (hasChallenge()) return { kind: "refused", reason: "challenge" };
 
@@ -58,8 +58,10 @@ export async function readEvidenceDocument(
   if (target.kind === "missing_order" || target.kind === "enroll_order") {
     // The signed-in account menu owns the stable profile link. Names and
     // customer links elsewhere in the document never establish identity.
-    const readAccountIds = () =>
-      new Set(
+    const readAccountIds = () => {
+      // On current Your Orders pages the signed-in navigation publishes
+      // customerId in its own configuration instead of a public profile link.
+      const profiles = new Set(
         [
           ...document.querySelectorAll<HTMLAnchorElement>(
             amazon
@@ -80,6 +82,20 @@ export async function readEvidenceDocument(
           return id ? [id] : [];
         }),
       );
+      if (!amazon || profiles.size) return profiles;
+      const ids = new Set<string>();
+      for (const script of document.querySelectorAll(
+        "#a-page > script[type='text/javascript']",
+      )) {
+        const content = script.textContent ?? "";
+        if (!content.includes("$Nav.declare('config.fixedBarBeacon'")) continue;
+        for (const match of content.matchAll(
+          /\bcustomerId\s*:\s*["'](A[A-Z0-9]{8,20})["']/gu,
+        ))
+          ids.add(match[1]!);
+      }
+      return ids;
+    };
     const accounts = readAccountIds();
     const [account] = accounts;
     if (!account || accounts.size !== 1)
@@ -279,7 +295,7 @@ export async function readEvidenceDocument(
     };
     if (amazon) {
       const history = document.querySelector(
-        "main, [role='main'], #ordersContainer",
+        "main, [role='main'], #ordersContainer, section.your-orders-content-container",
       );
       if (
         !history ||
@@ -304,14 +320,26 @@ export async function readEvidenceDocument(
         );
       });
       const [match] = matches;
-      if (!match) return { kind: "refused", reason: "identity" };
+      // The verified profile may have more orders than this page shows.
+      // A missing link proves neither an account mismatch nor a missing order.
+      if (!match) return { kind: "refused", reason: "unavailable" };
       const detail = new URL(match.href);
-      return foundOrder(
-        history,
-        matches.every((link) => link.href === match.href) &&
-          !detail.username &&
-          !detail.password,
-      );
+      const exact =
+        matches.every((link) => {
+          const u = new URL(link.href);
+          return (
+            !u.username &&
+            !u.password &&
+            !u.hash &&
+            [...u.searchParams.keys()].every(
+              (k) => k === "orderID" || k === "ref",
+            )
+          );
+        }) &&
+        !detail.username &&
+        !detail.password &&
+        !detail.hash;
+      return foundOrder(history, exact);
     }
 
     const main = document.querySelector("main, [role='main']");
@@ -434,4 +462,27 @@ export async function readEvidenceDocument(
   return statuses.size === 1 && status
     ? { kind: "tracking", trackingNumber: target.trackingNumber, status }
     : { kind: "refused", reason: "unavailable" };
+}
+
+export async function inspectOrderAccount(tabId: number, url: string) {
+  if (
+    ["https://www.amazon.com", "https://www.ebay.com"].includes(
+      new URL(url).origin,
+    )
+  ) {
+    const [profile] = await chrome.scripting
+      .executeScript({
+        target: { tabId },
+        func: readEvidenceDocument,
+        args: [url, { kind: "enroll_order" }],
+      })
+      .catch(() => []);
+    const result = profile?.result;
+    return result?.kind === "profile"
+      ? "recognized"
+      : result?.kind === "refused"
+        ? result.reason
+        : "unavailable";
+  }
+  return undefined;
 }

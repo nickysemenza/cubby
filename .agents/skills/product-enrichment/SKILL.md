@@ -37,7 +37,7 @@ the cover arrives cancels it.
 
 ## Research and identity
 
-Search manuals via `search_read.documents` and `image_read.read_document_text`. Try `product_enrichment_read.lookup_shopify_variant` first for Shopify URLs/variant IDs/GTINs (50/batch, zero WAF), then `product_enrichment_read.fetch_page_markdown` (`{ productId }` or `{ url }`, returning `{ outcome: "ok", markdown, structured }` with JSON-LD/`og:*` or typed `unavailable`). Verify final URL and variant; escalate to `pnpm cubby cdp` when `nextAction === "use_signed_in_chrome"` or evidence is missing.
+Search manuals via `search_read.documents` and `image_read.read_document_text`. Try `product_enrichment_read.lookup_shopify_variant` first for Shopify URLs/variant IDs/GTINs (50/batch, zero WAF), then `product_enrichment_read.fetch_page_markdown` (`{ productId }` or `{ url }`, returning `{ outcome: "ok", markdown, structured }` with JSON-LD/`og:*` or typed `unavailable`). Verify final URL and variant. Try installed Capture when `nextAction === "use_signed_in_chrome"` or evidence is missing.
 
 Park last. Attach any proved image and write the sourced facts before recording a research wait.
 An image attached after parking reopens the check.
@@ -61,7 +61,7 @@ null and report the gap. Resolve a proven brand against Vendor names and aliases
 reuse an unambiguous identity or create the missing Vendor, then write its code
 to `brandId`. A related corporate identity or shared website does not prove a match.
 
-Start with `product_enrichment_read.fetch_page_markdown` before signed-in Chrome. When order history or login is needed, recover the order Email via [purchase mail](../purchase-import/references/order-mail.md#recover-an-original-for-interactive-research), follow its links, and use [retailer browser evidence](../record-work/references/retailer-browser-evidence.md) (persistent Chrome CDP on `127.0.0.1:9222`, computer use fallback). Verify signed-in state live; ask the member to sign in when signed out instead of logging in, bypassing CAPTCHA, or pivoting to general search. Keep signed-out retailers and unavailable browsers distinct from unavailable exceptions. For receipt-titled items, keep the Purchase shortcode and verbatim line in notes, then add images and IDs from the retailer page. Use general search only as fallback.
+Start with `product_enrichment_read.fetch_page_markdown` before signed-in Chrome. When order history or login is needed, recover the order Email via [purchase mail](../purchase-import/references/order-mail.md#recover-an-original-for-interactive-research), follow its links, and use [retailer browser evidence](../record-work/references/retailer-browser-evidence.md). Start with installed Capture. Verify signed-in state live and ask the member to sign in when signed out instead of logging in, bypassing CAPTCHA, or pivoting to general search. Keep signed-out retailers and unavailable browsers distinct from unavailable exceptions. For receipt-titled items, keep the Purchase shortcode and verbatim line in notes, then add images and IDs from the retailer page. Use general search only as fallback.
 
 Prove the exact variant before writing: exact retailer order detail and listing,
 accepted purchased-item or existing external-ID URL, deterministic UPC lookup,

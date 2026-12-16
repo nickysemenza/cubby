@@ -8,9 +8,12 @@
  * on macOS (which lacks Homebrew/nvm on `PATH`) always finds Node.
  *
  * Usage:
- *   pnpm --dir apps/chrome native-host:install <chrome-extension-id> [--host-path <path>]
+ *   pnpm --dir apps/chrome native-host:install [chrome-extension-id] [--host-path <path>]
  */
+import { createHash } from "node:crypto";
 import {
+  copyFileSync,
+  readFileSync,
   accessSync,
   chmodSync,
   constants,
@@ -35,6 +38,21 @@ for (let i = 0; i < args.length; i += 1) {
   }
 }
 
+const here = dirname(fileURLToPath(import.meta.url));
+// Unpacked Capture and the updater use the same manifest key. Do not
+// require a member to copy the ID from a previous installation.
+if (!extensionId) {
+  const { key } = JSON.parse(
+    readFileSync(join(here, "../manifest.json"), "utf8"),
+  );
+  extensionId = createHash("sha256")
+    .update(Buffer.from(key, "base64"))
+    .digest("hex")
+    .slice(0, 32)
+    .replace(/[0-9a-f]/gu, (digit) =>
+      String.fromCharCode(97 + Number.parseInt(digit, 16)),
+    );
+}
 if (!extensionId || !/^[a-p]{32}$/u.test(extensionId)) {
   console.error(
     "Usage: pnpm --dir apps/chrome native-host:install <32-char-chrome-extension-id> [--host-path <path>]",
@@ -42,7 +60,6 @@ if (!extensionId || !/^[a-p]{32}$/u.test(extensionId)) {
   process.exit(1);
 }
 
-const here = dirname(fileURLToPath(import.meta.url));
 const hostPath = resolve(customHostPath || join(here, "host.mjs"));
 try {
   if (!statSync(hostPath).isFile()) {
@@ -59,10 +76,14 @@ const shellQuote = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
 const cacheDir = join(homedir(), ".cache", "cubby-capture");
 mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
 chmodSync(cacheDir, 0o700);
+// The installing worktree can disappear immediately after merge.
+const installedHost = join(cacheDir, "host.mjs");
+if (!customHostPath && hostPath !== installedHost)
+  copyFileSync(hostPath, installedHost);
 const launcherPath = join(cacheDir, "run-host.sh");
 const launcher = [
   "#!/bin/sh",
-  `exec ${shellQuote(process.execPath)} ${shellQuote(hostPath)} "$@"`,
+  `exec ${shellQuote(process.execPath)} ${shellQuote(customHostPath ? hostPath : installedHost)} "$@"`,
   "",
 ].join("\n");
 writeFileSync(launcherPath, launcher, { encoding: "utf8", mode: 0o755 });
