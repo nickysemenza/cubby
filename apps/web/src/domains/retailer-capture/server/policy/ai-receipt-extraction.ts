@@ -574,7 +574,9 @@ export type ConservationRefusal =
   | "no_lines";
 
 /** The order's stated ISO 4217 currency, or null when absent or malformed. */
-const statedCurrency = (order: BrowserExtractedOrder): string | null => {
+const statedCurrency = (
+  order: Pick<BrowserExtractedOrder, "currency">,
+): string | null => {
   const code = order.currency?.trim().toUpperCase() ?? "";
   return /^[A-Z]{3}$/u.test(code) ? code : null;
 };
@@ -588,7 +590,15 @@ const statedCurrency = (order: BrowserExtractedOrder): string | null => {
  * currency is never read as dollars.
  */
 export function conservationRefusal(
-  order: BrowserExtractedOrder,
+  order: Pick<
+    BrowserExtractedOrder,
+    "currency" | "total" | "subtotal" | "charges" | "payments"
+  > & {
+    lines: Pick<
+      BrowserExtractedOrder["lines"][number],
+      "quantity" | "amount" | "unitPrice"
+    >[];
+  },
 ): ConservationRefusal | null {
   if (!order.lines.length) return "no_lines";
   if (order.total === null) return "missing_total";

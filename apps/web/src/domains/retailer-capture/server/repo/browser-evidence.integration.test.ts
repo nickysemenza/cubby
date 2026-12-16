@@ -181,6 +181,9 @@ describe("browser evidence acquisition", () => {
         result: { kind: "missing_order", orderFound: true, pagesRead: 9 },
       },
     });
+    const retry = await send({ action: "approve", version, approval });
+    expect(retry).toMatchObject({ state: "waiting", run: expect.any(String) });
+    expect(retry).not.toMatchObject({ run: first.run });
     expect(await repositoryQueries(db).select().from(purchase)).toHaveLength(0);
     expect(await repositoryQueries(db).select().from(expense)).toHaveLength(0);
   });
@@ -374,6 +377,61 @@ describe("browser evidence acquisition", () => {
     });
     expect(await report).toMatchObject({ accepted: false });
     expect(await q.select().from(purchase)).toEqual([]);
+  });
+
+  it("retains only a balanced preview for the claimed order without creating a purchase", async () => {
+    const { send, request, orderId, q } = await missingOrder();
+    const response = await send(request);
+    if (response.action !== "claim" || !response.claim)
+      throw new Error("Missing lookup");
+    const { run: code, lease, target } = response.claim;
+    const receipt = {
+      orderNumber: orderId,
+      currency: "USD" as const,
+      totalMinor: 2470,
+      lines: [{ title: "Fixture Kettle", quantity: 2, unitMinor: 1235 }],
+    };
+    const report = {
+      action: "report",
+      version,
+      run: code,
+      lease,
+      result: {
+        kind: "missing_order",
+        orderFound: true,
+        hasNextPage: false,
+        accountIdentityDigest: request.amazonProfile,
+        finalUrl: browserEvidenceDestination(target)!.href,
+        receipt,
+      },
+    } as const;
+    for (const invalid of [
+      { ...receipt, totalMinor: 2469 },
+      { ...receipt, orderNumber: "123-1111111-1111111" },
+    ]) {
+      expect(
+        await send({
+          ...report,
+          result: { ...report.result, receipt: invalid },
+        }),
+      ).toMatchObject({ accepted: false });
+    }
+    expect(await send(report)).toMatchObject({ accepted: true });
+    expect(await send(report)).toMatchObject({ accepted: false });
+    expect(await send({ action: "preview", version, run: code })).toMatchObject(
+      {
+        preview: {
+          state: "finished",
+          result: { kind: "missing_order", receipt },
+        },
+      },
+    );
+    expect(
+      await q
+        .select({ id: purchase.id })
+        .from(purchase)
+        .where(eq(purchase.orderId, orderId)),
+    ).toHaveLength(0);
   });
 
   it("shares an active lookup with its owner and permits a manual retry after a miss", async () => {

@@ -9,6 +9,7 @@ import {
   browserEvidenceUrlMatches,
   type BrowserEvidenceApproval,
   type BrowserEvidenceRequest,
+  type BrowserEvidenceResult,
   type BrowserEvidenceResponse,
   type BrowserEvidenceRunInput,
   type BrowserEvidenceTarget,
@@ -33,6 +34,7 @@ import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-u
 import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
 
 import type { ActiveGrant } from "../operations/capture-endpoint";
+import { conservationRefusal } from "../policy/ai-receipt-extraction";
 import { isAllowedBrowserHost } from "../policy/browser-policy";
 import { memberAccounts, withGrantFence, type CaptureMember } from "./grants";
 import { findMemberPurchasesByOrder, observedOrderKeys } from "./order-memory";
@@ -243,6 +245,31 @@ async function authorizedTarget(
     : null;
 }
 
+function invalidReceipt(
+  result: Extract<BrowserEvidenceResult, { kind: "missing_order" }>,
+  expectedOrder: string,
+) {
+  const { receipt } = result;
+  return (
+    receipt &&
+    (!result.orderFound ||
+      result.hasNextPage ||
+      receipt.orderNumber !== expectedOrder ||
+      conservationRefusal({
+        currency: receipt.currency,
+        total: receipt.totalMinor / 100,
+        subtotal: null,
+        charges: [],
+        payments: [],
+        lines: receipt.lines.map(({ quantity, unitMinor }) => ({
+          quantity,
+          unitPrice: unitMinor / 100,
+          amount: (quantity * unitMinor) / 100,
+        })),
+      }))
+  );
+}
+
 async function endAttempt(
   db: Database,
   row: RunRow,
@@ -318,16 +345,16 @@ async function approveBrowserEvidence(
       !automatic &&
       approval.kind === "missing_order" &&
       input.success &&
-      input.data.automatic &&
       input.data.approval.kind === "missing_order" &&
       input.data.approval.accountIdentityDigest ===
         approval.accountIdentityDigest &&
       input.data.grantId === grant.grantId;
-    const retryMiss =
+    // A legacy result proves presence only. Let the member explicitly ask for a preview.
+    const retryWithoutReceipt =
       manualFollowup &&
       prior.status === "completed" &&
       input.data.result?.kind === "missing_order" &&
-      !input.data.result.orderFound;
+      !input.data.result.receipt;
     const active = ["running", "paused", "paused_offline"].includes(
       prior.status,
     );
@@ -338,8 +365,9 @@ async function approveBrowserEvidence(
     if (
       input.success &&
       input.data.grantId === grant.grantId &&
+      !retryWithoutReceipt &&
       (input.data.binding === target.binding ||
-        (manualFollowup && !retryMiss)) &&
+        (manualFollowup && input.data.automatic)) &&
       ((active && !expired) || prior.status === "completed")
     ) {
       return {
@@ -350,7 +378,7 @@ async function approveBrowserEvidence(
       };
     }
     if (
-      !retryMiss &&
+      !retryWithoutReceipt &&
       !expired &&
       !["cancelled", "failed"].includes(prior.status)
     )
@@ -769,6 +797,9 @@ export async function handleBrowserEvidence(
         browserEvidenceOrderRetailer(target.orderNumber) === "ebay") &&
       result.accountIdentityDigest === target.accountIdentityDigest
     ) {
+      if (invalidReceipt(result, target.orderNumber))
+        return { action, version, accepted: false };
+      const { receipt } = result;
       if (
         !result.orderFound &&
         result.hasNextPage &&
@@ -799,6 +830,7 @@ export async function handleBrowserEvidence(
                 kind: result.kind,
                 orderFound: result.orderFound,
                 pagesRead: input.nextPage,
+                ...(receipt ? { receipt } : {}),
               },
         );
       }

@@ -2367,6 +2367,8 @@ function shortDate(value: string | null) {
 }
 
 function outcomeLabel(record: ActivityRecord) {
+  if (record.kind === "background" && record.previews?.length)
+    return "Preview only";
   if (record.outcome === "failed") return "Not sent";
   if (record.outcome === "refused") return "Refused";
   if (record.outcome === "needs_human") return "Needs you";
@@ -2458,7 +2460,9 @@ function activityRow(
   const previews = record.previews ?? [];
   if (previews.length) {
     const products = element("ul", { className: "order-products" });
-    for (const product of previews.slice(0, 2)) {
+    const shown =
+      record.kind === "background" ? previews : previews.slice(0, 2);
+    for (const product of shown) {
       const item = element("li", { className: "order-item" });
       const image = thumbnail(product.imageUrl, state);
       if (image) item.append(image);
@@ -2469,9 +2473,12 @@ function activityRow(
     }
     row.append(products);
     const count = record.productCount ?? previews.length;
-    if (count > 2)
+    if (count > shown.length)
       row.append(
-        element("p", { className: "order-more", text: `+${count - 2} more` }),
+        element("p", {
+          className: "order-more",
+          text: `+${count - shown.length} more`,
+        }),
       );
   }
   return row;
