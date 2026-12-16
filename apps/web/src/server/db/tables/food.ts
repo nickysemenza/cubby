@@ -13,7 +13,10 @@ import type {
   MealIntakeIntent,
   MealRecipeYieldDetails,
 } from "@cubby/schemas/meal";
-import type { StoredMealFoodNutrients } from "@cubby/schemas/meal-fields";
+import type {
+  StoredMealEntryEvidence,
+  StoredMealFoodNutrients,
+} from "@cubby/schemas/meal-fields";
 import type {
   DensityQualifier,
   IngredientUsage,
@@ -479,6 +482,8 @@ export const mealFoodEntry = pgTable(
     name: text("name"),
     nutrients: jsonb("nutrients").$type<StoredMealFoodNutrients>(),
     isEstimate: boolean("isEstimate").notNull().default(false),
+    // What was originally recorded. Reads never convert or calculate from it.
+    evidence: jsonb("evidence").$type<StoredMealEntryEvidence>(),
     intakeIntent: text("intakeIntent").$type<MealIntakeIntent>(),
     intakeUpdatedAt: timestamp("intakeUpdatedAt", { mode: "date" }),
     ...baseTimestamps(),
@@ -542,6 +547,10 @@ export const mealFoodEntry = pgTable(
     check(
       "MealFoodEntry_source_check",
       sql`(${table.sourceKind} = ${sqlEnumConstant(mealFoodSourceKind, "ingredient")} AND ${table.ingredientId} IS NOT NULL AND ${table.productId} IS NULL AND ${table.amountValue} IS NOT NULL AND ${table.name} IS NULL AND ${table.nutrients} IS NULL) OR (${table.sourceKind} = ${sqlEnumConstant(mealFoodSourceKind, "product")} AND ${table.ingredientId} IS NULL AND ${table.productId} IS NOT NULL AND ${table.amountValue} IS NOT NULL AND ${table.name} IS NULL AND ${table.nutrients} IS NULL) OR (${table.sourceKind} = ${sqlEnumConstant(mealFoodSourceKind, "manual")} AND ${table.ingredientId} IS NULL AND ${table.productId} IS NULL AND length(trim(${table.name})) > 0 AND ${table.name} IS NOT NULL AND ${table.nutrients} IS NOT NULL AND jsonb_typeof(${table.nutrients}) = 'object' AND ${table.nutrients} <> '{}'::jsonb)`,
+    ),
+    check(
+      "MealFoodEntry_evidence_check",
+      sql`${table.evidence} IS NULL OR (jsonb_typeof(${table.evidence}) = 'object' AND ${table.evidence} <> '{}'::jsonb)`,
     ),
     check(
       "MealFoodEntry_intakeIntent_check",

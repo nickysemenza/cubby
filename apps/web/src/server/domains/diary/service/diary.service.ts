@@ -51,6 +51,7 @@ import {
   type UsualServingRow,
 } from "~/server/domains/diary/repo/reads";
 import type { DiaryRecipeRow } from "~/server/domains/diary/repo/recipe-reads";
+import { draftEvidence } from "~/server/domains/meal/repo/evidence";
 
 /** One estimate as a number when exact, `pending`, null when unavailable, else bounds. */
 export function compactEstimateValue(
@@ -285,34 +286,34 @@ function draftOf(
   ledgerPartyId: LedgerPartyShortcode,
   amount: MealFoodAmount | null,
 ): DiaryFoodDraft | null {
-  const isEstimate = row.isEstimate;
+  const repeated = draftEvidence(
+    row.evidence,
+    row.amount?.value === amount?.value && row.amount?.unit === amount?.unit,
+  );
+  const common = {
+    ledgerPartyId,
+    isEstimate: row.isEstimate,
+    ...(repeated ? { evidence: repeated } : {}),
+  };
   if (row.sourceKind === "manual")
     return row.nutrients && row.name.trim()
       ? {
+          ...common,
           sourceKind: "manual",
           ...(row.fdcId ? { fdcId: row.fdcId } : {}),
-          ledgerPartyId,
           name: row.name.trim(),
           nutrients: row.nutrients,
           amount,
-          isEstimate,
         }
       : null;
   if (!amount) return null;
   return row.sourceKind === "product"
-    ? {
-        sourceKind: "product",
-        ledgerPartyId,
-        productId: row.productId!,
-        amount,
-        isEstimate,
-      }
+    ? { ...common, sourceKind: "product", productId: row.productId!, amount }
     : {
+        ...common,
         sourceKind: "ingredient",
-        ledgerPartyId,
         ingredientId: row.ingredientId!,
         amount,
-        isEstimate,
       };
 }
 

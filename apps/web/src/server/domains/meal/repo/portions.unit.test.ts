@@ -162,6 +162,7 @@ describe("mapMealFoodEntryRow", () => {
       updatedAt,
       deletedAt: null,
       isEstimate: false,
+      evidence: null,
       intakeIntent: null,
       intakeUpdatedAt: null,
     };

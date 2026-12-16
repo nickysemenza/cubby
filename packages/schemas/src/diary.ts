@@ -27,7 +27,11 @@ import {
   saveMealRecipePreparationOut,
 } from "./meal";
 import { mealTypeSchema } from "./meal-classification";
-import { mealFoodNutrients, mealUsdaFoodSelection } from "./meal-fields";
+import {
+  mealEntryEvidenceInput,
+  mealFoodNutrients,
+  mealUsdaFoodSelection,
+} from "./meal-fields";
 import {
   mealFoodAmount,
   mealIntakeIntent,
@@ -229,7 +233,8 @@ export type DiaryWeekOut = z.infer<typeof diaryWeekOut>;
 // diary.move
 // ---------------------------------------------------------------------------
 
-const diaryEntryRef = z
+/** The handle of one diary row, as moves and intake-intent writes take it. */
+export const diaryEntryRef = z
   .discriminatedUnion("entryKind", [
     z.object({
       entryKind: z.literal("food"),
@@ -246,6 +251,7 @@ const diaryEntryRef = z
     }),
   ])
   .meta({ id: "DiaryEntryRef" });
+export type DiaryEntryRef = z.infer<typeof diaryEntryRef>;
 
 export const diaryMoveInput = z
   .object({
@@ -330,6 +336,12 @@ export type DiaryFoodSource = z.infer<typeof diaryFoodSource>;
  * once the target meal is known. Intent is omitted so the server default
  * applies (logged today/past, planned future).
  */
+const draftEvidence = mealEntryEvidenceInput
+  .nullable()
+  .optional()
+  .describe(
+    "What was originally recorded; a repeat carries it without the eaten time",
+  );
 const diaryFoodDraft = z
   .discriminatedUnion("sourceKind", [
     z.object({
@@ -338,6 +350,7 @@ const diaryFoodDraft = z
       productId: productShortcode,
       amount: mealFoodAmount,
       isEstimate: z.boolean(),
+      evidence: draftEvidence,
     }),
     z.object({
       sourceKind: z.literal("ingredient"),
@@ -345,6 +358,7 @@ const diaryFoodDraft = z
       ingredientId: ingredientShortcode,
       amount: mealFoodAmount,
       isEstimate: z.boolean(),
+      evidence: draftEvidence,
     }),
     z.object({
       sourceKind: z.literal("manual"),
@@ -354,6 +368,7 @@ const diaryFoodDraft = z
       nutrients: mealFoodNutrients,
       amount: mealFoodAmount.nullable(),
       isEstimate: z.boolean(),
+      evidence: draftEvidence,
     }),
   ])
   .meta({ id: "DiaryFoodDraft" });
@@ -370,6 +385,7 @@ export const diaryLogInput = diaryMoveInput
             ...mealUsdaFoodSelection,
             ledgerPartyId: ledgerPartyShortcode,
             isEstimate: z.boolean(),
+            evidence: draftEvidence,
           }),
         ]),
       )
@@ -489,6 +505,117 @@ export const diaryLogRecipeOut = z
   })
   .meta({ id: "DiaryLogRecipeOut" });
 export type DiaryLogRecipeOut = z.infer<typeof diaryLogRecipeOut>;
+
+// ---------------------------------------------------------------------------
+// meal.logMeal
+// ---------------------------------------------------------------------------
+
+const loggedFoodFields = {
+  isEstimate: z.boolean().default(false),
+  intakeIntent: mealIntakeIntent
+    .optional()
+    .describe("Overrides the meal's intakeIntent for this food"),
+};
+const [productDraft, ingredientDraft, manualDraft] = diaryFoodDraft.options;
+const logMealFood = z
+  .discriminatedUnion("sourceKind", [
+    productDraft.extend(loggedFoodFields),
+    ingredientDraft.extend(loggedFoodFields),
+    manualDraft.extend({
+      ...loggedFoodFields,
+      amount: mealFoodAmount.nullable().default(null),
+    }),
+    z.object({
+      ...mealUsdaFoodSelection,
+      ledgerPartyId: ledgerPartyShortcode,
+      evidence: draftEvidence,
+      ...loggedFoodFields,
+    }),
+  ])
+  .meta({ id: "LogMealFood" });
+
+const [existingBatch, newBatch] = diaryLogRecipeInput.options;
+const slotFields = { date: true, mealType: true, targetMealId: true } as const;
+const logMealPreparation = z
+  .discriminatedUnion("mode", [
+    existingBatch.omit(slotFields),
+    newBatch.omit(slotFields),
+  ])
+  .meta({ id: "LogMealPreparation" });
+
+export const logMealInput = z
+  .object({
+    idempotencyKey: z
+      .string()
+      .trim()
+      .min(1)
+      .max(200)
+      .describe(
+        "Stable key for this eating event; resend the same key with the same input to retry",
+      ),
+    date: diaryLogRecipeCommon.date,
+    mealType: diaryLogRecipeCommon.mealType,
+    targetMealId: diaryMoveInput.shape.targetMealId,
+    intakeIntent: mealIntakeIntent
+      .optional()
+      .describe(
+        "Intent of every food and portion that does not set its own; omit for logged on today and past days, planned on future days",
+      ),
+    foods: z
+      .array(logMealFood)
+      .max(64)
+      .default([])
+      .describe("Direct foods, one entry per food and person"),
+    preparations: z
+      .array(logMealPreparation)
+      .max(8)
+      .refine(
+        ...uniqueBy<z.infer<typeof logMealPreparation>>(
+          (item) =>
+            item.mode === "existingPreparation"
+              ? item.mealRecipeId
+              : Symbol("new batch"),
+          "preparations must not repeat a batch; list its portions together",
+        ),
+      )
+      .default([])
+      .describe("Recipe batches eaten, each with its portions"),
+  })
+  .refine(
+    (input) => input.foods.length + input.preparations.length > 0,
+    "Log at least one food or preparation",
+  )
+  .meta({ id: "LogMealInput" });
+export type LogMealInput = z.infer<typeof logMealInput>;
+
+export const logMealOut = z
+  .object({
+    mealId: mealShortcode,
+    date: plainDate,
+    mealType: mealTypeSchema.nullable(),
+    createdMeal: z.boolean(),
+    foods: z
+      .array(
+        z.object({
+          index: z.number().int().nonnegative(),
+          id: mealFoodEntryId,
+          ledgerPartyId: ledgerPartyShortcode,
+        }),
+      )
+      .describe("One receipt per input food, in input order"),
+    preparations: z
+      .array(
+        z.object({
+          index: z.number().int().nonnegative(),
+          mealRecipeId: mealRecipeId,
+          createdBatch: z.boolean(),
+          portions: diaryLogRecipeOut.shape.savedPortions,
+        }),
+      )
+      .describe("One receipt per input preparation, in input order"),
+  })
+  .meta({ id: "LogMealOut" });
+export type LogMealOut = z.infer<typeof logMealOut>;
 
 /** Product stock signal; ingredients count stock of their linked products. */
 const diaryInventorySignal = z

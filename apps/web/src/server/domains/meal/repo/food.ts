@@ -2,9 +2,13 @@ import { optionalAmountFromColumns } from "@cubby/schemas/codec";
 import type { ActorContext } from "@cubby/schemas/context";
 import type { DiaryLogInput } from "@cubby/schemas/diary";
 import {
+  type IngredientId,
   type LedgerPartyId,
+  type MealFoodEntryId,
   type MealId,
   type MealShortcode,
+  type ProductId,
+  mealFoodEntryId,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import {
@@ -17,11 +21,14 @@ import {
   type removeMealFoodInput,
 } from "@cubby/schemas/meal";
 import {
+  type MealEntryEvidenceInput,
   mealFoodNutrientValues,
   mealUsdaFoodSnapshot,
+  type StoredMealEntryEvidence,
   type StoredMealFoodNutrients,
 } from "@cubby/schemas/meal-fields";
 import type { RawMealFoodEntryOut } from "@cubby/schemas/meal-raw-read";
+import type { MealIntakeIntent } from "@cubby/schemas/meal-shared";
 import {
   dataTypeLabel,
   getNutrientValueByKey,
@@ -59,7 +66,12 @@ import { lockLedgerPartiesForReference } from "~/server/domains/ledger-party/rep
 import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-helpers";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
-import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import {
+  resolveAllOrThrow,
+  resolveOrThrow,
+} from "~/server/generic/shortcode/repo/shortcode-resolver";
+
+import { evidenceAfterSourceChange, publicEvidence } from "./evidence";
 
 export const saveMealFood = async (
   db: Database,
@@ -78,27 +90,15 @@ export const saveMealFoods = async (
   usdaClient?: UsdaFoodBatchPort,
 ) => {
   const sources = await resolveUsdaSources(entries, usdaClient);
-  return withTransaction(db, (tx) =>
-    saveMealFoodsTx(tx, entries, actor, usdaClient, sources),
-  );
+  return withTransaction(db, async (tx) => {
+    await lockLedgerPartiesForReference(
+      tx,
+      entries.map((entry) => entry.ledgerPartyId),
+    );
+    for (const entry of entries) await writeFood(tx, entry, actor, sources);
+    return { saved: entries.length };
+  });
 };
-
-export async function saveMealFoodsTx(
-  tx: DrizzleTransaction,
-  entries: SaveMealFoodInput[],
-  actor: ActorContext,
-  usdaClient?: UsdaFoodBatchPort,
-  resolvedSources?: Map<number, FoodSummary>,
-) {
-  const sources =
-    resolvedSources ?? (await resolveUsdaSources(entries, usdaClient));
-  await lockLedgerPartiesForReference(
-    tx,
-    [...new Set(entries.map((entry) => entry.ledgerPartyId))].sort(),
-  );
-  for (const entry of entries) await writeFood(tx, entry, actor, sources);
-  return { saved: entries.length };
-}
 
 export async function resolveUsdaSources(
   entries: (SaveMealFoodInput | DiaryLogInput["entries"][number])[],
@@ -106,12 +106,13 @@ export async function resolveUsdaSources(
 ): Promise<Map<number, FoodSummary>> {
   const ids = [
     ...new Set(
-      entries.flatMap((entry) =>
-        entry.sourceKind === "usda" ||
+      entries.flatMap((entry) => [
+        ...(entry.sourceKind === "usda" ||
         (entry.sourceKind === "manual" && entry.fdcId)
           ? [entry.fdcId!]
-          : [],
-      ),
+          : []),
+        ...(entry.evidence?.fdcId ? [entry.evidence.fdcId] : []),
+      ]),
     ),
   ];
   if (ids.length === 0) return new Map();
@@ -133,6 +134,19 @@ export async function resolveUsdaSources(
   );
 }
 
+/** The per-100 source record kept beside values derived from a USDA food. */
+const usdaSnapshot = (food: FoodSummary) =>
+  mealUsdaFoodSnapshot.parse({
+    food: {
+      fdcId: food.fdc_id,
+      dataType: food.foodInfo.data_type,
+      dataTypeLabel: dataTypeLabel(food.foodInfo.data_type),
+      description: food.foodInfo.description,
+    },
+    basis: { value: 100, unit: servingBasisUnit(food) },
+    nutritionInfo: food.nutritionInfo,
+  });
+
 function usdaFoodNutrients(
   food: FoodSummary,
   amount: Extract<SaveMealFoodInput, { sourceKind: "usda" }>["amount"],
@@ -143,16 +157,7 @@ function usdaFoodNutrients(
       "CONSTRAINT_VIOLATION",
       `This USDA food uses ${unit}. Enter an amount in ${unit}.`,
     );
-  const usda = mealUsdaFoodSnapshot.parse({
-    food: {
-      fdcId: food.fdc_id,
-      dataType: food.foodInfo.data_type,
-      dataTypeLabel: dataTypeLabel(food.foodInfo.data_type),
-      description: food.foodInfo.description,
-    },
-    basis: { value: 100, unit },
-    nutritionInfo: food.nutritionInfo,
-  });
+  const usda = usdaSnapshot(food);
   const { nutrients } = productEvidence(null, food);
   const portion = mealFoodNutrientValues.parse(
     Object.fromEntries(
@@ -167,76 +172,45 @@ function usdaFoodNutrients(
   return { ...portion, usda };
 }
 
-async function writeFood(
-  tx: DrizzleTransaction,
-  input: SaveMealFoodInput,
-  actor: ActorContext,
-  usdaSources: Map<number, FoodSummary>,
-) {
-  if (input.sourceKind === "manual" && input.fdcId) {
-    const amount = input.amount;
-    if (!amount || (amount.unit !== "g" && amount.unit !== "ml"))
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "Choose grams or milliliters for a USDA food.",
-      );
-    input = {
-      ...input,
-      sourceKind: "usda",
-      fdcId: input.fdcId,
-      amount: { value: amount.value, unit: amount.unit },
-    };
-  }
-  const [eater] = await lockLedgerPartiesForReference(tx, [
-    input.ledgerPartyId,
-  ]);
-  if (!eater || eater.kind === "household")
+/** A direct food about to be added to an already resolved meal. */
+type NewMealFood = DiaryLogInput["entries"][number] & {
+  intakeIntent?: MealIntakeIntent;
+};
+type FoodSource = SaveMealFoodInput | NewMealFood;
+
+/** Older clients name a USDA food on a manual entry; save it as a USDA portion. */
+function asUsdaPortion<Input extends FoodSource>(
+  input: Input,
+): Input | Extract<Input, { sourceKind: "usda" }> {
+  if (input.sourceKind !== "manual" || !input.fdcId) return input;
+  const { amount } = input;
+  if (!amount || (amount.unit !== "g" && amount.unit !== "ml"))
     throw createAppError(
       "CONSTRAINT_VIOLATION",
-      "Choose a member or guest as the eater.",
+      "Choose grams or milliliters for a USDA food.",
     );
-  const mealId = await resolveOrThrow(tx, "meal", input.mealId);
-  const [target] = await tx
-    .select({ id: meal.id, date: meal.date })
-    .from(meal)
-    .where(and(eq(meal.id, mealId), notDeleted(meal)))
-    .for("key share");
-  if (!target) throw createAppError("MEAL_NOT_FOUND", "Meal not found");
-  const productId =
-    input.sourceKind === "product"
-      ? await resolveOrThrow(tx, "product", input.productId)
-      : null;
-  if (productId) {
-    const [source] = await tx
-      .select({ id: product.id })
-      .from(product)
-      .where(and(eq(product.id, productId), notDeleted(product)))
-      .for("key share");
-    if (!source) throw createAppError("PRODUCT_NOT_FOUND", "Product not found");
-  }
-  const ingredientId =
-    input.sourceKind === "ingredient"
-      ? await resolveOrThrow(tx, "ingredient", input.ingredientId)
-      : null;
-  if (ingredientId) {
-    const [source] = await tx
-      .select({ id: ingredient.id })
-      .from(ingredient)
-      .where(and(eq(ingredient.id, ingredientId), notDeleted(ingredient)))
-      .for("key share");
-    if (!source)
-      throw createAppError("INGREDIENT_NOT_FOUND", "Ingredient not found");
-  }
-  const now = new Date();
+  // SAFETY: both unions pair every manual option with a USDA option that
+  // shares its common fields.
+  return {
+    ...input,
+    sourceKind: "usda",
+    fdcId: input.fdcId,
+    amount: { value: amount.value, unit: amount.unit },
+  } as unknown as Extract<Input, { sourceKind: "usda" }>;
+}
+
+/** Source columns of one direct food; the caller has locked any catalog row. */
+function foodSourceValues(
+  input: FoodSource,
+  ids: { productId: ProductId | null; ingredientId: IngredientId | null },
+  usdaSources: ReadonlyMap<number, FoodSummary>,
+) {
   const usdaFood =
     input.sourceKind === "usda" ? usdaSources.get(input.fdcId) : undefined;
   if (input.sourceKind === "usda" && !usdaFood)
     throw new Error("Missing resolved USDA diary food");
-  const baseValues = {
-    mealId,
-    ledgerPartyId: eater.id,
-    productId,
-    ingredientId,
+  return {
+    ...ids,
     sourceKind:
       input.sourceKind === "usda" ? ("manual" as const) : input.sourceKind,
     ...optionalAmountToColumns(input.amount ?? null),
@@ -252,79 +226,261 @@ async function writeFood(
           : null,
     isEstimate: input.isEstimate ?? false,
   };
+}
+
+/** Client evidence with its USDA food replaced by a stored snapshot. */
+function storedEvidence(
+  { fdcId, ...facts }: MealEntryEvidenceInput,
+  usdaSources: ReadonlyMap<number, FoodSummary>,
+  existing: StoredMealEntryEvidence | null = null,
+): StoredMealEntryEvidence {
+  const kept = existing?.usda;
+  if (fdcId === undefined || fdcId === kept?.food.fdcId)
+    return kept ? { ...facts, usda: kept } : facts;
+  const food = usdaSources.get(fdcId);
+  if (!food) throw new Error("Missing resolved USDA evidence food");
+  return { ...facts, usda: usdaSnapshot(food) };
+}
+
+const sourceIdentity = (
+  row: Pick<
+    typeof mealFoodEntry.$inferSelect,
+    "sourceKind" | "productId" | "ingredientId" | "nutrients"
+  >,
+) =>
+  row.productId ??
+  row.ingredientId ??
+  `${row.sourceKind}:${row.nutrients?.usda?.food.fdcId ?? ""}`;
+
+const assertEater = (party: { kind: string } | undefined) => {
+  if (!party || party.kind === "household")
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Choose a member or guest as the eater.",
+    );
+};
+
+/** Hold live Products until commit, in id order so batches cannot deadlock. */
+export async function lockProductsForReference(
+  tx: DrizzleTransaction,
+  ids: readonly ProductId[],
+) {
+  const wanted = [...new Set(ids)];
+  if (wanted.length === 0) return;
+  const rows = await tx
+    .select({ id: product.id })
+    .from(product)
+    .where(and(inArray(product.id, wanted), notDeleted(product)))
+    .orderBy(product.id)
+    .for("key share");
+  if (rows.length !== wanted.length)
+    throw createAppError("PRODUCT_NOT_FOUND", "Product not found");
+}
+
+/** Hold live Ingredients until commit, in id order so batches cannot deadlock. */
+export async function lockIngredientsForReference(
+  tx: DrizzleTransaction,
+  ids: readonly IngredientId[],
+) {
+  const wanted = [...new Set(ids)];
+  if (wanted.length === 0) return;
+  const rows = await tx
+    .select({ id: ingredient.id })
+    .from(ingredient)
+    .where(and(inArray(ingredient.id, wanted), notDeleted(ingredient)))
+    .orderBy(ingredient.id)
+    .for("key share");
+  if (rows.length !== wanted.length)
+    throw createAppError("INGREDIENT_NOT_FOUND", "Ingredient not found");
+}
+
+/**
+ * Add direct foods to one locked meal with a single insert. Returns the new
+ * ids in input order. Locks run people, then Products, then Ingredients, each
+ * in id order.
+ */
+export async function insertMealFoodsTx(
+  tx: DrizzleTransaction,
+  target: { id: MealId; date: string },
+  foods: readonly FoodSource[],
+  actor: ActorContext,
+  usdaSources: ReadonlyMap<number, FoodSummary>,
+): Promise<MealFoodEntryId[]> {
+  if (foods.length === 0) return [];
+  const inputs = foods.map((food) => asUsdaPortion(food));
+  const eaters = await lockLedgerPartiesForReference(
+    tx,
+    inputs.map((input) => input.ledgerPartyId),
+  );
+  eaters.forEach(assertEater);
+  const productCodes = inputs.flatMap((input) =>
+    input.sourceKind === "product" ? [input.productId] : [],
+  );
+  const ingredientCodes = inputs.flatMap((input) =>
+    input.sourceKind === "ingredient" ? [input.ingredientId] : [],
+  );
+  const productIds = await resolveAllOrThrow(tx, "product", productCodes);
+  const ingredientIds = await resolveAllOrThrow(
+    tx,
+    "ingredient",
+    ingredientCodes,
+  );
+  await lockProductsForReference(tx, productIds);
+  await lockIngredientsForReference(tx, ingredientIds);
+  const productByCode = new Map(
+    productCodes.map((code, index) => [code, productIds[index]!]),
+  );
+  const ingredientByCode = new Map(
+    ingredientCodes.map((code, index) => [code, ingredientIds[index]!]),
+  );
+  const now = new Date();
+  const defaultIntent = defaultIntakeIntentForDate(target.date, now);
+  const rows = inputs.map((input, index) => ({
+    // Assigned here: RETURNING does not promise insert order.
+    id: mealFoodEntryId.parse(crypto.randomUUID()),
+    mealId: target.id,
+    ledgerPartyId: eaters[index]!.id,
+    ...foodSourceValues(
+      input,
+      {
+        productId:
+          input.sourceKind === "product"
+            ? productByCode.get(input.productId)!
+            : null,
+        ingredientId:
+          input.sourceKind === "ingredient"
+            ? ingredientByCode.get(input.ingredientId)!
+            : null,
+      },
+      usdaSources,
+    ),
+    evidence: input.evidence
+      ? storedEvidence(input.evidence, usdaSources)
+      : null,
+    intakeIntent: input.intakeIntent ?? defaultIntent,
+    intakeUpdatedAt: now,
+  }));
+  await tx.insert(mealFoodEntry).values(rows);
+  await logAuditEntry(tx, actor, {
+    entityKind: "meal",
+    entityId: target.id,
+    action: "update",
+  });
+  return rows.map((row) => row.id);
+}
+
+async function writeFood(
+  tx: DrizzleTransaction,
+  submitted: SaveMealFoodInput,
+  actor: ActorContext,
+  usdaSources: Map<number, FoodSummary>,
+) {
+  const input = asUsdaPortion(submitted);
+  const [eater] = await lockLedgerPartiesForReference(tx, [
+    input.ledgerPartyId,
+  ]);
+  assertEater(eater);
+  const mealId = await resolveOrThrow(tx, "meal", input.mealId);
+  const [target] = await tx
+    .select({ id: meal.id, date: meal.date })
+    .from(meal)
+    .where(and(eq(meal.id, mealId), notDeleted(meal)))
+    .for("key share");
+  if (!target) throw createAppError("MEAL_NOT_FOUND", "Meal not found");
+  if (!input.id) {
+    const [id] = await insertMealFoodsTx(
+      tx,
+      target,
+      [input],
+      actor,
+      usdaSources,
+    );
+    return mealFoodMutationOut.parse({ mealId: input.mealId, id });
+  }
+  const productId =
+    input.sourceKind === "product"
+      ? await resolveOrThrow(tx, "product", input.productId)
+      : null;
+  if (productId) await lockProductsForReference(tx, [productId]);
+  const ingredientId =
+    input.sourceKind === "ingredient"
+      ? await resolveOrThrow(tx, "ingredient", input.ingredientId)
+      : null;
+  if (ingredientId) await lockIngredientsForReference(tx, [ingredientId]);
+  const [existing] = await tx
+    .select()
+    .from(mealFoodEntry)
+    .where(
+      and(
+        eq(mealFoodEntry.id, input.id),
+        eq(mealFoodEntry.mealId, mealId),
+        notDeleted(mealFoodEntry),
+      ),
+    )
+    .for("update");
+  if (!existing)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "This food entry is no longer available. Refresh the meal.",
+    );
+  const baseValues = {
+    ledgerPartyId: eater!.id,
+    ...foodSourceValues(input, { productId, ingredientId }, usdaSources),
+  };
   // Older clients save USDA entries through the manual editor. Preserve
   // the verified source only while the submitted nutrient values still match.
-  if (input.id && input.sourceKind === "manual") {
-    const [existing] = await tx
-      .select()
-      .from(mealFoodEntry)
-      .where(
-        and(
-          eq(mealFoodEntry.id, input.id),
-          eq(mealFoodEntry.mealId, mealId),
-          notDeleted(mealFoodEntry),
-        ),
-      )
-      .for("update");
-    const previous = existing?.nutrients;
-    const submitted = input.nutrients;
+  if (input.sourceKind === "manual") {
+    const previous = existing.nutrients;
+    const submittedNutrients = input.nutrients;
     const sameNutrients =
       previous?.usda &&
       TIER1_NUTRIENT_KEYS.every(
-        (key) => submitted[key] == null || previous[key] === submitted[key],
+        (key) =>
+          submittedNutrients[key] == null ||
+          previous[key] === submittedNutrients[key],
       );
-    const previousAmount = existing && optionalAmountFromColumns(existing);
+    const previousAmount = optionalAmountFromColumns(existing);
     const sameAmount =
       !input.amount ||
       (previousAmount?.value === input.amount.value &&
         previousAmount.unit === input.amount.unit);
     if (previous?.usda && sameNutrients && sameAmount) {
-      baseValues.nutrients = { ...previous, ...submitted };
+      baseValues.nutrients = { ...previous, ...submittedNutrients };
       if (!input.amount && previousAmount)
         Object.assign(baseValues, optionalAmountToColumns(previousAmount));
     }
   }
-  const rows = input.id
-    ? await tx
-        .update(mealFoodEntry)
-        .set({
-          ...baseValues,
-          ...(input.intakeIntent !== undefined
-            ? {
-                intakeIntent: input.intakeIntent,
-                intakeUpdatedAt: now,
-              }
-            : {}),
-        })
-        .where(
-          and(
-            eq(mealFoodEntry.id, input.id),
-            eq(mealFoodEntry.mealId, mealId),
-            notDeleted(mealFoodEntry),
-          ),
-        )
-        .returning({ id: mealFoodEntry.id })
-    : await tx
-        .insert(mealFoodEntry)
-        .values({
-          ...baseValues,
-          intakeIntent:
-            input.intakeIntent ?? defaultIntakeIntentForDate(target.date, now),
-          intakeUpdatedAt: now,
-        })
-        .returning({ id: mealFoodEntry.id });
-  const saved = rows[0];
-  if (!saved)
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "This food entry is no longer available. Refresh the meal.",
-    );
+  const kept =
+    sourceIdentity(existing) === sourceIdentity(baseValues)
+      ? existing.evidence
+      : evidenceAfterSourceChange(
+          existing,
+          optionalAmountFromColumns(baseValues),
+        );
+  const evidence =
+    input.evidence === undefined
+      ? kept
+      : input.evidence && {
+          ...(kept === existing.evidence ? {} : kept),
+          ...storedEvidence(input.evidence, usdaSources, kept),
+        };
+  const now = new Date();
+  await tx
+    .update(mealFoodEntry)
+    .set({
+      ...baseValues,
+      evidence,
+      ...(input.intakeIntent !== undefined
+        ? { intakeIntent: input.intakeIntent, intakeUpdatedAt: now }
+        : {}),
+    })
+    .where(eq(mealFoodEntry.id, existing.id));
   await logAuditEntry(tx, actor, {
     entityKind: "meal",
     entityId: mealId,
     action: "update",
   });
-  return mealFoodMutationOut.parse({ mealId: input.mealId, id: saved.id });
+  return mealFoodMutationOut.parse({ mealId: input.mealId, id: existing.id });
 }
 
 export const removeMealFood = (
@@ -435,6 +591,7 @@ export const setMealFoodIntakeIntent = (
 
 export type MealNutritionRowsQuery =
   | MealNutritionInput
+  | { dates: readonly string[]; memberId?: LedgerPartyId }
   | { from: string; to: string; memberId?: LedgerPartyId };
 
 /** Load only target portions; preparing a dish never contributes intake by itself. */
@@ -448,9 +605,11 @@ export async function getMealNutritionRows(
   const mealCondition =
     "from" in input
       ? and(gte(meal.date, input.from), lte(meal.date, input.to))
-      : "date" in input
-        ? eq(meal.date, input.date)
-        : eq(meal.id, mealId!);
+      : "dates" in input
+        ? inArray(meal.date, [...input.dates])
+        : "date" in input
+          ? eq(meal.date, input.date)
+          : eq(meal.id, mealId!);
   const meals = await getDb(db)
     .select({
       id: meal.id,
@@ -553,7 +712,13 @@ export async function getMealNutritionRows(
           // includes-deleted: preserve the entered amount after an out-of-band source deletion.
           .leftJoin(ingredient, eq(mealFoodEntry.ingredientId, ingredient.id))
           .where(
-            and(inArray(mealFoodEntry.mealId, ids), notDeleted(mealFoodEntry)),
+            and(
+              inArray(mealFoodEntry.mealId, ids),
+              notDeleted(mealFoodEntry),
+              memberId == null
+                ? undefined
+                : eq(mealFoodEntry.ledgerPartyId, memberId),
+            ),
           )
           .orderBy(mealFoodEntry.createdAt),
       ])
@@ -610,6 +775,7 @@ export function mapMealFoodEntryRow(
       entry.sourceKind === "manual" && entry.nutrients ? nutrients : null,
     usda: usda?.food,
     isEstimate: entry.isEstimate,
+    evidence: publicEvidence(entry.evidence),
     intakeIntent: entry.intakeIntent ?? null,
     intakeUpdatedAt: entry.intakeUpdatedAt ?? null,
     createdAt: entry.createdAt,

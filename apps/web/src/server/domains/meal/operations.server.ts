@@ -38,7 +38,11 @@ import {
 import { householdLocalDate } from "~/lib/household-date";
 import { countsAsActualIntake } from "~/lib/meal-intake";
 import type { Database } from "~/server/db";
-import { withTransactionDatabase } from "~/server/db/helpers/core";
+import {
+  withTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
+import { logMealTx } from "~/server/domains/diary/repo/log-meal";
 import { compactEstimateValue as compactValue } from "~/server/domains/diary/service/diary.service";
 import { copyMealRange, duplicateMeal } from "~/server/domains/meal/repo/copy";
 import {
@@ -54,6 +58,7 @@ import {
   saveMealFood,
   saveMealFoods,
   removeMealFood,
+  resolveUsdaSources,
   setMealFoodIntakeIntent,
 } from "~/server/domains/meal/repo/food";
 import {
@@ -61,6 +66,16 @@ import {
   saveMealRecipePreparation,
   setMealRecipePortionIntakeIntent,
 } from "~/server/domains/meal/repo/portions";
+import {
+  applyEntryChange,
+  previewEntryChange,
+} from "~/server/domains/meal/service/entry-change.service";
+import {
+  compactEntry,
+  compactTotals,
+  macroKeys,
+  readIntakeRange,
+} from "~/server/domains/meal/service/meal-entry-read.service";
 import { getMealNutrition } from "~/server/domains/meal/service/meal-nutrition.service";
 import type {
   AvailabilityService,
@@ -510,6 +525,27 @@ export const mealHandlers = implementOperationDomain(mealContract, {
       ),
       input,
     ),
+  intakeRange: (context, input) =>
+    readIntakeRange(context.db, context.usdaClient, input, {
+      recipeCosting: context.services.recipeCosting,
+    }),
+  previewEntryChange: (context, input) =>
+    previewEntryChange(context.db, context.usdaClient, input.change),
+  applyEntryChange: (context, input) =>
+    applyEntryChange(
+      context.db,
+      context.usdaClient,
+      input,
+      context.actorContext,
+    ),
+  logMeal: async (context, input) => {
+    const sources = await resolveUsdaSources(input.foods, context.usdaClient);
+    return withTransaction(context.db, async (tx) => {
+      const logged = await logMealTx(tx, input, context.actorContext, sources);
+      await recordChange(tx, { kind: "source", categories: ["meal"] });
+      return logged;
+    });
+  },
   preparationsDetail: async (context, input) =>
     mealPreparations(
       await getMealPreparations(
@@ -525,15 +561,6 @@ export const mealHandlers = implementOperationDomain(mealContract, {
       nutrition,
     ),
 });
-
-const macroKeys = ["kcal", "protein", "carbs", "fat", "fiber"] as const;
-
-function compactTotals(totals: NutritionTotals, detail: "macros" | "full") {
-  const keys = detail === "macros" ? macroKeys : nutrientKey.options;
-  return Object.fromEntries(
-    keys.map((key) => [key, compactValue(totals.nutrition[key])]),
-  );
-}
 
 /** Keep cost and the requested nutrient estimates for the preparation read. */
 const trimNutrition =
@@ -609,15 +636,8 @@ export function dailyIntake(
             ? person.foods
                 .filter((food) => food.meal.id === meal.id)
                 .map((food) => ({
-                  name: food.name,
-                  grams: food.grams,
-                  amount: food.amount,
-                  sourceKind: food.sourceKind,
-                  isEstimate: food.isEstimate,
-                  intakeState: food.intakeState,
-                  intakeIntent: food.intakeIntent,
+                  ...compactEntry(food, params.partyId, params.nutrition),
                   nextTransitionAt: food.nextTransitionAt,
-                  nutrition: compactTotals(food.totals, params.nutrition),
                 }))
             : undefined,
         }),

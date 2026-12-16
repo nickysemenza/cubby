@@ -57,6 +57,82 @@ export type StoredMealFoodNutrients = MealFoodNutrients & {
   usda?: z.infer<typeof mealUsdaFoodSnapshot>;
 };
 
+/** Household wall-clock time an entry was eaten. */
+const mealLocalTime = z
+  .string()
+  .regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/u, "Use a 24-hour HH:MM time");
+
+/** How an estimated entry's numbers were arrived at. */
+const mealEstimateProvenance = z
+  .object({
+    method: z
+      .enum(["eyeballed", "photo", "menu", "similar_food", "model", "import"])
+      .meta({ id: "MealEstimateMethod" }),
+    note: z.string().trim().min(1).max(500).nullable().optional(),
+  })
+  .meta({ id: "MealEstimateProvenance" });
+
+/**
+ * What was originally recorded for a direct food entry. Evidence is kept for
+ * review only: no read converts an amount or computes nutrition from it, and
+ * an absent nutrient stays unknown rather than zero.
+ */
+const mealEntryEvidenceFields = {
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe("Food name as originally entered"),
+  serving: mealFoodAmount
+    .optional()
+    .describe("Serving as originally entered, such as 1 bowl"),
+  grams: z
+    .number()
+    .positive()
+    .optional()
+    .describe("Weight recorded with the entry; never used as a conversion"),
+  localTime: mealLocalTime
+    .optional()
+    .describe("Household-local HH:MM it was eaten; a repeat or copy clears it"),
+  nutrients: mealFoodNutrients
+    .optional()
+    .describe(
+      "Nutrients recorded with the entry; omit unknown ones, 0 means a known zero",
+    ),
+  estimate: mealEstimateProvenance
+    .optional()
+    .describe("How estimated numbers were arrived at"),
+};
+
+export const mealEntryEvidenceInput = z
+  .object({
+    ...mealEntryEvidenceFields,
+    fdcId: fdcId
+      .optional()
+      .describe(
+        "USDA food originally matched; its snapshot is stored with the evidence",
+      ),
+  })
+  .refine(
+    (evidence) => Object.values(evidence).some((value) => value !== undefined),
+    "Evidence must record at least one fact",
+  )
+  .meta({ id: "MealEntryEvidenceInput" });
+export type MealEntryEvidenceInput = z.infer<typeof mealEntryEvidenceInput>;
+
+/** Evidence as read; the stored USDA snapshot is reduced to its identity. */
+export const mealEntryEvidenceOut = z
+  .object({ ...mealEntryEvidenceFields, usda: usdaFoodSource.optional() })
+  .meta({ id: "MealEntryEvidence" });
+export type MealEntryEvidenceOut = z.infer<typeof mealEntryEvidenceOut>;
+
+/** `MealFoodEntry.evidence`. */
+export type StoredMealEntryEvidence = Omit<MealEntryEvidenceOut, "usda"> & {
+  usda?: z.infer<typeof mealUsdaFoodSnapshot>;
+};
+
 const mealFoodSourceKind = z.enum(["ingredient", "product", "manual"]);
 
 export const rawMealFoodEntryOut = z.object({
@@ -72,6 +148,10 @@ export const rawMealFoodEntryOut = z.object({
   nutrients: mealFoodNutrientValues.nullable(),
   usda: usdaFoodSource.optional(),
   isEstimate: z.boolean().default(false),
+  evidence: mealEntryEvidenceOut
+    .nullable()
+    .optional()
+    .describe("What was originally recorded, for review; never recalculated"),
   intakeIntent: mealIntakeIntent.nullable().default(null),
   intakeUpdatedAt: dateTime.nullable().default(null),
   ...timestampedFields,

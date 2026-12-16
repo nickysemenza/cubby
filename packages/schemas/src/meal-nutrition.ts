@@ -9,6 +9,8 @@ import {
 import { ledgerPartyRefOut } from "./ledger-party-fields";
 import { mealFoodAmount } from "./meal-amount";
 import {
+  mealEntryEvidenceInput,
+  mealEntryEvidenceOut,
   mealFoodNutrients,
   mealFoodNutrientValues,
   mealUsdaFoodSelection,
@@ -53,6 +55,12 @@ const foodEntryCommon = {
     .default(false)
     .describe(
       "True when this food entry is a rough ballpark estimate rather than weighed or label-backed.",
+    ),
+  evidence: mealEntryEvidenceInput
+    .nullable()
+    .optional()
+    .describe(
+      "What was originally recorded, kept for review and never used to convert or calculate. Omit on update to keep it; null clears it.",
     ),
   intakeIntent: mealIntakeIntent
     .optional()
@@ -158,11 +166,13 @@ const foodCommon = {
     .optional()
     .describe("Where this food's calories come from; null when none are known"),
 };
+const foodEvidence = mealEntryEvidenceOut.nullable().optional();
 export const mealNutritionFood = z.discriminatedUnion("sourceKind", [
   z.object({
     ...foodCommon,
     sourceKind: z.literal("ingredient"),
     id: mealFoodEntryId,
+    evidence: foodEvidence,
     ingredientId: ingredientShortcode,
   }),
   z.object({
@@ -176,12 +186,14 @@ export const mealNutritionFood = z.discriminatedUnion("sourceKind", [
     ...foodCommon,
     sourceKind: z.literal("product"),
     id: mealFoodEntryId,
+    evidence: foodEvidence,
     productId: productShortcode,
   }),
   z.object({
     ...foodCommon,
     sourceKind: z.literal("manual"),
     id: mealFoodEntryId,
+    evidence: foodEvidence,
     nutrients: mealFoodNutrientValues,
     usda: mealUsdaFoodSnapshot.optional(),
   }),

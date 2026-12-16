@@ -33,6 +33,7 @@ import {
   decisionTotalsColumnsFor,
   decisionTotalsNeedDrain,
 } from "./decision-totals";
+import { repeatedEvidence } from "./evidence";
 
 /** A copy that must stay a plan-sized write: a couple of months of meals. */
 const MAX_COPY_RANGE_DAYS = 62;
@@ -47,7 +48,8 @@ export type CopiedMeals = {
 /**
  * Copy live meals as new plans on `targetDate(source.date)`. Everything is
  * copied as planned: recipes (scale, order), food entries, and eater portions
- * with `confirmedAt` cleared. Images and yield measurements stay behind — a
+ * with `confirmedAt` cleared. Food evidence comes along without its eaten
+ * time. Images and yield measurements stay behind — a
  * copy is a plan, not a record of what happened. Copies append; existing
  * meals on the target days are untouched.
  *
@@ -157,6 +159,7 @@ const copyMealsTx = async (
         name: food.name,
         nutrients: food.nutrients,
         isEstimate: food.isEstimate,
+        evidence: repeatedEvidence(food.evidence),
         intakeIntent: "planned" as const,
         intakeUpdatedAt: null,
       })),

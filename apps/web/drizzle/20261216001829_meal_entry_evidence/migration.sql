@@ -1,0 +1,2 @@
+ALTER TABLE "MealFoodEntry" ADD COLUMN "evidence" jsonb;--> statement-breakpoint
+ALTER TABLE "MealFoodEntry" ADD CONSTRAINT "MealFoodEntry_evidence_check" CHECK ("evidence" IS NULL OR (jsonb_typeof("evidence") = 'object' AND "evidence" <> '{}'::jsonb));

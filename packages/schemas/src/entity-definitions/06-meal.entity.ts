@@ -619,19 +619,6 @@ Rules:
           ],
         },
       ],
-
-      mcpOutput: {
-        module: "@cubby/schemas/meal-raw-read",
-        export: "rawMealMcpOutput",
-      },
-      mcpList: {
-        module: "@cubby/schemas/meal-raw-read",
-        export: "rawMealMcpList",
-      },
-      mcpDetail: {
-        module: "@cubby/schemas/meal-raw-read",
-        export: "rawMealMcpDetail",
-      },
     },
     storage: {
       indexes: [
