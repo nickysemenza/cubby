@@ -5,6 +5,7 @@ import { and, eq, asc } from "drizzle-orm";
 import { z } from "zod";
 
 import {
+  groupedNutritionRepair,
   nutritionRepair,
   type repairSelection,
 } from "~/contracts/nutrition-repair";
@@ -45,7 +46,7 @@ import {
 export type Repair = z.output<typeof nutritionRepair>;
 type Choice = z.output<typeof repairSelection>;
 const stored = z.object({
-  proposal: nutritionRepair,
+  proposal: groupedNutritionRepair,
   stamp: z.string(),
   foodStamp: z.string().optional(),
 });
@@ -205,6 +206,25 @@ async function inputs(db: Database, proposal: Repair, usda?: FoodLookup) {
 }
 
 type Food = Awaited<ReturnType<typeof inputs>>["foods"][number];
+function packageCoverage(foods: Food[]) {
+  let calories = 0;
+  let servings = 0;
+  for (const product of foods) {
+    const unit = product.labelNutrition ? "g" : servingBasisUnit(product.food);
+    const { kcal } = calculateFoodAmount(
+      { value: 100, unit },
+      { kind: "product", product },
+    ).totals.nutrition;
+    if ("lower" in kcal) calories++;
+    if (
+      productServingGrams(product) ||
+      (product.food && servingText(product.food))
+    )
+      servings++;
+  }
+  return { calories, servings, total: foods.length };
+}
+
 export const COUNT_UNITS = [
   "each",
   "whole",
@@ -360,7 +380,6 @@ export async function stageNutritionRepair(
       for (const prior of openMetadata.proposal.products) {
         const next = products.find((item) => item.id === prior.id);
         if (!next) {
-          if (products.length === 20) return { staged: false };
           products.push(prior);
         } else if (next.source === prior.source) {
           const merged = nutritionRepair.safeParse({
@@ -560,12 +579,17 @@ async function review(db: Database, choice: Choice, usda?: FoodLookup) {
       });
     return rows.map((row) => ({ ...row, productId: food.id }));
   });
+  const coverage = {
+    before: packageCoverage(current.foods),
+    after: packageCoverage(after),
+  };
   const revision = await sha256Hex(
     JSON.stringify([
       row.dedupeKey,
       current.stamp,
       writes.map((w) => w.food.id),
       comparisons,
+      coverage,
       impact,
     ]),
   );
@@ -581,7 +605,7 @@ async function review(db: Database, choice: Choice, usda?: FoodLookup) {
       : [],
   );
   return {
-    preview: { revision, products, comparisons, ...impact },
+    preview: { revision, products, comparisons, coverage, ...impact },
     writes,
     references,
     metadata: row.metadata,

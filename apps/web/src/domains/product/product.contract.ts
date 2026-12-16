@@ -94,7 +94,7 @@ export const productContract = defineContract(
       description:
         "Apply the selected products of a reviewed nutrition proposal.",
       input: repairSelection.extend({
-        selected: z.array(productShortcode).min(1).max(20),
+        selected: z.array(productShortcode).min(1),
         revision: z.string().length(64),
       }),
       output: z.object({ applied: z.number() }),

@@ -42,9 +42,26 @@ export function NutritionRepair({
   const chosen =
     selected ??
     data.products.filter((p) => !p.deliberateSelection).map((p) => p.id);
+  const { before, after } = data.coverage;
+  const count = (from: number, to: number) =>
+    from === to ? String(from) : `${from} → ${to}`;
   const busy = read.isFetching || read.isPlaceholderData || save.isPending;
   return (
     <Stack gap="sm" className="text-sm">
+      <p aria-live="polite" className="tabular-nums">
+        {read.isPlaceholderData ? (
+          "Updating coverage…"
+        ) : (
+          <>
+            Of {after.total} linked {after.total === 1 ? "package" : "packages"}{" "}
+            · Calories {count(before.calories, after.calories)} · Serving size{" "}
+            {count(before.servings, after.servings)}
+            {after.calories === 1 &&
+              after.total > 1 &&
+              " · One package supplies the calorie estimate for this ingredient."}
+          </>
+        )}
+      </p>
       {data.products.map(
         ({ id, name, change, genericReference, deliberateSelection }) => (
           <div

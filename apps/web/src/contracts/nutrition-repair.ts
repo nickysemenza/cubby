@@ -26,20 +26,30 @@ const repairProduct = z
       !(p.label && (p.servingGrams || p.fdcId)),
     "Supply the serving size once, inside the label when present.",
   );
-export const nutritionRepair = z
+export const groupedNutritionRepair = z
   .strictObject({
     ingredientId: ingredientShortcode,
-    products: z.array(repairProduct).min(1).max(20),
+    products: z.array(repairProduct).min(1),
   })
   .refine(
     (v) => new Set(v.products.map((p) => p.id)).size === v.products.length,
     "Include a product only once",
   );
+// Bound each incoming batch. An open ingredient review can span many batches.
+export const nutritionRepair = groupedNutritionRepair.safeExtend({
+  products: groupedNutritionRepair.shape.products.max(20),
+});
 export const repairSelection = z.strictObject({
   questionId: z.uuid(),
-  selected: z.array(productShortcode).max(20).optional(),
+  selected: z.array(productShortcode).optional(),
+});
+const packageCoverage = z.object({
+  calories: z.number(),
+  servings: z.number(),
+  total: z.number(),
 });
 export const repairPreview = z.object({
+  coverage: z.object({ before: packageCoverage, after: packageCoverage }),
   revision: z.string(),
   products: z.array(
     z.object({

@@ -162,6 +162,39 @@ describe("nutrition repair review", () => {
     expect(preview.recipes[0]?.amount).toContain("75");
     expect(preview.products[0]?.change.packageAmount?.value).toBe(500);
   });
+  it("keeps one ingredient review when a second batch exceeds twenty packages", async () => {
+    const ing = await insertFieldsFixture(ctx.db, "ingredient", {
+      name: "Dry pasta",
+    });
+    const products = [];
+    for (let i = 0; i < 21; i++) {
+      const row = await insertFieldsFixture(ctx.db, "product", {
+        name: "Pasta " + i,
+        ingredientId: ing.id,
+      });
+      products.push({
+        id: parseShortcodeFor("product", row.shortcode),
+        source: "Printed package size",
+        packageAmount: { value: 500, unit: "g" as const },
+      });
+    }
+    const ingredientId = parseShortcodeFor("ingredient", ing.shortcode);
+    for (const batch of [products.slice(0, 20), products.slice(20)]) {
+      expect(
+        (await stageNutritionRepair(ctx.db, { ingredientId, products: batch }))
+          .staged,
+      ).toBe(true);
+    }
+    const { items } = await readNeedsYouQuestions(ctx.db, {
+      clusterKey: "nutrition-repair:" + ingredientId,
+    });
+    expect(items).toHaveLength(1);
+    const preview = await previewNutritionRepair(ctx.db, {
+      questionId: items[0]!.id,
+    });
+    expect(preview.products).toHaveLength(21);
+    expect(preview.coverage.after.total).toBe(21);
+  });
   it("keeps a bag separate from a sibling with known nutrition", async () => {
     const ing = await createIngredientFixture(
       ctx.db,
@@ -201,6 +234,11 @@ describe("nutrition repair review", () => {
     });
     const preview = await previewNutritionRepair(ctx.db, {
       questionId: list.items[0]!.id,
+    });
+    expect(preview.coverage.after).toEqual({
+      calories: 1,
+      servings: 1,
+      total: 2,
     });
     expect(
       preview.comparisons.find((c) => c.basis === "1 package"),
