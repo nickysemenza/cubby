@@ -2,6 +2,7 @@ import { relatedViewRegistry } from "./generated/related-views.gen";
 import { z } from "zod";
 import type { Entity } from "./entity";
 import { money } from "./money";
+import { nonNegativeQuantity } from "./expense-fields";
 import { sortDirection } from "./pagination";
 import { entitySchema } from "./entity-core";
 import { imageUrlSummary } from "./image-summary";
@@ -156,7 +157,7 @@ const relatedSummaryRow = z
     netSpend: money,
     incomplete: z.boolean(),
     latestActivity: z.string().nullable(),
-    knownAcquiredUnits: z.number().nonnegative(),
+    knownAcquiredUnits: nonNegativeQuantity,
     unknownAcquisitionQuantityCount: z.number().int().nonnegative(),
   })
   .strict();
@@ -169,7 +170,7 @@ const relatedSummaryTotals = z
     sharedChargeSpend: money,
     netSpend: money,
     incomplete: z.boolean(),
-    knownAcquiredUnits: z.number().nonnegative(),
+    knownAcquiredUnits: nonNegativeQuantity,
     unknownAcquisitionQuantityCount: z.number().int().nonnegative(),
   })
   .strict();

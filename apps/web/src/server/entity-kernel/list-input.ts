@@ -15,10 +15,27 @@ import { createAppError } from "~/server/errors/app-error";
 import type { EntityBindingSchemas, EntityKernelCoreBinding } from "./adapter";
 import type { EntityKernelEntity } from "./contracts";
 
+const formatValidationMessage = (error: z.ZodError): string =>
+  error.issues
+    .map((issue) =>
+      issue.path.length > 0
+        ? `${issue.path.map(String).join(".")}: ${issue.message}`
+        : issue.message,
+    )
+    .join(", ");
+
 export const parseSchema = <S extends z.ZodType, TInput>(
   schema: S,
   input: TInput,
-): z.output<S> => schema.parse(input);
+): z.output<S> => {
+  const result = schema.safeParse(input);
+  if (result.success) return result.data;
+  throw createAppError(
+    "INVALID_INPUT",
+    formatValidationMessage(result.error),
+    result.error,
+  );
+};
 
 export const parseSorts = <
   E extends EntityKernelEntity,

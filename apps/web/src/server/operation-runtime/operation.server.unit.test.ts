@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { createDatabase } from "~/server/db/database-runtime";
+import { parseSchema } from "~/server/entity-kernel/list-input";
 import { createAppError } from "~/server/errors/app-error";
 import { observeDatabaseWriteStatement } from "~/server/errors/db-errors";
 import { type Principal, systemPrincipal } from "~/server/http/authenticate";
@@ -414,6 +415,37 @@ describe("executeOperation", () => {
     expect(inspections).toHaveLength(2);
     expect(inspections.every(({ error }) => error instanceof Error)).toBe(true);
     expect(markCalendarDirty).not.toHaveBeenCalled();
+  });
+
+  it("normalizes handler parseSchema failures to 400 INVALID_INPUT with validationIssues", async () => {
+    const result = await executeOperation({
+      operation: "entity.list",
+      type: "query",
+      input: { filters: { ids: ["not-a-shortcode"] } },
+      inputSchema: z.object({ filters: z.record(z.string(), z.unknown()) }),
+      outputSchema: z.object({ ok: z.boolean() }),
+      request: request(),
+      run: async (_context, input) => {
+        parseSchema(
+          z.object({
+            ids: z.array(z.string().regex(/^EML-[A-Z0-9]{4,5}$/)),
+          }),
+          input.filters,
+        );
+        return { ok: true };
+      },
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        code: "BAD_REQUEST",
+        reason: "INVALID_INPUT",
+        validationIssues: [
+          expect.objectContaining({ path: ["ids", 0], code: "invalid_format" }),
+        ],
+      },
+    });
   });
 
   it("exposes full authenticated messages and scrubbed server stacks", async () => {
