@@ -58,11 +58,21 @@ export async function logMealTx(
     ...new Set([target.id, ...batches.map((row) => row.mealId)]),
   ];
   const meals = await tx
-    .select({ id: meal.id })
+    .select({ id: meal.id, date: meal.date, mealType: meal.mealType })
     .from(meal)
     .where(and(inArray(meal.id, mealIds), notDeleted(meal)))
     .orderBy(meal.id)
-    .for("key share");
+    .for("share");
+  const destination = meals.find((row) => row.id === target.id);
+  if (
+    destination &&
+    (destination.date !== target.date ||
+      destination.mealType !== target.mealType)
+  )
+    throw createAppError(
+      "RECORD_WORK_STALE",
+      "The meal moved. Refresh before logging food.",
+    );
   if (meals.length !== mealIds.length)
     throw createAppError(
       "MEAL_NOT_FOUND",

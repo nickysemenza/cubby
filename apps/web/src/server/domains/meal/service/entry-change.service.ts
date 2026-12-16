@@ -336,6 +336,16 @@ async function planEntryChange(
   const measured = (food: MealNutritionFood | undefined) =>
     food
       ? {
+          name: food.name,
+          sourceKind: food.sourceKind,
+          sourceId:
+            food.sourceKind === "product"
+              ? food.productId
+              : food.sourceKind === "ingredient"
+                ? food.ingredientId
+                : food.sourceKind === "recipe"
+                  ? food.recipeId
+                  : null,
           amount: food.amount,
           weight: food.weight,
           nutrition: food.totals.nutrition,

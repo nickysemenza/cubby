@@ -111,12 +111,14 @@ export const intakeRangeOut = z.object({
   ),
   items: z
     .array(
-      z.object({
-        date: plainDate,
-        mealId: mealShortcode,
-        mealType: mealTypeSchema.nullable(),
-        ...mealEntryFields,
-      }),
+      z
+        .object({
+          date: plainDate,
+          mealId: mealShortcode,
+          mealType: mealTypeSchema.nullable(),
+          ...mealEntryFields,
+        })
+        .meta({ id: "DiaryIntakeEntry" }),
     )
     .describe("Oldest day first"),
   nextCursor: z.string().min(1).nullable(),
@@ -207,10 +209,12 @@ const entryValue = z.object({
   nutrition: compactNutrition,
 });
 
-const totalsChange = z.object({
-  before: compactNutrition.nullable().describe("Null when nothing counts"),
-  after: compactNutrition.nullable(),
-});
+const totalsChange = z
+  .object({
+    before: compactNutrition.nullable().describe("Null when nothing counts"),
+    after: compactNutrition.nullable(),
+  })
+  .meta({ id: "DiaryTotalsChange" });
 
 export const entryChangeOut = z.object({
   kind: z.enum(["relink", "resolveDuplicates"]),
@@ -218,33 +222,37 @@ export const entryChangeOut = z.object({
   asOf: dateTime,
   canApply: z.boolean(),
   rows: z.array(
-    z.object({
-      entry: diaryEntryRef,
-      date: plainDate,
-      eater: ledgerPartyRefOut,
-      action: z.enum(["relink", "keep", "remove"]),
-      before: entryValue,
-      after: entryValue.nullable().describe("Null for a removed row"),
-      evidence: mealEntryEvidenceOut
-        .nullable()
-        .describe(
-          "Evidence the row keeps; a relinked manual entry's own name, amount and nutrients move here",
-        ),
-      blocked: entryChangeBlock.nullable(),
-      warnings: z.array(entryChangeWarning),
-      becomesUnknown: z
-        .array(nutrientKey)
-        .describe("Nutrients known before that the target does not supply"),
-    }),
+    z
+      .object({
+        entry: diaryEntryRef,
+        date: plainDate,
+        eater: ledgerPartyRefOut,
+        action: z.enum(["relink", "keep", "remove"]),
+        before: entryValue,
+        after: entryValue.nullable().describe("Null for a removed row"),
+        evidence: mealEntryEvidenceOut
+          .nullable()
+          .describe(
+            "Evidence the row keeps; a relinked manual entry's own name, amount and nutrients move here",
+          ),
+        blocked: entryChangeBlock.nullable(),
+        warnings: z.array(entryChangeWarning),
+        becomesUnknown: z
+          .array(nutrientKey)
+          .describe("Nutrients known before that the target does not supply"),
+      })
+      .meta({ id: "DiaryEntryReviewRow" }),
   ),
   impact: z
     .array(
-      z.object({
-        eater: ledgerPartyRefOut,
-        date: plainDate,
-        actual: totalsChange,
-        projected: totalsChange,
-      }),
+      z
+        .object({
+          eater: ledgerPartyRefOut,
+          date: plainDate,
+          actual: totalsChange,
+          projected: totalsChange,
+        })
+        .meta({ id: "DiaryEntryDayImpact" }),
     )
     .describe("Whole-day totals of each affected eater and day"),
 });

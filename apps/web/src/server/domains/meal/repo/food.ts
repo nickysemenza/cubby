@@ -429,6 +429,17 @@ async function writeFood(
       "CONSTRAINT_VIOLATION",
       "This food entry is no longer available. Refresh the meal.",
     );
+  if (
+    submitted.sourceKind === "manual" &&
+    submitted.expectedRevision !== undefined &&
+    (existing.updatedAt.toISOString() !== submitted.expectedRevision ||
+      existing.sourceKind !== "manual" ||
+      existing.ledgerPartyId !== eater!.id)
+  )
+    throw createAppError(
+      "RECORD_WORK_STALE",
+      "This entry changed. Refresh the diary before editing it.",
+    );
   const baseValues = {
     ledgerPartyId: eater!.id,
     ...foodSourceValues(input, { productId, ingredientId }, usdaSources),

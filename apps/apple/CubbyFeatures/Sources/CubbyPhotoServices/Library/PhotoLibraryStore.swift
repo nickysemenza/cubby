@@ -764,8 +764,8 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
                     guard generation == token else { return }
                     matches.markUnavailable(for: id, message: error.localizedDescription)
                     if PhotoLibraryFailure.isCloudUnavailable(error) {
-                        deferredCloudIDs.insert(id)
                         if !isAttach {
+                            deferredCloudIDs.insert(id)
                             try? await analysisStore?.deferCloudHash(
                                 localIdentifier: id, modificationDate: asset.modificationDate)
                         }

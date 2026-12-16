@@ -66,7 +66,8 @@ private struct MealBatchView: View {
             if let over = batch.overAssigned {
                 NutritionWarningLine(
                     message:
-                        "Portions add up to \(ValueFormat.amount(unit: "g", value: over)) more than the batch.")
+                        "Portions add up to \(ValueFormat.amount(unit: "g", value: over)) more than the batch."
+                )
             }
             ForEach(batch.warnings, id: \.self) { NutritionWarningLine(message: $0) }
             if batch.portions.isEmpty {

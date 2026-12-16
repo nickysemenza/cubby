@@ -79,6 +79,7 @@ export const saveMealFoodInput = z.discriminatedUnion("sourceKind", [
   z.object({
     ...foodEntryCommon,
     sourceKind: z.literal("manual"),
+    expectedRevision: z.string().optional(),
     fdcId: fdcId.optional(),
     name: z.string().trim().min(1).max(200),
     nutrients: mealFoodNutrients,
@@ -188,6 +189,7 @@ export const mealNutritionFood = z.discriminatedUnion("sourceKind", [
     ...foodCommon,
     sourceKind: z.literal("manual"),
     id: mealFoodEntryId,
+    revision: z.string().optional(),
     evidence: foodEvidence,
     nutrients: mealFoodNutrientValues,
     usda: mealUsdaFoodSnapshot.optional(),

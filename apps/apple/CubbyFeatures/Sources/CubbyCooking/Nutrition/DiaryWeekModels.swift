@@ -40,6 +40,7 @@ struct DiaryWeekDaySummary: Identifiable, Hashable, Sendable {
     let target: NutritionBudgetTarget?
     /// The day's largest calorie sources and gaps. Nil when the server sent none.
     let contributors: DiaryDayCalorieContributors?
+    var nutrients: [DiaryDayNutrient] = []
 
     var eatenCalories: MeasuredAmount { actual.calories }
     var projectedCalories: MeasuredAmount { projected.calories }

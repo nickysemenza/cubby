@@ -118,6 +118,8 @@ struct DiarySelectionBar: View {
     let canRepeat: Bool
     let onMove: () -> Void
     let onCopy: () -> Void
+    let canResolveDuplicates: Bool
+    let onResolveDuplicates: () -> Void
     let onDelete: () -> Void
     let onDone: () -> Void
 
@@ -129,19 +131,15 @@ struct DiarySelectionBar: View {
                 .lineLimit(1)
                 .layoutPriority(1)
             Spacer(minLength: CubbyTokens.Space.xs)
-            CubbyButton("Move", icon: .transfer, role: .secondary, action: onMove)
-                .disabled(count == 0)
-            CubbyButton("Copy", icon: .copy, role: .secondary, action: onCopy)
-                .disabled(count == 0 || !canRepeat)
-            Button(role: .destructive, action: onDelete) {
-                Image(.delete)
-                    .frame(width: CubbyTokens.hitTarget, height: CubbyTokens.hitTarget)
-                    .contentShape(Rectangle())
+            Menu("Actions") {
+                Button("Move", action: onMove)
+                Button("Copy", action: onCopy).disabled(!canRepeat)
+                if canResolveDuplicates {
+                    Button("Review duplicates", action: onResolveDuplicates)
+                }
+                Button("Remove selected", role: .destructive, action: onDelete)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(CubbyTokens.destructive)
             .disabled(count == 0)
-            .accessibilityLabel("Remove selected")
             Button("Done", action: onDone)
                 .font(.subheadline.weight(.semibold))
                 .keyboardShortcut(.cancelAction)

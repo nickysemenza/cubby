@@ -1,4 +1,7 @@
-import { diaryMacroKeys, type CompactNutrientEstimate } from "@cubby/schemas/diary";
+import {
+  diaryMacroKeys,
+  type CompactNutrientEstimate,
+} from "@cubby/schemas/diary";
 import {
   diaryEntryRefKey,
   type EntryChangeOut,
@@ -52,21 +55,29 @@ export function reviewNutrient(
   const unit = UNITS[TIER1_NUTRIENTS[nutrient].unit];
   const quantity = (amount: number) => formatCount(amount, 2);
   if (typeof value === "number") return `${quantity(value)} ${unit}`;
-  const range = value.upper == null
-    ? quantity(value.lower)
-    : `${quantity(value.lower)}–${quantity(value.upper)}`;
-  const coverage = value.alternativesCovered != null && value.alternativesTotal != null
-    ? ` · ${value.alternativesCovered} of ${value.alternativesTotal} alternatives`
-    : "";
+  const range =
+    value.upper == null
+      ? quantity(value.lower)
+      : `${quantity(value.lower)}–${quantity(value.upper)}`;
+  const coverage =
+    value.alternativesCovered != null && value.alternativesTotal != null
+      ? ` · ${value.alternativesCovered} of ${value.alternativesTotal} alternatives`
+      : "";
   return `${range} ${unit}${value.partial ? " known · partial" : ""}${coverage}`;
 }
 
-export function OriginalEntryEvidence({ evidence }: { evidence: MealEntryEvidenceOut }) {
+export function OriginalEntryEvidence({
+  evidence,
+}: {
+  evidence: MealEntryEvidenceOut;
+}) {
   const nutrients = evidence.nutrients;
   const recorded = TIER1_NUTRIENT_KEYS.flatMap((key) =>
-    nutrients?.[key] == null ? [] : [
-      `${TIER1_NUTRIENTS[key].displayName} ${reviewNutrient(nutrients[key], key)}`,
-    ],
+    nutrients?.[key] == null
+      ? []
+      : [
+          `${TIER1_NUTRIENTS[key].displayName} ${reviewNutrient(nutrients[key], key)}`,
+        ],
   );
   return (
     <Disclosure
@@ -77,20 +88,29 @@ export function OriginalEntryEvidence({ evidence }: { evidence: MealEntryEvidenc
       <div className="space-y-1 pb-1 break-words">
         {evidence.name ? <p className="m-0">{evidence.name}</p> : null}
         <p className="m-0 flex flex-wrap gap-x-2 empty:hidden">
-          {evidence.serving ? <span>{formatFoodAmount(evidence.serving)}</span> : null}
+          {evidence.serving ? (
+            <span>{formatFoodAmount(evidence.serving)}</span>
+          ) : null}
           {evidence.grams != null ? (
             <span>
               {formatFoodAmount({ value: evidence.grams, unit: "g" })} recorded
             </span>
           ) : null}
-          {evidence.localTime ? <span>Logged for {evidence.localTime}</span> : null}
+          {evidence.localTime ? (
+            <span>Logged for {evidence.localTime}</span>
+          ) : null}
         </p>
-        {recorded.length > 0 ? <p className="m-0">{recorded.join(" · ")}</p> : null}
+        {recorded.length > 0 ? (
+          <p className="m-0">{recorded.join(" · ")}</p>
+        ) : null}
         {evidence.estimate ? (
           <p className="m-0">
             {ESTIMATE_LABELS[evidence.estimate.method]}
             {evidence.estimate.note ? (
-              <> · <ShortcodeProse>{evidence.estimate.note}</ShortcodeProse></>
+              <>
+                {" "}
+                · <ShortcodeProse>{evidence.estimate.note}</ShortcodeProse>
+              </>
             ) : null}
           </p>
         ) : null}
@@ -109,15 +129,11 @@ export function OriginalEntryEvidence({ evidence }: { evidence: MealEntryEvidenc
 
 type Totals = EntryChangeOut["impact"][number]["actual"];
 
-function DayTotals({
-  label,
-  totals,
-}: {
-  label: string;
-  totals: Totals;
-}) {
-  const changed = TIER1_NUTRIENT_KEYS.filter((key) =>
-    JSON.stringify(totals.before?.[key]) !== JSON.stringify(totals.after?.[key]),
+function DayTotals({ label, totals }: { label: string; totals: Totals }) {
+  const changed = TIER1_NUTRIENT_KEYS.filter(
+    (key) =>
+      JSON.stringify(totals.before?.[key]) !==
+      JSON.stringify(totals.after?.[key]),
   );
   const measures = [...new Set<NutrientKey>([...diaryMacroKeys, ...changed])];
   return (
@@ -126,7 +142,11 @@ function DayTotals({
       {totals.before === null && totals.after === null ? (
         <p className="m-0 text-xs text-muted-foreground">No counted intake</p>
       ) : (
-        <Table layout="fixed" className="text-left tabular-nums" aria-label={label}>
+        <Table
+          layout="fixed"
+          className="text-left tabular-nums"
+          aria-label={label}
+        >
           <TableHeader>
             <TableRow>
               <TableHead className="w-1/3 px-1">Nutrient</TableHead>
@@ -137,14 +157,21 @@ function DayTotals({
           <TableBody>
             {measures.map((key) => (
               <TableRow key={key}>
-                <TableHead scope="row" className="p-1 align-top break-words whitespace-normal">
+                <TableHead
+                  scope="row"
+                  className="p-1 align-top break-words whitespace-normal"
+                >
                   {TIER1_NUTRIENTS[key].displayName}
                 </TableHead>
                 <TableCell className="p-1 align-top break-words whitespace-normal">
-                  {totals.before === null ? "No intake" : reviewNutrient(totals.before[key], key)}
+                  {totals.before === null
+                    ? "No intake"
+                    : reviewNutrient(totals.before[key], key)}
                 </TableCell>
                 <TableCell className="p-1 align-top break-words whitespace-normal">
-                  {totals.after === null ? "No intake" : reviewNutrient(totals.after[key], key)}
+                  {totals.after === null
+                    ? "No intake"
+                    : reviewNutrient(totals.after[key], key)}
                 </TableCell>
               </TableRow>
             ))}
@@ -155,17 +182,24 @@ function DayTotals({
   );
 }
 
-function EntryValue({ value }: { value: EntryChangeOut["rows"][number]["before"] }) {
+function EntryValue({
+  value,
+}: {
+  value: EntryChangeOut["rows"][number]["before"];
+}) {
   const grams = value.grams;
   return (
     <span>
       <span className="font-medium">{value.name}</span>
-      {" · "}{SOURCE_LABELS[value.sourceKind]}
-      {" · "}{value.amount ? formatFoodAmount(value.amount) : "Amount missing"}
+      {" · "}
+      {SOURCE_LABELS[value.sourceKind]}
+      {" · "}
+      {value.amount ? formatFoodAmount(value.amount) : "Amount missing"}
       {grams != null && value.amount?.unit !== "g" ? (
         <> · {formatFoodAmount({ value: grams, unit: "g" })} calculated</>
       ) : null}
-      {" · "}{reviewNutrient(value.nutrition.kcal, "kcal")}
+      {" · "}
+      {reviewNutrient(value.nutrition.kcal, "kcal")}
     </span>
   );
 }
@@ -177,15 +211,28 @@ export function EntryChangePreview({ result }: { result: EntryChangeOut }) {
         <h3 className="m-0 text-sm font-semibold">Entry changes</h3>
         <ul className="m-0 list-none divide-y divide-border border-y border-border p-0">
           {result.rows.map((row) => (
-            <li key={diaryEntryRefKey(row.entry)} className="space-y-1 py-2 text-xs break-words">
+            <li
+              key={diaryEntryRefKey(row.entry)}
+              className="space-y-1 py-2 text-xs break-words"
+            >
               <p className="m-0 flex flex-wrap items-baseline gap-x-2 gap-y-1">
                 <strong>{ACTION_LABELS[row.action]}</strong>
-                <span>{row.eater.name} · {formatCalendarDay(row.date, "dateShort")}</span>
-                <EntityRefLink entity="meal" id={row.entry.mealId} name="Meal" />
+                <span>
+                  {row.eater.name} · {formatCalendarDay(row.date, "dateShort")}
+                </span>
+                <EntityRefLink
+                  entity="meal"
+                  id={row.entry.mealId}
+                  name="Meal"
+                />
               </p>
-              <p className="m-0"><EntryValue value={row.before} /></p>
+              <p className="m-0">
+                <EntryValue value={row.before} />
+              </p>
               {row.action === "relink" && row.after ? (
-                <p className="m-0">After linking · <EntryValue value={row.after} /></p>
+                <p className="m-0">
+                  After linking · <EntryValue value={row.after} />
+                </p>
               ) : null}
               {row.action === "remove" ? (
                 <>
@@ -196,9 +243,12 @@ export function EntryChangePreview({ result }: { result: EntryChangeOut }) {
                     <p className="m-0">
                       {TIER1_NUTRIENT_KEYS.filter(
                         (key) => row.before.nutrition[key] != null,
-                      ).map((key) =>
-                        `${TIER1_NUTRIENTS[key].displayName} ${reviewNutrient(row.before.nutrition[key], key)}`,
-                      ).join(" · ") || "No recorded nutrients"}
+                      )
+                        .map(
+                          (key) =>
+                            `${TIER1_NUTRIENTS[key].displayName} ${reviewNutrient(row.before.nutrition[key], key)}`,
+                        )
+                        .join(" · ") || "No recorded nutrients"}
                     </p>
                   </Disclosure>
                 </>
@@ -211,18 +261,29 @@ export function EntryChangePreview({ result }: { result: EntryChangeOut }) {
                 </p>
               ) : null}
               {row.warnings.includes("amount_not_convertible") ? (
-                <p className="m-0 text-destructive">The catalog food can’t convert this unit. Check the amount and unit before approving.</p>
+                <p className="m-0 text-destructive">
+                  The catalog food can’t convert this unit. Check the amount and
+                  unit before approving.
+                </p>
               ) : row.warnings.includes("nutrition_unknown") ? (
-                <p className="m-0 text-destructive">The linked entry has unknown calories.</p>
+                <p className="m-0 text-destructive">
+                  The linked entry has unknown calories.
+                </p>
               ) : null}
               {row.becomesUnknown.length > 0 ? (
                 <p className="m-0 text-destructive">
-                  Becomes unknown · {row.becomesUnknown.map((key) =>
-                    `${TIER1_NUTRIENTS[key].displayName} (${reviewNutrient(row.before.nutrition[key], key)})`,
-                  ).join(", ")}
+                  Becomes unknown ·{" "}
+                  {row.becomesUnknown
+                    .map(
+                      (key) =>
+                        `${TIER1_NUTRIENTS[key].displayName} (${reviewNutrient(row.before.nutrition[key], key)})`,
+                    )
+                    .join(", ")}
                 </p>
               ) : null}
-              {row.evidence ? <OriginalEntryEvidence evidence={row.evidence} /> : null}
+              {row.evidence ? (
+                <OriginalEntryEvidence evidence={row.evidence} />
+              ) : null}
             </li>
           ))}
         </ul>
@@ -230,8 +291,13 @@ export function EntryChangePreview({ result }: { result: EntryChangeOut }) {
       <section className="space-y-2">
         <h3 className="m-0 text-sm font-semibold">Daily nutrition impact</h3>
         {result.impact.map(({ eater, date, actual, projected }) => (
-          <div key={`${eater.id}:${date}`} className="space-y-2 border-t border-border pt-2">
-            <h4 className="m-0 text-sm font-medium">{eater.name} · {formatCalendarDay(date, "dateShort")}</h4>
+          <div
+            key={`${eater.id}:${date}`}
+            className="space-y-2 border-t border-border pt-2"
+          >
+            <h4 className="m-0 text-sm font-medium">
+              {eater.name} · {formatCalendarDay(date, "dateShort")}
+            </h4>
             <div className="grid gap-3 sm:grid-cols-2">
               <DayTotals label="Eaten" totals={actual} />
               <DayTotals label="With plans" totals={projected} />

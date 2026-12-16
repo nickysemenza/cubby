@@ -9,7 +9,7 @@ import { fdcId } from "@cubby/usda";
  */
 import { z } from "zod";
 
-import { plainDate, uniqueBy } from "./base-entity";
+import { operationReceiptKey, plainDate, uniqueBy } from "./base-entity";
 import { dateTime } from "./codec";
 import { dayCompletenessReviewSchema } from "./coaching";
 import {
@@ -545,14 +545,9 @@ const logMealPreparation = z
 
 export const logMealInput = z
   .object({
-    idempotencyKey: z
-      .string()
-      .trim()
-      .min(1)
-      .max(200)
-      .describe(
-        "Stable key for this eating event; resend the same key with the same input to retry",
-      ),
+    idempotencyKey: operationReceiptKey.describe(
+      "Stable key for this eating event; resend the same key with the same input to retry",
+    ),
     date: diaryLogRecipeCommon.date,
     mealType: diaryLogRecipeCommon.mealType,
     targetMealId: diaryMoveInput.shape.targetMealId,

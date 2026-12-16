@@ -442,6 +442,7 @@ export function assembleMealNutrition(
     const amount = optionalAmountFromColumns(e);
     const common = {
       id: e.id,
+      revision: e.updatedAt?.toISOString(),
       evidence: publicEvidence(e.evidence),
       meal,
       amount,

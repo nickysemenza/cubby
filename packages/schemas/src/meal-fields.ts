@@ -82,9 +82,10 @@ const mealEntryEvidenceFields = {
     .string()
     .trim()
     .min(1)
-    .max(200)
     .optional()
-    .describe("Food name as originally entered"),
+    .describe(
+      "Food name as originally entered, including full USDA descriptions",
+    ),
   serving: mealFoodAmount
     .optional()
     .describe("Serving as originally entered, such as 1 bowl"),

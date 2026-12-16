@@ -675,6 +675,26 @@ function FastLogSheetContent({
                       (eaterId) => {
                         return items.map(
                           ({ draft, amount }): DiaryFoodDraft => {
+                            const nextAmount =
+                              amount ??
+                              (draft.sourceKind === "manual"
+                                ? null
+                                : draft.amount);
+                            const evidence = draft.evidence;
+                            const repeated =
+                              evidence &&
+                              (draft.amount?.value !== nextAmount?.value ||
+                                draft.amount?.unit !== nextAmount?.unit)
+                                ? evidence.name ||
+                                  evidence.estimate ||
+                                  evidence.fdcId
+                                  ? {
+                                      name: evidence.name,
+                                      estimate: evidence.estimate,
+                                      fdcId: evidence.fdcId,
+                                    }
+                                  : undefined
+                                : evidence;
                             if (draft.sourceKind === "manual") {
                               const scale =
                                 amount &&
@@ -684,6 +704,7 @@ function FastLogSheetContent({
                                   : 1;
                               return {
                                 ...draft,
+                                evidence: repeated,
                                 amount,
                                 ledgerPartyId: eaterId,
                                 nutrients: scaleManualNutrients(
@@ -694,6 +715,7 @@ function FastLogSheetContent({
                             }
                             return {
                               ...draft,
+                              evidence: repeated,
                               ledgerPartyId: eaterId,
                               amount: amount ?? draft.amount,
                             };

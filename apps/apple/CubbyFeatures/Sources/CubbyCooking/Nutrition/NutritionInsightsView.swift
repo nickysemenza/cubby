@@ -111,6 +111,9 @@ struct NutritionInsightsView: View {
                 }
             } else {
                 SheetCard { trendCard(insights) }
+                if insights.loadedDays.contains(where: { !$0.nutrients.isEmpty }) {
+                    SheetCard { DiaryNutrientHistory(days: insights.loadedDays, onSelectDay: onSelectDay) }
+                }
                 SheetCard { WeeklyContributorsView(days: insights.loadedDays, onSelectDay: onSelectDay) }
                 SheetCard {
                     DiaryCompletenessSection(

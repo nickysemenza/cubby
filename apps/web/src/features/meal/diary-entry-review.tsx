@@ -33,17 +33,18 @@ import { formatCalendarDay } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
 import { formatEstimate } from "~/lib/nutrition-format";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
+import { NumberInput } from "~/ui/forms/number-input";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Input } from "~/ui/primitives/input";
 import { Overlay } from "~/ui/surfaces/overlay";
 
-import type { DiaryEater, DirectFood } from "./diary-meal-entry";
 import {
   EntryChangePreview,
   OriginalEntryEvidence,
   reviewNutrient,
 } from "./diary-entry-review-preview";
+import type { DiaryEater, DirectFood } from "./diary-meal-entry";
 import { formatFoodAmount } from "./food-amount-editor";
 
 export type DiaryEntryReviewRequest =
@@ -59,7 +60,14 @@ type RangeRow = IntakeRangeOut["items"][number];
 type ReviewRow = Omit<
   Pick<
     RangeRow,
-    "date" | "mealId" | "mealType" | "name" | "amount" | "evidence" | "intakeState" | "sourceKind"
+    | "date"
+    | "mealId"
+    | "mealType"
+    | "name"
+    | "amount"
+    | "evidence"
+    | "intakeState"
+    | "sourceKind"
   >,
   "sourceKind"
 > & {
@@ -98,7 +106,7 @@ function matchingFood(row: RangeRow, food: DirectFood): boolean {
 function ReviewRowDetails({ row }: { row: ReviewRow }) {
   return (
     <div className="min-w-0 space-y-1">
-      <p className="m-0 break-words text-sm font-medium">{row.name}</p>
+      <p className="m-0 text-sm font-medium break-words">{row.name}</p>
       <p className="m-0 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs text-muted-foreground">
         <span>{formatCalendarDay(row.date, "dateShort")}</span>
         <EntityRefLink
@@ -118,67 +126,14 @@ function ReviewRowDetails({ row }: { row: ReviewRow }) {
   );
 }
 
-export function DiaryEntryReview({
-  request,
-  onClose,
-}: {
-  request: DiaryEntryReviewRequest;
-  onClose: () => void;
-}) {
-  const { kind, food, eater } = request;
-  const relink = kind === "relink";
-  const date = food.meal.date;
-  const client = useQueryClient();
-  const [showHistory, setShowHistory] = useState(false);
-  const [targetKind, setTargetKind] = useState<"product" | "ingredient">(
-    "product",
-  );
-  const [product, setProduct] =
-    useState<ComboboxItem<ProductShortcode> | null>(null);
-  const [ingredient, setIngredient] =
-    useState<ComboboxItem<IngredientShortcode> | null>(null);
-  const [selected, setSelected] = useState<ReviewRow[]>([]);
-  const [amounts, setAmounts] = useState<
-    Partial<Record<MealFoodEntryId, AmountDraft>>
-  >({});
-  const [review, setReview] = useState<Review>();
-  const [approvedFingerprint, setApprovedFingerprint] = useState<string>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  const applyChange = useMutation(
-    meal.applyEntryChange.mutationOptions({ retry: false }),
-  );
-  const range = {
-    partyId: eater.id,
-    from: relink ? shiftPlainDate(date, -45) : date,
-    to: relink ? shiftPlainDate(date, 45) : date,
-    sourceKinds: relink ? ["manual" as const] : [...DIRECT_SOURCES],
-    nutrition: "kcal" as const,
-    limit: 50,
-  };
-  const history = useInfiniteQuery({
-    ...meal.intakeRange.infiniteQueryOptions(range, {
-      pageParamSchema: pageCursor,
-      initialPageParam: null,
-      getNextPageParam: (page) => page.nextCursor ?? undefined,
-      page: (input, cursor) => ({ ...input, cursor: cursor ?? undefined }),
-    }),
-    enabled: !relink || showHistory,
-  });
-  const anchor: ReviewRow = {
-    id: food.id,
-    date,
-    mealId: food.meal.id,
-    mealType: fieldValueOf(food.meal.fields.mealType) ?? null,
-    name: food.name,
-    amount: food.amount,
-    evidence: food.evidence ?? null,
-    sourceKind: food.sourceKind,
-    intakeState: food.intakeState,
-    calories: formatEstimate(food.totals.nutrition.kcal, "kcal"),
-  };
+function matchingRows(
+  pages: IntakeRangeOut[],
+  anchor: ReviewRow,
+  food: DirectFood,
+  selected: ReviewRow[],
+) {
   const matches = new Map<MealFoodEntryId, ReviewRow>();
-  for (const page of history.data?.pages ?? []) {
+  for (const page of pages) {
     for (const row of page.items) {
       if (
         row.entry.entryKind !== "food" ||
@@ -201,11 +156,13 @@ export function DiaryEntryReview({
   for (const row of selected) {
     if (!matches.has(row.id)) matches.set(row.id, row);
   }
-  const target: Extract<MealEntryChange, { kind: "relink" }>["target"] | null =
-    targetKind === "product"
-      ? product && { kind: "product", productId: product.id }
-      : ingredient && { kind: "ingredient", ingredientId: ingredient.id };
-  const affected = [anchor, ...selected];
+  return matches;
+}
+function verifiedAmounts(
+  relink: boolean,
+  affected: ReviewRow[],
+  amounts: Partial<Record<MealFoodEntryId, AmountDraft>>,
+) {
   const parsedAmounts = new Map<MealFoodEntryId, MealFoodAmount>();
   let invalidAmount = false;
   if (relink) {
@@ -220,12 +177,96 @@ export function DiaryEntryReview({
       else invalidAmount = true;
     }
   }
+  return { parsedAmounts, invalidAmount };
+}
+
+function reviewRange(eater: DiaryEater, date: string, relink: boolean) {
+  return {
+    partyId: eater.id,
+    from: relink ? shiftPlainDate(date, -45) : date,
+    to: relink ? shiftPlainDate(date, 45) : date,
+    sourceKinds: relink ? ["manual" as const] : [...DIRECT_SOURCES],
+    nutrition: "kcal" as const,
+    limit: 50,
+  };
+}
+
+export function DiaryEntryReview({
+  request,
+  onClose,
+}: {
+  request: DiaryEntryReviewRequest;
+  onClose: () => void;
+}) {
+  const { kind, food, eater } = request;
+  const relink = kind === "relink";
+  const date = food.meal.date;
+  const client = useQueryClient();
+  const [showHistory, setShowHistory] = useState(false);
+  const [targetKind, setTargetKind] = useState<"product" | "ingredient">(
+    "product",
+  );
+  const [product, setProduct] = useState<ComboboxItem<ProductShortcode> | null>(
+    null,
+  );
+  const [ingredient, setIngredient] =
+    useState<ComboboxItem<IngredientShortcode> | null>(null);
+  const [selected, setSelected] = useState<ReviewRow[]>([]);
+  const [amounts, setAmounts] = useState<
+    Partial<Record<MealFoodEntryId, AmountDraft>>
+  >({});
+  const [review, setReview] = useState<Review>();
+  const [approvedFingerprint, setApprovedFingerprint] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const applyChange = useMutation(
+    meal.applyEntryChange.mutationOptions({ retry: false }),
+  );
+  const range = reviewRange(eater, date, relink);
+  const history = useInfiniteQuery({
+    ...meal.intakeRange.infiniteQueryOptions(range, {
+      pageParamSchema: pageCursor,
+      initialPageParam: null,
+      getNextPageParam: (page) => page.nextCursor ?? undefined,
+      page: (input, cursor) => ({ ...input, cursor: cursor ?? undefined }),
+    }),
+    enabled: !relink || showHistory,
+  });
+  const anchor: ReviewRow = {
+    id: food.id,
+    date,
+    mealId: food.meal.id,
+    mealType: fieldValueOf(food.meal.fields.mealType) ?? null,
+    name: food.name,
+    amount: food.amount,
+    evidence: food.evidence ?? null,
+    sourceKind: food.sourceKind,
+    intakeState: food.intakeState,
+    calories: formatEstimate(food.totals.nutrition.kcal, "kcal"),
+  };
+  const matches = matchingRows(
+    history.data?.pages ?? [],
+    anchor,
+    food,
+    selected,
+  );
+  const target: Extract<MealEntryChange, { kind: "relink" }>["target"] | null =
+    targetKind === "product"
+      ? product && { kind: "product", productId: product.id }
+      : ingredient && { kind: "ingredient", ingredientId: ingredient.id };
+  const affected = [anchor, ...selected];
+  const { parsedAmounts, invalidAmount } = verifiedAmounts(
+    relink,
+    affected,
+    amounts,
+  );
   const selectionLimit = relink ? 49 : 20;
 
   function toggleRow(row: ReviewRow, checked: boolean) {
     if (checked) {
       setSelected((current) =>
-        current.length < selectionLimit && !current.some(({ id }) => id === row.id)
+        current.length < selectionLimit &&
+        !current.some(({ id }) => id === row.id)
           ? [...current, row]
           : current,
       );
@@ -327,44 +368,55 @@ export function DiaryEntryReview({
       const days = [...new Set(result.impact.map((impact) => impact.date))];
       for (let start = 0; start < days.length; start += READBACK_BATCH_SIZE) {
         const batch = days.slice(start, start + READBACK_BATCH_SIZE);
-        await Promise.all(batch.map(async (changedDate) => {
-          const input = { date: changedDate };
-          const day = await meal.getNutrition.call(input, {
-            consistency: "strong",
-          });
-          const foods =
-            day.people.find((person) => person.eater.id === eater.id)?.foods ?? [];
-          for (const row of result.rows) {
-            const entry = row.entry;
-            if (row.date !== changedDate || entry.entryKind !== "food") continue;
-            const current = foods.find(
-              (item) => item.sourceKind !== "recipe" && item.id === entry.id,
-            );
-            let confirmed = row.action === "remove"
-              ? current == null
-              : current?.meal.id === entry.mealId;
-            if (change.kind === "relink") {
-              const target = change.target;
-              const linked = target.kind === "product"
-                ? current?.sourceKind === "product" && current.productId === target.productId
-                : current?.sourceKind === "ingredient" && current.ingredientId === target.ingredientId;
-              confirmed =
-                confirmed &&
-                linked &&
-                current?.amount?.value === row.after?.amount?.value &&
-                current?.amount?.unit === row.after?.amount?.unit;
+        await Promise.all(
+          batch.map(async (changedDate) => {
+            const input = { date: changedDate };
+            const day = await meal.getNutrition.call(input, {
+              consistency: "strong",
+            });
+            const foods =
+              day.people.find((person) => person.eater.id === eater.id)
+                ?.foods ?? [];
+            for (const row of result.rows) {
+              const entry = row.entry;
+              if (row.date !== changedDate || entry.entryKind !== "food")
+                continue;
+              const current = foods.find(
+                (item) => item.sourceKind !== "recipe" && item.id === entry.id,
+              );
+              let confirmed =
+                row.action === "remove"
+                  ? current == null
+                  : current?.meal.id === entry.mealId;
+              if (change.kind === "relink") {
+                const target = change.target;
+                const linked =
+                  target.kind === "product"
+                    ? current?.sourceKind === "product" &&
+                      current.productId === target.productId
+                    : current?.sourceKind === "ingredient" &&
+                      current.ingredientId === target.ingredientId;
+                confirmed =
+                  confirmed &&
+                  linked &&
+                  current?.amount?.value === row.after?.amount?.value &&
+                  current?.amount?.unit === row.after?.amount?.unit;
+              }
+              if (!confirmed)
+                throw new Error(
+                  "Diary entries did not match the saved review.",
+                );
             }
-            if (!confirmed)
-              throw new Error("Diary entries did not match the saved review.");
-          }
-          client.setQueryData(meal.getNutrition.queryKey(input), day);
-        }));
+            client.setQueryData(meal.getNutrition.queryKey(input), day);
+          }),
+        );
       }
       toast.success(relink ? "Diary entries linked" : "Duplicates removed");
-    } catch {
+    } catch (error) {
       // The write was acknowledged. A failed read-back must not offer to apply it again.
       toast.warning(
         "Changes saved, but the Diary could not be verified. Reload to check the entries.",
+        { description: getErrorMessage(error) },
       );
     } finally {
       setBusy(false);
@@ -386,7 +438,9 @@ export function DiaryEntryReview({
       primary={
         review
           ? {
-              label: relink ? "Link reviewed entries" : "Remove reviewed duplicates",
+              label: relink
+                ? "Link reviewed entries"
+                : "Remove reviewed duplicates",
               pending: busy,
               disabled:
                 !review.result.canApply ||
@@ -398,7 +452,9 @@ export function DiaryEntryReview({
               label: "Preview changes",
               pendingLabel: "Preparing preview…",
               pending: busy,
-              disabled: relink ? !target || invalidAmount : selected.length === 0,
+              disabled: relink
+                ? !target || invalidAmount
+                : selected.length === 0,
               onClick: preview,
             }
       }
@@ -430,12 +486,18 @@ export function DiaryEntryReview({
           ) : null}
           <EntryChangePreview result={review.result} />
           {review.result.canApply ? (
-            <label className="flex min-h-11 items-center gap-2 text-sm">
+            <label
+              htmlFor="approve-diary-preview"
+              className="flex min-h-11 items-center gap-2 text-sm"
+            >
               <Checkbox
+                id="approve-diary-preview"
                 checked={approvedFingerprint === review.result.fingerprint}
                 disabled={busy}
                 onCheckedChange={(checked) =>
-                  setApprovedFingerprint(checked ? review.result.fingerprint : undefined)
+                  setApprovedFingerprint(
+                    checked ? review.result.fingerprint : undefined,
+                  )
                 }
               />
               I approve the changes shown in this preview.
@@ -456,8 +518,13 @@ export function DiaryEntryReview({
         </div>
       ) : (
         <fieldset disabled={busy} className="min-w-0 space-y-4">
-          <section aria-label={relink ? "Opened entry" : "Entry to keep"} className="space-y-1">
-            <h3 className="m-0 text-xs font-semibold">{relink ? "Opened entry" : "Entry to keep"}</h3>
+          <section
+            aria-label={relink ? "Opened entry" : "Entry to keep"}
+            className="space-y-1"
+          >
+            <h3 className="m-0 text-xs font-semibold">
+              {relink ? "Opened entry" : "Entry to keep"}
+            </h3>
             <ReviewRowDetails row={anchor} />
           </section>
           {relink ? (
@@ -512,7 +579,12 @@ export function DiaryEntryReview({
               {relink ? "Matching history" : "Possible duplicates to remove"}
             </h3>
             {relink && !showHistory ? (
-              <Button type="button" size="sm" variant="outline" onClick={() => setShowHistory(true)}>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setShowHistory(true)}
+              >
                 Find matching entries
               </Button>
             ) : (
@@ -524,30 +596,51 @@ export function DiaryEntryReview({
                 </p>
                 {history.isError ? (
                   <div className="space-y-1">
-                    <p role="alert" className="m-0 text-sm text-destructive">Couldn’t load matching entries.</p>
-                    <Button type="button" size="sm" variant="outline" onClick={() => void history.refetch()}>
+                    <p role="alert" className="m-0 text-sm text-destructive">
+                      Couldn’t load matching entries.
+                    </p>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void history.refetch()}
+                    >
                       Retry
                     </Button>
                   </div>
                 ) : null}
-                {history.isPending ? <output className="text-xs text-muted-foreground">Looking for matches…</output> : null}
+                {history.isPending ? (
+                  <output className="text-xs text-muted-foreground">
+                    Looking for matches…
+                  </output>
+                ) : null}
                 {history.isSuccess && matches.size === 0 ? (
                   <p className="m-0 text-xs text-muted-foreground">
-                    {history.hasNextPage ? "No matches in the pages loaded so far." : "No matching entries found."}
+                    {history.hasNextPage
+                      ? "No matches in the pages loaded so far."
+                      : "No matching entries found."}
                   </p>
                 ) : null}
                 {matches.size > 0 ? (
                   <ul className="m-0 list-none divide-y divide-border p-0">
                     {[...matches.values()].map((row) => {
                       const checked = selected.some(({ id }) => id === row.id);
-                      const slot = row.mealType ? MEAL_TYPE_LABELS[row.mealType] : "Meal";
+                      const slot = row.mealType
+                        ? MEAL_TYPE_LABELS[row.mealType]
+                        : "Meal";
                       return (
-                        <li key={row.id} className="flex items-start gap-3 py-2">
+                        <li
+                          key={row.id}
+                          className="flex items-start gap-3 py-2"
+                        >
                           <Checkbox
                             className="mt-0.5"
                             aria-label={`${relink ? "Link" : "Remove"} ${row.name}, ${formatCalendarDay(row.date, "dateShort")}, ${slot}, ${row.amount ? formatFoodAmount(row.amount) : "amount missing"}, ${row.calories}`}
                             checked={checked}
-                            disabled={busy || (!checked && selected.length >= selectionLimit)}
+                            disabled={
+                              busy ||
+                              (!checked && selected.length >= selectionLimit)
+                            }
                             onCheckedChange={(next) => toggleRow(row, next)}
                           />
                           <ReviewRowDetails row={row} />
@@ -557,7 +650,9 @@ export function DiaryEntryReview({
                   </ul>
                 ) : null}
                 {selected.length >= selectionLimit ? (
-                  <p className="m-0 text-xs text-muted-foreground">Selection limit reached for this review.</p>
+                  <p className="m-0 text-xs text-muted-foreground">
+                    Selection limit reached for this review.
+                  </p>
                 ) : null}
                 {history.hasNextPage ? (
                   <Button
@@ -567,7 +662,9 @@ export function DiaryEntryReview({
                     disabled={busy || history.isFetching}
                     onClick={() => void history.fetchNextPage()}
                   >
-                    {history.isFetchingNextPage ? "Looking for matches…" : "Look for more matches"}
+                    {history.isFetchingNextPage
+                      ? "Looking for matches…"
+                      : "Look for more matches"}
                   </Button>
                 ) : null}
               </>
@@ -577,39 +674,70 @@ export function DiaryEntryReview({
             <section className="space-y-2 border-t border-border pt-3">
               <h3 className="m-0 text-sm font-semibold">Amounts to link</h3>
               <p className="m-0 text-xs text-muted-foreground">
-                Keep each recorded amount or enter a quantity and unit you can verify for the catalog food.
+                Keep each recorded amount or enter a quantity and unit you can
+                verify for the catalog food.
               </p>
               <ul className="m-0 list-none divide-y divide-border p-0">
                 {affected.map((row) => {
                   const draft = amounts[row.id];
-                  const label = row.amount ? formatFoodAmount(row.amount) : "Amount missing";
+                  const label = row.amount
+                    ? formatFoodAmount(row.amount)
+                    : "Amount missing";
                   const edit = (next: AmountDraft | undefined) =>
                     setAmounts((current) => ({ ...current, [row.id]: next }));
                   return (
                     <li key={row.id} className="space-y-2 py-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="m-0 text-xs">{formatCalendarDay(row.date, "dateShort")} · {label}</p>
-                        <Button type="button" size="xs" variant="outline" onClick={() =>
-                          edit(draft ? undefined : { quantity: "", unit: "" })
-                        }>
-                          {draft ? "Use recorded amount" : "Enter verified amount"}
+                        <p className="m-0 text-xs">
+                          {formatCalendarDay(row.date, "dateShort")} · {label}
+                        </p>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          onClick={() =>
+                            edit(draft ? undefined : { quantity: "", unit: "" })
+                          }
+                        >
+                          {draft
+                            ? "Use recorded amount"
+                            : "Enter verified amount"}
                         </Button>
                       </div>
                       {draft ? (
                         <div className="grid grid-cols-2 gap-2">
-                          <label className="space-y-1 text-xs">
+                          <label
+                            htmlFor={`quantity-${row.id}`}
+                            className="space-y-1 text-xs"
+                          >
                             <span>Quantity</span>
-                            <Input
-                              type="number"
+                            <NumberInput
+                              id={`quantity-${row.id}`}
                               step="any"
                               inputMode="decimal"
-                              value={draft.quantity}
-                              onChange={(event) => edit({ ...draft, quantity: event.target.value })}
+                              value={
+                                draft.quantity ? Number(draft.quantity) : null
+                              }
+                              onValueChange={(value) =>
+                                edit({
+                                  ...draft,
+                                  quantity: value?.toString() ?? "",
+                                })
+                              }
                             />
                           </label>
-                          <label className="space-y-1 text-xs">
+                          <label
+                            htmlFor={`unit-${row.id}`}
+                            className="space-y-1 text-xs"
+                          >
                             <span>Unit</span>
-                            <Input value={draft.unit} onChange={(event) => edit({ ...draft, unit: event.target.value })} />
+                            <Input
+                              id={`unit-${row.id}`}
+                              value={draft.unit}
+                              onChange={(event) =>
+                                edit({ ...draft, unit: event.target.value })
+                              }
+                            />
                           </label>
                         </div>
                       ) : null}
@@ -618,7 +746,10 @@ export function DiaryEntryReview({
                 })}
               </ul>
               {invalidAmount ? (
-                <p className="m-0 text-xs text-destructive">Enter a positive quantity and a unit for each replacement amount.</p>
+                <p className="m-0 text-xs text-destructive">
+                  Enter a positive quantity and a unit for each replacement
+                  amount.
+                </p>
               ) : null}
             </section>
           ) : null}

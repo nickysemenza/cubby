@@ -1,3 +1,4 @@
+import { operationReceiptKey } from "@cubby/schemas/base-entity";
 import { retryWithBackoff } from "@cubby/shared/retry";
 import { createLogger, setLogContext } from "@cubby/worker-tracing";
 import * as Sentry from "@sentry/tanstackstart-react";
@@ -645,13 +646,7 @@ const operationEntityInputSchema = z.object({ entity: z.string() });
 // MCP hosts cannot always set a per-call header. Only opt in domains where
 // this parsed field names a session receipt. Images use attachment-local keys.
 const receiptInput = z.object({
-  idempotencyKey: z
-    .string()
-    .regex(/^[ -~]+$/u)
-    .trim()
-    .min(1)
-    .max(200)
-    .optional(),
+  idempotencyKey: operationReceiptKey.optional(),
 });
 const reportSlotInputSchema = z.object({ slot: z.string() });
 const reportSlotsInputSchema = z.object({ slots: z.array(z.string()) });

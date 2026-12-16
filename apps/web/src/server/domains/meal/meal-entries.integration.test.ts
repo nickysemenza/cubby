@@ -162,6 +162,20 @@ describe("diary entries over MCP", () => {
       await ok("nutrition_read", "preview_entry_change", { change }),
     );
 
+  it("refuses a manual edit after another writer changed the entry", async () => {
+    const world = await setup();
+    const entry = manual(world.first.code);
+    const { foods, mealId } = await log({ foods: [entry] });
+    const id = foods[0]!.id;
+    const expectedRevision = (await stored(id)).updatedAt.toISOString();
+    const edit = { ...entry, id, mealId, expectedRevision };
+    await ok("nutrition", "save_food", { ...edit, name: "Corrected bar" });
+    expect(await refused("nutrition", "save_food", edit)).toContain(
+      "RECORD_WORK_STALE",
+    );
+    expect((await stored(id)).name).toBe("Corrected bar");
+  });
+
   it("logs foods and portions on one meal and returns their ids everywhere", async () => {
     const world = await setup();
     const logged = await log({

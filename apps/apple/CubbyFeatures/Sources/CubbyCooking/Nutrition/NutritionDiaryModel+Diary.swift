@@ -79,7 +79,8 @@ extension NutritionDiaryModel {
             date: day.date.rawValue, status: status, entries: day.entries, eaten: day.eaten,
             planned: day.planned, skipped: day.skipped, actual: actual, projected: projected,
             review: day.review?.completeness, reviewNote: day.review?.note,
-            target: day.targets.map(NutritionBudgetTarget.init), contributors: day.contributors)
+            target: day.targets.map(NutritionBudgetTarget.init), contributors: day.contributors,
+            nutrients: day.nutrients ?? [])
     }
 
     // MARK: - Day review
