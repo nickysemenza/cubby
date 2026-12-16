@@ -201,6 +201,7 @@ export const loadInventoryValuationFacts = async (
       shortcode: product.shortcode,
       price: product.price,
       fdc_id: product.fdc_id,
+      labelNutrition: product.labelNutrition,
     })
     .from(product)
     .where(and(inArray(product.id, ids), notDeleted(product)));
@@ -230,7 +231,7 @@ export const loadInventoryValuationFacts = async (
         id: parseShortcodeFor("product", good.shortcode),
         unitMappings: mappings[good.id] ?? [],
         food: good.food,
-        labelNutrition: null,
+        labelNutrition: good.labelNutrition,
       },
       paidByProduct[good.id] ?? [],
       good.price,

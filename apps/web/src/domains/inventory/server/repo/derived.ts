@@ -26,7 +26,7 @@ import {
 } from "./ownership";
 import { loadInventoryValuationFacts } from "./valuation";
 
-export const inventoryValuationCompute =
+const inventoryValuationCompute =
   (usdaClient?: UsdaFoodBatchPort): DerivedCompute =>
   async (db, ids) => {
     const rows = await unwrapDb(db)
@@ -169,7 +169,7 @@ export const productOwnershipCompute: DerivedCompute = async (db, ids) => {
   );
 };
 
-export const inventoryDerivedComputes = {
+export const inventoryDerivedComputes = (usdaClient: UsdaFoodBatchPort) => ({
   "inventory.ownership": inventoryOwnershipCompute,
-  "inventory.valuation": inventoryValuationCompute(),
-};
+  "inventory.valuation": inventoryValuationCompute(usdaClient),
+});

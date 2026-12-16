@@ -204,9 +204,23 @@ describe("derived write capture", () => {
     const product = await insertFieldsFixture(ctx.db, "product", {
       name: "Synthetic widget",
     });
-    await unwrapDb(ctx.db).execute(
-      sql`UPDATE "Product" SET price = 1000 WHERE id = ${product.id}::uuid`,
-    );
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic supplier",
+    });
+    const purchase = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: vendor.id,
+    });
+    await createPurchaseEventRecord(ctx.db, "expense", {
+      name: "Synthetic widget purchase",
+      productId: product.id,
+      productQuantity: 5,
+      cost: 5000n,
+      lineKind: "principal",
+      costType: "materials",
+      trade: "planning",
+      date: "2025-01-01",
+      purchaseId: purchase.id,
+    });
     const inv = await createInventoryFixture(
       ctx.db,
       {

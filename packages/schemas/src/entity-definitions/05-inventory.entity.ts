@@ -684,7 +684,33 @@ export const { definition, readSchemas } = defineEntityModel(
                   "productId",
                   "amountValue",
                   "amountUnit",
+                  "sourceExpenseId",
+                  "sourcePurchaseId",
                   "deletedAt",
+                ],
+              },
+              {
+                table: "Product",
+                match: { id: "productId" },
+                columns: ["fdc_id", "labelNutrition"],
+              },
+              {
+                table: "EntityExternalId",
+                match: { entityId: "productId" },
+                where: { entityKind: "product" },
+              },
+              {
+                table: "Expense",
+                match: { productId: "productId" },
+                columns: ["purchaseId"],
+              },
+              {
+                table: "Purchase",
+                match: { id: "id" },
+                columns: ["lifecycleDisposition", "deletedAt"],
+                path: [
+                  { table: "Expense", from: "purchaseId", to: "productId" },
+                  { table: "InventoryEntry", from: "productId", to: "id" },
                 ],
               },
               {

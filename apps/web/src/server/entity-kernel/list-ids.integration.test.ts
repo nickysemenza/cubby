@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { createExpense } from "~/domains/expense/server/repo/crud";
 import { findOrCreateIngredient } from "~/domains/ingredient/server/repo/crud";
 import { getDb } from "~/server/db/helpers/core";
 import { location, ingredient } from "~/server/db/schema";
@@ -12,6 +13,7 @@ import {
   createInventoryFixture,
   createLocationFixture,
   makeLocationInput,
+  makeExpenseInput,
   createProductFixture,
   createProductIdentityFixture,
   makeProductInput,
@@ -101,6 +103,17 @@ describe("kernel list restricted to ids", () => {
     const item = await createProductIdentityFixture(
       ctx.db,
       makeProductInput({ name: "Ids stock", price: 10 }),
+      ctx.actor,
+    );
+    await createExpense(
+      ctx.db,
+      makeExpenseInput({
+        productId: item.id,
+        cost: 1020,
+        productQuantity: 102,
+        date: "2025-01-02",
+        future: false,
+      }),
       ctx.actor,
     );
     const entries = [];
