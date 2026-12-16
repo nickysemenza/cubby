@@ -18,6 +18,7 @@ struct SharedPortionAndLeftoversSheet: View {
     @State private var selectedPrepID: String?
     @State private var portionUnit = "g"
     @State private var portionTexts: [String: String] = [:]
+    @State private var storedPortionUnits: [String: String] = [:]
     @State private var yieldGramsText = ""
     @State private var sharedGramsText = "0"
     @State private var markBatchClosed = false
@@ -53,47 +54,77 @@ struct SharedPortionAndLeftoversSheet: View {
         return model.mealRows(in: targetSlot).first?.id ?? model.meals(in: targetSlot).first?.id
     }
 
-    private var otherGrams: Double? {
+    private var otherGrams: MeasuredBounds? {
         guard let details, details.mealRecipeId == selectedPrep?.id else { return nil }
-        var grams = 0.0
+        var grams = MeasuredBounds(0)
         for portion in details.portions where portion.intakeState != .skipped {
             if portion.targetMeal.id == targetMealID
                 && model.people.contains(where: { $0.id == portion.eater.id })
             {
                 continue
             }
-            guard let weight = portion.grams else { return nil }
-            grams += weight
+            guard case .complete(let weight) = portion.weight else { return nil }
+            grams = grams + MeasuredBounds(lower: weight.lower, upper: weight.upper)
         }
         return grams
     }
 
-    private var effectiveYieldGrams: Double? {
-        if let entered = Double(yieldGramsText.trimmingCharacters(in: .whitespaces)), entered > 0 {
-            return entered
+    private var exactOtherGrams: Double? {
+        guard let otherGrams, otherGrams.isPoint else { return nil }
+        return otherGrams.lower
+    }
+
+    private var batchNutrition: BatchNutrition? {
+        guard let prep = selectedPrep else { return nil }
+        var nutrition =
+            details.flatMap { $0.mealRecipeId == prep.id ? $0.batchNutrition : nil } ?? prep.nutrition
+        if let entered = correctedYieldGrams ?? Int(yieldGramsText.trimmingCharacters(in: .whitespaces)),
+            entered > 0
+        {
+            nutrition.yieldGrams = MeasuredBounds(Double(entered))
         }
-        return selectedPrep?.effectiveYieldGrams
+        return nutrition
+    }
+
+    private var exactYieldGrams: Double? {
+        guard let yield = batchNutrition?.yieldGrams, yield.isPoint else { return nil }
+        return yield.lower
     }
 
     private var sharedGramsValue: Double {
         max(0, Double(sharedGramsText.trimmingCharacters(in: .whitespaces)) ?? 0)
     }
 
-    private var totalAssignedGramsHere: Double {
-        guard portionUnit == "g" else { return 0 }
-        return model.people.reduce(0) { sum, person in
-            sum + max(0, Double(portionTexts[person.id] ?? "") ?? 0)
+    private func portionValue(_ text: String) -> Double? {
+        guard let value = try? Double(text.trimmingCharacters(in: .whitespaces), format: .number),
+            value.isFinite, value >= 0
+        else { return nil }
+        return value
+    }
+
+    private func unit(for personID: String) -> String { storedPortionUnits[personID] ?? portionUnit }
+
+    private var totalAssignedGramsHere: Double? {
+        var grams = 0.0
+        for person in model.people {
+            let text = portionTexts[person.id]?.trimmingCharacters(in: .whitespaces) ?? ""
+            if text.isEmpty { continue }
+            guard let value = portionValue(text) else { return nil }
+            switch unit(for: person.id).lowercased() {
+            case "g", "gram", "grams": grams += value
+            case "oz": grams += value * 28.349523125
+            default: if value > 0 { return nil }
+            }
         }
+        return grams
     }
 
     private var liveBudgetImpacts: [BudgetImpactPreview] {
         guard let prep = selectedPrep else { return [] }
         var portions: [String: MacroRollup] = [:]
         for person in model.people {
-            guard let raw = Double(portionTexts[person.id]?.trimmingCharacters(in: .whitespaces) ?? ""),
-                raw > 0,
-                let macros = prep.macros(
-                    for: raw, unit: portionUnit, overrideYieldGrams: effectiveYieldGrams)
+            guard let raw = portionValue(portionTexts[person.id] ?? ""), raw > 0,
+                let macros = batchNutrition?.portion(raw, unit: unit(for: person.id))
             else { continue }
             portions[person.id] = macros
         }
@@ -144,8 +175,8 @@ struct SharedPortionAndLeftoversSheet: View {
                                 FoodEditImpactDisclosure(subject: .recipe(.init(recipeId: prep.recipeID)))
                             }
                         }
-                        batchDetailsSection(prep: prep)
-                        portionsEditorSection(prep: prep)
+                        batchDetailsSection
+                        portionsEditorSection
                         if !liveBudgetImpacts.isEmpty {
                             Section {
                                 BothBudgetsImpactCard(impacts: liveBudgetImpacts)
@@ -222,9 +253,11 @@ struct SharedPortionAndLeftoversSheet: View {
                             Image(.check).foregroundStyle(CubbyTokens.positive)
                         }
                     }
+                    .frame(minHeight: CubbyTokens.touchTarget)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
     }
@@ -232,11 +265,12 @@ struct SharedPortionAndLeftoversSheet: View {
     private func prepSubtitle(_ prep: RecipePreparationCandidate) -> String {
         var parts: [String] = []
         if let dateText = DatePresentation.format(day: prep.sourceMealDate, as: .weekdayMonthDay) {
-            parts.append(prep.sourceMealDate == model.day ? "Today" : dateText)
+            parts.append(dateText)
         }
+        if !prep.sourceMealName.isEmpty { parts.append(prep.sourceMealName) }
         parts.append("\(ValueFormat.number(prep.scale))×")
         if let yield = prep.effectiveYieldGrams {
-            parts.append("\(NutritionFormat.kcal(yield)) g yield")
+            parts.append("\(weightLabel(yield)) yield")
         }
         if prep.batch.calories.bounds != nil {
             parts.append("\(prep.batch.label(.calories)) batch")
@@ -246,6 +280,10 @@ struct SharedPortionAndLeftoversSheet: View {
 
     // MARK: - Provenance & actual remaining
 
+    private func weightLabel(_ bounds: MeasuredBounds) -> String {
+        MeasuredText.label(MeasuredAmount(bounds), style: .grams)
+    }
+
     private var physicalRemainingGrams: Double? {
         details?.sourceSummary?.physicalRemainingGrams.valueIfPresent ?? nil
     }
@@ -253,10 +291,11 @@ struct SharedPortionAndLeftoversSheet: View {
     /// Cooked yield implied by a weighed remainder: what has left the pot plus what is still in it.
     private var correctedYieldGrams: Int? {
         guard let weighed = Double(weighedRemainingText.trimmingCharacters(in: .whitespaces)), weighed >= 0,
-            let yield = effectiveYieldGrams, let remaining = physicalRemainingGrams
+            let yield = details?.batchNutrition.yieldGrams, yield.isPoint,
+            let remaining = physicalRemainingGrams
         else { return nil }
-        let taken = max(0, yield - remaining)
-        return Int((taken + weighed).rounded())
+        let taken = max(0, yield.lower - remaining)
+        return Int(exactly: (taken + weighed).rounded())
     }
 
     private func provenanceSection(_ details: GetMealPreparationsOutPreparationsItem) -> some View {
@@ -281,7 +320,7 @@ struct SharedPortionAndLeftoversSheet: View {
                 remainingFigures(summary)
             }
 
-            ForEach(Array(details.portions.enumerated()), id: \.offset) { _, portion in
+            ForEach(details.portions, id: \.portionIdentity) { portion in
                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(portion.eater.name)
@@ -302,7 +341,7 @@ struct SharedPortionAndLeftoversSheet: View {
                 .accessibilityElement(children: .combine)
             }
 
-            if physicalRemainingGrams != nil, effectiveYieldGrams != nil {
+            if physicalRemainingGrams != nil, details.batchNutrition.yieldGrams?.isPoint == true {
                 LabeledContent("Weighed what's left (g)") {
                     TextField("Optional", text: $weighedRemainingText)
                         .multilineTextAlignment(.trailing)
@@ -368,7 +407,7 @@ struct SharedPortionAndLeftoversSheet: View {
         }
     }
 
-    private func batchDetailsSection(prep: RecipePreparationCandidate) -> some View {
+    private var batchDetailsSection: some View {
         Section("Cooked yield & batch balance") {
             LabeledContent("Cooked yield (g)") {
                 TextField("e.g. 1200", text: $yieldGramsText)
@@ -386,29 +425,46 @@ struct SharedPortionAndLeftoversSheet: View {
                     #endif
                     .frame(maxWidth: 110)
             }
-            if let yield = effectiveYieldGrams, yield > 0, portionUnit == "g", let otherGrams {
-                let used = totalAssignedGramsHere + sharedGramsValue + otherGrams
-                let left = yield - used
+            if let yield = batchNutrition?.yieldGrams, !yield.isPoint {
+                Text("Estimated yield: \(weightLabel(yield))")
+                    .font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+            if let yield = batchNutrition?.yieldGrams, yield.lower > 0, let otherGrams,
+                let totalAssignedGramsHere
+            {
+                let used = otherGrams + MeasuredBounds(totalAssignedGramsHere + sharedGramsValue)
+                let left = MeasuredBounds(lower: yield.lower - used.upper, upper: yield.upper - used.lower)
                 VStack(alignment: .leading, spacing: 4) {
-                    ProgressMeter(fraction: min(max(used / yield, 0), 1), variant: .block)
-                    Text(
-                        left >= 0
-                            ? "\(NutritionFormat.kcal(left)) g left for future leftovers"
-                            : "\(NutritionFormat.kcal(abs(left))) g above recorded yield"
-                    )
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(left >= 0 ? CubbyTokens.graphiteSecondary : CubbyTokens.warningInk)
+                    if yield.isPoint, used.isPoint {
+                        ProgressMeter(fraction: min(max(used.lower / yield.lower, 0), 1), variant: .block)
+                    }
+                    Text(batchBalanceLabel(left))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(
+                            left.lower >= 0 ? CubbyTokens.graphiteSecondary : CubbyTokens.warningInk)
                 }
             }
             Toggle("Mark batch finished (hide from leftovers)", isOn: $markBatchClosed)
         }
     }
 
-    private func portionsEditorSection(prep: RecipePreparationCandidate) -> some View {
+    private func batchBalanceLabel(_ left: MeasuredBounds) -> String {
+        if left.lower >= 0 { return "\(weightLabel(left)) left for future leftovers" }
+        if left.upper <= 0 { return "\(weightLabel(left.scaled(by: -1))) above recorded yield" }
+        return
+            "Up to \(weightLabel(MeasuredBounds(left.upper))) left or \(weightLabel(MeasuredBounds(-left.lower))) over yield"
+    }
+
+    private var portionsEditorSection: some View {
         Section("Diners' portions") {
             ChoiceStrip(
                 "Portion unit",
-                selection: $portionUnit,
+                selection: Binding(
+                    get: { portionUnit },
+                    set: {
+                        portionUnit = $0
+                        storedPortionUnits = [:]
+                    }),
                 options: [("g", "Grams (g)"), ("serving", "Servings"), ("oz", "Ounces (oz)")]
             )
 
@@ -416,13 +472,13 @@ struct SharedPortionAndLeftoversSheet: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: CubbyTokens.Space.xs) {
                         CubbyButton("50 / 50 split", role: .quiet) {
-                            applySplit(firstShare: 0.5, prep: prep)
+                            applySplit(firstShare: 0.5)
                         }
                         CubbyButton("60 / 40 split", role: .quiet) {
-                            applySplit(firstShare: 0.6, prep: prep)
+                            applySplit(firstShare: 0.6)
                         }
                         CubbyButton("Fit both budgets", icon: .target, role: .quiet) {
-                            applyBudgetFittedSplit(prep: prep)
+                            applyBudgetFittedSplit()
                         }
                     }
                 }
@@ -449,22 +505,20 @@ struct SharedPortionAndLeftoversSheet: View {
                             .background(
                                 CubbyTokens.well,
                                 in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.well))
-                        Text(portionUnit)
+                        Text(unit(for: person.id))
                             .font(.caption)
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                             .frame(width: 48, alignment: .leading)
                     }
-                    if let val = Double(binding.wrappedValue.trimmingCharacters(in: .whitespaces)),
-                        val > 0,
-                        let macros = prep.macros(
-                            for: val, unit: portionUnit, overrideYieldGrams: effectiveYieldGrams)
+                    if let val = portionValue(binding.wrappedValue), val > 0,
+                        let macros = batchNutrition?.portion(val, unit: unit(for: person.id))
                     {
                         Text("\(macros.label(.calories)) · \(macros.macroLabel)")
                             .accessibilityLabel(macros.spokenSummary())
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                             .fixedSize(horizontal: false, vertical: true)
-                    } else if let val = Double(binding.wrappedValue), val > 0 {
+                    } else if let val = portionValue(binding.wrappedValue), val > 0 {
                         NutritionWarningLine(
                             message:
                                 "Calories are unavailable for this portion. You can still save the amount.")
@@ -490,6 +544,7 @@ struct SharedPortionAndLeftoversSheet: View {
 
         // Pre-populate any portions already served on today's diary for this preparation.
         var nextTexts: [String: String] = [:]
+        var nextUnits: [String: String] = [:]
         var detectedUnit: String?
         for person in model.people {
             if let existing = model.summary?.people
@@ -503,12 +558,14 @@ struct SharedPortionAndLeftoversSheet: View {
                 let amount = existing.amount
             {
                 nextTexts[person.id] = ValueFormat.number(amount.value)
+                nextUnits[person.id] = amount.unit
                 detectedUnit = detectedUnit ?? amount.unit
             } else {
                 nextTexts[person.id] = ""
             }
         }
         portionTexts = nextTexts
+        storedPortionUnits = nextUnits
         if let detectedUnit, ["g", "serving", "oz"].contains(detectedUnit) {
             portionUnit = detectedUnit
         } else if prep.effectiveYieldGrams != nil {
@@ -518,38 +575,43 @@ struct SharedPortionAndLeftoversSheet: View {
         }
     }
 
-    private func applySplit(firstShare: Double, prep: RecipePreparationCandidate) {
+    private func applySplit(firstShare: Double) {
         guard model.people.count >= 2 else { return }
-        guard let otherGrams else { errorMessage = "Check the weight of earlier portions first."; return }
+        guard let otherGrams = exactOtherGrams, let yield = exactYieldGrams, yield > 0 else {
+            errorMessage =
+                "Splitting the full remainder needs a single cooked weight and weight for earlier portions."
+            return
+        }
+        let grams = max(0, yield - sharedGramsValue - otherGrams)
         let totalAvailable: Double
-        if portionUnit == "g", let yield = effectiveYieldGrams {
-            totalAvailable = max(0, yield - sharedGramsValue - otherGrams)
-        } else if portionUnit == "oz", let yield = effectiveYieldGrams {
-            totalAvailable = max(0, yield - sharedGramsValue - otherGrams) / 28.349523125
+        if portionUnit == "g" {
+            totalAvailable = grams
+        } else if portionUnit == "oz" {
+            totalAvailable = grams / 28.349523125
         } else {
-            guard let servings = prep.recipeServings, let yield = effectiveYieldGrams, yield > 0 else {
-                errorMessage = "Enter a batch weight and servings before splitting."
+            guard let servings = batchNutrition?.servings, servings.isPoint else {
+                errorMessage = "Use grams or enter a single serving count before splitting."
                 return
             }
-            totalAvailable = servings * prep.scale * max(0, yield - sharedGramsValue - otherGrams) / yield
+            totalAvailable = servings.lower * grams / yield
         }
-        let firstVal = (totalAvailable * firstShare * 10).rounded() / 10
-        let secondVal = (totalAvailable * (1 - firstShare) * 10).rounded() / 10
+        storedPortionUnits = [:]
+        let firstVal = (totalAvailable * firstShare * 10).rounded(.down) / 10
+        let secondVal = (totalAvailable * (1 - firstShare) * 10).rounded(.down) / 10
         portionTexts[model.people[0].id] = ValueFormat.number(firstVal)
         portionTexts[model.people[1].id] = ValueFormat.number(secondVal)
     }
 
-    /// Proportions a shared recipe across two diners to fit each person's remaining daily calories.
-    /// Plans on the safe end of every range: the least each person may have left and the most the
-    /// batch may hold. It does not run on a total with calories missing.
-    private func applyBudgetFittedSplit(prep: RecipePreparationCandidate) {
+    /// Fits both portions using the least budget and yield and the highest earlier allocation.
+    private func applyBudgetFittedSplit() {
         guard model.people.count >= 2 else { return }
         let remaining = model.people.prefix(2).map {
             model.progress(for: $0).goalProgress(.calories)?.supportedRemaining
         }
         guard let first = remaining[0]?.lower, let second = remaining[1]?.lower,
-            let batchKcal = prep.batch.calories.bounds?.upper, batchKcal > 0,
-            !prep.batch.calories.isPartial, let otherGrams, let yield = effectiveYieldGrams, yield > 0
+            let nutrition = batchNutrition, let batchKcal = nutrition.totals.calories.bounds?.upper,
+            batchKcal > 0, !nutrition.totals.calories.isPartial, let otherGrams = otherGrams?.upper,
+            let yield = nutrition.yieldGrams?.lower, yield > 0
         else {
             errorMessage =
                 "Balancing needs both budgets, the batch weight, and complete calories for the batch and today's food."
@@ -565,11 +627,12 @@ struct SharedPortionAndLeftoversSheet: View {
             base = grams
         } else if portionUnit == "oz" {
             base = grams / 28.349523125
-        } else if let servings = prep.recipeServings {
-            base = servings * prep.scale * grams / yield
+        } else if let servings = nutrition.servings {
+            base = servings.lower * grams / yield
         } else {
             errorMessage = "Use grams or enter the recipe servings."; return
         }
+        storedPortionUnits = [:]
         portionTexts[model.people[0].id] = ValueFormat.number((base * ratio * 10).rounded(.down) / 10)
         portionTexts[model.people[1].id] = ValueFormat.number((base * (1 - ratio) * 10).rounded(.down) / 10)
     }
@@ -595,7 +658,7 @@ struct SharedPortionAndLeftoversSheet: View {
                 if hadExisting { portionUpdates.append((person.id, nil, nil)) }
                 continue
             }
-            guard let value = try? Double(text, format: .number), value.isFinite, value >= 0 else {
+            guard let value = portionValue(text) else {
                 errorMessage = "Enter a valid portion for " + person.name + "."
                 return
             }
@@ -605,7 +668,7 @@ struct SharedPortionAndLeftoversSheet: View {
             }
             // Editing an amount must preserve this person's logged, planned or skipped state.
             let markEaten: Bool? = confirmed ? true : (hadExisting ? nil : false)
-            portionUpdates.append((person.id, (value, portionUnit), markEaten))
+            portionUpdates.append((person.id, (value, unit(for: person.id)), markEaten))
         }
 
         let parsedYield = correctedYieldGrams ?? Int(yieldGramsText.trimmingCharacters(in: .whitespaces))

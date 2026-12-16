@@ -55,6 +55,37 @@ struct MeasuredAmountTests {
         #expect(batch.portion(1, unit: "cup") == nil)
     }
 
+    @Test func cookHistoryPreservesEachDinersRangeAndMissingNutrients() throws {
+        let meal = EntityRow(
+            id: "meal-example", title: "Example meal", subtitle: nil, imageURL: nil,
+            raw: [
+                "date": "2026-01-01",
+                "recipes": [
+                    [
+                        "id": "cook-example", "scale": 2,
+                        "recipe": [
+                            "id": "recipe-example", "name": "Test loaf", "servings": 2,
+                            "yield": [
+                                "unit": "g", "value": 300, "upperValue": 400,
+                                "servings": ["min": 2, "max": 3],
+                            ],
+                        ],
+                        "scaledTotals": ["macros": ["calories": ["status": "complete", "lower": 1_200]]],
+                    ]
+                ],
+            ])
+        let candidate = try #require(MealHistoryExtractor.recipePreparations(from: [meal]).first)
+        let nutrition = candidate.nutrition
+        #expect(nutrition.yieldGrams == MeasuredBounds(lower: 600, upper: 800))
+        #expect(nutrition.servings == MeasuredBounds(lower: 4, upper: 6))
+        let first = try #require(nutrition.portion(1, unit: "serving"))
+        let second = try #require(nutrition.portion(200, unit: "g"))
+        #expect(first.calories == range(200, 300))
+        #expect(second.calories == range(300, 400))
+        #expect(first.protein == .missing)
+        #expect(second.protein == .missing)
+    }
+
     // MARK: Goals
 
     @Test(arguments: [

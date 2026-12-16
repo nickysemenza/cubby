@@ -475,7 +475,7 @@ struct RecentFrequentFood: Identifiable, Hashable, Sendable {
         switch source {
         case .product: "Product"
         case .ingredient: "Ingredient"
-        case .manual: "Quick entry"
+        case .manual: fdcID == nil ? "Quick Add" : "USDA"
         }
     }
 
@@ -485,6 +485,32 @@ struct RecentFrequentFood: Identifiable, Hashable, Sendable {
         case .ingredient: .ingredient
         case .manual: .calories
         }
+    }
+}
+
+struct RecipeSuggestionFamily: Identifiable {
+    let id: String
+    let recipes: [DiaryRecipeSuggestion]
+
+    var title: String {
+        if let base = recipes.first(where: { $0.recipeId == id }) { return base.name }
+        return recipes.first.map { "\($0.name) and related recipes" } ?? "Related recipes"
+    }
+
+    static func group(_ suggestions: [DiaryRecipeSuggestion]) -> [Self] {
+        let byBase = Dictionary(grouping: suggestions) { $0.baseRecipeId ?? $0.recipeId }
+        var seen: Set<String> = []
+        return suggestions.compactMap { recipe in
+            let base = recipe.baseRecipeId ?? recipe.recipeId
+            guard seen.insert(base).inserted, let recipes = byBase[base] else { return nil }
+            return Self(id: base, recipes: recipes)
+        }
+    }
+}
+
+extension DiaryRecipeSuggestion {
+    var openCooks: [DiaryRecentPreparation] {
+        recentPreparations ?? [recentPreparation].compactMap { $0 }
     }
 }
 
@@ -499,7 +525,8 @@ struct RecipePreparationCandidate: Identifiable, Hashable, Sendable {
     let recipeID: String
     let recipeName: String
     let scale: Double
-    let recipeServings: Double?
+    let recipeServings: MeasuredBounds?
+    let recipeYieldGrams: MeasuredBounds?
     let actualYieldGrams: Int?
     let estimatedYieldGrams: Int?
     let sharedGrams: Int
@@ -507,21 +534,18 @@ struct RecipePreparationCandidate: Identifiable, Hashable, Sendable {
     /// Nutrition of the whole cooked batch.
     let batch: MacroRollup
 
-    /// Best known total cooked batch weight in grams.
-    var effectiveYieldGrams: Double? {
-        if let actual = actualYieldGrams, actual > 0 { return Double(actual) }
-        if let estimated = estimatedYieldGrams, estimated > 0 { return Double(estimated) }
-        return nil
+    /// Best known total cooked batch weight. Stored measurements already account for scale.
+    var effectiveYieldGrams: MeasuredBounds? {
+        if let actual = actualYieldGrams, actual > 0 { return MeasuredBounds(Double(actual)) }
+        if let estimated = estimatedYieldGrams, estimated > 0 { return MeasuredBounds(Double(estimated)) }
+        return recipeYieldGrams?.scaled(by: scale)
     }
 
-    /// The batch's nutrition for a portion in grams, servings or batches. Nil when the portion has no
-    /// known share of the batch; a nutrient the batch lacks stays missing.
-    func macros(for value: Double, unit: String, overrideYieldGrams: Double? = nil) -> MacroRollup? {
+    var nutrition: BatchNutrition {
         BatchNutrition(
             totals: batch,
-            yieldGrams: (overrideYieldGrams ?? effectiveYieldGrams).map { MeasuredBounds($0) },
-            servings: recipeServings.map { MeasuredBounds($0 * scale) }
-        ).portion(value, unit: unit)
+            yieldGrams: effectiveYieldGrams,
+            servings: recipeServings?.scaled(by: scale))
     }
 }
 
@@ -548,6 +572,33 @@ struct BatchNutrition: Hashable, Sendable {
         guard let yield, yield.lower > 0 else { return nil }
         return totals.scaled(by: value).divided(by: yield)
     }
+}
+
+extension GetMealPreparationsOutPreparationsItem {
+    var batchNutrition: BatchNutrition {
+        let yield: MeasuredBounds? =
+            if case .value1(let basis) = yieldBasis {
+                MeasuredBounds(lower: basis.lowerGrams, upper: basis.upperGrams)
+            } else {
+                nil
+            }
+        var batchTotals = MacroRollup()
+        batchTotals.add(totals: totals)
+        return BatchNutrition(
+            totals: batchTotals, yieldGrams: yield,
+            servings: recipeServings.map {
+                MeasuredBounds(lower: $0, upper: recipeServingsUpper).scaled(by: scale)
+            })
+    }
+}
+
+extension GetMealPreparationsOutPreparationsItemPortionsItem {
+    struct Identity: Hashable {
+        let mealID: String
+        let eaterID: String
+    }
+
+    var portionIdentity: Identity { .init(mealID: targetMeal.id, eaterID: eater.id) }
 }
 
 /// Extracts `RecentFrequentFood` and `RecipePreparationCandidate` records from `EntityCatalog[.meal]` rows.
@@ -661,7 +712,9 @@ enum MealHistoryExtractor {
                 if isClosed && !includeClosed { continue }
                 let recipeName = item["recipe"]?["name"]?.stringValue ?? recipeID
                 let scale = item["scale"]?.doubleValue ?? 1
-                let servings = item["recipe"]?["servings"]?.doubleValue
+                let recipe = item["recipe"]
+                let servings = RecipeSummaryModel.servings(in: recipe)
+                let yield = RecipeSummaryModel.yieldGrams(in: recipe)
                 let actualYield = item["actualYieldGrams"]?.doubleValue.map { Int($0.rounded()) }
                 let estimatedYield = item["estimatedYieldGrams"]?.doubleValue.map { Int($0.rounded()) }
                 let sharedGrams = item["sharedGrams"]?.doubleValue.map { Int($0.rounded()) } ?? 0
@@ -670,7 +723,7 @@ enum MealHistoryExtractor {
                         mealRecipeID: mealRecipeID, sourceMealID: row.id,
                         sourceMealDate: mealDate, sourceMealName: mealName,
                         recipeID: recipeID, recipeName: recipeName, scale: scale,
-                        recipeServings: servings, actualYieldGrams: actualYield,
+                        recipeServings: servings, recipeYieldGrams: yield, actualYieldGrams: actualYield,
                         estimatedYieldGrams: estimatedYield, sharedGrams: sharedGrams,
                         isClosed: isClosed, batch: MacroRollup(json: item["scaledTotals"])))
             }

@@ -630,11 +630,15 @@ struct QuickLogFoodSheet: View {
                                         Text(item.name)
                                             .font(.subheadline.weight(.medium))
                                             .foregroundStyle(CubbyTokens.foreground)
-                                        Text(
-                                            "\(item.amountLabel) · logged \(item.count)×"
-                                        )
-                                        .font(.caption)
-                                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                        let amount =
+                                            if case .manual = item.source {
+                                                "\(item.sourceLabel) · \(item.amountLabel)"
+                                            } else {
+                                                item.amountLabel
+                                            }
+                                        Text("\(amount) · logged \(item.count)×")
+                                            .font(.caption)
+                                            .foregroundStyle(CubbyTokens.graphiteSecondary)
                                     }
                                     Spacer()
                                 }
@@ -826,14 +830,18 @@ struct QuickLogFoodSheet: View {
         if suggestionsMatchSelection {
             if !model.suggestionRecipes.isEmpty {
                 Section("Recent recipes") {
-                    ForEach(model.suggestionRecipes, id: \.recipeId) { recipe in
-                        Button {
-                            searchFocused = false
-                            selectedRecipe = .init(id: recipe.recipeId, name: recipe.name, suggestion: recipe)
-                        } label: {
-                            recipeSuggestionRow(recipe)
+                    ForEach(RecipeSuggestionFamily.group(model.suggestionRecipes)) { family in
+                        if family.recipes.count > 1 {
+                            DisclosureGroup {
+                                ForEach(family.recipes, id: \.recipeId) { recipe in
+                                    recipeSuggestionButton(recipe)
+                                }
+                            } label: {
+                                Label(family.title, icon: .recipe)
+                            }
+                        } else if let recipe = family.recipes.first {
+                            recipeSuggestionButton(recipe)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -867,6 +875,16 @@ struct QuickLogFoodSheet: View {
         }
     }
 
+    private func recipeSuggestionButton(_ recipe: DiaryRecipeSuggestion) -> some View {
+        Button {
+            searchFocused = false
+            selectedRecipe = .init(id: recipe.recipeId, name: recipe.name, suggestion: recipe)
+        } label: {
+            recipeSuggestionRow(recipe)
+        }
+        .buttonStyle(.plain)
+    }
+
     private func recipeSuggestionRow(_ recipe: DiaryRecipeSuggestion) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
             Image(.recipe).foregroundStyle(CubbyTokens.interaction).accessibilityHidden(true)
@@ -877,13 +895,22 @@ struct QuickLogFoodSheet: View {
                     Text("\(MeasuredText.figure(range, style: .calories)) kcal / serving")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                if let prep = recipe.recentPreparation {
-                    let caption = FoodIdentityPresentation.leftovers(
-                        cookedOn: prep.cookedOn.rawValue, grams: prep.gramsLeft,
-                        servings: prep.servingsLeft)
+                if let amount = recipe.usualAmount {
+                    Text("Usual portion: \(ValueFormat.amount(unit: amount.unit, value: amount.value))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                let preparations = recipe.openCooks
+                if let prep = preparations.first {
+                    let caption =
+                        preparations.count == 1
+                        ? "Leftovers · "
+                            + FoodIdentityPresentation.leftovers(
+                                cookedOn: prep.cookedOn.rawValue, grams: prep.gramsLeft,
+                                servings: prep.servingsLeft)
+                        : "\(preparations.count) cooks with leftovers"
                     HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                         Image(.history).accessibilityHidden(true)
-                        Text("Leftovers · \(caption)")
+                        Text(caption)
                     }
                     .font(.caption).foregroundStyle(CubbyTokens.positive)
                 }
@@ -931,9 +958,10 @@ struct QuickLogFoodSheet: View {
     }
 
     private func suggestionRow(_ item: DiaryFoodSuggestionItem) -> some View {
-        HStack(spacing: CubbyTokens.Space.sm) {
+        let recent = recentFood(from: item)
+        return HStack(spacing: CubbyTokens.Space.sm) {
             Button {
-                pickRecentFood(recentFood(from: item))
+                pickRecentFood(recent)
             } label: {
                 HStack(spacing: CubbyTokens.Space.sm) {
                     Thumb(
@@ -946,7 +974,13 @@ struct QuickLogFoodSheet: View {
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(CubbyTokens.foreground)
                         WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
-                            Text(item.detail)
+                            let detail =
+                                if case .manual = recent.source {
+                                    "\(recent.sourceLabel) · \(item.detail)"
+                                } else {
+                                    item.detail
+                                }
+                            Text(detail)
                                 .font(.caption)
                                 .foregroundStyle(CubbyTokens.graphiteSecondary)
                             if item.onHand == true {
@@ -967,7 +1001,6 @@ struct QuickLogFoodSheet: View {
             .accessibilityHint("Choose a portion")
 
             Button {
-                let recent = recentFood(from: item)
                 if logForBoth { pickRecentFood(recent) } else { Task { await quickAddRecent(recent) } }
             } label: {
                 Image(.add)

@@ -11,7 +11,7 @@ struct RecipeQuickLogSheet: View {
         var suggestion: DiaryRecipeSuggestion?
     }
 
-    private struct Preparation {
+    private struct Preparation: Identifiable {
         let id: String
         let caption: String
         let nutrition: BatchNutrition
@@ -33,8 +33,13 @@ struct RecipeQuickLogSheet: View {
     @State private var slot: DiaryMealSlot?
     @State private var personID: String?
     @State private var logForBoth = false
-    @State private var useNewBatch: Bool?
-    @State private var preparation: Preparation?
+    private enum BatchChoice: Hashable {
+        case existing(String)
+        case new
+    }
+
+    @State private var batchChoice: BatchChoice?
+    @State private var preparations: [Preparation] = []
     /// A new batch at 1×; nil until the recipe loads.
     @State private var recipeNutrition: BatchNutrition?
     @State private var recipeWarnings: [String] = []
@@ -96,11 +101,23 @@ struct RecipeQuickLogSheet: View {
         availablePeople.filter { $0.id == effectivePersonID || (logForBoth && $0.id == otherPerson?.id) }
     }
 
-    static func defaultsToNewBatch(preparationID: String?) -> Bool { preparationID == nil }
+    private var choice: BatchChoice {
+        batchChoice ?? preparations.first.map { .existing($0.id) } ?? .new
+    }
 
-    private var batchNutrition: BatchNutrition? { newBatch ? recipeNutrition : preparation?.nutrition }
+    private var preparation: Preparation? {
+        guard case .existing(let id) = choice else { return nil }
+        return preparations.first { $0.id == id }
+    }
 
-    private var newBatch: Bool { useNewBatch ?? Self.defaultsToNewBatch(preparationID: preparation?.id) }
+    private var batchNutrition: BatchNutrition? { choice == .new ? recipeNutrition : preparation?.nutrition }
+
+    private func preparationLabel(_ batch: Preparation) -> String {
+        let matching = preparations.filter { $0.caption == batch.caption }
+        guard matching.count > 1, let index = matching.firstIndex(where: { $0.id == batch.id })
+        else { return batch.caption }
+        return "\(batch.caption) · Cook \(index + 1)"
+    }
 
     var body: some View {
         Form {
@@ -122,29 +139,43 @@ struct RecipeQuickLogSheet: View {
             Section("Preparation") {
                 if isLoading {
                     ProgressView("Checking for leftovers")
-                } else if let preparation {
-                    Picker("Use", selection: Binding(get: { newBatch }, set: { useNewBatch = $0 })) {
-                        Text("Leftovers").tag(false)
-                        Text("New batch").tag(true)
+                } else if preparations.count > 1 {
+                    ForEach(preparations) { batch in
+                        batchButton(preparationLabel(batch), selection: .existing(batch.id))
                     }
-                    if !newBatch {
-                        Text(preparation.caption).font(.footnote).foregroundStyle(.secondary)
+                    batchButton("New batch", selection: .new)
+                    if choice != .new, preparation == nil {
+                        NutritionWarningLine(message: "The selected cook is no longer available.")
                     }
+                } else if let batch = preparations.first {
+                    Picker("Use", selection: Binding(get: { choice }, set: { batchChoice = $0 })) {
+                        Text("Leftovers").tag(BatchChoice.existing(batch.id))
+                        if choice != .new, preparation == nil {
+                            Text("Selected cook is unavailable").tag(choice)
+                        }
+                        Text("New batch").tag(BatchChoice.new)
+                    }
+                    if preparation != nil {
+                        Text(batch.caption).font(.footnote).foregroundStyle(.secondary)
+                    }
+                } else if choice != .new {
+                    NutritionWarningLine(message: "The selected cook is no longer available.")
+                    batchButton("New batch", selection: .new)
                 } else {
                     Text("New batch")
                 }
                 if let preparationError {
                     Text(preparationError).foregroundStyle(.secondary).font(.footnote)
                     Button("Retry leftovers lookup") { retry += 1 }
-                    if preparation == nil {
+                    if preparations.isEmpty, choice == .new {
                         Toggle(
                             "Use a new batch",
                             isOn: Binding(
-                                get: { useNewBatch == true }, set: { useNewBatch = $0 ? true : nil }
+                                get: { batchChoice == .new }, set: { batchChoice = $0 ? .new : nil }
                             ))
                     }
                 }
-                ForEach(newBatch ? recipeWarnings : preparation?.warnings ?? [], id: \.self) {
+                ForEach(choice == .new ? recipeWarnings : preparation?.warnings ?? [], id: \.self) {
                     NutritionWarningLine(message: $0)
                 }
                 if !isLoading, let batchNutrition, batchNutrition.totals.calories.bounds == nil {
@@ -169,7 +200,7 @@ struct RecipeQuickLogSheet: View {
                     Task { await save(input) }
                 }
                 .disabled(
-                    input == nil || isLoading || isSaving || (preparationError != nil && useNewBatch != true))
+                    input == nil || isLoading || isSaving || (preparationError != nil && batchChoice != .new))
             }
         }
         .disabled(isSaving)
@@ -200,6 +231,26 @@ struct RecipeQuickLogSheet: View {
             let members = status.members.map { NutritionPersonOption(id: $0.id, name: $0.name) }
             if members.contains(where: { $0.id == initialPersonID }) { historyPeople = members }
         }
+    }
+
+    private func batchButton(_ title: String, selection: BatchChoice) -> some View {
+        Button {
+            batchChoice = selection
+        } label: {
+            HStack {
+                Text(title)
+                Spacer(minLength: 0)
+                if choice == selection {
+                    Image(.check)
+                        .foregroundStyle(CubbyTokens.interaction)
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(minHeight: CubbyTokens.touchTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(choice == selection ? .isSelected : [])
     }
 
     private func portionFields(for id: String) -> some View {
@@ -276,7 +327,8 @@ struct RecipeQuickLogSheet: View {
         let date = PlainDate(rawValue: day)
         let mealType = MealType(rawValue: wireType)
         let mealID = effectiveSlot == initialSlot ? targetMealID : nil
-        if !newBatch, let preparation {
+        if choice != .new {
+            guard let preparation else { return nil }
             return .existingPreparation(
                 .init(
                     date: date, mealType: .value(mealType), targetMealId: mealID, portions: entries,
@@ -319,116 +371,116 @@ struct RecipeQuickLogSheet: View {
     private func loadPreparation() async {
         isLoading = true
         preparationError = nil
-        defer { isLoading = false }
+        defer { if !Task.isCancelled { isLoading = false } }
+        let client = appModel.client
+        var suggestion = recipe.suggestion
+        if (suggestion == nil || retry > 0), let mealType = effectiveSlot.wireMealType {
+            let suggestions = try? await client.diarySuggestions(
+                .init(
+                    ledgerPartyId: effectivePersonID, mealType: MealType(rawValue: mealType),
+                    date: PlainDate(rawValue: day), limit: 12))
+            suggestion = suggestions?.recipeSuggestions.first { $0.recipeId == recipe.id } ?? suggestion
+        }
+        async let recipeRow = try? client.row(EntityCatalog[.recipe], id: recipe.id)
         do {
-            let client = appModel.client
-            var suggested = recipe.suggestion?.recentPreparation
-            if suggested == nil, let mealType = effectiveSlot.wireMealType {
-                let suggestions = try? await client.diarySuggestions(
-                    .init(
-                        ledgerPartyId: effectivePersonID, mealType: MealType(rawValue: mealType),
-                        date: PlainDate(rawValue: day), limit: 12))
-                suggested =
-                    suggestions?.recipeSuggestions.first { $0.recipeId == recipe.id }?.recentPreparation
-            }
-            async let recipeRow = try? client.row(EntityCatalog[.recipe], id: recipe.id)
-            let possibleBatches = try await candidateMeals(using: client, suggested: suggested)
-            var next: Preparation?
-            for mealID in possibleBatches {
-                let preparations = try await client.mealPreparations(mealID: mealID).preparations
-                let preparedHere = preparations.filter {
-                    $0.recipe.id == recipe.id && $0.preparedHere && ($0.closedAt.valueIfPresent ?? nil) == nil
-                }
-                if let preferred = preparedHere.first(where: { $0.mealRecipeId == suggested?.mealRecipeId }) {
-                    next = Self.leftovers(from: preferred, suggested: suggested)
-                }
-                if next == nil {
-                    for batch in preparedHere where batch.mealRecipeId != suggested?.mealRecipeId {
-                        if let leftovers = Self.leftovers(from: batch, suggested: nil) {
-                            next = leftovers
-                            break
-                        }
-                    }
-                }
-                if next != nil { break }
-            }
-            let row = await recipeRow
+            let next = try await loadOpenCooks(using: client, suggestion: suggestion)
             guard !Task.isCancelled else { return }
-            preparation = next
-            if useNewBatch == false, next == nil { useNewBatch = nil }
-            recipeNutrition = row.map { row in
-                BatchNutrition(
-                    totals: MacroRollup(json: row.raw["totals"]),
-                    yieldGrams: RecipeSummaryModel.yieldGrams(in: row.raw)
-                        ?? recipe.suggestion?.yieldGrams.map {
-                            MeasuredBounds(lower: $0, upper: recipe.suggestion?.yieldGramsUpper)
-                        },
-                    servings: RecipeSummaryModel.servings(in: row.raw))
-            }
-            recipeWarnings = RecipeSummaryModel.warningMessages(in: row?.raw)
+            preparations = next
         } catch  where !Task.isCancelled {
             preparationError = error.userMessage
         } catch { return }
+
+        let row = await recipeRow
+        guard !Task.isCancelled else { return }
+        recipeNutrition = row.map { row in
+            BatchNutrition(
+                totals: MacroRollup(json: row.raw["totals"]),
+                yieldGrams: RecipeSummaryModel.yieldGrams(in: row.raw)
+                    ?? suggestion?.yieldGrams.map {
+                        MeasuredBounds(lower: $0, upper: suggestion?.yieldGramsUpper)
+                    },
+                servings: RecipeSummaryModel.servings(in: row.raw)
+                    ?? suggestion?.servings.map {
+                        MeasuredBounds(lower: $0, upper: suggestion?.servingsUpper)
+                    })
+        }
+        recipeWarnings = RecipeSummaryModel.warningMessages(in: row?.raw)
+    }
+
+    private func loadOpenCooks(using client: CubbyClient, suggestion: DiaryRecipeSuggestion?) async throws
+        -> [Preparation]
+    {
+        let suggested = suggestion?.openCooks ?? []
+        let hasCompleteList = suggestion?.recentPreparations != nil
+        var mealIDs = suggested.map(\.mealId)
+        if !hasCompleteList {
+            var batches = candidates
+            if batches.isEmpty, suggested.isEmpty, let from = NutritionFormat.shiftDay(day, by: -7) {
+                let page = try await client.list(
+                    EntityCatalog[.meal], page: 1, pageSize: 100, sort: "-date",
+                    filters: EntityFilterState(["from": [from], "to": [day]]))
+                batches = MealHistoryExtractor.recipePreparations(from: page.items)
+            }
+            mealIDs += batches.filter { $0.recipeID == recipe.id }.map(\.sourceMealID)
+        }
+
+        var seenMeals: Set<String> = []
+        var loaded: [Preparation] = []
+        for mealID in mealIDs where seenMeals.insert(mealID).inserted {
+            let result = try await client.mealPreparations(mealID: mealID)
+            for batch in result.preparations
+            where batch.recipe.id == recipe.id && batch.preparedHere
+                && (batch.closedAt.valueIfPresent ?? nil) == nil
+            {
+                let match = suggested.first { $0.mealRecipeId == batch.mealRecipeId }
+                guard !hasCompleteList || match != nil else { continue }
+                if let leftovers = Self.leftovers(from: batch, suggested: match) {
+                    loaded.append(leftovers)
+                }
+            }
+        }
+        let byID = Dictionary(loaded.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let suggestedIDs = Set(suggested.map(\.mealRecipeId))
+        return suggested.compactMap { byID[$0.mealRecipeId] }
+            + loaded.filter { !suggestedIDs.contains($0.id) }
     }
 
     private static func leftovers(
         from batch: GetMealPreparationsOutPreparationsItem, suggested: DiaryRecentPreparation?
     ) -> Preparation? {
         let summary = batch.sourceSummary
-        let grams = summary?.unassignedGrams.map { MeasuredBounds(max(0, $0)) } ?? suggested?.gramsLeft
-        let batchServings = batch.recipeServings.map {
-            MeasuredBounds(lower: $0, upper: batch.recipeServingsUpper).scaled(by: batch.scale)
+        var nutrition = batch.batchNutrition
+        if nutrition.yieldGrams == nil {
+            nutrition.yieldGrams = suggested?.totalYieldGrams.map {
+                MeasuredBounds(lower: $0, upper: suggested?.totalYieldGramsUpper)
+            }
         }
-        let servings: MeasuredBounds?
-        if let summary, summary.sharedGrams == 0, case .complete(let share) = summary.assignedShare {
-            // The most that is left follows from the least that was assigned.
-            servings =
-                batchServings.map { count in
-                    MeasuredBounds(
-                        lower: count.lower * max(0, 1 - (share.upper ?? share.lower)),
-                        upper: count.upper * max(0, 1 - share.lower)
-                    )
-                } ?? suggested?.servingsLeft
-        } else {
-            servings = suggested?.servingsLeft
+
+        let grams = suggested?.gramsLeft ?? summary?.unassignedGrams.map { MeasuredBounds(max(0, $0)) }
+        var servings = suggested?.servingsLeft
+        if servings == nil, suggested == nil, let summary, summary.sharedGrams == 0,
+            case .complete(let share) = summary.assignedShare
+        {
+            if share.lower >= 1 { return nil }
+            servings = nutrition.servings.map { count in
+                MeasuredBounds(
+                    lower: count.lower * max(0, 1 - (share.upper ?? share.lower)),
+                    upper: count.upper * max(0, 1 - share.lower))
+            }
         }
         if grams.map({ $0.upper <= 0 }) == true || servings.map({ $0.upper <= 0 }) == true { return nil }
-        guard grams != nil || servings != nil || suggested != nil else { return nil }
-        let yield: MeasuredBounds? =
-            switch batch.yieldBasis {
-            case .value1(let basis): MeasuredBounds(lower: basis.lowerGrams, upper: basis.upperGrams)
-            case .value2, .unrecognized:
-                suggested?.totalYieldGrams.map {
-                    MeasuredBounds(lower: $0, upper: suggested?.totalYieldGramsUpper)
-                }
-            }
-        var totals = MacroRollup()
-        totals.add(totals: batch.totals)
+
+        let caption = FoodIdentityPresentation.leftovers(
+            cookedOn: batch.sourceMeal.date.rawValue, grams: grams, servings: servings)
         return Preparation(
             id: batch.mealRecipeId,
-            caption: FoodIdentityPresentation.leftovers(
-                cookedOn: batch.sourceMeal.date.rawValue, grams: grams, servings: servings),
-            nutrition: BatchNutrition(
-                totals: totals, yieldGrams: yield,
-                servings: batchServings),
+            caption: [
+                caption, batch.sourceMeal.name, batch.cookNote.valueIfPresent ?? nil,
+                grams == nil && servings == nil ? "Amount left unknown" : nil,
+            ]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "),
+            nutrition: nutrition,
             warnings: batch.warnings?.map(\.message) ?? [])
-    }
-
-    private func candidateMeals(using client: CubbyClient, suggested: DiaryRecentPreparation?) async throws
-        -> [String]
-    {
-        var ids = [suggested?.mealId].compactMap { $0 }
-        var batches = candidates
-        if batches.isEmpty, suggested == nil, let from = NutritionFormat.shiftDay(day, by: -7) {
-            let page = try await client.list(
-                EntityCatalog[.meal], page: 1, pageSize: 100, sort: "-date",
-                filters: EntityFilterState(["from": [from], "to": [day]]))
-            batches = MealHistoryExtractor.recipePreparations(from: page.items)
-        }
-        for batch in batches where batch.recipeID == recipe.id && !ids.contains(batch.sourceMealID) {
-            ids.append(batch.sourceMealID)
-        }
-        return ids
     }
 
     private func save(_ input: DiaryLogRecipeInput) async {
