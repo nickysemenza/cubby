@@ -358,6 +358,17 @@ describe("durable Gmail page acquisition", () => {
       .filter((x) => x.state !== "done")
       .map((x) => x.query);
     expect(pending).toEqual([targets[2], targets[3], targets[0]]);
+    const promoted = {
+      ...cursor,
+      scoped: orderedMailSearches(cursor, cursor.scoped, recent).map(
+        (r) => r.query,
+      ),
+    };
+    expect(
+      orderedMailSearches(promoted, targets, [])
+        .filter((r) => r.state !== "done")
+        .map((r) => r.query),
+    ).toEqual([targets[2], targets[0], targets[3]]);
     expect(summarizeMailSearchProgress(cursor, targets, recent)).toMatchObject({
       inProgress: targets[2],
       nextPending: [targets[3], targets[0]],

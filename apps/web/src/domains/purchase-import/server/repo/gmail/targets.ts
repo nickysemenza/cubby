@@ -2,9 +2,21 @@ import { parseBankDescriptor } from "@cubby/schemas/financial-transaction-fields
 import type { SenderAttribution } from "@cubby/schemas/mail-coverage";
 import type { MailboxScopedQuery } from "@cubby/schemas/mailbox-research";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
-import { and, eq, isNotNull, isNull, or } from "drizzle-orm";
+import {
+  and,
+  eq,
+  isNotNull,
+  isNull,
+  or,
+  sql,
+  desc,
+  gt,
+  between,
+} from "drizzle-orm";
 
 import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
+import { purchaseMissingItemizationSql } from "~/domains/purchase/server/repo/purchase-evidence-policy";
+import { loadPurchasePurchasers } from "~/domains/purchase/server/repo/purchase-purchaser";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { senderAddress, distinctSenderDomain } from "~/lib/vendor/domains";
 import { account } from "~/server/db/auth.schema";
@@ -12,6 +24,8 @@ import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import {
+  purchase,
+  vendorAccount,
   ledgerParty,
   email,
   vendor,
@@ -148,6 +162,67 @@ export function recentChargeSearchKeys(
     .map(([key]) => key);
 }
 
+// An allocation settles money, but the purchase may still need its receipt.
+// Only rank already authorized vendor queries. Never turn a linked descriptor
+// into another search or count it again in unmatched charges.
+async function recentReceiptGaps(db: Database, today = householdLocalDate()) {
+  const day = sql<string>`coalesce(${financialTransaction.transactionDate},${financialTransaction.postedDate})`;
+  const since = shiftPlainDate(today, -29);
+  return getDb(db)
+    .select({
+      id: purchase.id,
+      vendorId: purchase.vendorId,
+      member: financialAccount.ledgerPartyId,
+    })
+    .from(financialTransaction)
+    .innerJoin(
+      financialAccount,
+      eq(financialAccount.id, financialTransaction.accountId),
+    )
+    .innerJoin(
+      financialTransactionAllocation,
+      eq(financialTransactionAllocation.transactionId, financialTransaction.id),
+    )
+    .innerJoin(
+      purchase,
+      eq(purchase.id, financialTransactionAllocation.purchaseId),
+    )
+    .leftJoin(
+      vendorAccount,
+      and(
+        eq(vendorAccount.id, purchase.vendorAccountId),
+        notDeleted(vendorAccount),
+      ),
+    )
+    .where(
+      and(
+        notDeleted(financialAccount),
+        notDeleted(financialTransaction),
+        notDeleted(financialTransactionAllocation),
+        notDeleted(purchase),
+        eq(financialTransaction.kind, "purchase"),
+        eq(financialTransaction.status, "posted"),
+        gt(financialTransaction.amount, 0n),
+        gt(financialTransactionAllocation.amountMinor, 0n),
+        between(day, since, today),
+        isNull(purchase.orderId),
+        or(
+          isNull(purchase.purchaserOverrideId),
+          eq(purchase.purchaserOverrideId, financialAccount.ledgerPartyId),
+        ),
+        or(
+          isNull(purchase.vendorAccountId),
+          eq(vendorAccount.ledgerPartyId, financialAccount.ledgerPartyId),
+        ),
+        purchaseMissingItemizationSql(
+          "Purchase",
+          sql`${financialTransaction.itemizationExpectation}`,
+        ),
+      ),
+    )
+    .orderBy(desc(day), purchase.id);
+}
+
 /** Each member mailbox with the targeted searches discovery runs in it. */
 export async function listGmailSyncTargets(
   db: Database,
@@ -163,7 +238,8 @@ export async function listGmailSyncTargets(
       orderEmailSenders: vendor.orderEmailSenders,
     })
     .from(vendor)
-    .where(and(notDeleted(vendor), isNull(vendor.systemKey)));
+    .where(and(notDeleted(vendor), isNull(vendor.systemKey)))
+    .orderBy(vendor.id);
   const charges = knownCharges ?? (await listUnallocatedCharges(db));
   const receiptSenders = await getDb(db)
     .selectDistinct({
@@ -195,17 +271,30 @@ export async function listGmailSyncTargets(
       query: quote(key.slice(key.indexOf(":") + 1)),
     }));
   // A Vendor without a verified sender or website domain waits for research.
-  const vendorQueries = vendors.flatMap((row) =>
-    vendorMailQueries(
-      row.id,
-      vendorSearchTerms({
-        ...row,
-        orderEmailSenders: row.orderEmailSenders.filter(
-          (address) =>
-            trustedSenders.get(address.trim().toLowerCase()) === row.shortcode,
-        ),
-      }),
+  const byVendor = new Map(
+    vendors.map(
+      (row) =>
+        [
+          row.id,
+          vendorMailQueries(
+            row.id,
+            vendorSearchTerms({
+              ...row,
+              orderEmailSenders: row.orderEmailSenders.filter(
+                (address) =>
+                  trustedSenders.get(address.trim().toLowerCase()) ===
+                  row.shortcode,
+              ),
+            }),
+          ),
+        ] as const,
     ),
+  );
+  const vendorQueries = [...byVendor.values()].flat();
+  const gaps = members.length ? await recentReceiptGaps(db) : [];
+  const purchasers = await loadPurchasePurchasers(
+    db,
+    gaps.map((gap) => gap.id),
   );
   return members.flatMap((row) =>
     row.userId && row.mailboxId
@@ -214,10 +303,18 @@ export async function listGmailSyncTargets(
             ledgerPartyId: row.ledgerPartyId,
             userId: row.userId,
             mailboxId: row.mailboxId,
-            recentChargeKeys: recentChargeSearchKeys(
-              charges,
-              row.ledgerPartyId,
-            ),
+            recentChargeKeys: [
+              ...recentChargeSearchKeys(charges, row.ledgerPartyId),
+              ...new Set(
+                gaps.flatMap((gap) =>
+                  gap.member === row.ledgerPartyId &&
+                  purchasers.get(gap.id) === row.memberShortcode &&
+                  gap.vendorId
+                    ? (byVendor.get(gap.vendorId)?.map((q) => q.key) ?? [])
+                    : [],
+                ),
+              ),
+            ],
             scopedQueries: [
               ...vendorQueries,
               ...[

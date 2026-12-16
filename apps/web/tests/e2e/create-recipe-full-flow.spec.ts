@@ -54,7 +54,9 @@ test.describe("Create Recipe - Full Flow", () => {
     });
 
     await expect(
-      page.getByRole("heading", { name: recipeName, level: 1 }),
+      page
+        .getByTestId("detail-spec-plate")
+        .getByRole("heading", { name: recipeName, level: 1 }),
     ).toBeVisible({ timeout: 10000 });
 
     await showFullRecordLens(page);
@@ -96,7 +98,9 @@ test.describe("Create Recipe - Full Flow", () => {
     await discard.getByRole("button", { name: "Discard edits" }).click();
     await expect(page).not.toHaveURL(/edit=true/);
     await expect(
-      page.getByRole("heading", { name: recipeName, level: 1 }),
+      page
+        .getByTestId("detail-spec-plate")
+        .getByRole("heading", { name: recipeName, level: 1 }),
     ).toBeVisible();
 
     await gotoAuthenticatedPage(

@@ -2443,6 +2443,9 @@ async function executeEvidenceClaim(
         const current = await currentDocument(guarded.tabId);
         return !!id && current?.documentId === id && current.url === href;
       };
+      const canHydrate = (attempt: number, reason: string | undefined) =>
+        attempt < 2 &&
+        (!reason || ["unavailable", "identity"].includes(reason));
       const authorizedDocument = async () => {
         const live = await chrome.tabs.get(guarded.tabId).catch(() => null);
         if (
@@ -2479,29 +2482,47 @@ async function executeEvidenceClaim(
           return null;
         return { ...live, url: live.url };
       };
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        const live = await authorizedDocument();
-        if (live === "miss") return "miss";
-        if (!live) return;
+      let expanded = false;
+      const readPage = async (
+        url: string,
+        active: boolean | undefined,
+        attempt: number,
+      ) => {
         const [read] = await chrome.scripting
           .executeScript({
             target: { tabId: guarded.tabId },
             func: readEvidenceDocument,
-            args: [live.url, claim.target, allowReceipt, parcelReview],
+            args: [
+              url,
+              claim.target,
+              allowReceipt,
+              parcelReview,
+              !expanded && active === false && attempt < 2,
+            ],
           })
           .catch(() => []);
         const observation = read?.result;
+        if (observation?.kind === "expanded") {
+          expanded = true;
+          // Reuse the normal hydration wait and lease check before reading again.
+          return { observation: undefined, documentId: undefined };
+        }
+        return { observation, documentId: read?.documentId };
+      };
+
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const live = await authorizedDocument();
+        if (live === "miss") return "miss";
+        if (!live) return;
+        const read = await readPage(live.url, live.active, attempt);
+        const { observation } = read;
         if (!observation || observation.kind === "refused") {
           if (history && canTryFreshHistory(observation?.reason)) {
             const page = await authorizedDocument();
             if (page) return "miss";
             return;
           }
-          if (
-            attempt < 2 &&
-            (!observation ||
-              ["unavailable", "identity"].includes(observation.reason))
-          ) {
+          if (canHydrate(attempt, observation?.reason)) {
             await new Promise((resolve) => setTimeout(resolve, 1_000));
             if (!(await check())) return;
             continue;

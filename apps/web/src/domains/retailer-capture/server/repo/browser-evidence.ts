@@ -740,7 +740,7 @@ async function discoverEvidence(
       approval.kind !== "carrier_tracking" ||
       !request.carriers?.includes(approval.carrier) ||
       result?.kind !== "refused" ||
-      (result.reason !== "challenge" && result.reason !== "permission")
+      !["challenge", "permission", "unavailable"].includes(result.reason)
     )
       return none;
     const [latest] = await repositoryQueries(tx)
