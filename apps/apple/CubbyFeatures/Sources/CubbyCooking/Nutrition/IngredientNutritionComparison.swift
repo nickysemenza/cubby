@@ -15,6 +15,7 @@ struct IngredientNutritionComparison {
         let lowerFor: Set<String>
         let upperFor: Set<String>
         let referenceFDCID: Int?
+        let servingWeight: MeasuredAmount?
 
         init?(_ raw: JSONValue) {
             guard let id = raw["productId"]?.stringValue else { return nil }
@@ -26,6 +27,7 @@ struct IngredientNutritionComparison {
             lowerFor = Set(raw["lowerFor"]?.arrayValue?.compactMap(\.stringValue) ?? [])
             upperFor = Set(raw["upperFor"]?.arrayValue?.compactMap(\.stringValue) ?? [])
             referenceFDCID = raw["referenceFdcId"]?.doubleValue.flatMap { Int(exactly: $0) }
+            servingWeight = raw["weight"].map { MeasuredAmount(json: $0) }
         }
 
         func source(for nutrient: String) -> String? {
@@ -54,29 +56,34 @@ struct IngredientNutritionComparison {
         let mean: Double?
         let covered: Int
         let total: Int
+        let basisQuantity: Double
     }
 
     let unit: String
     let products: [Product]
     private let per100: [String: MeasuredAmount]
     private let estimates: [String: JSONValue]
+    private let servingRaw: JSONValue?
+    private var basisQuantity: Double { unit == "serving" ? 1 : 100 }
 
     var unitLabel: String { unit == "ml" ? "mL" : unit }
 
-    init?(_ raw: JSONValue?) {
-        guard let raw, let unit = raw["unit"]?.stringValue, ["g", "ml"].contains(unit),
+    init?(_ raw: JSONValue?, servingBasis: Bool = false) {
+        guard let raw, let unit = raw["unit"]?.stringValue,
+            (servingBasis ? unit == "serving" : ["g", "ml"].contains(unit)),
             case .object(let estimates) = raw["per100"] ?? .null
         else { return nil }
         let products = (raw["products"]?.arrayValue ?? []).compactMap(Product.init)
         guard !products.isEmpty else { return nil }
         self.unit = unit
         self.estimates = estimates
+        servingRaw = raw["serving"]
         self.products = products
         per100 = estimates.mapValues { MeasuredAmount(json: $0) }
     }
 
     func amount(_ key: String, quantity: Double) -> MeasuredAmount {
-        (per100[key] ?? .missing).scaled(by: quantity / 100)
+        (per100[key] ?? .missing).scaled(by: quantity / basisQuantity)
     }
 
     func evidence(_ key: String, quantity: Double) -> Evidence? {
@@ -93,9 +100,9 @@ struct IngredientNutritionComparison {
             bounds: bounds, isPoint: basis.isPoint,
             lowest: formulations(lower, representative: lowerID ?? (basis.isPoint ? upperID : nil)),
             highest: basis.isPoint ? [] : formulations(upper, representative: upperID),
-            mean: coverage?["mean"]?.doubleValue.map { $0 * (quantity / 100) },
+            mean: coverage?["mean"]?.doubleValue.map { $0 * (quantity / basisQuantity) },
             covered: nutrient.covered,
-            total: nutrient.alternatives)
+            total: nutrient.alternatives, basisQuantity: basisQuantity)
     }
 
     private func formulations(_ matched: [Product], representative: String?) -> [Formulation] {
@@ -107,6 +114,29 @@ struct IngredientNutritionComparison {
             guard let packages = grouped[key], packages.first?.id == product.id else { return nil }
             return Formulation(id: key, packages: packages)
         }
+    }
+
+    /// Each alternative supplies its own package serving, calculated by the server.
+    func comparison(for amountUnit: String) -> IngredientNutritionComparison? {
+        let normalized = amountUnit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalized == unit || (unit == "serving" && normalized == "servings") { return self }
+        guard ["serving", "servings"].contains(normalized),
+            let servingRaw, let nutrition = servingRaw["nutrition"],
+            let servingProducts = servingRaw["products"]?.arrayValue
+        else { return nil }
+        let rows: [JSONValue] = servingProducts.compactMap { supplied in
+            guard let id = supplied["productId"]?.stringValue,
+                let product = products.first(where: { $0.id == id }),
+                case .object(var fields) = supplied
+            else { return nil }
+            fields["name"] = .string(product.name)
+            fields["stocked"] = .bool(product.isStocked)
+            if let display = product.display { fields["display"] = display }
+            return .object(fields)
+        }
+        return IngredientNutritionComparison(
+            ["unit": "serving", "per100": nutrition, "products": .array(rows)],
+            servingBasis: true)
     }
 
     /// A recipe preset is meaningful when every use specifies the same single amount in this basis.
@@ -126,12 +156,12 @@ struct IngredientNutritionComparison {
     }
 
     func preview(quantity: Double, unit: String, estimated: Bool) -> MacroRollup? {
-        guard unit.lowercased() == self.unit, quantity.isFinite, quantity > 0 else { return nil }
+        guard let comparison = comparison(for: unit), quantity.isFinite, quantity > 0 else { return nil }
         var rollup = MacroRollup()
         rollup.entryCount = 1
         rollup.hasEstimates = estimated
         for nutrient in DiaryNutrient.allCases {
-            rollup[nutrient] = amount(nutrient.manualKey, quantity: quantity)
+            rollup[nutrient] = comparison.amount(nutrient.manualKey, quantity: quantity)
         }
         return DiaryNutrient.allCases.contains { rollup[$0].bounds != nil } ? rollup : nil
     }
@@ -312,7 +342,7 @@ private struct IngredientNutrientEvidenceSheet: View {
             List {
                 Section("Basis") {
                     Text(
-                        "Per \(quantity.formatted(.number.precision(.significantDigits(1...10)))) \(unit), scaled from 100 \(unit)."
+                        "Per \(quantity.formatted(.number.precision(.significantDigits(1...10)))) \(unit), scaled from \(evidence.basisQuantity.formatted()) \(unit)."
                     )
                     if evidence.total == 1, evidence.covered == 1 {
                         Text("One formulation reports this nutrient.")
@@ -369,6 +399,10 @@ private struct IngredientNutrientEvidenceSheet: View {
     private func productEvidence(_ product: IngredientNutritionComparison.Product) -> some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(product.name)
+            if let weight = product.servingWeight, weight.bounds != nil {
+                Text("1 serving = \(MeasuredText.label(weight, style: .grams))")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             let source = product.source(for: item.key)
             if let source {
                 let basis = product.display?["basis"]?.stringValue
