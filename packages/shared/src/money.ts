@@ -166,10 +166,17 @@ export const formatSourceMoney = (minor: number, currency: string): string => {
     : `${sign}${prefix}${amount}`;
 };
 
+const forwardFxRateFormat = new Intl.NumberFormat("en-US", {
+  minimumFractionDigits: 4,
+  maximumFractionDigits: 4,
+  useGrouping: false,
+});
+
 /**
  * One FX rate (quote units per one source unit) as reader-facing text. A
  * rate below 0.1 reads inverted (`1 USD = 148.5 JPY`); otherwise it reads
- * forward to four decimals (`1 EUR = 1.1627 USD`).
+ * forward to four decimals (`1 EUR = 1.1627 USD`). Intl rounds decimal ties
+ * away from zero, matching recipebridge.
  */
 export const formatFxRate = (
   rate: number,
@@ -180,15 +187,16 @@ export const formatFxRate = (
     throw new RangeError("An FX rate must be a positive finite number.");
   const source = sourceCurrency.trim().toUpperCase();
   const quote = quoteCurrency.trim().toUpperCase();
-  if (rate >= 0.1) return `1 ${source} = ${rate.toFixed(4)} ${quote}`;
+  if (rate >= 0.1)
+    return `1 ${source} = ${forwardFxRateFormat.format(rate)} ${quote}`;
   const inverse = 1 / rate;
   if (!Number.isFinite(inverse)) return "";
   // Four significant figures, never rounding away integer digits.
   const integerDigits = Math.floor(Math.log10(inverse)) + 1;
   const decimals = Math.max(0, 4 - integerDigits);
-  const [whole, fraction] = inverse.toFixed(decimals).split(".");
-  const trimmed = fraction?.replace(/0+$/u, "") ?? "";
-  const amount = `${groupThousands(whole!)}${trimmed ? `.${trimmed}` : ""}`;
+  const amount = inverse.toLocaleString("en-US", {
+    maximumFractionDigits: decimals,
+  });
   return `1 ${quote} = ${amount} ${source}`;
 };
 

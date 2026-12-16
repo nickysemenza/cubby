@@ -29,13 +29,7 @@ import {
   fromWMeasureEstimate,
   nutrientOptOutCodes,
 } from "./nutrition-estimates";
-import {
-  nutrientTargets,
-  safeConvertAmount,
-  toWAmount,
-  toWProductInput,
-} from "./recipe-costing";
-import { getAllUnitMappingsFromProduct } from "./unit-mapping-utils";
+import { nutrientTargets, toWAmount, toWProductInput } from "./recipe-costing";
 import { wasm } from "./wasm";
 
 type NutritionProduct = Parameters<typeof toWProductInput>[0];
@@ -203,11 +197,10 @@ export function productFoodTotals(
 
 /** A package label overrides USDA serving weights, including when they conflict. */
 export function productServingGrams(product: NutritionProduct): number | null {
-  if (product.labelNutrition) return product.labelNutrition.servingGrams;
-  const result = safeConvertAmount(
-    { value: 1, unit: "serving" },
-    getAllUnitMappingsFromProduct(product),
-    "weight",
+  return (
+    wasm.product_serving_grams(
+      toWProductInput(product),
+      product.labelNutrition?.servingGrams,
+    ) ?? null
   );
-  return result.isOk() && result.value.value > 0 ? result.value.value : null;
 }

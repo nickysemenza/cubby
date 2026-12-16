@@ -11,7 +11,6 @@ export {
   resolveQuantityDisplay,
   resolveRangedShort,
   UNIT_SYSTEM_PREFERENCE_OPTIONS,
-  type DualCostItemInput,
   type DualCostSummary,
   type UnitSystemPreference,
 } from "./quantity-presentation-core";

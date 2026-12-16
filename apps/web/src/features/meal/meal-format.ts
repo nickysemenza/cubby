@@ -8,6 +8,7 @@ import {
 } from "@cubby/schemas/meal-classification";
 
 import { formatCalendarDay } from "~/lib/date-format";
+import { isOptionalPurchase } from "~/lib/meal-shopping-rules";
 import {
   formatDisplayQuantity,
   resolvePackageBuy,
@@ -116,7 +117,7 @@ export const shortText = (
     const { short, action } = resolveRangedShort(
       row.shortfall,
       row.item.shortfallUpper,
-      row.status === "ok",
+      isOptionalPurchase(row.item),
       row.item.basisUnit,
       row.item.presentation,
       preference,

@@ -21,12 +21,25 @@ pub fn food_basis(
     unit: Option<String>,
     portions: Vec<FoodPortion>,
 ) -> FoodBasis {
-    let food = WFoodInput {
+    let food = food_input(size, unit.clone(), None, portions);
+    FoodBasis {
+        unit: recipebridge::serving_basis_unit(unit),
+        serving: recipebridge::food_serving(&food).map(|mapping| mapping.b.into()),
+    }
+}
+
+pub(crate) fn food_input(
+    size: Option<f64>,
+    unit: Option<String>,
+    household: Option<String>,
+    portions: Vec<FoodPortion>,
+) -> WFoodInput {
+    WFoodInput {
         fdc_id: 0, // Only the amounts cross this boundary. The caller owns the FDC identity.
         serving: Some(WFoodServing {
             serving_size: size,
-            serving_size_unit: unit.clone(),
-            household_serving_fulltext: None,
+            serving_size_unit: unit,
+            household_serving_fulltext: household,
         }),
         portions: portions
             .into_iter()
@@ -39,10 +52,6 @@ pub fn food_basis(
         nutrients_per_100: Vec::new(),
         food_state: None,
         data_type: None,
-    };
-    FoodBasis {
-        unit: recipebridge::serving_basis_unit(unit),
-        serving: recipebridge::food_serving(&food).map(|mapping| mapping.b.into()),
     }
 }
 

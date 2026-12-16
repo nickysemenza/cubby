@@ -9,7 +9,6 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { MealFoodAmount } from "@cubby/schemas/meal-shared";
 import {
-  resolveRecipeServingBounds,
   type RecipeYield,
   type StoredRecipeTotals,
 } from "@cubby/schemas/recipe-shared";
@@ -20,6 +19,7 @@ import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
 import { type IntakeClock, resolveMealIntake } from "~/lib/meal-intake";
 import { recipeYieldGramRange } from "~/lib/preparation-yield";
 import { safeConvertAmount } from "~/lib/recipe-costing";
+import { resolveRecipeServingBounds } from "~/lib/recipe-servings";
 import type { ServingObservation } from "~/lib/usual-serving";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";

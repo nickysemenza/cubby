@@ -14,6 +14,12 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import {
+  shoppingMembership,
+  shoppingPurchaseCostInputs,
+} from "~/lib/meal-shopping-rules";
+import { computeDualCost } from "~/lib/quantity-presentation";
+
 import { shortText } from "./meal-format";
 import {
   activeDecisionNodeOption,
@@ -703,5 +709,88 @@ describe("isAssumedTapWater", () => {
     const partitioned = partitionShoppingRows(rows);
     expect(partitioned.buyRows.map((r) => r.item.name)).toEqual(["ice"]);
     expect(partitioned.onHandRows.map((r) => r.item.name)).toEqual(["water"]);
+  });
+});
+
+describe("shopping membership and totals", () => {
+  it("keeps solid ice, tracked water shortfalls and product pins on the buy list", () => {
+    const product = {
+      id: testShortcode("product", "PRD-1"),
+      name: "Bottled water",
+    };
+    const unstocked = {
+      haveValue: null,
+      status: "missing",
+      covered: false,
+      availabilitySource: null,
+      shortfall: 100,
+      estimatedCost: 1,
+      checkoutCost: 2,
+    } as const;
+    const needs = [
+      item({ ...unstocked, key: "tap", name: " Ice water " }),
+      item({ ...unstocked, key: "ice", name: "ice cubes" }),
+      item({ ...unstocked, key: "tracked", name: "water", haveValue: 0 }),
+      item({
+        ...unstocked,
+        key: "pinned",
+        name: "water",
+        product,
+        usuallyOnHand: true,
+        covered: true,
+        availabilitySource: "assumed",
+      }),
+      item({ key: "covered-pin", name: "water", product, usuallyOnHand: true }),
+      item({
+        key: "optional",
+        name: "flour",
+        needUpperValue: 600,
+        shortfallUpper: 100,
+        estimatedCost: 5,
+        checkoutCost: 10,
+      }),
+    ];
+    const items = needs.map((need) => ({
+      ...need,
+      membership: shoppingMembership(need),
+    }));
+    const rows = buildShoppingRows(items, new Set(["tap", "pinned"]));
+    const { buyRows, onHandRows, coveredRows } = partitionShoppingRows(rows);
+    expect(buyRows.map((r) => r.key)).toEqual([
+      "optional",
+      "ice",
+      "tracked",
+      "pinned",
+    ]);
+    expect(onHandRows.map((r) => [r.key, r.isChecked])).toEqual([
+      ["tap", false],
+    ]);
+    expect(coveredRows.map((r) => r.key)).toEqual(["covered-pin"]);
+    expect(buyRows.find((r) => r.key === "pinned")?.isChecked).toBe(true);
+
+    const serverInputs = shoppingPurchaseCostInputs(items);
+    const clientInputs = shoppingCostInputs(buyRows);
+    expect(computeDualCost(serverInputs)).toEqual(
+      computeDualCost(clientInputs),
+    );
+    expect(computeDualCost(serverInputs)).toMatchObject({
+      usedTotal: 3,
+      checkoutTotal: 6,
+      pricedCount: 3,
+      totalCount: 3,
+    });
+  });
+
+  it("counts a range with unresolved quantities as unpriced instead of optional", () => {
+    const need = item({
+      needValue: null,
+      shortfallUpper: 100,
+      quantityIssues: ["missingAmount"],
+    });
+    const items = [{ ...need, membership: shoppingMembership(need) }];
+    expect(computeDualCost(shoppingPurchaseCostInputs(items))).toMatchObject({
+      pricedCount: 0,
+      totalCount: 1,
+    });
   });
 });

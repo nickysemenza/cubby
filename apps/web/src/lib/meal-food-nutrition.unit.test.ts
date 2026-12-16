@@ -13,6 +13,16 @@ import { aggregateTotals } from "./nutrition-estimates";
 import { makeProduct } from "./recipe-costing.fixtures";
 
 describe("food logging amounts", () => {
+  it("follows a stored serving through slices to grams", () => {
+    const product = makeProduct("Example loaf", {
+      mappings: [
+        { a: { value: 1, unit: "serving" }, b: { value: 2, unit: "slice" } },
+        { a: { value: 3, unit: "slice" }, b: { value: 90, unit: "g" } },
+      ],
+    });
+    expect(productServingGrams(product)).toBe(60);
+  });
+
   it("uses an NLEA reference for servings without changing household units", () => {
     const product = makeProduct("Example fruit", {
       nutrientsPer100: { "208": 50 },

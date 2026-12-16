@@ -7,8 +7,8 @@ import SwiftUI
 /// The Project Summary: Report | Financials over the server's own project reports
 /// (`project.budget`, `project.contribution`, `project.analytics`) and the record's photos, notes
 /// and dates. Report is the story (photos, money strip, narrative with decisions, the schedule
-/// arc, where the money went); Financials is the reconciliation (by phase or cost type, actual or
-/// with committed spend, and the sub-project rollup). The server owns every figure and label.
+/// arc, where the money went); Financials shows the budget, the net breakdown by project or cost
+/// type, and the sub-project rollup.
 package struct ProjectSummaryView: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
@@ -105,8 +105,16 @@ final class ProjectSummaryReports {
 
     func figure(_ label: String) -> ReportPresentation.Figure? { budget?.presentation?.figure(label) }
     func chart(_ title: String) -> ReportPresentation.Chart? { analytics?.presentation?.chart(title) }
+    var remainingFigure: SummaryFigure? {
+        figure("Remaining").map {
+            SummaryFigure($0.label, value: $0.text, context: "After net spend", tone: $0.tone?.summaryTone)
+        }
+    }
     var subProjects: ReportPresentation.Table? { budget?.presentation?.table("Sub-projects") }
     var budgetNotes: [String] { budget?.presentation?.notes ?? [] }
+    var isLoadingBudget: Bool {
+        !loaded && budget?.presentation == nil && budget?.failure == nil
+    }
     var funding: [SummarySplitSegment] {
         guard let report = contribution?.presentation else { return [] }
         let labels = ["Household initial exposure", "Guest initial funding", "Unattributed funding"]
@@ -147,11 +155,11 @@ private struct ProjectReportLens: View {
                 }
             }
             if let vendors = reports.chart("By vendor") {
-                StackedBreakdownView(title: "Where the money went", rows: vendors.breakdownRows) { _ in }
+                StackedBreakdownView(title: "Net spend by vendor", rows: vendors.breakdownRows)
             }
             if let projects = reports.chart("By project"), projects.bars.count > 1 {
-                StackedBreakdownView(title: "Sub-projects", rows: projects.breakdownRows) { row in
-                    open(projects.bars.first { $0.label == row.id }?.ref)
+                StackedBreakdownView(title: "Net spend by project", rows: projects.breakdownRows) { row in
+                    if let ref = projects.record(for: row) { open(ref) }
                 }
             }
         }
@@ -164,14 +172,19 @@ private struct ProjectReportLens: View {
                 hero: SummaryFigure(
                     "Spent", value: actual.text,
                     context: estimate.map { "of \($0.text) estimate" }),
-                secondary: [estimate, reports.figure("Remaining"), reports.figure("Committed")]
-                    .compactMap { $0 }.map(\.summaryFigure),
+                secondary: [
+                    estimate?.summaryFigure, reports.remainingFigure,
+                    reports.figure("Committed")?.summaryFigure,
+                ]
+                .compactMap { $0 },
                 split: reports.funding,
                 splitCaption: reports.funding.isEmpty ? nil : "Funded")
-        } else if reports.budget?.presentation == nil, reports.failure == nil {
+        } else if reports.isLoadingBudget {
             LoadingIndicator(label: "Loading budget")
-        } else if let note = reports.budgetNotes.first {
-            Text(note).font(.subheadline).foregroundStyle(CubbyTokens.graphiteSecondary)
+        } else {
+            ForEach(reports.budgetNotes, id: \.self) { note in
+                Text(note).font(.subheadline).foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
         }
     }
 }
@@ -181,28 +194,17 @@ private struct ProjectReportLens: View {
 private struct ProjectFinancialsLens: View {
     let reports: ProjectSummaryReports
     let open: (ReportPresentation.Ref?) -> Void
-    @State private var grouping: Grouping = .phase
+    @State private var grouping: Grouping = .project
     @State private var basis: Basis = .actual
 
-    enum Grouping: Hashable { case phase, costType }
+    enum Grouping: Hashable { case project, costType }
     enum Basis: Hashable { case actual, committed }
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.lg) {
-            HStack(spacing: CubbyTokens.Space.md) {
-                ChoiceStrip(
-                    "Group", selection: $grouping,
-                    options: [(.phase, "By phase"), (.costType, "By cost type")]
-                )
-                .fixedSize()
-                ChoiceStrip(
-                    "Basis", selection: $basis, options: [(.actual, "Actual"), (.committed, "+ Committed")]
-                )
-                .fixedSize()
-            }
             budgetStrip
-            breakdown
             subProjects
+            breakdown
             ForEach(reports.budgetNotes, id: \.self) { note in
                 Text(note).font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
             }
@@ -213,48 +215,51 @@ private struct ProjectFinancialsLens: View {
         if let actual = reports.figure("Actual") {
             let committed = reports.figure("Committed")
             let spent = (actual.value ?? 0) + (basis == .committed ? committed?.value ?? 0 : 0)
-            let remaining = reports.figure("Remaining")
+            ChoiceStrip(
+                "Budget spend", selection: $basis,
+                options: [(.actual, "Actual"), (.committed, "+ Committed")]
+            )
+            .fixedSize()
             HeroFigureStripView(
                 hero: SummaryFigure(
                     basis == .committed ? "Actual + committed" : "Actual",
                     value: basis == .committed ? ValueFormat.currency(spent) : actual.text),
-                secondary: [reports.figure("Estimate"), remaining, reports.figure("Credits")].compactMap {
-                    $0
-                }
-                .map(\.summaryFigure),
-                split: [
-                    SummarySplitSegment(
-                        "Actual", value: actual.value ?? 0, valueText: actual.text, tone: .positive),
-                    basis == .committed
-                        ? committed.map {
+                secondary: [
+                    reports.figure("Estimate")?.summaryFigure, reports.remainingFigure,
+                    reports.figure("Credits")?.summaryFigure,
+                ]
+                .compactMap { $0 },
+                split: basis == .committed
+                    ? [
+                        SummarySplitSegment(
+                            "Actual", value: actual.value ?? 0, valueText: actual.text, tone: .positive),
+                        committed.map {
                             SummarySplitSegment(
                                 "Committed", value: $0.value ?? 0, valueText: $0.text, tone: .warning)
-                        } : nil,
-                    remaining.flatMap { figure in
-                        (figure.value ?? 0) > 0
-                            ? SummarySplitSegment(
-                                "Remaining", value: figure.value ?? 0, valueText: figure.text, tone: .neutral)
-                            : nil
-                    },
-                ].compactMap { $0 })
-        } else {
+                        },
+                    ].compactMap { $0 } : [])
+        } else if reports.isLoadingBudget {
             LoadingIndicator(label: "Loading budget")
         }
     }
 
     @ViewBuilder private var breakdown: some View {
-        let chart = reports.chart(grouping == .phase ? "By project" : "By cost type")
-        if let chart, !chart.bars.isEmpty {
-            StackedBreakdownView(
-                title: grouping == .phase ? "By phase" : "By cost type", rows: chart.breakdownRows,
-                totalLabel: "Net", totalText: reports.analytics?.presentation?.figure("Net")?.text
-            ) { row in
-                if grouping == .phase { open(chart.bars.first { $0.label == row.id }?.ref) }
-            }
-            if basis == .committed {
-                Text("Breakdowns count posted spend; committed spend shows in the strip above.")
+        if let chart = reports.chart(grouping == .project ? "By project" : "By cost type") {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                SummaryBlockHeader("Net spend breakdown")
+                Text("Actual and committed spend less credits, in either budget view.")
                     .font(.caption)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
+                ChoiceStrip(
+                    "Group net spend", selection: $grouping,
+                    options: [(.project, "By project"), (.costType, "By cost type")]
+                )
+                StackedBreakdownView(
+                    rows: chart.breakdownRows, totalLabel: "Net spend",
+                    totalText: reports.analytics?.presentation?.figure("Net")?.text
+                ) { row in
+                    if let ref = chart.record(for: row) { open(ref) }
+                }
             }
         }
     }
@@ -367,13 +372,22 @@ extension ReportPresentation.Tone {
     }
 }
 
-extension ReportPresentation.Chart {
+private extension ReportPresentation.Chart {
     /// Bars as breakdown rows, in the server's order, each on its own category hue.
     var breakdownRows: [SummaryBreakdownRow] {
         bars.enumerated().map { index, bar in
             SummaryBreakdownRow(
-                id: bar.label, label: bar.label, value: bar.value, valueText: bar.text,
+                id: breakdownID(for: bar, at: index), label: bar.label, value: bar.value, valueText: bar.text,
                 tone: bar.tone?.summaryTone ?? .category(index))
         }
+    }
+
+    func record(for row: SummaryBreakdownRow) -> ReportPresentation.Ref? {
+        bars.enumerated().first { index, bar in breakdownID(for: bar, at: index) == row.id }?.element.ref
+    }
+
+    private func breakdownID(for bar: ReportPresentation.Bar, at index: Int) -> String {
+        guard let ref = bar.ref else { return "series:\(index)" }
+        return "\(ref.entity):\(ref.id)"
     }
 }

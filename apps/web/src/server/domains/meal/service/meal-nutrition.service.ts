@@ -20,7 +20,6 @@ import {
 import type { MealFoodAmount } from "@cubby/schemas/meal-shared";
 import { rawProductDetail } from "@cubby/schemas/product-raw-read";
 import {
-  resolveRecipeServingBounds,
   type RecipeDecisions,
   type RecipeTotals,
 } from "@cubby/schemas/recipe-shared";
@@ -40,6 +39,7 @@ import {
 } from "~/lib/meal-intake";
 import { aggregateTotals, scaleTotals } from "~/lib/nutrition-estimates";
 import { productNutritionProvenance } from "~/lib/nutrition-provenance";
+import { resolveRecipeServingBounds } from "~/lib/recipe-servings";
 import type { Database } from "~/server/db";
 import { getCostingIngredientsByIDs } from "~/server/domains/ingredient/repo/ingredient-with-food";
 import { publicEvidence } from "~/server/domains/meal/repo/evidence";

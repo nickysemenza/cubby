@@ -62,7 +62,6 @@ struct IngredientNutritionComparison {
     let unit: String
     let products: [Product]
     private let per100: [String: MeasuredAmount]
-    private let estimates: [String: JSONValue]
     private let servingRaw: JSONValue?
     private var basisQuantity: Double { unit == "serving" ? 1 : 100 }
 
@@ -76,7 +75,6 @@ struct IngredientNutritionComparison {
         let products = (raw["products"]?.arrayValue ?? []).compactMap(Product.init)
         guard !products.isEmpty else { return nil }
         self.unit = unit
-        self.estimates = estimates
         servingRaw = raw["serving"]
         self.products = products
         per100 = estimates.mapValues { MeasuredAmount(json: $0) }
@@ -86,22 +84,35 @@ struct IngredientNutritionComparison {
         (per100[key] ?? .missing).scaled(by: quantity / basisQuantity)
     }
 
+    /// Scale the visible nutrient table together so rendering and its evidence sheet share one result.
+    func amounts(quantity: Double, keys: [String]? = nil) -> [String: MeasuredAmount] {
+        let selected = keys.map { Set($0) }
+        let estimates = per100.filter { selected?.contains($0.key) ?? true }.compactMapValues(\.estimate)
+        guard !estimates.isEmpty else { return [:] }
+        let factor = quantity / basisQuantity
+        if factor == 1 { return estimates.mapValues { MeasuredAmount($0) } }
+        let result = RecipeScaling.scaleNutritionTotals(
+            cost: .unavailable(.init(reason: .notApplicable)), nutrition: estimates, by: factor)
+        return result.nutrition.mapValues { MeasuredAmount($0) }
+    }
+
     func evidence(_ key: String, quantity: Double) -> Evidence? {
-        let nutrient = amount(key, quantity: quantity)
+        evidence(key, amount: amount(key, quantity: quantity))
+    }
+
+    func evidence(_ key: String, amount nutrient: MeasuredAmount) -> Evidence? {
         guard let basis = per100[key]?.bounds, let bounds = nutrient.bounds else { return nil }
-        let coverage = estimates[key]?["coverage"]
         let lower = products.filter {
             $0.lowerFor.contains(key) || (basis.isPoint && $0.upperFor.contains(key))
         }
         let upper = basis.isPoint ? [] : products.filter { $0.upperFor.contains(key) }
-        let lowerID = coverage?["lowerProductId"]?.stringValue
-        let upperID = coverage?["upperProductId"]?.stringValue
+        let lowerID = nutrient.coverage?.lowerProductId
+        let upperID = nutrient.coverage?.upperProductId
         return Evidence(
             bounds: bounds, isPoint: basis.isPoint,
             lowest: formulations(lower, representative: lowerID ?? (basis.isPoint ? upperID : nil)),
             highest: basis.isPoint ? [] : formulations(upper, representative: upperID),
-            mean: coverage?["mean"]?.doubleValue.map { $0 * (quantity / basisQuantity) },
-            covered: nutrient.covered,
+            mean: nutrient.coverage?.mean, covered: nutrient.covered,
             total: nutrient.alternatives, basisQuantity: basisQuantity)
     }
 
@@ -160,8 +171,10 @@ struct IngredientNutritionComparison {
         var rollup = MacroRollup()
         rollup.entryCount = 1
         rollup.hasEstimates = estimated
-        for nutrient in DiaryNutrient.allCases {
-            rollup[nutrient] = comparison.amount(nutrient.manualKey, quantity: quantity)
+        let nutrients = DiaryNutrient.allCases
+        let amounts = comparison.amounts(quantity: quantity, keys: nutrients.map(\.manualKey))
+        for nutrient in nutrients {
+            rollup[nutrient] = amounts[nutrient.manualKey] ?? .missing
         }
         return DiaryNutrient.allCases.contains { rollup[$0].bounds != nil } ? rollup : nil
     }
@@ -274,18 +287,19 @@ struct IngredientNutritionFacts: View {
         "kcal", "fat", "saturated_fat", "cholesterol", "sodium", "carbs", "fiber", "protein",
     ]
 
-    private var nutrients: [NutrientCatalogItem] {
+    private func nutrients(in amounts: [String: MeasuredAmount]) -> [NutrientCatalogItem] {
         let catalog = NutrientCatalogItem.all
         let core = Self.core.compactMap { key in catalog.first { $0.key == key } }
         return core
             + catalog.filter { item in
                 guard !Self.core.contains(item.key) else { return false }
-                let amount = comparison.amount(item.key, quantity: quantity)
+                let amount = amounts[item.key] ?? .missing
                 return amount.bounds != nil || amount.hasPending
             }
     }
 
     var body: some View {
+        let amounts = comparison.amounts(quantity: quantity)
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text("Nutrition Facts").font(.headline).accessibilityAddTraits(.isHeader)
             let count = comparison.products.count
@@ -295,8 +309,8 @@ struct IngredientNutritionFacts: View {
             .font(.caption)
             .foregroundStyle(.secondary)
             Divider()
-            ForEach(nutrients) { item in
-                let amount = comparison.amount(item.key, quantity: quantity)
+            ForEach(nutrients(in: amounts)) { item in
+                let amount = amounts[item.key] ?? .missing
                 let fact = NutrientFact(
                     id: item.key, label: item.label, amount: amount, style: item.style,
                     estimated: estimated, dailyValue: amount.isPartial ? nil : item.dailyValue)
@@ -321,7 +335,7 @@ struct IngredientNutritionFacts: View {
             }
         }
         .sheet(item: $selection) { item in
-            if let evidence = comparison.evidence(item.key, quantity: quantity) {
+            if let amount = amounts[item.key], let evidence = comparison.evidence(item.key, amount: amount) {
                 IngredientNutrientEvidenceSheet(
                     item: item, evidence: evidence, quantity: quantity, unit: comparison.unitLabel)
             }

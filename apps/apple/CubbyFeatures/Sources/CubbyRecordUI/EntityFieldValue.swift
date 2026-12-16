@@ -81,14 +81,14 @@ package nonisolated enum EntityFieldValue {
         guard let currency = raw["sourceCurrency"]?.stringValue, !currency.isEmpty else { return nil }
         let minorKey: String
         switch field.key {
-        case "statedTotal", "expenseTotal": minorKey = "sourceStatedTotalMinor"
+        case "statedTotal": minorKey = "sourceStatedTotalMinor"
         case "cost": minorKey = "sourceCostMinor"
         default: return nil
         }
         guard let minorDouble = number(raw[minorKey]) else { return nil }
         let minor = Int64(minorDouble.rounded())
         var parts = [SourceMoneyFormat.formatMinor(minor, currency: currency)]
-        if field.key == "statedTotal" || field.key == "expenseTotal" {
+        if field.key == "statedTotal" {
             let fxStatus = raw["fxStatus"]?.stringValue
             if fxStatus == "estimated" {
                 parts.append("Est.")

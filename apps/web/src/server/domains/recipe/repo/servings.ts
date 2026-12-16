@@ -1,6 +1,8 @@
 import type { FieldResolutions } from "@cubby/schemas/field-resolution";
-import { resolveRecipeServingValue } from "@cubby/schemas/recipe-shared";
+import { yieldUnitKindSchema } from "@cubby/schemas/recipe-shared";
 import { sql, type SQL } from "drizzle-orm";
+
+import { resolveRecipeServingValue } from "~/lib/recipe-servings";
 
 /**
  * `resolveRecipeServingValue` for a `Recipe` row alias: the effective servings
@@ -9,8 +11,10 @@ import { sql, type SQL } from "drizzle-orm";
 export const effectiveRecipeServingsSql = (alias: string): SQL => {
   const row = sql.identifier(alias);
   return sql`COALESCE(${row}."servings"::double precision,
-    CASE WHEN ${row}."yield" ->> 'unit' = 'servings'
-      THEN (${row}."yield" ->> 'value')::double precision END)`;
+    (${row}."yield" #>> '{servings,min}')::double precision,
+    CASE WHEN ${row}."yield" ->> 'unit' IN (${yieldUnitKindSchema.enum.serving},'servings')
+      THEN (${row}."yield" ->> 'value')::double precision END,
+    (jsonb_path_query_first(${row}."yield", '$.equivalents[*] ? (@.unit == "serving" || @.unit == "servings")') ->> 'value')::double precision)`;
 };
 
 export const resolveRecipeServings = (

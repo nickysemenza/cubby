@@ -26,7 +26,7 @@ import {
   rawLocationList,
 } from "@cubby/schemas/location-raw-read";
 import type { PaginationParams, SortParams } from "@cubby/schemas/pagination";
-import { and, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { alias, QueryBuilder } from "drizzle-orm/pg-core";
 import { z } from "zod";
@@ -63,7 +63,6 @@ import { getRelationalDb } from "~/server/db/relational";
 import {
   answer,
   decision,
-  inventoryReadSnapshot,
   entityAttachment,
   image,
   inventoryEntry,
@@ -631,28 +630,17 @@ export const deleteLocations = (
     ...DECLARED_EDGE_DELETE_HOOKS.location,
   });
 
-const qbDirect = new QueryBuilder();
-
-/**
- * The direct stock value: live stock entries' positive stored valuations
- * (ADR 0021), one indexed sum per row instead of valuing the household's
- * whole inventory before the query.
- */
-const directValuation = sql<number>`COALESCE((${qbDirect
-  .select({ total: sql`sum(${inventoryReadSnapshot.valuation})` })
-  .from(inventoryEntry)
-  .innerJoin(
-    inventoryReadSnapshot,
-    and(eq(inventoryReadSnapshot.entityId, inventoryEntry.id)),
-  )
-  .where(
-    and(
-      eq(inventoryEntry.locationId, location.id),
-      notDeleted(inventoryEntry),
-      stockOnly(),
-      gt(inventoryReadSnapshot.valuation, 0),
-    ),
-  )}), 0)`;
+// Sort and filter the published direct amount shown in compact rows. As in
+// knownStockValue, an empty shelf is worth zero and unpriced stock is unknown.
+const publishedValuation = declaredStoredSourceSql(
+  "location",
+  "valuationRollup",
+  outer(location.id),
+);
+const directValuation = sql<number | null>`(SELECT CASE
+  WHEN (value ->> 'directItemCount')::integer = 0 OR (value #>> '{direct,priced}')::integer > 0
+  THEN (value ->> 'directValuation')::double precision END
+  FROM (${publishedValuation}) projected)`;
 
 const qb = new QueryBuilder();
 
@@ -774,7 +762,7 @@ export const locationScaffold = listScaffold("location", location, {
       aiDescription: locationAiDescriptionSql(outer(location.id)),
       // The rolled-up valuation the list cell and record read show; the
       // derived `valuation` is the direct value filters and sorts read.
-      valuationRollup: sql`(SELECT value FROM (${declaredStoredSourceSql("location", "valuationRollup", outer(location.id))}) projected)`,
+      valuationRollup: sql`(SELECT value FROM (${publishedValuation}) projected)`,
     },
     media: true,
     bindings: (bind) => {

@@ -1,9 +1,6 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { preferredImageUrl } from "@cubby/schemas/image-summary";
-import {
-  recipeServingBoundsForRead,
-  type RecipeDecisions,
-} from "@cubby/schemas/recipe-shared";
+import { type RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { cn } from "cn";
 import { useEffect, useMemo, useState } from "react";
 
@@ -23,6 +20,7 @@ import {
   applySubRecipeDecision,
   collectSubRecipeLinePaths,
 } from "~/lib/recipe-decisions";
+import { recipeServingBoundsForRead } from "~/lib/recipe-servings";
 import { roundTo } from "~/lib/round-to";
 import { toggleInSet } from "~/lib/toggle-in-set";
 import { UnitSystemSwitch } from "~/ui/data-ink/quantity-display";

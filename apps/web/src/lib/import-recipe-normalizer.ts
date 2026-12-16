@@ -8,7 +8,6 @@ import {
 } from "@cubby/schemas/import-recipe";
 import {
   type RecipeYield,
-  recipeYieldServingBounds,
   recipeYieldSchema,
   type YieldAmount,
 } from "@cubby/schemas/recipe-shared";
@@ -16,6 +15,7 @@ import type { ReadonlyDeep } from "type-fest";
 import { z } from "zod";
 
 import { normalizeRecipeName } from "~/lib/recipe-normalization";
+import { recipeYieldServingBounds } from "~/lib/recipe-servings";
 import { wasm } from "~/lib/wasm";
 
 type NormalizedImportSection = {
