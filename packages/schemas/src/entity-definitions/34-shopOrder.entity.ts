@@ -85,10 +85,18 @@ const { definition, readSchemas } = defineEntityModel({
       column: "ShopOrder.linkedPurchaseId",
       from: "shopOrder",
       to: "purchase",
+      order: 14,
+      onMerge: {
+        code: "repoint-shop-order",
+        effect: "repoint",
+        description:
+          "The Shop order follows the surviving Purchase without changing its captured evidence.",
+      },
       toEnd: {
         role: "history",
         label: "Shop orders",
-        description: "Shop order evidence retains the original purchase.",
+        description:
+          "The source payload retains the imported order. Its live purchase link follows an identity merge.",
         liveness: {
           kind: "allow-target-deleted",
           reason: "Imported evidence keeps its original references.",

@@ -37,6 +37,7 @@ import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
   auditLog,
   sourceOrderObservation,
+  shopOrder,
   entityAttachment,
   expense,
   image,
@@ -749,6 +750,50 @@ describe("purchase repository — mergePurchases", () => {
     );
   });
 
+  it("preserves a vendor account across folds and refuses a conflicting Shop owner", async () => {
+    const vendorId = await vendorShortcodeByName(ctx.db, "Synthetic retailer");
+    const a = await createRepoEntity(ctx, "ledgerParty", {
+      name: "First buyer",
+      kind: "member",
+    });
+    const b = await createRepoEntity(ctx, "ledgerParty", {
+      name: "Second buyer",
+      kind: "member",
+    });
+    const account = await createRepoEntity(ctx, "vendorAccount", {
+      vendorId,
+      ledgerPartyId: a.output.id,
+    });
+    const keeper = await createRepoEntity(ctx, "purchase", {
+      vendorId,
+      date: "2026-02-01",
+    });
+    const donor = await createRepoEntity(ctx, "purchase", {
+      vendorId,
+      date: "2026-02-01",
+      vendorAccountId: account.output.id,
+    });
+    const fold = () =>
+      mergePurchases(
+        ctx.db,
+        { keepId: keeper.output.id, mergeIds: [donor.output.id] },
+        ctx.actor,
+      );
+    const mirror = await insertWithShortcode(ctx.db, "shopOrder", {
+      ledgerPartyId: b.entityId,
+      shopOrderId: "synthetic-shop-owner",
+      source: "email",
+      displayName: "Synthetic",
+      rawPayload: {},
+      linkedPurchaseId: donor.entityId,
+    });
+    await expect(fold()).rejects.toThrow(/Shop owner/);
+    await getDb(ctx.db)
+      .update(shopOrder)
+      .set({ ledgerPartyId: a.entityId })
+      .where(eq(shopOrder.id, mirror.id));
+    expect((await fold()).purchase.vendorAccountId).toBe(account.output.id);
+  });
   it("re-points expenses, moves documents, and soft-deletes the loser", async () => {
     const vendorId = await vendorShortcodeByName(ctx.db, "Merge Vendor");
     const { output: keeper } = await createRepoEntity(ctx, "purchase", {
@@ -778,6 +823,19 @@ describe("purchase repository — mergePurchases", () => {
         purchaseId: loser.id,
       }),
     );
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic buyer",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const mirror = await insertWithShortcode(ctx.db, "shopOrder", {
+      ledgerPartyId: party.id,
+      shopOrderId: "synthetic-fold",
+      source: "email",
+      displayName: "Synthetic fold",
+      rawPayload: { retained: "source" },
+      linkedPurchaseId: await purchaseUuid(ctx.db, loser.id),
+    });
     const loserDoc = await attachDocumentRow(loser.id, "loser-invoice");
 
     const merged = await mergePurchases(
@@ -789,6 +847,14 @@ describe("purchase repository — mergePurchases", () => {
     expect(merged.purchase.id).toBe(keeper.id);
     const keeperUuid = await purchaseUuid(ctx.db, keeper.id);
 
+    const [savedMirror] = await getDb(ctx.db)
+      .select()
+      .from(shopOrder)
+      .where(eq(shopOrder.id, mirror.id));
+    expect(savedMirror).toMatchObject({
+      linkedPurchaseId: keeperUuid,
+      rawPayload: mirror.rawPayload,
+    });
     const lines = await getPurchaseExpenses(ctx.db, keeperUuid);
     expect(lines.map((l) => l.id).sort()).toEqual(
       [keeperLine.id, loserLine.id].sort(),

@@ -30,6 +30,8 @@ import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  shopOrder,
+  vendorAccount,
   emailPurchaseLink,
   expense,
   product,
@@ -197,6 +199,8 @@ const carryChargeMetadata = async (
   },
 ) => {
   const selection = {
+    vendorAccountId: purchase.vendorAccountId,
+    accountPartyId: vendorAccount.ledgerPartyId,
     purchaserOverrideId: purchase.purchaserOverrideId,
     defaultProjectId: purchase.defaultProjectId,
     defaultTrade: purchase.defaultTrade,
@@ -219,11 +223,25 @@ const carryChargeMetadata = async (
   const [dead] = await tx
     .select(selection)
     .from(purchase)
+    .leftJoin(
+      vendorAccount,
+      and(
+        eq(purchase.vendorAccountId, vendorAccount.id),
+        notDeleted(vendorAccount),
+      ),
+    )
     .where(eq(purchase.id, deadId))
     .limit(1);
   const [survivor] = await tx
     .select(selection)
     .from(purchase)
+    .leftJoin(
+      vendorAccount,
+      and(
+        eq(purchase.vendorAccountId, vendorAccount.id),
+        notDeleted(vendorAccount),
+      ),
+    )
     .where(eq(purchase.id, survivorId))
     .limit(1);
   if (!dead || !survivor)
@@ -256,6 +274,38 @@ const carryChargeMetadata = async (
       "These Purchases have conflicting purchaser overrides. Reconcile them before merging.",
     );
   if (
+    survivor.vendorAccountId &&
+    dead.vendorAccountId &&
+    survivor.vendorAccountId !== dead.vendorAccountId
+  )
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "These Purchases belong to different vendor accounts.",
+    );
+  const mirrors = await tx
+    .select({ party: shopOrder.ledgerPartyId })
+    .from(shopOrder)
+    .where(
+      and(
+        inArray(shopOrder.linkedPurchaseId, [deadId, survivorId]),
+        notDeleted(shopOrder),
+      ),
+    )
+    .orderBy(shopOrder.id)
+    .for("update");
+  const parties = new Set(
+    [
+      survivor.purchaserOverrideId ?? survivor.accountPartyId,
+      dead.purchaserOverrideId ?? dead.accountPartyId,
+      ...mirrors.map((row) => row.party),
+    ].filter(Boolean),
+  );
+  if (parties.size > 1)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "The Shop owner or purchase account conflicts with the buyer on the other Purchase.",
+    );
+  if (
     survivor.sourceCurrency != null &&
     dead.sourceCurrency != null &&
     survivor.sourceCurrency !== dead.sourceCurrency
@@ -280,6 +330,10 @@ const carryChargeMetadata = async (
     dead.statedTotal !== survivor.statedTotal;
   const carried = buildPartialUpdateValues({
     ...carrySourceCurrency(survivor, dead),
+    vendorAccountId: carryMissing(
+      survivor.vendorAccountId,
+      dead.vendorAccountId,
+    ),
     purchaserOverrideId: carryMissing(
       survivor.purchaserOverrideId,
       dead.purchaserOverrideId,
