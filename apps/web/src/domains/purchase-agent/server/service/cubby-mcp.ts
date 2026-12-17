@@ -38,6 +38,7 @@ import {
 } from "./tool-protocol";
 import {
   handedOffWork,
+  mailContinuationControl,
   workItemHandoff,
   type AttachmentImages,
 } from "./work-item-context";
@@ -571,7 +572,7 @@ export function cubbyMcpExtension(
                 }),
               },
             ],
-            ...(handoff ? { control: { handoff } } : {}),
+            ...mailContinuationControl(nextWork, handoff),
           };
         },
       }),

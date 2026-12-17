@@ -493,6 +493,45 @@ describe("Email work-item memory", () => {
     });
   });
 
+  it.each([
+    [{ kind: "none" }, true],
+    [{ kind: "none", remaining: 1 }, false],
+    [{ kind: "retry" }, false],
+    [null, false],
+  ] as const)(
+    "only ends a resolved batch on an exact empty claim %j",
+    async (next, terminal) => {
+      const extension = cubbyMcpExtension(
+        [
+          {
+            name: "purchase_import",
+            description: "Synthetic purchase import",
+            inputSchema: { type: "object" },
+          },
+        ],
+        async () => ({
+          content: [{ type: "text", text: '{"disposition":"unresolved"}' }],
+        }),
+        async () => "synthetic-generation",
+        "00000000-0000-4000-8000-000000000001",
+      );
+      const resolve = extension.tools?.[0];
+      if (!resolve) throw new Error("Missing synthetic purchase_import tool");
+      const result = await resolve.execute(
+        {
+          action: "mail_resolve",
+          input: { mailboxId: "synthetic-mailbox", messageId: "synthetic-old" },
+        },
+        fromPartial<ToolExecutionApi>({
+          getTask: async () => undefined,
+          executeTool: async () =>
+            fromPartial({ isError: false, structuredOutput: next }),
+        }),
+        BACKGROUND_CONTEXT,
+      );
+      expect(result.control?.terminate === true).toBe(terminal);
+    },
+  );
   it("hands a resolved Email's Run off to the next claimed Email", async () => {
     const next = {
       kind: "email",

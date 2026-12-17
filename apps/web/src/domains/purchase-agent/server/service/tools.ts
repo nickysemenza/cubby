@@ -19,6 +19,7 @@ import { claimImportTool } from "./mail-attempts";
 import { CLAIM_IMPORT_WORK_TOOL } from "./tool-protocol";
 import {
   handedOffWork,
+  isEmptyMailClaim,
   MAIL_YIELD_CONTINUATION,
   workItemHandoff,
 } from "./work-item-context";
@@ -300,7 +301,11 @@ export function runAgentTools(
             ...result(handedOffWork(claimed) ?? null),
             control: { handoff },
           };
-        return result(claimed, claimStopped(output));
+        return result(
+          claimed,
+          claimStopped(output) ||
+            (purpose === "mail_import" && isEmptyMailClaim(output)),
+        );
       },
     }),
     tool("stop_import_run_for_review", {
