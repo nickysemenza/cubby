@@ -25,8 +25,6 @@ import type {
   reconcileSettledRunInput,
   saveBrowserRepairProposalInput,
   saveBrowserRepairProposalResult,
-  searchRepairProductCandidatesInput,
-  searchRepairProductCandidatesResult,
   stopForReviewInput,
   verifyStagedImageInput,
   verifyStagedImageResult,
@@ -183,9 +181,6 @@ export interface RunServices {
   verifyStagedImage(
     input: z.input<typeof verifyStagedImageInput>,
   ): Promise<z.infer<typeof verifyStagedImageResult>>;
-  searchRepairProductCandidates(
-    input: z.input<typeof searchRepairProductCandidatesInput>,
-  ): Promise<z.infer<typeof searchRepairProductCandidatesResult>>;
 }
 
 /** Cubby's AI Gateway as the model providers call it (`AiGateway.run`). */
