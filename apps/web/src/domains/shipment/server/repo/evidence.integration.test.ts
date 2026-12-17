@@ -13,6 +13,7 @@ import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
 import { productionOrderMailContentStorage } from "~/domains/mail/server/repo/order-mail-content-storage";
 import {
   memberImportWorld,
@@ -20,6 +21,7 @@ import {
   mailSource,
   retainedMailFixture,
 } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { readEmailMailKeys } from "~/domains/purchase-import/server/repo/mail-rule-evidence";
 import { readKeyedOrderTargets } from "~/domains/purchase-money/server/repo/order-purchase-review";
 import { shipmentScaffold } from "~/domains/shipment/server/repo/entity-repository";
 import { shipmentTrackingReport } from "~/domains/shipment/server/repo/report-shipment";
@@ -43,6 +45,8 @@ import {
   email,
   ledgerParty,
   orderMail,
+  orderMailEvent,
+  sourceOrderObservation,
   purchase,
   user,
 } from "~/server/db/schema";
@@ -741,6 +745,242 @@ describe("Shipment retained evidence", () => {
     });
     expect(other.id).not.toBe(order.id);
   });
+
+  it.each([
+    "carrier first",
+    "without retained original",
+    "merchant first",
+    "late merchant capture",
+    "sms",
+    "stale keys",
+    "outside period",
+    "return",
+    "two purchases",
+    "reused tracking",
+    "weak order",
+  ])(
+    "converges only strong household parcel evidence (%s)",
+    async (scenario) => {
+      const number = "1Z999AA10123456789";
+      const noticeOwner = await memberImportWorld(ctx.db, ctx.actor);
+      const buyerUserId = testUserId("synthetic-parcel-buyer");
+      await getDb(ctx.db).insert(user).values({
+        id: buyerUserId,
+        name: "Synthetic parcel buyer",
+        email: "parcel-buyer@example.test",
+        emailVerified: true,
+      });
+      const buyerActor = { ...ctx.actor, userId: buyerUserId };
+      const buyer = await memberImportWorld(ctx.db, buyerActor, {
+        vendor: {
+          name: "Synthetic parcel merchant",
+          website: "https://merchant.example",
+        },
+      });
+      const notice = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: noticeOwner.party.id,
+        messageId: "synthetic-household-carrier",
+        checksum: "d".repeat(64),
+        sender: "UPS My Choice <mcinfo@ups.com>",
+        subject: "UPS package shipped",
+        bodyText: `Tracking number: ${number}. Order SYN-BOX-ONE.`,
+        receivedAt: new Date("2026-06-03T15:00:00Z"),
+      });
+      await readEmailMailKeys(ctx.db, notice);
+      const [noticeEmail] = await getDb(ctx.db)
+        .select()
+        .from(email)
+        .where(eq(email.orderMailId, notice.id));
+      const readNotice = () =>
+        recordShipmentEvidence(
+          ctx.db,
+          {
+            source:
+              scenario === "sms"
+                ? {
+                    kind: "sms_message",
+                    externalKey: "synthetic-address-notice",
+                    sender: "UPS",
+                    sentAt: { kind: "date", value: "2026-06-03" },
+                    capturedAt: "2026-06-04T00:00:00Z",
+                    content: `Tracking number: ${number}`,
+                  }
+                : {
+                    kind: "email",
+                    emailId: parseShortcodeFor("email", noticeEmail!.shortcode),
+                    checksum: notice.rawChecksum,
+                  },
+            purchaseId: null,
+            shipments: [
+              {
+                ...packet(number),
+                carrierName: "UPS",
+                purpose: scenario === "return" ? "return" : "unknown",
+                observations: packet(number).observations.map(
+                  (observation) => ({
+                    ...observation,
+                    carrierName: "UPS",
+                  }),
+                ),
+              },
+            ],
+          },
+          ctx.actor,
+        );
+      const bindMerchant = async (suffix: string) => {
+        const orderId = `SYN-BOX-${suffix}`;
+        const order = await insertWithShortcode(ctx.db, "purchase", {
+          vendorId: buyer.vendor.id,
+          purchaserOverrideId: buyer.party.id,
+          orderId,
+        });
+        const original = await retainedMailFixture(ctx.db, {
+          ledgerPartyId: buyer.party.id,
+          messageId: `synthetic-merchant-${suffix}`,
+          sender: "orders@merchant.example",
+          subject: `Order ${orderId} shipped`,
+          receivedAt: new Date(
+            scenario === "outside period"
+              ? "2026-09-03T15:00:00Z"
+              : scenario === "reused tracking"
+                ? "2026-07-14T15:00:00Z"
+                : "2026-06-05T15:00:00Z",
+          ),
+          bodyText: `Order ${orderId} shipped. Tracking number: ${number}.`,
+          checksum: "e".repeat(64),
+        });
+        await readEmailMailKeys(ctx.db, original);
+        const [message] = await getDb(ctx.db)
+          .select()
+          .from(email)
+          .where(eq(email.orderMailId, original.id));
+        if (scenario === "without retained original") {
+          await getDb(ctx.db)
+            .update(email)
+            .set({ orderMailId: null })
+            .where(eq(email.id, message!.id));
+          await getDb(ctx.db)
+            .insert(sourceOrderObservation)
+            .values({
+              emailId: message!.id,
+              ledgerPartyId: buyer.party.id,
+              purchaseId: order.id,
+              vendorId: buyer.vendor.id,
+              orderKey: orderId,
+              sourceKind: "mail_message",
+              sourceExternalKey: `gmail:${original.mailboxId}:${original.messageId}`,
+              checksum: original.rawChecksum,
+              contentFingerprint: original.rawChecksum,
+              productBindings: [],
+              extraction: {
+                status: "unreadable",
+                detail: "Synthetic accepted order evidence",
+              },
+            });
+        } else if (scenario !== "weak order") {
+          const [event] = await getDb(ctx.db)
+            .insert(orderMailEvent)
+            .values({
+              orderMailId: original.id,
+              event: "shipped",
+              sourceKey: orderId,
+              orderId,
+            })
+            .returning();
+          await publishEmailLinkDecision(ctx.db, {
+            eventId: event!.id,
+            purchaseId: order.id,
+            decision: "linked",
+            evidenceChecksum: original.rawChecksum,
+            decidedByUserId: buyerUserId,
+            proposedBy: null,
+          });
+        }
+        if (scenario === "stale keys")
+          await getDb(ctx.db)
+            .update(email)
+            .set({ mailKeysChecksum: null })
+            .where(eq(email.id, message!.id));
+        return {
+          order,
+          record: () =>
+            recordShipmentEvidence(
+              ctx.db,
+              {
+                source: {
+                  kind: "email",
+                  emailId: parseShortcodeFor("email", message!.shortcode),
+                  checksum: original.rawChecksum,
+                },
+                purchaseId: parseShortcodeFor("purchase", order.shortcode),
+                shipments: [
+                  {
+                    ...packet(number),
+                    carrierName: "UPS",
+                    observations: packet(number).observations.map(
+                      (observation) => ({ ...observation, carrierName: "UPS" }),
+                    ),
+                  },
+                ],
+              },
+              buyerActor,
+            ),
+        };
+      };
+      const firstNotice =
+        scenario === "merchant first" ? null : await readNotice();
+      if (scenario === "reused tracking") {
+        const reused = packet("1Z999AA10123456790");
+        reused.observations = reused.observations.map((observation) => ({
+          ...observation,
+          time: { kind: "date", value: "2026-08-24" },
+        }));
+        const later = await recordShipmentEvidence(
+          ctx.db,
+          capture("synthetic-reused-number", [reused], "2026-08-25T00:00:00Z"),
+          ctx.actor,
+        );
+        await updateShipmentWhere(
+          ctx.db,
+          { trackingNumber: number },
+          eq(shipment.shortcode, later.shipmentIds[0]!),
+        );
+      }
+      const merchant = await bindMerchant("ONE");
+      if (scenario === "two purchases") await bindMerchant("TWO");
+      const merchantCapture =
+        scenario === "merchant first" || scenario === "late merchant capture"
+          ? await merchant.record()
+          : null;
+      const noticeCapture = firstNotice ?? (await readNotice());
+      expect(noticeCapture.unresolvedPackages).toEqual([]);
+      expect(noticeCapture.shipmentIds).toHaveLength(1);
+      expect(merchantCapture?.shipmentIds ?? noticeCapture.shipmentIds).toEqual(
+        noticeCapture.shipmentIds,
+      );
+
+      await convergeShipmentsPage(ctx.db, null);
+      await convergeShipmentsPage(ctx.db, null);
+      const [stored] = await getDb(ctx.db)
+        .select()
+        .from(shipment)
+        .where(eq(shipment.shortcode, noticeCapture.shipmentIds[0]!));
+      const match = [
+        "carrier first",
+        "without retained original",
+        "merchant first",
+        "late merchant capture",
+        "sms",
+      ].includes(scenario);
+      expect(stored?.purchaseId).toBe(match ? merchant.order.id : null);
+      expect((await readNotice()).insertedObservations).toBe(0);
+      const merchantReplay = merchantCapture ? await merchant.record() : null;
+      expect(merchantReplay?.insertedObservations ?? 0).toBe(0);
+      expect(await getDb(ctx.db).select().from(shipment)).toHaveLength(
+        scenario === "reused tracking" ? 2 : 1,
+      );
+    },
+  );
 
   it("requires a current single-order confirmation from the Parcel owner before displaying a seller", async () => {
     const world = await memberImportWorld(ctx.db, ctx.actor);

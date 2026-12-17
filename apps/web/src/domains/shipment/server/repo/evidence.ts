@@ -33,6 +33,7 @@ import { z } from "zod";
 import { readEmailAcceptedSourceOrders } from "~/domains/email/server/repo/email-purchase-associations";
 import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { readEmailMailKeys } from "~/domains/purchase-import/server/repo/mail-rule-evidence";
+import { carrierNotificationSql } from "~/domains/shipment/server/policy/carrier-notification";
 import {
   carrierCaptureEvidence,
   deliveryFieldCodes,
@@ -311,6 +312,12 @@ async function recordShipmentOrderId(
       inArray(shipment.shortcode, [...input.shipmentIds]),
       isNull(shipment.orderId),
       notDeleted(shipment),
+      sql`NOT EXISTS (
+        SELECT 1 FROM "Email" notice
+        WHERE notice.id = ${input.emailId}::uuid
+          AND ${notDeleted("notice")}
+          AND ${carrierNotificationSql(sql`notice`, sql`${shipment.trackingNumber}`)}
+      )`,
     ),
   ).then((rows) => rows.map((row) => ({ id: row.id })));
   await convergeUnlinkedShipments(
