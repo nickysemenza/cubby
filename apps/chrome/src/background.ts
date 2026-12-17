@@ -1116,17 +1116,9 @@ async function resolvePopupGrant(
   return { ok: true, grantId, state };
 }
 
-async function startPopupInvestigate(request: {
-  targetKind: "purchase" | "vendor_account" | "product";
-  shortcode: string;
-  url?: string;
-  tabId?: number;
-  focusOrderIds?: string[];
-  focusPurchaseShortcodes?: string[];
-  targetLabel: string;
-  imageUrl?: string;
-  expectedGrantId?: string;
-}): Promise<
+async function startPopupInvestigate(
+  request: Extract<WorkerRequest, { type: "investigate" }>,
+): Promise<
   { ok: true; run: InvestigateResponse } | { ok: false; message: string }
 > {
   const connection = await usableConnection();
@@ -1152,6 +1144,7 @@ async function startPopupInvestigate(request: {
   const body = {
     targetKind: request.targetKind,
     shortcode: request.shortcode,
+    ...(request.reconciliation && { reconciliation: request.reconciliation }),
     ...(safeUrl ? { url: safeUrl } : {}),
     ...(request.targetKind === "vendor_account" && request.focusOrderIds?.length
       ? { focusOrderIds: request.focusOrderIds.slice(0, 30) }

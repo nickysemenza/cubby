@@ -2791,7 +2791,11 @@ function isTargetRunActive(
 
 let attachmentChoice: { page: PageInfo; attach: boolean } | null = null;
 
-function piActions(button: HTMLButtonElement, info: PageInfo): HTMLElement {
+function piActions(
+  button: HTMLButtonElement,
+  info: PageInfo,
+  target: "purchase" | "vendor_account" | "product",
+): HTMLElement {
   const group = element("fieldset", { className: "pi-actions" });
   group.append(element("legend", { text: "Ask Pi" }));
   if (
@@ -2818,6 +2822,48 @@ function piActions(button: HTMLButtonElement, info: PageInfo): HTMLElement {
     );
     group.append(label);
   }
+  if (target !== "product") {
+    const label = element("label", {
+      className: "pi-scope",
+      text: "Reconcile now",
+    });
+    const mode = element("select");
+    mode.className = "pi-mode";
+    mode.add(new Option("Fill gaps", "fill_gaps"));
+    mode.add(new Option("Refresh all", "refresh_all"));
+    label.append(mode);
+    group.append(label);
+    if (target === "vendor_account") {
+      const dates = element("details", { className: "pi-dates" });
+      dates.append(element("summary", { text: "Limit order dates" }));
+      const field = (name: string) => {
+        const label = element("label", { text: name, className: "pi-scope" });
+        const date = element("input");
+        date.type = "date";
+        date.name = name.toLowerCase();
+        label.append(date);
+        dates.append(label);
+        return date;
+      };
+      const from = field("From"),
+        to = field("To");
+      dates.append(
+        element("p", {
+          text: "Includes both dates. A date limit excludes undated orders and detaches this page.",
+        }),
+      );
+      dates.addEventListener("input", () => {
+        to.min = from.value;
+        from.max = to.value;
+        const box = group.querySelector<HTMLInputElement>(".pi-attach-page");
+        if (box) {
+          box.disabled = !!(from.value || to.value);
+          if (box.disabled) box.checked = false;
+        }
+      });
+      group.append(dates);
+    }
+  }
   group.append(button);
   return group;
 }
@@ -2835,10 +2881,15 @@ async function launchInvestigate(options: {
 }) {
   const actionKey = `investigate:${options.targetKind}:${options.shortcode}`;
   if (busyActionKey === actionKey || page !== options.info) return;
+  const group = options.button.closest("fieldset");
+  const from = group?.querySelector<HTMLInputElement>('[name="from"]');
+  const to = group?.querySelector<HTMLInputElement>('[name="to"]');
+  if ((from && !from.reportValidity()) || (to && !to.reportValidity())) return;
+  const mode = group?.querySelector<HTMLSelectElement>(".pi-mode")?.value;
   const attach =
-    options.button
-      .closest("fieldset")
-      ?.querySelector<HTMLInputElement>(".pi-attach-page")?.checked === true;
+    !from?.value &&
+    !to?.value &&
+    group?.querySelector<HTMLInputElement>(".pi-attach-page")?.checked === true;
   // Open Chrome's Side Panel synchronously inside the user gesture so the
   // member watches Pi's live steps and approvals without switching tabs.
   openSidePanel(options.info.tab.windowId);
@@ -2879,6 +2930,13 @@ async function launchInvestigate(options: {
     { ok: true; run: InvestigateResponse } | { ok: false; message: string }
   >({
     type: "investigate",
+    ...(options.targetKind !== "product" && {
+      reconciliation: {
+        mode: mode === "refresh_all" ? "refresh_all" : "fill_gaps",
+        ...(from?.value && { from: from.value }),
+        ...(to?.value && { to: to.value }),
+      },
+    }),
     targetKind: options.targetKind,
     shortcode: options.shortcode,
     ...(attach && options.url ? { url: options.url } : {}),
@@ -3256,7 +3314,7 @@ function buildPurchaseActions(
       info,
     });
   });
-  actions.append(piActions(investigate, info));
+  actions.append(piActions(investigate, info, "purchase"));
   return { actions, linksPurchaseDirectly };
 }
 
@@ -3491,7 +3549,7 @@ function renderOrderListMemory(
         info,
       });
     });
-    actions.append(piActions(investigate, info));
+    actions.append(piActions(investigate, info, "vendor_account"));
     if (diff.heldCount > 0) {
       actions.append(
         link(
@@ -3654,7 +3712,7 @@ function renderProductMemory(
       info,
     });
   });
-  actions.append(piActions(investigate, info));
+  actions.append(piActions(investigate, info, "product"));
   if (!product.hasCover && info.detected?.image && info.tab.id !== undefined) {
     const addCover = element("button", {
       className: "secondary",
@@ -4256,7 +4314,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
 
   if (vendorAcct) {
     investigateBtn.hidden = false;
-    clipPi.replaceChildren(piActions(investigateBtn, info));
+    clipPi.replaceChildren(piActions(investigateBtn, info, "vendor_account"));
     investigateBtn.textContent =
       detected.kind === "order_list" ? "Review order history" : "Check with Pi";
     investigateBtn.disabled = false;

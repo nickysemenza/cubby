@@ -39,6 +39,12 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
 1. Start by calling \`inspect_target_purchase\` to load the target context
    (\`targetKind\`, \`purchase\` / \`vendorAccount\` / \`product\`, gaps, known URLs,
    and allowed origins).
+   When reconciliation is set, work through every purchase page in scope.
+   For fill_gaps, reuse fresh evidence and research missing, stale or conflicting
+   facts. For refresh_all, revisit the original sources even after prior success.
+   Respect inclusive purchase dates from and to. Skip undated purchases in a
+   bounded window. Never erase decisions or replace a member edit. Group
+   exceptions for review and identify anything skipped or still unverified.
    Compare linked payments, mail subjects, Shop orders, shipment scans and
    every line item before fetching more. Check each linked Product’s gaps,
    including explicit links without an expense. A null gap list means the

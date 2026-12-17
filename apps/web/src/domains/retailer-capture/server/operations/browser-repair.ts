@@ -19,6 +19,7 @@ import {
   isNonFinancialRepairAction,
   purchaseRepairRunInput,
   startPurchaseRepairInput,
+  type AccountReconciliationRequest,
   type BrowserCommandObservation,
   type BrowserApprovalDecisionInput,
   type BrowserInterventionDecisionInput,
@@ -74,6 +75,7 @@ import {
   isDeniedBrowserHost,
   normalizeBrowserDomain,
 } from "@cubby/schemas/values/browser-domains";
+import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
@@ -121,6 +123,7 @@ import { BROWSER_STAGED_IMAGE_VERIFY_FEATURE } from "~/server/ai/policy/features
 import { getPurchaseImportRunAgentNamespace } from "~/server/cf-env";
 import { deleteS3Object, getS3Object, uploadToS3 } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
+import { advisoryXactLock } from "~/server/db/advisory-lock";
 import {
   browserAgentCommand,
   browserCompanionGrant,
@@ -449,6 +452,13 @@ async function maybeInsertSeedObservationInTx(args: {
   });
 }
 
+function purchaseWindow(request?: AccountReconciliationRequest) {
+  return and(
+    request?.from ? sql`${purchase.date} >= ${request.from}::date` : undefined,
+    request?.to ? sql`${purchase.date} <= ${request.to}::date` : undefined,
+  );
+}
+
 async function resolveVendorAccountFocusTargets(
   db: Database,
   member: CaptureMember,
@@ -514,6 +524,118 @@ function validateResearch(
     );
   return publicResearch;
 }
+
+async function planAccountRepair(
+  db: Database,
+  member: CaptureMember,
+  input: Extract<StartPurchaseRepairInput, { vendorAccountShortcode: string }>,
+  collectOrigins: (candidates: Array<string | null | undefined>) => string[],
+  seeded: boolean,
+) {
+  const q = repositoryQueries(db);
+  const request = input.reconciliation;
+  if (
+    (request?.from || request?.to) &&
+    (input.url ||
+      input.focusOrderNumbers?.length ||
+      input.focusPurchaseShortcodes?.length ||
+      seeded)
+  )
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "Start a dated reconciliation from the account without a page or order selection.",
+    );
+  const [accountRow] = await q
+    .select({
+      id: vendorAccount.id,
+      shortcode: vendorAccount.shortcode,
+      vendorId: vendorAccount.vendorId,
+    })
+    .from(vendorAccount)
+    .where(
+      and(
+        eq(vendorAccount.shortcode, input.vendorAccountShortcode),
+        eq(vendorAccount.ledgerPartyId, member.ledgerPartyId),
+        notDeleted(vendorAccount),
+      ),
+    )
+    .limit(1);
+  if (!accountRow) {
+    throw createAppError(
+      "VENDOR_ACCOUNT_NOT_FOUND",
+      "Vendor account was not found for this member.",
+    );
+  }
+  const [vendorRow] = await q
+    .select({ name: vendor.name, website: vendor.website })
+    .from(vendor)
+    .where(and(eq(vendor.id, accountRow.vendorId), notDeleted(vendor)))
+    .limit(1);
+  const locators = await q
+    .select({ detailUrl: browserOrderLocator.detailUrl })
+    .from(browserOrderLocator)
+    .innerJoin(purchase, eq(purchase.id, browserOrderLocator.purchaseId))
+    .where(
+      and(
+        eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
+        eq(browserOrderLocator.vendorId, accountRow.vendorId),
+        eq(purchase.vendorAccountId, accountRow.id),
+        purchaseWindow(request),
+        eq(purchase.vendorId, accountRow.vendorId),
+        memberOwnsPurchase(member),
+        notDeleted(purchase),
+      ),
+    )
+    .orderBy(desc(browserOrderLocator.updatedAt))
+    .limit(10);
+  const initialParsed =
+    parseVerifiedBrowserUrl(input.url) ??
+    parseVerifiedBrowserUrl(vendorRow?.website) ??
+    parseVerifiedBrowserUrl(locators[0]?.detailUrl);
+  const allowedOrigins = collectOrigins([
+    initialParsed?.hostname,
+    parseVerifiedBrowserUrl(vendorRow?.website)?.hostname,
+    ...locators.map((loc) => parseVerifiedBrowserUrl(loc.detailUrl)?.hostname),
+  ]);
+  // Revalidate focused Purchase shortcodes against member-owned live rows on this account.
+  const focus = await resolveVendorAccountFocusTargets(
+    db,
+    member,
+    accountRow.id,
+    accountRow.vendorId,
+    input.focusOrderNumbers,
+    input.focusPurchaseShortcodes,
+  );
+  const runNotes = `${input.mode === "repair" ? "Investigate & repair" : "Investigate"} ${accountRow.shortcode}${vendorRow?.name ? ` (${vendorRow.name})` : ""}`;
+  const runInput: PurchaseRepairRunInput = {
+    kind: "purchase_repair",
+    targetKind: "vendor_account",
+    mode: input.mode,
+    ...(input.reconciliation && { reconciliation: input.reconciliation }),
+    vendorAccountId: accountRow.id,
+    vendorAccountShortcode: parseShortcodeFor(
+      "vendorAccount",
+      accountRow.shortcode,
+    ),
+    vendorId: accountRow.vendorId,
+    vendorName: vendorRow?.name ?? accountRow.shortcode,
+    initialUrl: initialParsed?.toString() ?? null,
+    allowedOrigins,
+    ...(focus.focusOrderIds.length > 0
+      ? { focusOrderIds: focus.focusOrderIds }
+      : {}),
+    ...(focus.focusPurchaseShortcodes.length > 0
+      ? { focusPurchaseShortcodes: focus.focusPurchaseShortcodes }
+      : {}),
+  };
+  return {
+    runInput,
+    runNotes,
+    accountId: accountRow.id,
+    vendorId: accountRow.vendorId,
+  };
+}
+
 export async function startPurchaseRepairRun(
   db: Database,
   actor: {
@@ -559,91 +681,17 @@ export async function startPurchaseRepairRun(
   let runNotes: string;
 
   if ("vendorAccountShortcode" in input) {
-    const [accountRow] = await q
-      .select({
-        id: vendorAccount.id,
-        shortcode: vendorAccount.shortcode,
-        vendorId: vendorAccount.vendorId,
-      })
-      .from(vendorAccount)
-      .where(
-        and(
-          eq(vendorAccount.shortcode, input.vendorAccountShortcode),
-          eq(vendorAccount.ledgerPartyId, party.id),
-          notDeleted(vendorAccount),
-        ),
-      )
-      .limit(1);
-    if (!accountRow) {
-      throw createAppError(
-        "VENDOR_ACCOUNT_NOT_FOUND",
-        "Vendor account was not found for this member.",
-      );
-    }
-    const [vendorRow] = await q
-      .select({ name: vendor.name, website: vendor.website })
-      .from(vendor)
-      .where(and(eq(vendor.id, accountRow.vendorId), notDeleted(vendor)))
-      .limit(1);
-    const locators = await q
-      .select({ detailUrl: browserOrderLocator.detailUrl })
-      .from(browserOrderLocator)
-      .innerJoin(purchase, eq(purchase.id, browserOrderLocator.purchaseId))
-      .where(
-        and(
-          eq(browserOrderLocator.ledgerPartyId, party.id),
-          eq(browserOrderLocator.vendorId, accountRow.vendorId),
-          eq(purchase.vendorAccountId, accountRow.id),
-          eq(purchase.vendorId, accountRow.vendorId),
-          memberOwnsPurchase(member),
-          notDeleted(purchase),
-        ),
-      )
-      .orderBy(desc(browserOrderLocator.updatedAt))
-      .limit(10);
-    const initialParsed =
-      parseVerifiedBrowserUrl(input.url) ??
-      parseVerifiedBrowserUrl(vendorRow?.website) ??
-      parseVerifiedBrowserUrl(locators[0]?.detailUrl);
-    const allowedOrigins = collectOrigins([
-      initialParsed?.hostname,
-      parseVerifiedBrowserUrl(vendorRow?.website)?.hostname,
-      ...locators.map(
-        (loc) => parseVerifiedBrowserUrl(loc.detailUrl)?.hostname,
-      ),
-    ]);
-    runVendorId = accountRow.vendorId;
-    runVendorAccountId = accountRow.id;
-    // Revalidate focused Purchase shortcodes against member-owned live rows on this account.
-    const focus = await resolveVendorAccountFocusTargets(
+    const account = await planAccountRepair(
       db,
       member,
-      accountRow.id,
-      accountRow.vendorId,
-      input.focusOrderNumbers,
-      input.focusPurchaseShortcodes,
+      input,
+      collectOrigins,
+      Boolean(options?.initialObservation),
     );
-    runNotes = `${input.mode === "repair" ? "Investigate & repair" : "Investigate"} ${accountRow.shortcode}${vendorRow?.name ? ` (${vendorRow.name})` : ""}`;
-    runInput = {
-      kind: "purchase_repair",
-      targetKind: "vendor_account",
-      mode: input.mode,
-      vendorAccountId: accountRow.id,
-      vendorAccountShortcode: parseShortcodeFor(
-        "vendorAccount",
-        accountRow.shortcode,
-      ),
-      vendorId: accountRow.vendorId,
-      vendorName: vendorRow?.name ?? accountRow.shortcode,
-      initialUrl: initialParsed?.toString() ?? null,
-      allowedOrigins,
-      ...(focus.focusOrderIds.length > 0
-        ? { focusOrderIds: focus.focusOrderIds }
-        : {}),
-      ...(focus.focusPurchaseShortcodes.length > 0
-        ? { focusPurchaseShortcodes: focus.focusPurchaseShortcodes }
-        : {}),
-    };
+    runInput = account.runInput;
+    runNotes = account.runNotes;
+    runVendorId = account.vendorId;
+    runVendorAccountId = account.accountId;
   } else if ("productShortcode" in input) {
     const [productRow] = await q
       .select({
@@ -785,6 +833,7 @@ export async function startPurchaseRepairRun(
       kind: "purchase_repair",
       targetKind: "purchase",
       mode: input.mode,
+      ...(input.reconciliation && { reconciliation: input.reconciliation }),
       purchaseId: target.id,
       purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
       initialUrl: initialParsed?.toString() ?? null,
@@ -811,6 +860,24 @@ export async function startPurchaseRepairRun(
         kind: persistedRunInput.kind,
       });
       if (active) return active;
+    }
+    if (runVendorAccountId) {
+      await advisoryXactLock(tx, "run-vendor-account", runVendorAccountId);
+      const [active] = await tx
+        .select({ id: runTable.id })
+        .from(runTable)
+        .where(
+          and(
+            eq(runTable.vendorAccountId, runVendorAccountId),
+            inArray(runTable.status, [...ACTIVE_RUN_STATUSES]),
+          ),
+        )
+        .limit(1);
+      if (active)
+        throw createAppError(
+          "RUN_CONTROL_REFUSED",
+          "Another Run is active on this account. Finish or stop it before changing the scope.",
+        );
     }
     const row = await insertWithShortcode(tx, "run", {
       id,
@@ -1305,6 +1372,7 @@ async function loadVendorAccountContextPurchases(
   vendorId: VendorId,
   focusPurchaseShortcodes?: readonly string[],
   afterPurchase?: string,
+  reconciliation?: AccountReconciliationRequest,
 ) {
   const q = repositoryQueries(db);
   const cols = {
@@ -1317,6 +1385,7 @@ async function loadVendorAccountContextPurchases(
     notes: purchase.notes,
   };
   const scope = and(
+    purchaseWindow(reconciliation),
     eq(purchase.vendorAccountId, vendorAccountId),
     eq(purchase.vendorId, vendorId),
     memberOwnsPurchase(member),
@@ -1385,6 +1454,7 @@ async function loadAccountRepairContextBranch(
       vendorId,
       input.focusPurchaseShortcodes,
       afterPurchase,
+      input.reconciliation,
     ),
   ]);
   const purchaseRows = accountPage.rows;
@@ -1477,6 +1547,7 @@ async function loadAccountRepairContextBranch(
   return {
     targetKind: "vendor_account",
     mode: input.mode,
+    ...(input.reconciliation && { reconciliation: input.reconciliation }),
     purchase: null,
     vendorAccount: {
       id: input.vendorAccountId,
@@ -1622,6 +1693,7 @@ export async function loadPurchaseRepairContext(
   return {
     targetKind: "purchase",
     mode: input.mode,
+    ...(input.reconciliation && { reconciliation: input.reconciliation }),
     purchase: {
       id: purchaseRow.id,
       shortcode: purchaseRow.shortcode,
@@ -1941,6 +2013,7 @@ async function validateProposalScopeAndExpenses(
       .where(
         and(
           inArray(purchase.shortcode, [...neededCodes]),
+          purchaseWindow(loaded.input.reconciliation),
           eq(purchase.vendorAccountId, vendorAccountId),
           eq(purchase.vendorId, vendorId),
           memberOwnsPurchase(loaded.member),
@@ -4158,6 +4231,25 @@ export async function loadAuthorizedStagedImageBytes(
   };
 }
 
+function requireOrderInWindow(
+  request: AccountReconciliationRequest | undefined,
+  date?: string,
+) {
+  if (!request?.from && !request?.to) return;
+  if (
+    !date ||
+    !/^\d{4}-\d{2}-\d{2}$/u.test(date) ||
+    !Number.isFinite(Date.parse(date)) ||
+    new Date(date).toISOString().slice(0, 10) !== date ||
+    (request.from && date < request.from) ||
+    (request.to && date > request.to)
+  )
+    throw createAppError(
+      "OPERATION_KIND_UNSUPPORTED",
+      "A missing order must have an ISO date within the selected account period.",
+    );
+}
+
 /**
  * Ensures every `missingOrder` finding carries an observed order-detail URL
  * from this Run, a valid order identifier, and does not duplicate an existing
@@ -4271,6 +4363,11 @@ async function validateMissingOrderFindings(
   ]);
 
   for (const finding of missingFindings) {
+    if (runInput.targetKind === "vendor_account")
+      requireOrderInWindow(
+        runInput.reconciliation,
+        finding.missingOrder!.orderDate,
+      );
     const orderId = finding.missingOrder!.orderId;
     const normalizedKey = orderMemoryKey(orderId);
     if (!normalizedKey) {
@@ -5697,6 +5794,7 @@ async function loadPurchaseApplyStateInTx(
         shortcode: string;
         vendorId: typeof vendor.$inferSelect.id;
         vendorAccountId: VendorAccountId;
+        reconciliation?: AccountReconciliationRequest;
       },
 ): Promise<PurchaseApplyState | null> {
   const q = repositoryQueries(db);
@@ -5720,6 +5818,7 @@ async function loadPurchaseApplyStateInTx(
         : and(
             eq(purchase.shortcode, codeOrId.shortcode),
             eq(purchase.vendorAccountId, codeOrId.vendorAccountId),
+            purchaseWindow(codeOrId.reconciliation),
             eq(purchase.vendorId, codeOrId.vendorId),
             memberOwnsPurchase(member),
             notDeleted(purchase),
@@ -5834,6 +5933,7 @@ async function loadApplyTargetStatesInTx(
         shortcode: code,
         vendorId,
         vendorAccountId,
+        reconciliation: runInput.reconciliation,
       });
       if (state) purchaseStates.set(code, state);
     }
@@ -7138,12 +7238,14 @@ export async function startBrowserInvestigateFromGrant(
     rawInput.targetKind === "purchase"
       ? {
           purchaseShortcode: rawInput.shortcode,
+          reconciliation: rawInput.reconciliation,
           mode: rawInput.mode,
           ...(rawInput.url ? { url: rawInput.url } : {}),
         }
       : rawInput.targetKind === "vendor_account"
         ? {
             vendorAccountShortcode: rawInput.shortcode,
+            reconciliation: rawInput.reconciliation,
             mode: rawInput.mode,
             ...(rawInput.url ? { url: rawInput.url } : {}),
             ...(rawInput.focusOrderIds?.length

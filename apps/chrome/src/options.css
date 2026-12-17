@@ -1758,6 +1758,18 @@ body[data-surface="sidepanel"] .page-shell {
   font-weight: 650;
 }
 
+.pi-scope {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.pi-dates summary {
+  cursor: pointer;
+  margin-bottom: 8px;
+}
 .pi-attachment {
   display: flex;
   align-items: center;

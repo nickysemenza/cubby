@@ -18,6 +18,7 @@ import {
   browserRepairProposalPayload,
   browserRepairProposalStatus,
   purchaseRepairMode,
+  accountReconciliationRequest,
 } from "./browser-repair";
 import { runProgressStamp } from "./run-fields";
 
@@ -434,6 +435,7 @@ const repairPurchaseSnapshot = z.object({
 const purchaseRepairContextResult = z.object({
   targetKind: z.enum(["purchase", "vendor_account", "product"]),
   mode: purchaseRepairMode,
+  reconciliation: accountReconciliationRequest.optional(),
   purchase: repairPurchaseSnapshot.nullable(),
   vendorAccount: z
     .object({

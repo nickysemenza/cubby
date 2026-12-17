@@ -6,7 +6,11 @@ import {
 } from "@cubby/schemas/values/browser-domains";
 import { z } from "zod";
 
-import { browserCommandObservation } from "./browser-repair";
+import {
+  browserCommandObservation,
+  reconciliationRequest,
+  accountReconciliationRequest,
+} from "./browser-repair";
 import {
   financialAccountShortcode,
   financialTransactionShortcode,
@@ -733,6 +737,7 @@ export const browserInvestigateInput = z.discriminatedUnion("targetKind", [
     shortcode: purchaseShortcode,
     url: httpsUrl.optional(),
     mode: z.enum(["investigate", "repair"]).default("repair"),
+    reconciliation: reconciliationRequest.optional(),
     initialObservation: browserCommandObservation.optional(),
   }),
   z.strictObject({
@@ -742,6 +747,7 @@ export const browserInvestigateInput = z.discriminatedUnion("targetKind", [
     mode: z.enum(["investigate", "repair"]).default("repair"),
     focusOrderIds: z.array(z.string().trim().min(1).max(64)).max(30).optional(),
     focusPurchaseShortcodes: z.array(purchaseShortcode).max(20).optional(),
+    reconciliation: accountReconciliationRequest.optional(),
     initialObservation: browserCommandObservation.optional(),
   }),
   z.strictObject({

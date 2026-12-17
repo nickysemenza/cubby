@@ -666,6 +666,62 @@ describe("non-agent host service authority", () => {
       purchases.map((p) => p.shortcode).sort(),
     );
     expect(await page(foreign.shortcode)).toMatchObject({ isError: true });
+    const startWindow = (
+      mode: "fill_gaps" | "refresh_all",
+      from = "2024-01-01",
+    ) =>
+      withCfEnv(bindings, () =>
+        invoke("run", {
+          action: "start_repair",
+          input: {
+            vendorAccountShortcode: account.shortcode,
+            mode: "repair",
+            reconciliation: { mode, from, to: "2024-01-01" },
+          },
+        }),
+      );
+    const started = z.object({ runId: z.string(), created: z.boolean() });
+    const finish = async (code: string) =>
+      getDb(ctx.db)
+        .update(run)
+        .set({ status: "completed", endedAt: new Date() })
+        .where(eq(run.shortcode, code));
+    const busy = await startWindow("fill_gaps");
+    expect(busy.isError).toBe(true);
+    expect(JSON.stringify(busy.content)).toContain("Another Run is active");
+    await finish(read.input.runId);
+    const response = await startWindow("fill_gaps");
+    expect(response.isError).not.toBe(true);
+    const fill = started.parse(response.structuredContent);
+    expect(fill.created).toBe(true);
+    expect((await startWindow("fill_gaps")).structuredContent).toMatchObject({
+      runId: fill.runId,
+      created: false,
+    });
+    expect(await startWindow("refresh_all")).toMatchObject({ isError: true });
+    await finish(fill.runId);
+    const refresh = started.parse(
+      (await startWindow("refresh_all")).structuredContent,
+    );
+    expect(refresh.runId).not.toBe(fill.runId);
+    expect(await startWindow("refresh_all", "2024-01-02")).toMatchObject({
+      isError: true,
+    });
+    const bounded = await invoke("run_read", {
+      action: "repair_context",
+      input: { runId: refresh.runId },
+    });
+    expect(bounded.structuredContent).toMatchObject({
+      reconciliation: {
+        mode: "refresh_all",
+        from: "2024-01-01",
+        to: "2024-01-01",
+      },
+      vendorAccount: {
+        purchases: [{ shortcode: first.nextAfterPurchase }],
+        nextAfterPurchase: null,
+      },
+    });
     const instance = await resolveBrowserInstance(
       ctx.db,
       ctx.actor.userId,
@@ -683,7 +739,7 @@ describe("non-agent host service authority", () => {
     const [repair] = await getDb(ctx.db)
       .select()
       .from(run)
-      .where(eq(run.shortcode, read.input.runId));
+      .where(eq(run.shortcode, refresh.runId));
     if (!repair?.dispatchEventId) throw new Error("Expected active repair");
     const enqueue = async () =>
       enqueueBrowserCommand(ctx.db, repair.id, {
@@ -699,7 +755,9 @@ describe("non-agent host service authority", () => {
       .update(vendorAccount)
       .set({ ledgerPartyId: other.id })
       .where(eq(vendorAccount.id, account.id));
-    expect(await invoke("run_read", read)).toMatchObject({ isError: true });
+    expect(
+      await invoke("run_read", { ...read, input: { runId: refresh.runId } }),
+    ).toMatchObject({ isError: true });
     expect(await claimNextBrowserCommand(ctx.db, grant)).toMatchObject({
       command: null,
     });

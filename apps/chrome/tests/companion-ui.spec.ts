@@ -4,7 +4,14 @@ import {
 } from "@cubby/schemas/values/browser-domains";
 import { expect, test } from "@playwright/test";
 
-import { connect, launch, ORDER_URL, popupFor, visit } from "./harness.ts";
+import {
+  connect,
+  launch,
+  LIST_URL,
+  ORDER_URL,
+  popupFor,
+  visit,
+} from "./harness.ts";
 import type { MockContext } from "./mock-cubby.ts";
 
 const OTHER_URL = "https://fixtures.example/reading-list";
@@ -68,12 +75,16 @@ test("popup uses the local index, offers a useful action, and lets Pi start with
     await attachment.focus();
     await expect(attachment).toBeFocused();
     await attachment.press("Space");
+    await ask
+      .getByRole("combobox", { name: "Reconcile now" })
+      .selectOption("refresh_all");
     await expect(attachment).not.toBeChecked();
     await order.bringToFront();
     await ask.getByRole("button", { name: "Repair with Pi" }).click();
     await expect.poll(() => harness.mock.investigations.length).toBe(1);
     expect(harness.mock.investigations[0]).toMatchObject({
       targetKind: "purchase",
+      reconciliation: { mode: "refresh_all" },
       shortcode: purchase.shortcode,
     });
     expect(harness.mock.investigations[0]).not.toHaveProperty("url");
@@ -83,6 +94,40 @@ test("popup uses the local index, offers a useful action, and lets Pi start with
     await expect(popup.locator("#latest-activity")).toContainText(
       purchase.title ?? "",
     );
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a dated account reconciliation excludes the current page and order hints", async () => {
+  const harness = await launch("consented");
+  try {
+    const popup = await connect(harness);
+    await popup.setViewportSize({ width: 396, height: 720 });
+    const list = await visit(harness, LIST_URL);
+    await popupFor(popup, list);
+    const group = popup.getByRole("group", { name: "Ask Pi" });
+    await group.getByText("Limit order dates").click();
+    const attachment = group.getByRole("checkbox", {
+      name: /Attach this page/u,
+    });
+    await expect(attachment).toBeChecked();
+    await group.getByLabel("From", { exact: true }).fill("2026-05-01");
+    await group.getByLabel("To", { exact: true }).fill("2026-05-30");
+    await expect(attachment).toBeDisabled();
+    await expect(attachment).not.toBeChecked();
+    await group.getByRole("button").click();
+    await expect.poll(() => harness.mock.investigations.length).toBe(1);
+    expect(harness.mock.investigations[0]).toEqual({
+      targetKind: "vendor_account",
+      shortcode: "VACCT-SHP22",
+      mode: "repair",
+      reconciliation: {
+        mode: "fill_gaps",
+        from: "2026-05-01",
+        to: "2026-05-30",
+      },
+    });
   } finally {
     await harness.cleanup();
   }
@@ -116,7 +161,10 @@ test("panel retains the same Pi case and history while unknown tabs stay local",
       .getByRole("button", { name: "Repair with Pi" })
       .click();
     await expect.poll(() => harness.mock.investigations.length).toBe(1);
-    expect(harness.mock.investigations[0]).toMatchObject({ url: ORDER_URL });
+    expect(harness.mock.investigations[0]).toMatchObject({
+      url: ORDER_URL,
+      reconciliation: { mode: "fill_gaps" },
+    });
     const firstRun = await panel.locator(".run-target").getAttribute("href");
     expect(firstRun).toMatch(/\/runs\/RUN-/u);
     await expect(panel.locator("#active-run")).toContainText(
