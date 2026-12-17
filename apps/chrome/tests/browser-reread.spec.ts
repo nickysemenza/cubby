@@ -346,3 +346,51 @@ test("a crowded unfamiliar storefront keeps history and its next page reachable"
     await harness.cleanup();
   }
 });
+
+test("Pi picks up sequential listing reads promptly after each report", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    const pickupMs: number[] = [];
+    for (let index = 0; index < 5; index++) {
+      const url = "https://shop.example.com/listing-" + index;
+      await harness.serve(
+        url,
+        `<main><h1>Listing ${index}</h1><p>${"Catalog description ".repeat(30)}</p></main>`,
+      );
+      // A grouped read parks until the preceding report wakes the next child.
+      // Every claim therefore reports zero siblings pending.
+      const ready = Date.now();
+      mock.commands.push({
+        id: crypto.randomUUID(),
+        claimToken: crypto.randomUUID(),
+        runShortcode:
+          "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+        kind: "read",
+        url,
+        expectedHost: "shop.example.com",
+        sectionHint: null,
+        claimExpiresAt: new Date(ready + 90000).toISOString(),
+      });
+      if (!index) await connect(harness);
+      await expect
+        .poll(() => mock.commands.length, { intervals: [25] })
+        .toBe(0);
+      if (index) pickupMs.push(Date.now() - ready);
+      await expect
+        .poll(() => mock.results.length, { intervals: [25] })
+        .toBe(index + 1);
+      expect(mock.results[index]?.outcome).toBe("completed");
+    }
+    // Allow one delayed pickup on loaded runners.
+    expect(
+      pickupMs.filter((ms) => ms < 1500).length,
+      JSON.stringify(pickupMs),
+    ).toBeGreaterThanOrEqual(3);
+  } finally {
+    await harness.cleanup();
+  }
+});

@@ -457,6 +457,27 @@ describe("household Work discovery", () => {
     expect(await waitReasons(false)).toContain("settlement_reference");
     expect(await waitReasons(true)).not.toContain("settlement_reference");
     expect(await waitReasons(true)).toContain("purchase_itemization");
+    const box = await insertFieldsFixture(ctx.db, "shipment", {
+      name: "Box without contents",
+      purpose: "incoming",
+      purchaseId: order.id,
+    });
+    const contents = async (memberPartyId: typeof member.id) =>
+      (
+        await readWorkCausesWith(ctx.db, composition, {
+          memberPartyId,
+          memberOnly: true,
+          input: { reason: ["shipment_contents"] },
+        })
+      ).totalCount;
+    await publishQualityFixtures(ctx.db, "shipment");
+    expect(await contents(member.id)).toBe(1);
+    expect(await contents(other.id)).toBe(0);
+    await getDb(ctx.db)
+      .insert(shipmentItem)
+      .values({ shipmentId: box.id, productId: product.id });
+    await publishQualityFixtures(ctx.db, "shipment");
+    expect(await contents(member.id)).toBe(0);
     await getDb(ctx.db)
       .update(task)
       .set({ status: "done" })

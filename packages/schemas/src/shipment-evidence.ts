@@ -394,6 +394,14 @@ export const recordShipmentEvidenceOut = z.object({
     .optional(),
 });
 export const associateShipmentInput = z.strictObject({
+  undoShopItems: z
+    .string()
+    .min(1)
+    .max(256)
+    .optional()
+    .describe(
+      "Direct members can request fields entryKey and changes from activity_read.list for this shipment. Use the entryKey with changes.shopParcelItems to undo that batch. Supply the unchanged purchaseId and omit parcelItem.",
+    ),
   shipmentId: shortcodeSchema("shipment"),
   purchaseId: shortcodeSchema("purchase").nullable(),
   parcelItem: z

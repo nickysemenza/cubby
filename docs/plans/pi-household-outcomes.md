@@ -10,6 +10,8 @@ The answer includes separate evidence for the order, each line, each parcel and 
 
 **Release test.** Start from any one of those signals in a disposable household, then deliver the others in different orders, including duplicates and a correction during a browser read. Require the same authorized facts, original receipts, final balances and open questions. Run again with a disconnected browser and an unrelated member’s matching order number. Repeat on eligible live cases within standing authority. A completed Run alone earns no credit.
 
+**Ship the journey together.** Keep browser scheduling, MCP evidence, domain decisions, Work, client updates and their replay tests on one integration branch. Use local commits as checkpoints. A green component test proves that component only. Split a release when a migration, permission change or rollback genuinely needs independent deployment. Record the reason and the compatibility test in the scorecard.
+
 ## Change the unit of work
 
 Today a model can load a large context, choose one URL, wait, read the page, check one photo and repeat. Mail, public research and browser repair each decide which work to request. A faster page visit still leaves one round trip per decision.

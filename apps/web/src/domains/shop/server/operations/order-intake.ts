@@ -958,11 +958,16 @@ export function intakeShopOrder(
         const items = parcelItems.get(capture.source.trackingNumber);
         if (items?.length)
           for (const code of recorded.shipmentIds)
-            await attachShopParcelItems(tx, {
-              shipmentCode: code,
-              purchaseId: currentPurchaseId,
-              items,
-            });
+            await attachShopParcelItems(
+              tx,
+              {
+                shipmentCode: code,
+                purchaseId: currentPurchaseId,
+                items,
+              },
+              actorInRun(actor, runId),
+              saved.shortcode,
+            );
         if (!currentPurchaseId) {
           const [refreshed] = await q
             .select({ linkedPurchaseId: shopOrder.linkedPurchaseId })

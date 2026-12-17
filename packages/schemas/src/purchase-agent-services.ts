@@ -519,7 +519,7 @@ const repairEvidenceCursor = z.object({
 });
 export const REPAIR_CONTEXT_MAX_BYTES = 192 * 1024;
 export const REPAIR_EVIDENCE_GUIDANCE =
-  "While nextEvidence exists, repeat with evidenceCursor set to it. Combine by shortcode and append identifiers, items and events. Then pass vendorAccount.nextAfterPurchase as afterPurchase until null. linkedTransactions covers only accounts owned by this member. Amounts are signed allocations. Only posted transactions establish posted settlement. A delivery estimate is not a delivery confirmation. Never infer an unpaid balance or create a charge from missing or partial payment evidence.";
+  "While nextEvidence exists, repeat with evidenceCursor set to it. Combine by shortcode and append identifiers, items and events. Then pass vendorAccount.nextAfterPurchase as afterPurchase until null. linkedTransactions covers only accounts owned by this member. Amounts are signed allocations. Only posted transactions establish posted settlement. A delivery estimate is not a delivery confirmation. For shipment_contents seek parcel-specific item evidence. Never copy the order into every parcel or treat an empty item list as proof of absence. Never infer an unpaid balance or create a charge from missing or partial payment evidence.";
 export const repairContextSelection = z.strictObject({
   afterPurchase: purchaseShortcode.optional(),
   evidenceCursor: repairEvidenceCursor.optional(),

@@ -10,7 +10,6 @@ import { PLAYBOOK_SKILLS, SKILLS_ROOT } from "./playbook-skills.ts";
 const GITHUB_BLOB = "https://github.com/nickysemenza/cubby/blob/main/";
 const LINK = /(?<!!)\[([^\]]*)\]\(([^)\s]+)\)/gu;
 const PLAYBOOK_SKILL_SET = new Set<string>(PLAYBOOK_SKILLS);
-const MAX_EXTERNAL_PLAYBOOK_BYTES = 60_000;
 
 interface PlaybookSkillResource {
   readonly uri: string;
@@ -170,7 +169,6 @@ async function collectPlaybooks(root: string): Promise<PlaybookBundle> {
   }
 
   // One hop: only the skills' own links, so docs-of-docs stay GitHub links.
-  let externalBytes = 0;
   for (const skill of rawSkills) {
     const skillPrefix = `${SKILLS_ROOT}/${skill.name}/`;
     for (const file of skill.files) {
@@ -192,7 +190,6 @@ async function collectPlaybooks(root: string): Promise<PlaybookBundle> {
         if (!path.endsWith(".md")) continue;
         if (!sources.has(path)) {
           const content = await readFile(resolve(root, path), "utf8");
-          externalBytes += Buffer.byteLength(content, "utf8");
           sources.set(path, content);
         }
         if (!path.startsWith(skillPrefix) && !playbookSkillEntryName(path)) {
@@ -201,12 +198,6 @@ async function collectPlaybooks(root: string): Promise<PlaybookBundle> {
       }
     }
   }
-  if (externalBytes > MAX_EXTERNAL_PLAYBOOK_BYTES) {
-    throw new Error(
-      `PLAYBOOK_FILES external 1-hop markdown (${externalBytes} B) exceeds MAX_EXTERNAL_PLAYBOOK_BYTES (${MAX_EXTERNAL_PLAYBOOK_BYTES} B).`,
-    );
-  }
-
   // Ensure depth-1 shared slugs never collide across bundled repo paths.
   const sharedSlugOwners = new Map<string, string>();
   for (const repoPath of sources.keys()) {

@@ -67,6 +67,10 @@ import {
 } from "@cubby/schemas/purchase-agent-services";
 import { runPurpose, runTrigger } from "@cubby/schemas/run-fields";
 import {
+  expectsPurchaseItems,
+  type ShipmentPurpose,
+} from "@cubby/schemas/shipment-fields";
+import {
   FAST_VISION_DECISION_MODEL,
   VISION_DECISION_MODEL,
   type SupportedDecisionModel,
@@ -84,6 +88,7 @@ import {
   asc,
   desc,
   eq,
+  exists,
   inArray,
   isNotNull,
   isNull,
@@ -115,6 +120,10 @@ import {
   loadRunScopeByShortcode,
   scheduleCoordinatorExecution,
 } from "~/domains/run/server/repo/run-control";
+import {
+  applyReviewedParcelLine,
+  validateParcelLines,
+} from "~/domains/shipment/server/repo/evidence";
 import { resolveProductBrandName } from "~/domains/vendor/server/repo/product-brand";
 import { env } from "~/env";
 import { runDecisionChoice } from "~/server/ai/decision-model";
@@ -138,7 +147,10 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  repositoryAcquireExclusiveMoneyLock,
+  repositoryQueries,
+} from "~/server/db/repository-access.boundary";
 import {
   entityAttachment,
   expense,
@@ -947,6 +959,7 @@ export async function startPurchaseRepairRun(
 // ---- Context loader for Pi `inspect_target_purchase` ---------------------
 
 function computePurchaseGaps(snapshot: {
+  shipments: Array<{ purpose: ShipmentPurpose; items: readonly unknown[] }>;
   orderId: string | null;
   orderUrl: string | null;
   expenses: Array<{
@@ -959,6 +972,14 @@ function computePurchaseGaps(snapshot: {
   financialAggregate: PurchaseFinancialAggregate;
 }): string[] {
   const gaps: string[] = [];
+  if (
+    snapshot.shipments.some(
+      (s) => expectsPurchaseItems(s.purpose) && !s.items.length,
+    )
+  )
+    gaps.push("shipment_contents");
+  if (snapshot.shipments.some((s) => s.purpose === "unknown"))
+    gaps.push("shipment_purpose");
   if (!snapshot.orderId) gaps.push("missing_order_id");
   if (!snapshot.orderUrl) gaps.push("missing_order_url");
   if (
@@ -1525,6 +1546,7 @@ async function loadAccountRepairContextBranch(
       gaps: computePurchaseGaps({
         orderId: row.orderId ?? null,
         orderUrl: locatorUrl,
+        shipments: lines.evidence.shipments,
         expenses: lines.forGaps,
         financialAggregate:
           financialAggregates.get(row.id) ?? emptyPurchaseFinancialAggregate(),
@@ -1757,6 +1779,7 @@ export async function loadSavedOrderContext(
       gaps: computePurchaseGaps({
         orderId: purchaseRow.orderId ?? null,
         orderUrl,
+        shipments: lines.evidence.shipments,
         expenses: lines.forGaps,
         financialAggregate:
           financialAggregates.get(purchaseId) ??
@@ -3076,6 +3099,7 @@ async function classifyActionAutoTier(
 ): Promise<1 | 2 | 3 | 4> {
   const observedUrls = observedEvidence.urls;
 
+  if (action.kind === "attach_parcel_line") return 3;
   if (action.kind === "note_financial_discrepancy") return 4;
 
   if (action.kind === "record_browser_evidence") {
@@ -3433,6 +3457,38 @@ export async function saveBrowserRepairProposal(
     settings,
   );
 
+  const parcelLines = input.proposal.actions.filter(
+    (action) => action.kind === "attach_parcel_line",
+  );
+  for (const action of parcelLines) {
+    const url = parseVerifiedBrowserUrl(action.sourceUrl);
+    if (
+      !expensesByPurchase
+        .get(action.purchaseShortcode)
+        ?.has(action.expenseShortcode) ||
+      !url ||
+      !isOriginAllowedForRun(
+        url.hostname,
+        loaded.input.allowedOrigins,
+        settings,
+      ) ||
+      !observedEvidence.observations.some(
+        (obs) =>
+          !obs.challenge.detected &&
+          !obs.incomplete &&
+          !obs.truncated &&
+          obs.finalUrl === url.toString() &&
+          obs.text.includes(action.evidenceQuote) &&
+          action.evidenceQuote.includes(action.trackingNumber),
+      )
+    )
+      throw createAppError(
+        "OPERATION_KIND_UNSUPPORTED",
+        "Parcel review requires a target expense and an exact quote including the tracking number from a complete observed page.",
+      );
+  }
+
+  await validateParcelLines(db, parcelLines);
   for (const finding of input.proposal.findings) {
     if (finding.sourceUrl) {
       const parsed = parseVerifiedBrowserUrl(finding.sourceUrl);
@@ -5204,6 +5260,7 @@ async function applyLinkExpenseProductAction(
   const undo: BrowserRepairUndoRecord = {
     reversible: true,
     kind: "link_expense_product",
+    purchaseShortcode: ctx.purchaseRow.shortcode,
     expenseShortcode: action.expenseShortcode,
     productShortcode,
     ...(createdProductShortcode ? { createdProductShortcode } : {}),
@@ -5649,6 +5706,46 @@ async function applySingleRepairAction(
   ctx: ApplyRepairContext,
   action: BrowserRepairAction,
 ): Promise<BrowserRepairActionOutcome> {
+  if (action.kind === "attach_parcel_line") {
+    if (
+      ctx.decisionSource !== "member" ||
+      ctx.purchaseRow?.shortcode !== action.purchaseShortcode
+    )
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "Parcel corrections require a member decision on this purchase.",
+      );
+    const {
+      purchaseShortcode,
+      shipmentShortcode,
+      expenseShortcode,
+      productShortcode,
+      quantity,
+      trackingNumber,
+    } = action;
+    const parcel = {
+      purchaseShortcode,
+      shipmentShortcode,
+      expenseShortcode,
+      productShortcode,
+      quantity,
+      trackingNumber,
+    };
+    const revision = await applyReviewedParcelLine(ctx.db, ctx.actor, parcel);
+    return {
+      actionId: action.id,
+      kind: action.kind,
+      status: "applied",
+      detail: "Verified the parcel contents.",
+      decisionSource: "member",
+      entityShortcode: shipmentShortcode,
+      undo: {
+        reversible: true,
+        kind: action.kind,
+        parcel: { ...parcel, revision },
+      },
+    };
+  }
   if (action.kind === "link_expense_product") {
     return applyLinkExpenseProductAction(ctx, action);
   }
@@ -6123,6 +6220,16 @@ async function executeProposalActionsInTx(opts: {
     pendingReviewActionIds,
   } = opts;
 
+  // The shipment writer takes the money lock before locking purchase and
+  // expense rows. Take it in that order for the whole selected batch.
+  if (
+    actions.some(
+      (action) =>
+        action.kind === "attach_parcel_line" &&
+        selectedActionIds.includes(action.id),
+    )
+  )
+    await repositoryAcquireExclusiveMoneyLock(txDb);
   const { purchaseStates, productOnlyAllowed, productOnlyVendorId } =
     await loadApplyTargetStatesInTx(
       txDb,
@@ -6852,6 +6959,59 @@ async function undoSingleActionInTx(
   partyId: LedgerPartyId,
   undo: BrowserRepairUndoRecord,
 ) {
+  // A Run belongs to its initiator even when the underlying order has
+  // changed hands. Check the current owner before reverting any order edit.
+  const order = undo.parcel?.purchaseShortcode ?? undo.purchaseShortcode;
+  if (
+    order ||
+    (undo.kind === "link_expense_product" && undo.expenseShortcode)
+  ) {
+    const [target] = await repositoryQueries(txDb)
+      .select({ id: purchase.id })
+      .from(purchase)
+      .where(
+        and(
+          order ? eq(purchase.shortcode, order) : undefined,
+          undo.kind === "link_expense_product" && undo.expenseShortcode
+            ? exists(
+                repositoryQueries(txDb)
+                  .select({ id: expense.id })
+                  .from(expense)
+                  .where(
+                    and(
+                      eq(expense.purchaseId, purchase.id),
+                      eq(expense.shortcode, undo.expenseShortcode),
+                      notDeleted(expense),
+                    ),
+                  ),
+              )
+            : undefined,
+          memberOwnsPurchase({
+            userId: kernelCtx.actorContext.userId,
+            ledgerPartyId: partyId,
+          }),
+          notDeleted(purchase),
+        ),
+      )
+      .for("no key update")
+      .limit(1);
+    if (!target)
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "The purchase is no longer available to this member.",
+      );
+  }
+  if (undo.kind === "attach_parcel_line") {
+    if (!undo.parcel)
+      throw createAppError("RUN_CONTROL_REFUSED", "Missing parcel receipt.");
+    await applyReviewedParcelLine(
+      txDb,
+      kernelCtx.actorContext,
+      undo.parcel,
+      undo.parcel.revision,
+    );
+    return;
+  }
   if (undo.kind === "link_expense_product" && undo.expenseShortcode) {
     await undoLinkExpenseProductInTx(txDb, kernelCtx, undo);
     return;
@@ -6984,6 +7144,18 @@ export async function undoBrowserRepairProposal(
           (b.outcome.appliedOrder ?? b.idx) - (a.outcome.appliedOrder ?? a.idx),
       )
       .map(({ idx }) => idx);
+
+    if (
+      undoIndices.some((i) => {
+        const undo = nextOutcomes[i]?.undo;
+        return (
+          undo?.parcel ||
+          undo?.purchaseShortcode ||
+          undo?.kind === "link_expense_product"
+        );
+      })
+    )
+      await repositoryAcquireExclusiveMoneyLock(txDb);
 
     for (const i of undoIndices) {
       const outcome = nextOutcomes[i]!;

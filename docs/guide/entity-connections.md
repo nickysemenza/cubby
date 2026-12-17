@@ -27,3 +27,10 @@ Asks. Accepted history stands.
 With member approval and parcel-specific proof, use `shipments.associate`
 on an empty parcel. Give `parcelItem` the Expense, Product and full quantity
 (default one). Undo with the same values and action `remove`.
+
+To undo a Shop parcel import, request `entryKey` and `changes` from
+`activity_read.list` for the shipment. A direct member can send the
+`shopParcelItems` entry’s key as `undoShopItems` with `shipmentId` and
+the unchanged `purchaseId` to `shipments.associate`. This removes the
+whole batch only while the parcel and contents still match. Shop respects
+the correction on replay, including after a shipment merge.

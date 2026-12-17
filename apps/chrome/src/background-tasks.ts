@@ -3153,8 +3153,10 @@ export async function runAgentCommands(
         reported += 1;
         // Commands started by MCP arrive via the alarm, without a web wake.
         // Stay responsive while Pi interprets the page and chooses the next.
-        if (BROWSER_TARGET !== "safari" && burstUntil <= Date.now()) {
-          scheduleAgentBurst(30_000, "continuation");
+        if (BROWSER_TARGET !== "safari") {
+          if (burstUntil <= Date.now())
+            scheduleAgentBurst(30_000, "continuation");
+          if (!next.more || i + 1 === limit) scheduleFollowUp();
         }
       }
       if (!next.more) break;
@@ -3168,6 +3170,20 @@ export async function runAgentCommands(
     discoveryDue = false;
   }
   return reported;
+}
+
+// Pi queues a grouped read's next child only after accepting the previous
+// report. Try once without shifting regular polls or extending interactive
+// access. The continuation path checks quiet hours and skips discovery.
+let followUpTimer: ReturnType<typeof setTimeout> | undefined;
+function scheduleFollowUp() {
+  if (followUpTimer !== undefined) clearTimeout(followUpTimer);
+  followUpTimer = setTimeout(() => {
+    followUpTimer = undefined;
+    void runAgentCommands(3, undefined, undefined, "continuation").catch(
+      () => 0,
+    );
+  }, 350);
 }
 
 let burstTimer: ReturnType<typeof setTimeout> | null = null;

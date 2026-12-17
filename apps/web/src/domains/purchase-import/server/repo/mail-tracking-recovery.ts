@@ -250,6 +250,7 @@ export async function countProofRetryEligible(db: Database) {
 }
 
 const shopParcelRow = z.object({
+  sourceCode: z.string(),
   total: z.number(),
   shipmentCode: z.string(),
   trackingNumber: z.string(),
@@ -264,11 +265,12 @@ const shopParcelRow = z.object({
  */
 export async function backfillShopParcelItems(
   db: Database,
+  actor: ActorContext,
   input: RecoverMailTrackingInput,
 ) {
   const rows = z.array(shopParcelRow).parse(
     await getDb(db).execute(
-      sql`SELECT page."shipmentCode",page."trackingNumber",page."purchaseId",page.total,so."rawPayload" FROM (
+      sql`SELECT page."shipmentCode",page."trackingNumber",page."purchaseId",page.total,so.shortcode AS "sourceCode",so."rawPayload" FROM (
         SELECT candidates.*, (count(*) over ())::int AS total FROM (
           SELECT DISTINCT ON (s.shortcode) s.shortcode AS "shipmentCode", s."trackingNumber",
             s."purchaseId"::text AS "purchaseId", so.id AS source
@@ -325,7 +327,10 @@ export async function backfillShopParcelItems(
       items: parcel.items,
     };
     if (input.dryRun) preview[await previewShopParcelItems(db, candidate)]++;
-    else if ((await attachShopParcelItems(db, candidate)) > 0) applied++;
+    else if (
+      (await attachShopParcelItems(db, candidate, actor, parcel.sourceCode)) > 0
+    )
+      applied++;
   }
   if (input.dryRun) return { ...result, preview };
   if (applied)

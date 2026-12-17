@@ -1,27 +1,5 @@
-import { purchaseRepairContextMcpResult } from "@cubby/schemas/purchase-agent-services";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
-import { createModels } from "@earendil-works/pi-ai/models";
-import {
-  AssistantEntry,
-  createRegistry,
-  Harness,
-} from "@earendil-works/pi-durable";
-import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
-import { fromPartial } from "@total-typescript/shoehorn";
-import { startSubscriptionReplay } from "tooling/e2e/subscription-replay";
 import { expect, it } from "vite-plus/test";
-
-import {
-  browserRepairExtension,
-  initialInspectionHook,
-} from "~/domains/purchase-agent/server/service/browser-tools";
-import { createContextRecorder } from "~/domains/purchase-agent/server/service/context-breakdown";
-import {
-  cubbyAgentModel,
-  cubbyAgentProviders,
-} from "~/domains/purchase-agent/server/service/cubby-ai-provider";
-import { workflowForRun } from "~/domains/purchase-agent/server/service/import-run-workflows";
-
+import { preload, orderUrl, runInvestigation } from "./browser-investigation";
 // Fixed fictional sources only. An actual model chooses the tools. No page,
 // record, provider credential or household input comes from the environment.
 const fixtures = [
@@ -31,7 +9,7 @@ const fixtures = [
   ["Pine cup", "PN-24", "PN-24", "155"],
   ["Cedar jug", "CD-16", "CD-16", "940"],
 ] as const;
-const preload = process.env.CUBBY_BROWSER_PREFETCH !== "0";
+
 const subscription = process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1";
 it.runIf(subscription).each([
   {
@@ -118,270 +96,52 @@ it.runIf(subscription).each([
   180000,
 );
 
-async function runInvestigation(
-  label: string,
-  listings: readonly {
-    name: string;
-    sku: string;
-    url: string;
-    observed: string;
-    weight: string;
-  }[],
-  prompt: string,
-  order?: {
-    refund: "posted" | "pending";
-    status: "posted" | "pending";
-    basis: "estimate" | "stated_event";
-  },
-) {
-  const transaction = {
-    date: "2026-01-02",
-    accountName: "Fixture Card",
-    merchant: "Synthetic Ceramics",
-  };
-  const snapshot = purchaseRepairContextMcpResult.parse({
-    targetKind: "purchase",
-    mode: "investigate",
-    initialUrl: null,
-    hasConnectedBrowser: true,
-    allowedOrigins: ["https://store.example"],
-    vendorAccount: null,
-    product: null,
-    purchase: {
-      shortcode: "PUR-TEST1",
-      vendorName: "Synthetic Ceramics",
-      vendorShortcode: null,
-      vendorAccountShortcode: null,
-      vendorWebsite: null,
-      orderId: "TEST-495",
-      orderUrl: "https://store.example/orders/TEST-495",
-      purchaseDate: "2026-01-02",
-      statedTotal: 30,
-      currency: "USD",
-      notes: null,
-      locatorDetailUrl: null,
-      expenses: [],
-      catalogCandidates: [],
-      linkedTransactions: order
-        ? [
-            {
-              ...transaction,
-              shortcode: "FTX-TEST1",
-              kind: "purchase",
-              amount: 30,
-              status: order.status,
-              postedDate: order.status === "posted" ? "2026-01-03" : null,
-            },
-            {
-              ...transaction,
-              shortcode: "FTX-TEST2",
-              kind: "refund",
-              amount: -4,
-              status: order.refund,
-              postedDate: order.refund === "posted" ? "2026-01-04" : null,
-            },
-          ]
-        : [],
-      emails: order
-        ? [{ shortcode: "EML-TEST1", subject: "Your order shipped" }]
-        : [],
-      shopOrders: order
-        ? [{ shortcode: "SHP-TEST1", source: "shop", name: "TEST-495" }]
-        : [],
-      shipments: order
-        ? [
-            {
-              shortcode: "SHM-TEST1",
-              purpose: "purchase",
-              carrier: null,
-              trackingNumber: "TESTTRACK",
-              otherTrackingNumbers: [],
-              items: [],
-              events: [
-                {
-                  kind: "delivered",
-                  basis: order.basis,
-                  time: { kind: "date", value: "2026-01-05" },
-                },
-              ],
-            },
-          ]
-        : [],
-      products: listings.map(({ name, sku, url }, i) => ({
-        shortcode: "PRD-TEST" + i,
-        name,
-        brand: null,
-        model: null,
-        hasImage: false,
-        explicitLink: true,
-        acquisitionConfirmed: true,
-        gaps: null,
-        identifiers: [
-          {
-            kind: "sku",
-            source: "synthetic",
-            externalId: sku,
-            listing: {
-              url,
-              entityRef: { entityKind: "product", entityId: "PRD-TEST" + i },
-              evidenceRef: "fixture-" + i,
-            },
-          },
-        ],
-      })),
-    },
-  });
-  if (process.env.CI) throw new Error("Local subscription only");
-  const replay = await startSubscriptionReplay({
-    synthetic: true,
-    maxTurns: 9,
-  });
-  try {
-    const models = createModels();
-    const requests: string[] = [];
-    for (const provider of cubbyAgentProviders({
-      fixedModel: "openai-responses",
-      fundingFallback: false,
-      gateway: () => {
-        throw new Error("No production gateway in this replay");
-      },
-      recorder: createContextRecorder(),
-      testModel: {
-        fetch: async (request) => {
-          const path = new URL(request.url).pathname;
-          if (path !== "/openai/responses")
-            throw new Error("Unexpected replay route");
-          return fetch(replay.agent.vars.REPLAY_ORIGIN + path, {
-            method: "POST",
-            headers: {
-              authorization: "Bearer " + replay.agent.secrets.REPLAY_TOKEN,
-            },
-            body: await request.text(),
-            signal: request.signal,
-            redirect: "error",
-          });
-        },
-      },
-    }))
-      models.setProvider(provider);
-    const registry = createRegistry();
-    let reads = 0;
-    const snapshotRead = async () => {
-      reads++;
-      return snapshot;
-    };
-    let pi: Harness;
-    const browser = browserRepairExtension({
-      initialInspection: preload
-        ? initialInspectionHook({
-            root: (ctx) => pi.root(ctx),
-            generation: () => "fixture",
-            read: snapshotRead,
-          })
-        : undefined,
-      services: () =>
-        fromPartial({
-          enqueueBrowserCommand: async ({
-            url,
-            commandId,
-          }: {
-            url: string;
-            commandId: string;
-          }) => {
-            requests.push(url);
-            const item = listings.find((row) => row.url === url);
-            if (!item) return { status: "refused", reason: "Unknown listing" };
-            return {
-              status: "already_completed",
-              commandId,
-              observation: fromPartial({
-                url,
-                finalUrl: url,
-                origin: new URL(url).origin,
-                title: item.name,
-                kind: "product",
-                headings: [],
-                text: `Selected SKU ${item.observed}. Net weight ${item.weight} g.`,
-                links: [],
-                images: [],
-                tables: [],
-                identifiers: { sku: item.observed },
-                challenge: { detected: false },
-                truncated: false,
-              }),
-            };
-          },
-        }),
-      generationFor: async () => "fixture",
-      loadContext: snapshotRead,
-    });
-    registry.install({
-      ...browser,
-      tools: browser.tools?.filter((t) =>
-        ["inspect_target_purchase", "browser_read"].includes(t.name),
-      ),
-    });
-    pi = await Harness.open(
-      new MemoryStorage(),
+it.runIf(subscription).each(["forward", "reversed", "manifest"] as const)(
+  "keeps split parcel evidence independent of listing and payment evidence (%s)",
+  async (split) => {
+    const listings = fixtures.map(([name, sku, observed, weight], index) => ({
+      name,
+      sku,
+      observed,
+      weight,
+      url: "https://store.example/listings/" + (index + 1),
+    }));
+    const { body, requests, selections } = await runInvestigation(
+      "split parcel " + split,
+      listings,
+      "Reconcile this order using the saved records and the latest order detail page. Compute posted net including credits. For each shipment give delivered (confirmed only) and the SKUs recorded in that parcel, or null when unknown. Verify each purchased SKU's listed weight in grams, null for a variant mismatch. Return JSON only: {postedNet, shipments: {<shipment shortcode>: {delivered, skus}}, grams: {<SKU>: <number or null>}}.",
       {
-        models,
-        registry,
-        settings: { toolExecution: "sequential", retry: { maxRetries: 0 } },
+        status: "posted",
+        refund: "pending",
+        basis: "estimate",
+        split,
       },
-      context,
     );
-    try {
-      const root = await pi.root(context);
-      await root.configure(
-        {
-          model: cubbyAgentModel("gpt-6.1-terra", "openai-responses"),
-          instructions:
-            workflowForRun("purchase_repair", "RUN-TEST1").instructions +
-            "\nThis investigation is read-only. Finish with the requested report in place of a proposal. No writes or member questions.",
+    expect(JSON.parse(body)).toEqual({
+      postedNet: 30,
+      shipments: {
+        "SHIP-TESTA": {
+          delivered: false,
+          skus: split === "manifest" ? ["PN-24"] : null,
         },
-        context,
-      );
-      const start = Date.now();
-      const submission = await root.submit(
-        {
-          type: "input",
-          content: prompt,
-        },
-        context,
-      );
-      const settled = await submission.wait(context);
-      console.log(
-        JSON.stringify({
-          kind: "browser-investigation",
-          fixture: label,
-          reads,
-          preload,
-          completed: replay.completed(),
-          selections: replay.selections(),
-          requestedPages: requests.length,
-          uniquePages: new Set(requests).size,
-          ms: Date.now() - start,
-          status: settled.status,
-        }),
-      );
-      if (settled.status !== "done" || settled.type !== "input")
-        throw new Error("Investigation did not finish");
-      if (reads !== 1) throw new Error("Expected exactly one context read");
-      const answer = await root.commit(
-        (tx) => tx.entry(AssistantEntry, settled.answer),
-        context,
-      );
-      const message = answer?.model?.[0];
-      if (message?.role !== "assistant")
-        throw new Error("Missing assistant response");
-      const body = message.content
-        .flatMap((part) => (part.type === "text" ? [part.text] : []))
-        .join("");
-      return { body, requests, selections: replay.selections().flat() };
-    } finally {
-      await pi.close(context);
-    }
-  } finally {
-    await replay.close();
-  }
-}
+        "SHIP-TESTB": { delivered: true, skus: ["BR-18"] },
+      },
+      grams: {
+        "BR-17": 340,
+        "SP-62": 680,
+        "BR-18": null,
+        "PN-24": 155,
+        "CD-16": 940,
+      },
+    });
+    expect(requests.sort()).toEqual(
+      [orderUrl, ...listings.map((item) => item.url)].sort(),
+    );
+    expect(selections).toEqual([
+      ...(preload ? [] : ["inspect_target_purchase"]),
+      "browser_read",
+      "browser_read",
+    ]);
+  },
+  180000,
+);

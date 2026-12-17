@@ -979,6 +979,44 @@ export function browserRepairExtension(input: {
 }): Extension {
   const { services, generationFor, loadContext } = input;
 
+  // Approval already identifies the immutable selected actions. Recheck
+  // them at the writer without another model turn to repeat the same ID.
+  async function applyApproved(
+    proposalId: string,
+    generation: string,
+    api: ToolExecutionApi,
+    context: Context,
+  ) {
+    await api.details(
+      {
+        stage: "applying_repair",
+        label: "Applying approved repairs",
+        proposalId,
+      },
+      context,
+    );
+
+    const applied = await services().applyBrowserRepairProposal({
+      proposalId,
+      generation,
+      operationId: `apply-repair:${String(api.taskId)}`,
+    });
+
+    await api.commit(async (tx) => {
+      const doc = await tx.doc(BrowserInvestigationDoc, api.conversationId);
+      if (doc.latestProposal) {
+        doc.latestProposal.status = applied.status;
+        doc.latestProposal.applyResult = applied.summary;
+      }
+      doc.stage = "completed";
+      doc.stageLabel = `Applied ${applied.summary.appliedCount} repair${applied.summary.appliedCount === 1 ? "" : "s"}`;
+    }, context);
+
+    return jsonResult(z.json().parse(applied), {
+      control: { terminate: true },
+    });
+  }
+
   return defineExtension({
     name: "cubby.browser_repair",
     hooks: input.initialInspection ? [input.initialInspection] : [],
@@ -1436,23 +1474,13 @@ export function browserRepairExtension(input: {
                   : `Proposal ${current.status}`;
             }, context);
 
-            if (current.status === "approved") {
-              return jsonResult(
-                {
-                  proposalId: checkpoint.proposalId,
-                  decision: "approved",
-                  approvedActionIds: current.approvedActionIds ?? [],
-                  ...(current.decisionNote
-                    ? { note: current.decisionNote }
-                    : {}),
-                  instruction:
-                    "The member approved this proposal. Call apply_purchase_repair now with this exact proposalId.",
-                },
-                {
-                  control: { addTools: ["apply_purchase_repair"] },
-                },
+            if (current.status === "approved")
+              return applyApproved(
+                checkpoint.proposalId,
+                generation,
+                api,
+                context,
               );
-            }
 
             return jsonResult(
               {
@@ -1518,16 +1546,8 @@ export function browserRepairExtension(input: {
           );
 
           if (!needsApproval) {
-            if (saved.status === "approved") {
-              return jsonResult(
-                {
-                  proposalId,
-                  decision: "approved",
-                  approvedActionIds: saved.approvedActionIds ?? [],
-                },
-                { control: { addTools: ["apply_purchase_repair"] } },
-              );
-            }
+            if (saved.status === "approved")
+              return applyApproved(proposalId, generation, api, context);
             return jsonResult(
               {
                 proposalId,
@@ -1552,6 +1572,8 @@ export function browserRepairExtension(input: {
         },
       }),
 
+      // Older durable conversations may have already unlocked this tool.
+      // New proposals never advertise or unlock it.
       defineTool({
         name: "apply_purchase_repair",
         deferred: true,
@@ -1569,37 +1591,7 @@ export function browserRepairExtension(input: {
             );
           }
 
-          await api.details(
-            {
-              stage: "applying_repair",
-              label: "Applying approved repairs",
-              proposalId: parsed.proposalId,
-            },
-            context,
-          );
-
-          const applied = await services().applyBrowserRepairProposal({
-            proposalId: parsed.proposalId,
-            generation,
-            operationId: `apply-repair:${String(api.taskId)}`,
-          });
-
-          await api.commit(async (tx) => {
-            const doc = await tx.doc(
-              BrowserInvestigationDoc,
-              api.conversationId,
-            );
-            if (doc.latestProposal) {
-              doc.latestProposal.status = applied.status;
-              doc.latestProposal.applyResult = applied.summary;
-            }
-            doc.stage = "completed";
-            doc.stageLabel = `Applied ${applied.summary.appliedCount} repair${applied.summary.appliedCount === 1 ? "" : "s"}`;
-          }, context);
-
-          return jsonResult(z.json().parse(applied), {
-            control: { terminate: true },
-          });
+          return applyApproved(parsed.proposalId, generation, api, context);
         },
       }),
     ],

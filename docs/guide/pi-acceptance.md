@@ -132,4 +132,33 @@ Two synthetic Product lookups per case through the scripted coordinator in worke
 
 **G5 remains open.** Overlap is real. Median active lookup time did not improve. One sequential case took almost 32 seconds in dispatch and settlement. Worker startup also varied. Do not attribute the suite time difference to concurrency. Prefer one bulk lookup when available. Measure expensive independent sources and browser pickup on matched installed clients next.
 
+### Sequential Chrome pickup
+
+G3 and J5 · Disposable Chromium against a simulated Worker, based on `b7470610bd`. Six fictional listings completed in both runs. Each follow-up became ready 150 ms after the preceding report reached the server. The mock recorded time from queue insertion to claim.
+
+| Poll after report | Follow-ups | Median   | Maximum  | Total wait |
+| ----------------- | ---------- | -------- | -------- | ---------- |
+| Existing cadence  | 5          | 1,914 ms | 2,369 ms | 9,980 ms   |
+| One early poll    | 5          | 213 ms   | 214 ms   | 1,057 ms   |
+
+The regression in `browser-reread.spec.ts` checks sequential pickup with no pending sibling at claim time. This sample measures browser scheduling only. No inference, household writes or paid calls ran. G3 stays open pending installed-client pickup, including commands that arrive after the early poll. Measure the extra requests on quiet Runs and the full time to a verified outcome.
+
+### Split parcel investigation
+
+J1, J2 and G3–G4 · Local subscription harness based on `32ca32b1b5`, with real inference and fictional records, browser and MCP responses. In the first pair the evaluator expected five product reads. Pi also visited the order page for parcel evidence, which the fixture refused. Both answers were correct but the request assertions failed.
+
+The revised cases provide a real choice of evidence. Pi must check five listings and an order page once each. Each case passed with one context read, two browser tool selections and three model turns. The forward and reversed orders took 13.15 and 13.56 seconds. Both left the undocumented parcel unknown. With a packing slip, Pi identified the item in 14.36 seconds. All three excluded the pending refund, distinguished an estimate from delivery and withheld the wrong variant's weight while preserving its recorded parcel membership.
+
+Reproduce with `pnpm --dir apps/web run test:pi-browser:subscription -t 'keeps split parcel'`. These cases score read-only answers. Persisted outcomes, unchanged replay, installed latency, costs and matched alternatives remain open.
+
+J2 · In a separate PostgreSQL regression, Shop restored two removed items after a shipment merge. With the fix, replay adds zero. The member MCP test in `agent-services.integration.test.ts` reads the receipt, rejects a different parcel and changed quantities, reverses the batch twice with one effect and checks the sibling parcel and reopened gap. This verifies the writer and correction path independently of model selection. The combined model-to-write journey and live comparison remain open.
+
+J2 · Local subscription with PostgreSQL and the member MCP transport, based on `b6e3ac4b08`. Four fictional orders each had two shipments and two similar variants. Pi read the saved context once and requested one simulated order page per case. Missing, partial and conflicting packing slips produced no proposed write in 8.16, 8.25 and 8.23 seconds. A complete slip produced the exact shipment, expense, product and quantity in 7.92 seconds. A simulated member accepted only the expected result. Two identical submissions created one membership. The second parcel stayed unresolved and removal restored the original contents. The timings cover Pi’s turn through its answer. They exclude the member decision, persistence and verification.
+
+Run locally with `CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web test:postgres src/domains/purchase-import/server/operations/agent-services.integration.test.ts -t 'checks Pi parcel proposals' --silent=false`. The fixture checks Pi’s answer against the shipment input schema. Production proposal routing, installed Chrome timing, model cost and a matched Codex comparison remain open.
+
+J2 and G3 · Local subscription on the review changes based on `b994376a79`. The same two-variant case now exercises the real Pi proposal tool, the saved member decision, the shipment writer, MCP readback and Undo in disposable PostgreSQL. One run took 19.70 seconds across three model turns. Applying the saved decision in the coordinator took 14.06 seconds across two turns, with one context read and one browser read in each run. The browser response and immediate member approval were simulated. The clock stops at tool completion before independent readback and Undo. One pair cannot establish a percentile or an installed speedup.
+
+Reproduce with `CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web test:postgres src/domains/purchase-import/server/operations/agent-services.integration.test.ts -t 'Pi submits a real parcel' --silent=false`. Separate durable tests exercise a parked tool with positive wake signals against saved approvals, rejections and expirations. Verify a real installed approval after deployment.
+
 For each comparison append date, tested revision and client, gate IDs, cohort, baseline, sample size, verified/eligible, p50/p95, human effort, cost, regressions, proof location and next trigger. Link the [local replay instructions](import-journey.md#replay-synthetic-mail-locally) when reproducing coordinator behavior.
