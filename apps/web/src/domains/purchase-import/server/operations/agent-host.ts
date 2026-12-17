@@ -214,7 +214,7 @@ function purchaseAgentEnvironment(
         )) && {
       readCodeSandbox: async () => {
         const { createDynamicWorkerCodemodeSandbox } =
-          await import("./dynamic-worker-sandbox");
+          await import("~/server/mcp/dynamic-worker-sandbox");
         return createDynamicWorkerCodemodeSandbox({
           loader: env.LOADER,
           timeoutMs: 30_000,

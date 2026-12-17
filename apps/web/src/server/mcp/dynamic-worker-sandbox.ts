@@ -1,5 +1,5 @@
 /**
- * Cloudflare Dynamic Workers sandbox for purchase-agent Code Mode.
+ * Cloudflare Dynamic Workers sandbox for Cubby Code Mode.
  *
  * Each script execution runs in a fresh network-isolated V8 isolate created
  * through `env.LOADER` with `globalOutbound: null`, no Worker bindings, and
@@ -33,7 +33,7 @@ import {
   type VmStartData,
   type WorkerToHostMessage,
 } from "@earendil-works/pi-codemode/portable";
-import { RpcTarget } from "cloudflare:workers";
+import { env, RpcTarget } from "cloudflare:workers";
 
 /** Default Dynamic Worker compatibility date aligned with the host Worker. */
 const DEFAULT_COMPATIBILITY_DATE = "2026-09-19";
@@ -1347,4 +1347,11 @@ export function createDynamicWorkerCodemodeSandbox(
   options: DynamicWorkerCodemodeSandboxOptions,
 ): DynamicWorkerCodemodeSandbox {
   return new DynamicWorkerCodemodeSandbox(options);
+}
+
+export function createMemberReadSandbox(
+  options: Omit<DynamicWorkerCodemodeSandboxOptions, "loader">,
+) {
+  if (!env.LOADER) throw new Error("Code Mode requires the Worker Loader.");
+  return createDynamicWorkerCodemodeSandbox({ ...options, loader: env.LOADER });
 }

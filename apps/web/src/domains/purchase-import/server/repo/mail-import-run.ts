@@ -552,7 +552,7 @@ const unresolvedOutcome = (
     AND NOT EXISTS (SELECT 1 FROM "RunOperation" newer
       WHERE newer."runId" = outcome."runId" AND newer.kind = 'target_outcome'
         AND newer.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'entityId' = ${emailTable.id}::text
-        AND newer."completedAt" > outcome."completedAt")
+        AND (newer."completedAt", newer.id) > (outcome."completedAt", outcome.id))
     AND ${newEvidenceAt ? sql`outcome."completedAt" < ${evidenceInstant(newEvidenceAt)}` : sql`true`}
 )`;
 
@@ -1618,7 +1618,7 @@ export const newestUnresolvedOutcome = sql`SELECT o.result, o."completedAt" FROM
     AND NOT EXISTS (SELECT 1 FROM "RunOperation" newer
       WHERE newer."runId" = o."runId" AND newer.kind = 'target_outcome'
         AND newer.result #>> '{target,entityId}' = ${emailTable.id}::text
-        AND newer."completedAt" > o."completedAt")
+        AND (newer."completedAt", newer.id) > (o."completedAt", o.id))
   ORDER BY o."completedAt" DESC, o.id DESC LIMIT 1`;
 
 /**

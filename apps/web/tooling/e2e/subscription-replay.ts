@@ -321,6 +321,7 @@ export async function startSubscriptionReplay({
       );
   };
   let turns = 0;
+  let completed = 0;
   const decide: Decide = async (prompt, signal, names) => {
     if (turns >= maxTurns)
       throw new Error("Subscription replay turn limit reached");
@@ -411,6 +412,7 @@ export async function startSubscriptionReplay({
         decide,
         abort.signal,
       );
+      if (turn.ok) completed += 1;
       response
         .writeHead(turn.status, Object.fromEntries(turn.headers))
         .end(await turn.text());
@@ -458,6 +460,7 @@ export async function startSubscriptionReplay({
         secrets: { REPLAY_TOKEN: token },
       },
       turns: () => turns,
+      completed: () => completed,
       close,
     };
   } catch (error) {

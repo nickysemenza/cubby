@@ -116,6 +116,44 @@ describe("member Pi sessions", () => {
     return (answer.value.item as { name: string }).name;
   }
 
+  it("reads a leased record through the session-gated MCP client", async () => {
+    const id = await chore();
+    const { run } = await startPiSession(ctx.db, ctx.actor, [id]);
+    const { port } = ports([
+      step([
+        { tool: "codemode", action: "read", input: { code: "synthetic" } },
+      ]),
+    ]);
+    port.readSandbox = async ({ tools }) => ({
+      execute: async () => {
+        const read = tools?.[0];
+        if (!read) throw new Error("Missing scoped Code Mode tool.");
+        const value = await read.execute(
+          { action: "get", input: { entity: "task", id, fields: ["name"] } },
+          { signal: new AbortController().signal },
+        );
+        return {
+          ok: true,
+          value: undefined,
+          output: [{ type: "text", text: JSON.stringify(value) }],
+          calls: [],
+          storeWrites: { set: {}, delete: [] },
+        };
+      },
+    });
+
+    const session = await sendPiMessage(context(), run, "Read the task", port);
+    expect(session.messages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: "tool",
+          text: expect.stringContaining("Synthetic chore"),
+        }),
+      ]),
+    );
+    expect(session.changes).toEqual([]);
+  });
+
   it("auto-applies a reversible rename with Undo, and Undo restores it", async () => {
     const id = await chore();
     const { run } = await startPiSession(ctx.db, ctx.actor, [id]);

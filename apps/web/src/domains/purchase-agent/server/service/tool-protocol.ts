@@ -1,18 +1,15 @@
-import {
-  CUBBY_MCP_TOOL_ACTIONS,
-  CUBBY_MCP_SCRIPT_READS,
-} from "@cubby/schemas/mcp-tools";
+import { CUBBY_MCP_SCRIPT_READS } from "@cubby/schemas/mcp-tools";
 import { defineDoc } from "@earendil-works/pi-durable";
 
 export const CLAIM_IMPORT_WORK_TOOL = "claim_next_import_work";
 export const MCP_TOOL_PREFIX = "mcp__";
 export const CUBBY_MCP_TOOL_PREFIX = `${MCP_TOOL_PREFIX}cubby__`;
-export const codeCatalogTool = (name: string) =>
-  name.startsWith(CUBBY_MCP_TOOL_PREFIX) &&
-  Object.hasOwn(
-    CUBBY_MCP_TOOL_ACTIONS,
-    name.slice(CUBBY_MCP_TOOL_PREFIX.length),
-  );
+const scriptTools = new Set(
+  CUBBY_MCP_SCRIPT_READS.map(
+    (name) => CUBBY_MCP_TOOL_PREFIX + name.slice(0, name.indexOf(".")),
+  ),
+);
+export const codeCatalogTool = (name: string) => scriptTools.has(name);
 // Code Mode may only compose explicitly local queries. The dispatcher still
 // applies current member, purpose and claim checks on each invocation.
 const scriptReads = new Set<string>(CUBBY_MCP_SCRIPT_READS);

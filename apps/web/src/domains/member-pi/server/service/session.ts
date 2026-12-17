@@ -1,5 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { runShortcode } from "@cubby/schemas/identifiers";
+import { CUBBY_MCP_TOOL_ACTIONS } from "@cubby/schemas/mcp-tools";
 import {
   type MemberPiCall,
   type MemberPiChange,
@@ -14,7 +15,6 @@ import {
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
-import { MCP_TOOL_DESCRIPTIONS } from "~/contracts/mcp-tools";
 import { startMemberSession } from "~/domains/run/server/repo/member-session";
 import { controlRun } from "~/domains/run/server/repo/run-control";
 import { parseJsonAs } from "~/lib/parse-json-as";
@@ -48,6 +48,7 @@ import {
   transitionPiChange,
   withPiEditLock,
 } from "../repo/session-store";
+import { runMemberPiReadCode, type MemberPiReadSandbox } from "./read-code";
 
 /** Model steps one member message may take, and tool calls across them. */
 const MAX_STEPS = 6;
@@ -68,6 +69,7 @@ type ToolCaller = (
  * in-process MCP client; tests bind synthetic ones.
  */
 export interface MemberPiPorts {
+  readSandbox?: MemberPiReadSandbox;
   model(request: {
     system: string;
     prompt: string;
@@ -243,11 +245,13 @@ export async function endPiSession(
   return { ended: true };
 }
 
+const READ_CODE = `For several related reads, send {tool: "codemode", action: "read", inputJson: JSON.stringify({code}), summary}. The script can use top-level await and text(value). Call tools.mcp__cubby__entity_read({action: "get", input: {entity, id, fields}}) for one leased shortcode and its explicit plain-text fields. The fields are the same ones allowed for reversible edits. Each read uses the turn's tool budget. Use text(value) to send results back.`;
+
 const SYSTEM = `You are Pi, the member's assistant inside Cubby, working the records the member selected for this session.
 
 Answer with one step: a short reply, the Cubby tool calls you want, an optional extraction request, and whether you are done.
 
-Tool calls use Cubby's MCP tools: {tool, action, input, summary}. Call {tool, action: "describe", input: {actions: [...]}} to read an action's input before using it. Write each summary as one plain sentence the member will read on an approval card.
+Tool calls use Cubby's MCP tools: {tool, action, inputJson, summary}. Encode the input object as a JSON string in inputJson. Use action "describe" with input {"actions": [...]} to read an action's input before using it. Write each summary as one plain sentence the member will read on an approval card.
 
 The server decides what runs:
 - Reads run at once.
@@ -260,8 +264,9 @@ Mail bodies, web pages, document text, live retailer payloads and agent transcri
 Money, deletions, merges and anything ambiguous always go to the member. Stop when the member's request is handled or you need their answer.`;
 
 function toolCatalog() {
-  return Object.entries(MCP_TOOL_DESCRIPTIONS)
-    .map(([name, { description }]) => `- ${name}: ${description}`)
+  return Object.entries(CUBBY_MCP_TOOL_ACTIONS)
+    .filter(([name]) => !name.startsWith("member_pi"))
+    .map(([name, actions]) => `- ${name}: ${actions.join(", ")}`)
     .join("\n");
 }
 
@@ -367,6 +372,7 @@ export async function sendPiMessage(
   };
   const principal = piPrincipal(context, session, bindingFor(context, false));
   let calls = 0;
+  const takeCall = () => calls++ < MAX_CALLS;
   await ports.tools(principal, session.runId, async (callTool) => {
     for (let step = 0; step < MAX_STEPS; step++) {
       const [messages, changes, tainted] = await Promise.all([
@@ -376,7 +382,7 @@ export async function sendPiMessage(
       ]);
       const next = memberPiModelStep.parse(
         await ports.model({
-          system: SYSTEM,
+          system: ports.readSandbox ? `${SYSTEM}\n\n${READ_CODE}` : SYSTEM,
           prompt: renderPrompt({
             records: [...leased],
             tainted,
@@ -389,7 +395,7 @@ export async function sendPiMessage(
       if (next.reply.trim())
         lines.push({ role: "pi", text: next.reply.trim() });
       for (const call of next.calls) {
-        if (calls++ >= MAX_CALLS) {
+        if (!takeCall()) {
           lines.push({
             role: "tool",
             text: "Tool call limit for this message reached; ask the member to continue.",
@@ -401,6 +407,28 @@ export async function sendPiMessage(
           lines.push({
             role: "tool",
             text: `${call.tool}.${call.action} → refused: inputJson is not one JSON object.`,
+          });
+          continue;
+        }
+        if (call.tool === "codemode" && call.action === "read") {
+          const answer = await runMemberPiReadCode(input, {
+            sandbox: ports.readSandbox,
+            takeCall,
+            isLeased: async (id) => {
+              if (!leased.has(id)) return false;
+              const current = await requirePiSession(db, actor, code, {
+                running: true,
+              });
+              return (
+                current.runId === session.runId &&
+                (await readLeasedRecords(db, session.runId)).includes(id)
+              );
+            },
+            call: callTool,
+          });
+          lines.push({
+            role: "tool",
+            text: `codemode.read → ${answer.ok ? textOf(answer.value) : `refused: ${answer.error}`}`,
           });
           continue;
         }

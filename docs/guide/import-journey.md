@@ -191,7 +191,7 @@ household records or paid inference. It cannot tell you which tool a
 model would choose after a prompt edit. To exercise model choice, run
 `pnpm --dir apps/web test:pi-mail:subscription -t "replays case 2"`.
 This uses a signed-in ChatGPT subscription through Codex for each turn.
-Pi executes the selected tools against the same local fixtures. The peer
+Pi executes the selected tools against the same local fixtures. The replay command
 rejects private inputs and has no paid fallback. Its timings include CLI
 startup and its token usage is unknown. The separate `eval:mail-replay`
 command can use live inference and requires an evaluation budget.

@@ -28,7 +28,7 @@ Set a fact once at its natural level and let it flow down. Category and Vendor c
 
 ### Ask only when the answer changes what happens
 
-A standing answer applies to records with the same evidence. Put decisions that block a meaningful outcome in Priority. Show all optional questions below it in Work, expanded and grouped, and link them from the affected records. Ask again only when new evidence changes the answer. A failed search leaves a gap. Show what would resolve it and resume when that changes.
+A standing answer applies to records with the same evidence. The same permissions and decisions follow the work across Chrome, Work, MCP and background Runs. Never ask again just because the member stepped away. Put decisions that block a meaningful outcome in Priority. Show all optional questions below it in Work, expanded and grouped, and link them from the affected records. Ask again only when new evidence changes the answer. A failed search leaves a gap. Show what would resolve it and resume when that changes.
 
 ### Awesome without overkill
 

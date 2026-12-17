@@ -124,6 +124,7 @@ const replayCases = z
   .min(1)
   .max(100);
 const scripted = process.env.MAIL_REPLAY_SCRIPTED === "1";
+const subscriptionModel = "gpt-6.3-astra";
 const subscription = process.env.MAIL_REPLAY_SUBSCRIPTION === "1";
 if (scripted && subscription)
   throw new Error("Choose a single local model peer");
@@ -148,7 +149,7 @@ const scriptedReads: ScriptStep[] = readCode
       call("read-code", "codemode", {
         code: `if (typeof fetch !== "undefined" || typeof process !== "undefined" || typeof require !== "undefined" || "mcp__cubby__purchase_import" in tools || "claim_next_import_work" in tools || typeof models !== "undefined") throw new Error("Unexpected sandbox authority"); const declaration = await describeTool("mcp__cubby__entity_read"); if (!declaration.includes("action")) throw new Error("Read declaration missing"); const matches = await Promise.all(["Synthetic ceramic mug", "Synthetic tea towel"].map(name => tools.mcp__cubby__entity_read({action:"resolve",input:{entity:"product",names:[name]}}))); if (!matches.every(value => typeof value === "object" && Array.isArray(value.results))) throw new Error("Expected structured read objects"); text({kind:"read-code-success",successfulReads:matches.length,matches});`,
       }),
-      { check: "read-code", includes: "readCalls" },
+      { check: "read-code", includes: '"calls":{"ok":2,"failed":0}' },
       { check: "read-code", includes: "read-code-success" },
       { check: "read-code", includes: '"successfulReads":2' },
     ]
@@ -315,8 +316,8 @@ describe("isolated Mail coordinator replay", () => {
         subscription,
         readMode: readCode ? "code" : "ordinary",
         bulkReads,
-        primary,
-        escalation,
+        primary: subscription ? subscriptionModel : primary,
+        escalation: subscription ? null : escalation,
         cases: reports.length,
         emails: reports.reduce(
           (total, report) =>
@@ -332,14 +333,19 @@ describe("isolated Mail coordinator replay", () => {
               (field) => field === "reason" || field === "lines",
             ),
         ).length,
-        infrastructureErrors: reports.filter((report) =>
-          report.fields.includes("unavailable"),
+        unsuccessfulRuns: reports.filter(
+          (report) => report.status !== "completed",
+        ).length,
+        infrastructureErrors: reports.filter(
+          (report) => report.status === "infrastructure_error",
         ).length,
         actualModels: [
           ...new Set(reports.flatMap((report) => report.actualModels)),
         ],
         requestedPrimaryObservedCases: reports.filter((report) =>
-          report.actualModels.includes(primary),
+          report.actualModels.includes(
+            subscription ? subscriptionModel : primary,
+          ),
         ).length,
         disagreements,
         measurements: reports.map((report) => ({
@@ -392,6 +398,7 @@ describe("isolated Mail coordinator replay", () => {
         const caseStartedAt = Date.now();
         const settleBy = caseStartedAt + CASE_BUDGET_MS - REPORT_RESERVE_MS;
         let admittedAt = caseStartedAt;
+        let completedTurns = () => 0;
         let diagnose = async (): Promise<string[]> => [];
         let fanoutVerified = false;
         let catalogVerified = false;
@@ -640,15 +647,19 @@ describe("isolated Mail coordinator replay", () => {
                       ? [failed.code, failed.detail].filter(Boolean).join(": ")
                       : null,
                   outcome: outcomes[0] ?? null,
-                  actualModels: subscription
-                    ? ["gpt-6.3-astra"]
-                    : usage
-                        .filter(
-                          (row) =>
-                            row.status === "succeeded" &&
-                            row.feature === "purchase_import_agent",
-                        )
-                        .map((row) => row.model),
+                  actualModels: scripted
+                    ? []
+                    : subscription
+                      ? completedTurns()
+                        ? [subscriptionModel]
+                        : []
+                      : usage
+                          .filter(
+                            (row) =>
+                              row.status === "succeeded" &&
+                              row.feature === "purchase_import_agent",
+                          )
+                          .map((row) => row.model),
                   failedAttempts: usage
                     .filter((row) => row.status !== "succeeded")
                     .map((row) =>
@@ -868,8 +879,10 @@ describe("isolated Mail coordinator replay", () => {
           } else if (subscription) {
             const peer = await startSubscriptionReplay({
               synthetic: true,
+              model: subscriptionModel,
               maxTurns: 16,
             });
+            completedTurns = peer.completed;
             try {
               await withWorkerdRuntime(
                 {
@@ -892,7 +905,7 @@ describe("isolated Mail coordinator replay", () => {
                   observedOutcome = await observe(async () => {
                     await dispatch(harness);
                     await waitForSettlement();
-                    if (!peer.turns())
+                    if (!peer.completed())
                       throw new Error(
                         "No subscription turns reached the model",
                       );

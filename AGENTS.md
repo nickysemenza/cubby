@@ -1,6 +1,7 @@
 # Cubby agent rules
 
-- Work autonomously. Before household, financial, policy or Cloudflare/Neon writes, research read-only and get grouped dry-run approval. Reuse approval within scope, including retries.
+- Complete one household outcome at a time. Within existing permissions, apply exact, conflict-free, reversible changes through Cubby MCP, including proven financial links. Require a tested inverse for dependent effects and verify by independent read. See [session authority](docs/guide/work-queue.md#session-authority).
+- Get one grouped dry-run approval for bulk or historical corrections, new policy or permissions, Cloudflare/Neon changes, and effects without a tested inverse. Hold conflicts for the member. Reuse approval within scope, including retries.
 - Evidence: Cubby → official export/API → Capture inspection or Chrome MCP → `pnpm cubby cdp` → member. Log blockers, continue elsewhere; flag bookkeeping blockers as bugs.
 - Quiet hours (23:00–07:00 PT) pause unattended crons only; run requests now.
 - Read [Ethos and Tenets](README.md#ethos). Trace clients. Justify machinery by failures or removed duplication.
