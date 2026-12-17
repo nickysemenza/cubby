@@ -300,6 +300,116 @@ describe("order source retraction and revision", () => {
     ).toBe(0n);
   });
 
+  it.each([
+    "matched",
+    "prior export",
+    "mismatched",
+    "extra offset",
+    "member cost",
+    "charged",
+    "product mismatch",
+  ] as const)(
+    "handles a zero-total cancellation export with %s existing offsets",
+    async (scenario) => {
+      const w = await world(scenario === "charged" ? 40 : null);
+      if (scenario === "prior export") {
+        await memberImport(ctx.db, ctx.actor, {
+          key: "confirmation-export",
+          orders: [
+            {
+              stableOrderId: "confirmation-export",
+              vendorId: w.vendor.shortcode,
+              source: {
+                kind: "vendor_export",
+                externalKey: "synthetic:confirmation",
+                checksum: await sha256Hex(JSON.stringify(confirmation)),
+              },
+              extraction: { status: "ready", candidate: confirmation },
+            },
+          ],
+        });
+      } else {
+        await w.mail("confirm", confirmation);
+      }
+      const before = await w.state();
+      expect(before.allocations).toHaveLength(scenario === "charged" ? 1 : 0);
+      const order = before.purchases[0]!;
+      await getDb(ctx.db)
+        .update(purchase)
+        .set({ statedTotal: 0n })
+        .where(eq(purchase.id, order.id));
+      const product =
+        scenario === "product mismatch"
+          ? await insertWithShortcode(ctx.db, "product", {
+              name: "Synthetic spare",
+            })
+          : null;
+      const lines =
+        scenario === "extra offset"
+          ? [...before.expenses, before.expenses[0]!]
+          : before.expenses;
+      for (const line of lines) {
+        const offset = await insertWithShortcode(ctx.db, "expense", {
+          name: line.name + " — cancelled",
+          costType: "materials",
+          purchaseId: order.id,
+          date: "2026-09-01",
+          cost: -line.cost!,
+          lineKind:
+            scenario === "mismatched" ? "other_adjustment" : "principal",
+          productId: product?.id ?? null,
+          productQuantity: product ? -1 : null,
+          economicRole: "vendor",
+        });
+        await appendDecisionFixtures(ctx.db, ctx.actor, [
+          {
+            channel: "assignment",
+            kind: "set",
+            subject: `expense:${offset.id}`,
+            field: scenario === "member cost" ? "cost" : "lineKind",
+            value:
+              scenario === "member cost"
+                ? Number(offset.cost) / 100
+                : offset.lineKind,
+          },
+        ]);
+      }
+      const original = await w.state();
+      const candidate = { ...cancellation, lines: [], printedGrandTotal: 0 };
+      await memberImport(ctx.db, ctx.actor, {
+        key: "cancel-export",
+        orders: [
+          {
+            stableOrderId: "cancel-export",
+            vendorId: w.vendor.shortcode,
+            targetPurchaseId: parseShortcodeFor("purchase", order.shortcode),
+            source: {
+              kind: "vendor_export",
+              externalKey: "synthetic:cancel",
+              checksum: await sha256Hex(JSON.stringify(candidate)),
+            },
+            extraction: { status: "ready", candidate },
+          },
+        ],
+      });
+      const expected = {
+        ...original,
+        purchases: [
+          {
+            ...original.purchases[0],
+            lifecycleDisposition:
+              scenario === "matched" || scenario === "prior export"
+                ? "cancelled"
+                : "active",
+          },
+        ],
+      };
+      expect(await w.state()).toEqual(expected);
+      await w.converge();
+      expect(await w.state()).toEqual(expected);
+    },
+  );
+
   it("keeps a cancelled order whose booking carries a member decision", async () => {
     const w = await world(null);
     await w.mail("confirm", confirmation);

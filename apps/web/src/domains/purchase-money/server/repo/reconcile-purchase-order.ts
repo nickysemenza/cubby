@@ -5185,6 +5185,41 @@ async function healReplayExpenseProducts(
   });
 }
 
+// A zero balance alone can hide unrelated credits. Require the entire booking
+// to consist of original vendor lines and their distinct cancellation offsets.
+function hasCompleteCancellationOffsets(
+  rows: readonly (typeof expense.$inferSelect)[],
+) {
+  if (
+    rows.some(
+      (row) =>
+        row.future ||
+        row.economicRole !== "vendor" ||
+        row.cost === null ||
+        row.bookingTransactionCode,
+    )
+  )
+    return false;
+  const offsets = rows.filter((row) => row.name.endsWith(" — cancelled"));
+  if (!offsets.length) return false;
+  for (const row of rows) {
+    if (row.name.endsWith(" — cancelled")) continue;
+    if (row.cost === 0n && !row.productQuantity) continue;
+    const index = offsets.findIndex(
+      (offset) =>
+        offset.name === row.name + " — cancelled" &&
+        offset.lineKind === row.lineKind &&
+        offset.cost === -row.cost! &&
+        offset.productId === row.productId &&
+        offset.productQuantity ===
+          (row.productQuantity ? -row.productQuantity : null),
+    );
+    if (index < 0) return false;
+    offsets.splice(index, 1);
+  }
+  return offsets.length === 0;
+}
+
 async function handleOrderCancellation(
   tx: Database,
   input: {
@@ -5266,7 +5301,23 @@ async function handleOrderCancellation(
   }
 
   // 2. Non-mail prior observations cannot be automatically retracted by a mail cancellation.
-  if (priorActiveObs.some((o) => o.sourceKind !== "mail_message")) {
+  const lifecycleOnly =
+    observation.sourceKind === "vendor_export" &&
+    candidate.printedGrandTotal === 0 &&
+    candidate.lines.length === 0 &&
+    candidate.payments.length === 0 &&
+    existingRow.statedTotal === 0n &&
+    priorActiveObs.every(
+      (o) =>
+        (o.sourceKind === "mail_message" || o.sourceKind === "vendor_export") &&
+        (o.extraction.candidate?.sourceEvent ?? "confirmation") ===
+          "confirmation",
+    ) &&
+    hasCompleteCancellationOffsets(existingExpenses);
+  if (
+    !lifecycleOnly &&
+    priorActiveObs.some((o) => o.sourceKind !== "mail_message")
+  ) {
     await linkObservationToPurchase(
       tx,
       observation,
@@ -5314,6 +5365,7 @@ async function handleOrderCancellation(
   const blockingMemberDecision = memberDecisions.some((d) => {
     const field = d.field ?? d.slot;
     if (field === "vendorAccountId") return false;
+    if (lifecycleOnly && field === "lineKind") return false;
     if (alreadyCancelled && NON_MONEY_CANCELLATION_FIELDS.has(field)) {
       return false;
     }
@@ -5419,10 +5471,14 @@ async function handleOrderCancellation(
             from: existingRow.lifecycleDisposition,
             to: "cancelled",
           },
-          statedTotal: {
-            from: existingRow.statedTotal?.toString() ?? null,
-            to: "0",
-          },
+          ...(existingRow.statedTotal === 0n
+            ? {}
+            : {
+                statedTotal: {
+                  from: existingRow.statedTotal?.toString() ?? null,
+                  to: "0",
+                },
+              }),
         },
       }),
     );
@@ -5434,6 +5490,7 @@ async function handleOrderCancellation(
   const usedOffsets = new Set<string>();
   const createdOffsets: (typeof expense.$inferSelect)[] = [];
   await repositoryTransaction(tx, async (innerTx) => {
+    if (lifecycleOnly) return;
     for (const row of originalLines) {
       const offsetCost = row.cost !== null ? -row.cost : null;
       const offsetProductId =
