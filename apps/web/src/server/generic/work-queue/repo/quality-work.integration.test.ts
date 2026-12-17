@@ -208,6 +208,10 @@ describe("Work quality coverage", () => {
       "external",
       "external",
     ]);
+    for (const item of record.items) {
+      expect(item.reason).toContain("planned");
+      expect(item.gaps.length).toBeGreaterThan(0);
+    }
     await getDb(ctx.db)
       .update(expense)
       .set({ future: false })
@@ -217,6 +221,39 @@ describe("Work quality coverage", () => {
     expect(await rows("quality:purchase///agent_work")).toMatchObject([
       { id: order.shortcode },
     ]);
+  });
+
+  it("shows ownerless planned purchase gaps without admitting settlement", async () => {
+    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic store",
+    });
+    const order = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: householdDaysAgo(-1),
+      itemizationExpectation: "required",
+    });
+    await publishQualityFixtures(ctx.db, "purchase");
+    const composition = await workQueueComposition();
+    const page = async (cause: string) =>
+      (
+        await readWorkCausesWith(ctx.db, composition, {
+          memberPartyId: member.id,
+          memberOnly: true,
+          recordsOnly: true,
+          input: { cause },
+        })
+      ).items;
+    expect(await page("quality:purchase///evidence_wait")).toMatchObject([
+      { id: order.shortcode },
+    ]);
+    expect(await page("quality-settlement:purchase///evidence_wait")).toEqual(
+      [],
+    );
   });
 
   it("keeps Shop leads separate from complete orders and surfaces broken purchase links", async () => {

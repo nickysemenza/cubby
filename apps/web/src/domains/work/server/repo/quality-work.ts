@@ -259,6 +259,13 @@ export function qualityWorkSources(
             ctes,
             columns: {
               ...scopedFields(tender),
+              // An empty roster admits household work. A broken binding
+              // contains NULL instead, and payment still needs an owner.
+              ...(planned &&
+                !tender &&
+                scope.memberPartyId && {
+                  shared: sql`CASE WHEN ${planned} THEN cardinality(${fields.owners}) = 0 ELSE false END`,
+                }),
               ...(planned && {
                 executor: sql`CASE WHEN ${planned} THEN ${workExecutor.enum.external} ELSE ${workExecutor.enum.agent} END`,
               }),
