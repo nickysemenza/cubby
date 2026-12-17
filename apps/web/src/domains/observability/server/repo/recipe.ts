@@ -5,7 +5,7 @@ import type {
 } from "@cubby/schemas/recipe";
 import { foodSummary } from "@cubby/schemas/usda-food";
 import { and, asc, inArray, sql } from "drizzle-orm";
-import { groupBy, keyBy, uniq } from "es-toolkit";
+import { chunk, groupBy, keyBy, uniq } from "es-toolkit";
 import { z } from "zod";
 
 import { loadCategorySummaries } from "~/domains/product-category/server/repo/product-category";
@@ -16,7 +16,11 @@ import {
   type RecipeCostingIngredient,
   type RecipeCostingInput,
 } from "~/lib/recipe-costing";
-import { getRecipeIngredientName } from "~/lib/recipe-graph";
+import {
+  collectSubRecipeIds,
+  collectIngredientIds,
+  getRecipeIngredientName,
+} from "~/lib/recipe-graph";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
@@ -420,13 +424,7 @@ export async function readRecipeWaterfall(db: Database) {
         },
       ]),
     );
-  const costings = computeRecipeCosting(
-    recipes,
-    ingredientsById,
-    getRecipeIngredientName,
-    keyBy(recipes, (r) => r.id),
-  );
-  for (const costing of costings.values())
+  for (const costing of costWaterfallRecipes(recipes, ingredientsById))
     for (const row of costing.rows) {
       result.totalLines++;
       if (row.type !== "ingredient") continue;
@@ -440,4 +438,34 @@ export async function readRecipeWaterfall(db: Database) {
       if (!row.totalsMissing.price) result.hasUsablePrice++;
     }
   return result;
+}
+
+// Keep the catalog out of a single WASM allocation. Include dependencies in
+// each calculation, but count their lines only when they are roots.
+export function* costWaterfallRecipes(
+  recipes: RecipeCostingInput[],
+  ingredients: Record<string, RecipeCostingIngredient>,
+) {
+  const byId = keyBy(recipes, (r) => r.id);
+  for (const roots of chunk(recipes, 32)) {
+    const closure = new Set(roots);
+    for (const recipe of closure) {
+      for (const id of collectSubRecipeIds([recipe])) {
+        const child = byId[id];
+        if (child) closure.add(child);
+      }
+    }
+    const graph = [...closure];
+    const inputs: Record<string, RecipeCostingIngredient> = {};
+    for (const id of collectIngredientIds(graph)) {
+      const entry = ingredients[id];
+      if (entry) inputs[id] = entry;
+    }
+    yield* computeRecipeCosting(
+      roots,
+      inputs,
+      getRecipeIngredientName,
+      keyBy(graph, (r) => r.id),
+    ).values();
+  }
 }
