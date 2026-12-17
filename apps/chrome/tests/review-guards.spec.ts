@@ -210,6 +210,42 @@ test("a history with detail buttons cannot be saved as a single receipt", async 
   }
 });
 
+test("a filtered history with only one detail control stays out of receipt capture", async () => {
+  const harness = await launch("consented");
+  try {
+    const page = `${ACCOUNT}/member/archive`;
+    await harness.serve(
+      page,
+      `<!doctype html><title>Orders | Synthetic Store</title>
+       <main>
+         <h1>Order history</h1><p>Orders placed</p>
+         <article><p>Order #SYN-1001</p><button>View order details</button></article>
+         <article><p>Order #SYN-1002</p><p>Total $11.00</p></article>
+       </main>`,
+    );
+    const options = await connect(harness);
+    const tab = await visit(harness, page);
+    await popupFor(options, tab);
+    await expect(options.locator("#clip-kind")).toHaveText("Orders");
+    await expect(options.locator("#clip-save")).toBeHidden();
+    const lookups = harness.mock.calls.filter(
+      (call) => call.path === "/api/capture/context",
+    );
+    expect(lookups.length).toBeGreaterThan(0);
+    for (const lookup of lookups)
+      expect(lookup.body).toEqual({ url: `${ACCOUNT}/` });
+    await options.getByRole("button", { name: "Review order history" }).click();
+    await expect.poll(() => harness.mock.investigations.length).toBe(1);
+    expect(harness.mock.investigations[0]).toMatchObject({
+      targetKind: "vendor_account",
+      url: page,
+    });
+    expect(passiveClips(harness)).toHaveLength(0);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 test("order list cards with #number and card-wrapping links classify as order_list", async () => {
   const harness = await launch("consented");
   try {

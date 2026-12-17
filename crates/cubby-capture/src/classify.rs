@@ -112,8 +112,6 @@ pub struct BundlePassiveContext {
     /// True when the primary region contains completed-transaction language,
     /// placed/order date, fulfillment status, or a subtotal/tax/total summary.
     pub has_transaction_context: bool,
-    /// Multiple visible detail controls, without carrying their text or targets.
-    pub repeated_order_controls: bool,
 }
 
 /// Deterministic passive-browsing eligibility decision.
@@ -327,14 +325,6 @@ lazy_regex!(MONEY_ONLY, MONEY_ONLY_SOURCE);
 lazy_regex!(
     LIST_PATH,
     r"(?i)/(?:orders?|order-history|purchases|purchase-history)/?$|/account/?$"
-);
-lazy_regex!(
-    HISTORY_TITLE,
-    r"(?i-u)^(?:(?:my|your)\s+)?(?:purchases|orders|(?:order|purchase)\s+history)(?:\s*[-|:]|$)"
-);
-lazy_regex!(
-    DETAIL_LABEL,
-    r"(?i-u)^(?:view|see) (?:order|purchase) details?$"
 );
 lazy_regex!(
     IDENTITY_PARAM,
@@ -1060,21 +1050,9 @@ pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
 
     let visible_orders: Vec<BundleOrderRow> = bundle.order_rows.iter().take(100).cloned().collect();
     let page = Url::parse(&bundle.page_url).ok();
-    // Some histories use buttons or cross-origin controls. Recognize the
-    // collection without treating those controls as verified links.
-    let is_list = is_order_list(&visible_orders, page.as_ref(), strong.len())
-        || (strong.len() > 1
-            && HISTORY_TITLE.is_match(bundle.title.trim())
-            && (bundle
-                .passive_context
-                .as_ref()
-                .is_some_and(|context| context.repeated_order_controls)
-                || bundle
-                    .compact_text
-                    .lines()
-                    .filter(|line| DETAIL_LABEL.is_match(line.trim()))
-                    .nth(1)
-                    .is_some()));
+    // Only verified rows identify a list. Preserve competing IDs for Pi
+    // instead of resolving conflicts from the page title or button copy.
+    let is_list = is_order_list(&visible_orders, page.as_ref(), strong.len());
 
     // On a list every card names its own order; none of them is the page's.
     let strong_ids = if is_list { Vec::new() } else { strong };
@@ -1324,40 +1302,22 @@ mod tests {
     }
 
     #[test]
-    fn history_with_buttons_has_no_single_receipt_or_invented_links() {
-        let mut page = bundle(json!({
-            "pageUrl": "https://store.example/member/archive",
-            "title": "Purchases | Example store",
-            "lines": ["Order #SYN-1001", "Order #SYN-1002", "Total $11.00"],
-            "passiveContext": {"repeatedOrderControls": true},
-        }));
-        let result = inspect_page_bundle(&page);
-        assert_eq!(result.kind, "order_list");
-        assert!(result.visible_orders.is_empty());
-        assert!(result.order_id.is_none() && !result.receipt_signals);
-        page.passive_context = None;
-        let conflict = inspect_page_bundle(&page);
-        assert!(conflict.conflicting_order_ids);
-        assert_eq!(conflict.kind, "order");
-    }
-
-    #[test]
-    fn repeated_printed_detail_labels_identify_a_collection_without_creating_links() {
-        let mut page = bundle(json!({
-            "pageUrl": "https://store.example/archive",
-            "title": "Purchases | Example",
-            "lines": ["Order #SYN-1001", "Order #SYN-1002"],
-            "compactText": "Orders\nView order details\nView order details\n",
-        }));
-        let result = inspect_page_bundle(&page);
-        assert_eq!(result.kind, "order_list");
-        assert!(result.visible_orders.is_empty());
-        assert!(result.order_id.is_none() && !result.receipt_signals);
-        page.compact_text = "View order details\n".into();
-        assert!(inspect_page_bundle(&page).conflicting_order_ids);
-        page.compact_text = "View order details\nView order details\n".into();
-        page.title = "Receipt".into();
-        assert!(inspect_page_bundle(&page).conflicting_order_ids);
+    fn multiple_ids_stay_unresolved_regardless_of_title_and_controls() {
+        for title in ["Purchases | Example", "Receipt", "Archive"] {
+            let page = bundle(json!({
+                "pageUrl": "https://store.example/archive",
+                "title": title,
+                "lines": ["Order #SYN-1001", "Order #SYN-1002", "Total $11.00"],
+                "compactText": "View order details\nView order details",
+            }));
+            let result = inspect_page_bundle(&page);
+            assert!(result.conflicting_order_ids);
+            assert!(result.order_id.is_none() && result.visible_orders.is_empty());
+            assert_eq!(result.candidate_order_ids.len(), 2);
+            assert!(
+                matches!(result.passive_decision, PassiveDecision::Ignore {reason} if reason == "conflicting_order_ids")
+            );
+        }
     }
 
     #[test]

@@ -93,7 +93,6 @@ type BundlePassiveContext = {
   multiRecordView: boolean;
   coherentReceiptRegion: boolean;
   hasTransactionContext: boolean;
-  repeatedOrderControls?: boolean;
 };
 
 /** Primary-region hydration readiness measured locally in one pass. */
@@ -3002,26 +3001,6 @@ export function compactPageBundle(limits: {
     pageKind === "product" || looksLikeProductPath ? extractPagePrice() : {};
 
   // Structural provenance for deterministic Rust PassiveDecision (zero blocklists).
-  // Some histories offer buttons instead of navigable links. Keep only
-  // this structural signal. Never click them or copy their labels.
-  const repeatedOrderControls = () => {
-    if (orderRows.length >= 2 || lines.length < 2) return false;
-    let count = 0;
-    for (const control of [
-      ...document.querySelectorAll("button, a, [role='button']"),
-    ].slice(0, 500)) {
-      if (
-        !/^(?:view|see) (?:order|purchase) details?$/iu.test(
-          clean(control.getAttribute("aria-label") || control.textContent),
-        ) ||
-        !toggleVisible(control)
-      )
-        continue;
-      if (++count === 2) return true;
-    }
-    return false;
-  };
-
   const computePassiveContext = (): BundlePassiveContext => {
     const primaryRoot =
       document.querySelector("main, [role='main'], article") ?? document.body;
@@ -3093,7 +3072,6 @@ export function compactPageBundle(limits: {
       primaryOrderIds,
       multiRecordView,
       coherentReceiptRegion,
-      repeatedOrderControls: repeatedOrderControls(),
       hasTransactionContext: hasTransactionCue || hasReceiptTotals,
     };
   };
