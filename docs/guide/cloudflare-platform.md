@@ -29,9 +29,9 @@ flowchart TD
   Route <-->|Subscription calls| Plan["ChatGPT plan"]
   Gateway <-->|Model requests| Provider["Anthropic or OpenAI"]
 
-  classDef cubby fill:#f4f0ff,stroke:#8a6bd9,color:#251945
-  classDef data fill:#f2fbf2,stroke:#4a9a4a,color:#174324
-  classDef model fill:#fff7ed,stroke:#c2410c,color:#652809
+  classDef cubby fill:#f4f0ff,stroke:#8a6bd9,color:midnightblue
+  classDef data fill:#f2fbf2,stroke:#4a9a4a,color:darkgreen
+  classDef model fill:#fff7ed,stroke:#c2410c,color:maroon
   class Capture,Gate,Queue,Pi,Ops,MCP cubby
   class R2,DB data
   class Route,Gateway,Plan,Provider model
