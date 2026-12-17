@@ -521,6 +521,14 @@ export const productResearchResult = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("unverified"),
     reason: productResearchRefusal,
+    // A corroborated public excerpt can be useful without proving a catalog match.
+    preview: z
+      .object({
+        sourceUrl: z.string(),
+        excerpt: z.string(),
+        observedAt: z.iso.datetime(),
+      })
+      .optional(),
     // Optional so older stored results still replay. Never retain rejected URLs or page text.
     citationFailure: z
       .enum(["unreadable", "ambiguous", "identity", "quote"])

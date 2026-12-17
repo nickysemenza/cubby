@@ -2,6 +2,7 @@ import type {
   BrowserRun,
   BrowserRunResourceType,
 } from "@cloudflare/workers-types";
+import { escapeRegExp } from "es-toolkit";
 import { z } from "zod";
 
 import {
@@ -36,6 +37,37 @@ const browserRunSuccessSchema = z.object({
   result: z.string(),
   meta: browserRunMetaSchema.optional(),
 });
+
+// Keep text in reading order. Skip controls, image names, repeated heading
+// children and page metadata so they cannot stand in for printed facts.
+function citationText(root: unknown): string {
+  const node = z.object({
+    role: z.string(),
+    level: z.number().optional(),
+    name: z.string().optional(),
+    children: z.array(z.unknown()).optional(),
+  });
+  const lines: string[] = [];
+  const stack = [root];
+  while (stack.length) {
+    const item = node.parse(stack.pop());
+    const name = item.name?.replace(/\s+/gu, " ").trim();
+    if (item.role === "heading" && name) {
+      lines.push(item.level === 1 ? "# " + name : "## " + name);
+    } else if (item.role === "StaticText" && name) {
+      lines.push(name);
+    } else if (
+      item.children &&
+      !["button", "link", "textbox", "navigation", "dialog", "image"].includes(
+        item.role,
+      )
+    ) {
+      for (let i = item.children.length - 1; i >= 0; i--)
+        stack.push(item.children[i]);
+    }
+  }
+  return lines.join("\n");
+}
 
 const browserRunErrorSchema = z.object({
   success: z.literal(false),
@@ -118,7 +150,7 @@ function formatBrowserRunErrorBody(bodyText: string, status: number): string {
 
 export async function runBrowserQuickAction(
   browser: BrowserRunBinding,
-  action: "content" | "markdown",
+  action: "content" | "markdown" | "accessibilityTree",
   url: string | URL,
   timeoutMs: number,
   signal?: AbortSignal,
@@ -145,9 +177,21 @@ export async function runBrowserQuickAction(
       rejectResourceTypes: BROWSER_REJECT_RESOURCE_TYPES,
     };
     const rawResponse =
-      action === "content"
-        ? await browser.quickAction("content", quickActionOptions)
-        : await browser.quickAction("markdown", quickActionOptions);
+      action === "accessibilityTree"
+        ? await browser.quickAction("accessibilityTree", {
+            ...quickActionOptions,
+            rejectResourceTypes: ["image", "media", "font"],
+            interestingOnly: false,
+            allowRequestPattern: [
+              "^" + escapeRegExp(validatedUrl.href) + "$",
+              "^" +
+                escapeRegExp(validatedUrl.origin) +
+                String.raw`/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+\.(?:m?js|css)$`,
+            ],
+          })
+        : action === "content"
+          ? await browser.quickAction("content", quickActionOptions)
+          : await browser.quickAction("markdown", quickActionOptions);
     // SAFETY: workerd's BrowserRun returns the Fetch API Response, which differs
     // from DOM's Response only in HeadersIterator[Symbol.dispose].
     const response = rawResponse as unknown as Response;
@@ -168,6 +212,26 @@ export async function runBrowserQuickAction(
       throw new Error(`Browser Run ${action} returned non-JSON response`);
     }
 
+    if (action === "accessibilityTree") {
+      const data = browserRunSuccessSchema
+        .extend({
+          meta: browserRunMetaSchema.extend({
+            finalUrl: z.literal(validatedUrl.href),
+            redirectChain: z.never().optional(),
+          }),
+          result: z.object({ accessibilityTree: z.unknown() }),
+        })
+        .safeParse(json);
+      if (!data.success || data.data.meta.status !== 200)
+        throw new Error("Browser Run could not confirm the cited page");
+      return {
+        content: citationText(data.data.result.accessibilityTree),
+        finalUrl: validatedUrl.href,
+        status: 200,
+        title: null,
+        browserMsUsed,
+      };
+    }
     const parsed = browserRunSuccessSchema.safeParse(json);
     if (!parsed.success) {
       throw new Error(
