@@ -1419,29 +1419,45 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
         await t2.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
         // Snapshot both transactions before any change.
         await t1.query("SELECT 1");
-        await t2.query("SELECT 1");
+        const {
+          rows: [writer],
+        } = await t2.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
 
         // T1 deletes the existing newer row and holds slot lock.
         await t1.query(`DELETE FROM "Decision" WHERE id = $1::uuid`, [
           existingId,
         ]);
         // T2 inserts an older row into the same slot; blocks on slot lock until T1 commits.
-        const t2Insert = t2.query(
-          `INSERT INTO "Decision" (subject, channel, slot, field, kind, value, "actorKind", at)
+        // Either connection may receive its response first after T1 commits.
+        // Observe the expected serialization failure before releasing the lock.
+        const t2Result = t2
+          .query(
+            `INSERT INTO "Decision" (subject, channel, slot, field, kind, value, "actorKind", at)
            VALUES ($1, $2, $3, $3, 'set', '"older"'::jsonb, 'agent', '2026-06-01T00:00:00Z')`,
-          [subject, channel, slot],
-        );
-        await new Promise((r) => setTimeout(r, 80));
+            [subject, channel, slot],
+          )
+          .then(() => t2.query("COMMIT"))
+          .then(
+            () => null,
+            (error: unknown) => error,
+          );
+        await expect
+          .poll(
+            async () => {
+              const {
+                rows: [lock],
+              } = await t1.query<{ blocked: boolean }>(
+                "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1)) AS blocked",
+                [writer!.pid],
+              );
+              return lock?.blocked;
+            },
+            { timeout: 5000 },
+          )
+          .toBe(true);
         await t1.query("COMMIT");
-
-        let t2Error: unknown = null;
-        try {
-          await t2Insert;
-          await t2.query("COMMIT");
-        } catch (err) {
-          t2Error = err;
-          await t2.query("ROLLBACK").catch(() => {});
-        }
+        const t2Error = await t2Result;
+        if (t2Error) await t2.query("ROLLBACK");
         expect(findPgError(t2Error)?.code).toBe("40001");
         const db = getDb(ctx.db);
         expect(await projectedWinner(db, subject, channel, slot)).toBeNull();

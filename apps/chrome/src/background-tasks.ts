@@ -23,7 +23,6 @@ import {
   browserReceiptCharges,
   browserCarrierOrigins,
   browserEvidenceDestination,
-  browserEvidenceOrderRetailer,
   browserEvidenceResponse,
   browserEvidenceUrlMatches,
   type BrowserEvidenceClaim,
@@ -71,7 +70,7 @@ import { inspectBundle, showsOrder, orderKey } from "./inspect.ts";
 import { stageEachImage } from "./media-upload.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
-  orderProfile,
+  type orderProfile,
   orderEnrollments,
   orderHistoryProfiles,
   observedHistoryPages,
@@ -2376,10 +2375,11 @@ async function executeEvidenceClaim(
       return (
         !!profile && (await localProfile())?.historyUrl === profile.historyUrl
       );
-    const site = browserEvidenceOrderRetailer(order.orderNumber);
-    return (
-      site &&
-      order.accountIdentityDigest === (await orderProfile(grantId, site))
+    return (await orderEnrollments(grantId)).some(
+      (entry) =>
+        "origin" in entry &&
+        entry.origin === new URL(url).origin &&
+        entry.accountIdentityDigest === order.accountIdentityDigest,
     );
   }
   const exactUrl = (candidate: string) =>
@@ -2945,23 +2945,22 @@ async function evidenceScope(
   > = {};
   const histories = [];
   for (const entry of await orderEnrollments(grantId)) {
-    if (await evidencePaused(grantId, entry.accountIdentityDigest)) continue;
+    const url = "site" in entry ? entry.origin : entry.historyUrl;
+    if (
+      isDenied(url, state) ||
+      (await evidencePaused(grantId, entry.accountIdentityDigest)) ||
+      !(await hasHostPermission(url))
+    )
+      continue;
     if ("site" in entry) {
       previous[`${entry.site}Profile`] = entry.accountIdentityDigest;
       continue;
     }
-    if (
-      !isDenied(entry.historyUrl, state) &&
-      (await hasHostPermission(entry.historyUrl))
-    )
-      histories.push({
-        vendorAccount: entry.vendorAccount,
-        accountIdentityDigest: entry.accountIdentityDigest,
-        history: {
-          origin: new URL(entry.historyUrl).origin,
-          key: await sha256Hex(entry.historyUrl),
-        },
-      });
+    histories.push({
+      vendorAccount: entry.vendorAccount,
+      accountIdentityDigest: entry.accountIdentityDigest,
+      history: { origin: new URL(url).origin, key: await sha256Hex(url) },
+    });
   }
   const enabled = await enabledCarriers(grantId);
   const carriers = [];
