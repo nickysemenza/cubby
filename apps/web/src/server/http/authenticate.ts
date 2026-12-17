@@ -19,6 +19,7 @@ import {
   authenticateHttpSession,
   type HttpSessionReader,
 } from "~/server/http/http-session-cache";
+import { memberSessionAgent } from "~/server/http/member-actor";
 import {
   type AuthenticatedRequestContext,
   createRequestContext,
@@ -346,7 +347,7 @@ async function verifyCredential(
         generation: actor.purchaseAgentGeneration,
         agentId: actor.purchaseAgentRunId
           ? `pi:${actor.purchaseAgentModel}`
-          : `member-session:${actor.clientId ?? actor.userId}`,
+          : memberSessionAgent(actor.clientId ?? actor.userId),
         // The agent's token is scoped to its run, so everything it writes
         // inherits that run (validated against the grant before use).
         runId: actor.purchaseAgentRunId

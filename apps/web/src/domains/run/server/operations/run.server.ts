@@ -60,6 +60,7 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { oauthRefreshToken, run as runTable } from "~/server/db/schema";
 import { appErrorFromUnknown, createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { isDirectMember } from "~/server/http/member-actor";
 import type { AuthenticatedRequestContext } from "~/server/http/request-context";
 import { readExternalGateForRun } from "~/server/machinery/cron-gate/read-all";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
@@ -242,8 +243,7 @@ export const runHandlers = implementOperationDomain(runContract, {
   handBackManual: async (context, { runId }) => {
     const actor = context.actorContext;
     if (
-      actor.runId ||
-      actor.agentId ||
+      !isDirectMember(actor) ||
       (actor.channel !== "web" && actor.channel !== "mcp") ||
       !(await handBackPublicManualPickup(context.db, actor.userId, runId))
     )

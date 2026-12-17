@@ -536,7 +536,10 @@ describe("restricted public manual pickup", () => {
       ),
     ).toBe(false);
     const handBack = (
-      actorContext = buildActorContext(ctx.actor.userId, "mcp"),
+      actorContext = buildActorContext(ctx.actor.userId, "mcp", {
+        oauthClientId: "synthetic-client",
+        agentId: "member-session:synthetic-client",
+      }),
     ) =>
       callMcpTool(
         createMcpServer(),
