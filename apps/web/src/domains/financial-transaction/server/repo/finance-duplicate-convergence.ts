@@ -4,7 +4,10 @@ import {
   financialTransactionKind,
   financialTransactionStatus,
 } from "@cubby/schemas/financial-transaction-fields";
-import { parseEntityId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  type FinancialTransactionId,
+} from "@cubby/schemas/identifiers";
 import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
 import {
   and,
@@ -114,6 +117,26 @@ const twinEligible = (table: TransactionColumns) =>
     sql`${effectiveDate(table)} IS NOT NULL`,
   );
 
+export function loadChargeSources(db: Database, ids: FinancialTransactionId[]) {
+  const q = repositoryQueries(db);
+  return q
+    .select({
+      transactionId: sourceTransactionRecord.acceptedTransactionId,
+      source: sourceTransactionRecord.source,
+      physicalImportId: sourceTransactionRecord.physicalImportId,
+      providerTransactionId: sourceTransactionRecord.providerTransactionId,
+      importBatchId: sourceTransactionRecord.batchId,
+    })
+    .from(sourceTransactionRecord)
+    .where(
+      and(
+        inArray(sourceTransactionRecord.acceptedTransactionId, ids),
+        notDeleted(sourceTransactionRecord),
+        isNull(sourceTransactionRecord.withdrawnAt),
+      ),
+    );
+}
+
 /**
  * Purchase charges sharing an account and amount with another charge at
  * most a day away, with their statement rows and allocations. The self-join
@@ -164,22 +187,7 @@ export async function loadTwinTransactionCandidates(
   const ids = rows.map((row) => row.id);
 
   const [records, allocations] = await Promise.all([
-    q
-      .select({
-        transactionId: sourceTransactionRecord.acceptedTransactionId,
-        source: sourceTransactionRecord.source,
-        physicalImportId: sourceTransactionRecord.physicalImportId,
-        providerTransactionId: sourceTransactionRecord.providerTransactionId,
-        importBatchId: sourceTransactionRecord.batchId,
-      })
-      .from(sourceTransactionRecord)
-      .where(
-        and(
-          inArray(sourceTransactionRecord.acceptedTransactionId, ids),
-          notDeleted(sourceTransactionRecord),
-          isNull(sourceTransactionRecord.withdrawnAt),
-        ),
-      ),
+    loadChargeSources(db, ids),
     q
       .select({
         transactionId: financialTransactionAllocation.transactionId,
