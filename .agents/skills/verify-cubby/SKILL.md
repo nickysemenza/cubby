@@ -7,6 +7,14 @@ description: Drive and verify Cubby across local dev web, live production web, m
 
 Scripted verification for Cubby across four clients and post-deploy checks. Read [features/README.md](features/README.md) before driving a user journey, and follow the matching feature recipe.
 
+## Quick UI iteration
+
+Start with the smallest test that renders the changed component. Keep the browser warm while editing. These checks use synthetic inputs and need no running Cubby server or database.
+
+- For web, run `pnpm --dir apps/web exec vp test --watch --project preview src/entity/fields/field-explanation.preview.test.tsx`. Substitute the affected preview file. Filter to a case with `-t "loads on demand"` or press `r` to rerun. Press `q` to close. Omit `--watch` and use `vp test run` for one pass.
+- For SwiftUI, run `swift test --package-path apps/apple/CubbyFeatures --filter CheckOutcomeTests` on a prepared checkout. Substitute the affected suite. SwiftPM reuses its build between edits. This renders the row on the host and checks its marks and wrapping. Use the device for platform gestures, appearance and accessibility.
+- To verify sorting, scrolling, opening a quality row and following a reference together, use the focused Mac fixture below. Run the full affected journey for changes to multiple screens, writes, permissions, persistence or platform integration. Keep release checks and live verification separate from edit retries.
+
 ## Launch
 
 ### Chrome Capture

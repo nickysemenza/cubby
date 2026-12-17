@@ -569,6 +569,8 @@ export class MacImportDriver {
     const selectors = typeof expected === "string" ? [expected] : expected;
     const started = Date.now();
     let output = "";
+    let step = direction === "right" ? 0.09 : direction === "up" ? -0.26 : 0.26;
+    let scrolls = 0;
     while (true) {
       output = this.observe();
       const container = this.matching(`id=${containerID}`)[0]?.rect;
@@ -604,18 +606,27 @@ export class MacImportDriver {
         this.record(["visible", ...selectors, containerID], 0, output, started);
         return;
       }
-      // Always observe the result of the last scroll, even on a busy host.
-      if (Date.now() - started >= 30000) break;
+      // A Mac under load can spend several seconds taking one snapshot.
+      // Bound scrolls as well as time, and observe each result before failing.
+      if (
+        scrolls >= 12 ||
+        (Date.now() - started >= 30000 && (!container || scrolls >= 5))
+      )
+        break;
       if (container) {
+        const first = this.matching(selectors[0]!)[0]?.rect;
+        if (direction !== "right" && first && first.height > 0) {
+          // A long outline may move by more than a viewport. Reverse and
+          // halve the step if the requested row crossed the visible area.
+          const above = first.y < container.y;
+          if (above !== step < 0) step *= -0.5;
+        }
         this.presentationAction(
           direction === "right" ? "scrollRight" : "scroll",
           direction === "right" ? "browse.product.table" : containerID,
-          direction === "right"
-            ? "0.09"
-            : direction === "down"
-              ? "0.26"
-              : "-0.26",
+          String(step),
         );
+        scrolls++;
       }
       await setTimeout(250);
     }

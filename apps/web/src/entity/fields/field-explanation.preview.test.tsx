@@ -150,8 +150,13 @@ it("loads on demand, retries a failed read and expands bounded evidence without 
     expect(screen.getByText("Synthetic evidence 8")).toBeVisible(),
   );
   const panel = screen.getByRole("dialog");
-  for (const outcome of ["Passed", "Gap", "Not applicable"])
-    expect(panel).toHaveTextContent(outcome);
+  for (const outcome of ["Passed", "Gap", "Not applicable"]) {
+    const label = within(panel).getByText(outcome);
+    expect(label).toBeVisible();
+    const mark = label.parentElement?.querySelector('svg[aria-hidden="true"]');
+    expect(mark).toBeVisible();
+    expect(mark?.getBoundingClientRect().width).toBeGreaterThan(0);
+  }
   expect(panel).toHaveTextContent("not an exhaustive list");
   expect(panel).toHaveTextContent("-$159.84");
   expect(
