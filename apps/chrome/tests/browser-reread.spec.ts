@@ -194,3 +194,96 @@ test("a Run rereads the loaded document and follows an observed link in its own 
     await harness.cleanup();
   }
 });
+
+for (const scenario of [
+  "unchanged",
+  "member takeover",
+  "same URL reload",
+] as const)
+  test("worker restart checks ownership · " + scenario, async () => {
+    const harness = await launch("consented");
+    const { context, mock } = harness;
+    const url = "https://shop.example.com/archive";
+    let visits = 0;
+    try {
+      mock.setConfig((config) => {
+        config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+      });
+      await context.route(url, (route) => {
+        visits++;
+        return route.fulfill({
+          contentType: "text/html",
+          body: `<title>Archive</title><main>${"Printed line ".repeat(20)}<a href="/orders/2">View order</a></main>`,
+        });
+      });
+      const queue = (kind: "read" | "reread") =>
+        mock.commands.push({
+          id: crypto.randomUUID(),
+          claimToken: crypto.randomUUID(),
+          runShortcode:
+            "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+          kind,
+          url,
+          expectedHost: "shop.example.com",
+          sectionHint: null,
+          claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
+        });
+      queue("read");
+      const page = await connect(harness);
+      const runner = () =>
+        page.evaluate(
+          async () =>
+            (await chrome.storage.session.get("runner")).runner as
+              | { taskId: string; tabId: number; grantId: string }
+              | undefined,
+        );
+      await expect
+        .poll(async () => (await runner())?.taskId)
+        .toBe("between-turns");
+      const saved = await runner();
+      expect(JSON.stringify(saved)).not.toMatch(
+        /shop\.example|Printed line|orders\/2/u,
+      );
+      const original = context.pages().find((p) => p.url() === url)!;
+      expect(original).toBeDefined();
+      const cdp = await context.newCDPSession(page);
+      let versionId: string | undefined;
+      let stopped = false;
+      cdp.on("ServiceWorker.workerVersionUpdated", ({ versions }) => {
+        for (const v of versions) {
+          if (v.scriptURL !== harness.worker.url()) continue;
+          if (v.runningStatus === "running") versionId = v.versionId;
+          if (v.runningStatus === "stopped") stopped = true;
+        }
+      });
+      await cdp.send("ServiceWorker.enable");
+      await expect.poll(() => versionId).toBeTruthy();
+      await cdp.send("ServiceWorker.stopWorker", { versionId: versionId! });
+      await expect.poll(() => stopped).toBe(true);
+      await cdp.detach();
+      if (scenario === "same URL reload") await original.reload();
+      if (scenario === "member takeover") {
+        await original.bringToFront();
+        await page.bringToFront();
+      }
+      queue("reread");
+      await page.evaluate(
+        (grantId) => chrome.runtime.sendMessage({ type: "check-now", grantId }),
+        saved!.grantId,
+      );
+      await expect.poll(() => mock.results.length).toBe(2);
+      expect(mock.results.map((r) => r.outcome)).toEqual([
+        "completed",
+        "completed",
+      ]);
+      expect(visits).toBe(
+        scenario === "unchanged" ? 1 : scenario === "same URL reload" ? 3 : 2,
+      );
+      expect(original.isClosed()).toBe(false);
+      const current = await runner();
+      expect(current?.taskId).toBe("between-turns");
+      expect(current?.tabId === saved!.tabId).toBe(scenario === "unchanged");
+    } finally {
+      await harness.cleanup();
+    }
+  });

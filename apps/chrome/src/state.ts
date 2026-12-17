@@ -473,8 +473,18 @@ export function appendActivity(
   });
 }
 
+/** Revalidate after MV3 suspension without storing page content or URLs. */
+export type IdleObservation = {
+  run: string;
+  documentId: string;
+  locationHash: string;
+  reportedHash: string;
+  linkHashes: string[];
+};
+
 /** The one background tab the runner may have open. */
-type RunnerTab = {
+export type RunnerTab = {
+  observation?: IdleObservation;
   tabId: number;
   taskId: string;
   claimToken?: string;

@@ -13,6 +13,7 @@
  *   cross-host/root redirect, verified both before and after DOM reads and
  *   media staging.
  */
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import {
   BROWSER_EVIDENCE_VERSION,
@@ -74,6 +75,8 @@ import {
   sameConnection,
   rememberVerificationTab,
   writeRunnerSession,
+  type IdleObservation,
+  type RunnerTab,
   type Connection,
 } from "./state.ts";
 
@@ -235,23 +238,21 @@ async function tuckTabInCubbyGroup(tabId: number) {
   }
 }
 
-// Keep one accepted observation across the gap between Pi turns. Only the
-// existing runner marker survives worker suspension, never links or page text.
-type RunPage = {
+// Raw URLs live only in memory. Session fingerprints bind a later
+// command to exactly the document and links the Run already observed.
+type RunPage = IdleObservation & {
   tabId: number;
-  documentId: string;
   url: string;
-  reportedUrl: string;
-  run: string;
   grantId: string;
-  links: Set<string>;
   lastConfirmed: number;
 };
+let activatedDuringRecovery: Set<number> | undefined = new Set();
 let runPage: RunPage | undefined;
 let agentTab: number | undefined;
 
 // Once a member visits the tab, returning to another tab never hands it back.
 chrome.tabs.onActivated.addListener(({ tabId }) => {
+  activatedDuringRecovery?.add(tabId);
   if (agentTab !== tabId) return;
   agentTab = undefined;
   void navigator.locks.request(RUNNER_LOCK, async () => {
@@ -293,17 +294,19 @@ async function takeRunPage(command?: ClaimedAgentCommand, grantId?: string) {
     !tab.pendingUrl &&
     tab.url === page.url
   ) {
+    const targetHash = command ? await sha256Hex(command.url) : "";
     const same =
       command &&
       command.runShortcode === page.run &&
       grantId === page.grantId &&
-      ((command.kind === "reread" && command.url === page.reportedUrl) ||
+      ((command.kind === "reread" && targetHash === page.reportedHash) ||
         (command.kind === "follow" &&
-          page.links.has(command.url) &&
+          page.linkHashes.includes(targetHash) &&
           new URL(command.url).origin === new URL(page.url).origin));
-    if (same && (await stillOwnDocument(page.tabId, page.documentId)))
-      return page;
-    if (agentTab === page.tabId) await closeTab(page.tabId);
+    if (await stillOwnDocument(page.tabId, page.documentId)) {
+      if (same) return page;
+      await closeTab(page.tabId);
+    }
   }
   agentTab = undefined;
   await writeRunnerSession(null);
@@ -374,25 +377,32 @@ async function keepAgentTab(
     agentTab !== guarded.tabId
   )
     return;
+  const observation: IdleObservation = {
+    run: command.runShortcode,
+    documentId: observed.documentId,
+    locationHash: await sha256Hex(observed.url),
+    reportedHash: await sha256Hex(reportedUrl),
+    linkHashes: await Promise.all(links.map((link) => sha256Hex(link.href))),
+  };
+  if (agentTab !== guarded.tabId) return;
+  const startedAt = Date.now();
   const saved = await writeRunnerSession(
     {
       tabId: guarded.tabId,
       taskId: "between-turns",
       grantId,
-      startedAt: Date.now(),
+      startedAt,
+      observation,
     },
     grantId,
   );
   if (!saved || agentTab !== guarded.tabId) return;
   runPage = {
+    ...observation,
     tabId: guarded.tabId,
     url: observed.url,
-    reportedUrl,
-    documentId: observed.documentId,
-    run: command.runShortcode,
     grantId,
-    links: new Set(links.map((link) => link.href)),
-    lastConfirmed: Date.now(),
+    lastConfirmed: startedAt,
   };
   scheduleRunCheck(runPage);
 }
@@ -432,7 +442,7 @@ async function openTab(
       tab.url !== previous.url
     )
       return null;
-    if (url === previous.reportedUrl)
+    if ((await sha256Hex(url)) === previous.reportedHash)
       return { tabId, loaded: Promise.resolve(tab) };
     const loaded = waitForLoad(tabId, url, LOAD_TIMEOUT, probe, documentId);
     // Bind the navigation to the observed document, even across same-URL reloads.
@@ -488,6 +498,43 @@ async function needsHuman(
   return captcha ? "captcha" : "login_required";
 }
 
+async function restoreIdleObservation(runner: RunnerTab) {
+  const { tabId, observation, grantId, startedAt } = runner;
+  if (!observation || !grantId) return;
+  const state = await readState();
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (
+    !state.connection ||
+    resolveActiveAgentGrantId(state.connection, state) !== grantId ||
+    !tab?.url ||
+    tab.active ||
+    tab.pendingUrl ||
+    tab.incognito ||
+    activatedDuringRecovery?.has(tabId) ||
+    isDenied(tab.url, state) ||
+    !(await hasHostPermission(tab.url)) ||
+    (await sha256Hex(tab.url)) !== observation.locationHash
+  )
+    return;
+  const current = await currentDocument(tabId);
+  if (
+    current?.documentId !== observation.documentId ||
+    current.url !== tab.url ||
+    activatedDuringRecovery?.has(tabId)
+  )
+    return;
+  agentTab = tabId;
+  runPage = {
+    ...observation,
+    tabId,
+    url: tab.url,
+    grantId,
+    lastConfirmed: startedAt,
+  };
+  if (Date.now() - startedAt >= 90_000) await takeRunPage();
+  else scheduleRunCheck(runPage);
+}
+
 /** Closes a background tab left by a worker that stopped mid-observation. */
 async function recoverRunner(
   connection: Connection | null,
@@ -495,6 +542,12 @@ async function recoverRunner(
 ) {
   const { runner } = await readSession();
   if (!runner) return;
+  if (runner.taskId === "between-turns" && runner.observation) {
+    await restoreIdleObservation(runner);
+    // Lost ownership is not permission to close a member's tab.
+    if (!runPage) await writeRunnerSession(null);
+    return;
+  }
   if (
     (runner.taskId !== "between-turns" &&
       !runner.taskId.startsWith("agent:")) ||
@@ -536,18 +589,18 @@ async function recoverRunner(
  * start; a no-op while a live command holds the lock.
  */
 export function recoverInterruptedWork(): Promise<void> {
-  return navigator.locks.request(
-    RUNNER_LOCK,
-    { ifAvailable: true },
-    async (lock) => {
+  return navigator.locks
+    .request(RUNNER_LOCK, { ifAvailable: true }, async (lock) => {
       if (!lock) return;
       const { connection, config } = await readState();
       await recoverRunner(connection, {
         reportNetwork: !isQuietHoursNow(config?.config.quietHours),
         currentGrantId: config?.config.grant.id ?? null,
       });
-    },
-  );
+    })
+    .finally(() => {
+      activatedDuringRecovery = undefined;
+    });
 }
 
 /** A host without a leading `www.`, so `www.shop.example` is `shop.example`. */

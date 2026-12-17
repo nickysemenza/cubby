@@ -183,7 +183,7 @@ async function reinjectBridgeIntoCubbyTabs() {
 }
 
 async function startup() {
-  await prepareStorage();
+  await runnerReady;
   setupContextMenus();
   await reinjectBridgeIntoCubbyTabs();
   if (!(await chrome.alarms.get(CONFIG_ALARM)))
@@ -197,6 +197,7 @@ async function startup() {
 }
 
 async function refreshConfig(): Promise<boolean> {
+  await runnerReady;
   const connection =
     (await readState()).connection ?? (await ensureDefaultConnection());
   if (!connection || connection.refusedAt) return false;
@@ -216,8 +217,8 @@ chrome.runtime.onStartup.addListener(() => {
   void startup().catch(() => {});
 });
 // Every worker start, not only install and browser start.
-void prepareStorage()
-  .then(recoverInterruptedWork)
+const runnerReady = prepareStorage().then(recoverInterruptedWork);
+void runnerReady
   .then(() => {
     connectNativeHost();
   })
@@ -234,6 +235,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
       await checkAndMaybeActivateUpdate(isUpdaterBusy);
     }
     if (alarm.name === TASKS_ALARM) {
+      await runnerReady;
       await runAgentCommands();
     }
   })().catch(() => {});
@@ -1720,6 +1722,7 @@ async function handle(
       await selectActiveRun(request.runShortcode);
       return true;
     case "check-now":
+      await runnerReady;
       return request.grantId
         ? runAgentCommands(1, request.grantId, request.resumeParcel)
         : null;
