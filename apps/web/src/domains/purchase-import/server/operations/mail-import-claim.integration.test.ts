@@ -210,6 +210,64 @@ describe("Mail import claim", () => {
     return { party, seller, order, retain, itemize };
   }
 
+  it("ranks retained order-key leads ahead of unrelated sender traffic without crossing mailboxes", async () => {
+    const { party, retain } = await world();
+    const notice = await retain("delivery", "Delivered", "Order SYN-4900");
+    const proof = await retain(
+      "receipt",
+      "Exact order",
+      "Order SYN-4900",
+      "seller@other.example",
+    );
+    const stale = await retain(
+      "stale",
+      "Old key",
+      "Other order",
+      "stale@other.example",
+    );
+    const other = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId: "another-mailbox",
+      messageId: "other",
+      subject: "Other mailbox",
+      sender: "relay@other.example",
+      checksum: "e".repeat(64),
+      receivedAt: notice.receivedAt,
+    });
+    for (const row of [proof, stale, other]) {
+      await getDb(ctx.db)
+        .update(emailTable)
+        .set({
+          orderKeys: ["syn4900"],
+          mailKeysChecksum: row === stale ? "0".repeat(64) : row.rawChecksum,
+        })
+        .where(eq(emailTable.orderMailId, row.id));
+    }
+    for (let i = 0; i < 9; i++)
+      await retain("noise-" + i, "Other delivery " + i, "Unrelated");
+    const context = await readMailClaimContext(ctx.db, {
+      mailboxId: notice.mailboxId,
+      emailId: notice.emailId,
+      ledgerPartyId: party.id,
+      receivedAt: notice.receivedAt,
+      threadId: null,
+      sender: notice.sender,
+      orderKeys: ["syn4900"],
+      trackingNumbers: [],
+    });
+    expect(context.siblings).toHaveLength(8);
+    expect(context.siblings[0]).toMatchObject({
+      subject: "Exact order",
+      sameThread: false,
+      sharedOrderKey: true,
+    });
+    expect(
+      context.siblings
+        .slice(1)
+        .every((row) => row.subject?.startsWith("Other delivery")),
+    ).toBe(true);
+  });
+
   async function admit(
     party: {
       id: RetainedMail["ledgerPartyId"];
@@ -418,6 +476,7 @@ describe("Mail import claim", () => {
       "FedEx Tracking <TrackingUpdates@fedex.com>",
     );
     const context = {
+      mailboxId: notice.mailboxId,
       emailId: notice.emailId,
       receivedAt: notice.receivedAt,
       threadId: null,
