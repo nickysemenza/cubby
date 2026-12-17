@@ -5,39 +5,40 @@ import {
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { inArray, sql, type SQL } from "drizzle-orm";
 
-import { emailReadSnapshot } from "~/server/db/read-snapshot-schema";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { email } from "~/server/db/schema";
 
-/** Outcome and link state are one publication from emailState. */
-const emailSnapshotOutcomeSql = sql<string | null>`
-  ${emailReadSnapshot.relationshipFacts} #>> '{outcome,outcome}'
-`;
-
-export const emailImportOutcomeSql = (): SQL<string | null> => sql`(
-  SELECT ${emailSnapshotOutcomeSql} FROM ${emailReadSnapshot} WHERE ${emailReadSnapshot.entityId} = "Email".id
-)`;
+/** Outcome and link state are projected directly onto `"Email"` by `reconcileEmail`. */
+export const emailImportOutcomeSql = (): SQL<string | null> =>
+  sql`"Email"."latestOutcome"`;
 
 export async function loadEmailImportOutcomes(
   db: RepositoryQueryInput,
-  rows: readonly { id: string; accepted?: boolean | null }[],
+  rows: readonly {
+    id: string;
+    accepted?: boolean | null;
+  }[],
 ): Promise<Map<string, EmailImportOutcomeDetail>> {
-  if (!rows.length) return new Map();
+  if (rows.length === 0) return new Map();
   const snapshots = await repositoryQueries(db)
-    .select()
-    .from(emailReadSnapshot)
+    .select({
+      id: email.id,
+      latestOutcomeDetail: email.latestOutcomeDetail,
+      projectionComputedAt: email.projectionComputedAt,
+    })
+    .from(email)
     .where(
       inArray(
-        emailReadSnapshot.entityId,
+        email.id,
         rows.map((row) => parseEntityId("email", row.id)),
       ),
     );
-  return new Map(
-    snapshots.flatMap((snapshot) => {
-      const parsed = emailImportOutcomeDetail.safeParse(
-        snapshot.relationshipFacts?.outcome,
-      );
-      return parsed.success ? [[snapshot.entityId, parsed.data] as const] : [];
-    }),
-  );
+  const outcomes = new Map<string, EmailImportOutcomeDetail>();
+  for (const snap of snapshots) {
+    if (!snap.projectionComputedAt) continue;
+    const parsed = emailImportOutcomeDetail.safeParse(snap.latestOutcomeDetail);
+    if (parsed.success) outcomes.set(snap.id, parsed.data);
+  }
+  return outcomes;
 }

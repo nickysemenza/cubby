@@ -951,6 +951,112 @@ Rules:
         resultSchema: expenseBeneficiaryResult,
         inputs: EXPENSE_BENEFICIARY_INPUTS,
       },
+      shares: {
+        compute: "expense.shares",
+        publishes: "ownTable",
+        rebuildPhase: "facts",
+        inputs: [
+          {
+            table: "Expense",
+            match: { id: "id" },
+            columns: [
+              "purchaseId",
+              "projectId",
+              "productId",
+              "spendingCategoryId",
+              "lineKind",
+              "trade",
+              "costType",
+              "costMinor",
+              "deletedAt",
+            ],
+          },
+          {
+            table: "Expense",
+            match: { purchaseId: "purchaseId" },
+            columns: [
+              "purchaseId",
+              "projectId",
+              "productId",
+              "spendingCategoryId",
+              "lineKind",
+              "trade",
+              "costType",
+              "costMinor",
+              "deletedAt",
+            ],
+          },
+          {
+            table: "Purchase",
+            match: { id: "purchaseId" },
+            columns: [
+              "defaultProjectId",
+              "defaultTrade",
+              "vendorId",
+              "spendingCategoryId",
+              "spendingCategoryOrigin",
+              "deletedAt",
+            ],
+          },
+          {
+            table: "Product",
+            match: { id: "productId" },
+            columns: ["categoryId", "deletedAt"],
+          },
+          {
+            table: "ProductCategory",
+            match: { id: "id" },
+            columns: [
+              "parentId",
+              "spendingCategoryMode",
+              "spendingCategoryId",
+              "feature",
+              "deletedAt",
+            ],
+            path: [
+              {
+                table: "ProductCategory",
+                from: "parentId",
+                to: "id",
+                recursive: { maxDepth: 4 },
+              },
+              { table: "Product", from: "categoryId", to: "id" },
+              { table: "Expense", from: "productId", to: "id" },
+            ],
+          },
+          {
+            table: "Vendor",
+            match: { id: "id" },
+            columns: [
+              "spendingProfile",
+              "defaultSpendingCategoryId",
+              "deletedAt",
+            ],
+            path: [
+              { table: "Purchase", from: "vendorId", to: "id" },
+              { table: "Expense", from: "purchaseId", to: "id" },
+            ],
+          },
+          {
+            table: "Project",
+            match: { id: "id" },
+            targetWhere: { deletedAt: null },
+            columns: ["parentProjectId", "defaultTrade", "deletedAt"],
+          },
+          {
+            table: "SpendingCategory",
+            match: { id: "id" },
+            targetWhere: { deletedAt: null },
+            columns: ["deletedAt"],
+          },
+        ],
+      },
+      contributions: {
+        compute: "expense.contributions",
+        publishes: "ownTable",
+        rebuildPhase: "facts",
+        inputs: EXPENSE_BENEFICIARY_INPUTS,
+      },
     },
     rows: {
       attributions: {

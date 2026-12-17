@@ -84,7 +84,7 @@ describe("meal recipe decision totals catch-up", () => {
       .set({ ingredientId: newIngredient.id })
       .where(eq(product.id, item.id));
     const captured = (await readCapturedWrites(ctx.db, 200)).filter(
-      (row) => row.table === "Product" && row.op === "update",
+      (row) => row.table === "Product" && (row.ids?.includes(item.id) ?? false),
     );
     const [write] = mergeCapturedWrites(captured).writes;
     expect(write?.previous?.ingredientId).toContain(oldIngredient.id);

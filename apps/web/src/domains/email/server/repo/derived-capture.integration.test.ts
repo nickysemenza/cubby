@@ -1,4 +1,3 @@
-import { emailRelationshipResult } from "@cubby/schemas/email-relationship-facts";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -10,7 +9,6 @@ import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixture
 import { getDb } from "~/server/db/helpers/core";
 import { email, orderMailEvent } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
-import { loadStoredDerived } from "~/server/generic/derived/repo/read";
 import { readCapturedWrites } from "~/server/generic/derived/repo/write-capture";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 
@@ -71,24 +69,21 @@ describe("derived capture for the Email relationship declaration", () => {
         "automatic",
       );
       const read = async () => {
-        const result = (
-          await loadStoredDerived(
-            ctx.db,
-            "email",
-            [mail.id],
-            ["relationshipFacts"],
-          )
-        )
-          .get(mail.id)
-          ?.get("relationshipFacts");
+        const [row] = await getDb(ctx.db)
+          .select({
+            funnelLinked: email.funnelLinked,
+            linkState: email.linkState,
+          })
+          .from(email)
+          .where(eq(email.id, mail.id));
         return {
-          linked: emailRelationshipResult.parse(result?.value).linked,
-          stale: result?.stale,
+          linked: row?.funnelLinked ?? false,
+          linkState: row?.linkState ?? "none",
         };
       };
       await queue.drain(ctx.db);
       expect(queue.messages).toEqual([]);
-      expect(await read()).toEqual({ linked: true, stale: false });
+      expect(await read()).toEqual({ linked: true, linkState: "linked" });
       await getDb(ctx.db).delete(decision).where(eq(decision.id, link.id));
       const captured = (await readCapturedWrites(ctx.db, 100)).some(
         (row) => row.table === "Decision",
@@ -100,9 +95,9 @@ describe("derived capture for the Email relationship declaration", () => {
       const reconciled = await read();
       expect({ captured, pending, drained, reconciled }).toEqual({
         captured: true,
-        pending: { linked: true, stale: true },
-        drained: { linked: false, stale: false },
-        reconciled: { linked: false, stale: false },
+        pending: { linked: true, linkState: "linked" },
+        drained: { linked: false, linkState: "suggested" },
+        reconciled: { linked: false, linkState: "suggested" },
       });
     } finally {
       queue.restore();

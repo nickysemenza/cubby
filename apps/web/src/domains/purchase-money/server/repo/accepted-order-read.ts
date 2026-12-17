@@ -15,12 +15,9 @@ const REIMPORT_DECISION_FILTER_SQL = sql`reimport.channel = ${DECISION_CHANNEL_A
 
 // The observation keeps its original Purchase; a merge records the survivor
 // on that Purchase's `Entity` row, and explicit deleted-Purchase reimports
-// record replacement owners in `Decision` (`reimport-purchase`), so the
-// projection exposes both historical deleted Purchases and live replacements.
-// Avoid a correlated LATERAL scan over `Decision`: the second branch starts
-// from the partial `Decision_reimport_purchase_obs_idx` index once. Each
-// branch takes its own scope so a Purchase-keyed read can restrict the first
-// branch by `purchaseId` alone (see `acceptedOrdersBoundToSql`).
+// record replacement owners in `Decision` (`reimport-purchase`, full history
+// across multiple reimports), so the projection exposes both historical deleted
+// Purchases and live replacements. Starts from `Decision_reimport_purchase_obs_idx`.
 const acceptedOrderProjection = (
   scope: { original?: SQL; reimport?: SQL } = {},
 ) => sql`(
@@ -103,10 +100,11 @@ const acceptedOrderLineBindings = (accepted: string) => {
   const row = sql.identifier(accepted);
   return sql`jsonb_array_elements(${row}."productBindings") binding
  LEFT JOIN LATERAL (
-   SELECT d.kind,d.value FROM "Decision" d WHERE d.channel=${"assignment"}
+   SELECT d.kind, d.value FROM "DecisionCurrentState" d
+   WHERE d.channel = ${"assignment"}
      AND d.subject = ANY(ARRAY(${orderScopeSubjectsOfObservationSql(sql`${row}.id`)}))
-     AND d.field='line-record:'||coalesce(binding->>'stableLineId',binding->>'lineIndex')
-   ORDER BY d.at DESC,d.id DESC LIMIT 1
+     AND d.slot = 'line-record:' || coalesce(binding->>'stableLineId', binding->>'lineIndex')
+   ORDER BY d.at DESC, d."decisionId" DESC LIMIT 1
  ) choice ON true`;
 };
 

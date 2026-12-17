@@ -1,8 +1,5 @@
 import { emailCandidatePreview } from "@cubby/schemas/email-candidates";
-import {
-  emailImportOutcome,
-  emailPurchaseLinkState,
-} from "@cubby/schemas/email-fields";
+import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
 import {
   emailStatus,
   mailboxClassification,
@@ -12,25 +9,12 @@ import { shopOrderSource } from "@cubby/schemas/shop-fields";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { emailLinkDecisionsSql } from "~/domains/email/server/repo/email-decision-sql";
-import { acceptedOrderPurchasesSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 
 import { reportRows } from "./query";
 
 const shape = sourcesOverviewData.shape;
-const facts =
-  () => sql`SELECT e.id, e."receivedAt", original."vendorId", e.classification, e.status,
-  e."contentClearedAt" IS NOT NULL AS dropped, preview.state,
-  (acc.id IS NOT NULL) AS accepted,
-  (lnk.id IS NOT NULL) AS linked,
-  snap."relationshipFacts"#>>'{outcome,outcome}'=${emailImportOutcome.enum.failed} AS failed
-  FROM scoped_emails e LEFT JOIN "OrderMail" original ON original.id=e."orderMailId" AND original."ledgerPartyId"=e."ledgerPartyId"
-  LEFT JOIN "EmailReadSnapshot" snap ON snap."entityId"=e.id
-  LEFT JOIN latest_preview preview ON preview."emailId"=e.id
-  LEFT JOIN accepted_ids acc ON acc.id=e.id
-  LEFT JOIN linked_ids lnk ON lnk.id=e.id`;
 const emailFunnelCounts = sql`count(f.id)::int AS known,
  count(f.id) FILTER (WHERE classification=${mailboxClassification.enum.related})::int AS related,
  count(f.id) FILTER (WHERE classification=${mailboxClassification.enum.unrelated})::int AS disregarded,
@@ -50,61 +34,39 @@ const extra = z.object({
   independent: z.int(),
 });
 function emailEvidenceCtes(since?: string, vendorId?: string) {
-  const period = since
-    ? sql`AND "Email"."receivedAt" >= ${since}::timestamp`
-    : sql``;
+  const period = since ? sql`AND e."receivedAt" >= ${since}::timestamp` : sql``;
   const vendorPurchaseFilter = vendorId
-    ? sql`AND p."vendorId"::text = ${vendorId}`
+    ? sql`AND p."vendorId" = ${vendorId}::uuid`
     : sql``;
-  return sql`base_emails AS NOT MATERIALIZED (
-    SELECT "Email".id, "Email"."receivedAt", "Email"."orderMailId", "Email"."ledgerPartyId",
-      "Email".classification, "Email".status, "Email".checksum, "Email"."contentClearedAt"
-    FROM "Email" WHERE ${notDeleted("Email")} ${period}
-  ), link_decisions AS MATERIALIZED (
-    SELECT * FROM ${emailLinkDecisionsSql}
-  ), accepted_evidence AS MATERIALIZED (
-    SELECT e.id AS "emailId", p."vendorId"
-    FROM ${acceptedOrderPurchasesSql} accepted
-    JOIN base_emails e ON e.id = accepted."emailId" AND e."ledgerPartyId" = accepted."ledgerPartyId"
-    JOIN "Purchase" p ON p.id = accepted."boundPurchaseId" AND ${notDeleted("p")} ${vendorPurchaseFilter}
-    LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
-    WHERE accepted."emailId" IS NOT NULL
-      AND (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = e."ledgerPartyId")
-  ), linked_vendors AS MATERIALIZED (
-    SELECT "emailId" AS id, "vendorId" FROM accepted_evidence
-    UNION
-    SELECT e.id, p."vendorId"
-    FROM link_decisions decision
-    JOIN base_emails e ON e.id = decision."emailId"
-    JOIN "Purchase" p ON p.id = decision."purchaseId" AND ${notDeleted("p")} ${vendorPurchaseFilter}
-    LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
-    WHERE decision.active
-      AND decision.decision = ${emailPurchaseLinkState.enum.linked}
-      AND (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = e."ledgerPartyId")
-  ), scoped_emails AS NOT MATERIALIZED (
+  return sql`linked_vendors AS MATERIALIZED (
+    SELECT DISTINCT epl."emailId" AS id, p."vendorId",
+      bool_or(epl.kind = ${emailLinkEvidenceKind.enum.accepted}) AS accepted
+    FROM "EmailPurchaseLink" epl
+    JOIN "Purchase" p ON p.id = epl."purchaseId" AND ${notDeleted("p")} ${vendorPurchaseFilter}
+    WHERE epl."ownerEligible" = true
+      AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
+    GROUP BY epl."emailId", p."vendorId"
+  ), f AS MATERIALIZED (
+    SELECT e.id, e."receivedAt", e."attributedVendorId" AS "vendorId", e.classification, e.status,
+      e."contentClearedAt" IS NOT NULL AS dropped,
+      e."funnelPreviewState" AS state,
+      ${
+        vendorId ? sql`COALESCE(lv.accepted, false)` : sql`e."funnelAccepted"`
+      } AS accepted,
+      ${vendorId ? sql`(lv.id IS NOT NULL)` : sql`e."funnelLinked"`} AS linked,
+      e."funnelFailed" AS failed
+    FROM "Email" e
     ${
       vendorId
-        ? sql`SELECT e.* FROM base_emails e
-            WHERE EXISTS (
-              SELECT 1 FROM "OrderMail" om
-              WHERE om.id = e."orderMailId"
-                AND om."ledgerPartyId" = e."ledgerPartyId"
-                AND om."vendorId"::text = ${vendorId}
-            )
-            OR e.id IN (SELECT id FROM linked_vendors)`
-        : sql`SELECT * FROM base_emails`
+        ? sql`LEFT JOIN linked_vendors lv ON lv.id = e.id
+          WHERE ${notDeleted("e")} ${period}
+            AND (e."attributedVendorId" = ${vendorId}::uuid OR lv.id IS NOT NULL)`
+        : sql`WHERE ${notDeleted("e")} ${period}`
     }
-  ), accepted_ids AS MATERIALIZED (
-    SELECT DISTINCT "emailId" AS id FROM accepted_evidence
-  ), linked_ids AS MATERIALIZED (
-    SELECT DISTINCT id FROM linked_vendors
-  ), latest_preview AS MATERIALIZED (
-    SELECT DISTINCT ON (o."emailId") o."emailId", o.preview->>'status' AS state
-    FROM "EmailCandidateObservation" o
-    JOIN scoped_emails e ON e.id = o."emailId" AND o.preview->>'checksum' = e.checksum
-    ORDER BY o."emailId", o."createdAt" DESC, o.id DESC
-  ), f AS MATERIALIZED (${facts()}), attribution AS (
-    SELECT id,"vendorId" FROM f WHERE "vendorId" IS NOT NULL UNION SELECT id,"vendorId" FROM linked_vendors
+  ), attribution AS (
+    SELECT id, "vendorId" FROM f WHERE "vendorId" IS NOT NULL
+    UNION
+    SELECT lv.id, lv."vendorId" FROM linked_vendors lv JOIN f ON f.id = lv.id
   )`;
 }
 const vendorFunnelSummarySchema = shape.globalEmailFunnel.omit({

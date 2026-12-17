@@ -678,7 +678,7 @@ export async function releaseRetryableMailRunWaits(
     FROM "RunOperation" receipt
     WHERE receipt."runId" = ${runId}::uuid AND receipt.kind = ${"target_outcome"}
       AND receipt.state = ${"completed"}
-      AND receipt.result #>> '{target,entityId}' = ${emailTable.id}::text
+      AND receipt."targetEntityId" = ${emailTable.id}
       AND receipt.result #>> '{mailOutcome,checksum}' = ${emailTable.checksum}
     ORDER BY receipt."completedAt" DESC NULLS LAST, receipt.id DESC LIMIT 1
   )`;
@@ -727,8 +727,8 @@ async function restoreMailOutcomeStatuses(
       FROM "Email" e
       JOIN "RunOperation" outcome ON outcome."runId" = e."runId"
         AND outcome.kind = ${"target_outcome"} AND outcome.state = ${"completed"}
-        AND outcome.result #>> '{target,entityKind}' = ${"email"}
-        AND outcome.result #>> '{target,entityId}' = e.id::text
+        AND outcome."targetEntityKind" = ${"email"}
+        AND outcome."targetEntityId" = e.id
         AND outcome.result #>> '{mailOutcome,checksum}' = e.checksum
       WHERE e."runId" = ${runId}::uuid AND e.status = ${"researching"} AND ${notDeleted("e")}
       ORDER BY e.id, outcome."completedAt" DESC NULLS LAST, outcome.id DESC

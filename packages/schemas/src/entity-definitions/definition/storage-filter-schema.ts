@@ -216,6 +216,7 @@ export const buildStorageFilterSchemas = (p: SchemaPrimitives) => {
     kind: z.enum([
       "text",
       "text-array",
+      "boolean",
       "identifier",
       "integer",
       "timestamp",
@@ -223,7 +224,7 @@ export const buildStorageFilterSchemas = (p: SchemaPrimitives) => {
       "json",
     ]),
     notNull: z.literal(true).optional(),
-    defaultValue: nonEmptyString().optional(),
+    defaultValue: z.union([nonEmptyString(), z.boolean()]).optional(),
     /** An entity key, declared child-table export, or `user`. */
     reference: nonEmptyString().optional(),
     /** The TypeScript type the column is narrowed to (`$type<T>()`). */

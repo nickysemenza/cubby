@@ -51,7 +51,7 @@ describe("derived write capture", () => {
       columns: string[] | null;
       previous: Record<string, string[]> | null;
     }>(
-      sql`SELECT op, columns, previous FROM "DerivedWrite" WHERE "table" = ${table} ORDER BY seq`,
+      sql`SELECT op, columns, previous FROM "DerivedDirtyTarget" WHERE compute = ${`table:${table}`} ORDER BY "dirtyAt"`,
     );
     return rows;
   };
@@ -272,10 +272,12 @@ describe("derived write capture", () => {
     );
     queue.messages.length = 0;
 
-    // Simulate a broad write (>1000 rows sets ids = NULL in derived_capture)
+    // Simulate a broad write (>1000 rows coalesces to DERIVED_BROAD_ENTITY_ID)
     // on InventoryEntry where only amountValue changed.
     await unwrapDb(ctx.db).execute(
-      sql`UPDATE "DerivedWrite" SET ids = NULL WHERE "table" = 'InventoryEntry'`,
+      sql`UPDATE "DerivedDirtyTarget"
+        SET "entityId" = '00000000-0000-0000-0000-000000000000'::uuid
+        WHERE compute = 'table:InventoryEntry'`,
     );
     const outcome = await drainDerivedWrites(ctx.db, testComputes);
     expect(outcome.broad).toContain("inventory.valuation");

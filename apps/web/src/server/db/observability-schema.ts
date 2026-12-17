@@ -137,3 +137,20 @@ export const messageIntakeReceipt = pgTable(
     ),
   ],
 );
+
+/**
+ * Durable Postgres snapshot store for heavy observability overviews (`sources`,
+ * `quality`, `dashboard-counts`) and operational watermarks
+ * (`purchase-discovery-watermark`). Served in O(1) (<200ms) for both UI and
+ * MCP with `computedAt` + explicit refresh; background refresh respects quiet
+ * hours.
+ */
+export const observabilitySnapshot = pgTable("ObservabilitySnapshot", {
+  key: text("key").primaryKey(),
+  version: integer("version").notNull().default(1),
+  payload: jsonb("payload").notNull(),
+  computedAt: timestamp("computedAt", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+  dirty: boolean("dirty").notNull().default(false),
+});

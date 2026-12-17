@@ -1,27 +1,24 @@
-import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import {
   purchaseId,
   purchaseShortcode,
   vendorAccountShortcode,
   vendorShortcode,
 } from "@cubby/schemas/identifiers";
-import { itemizationExpectation } from "@cubby/schemas/purchase-evidence-policy";
 import {
   type RetailerShortlistInput,
   type RetailerShortlistOut,
 } from "@cubby/schemas/retailer-capture";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { vendorOrderEvidence } from "@cubby/schemas/vendor-import-fields";
-import { sql, type SQL } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 
 import {
-  purchaseHasPrimaryDocumentSql,
-  purchaseItemizationExpectationSql,
-  purchaseListsItemsSql,
-} from "~/domains/purchase/server/repo/purchase-evidence-policy";
+  computePurchaseReadSnapshotRowsSql,
+  dirtyPurchaseSnapshotIdsSql,
+} from "~/domains/purchase/server/repo/purchase-read-snapshot";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
-import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { loadPageDataQualities } from "~/server/generic/data-quality/repo/hydrate";
@@ -121,46 +118,46 @@ export async function readRetailerShortlist(
     ? sql`AND (v."orderEvidence" IS NULL OR v."orderEvidence" <> ${sqlEnumConstant(vendorOrderEvidence, vendorOrderEvidence.enum.not_expected)})`
     : sql`AND (v."orderEvidence" IS NULL OR v."orderEvidence" = ${sqlEnumConstant(vendorOrderEvidence, vendorOrderEvidence.enum.online_account)})`;
 
-  const vendorRole = sqlEnumConstant(
-    expenseEconomicRoleSchema,
-    expenseEconomicRoleSchema.enum.vendor,
-  );
-
   const completedIntake = sql`intake.status = ${runStatus.enum.completed}
       AND intake.purpose IN (${runPurpose.enum.mail_import},${runPurpose.enum.file_import},${runPurpose.enum.shop_sync},${runPurpose.enum.account_sync})
       AND intake."vendorAccountId" = va.id AND intake."vendorId" = va."vendorId"
       AND intake."ledgerPartyId" = va."ledgerPartyId"`;
   const engineering = input.lane === "engineering";
-  const observationAt = engineering
-    ? sql`candidate."createdAt"`
-    : sql`proof.at`;
-  const needsExtraction = (status: SQL) =>
-    sql`${status} IN (${"needs_review"}, ${"unreadable"})`;
-  const eligiblePurchase = sql`${notDeleted("p")}
-        ${purchaseCode ? sql`AND p.shortcode = ${purchaseCode}` : sql``}
-        ${vendorFilter}
-        ${evidenceFilter}
-        AND NOT ${purchaseListsItemsSql("p")}
-        AND ${purchaseItemizationExpectationSql("p")} = ${sqlEnumConstant(itemizationExpectation, itemizationExpectation.enum.required)}`;
-  // Take the latest observation before testing its status. The materialized
-  // filter keeps account proof and expense reads off orders in other lanes.
-  const extractionCandidates = engineering
-    ? sql`extraction_candidates AS MATERIALIZED (
-        SELECT p.id, latest.status, latest."createdAt"
-        FROM "Purchase" p
-        JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
-        JOIN LATERAL (
-          SELECT o.extraction->>'status' AS status, o."createdAt"
-          FROM "SourceOrderObservation" o
-          WHERE o."purchaseId" = p.id AND o."vendorId" = p."vendorId"
-          ORDER BY o."createdAt" DESC, o.id DESC
-          LIMIT 1
-        ) latest ON ${needsExtraction(sql`latest.status`)}
-        WHERE ${eligiblePurchase}
-      ),`
-    : sql``;
+  const reviewExtractionReason = "review_extraction";
+  const captureReasonFilter = engineering
+    ? sql`snap."needsCaptureReason" = ${reviewExtractionReason}`
+    : sql`snap."needsCaptureReason" IS NOT NULL`;
+
   const result = await q.execute<ShortlistPurchaseRow>(sql`
-    WITH ${extractionCandidates} candidate_purchases AS (
+    WITH dirty_ids AS MATERIALIZED (
+      ${dirtyPurchaseSnapshotIdsSql()}
+    ), snapshot_rows AS (
+      SELECT
+        snap."purchaseId",
+        snap."hasPrimaryDocument",
+        snap."vendorAmountMinor",
+        snap."latestObservationStatus",
+        snap."latestObservationAt",
+        snap."accountProofConfirmed",
+        snap."accountProofConflicting",
+        snap."needsCaptureReason"
+      FROM "PurchaseReadSnapshot" snap
+      WHERE ${captureReasonFilter}
+        AND snap."purchaseId" NOT IN (SELECT id FROM dirty_ids)
+      UNION ALL
+      SELECT
+        live."purchaseId",
+        live."hasPrimaryDocument",
+        live."vendorAmountMinor",
+        live."latestObservationStatus",
+        live."latestObservationAt",
+        live."accountProofConfirmed",
+        live."accountProofConflicting",
+        live."needsCaptureReason"
+      FROM (${computePurchaseReadSnapshotRowsSql(sql`SELECT id FROM dirty_ids`)}) live
+      WHERE EXISTS (SELECT 1 FROM dirty_ids)
+        AND ${engineering ? sql`live."needsCaptureReason" = ${reviewExtractionReason}` : sql`live."needsCaptureReason" IS NOT NULL`}
+    ), candidate_purchases AS (
       SELECT
         v.id AS "vendorUuid",
         v.shortcode AS "vendorShortcode",
@@ -173,56 +170,23 @@ export async function readRetailerShortlist(
         p.date::text AS "purchaseDate",
         p."orderId" AS "orderNumber",
         p."displayLabel" AS description,
-        CASE WHEN proof.confirmed AND NOT proof.conflicting AND party.id IS NOT NULL THEN va.shortcode END AS "accountCode",
-        CASE WHEN proof.confirmed AND NOT proof.conflicting AND party.id IS NOT NULL THEN party.name END AS "memberName",
-        CASE WHEN ${observationAt} IS NOT NULL THEN ${"Order observation"} WHEN ${completedIntake} THEN intake.purpose END AS source,
-        to_char(coalesce(${observationAt}, CASE WHEN ${completedIntake} THEN intake."startedAt" END), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "lastAttemptAt",
-        ${engineering ? sql`candidate.status` : sql`proof.status`} AS "extractionStatus",
-        ${engineering ? sql`false` : purchaseHasPrimaryDocumentSql("p")} AS "hasDocument",
-        coalesce(
-          (SELECT sum(abs(e."costMinor"))::bigint FROM "Expense" e
-            WHERE e."purchaseId" = p.id
-              AND ${notDeleted("e")}
-              AND ${sql.raw(actualExpenseSql("e"))}
-              AND e."economicRole" = ${vendorRole}),
-          abs(p."statedTotalMinor"),
-          0::bigint
-        ) AS "amountMinor"
-      FROM ${engineering ? sql`extraction_candidates candidate JOIN "Purchase" p ON p.id = candidate.id` : sql`"Purchase" p`}
+        CASE WHEN snap."accountProofConfirmed" AND NOT snap."accountProofConflicting" AND party.id IS NOT NULL THEN va.shortcode END AS "accountCode",
+        CASE WHEN snap."accountProofConfirmed" AND NOT snap."accountProofConflicting" AND party.id IS NOT NULL THEN party.name END AS "memberName",
+        CASE WHEN snap."latestObservationAt" IS NOT NULL THEN ${"Order observation"} WHEN ${completedIntake} THEN intake.purpose END AS source,
+        to_char(coalesce(snap."latestObservationAt", CASE WHEN ${completedIntake} THEN intake."startedAt" END), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "lastAttemptAt",
+        snap."latestObservationStatus" AS "extractionStatus",
+        ${engineering ? sql`false` : sql`snap."hasPrimaryDocument"`} AS "hasDocument",
+        snap."vendorAmountMinor" AS "amountMinor"
+      FROM snapshot_rows snap
+      JOIN "Purchase" p ON p.id = snap."purchaseId" AND ${notDeleted("p")}
       JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
       LEFT JOIN "Run" intake ON intake.id = p."runId" AND ${notDeleted("intake")}
       LEFT JOIN "VendorAccount" va ON va.id = p."vendorAccountId" AND va."vendorId" = p."vendorId" AND ${notDeleted("va")}
       LEFT JOIN "LedgerParty" party ON party.id = va."ledgerPartyId" AND ${notDeleted("party")}
-      LEFT JOIN LATERAL (
-        SELECT ${
-          engineering
-            ? sql``
-            : sql`max(o."createdAt") AS at,
-          (array_agg(o.extraction->>'status' ORDER BY o."createdAt" DESC,o.id DESC))[1] AS status,`
-        }
-          coalesce(bool_or(o."ledgerPartyId" = va."ledgerPartyId" AND
-            ((capture."vendorAccountId" = va.id AND capture."vendorId"=va."vendorId" AND capture."ledgerPartyId"=va."ledgerPartyId") OR assignment.account = va.id::text)), false)
-            OR coalesce(intake."vendorAccountId" = va.id AND intake."ledgerPartyId" = va."ledgerPartyId" AND intake."vendorId" = va."vendorId", false) AS confirmed,
-          coalesce(bool_or((o."ledgerPartyId" IS NOT NULL AND o."ledgerPartyId" <> va."ledgerPartyId")
-            OR capture."vendorAccountId" <> va.id OR capture."ledgerPartyId" <> va."ledgerPartyId" OR assignment.account <> va.id::text), false)
-            OR coalesce(intake."vendorAccountId" <> va.id OR intake."ledgerPartyId" <> va."ledgerPartyId" OR intake."vendorId" <> va."vendorId", false) AS conflicting
-        FROM "SourceOrderObservation" o
-        LEFT JOIN "Run" capture ON capture.id=o."runId" AND ${notDeleted("capture")}
-        LEFT JOIN LATERAL (
-          SELECT CASE WHEN d.kind = ${"set"} THEN d.value #>> '{}' END AS account
-          FROM "Decision" d WHERE d.channel = ${"assignment"} AND d.slot = ${"vendorAccountId"}
-            AND d.subject = 'purchaseEvent:' || o."factKeys"[1]
-          ORDER BY d.at DESC,d.id DESC LIMIT 1
-        ) assignment ON true
-        WHERE o."purchaseId"=p.id AND o."vendorId"=p."vendorId"
-          ${engineering ? sql`AND party.id IS NOT NULL` : sql``}
-      ) proof ON true
-      ${
-        engineering
-          ? sql``
-          : sql`WHERE ${eligiblePurchase}
-        AND (NOT ${purchaseHasPrimaryDocumentSql("p")} OR ${needsExtraction(sql`proof.status`)})`
-      }
+      WHERE true
+        ${purchaseCode ? sql`AND p.shortcode = ${purchaseCode}` : sql``}
+        ${vendorFilter}
+        ${evidenceFilter}
     )
     SELECT
       "vendorUuid"::text AS "vendorUuid",

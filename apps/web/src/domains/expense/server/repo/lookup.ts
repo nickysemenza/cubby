@@ -50,10 +50,8 @@ import {
   effectiveExpenseProjectSql,
   expenseInheritanceReadExtras,
 } from "./expense-inheritance";
-import {
-  type ExpenseAllocationProjectScope,
-  expenseJointAllocationSql,
-} from "./expense-project-allocation";
+import { type ExpenseAllocationProjectScope } from "./expense-project-allocation";
+import { expenseSharesStoredOrLiveSql } from "./expense-share-store";
 import { loadExpenseSpendingAllocations } from "./expense-spending-allocation";
 import {
   expenseRelationFields,
@@ -196,22 +194,14 @@ export const expenseScaffold = listScaffold("expense", expense, {
   rows: {
     emailPurchaseLines: emailExpenseLinesRows,
     allocationShares: allocationShares.rows(
-      ({ bound, projects, categories, productCategories, trades }) =>
+      ({ bound }) =>
         sql`SELECT share."expenseId" AS "owner", share."projectId" AS "project",
           share."spendingCategoryId" AS "spendingCategory",
           share."productCategoryId" AS "productCategory",
           share."productCategoryRemainder" AS "productCategoryRemainder", share.trade AS "trade",
           share."costType" AS "costType"
-        FROM (${expenseJointAllocationSql(
+        FROM (${expenseSharesStoredOrLiveSql(
           bound === undefined ? undefined : { select: bound },
-          undefined,
-          {
-            projects,
-            categories,
-            productCategories,
-            trades: categories || trades,
-            principals: false,
-          },
         )}) share`,
     ),
   },

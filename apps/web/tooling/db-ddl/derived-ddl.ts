@@ -1,9 +1,12 @@
 import { declaredClassificationPolicies } from "@cubby/schemas/classification-field-policy";
 
+import { decisionCurrentStateDdl } from "./decision-current-state-ddl";
 import { derivedCaptureDdl } from "./derived-capture-ddl";
+import { emailTrackingRefDdl } from "./email-tracking-ref-ddl";
 import { nameMatchDdl } from "./name-match-ddl";
 import { orderIdentityDdl } from "./order-identity-ddl";
 import { productBrandDdl } from "./product-brand-ddl";
+import { runOperationTargetDdl } from "./run-operation-target-ddl";
 import { searchPrefixDdl } from "./search-prefix-ddl";
 import { shipmentIdentityDdl } from "./shipment-identity-ddl";
 
@@ -72,5 +75,5 @@ ALTER TABLE "Decision" ADD CONSTRAINT "Decision_retired_link_shape_check" CHECK 
  * this whole script.
  */
 export function renderDerivedDdl(): string {
-  return `${productBrandDdl()}\n\n${classificationConstraintSql()}\n\n${searchPrefixDdl()}\n\n${nameMatchDdl()}\n\n${shipmentIdentityDdl()}\n\n${emailLinkDecisionFenceDdl()}\n\n${orderIdentityDdl()}\n\n${derivedCaptureDdl()}\n`;
+  return `${productBrandDdl()}\n\n${classificationConstraintSql()}\n\n${searchPrefixDdl()}\n\n${nameMatchDdl()}\n\n${shipmentIdentityDdl()}\n\n${emailLinkDecisionFenceDdl()}\n\n${orderIdentityDdl()}\n\n${decisionCurrentStateDdl()}\n\n${runOperationTargetDdl()}\n\n${emailTrackingRefDdl()}\n\n${derivedCaptureDdl()}\n`;
 }

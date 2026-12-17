@@ -41,6 +41,7 @@ import {
 import { sql, getTableName } from "drizzle-orm";
 import {
   type PgTableExtraConfigValue,
+  boolean,
   check,
   foreignKey,
   index,
@@ -160,6 +161,12 @@ export const runOperation = pgTable(
     inputFingerprint: text("inputFingerprint").notNull(),
     state: text("state").notNull().default("started"),
     result: jsonb("result"),
+    /** Typed target entity id extracted from `result.target.entityId` (kept in sync by trigger + writers). */
+    targetEntityId: uuid("targetEntityId"),
+    /** Typed target entity kind extracted from `result.target.entityKind`. */
+    targetEntityKind: text("targetEntityKind"),
+    /** True when `result.mailOutcome` is present; supports compact partial index scans. */
+    hasMailOutcome: boolean("hasMailOutcome").notNull().default(false),
     error: text("error"),
     startedAt: timestamp("startedAt", { mode: "date" }).notNull().defaultNow(),
     completedAt: timestamp("completedAt", { mode: "date" }),
@@ -178,29 +185,28 @@ export const runOperation = pgTable(
       table.operationId,
     ),
     index("RunOperation_run_state_idx").on(table.runId, table.state, table.id),
-    index("RunOperation_mail_outcome_email_idx")
-      .on(
-        sql`(${table.result} #>> '{target,entityId}')`,
-        table.completedAt.desc(),
-      )
+    index("RunOperation_mail_outcome_target_idx")
+      .on(table.targetEntityId, table.completedAt.desc(), table.id.desc())
       .where(
-        sql`${table.kind} = 'target_outcome' AND (${table.result}->'mailOutcome') IS NOT NULL`,
+        sql`${table.kind} = 'target_outcome' AND ${table.hasMailOutcome} = true AND ${table.targetEntityId} IS NOT NULL`,
       ),
     // The few mail outcomes that asked who bought an order: the Emails a
     // standing purchaser change can reach (emailState's dependent rule).
     index("RunOperation_mail_purchaser_outcome_idx")
-      .on(sql`(${table.result} #>> '{target,entityId}')`)
+      .on(table.targetEntityId)
       .where(
-        sql`${table.kind} = 'target_outcome' AND (${table.result} #> '{mailOutcome,purchaserGroup}' IS NOT NULL OR ${table.result} #>> '{mailOutcome,judgment,question}' = ${sqlEnumConstant(mailImportQuestion, "purchaser")})`,
+        sql`${table.kind} = 'target_outcome' AND ${table.targetEntityId} IS NOT NULL AND (${table.result} #> '{mailOutcome,purchaserGroup}' IS NOT NULL OR ${table.result} #>> '{mailOutcome,judgment,question}' = ${sqlEnumConstant(mailImportQuestion, "purchaser")})`,
       ),
-    index("RunOperation_completed_target_idx")
+    index("RunOperation_completed_target_typed_idx")
       .on(
-        sql`left(${table.result} #>> '{target,entityId}', 64)`,
-        sql`left(${table.result} #>> '{target,entityKind}', 64)`,
+        table.targetEntityKind,
+        table.targetEntityId,
         table.runId,
+        table.completedAt.desc(),
+        table.id.desc(),
       )
       .where(
-        sql`${table.kind} = 'target_outcome' AND ${table.state} = ${sqlEnumConstant(runOperationState, "completed")}`,
+        sql`${table.kind} = 'target_outcome' AND ${table.state} = ${sqlEnumConstant(runOperationState, "completed")} AND ${table.targetEntityId} IS NOT NULL`,
       ),
     index("RunOperation_claim_email_message_idx")
       .on(sql`(${table.result} #>> '{email,messageId}')`)
@@ -213,7 +219,7 @@ export const runOperation = pgTable(
     uniqueIndex("RunOperation_mail_outcome_id_key")
       .on(sql`(${table.result} #>> '{mailOutcome,id}')`)
       .where(
-        sql`${table.kind} = 'target_outcome' AND (${table.result}->'mailOutcome') IS NOT NULL`,
+        sql`${table.kind} = 'target_outcome' AND ${table.hasMailOutcome} = true`,
       ),
     check(
       "RunOperation_state_check",

@@ -164,9 +164,14 @@ import {
 } from "~/domains/purchase/server/repo/purchase-product-pills";
 import {
   loadPurchasePurchasers,
-  purchasePurchaserSetSql,
   purchasePurchaserSql,
 } from "~/domains/purchase/server/repo/purchase-purchaser";
+import {
+  purchasePurchaserStoredOrLiveSetSql,
+  purchaseSnapshotOrLiveSql,
+  refreshPurchaseReadSnapshots,
+  WAIVED_RECONCILIATION_SENTINEL,
+} from "~/domains/purchase/server/repo/purchase-read-snapshot";
 import { resolveSplitPartClassification } from "~/domains/purchase/server/repo/purchase-split-draft";
 import { purchaseSearch } from "~/domains/purchase/server/repo/search-read-purchase";
 import { mergeDuplicateOrderSources } from "~/domains/purchase/server/repo/source-order-fold";
@@ -199,6 +204,7 @@ import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { acquireMoneyLock, acquireMoneyScope } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  emailPurchaseLink,
   entityAttachment,
   expense,
   expenseAttribution,
@@ -453,20 +459,43 @@ const helperText = z.string().nullable();
 export const purchaseScaffold = listScaffold("purchase", purchase, {
   readSchema: purchaseRepositoryReadSchema,
   derived: {
-    reconciliationGap: sql`abs(${purchaseVendorExpenseTotal} - (${minorToDollarsSql(purchase.statedTotal, "numeric")}))`,
+    reconciliationGap: purchaseSnapshotOrLiveSql(
+      purchaseId,
+      sql`(prs."reconciliationGapCents"::numeric / 100)`,
+      sql`abs(${purchaseVendorExpenseTotal} - (${minorToDollarsSql(purchase.statedTotal, "numeric")}))`,
+    ),
     // A purchase with no live vendor leads a descending list.
     vendorId: { sql: purchaseVendorName, nulls: "high" },
-    pricedExpenseTotal: sql`CASE WHEN ${purchaseExpenseCount} > ${purchaseUnpricedExpenseCount} THEN ${purchaseExpenseTotal} END`,
-    expenseStatus: sql`CASE
-      WHEN ${purchaseExpenseCount} = 0 THEN ${purchaseExpenseStatus.enum.empty}::text
-      WHEN ${purchaseUnpricedExpenseCount} > 0 THEN ${purchaseExpenseStatus.enum.unpriced}::text
-      ELSE ${purchaseExpenseStatus.enum.priced}::text END`,
+    pricedExpenseTotal: purchaseSnapshotOrLiveSql(
+      purchaseId,
+      sql`CASE WHEN prs."expenseCount" > prs."unpricedExpenseCount" THEN (prs."pricedExpenseTotalCents"::numeric / 100) END`,
+      sql`CASE WHEN ${purchaseExpenseCount} > ${purchaseUnpricedExpenseCount} THEN ${purchaseExpenseTotal} END`,
+    ),
+    expenseStatus: purchaseSnapshotOrLiveSql(
+      purchaseId,
+      sql`CASE
+        WHEN prs."expenseCount" = 0 THEN ${purchaseExpenseStatus.enum.empty}::text
+        WHEN prs."unpricedExpenseCount" > 0 THEN ${purchaseExpenseStatus.enum.unpriced}::text
+        ELSE ${purchaseExpenseStatus.enum.priced}::text END`,
+      sql`CASE
+        WHEN ${purchaseExpenseCount} = 0 THEN ${purchaseExpenseStatus.enum.empty}::text
+        WHEN ${purchaseUnpricedExpenseCount} > 0 THEN ${purchaseExpenseStatus.enum.unpriced}::text
+        ELSE ${purchaseExpenseStatus.enum.priced}::text END`,
+    ),
     hasDocuments: sql`${purchaseDocumentCount} > 0`,
     financialReconciliation: sql`CASE WHEN ${purchaseFinancialMismatch(purchaseId)} THEN ${purchaseFinancialReconciliation.enum.mismatch}::text END`,
-    reconciliation: reconciliationSql(),
+    reconciliation: purchaseSnapshotOrLiveSql(
+      purchaseId,
+      sql`NULLIF(prs."reconciliationStatus", ${WAIVED_RECONCILIATION_SENTINEL})`,
+      reconciliationSql(),
+    ),
     effectivePurchaser: {
-      value: purchasePurchaserSql,
-      set: purchasePurchaserSetSql,
+      value: purchaseSnapshotOrLiveSql(
+        purchaseId,
+        sql`(SELECT lp.shortcode FROM "LedgerParty" lp WHERE lp.id = prs."effectivePurchaserId" AND ${notDeleted("lp")})`,
+        purchasePurchaserSql,
+      ),
+      set: purchasePurchaserStoredOrLiveSetSql,
     },
   },
   read: {
@@ -1082,6 +1111,12 @@ async function createPurchases(
     await reconcileEmailOrderInputs(databaseForTransaction(tx), {
       purchaseIds: ordered.map((row) => row.id),
     });
+  if (created.length <= 20) {
+    await refreshPurchaseReadSnapshots(
+      tx,
+      created.map((row) => row.id),
+    );
+  }
   return created;
 }
 
@@ -1347,6 +1382,7 @@ export const updatePurchase = defineMutationWriter({
         await reconcileEmailOrderInputs(databaseForTransaction(tx), {
           purchaseIds: [id],
         });
+      await refreshPurchaseReadSnapshots(tx, [id]);
     });
 
     return readOutput({ entityId: id, detachedImageKeys });
@@ -2615,6 +2651,11 @@ const foldChargeContents = async (
     };
   }
 
+  await tx
+    .update(emailPurchaseLink)
+    .set({ purchaseId: survivorId, updatedAt: new Date() })
+    .where(eq(emailPurchaseLink.purchaseId, deadId));
+
   await finalizeMerge(tx, {
     entity: "purchase",
     table: purchase,
@@ -2815,6 +2856,7 @@ export const mergePurchases = async (
       .where(eq(purchase.id, keepId));
     if (survivor && followsFx(survivor))
       await snapForeignPurchasesFxAfterCommit(tx, [keepId]);
+    await refreshPurchaseReadSnapshots(tx, [keepId, ...losers]);
   });
 
   return {

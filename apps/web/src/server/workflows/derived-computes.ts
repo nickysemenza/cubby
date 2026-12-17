@@ -25,6 +25,7 @@ import {
   productFoodCompute,
 } from "~/domains/product/server/repo/read-facts";
 import { projectDerivedComputes } from "~/domains/project/server/repo/derived";
+import { purchaseReadSnapshotSink } from "~/domains/purchase/server/repo/purchase-read-snapshot";
 import { RecipeCostingService } from "~/domains/recipe/server/repo/recipe-costing";
 import { commitRecipeTotals } from "~/domains/recipe/server/repo/totals";
 import { shipmentDerivedComputes } from "~/domains/shipment/server/repo/event-summary";
@@ -209,6 +210,7 @@ export const derivedComputes: DerivedComputes = {
   ...qualityDerivedComputes,
   ...searchComputes,
   "recipe.totals": recipeTotalsSink,
+  "purchase.readSnapshot": purchaseReadSnapshotSink,
   [MEAL_RECIPE_DECISION_TOTALS_COMPUTE]: mealRecipeDecisionTotalsSink,
   "product.conversionCoverage": conversionCoverageSink,
 };

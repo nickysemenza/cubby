@@ -1,0 +1,349 @@
+import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
+import { parseEntityId, type PurchaseId } from "@cubby/schemas/identifiers";
+import { sql, type SQL } from "drizzle-orm";
+
+import type { ExpenseSpendingCategoryResolutionDraft } from "~/domains/expense/server/repo/expense-category-resolution";
+import {
+  expenseJointAllocationSql,
+  expenseSelectionIdsSql,
+  type ExpenseIdSelection,
+} from "~/domains/expense/server/repo/expense-project-allocation";
+import type { Database, DrizzleTransaction } from "~/server/db";
+import {
+  DERIVED_BROAD_ENTITY_ID,
+  derivedWriteOpSchema,
+} from "~/server/db/derived-write-schema";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { derivedSink } from "~/server/generic/derived/repo/compute";
+
+const BROAD_SHARE_TABLES = [
+  {
+    compute: "table:ProductCategory",
+    columns: [
+      "parentId",
+      "spendingCategoryMode",
+      "spendingCategoryId",
+      "feature",
+      "deletedAt",
+    ],
+  },
+  {
+    compute: "table:Vendor",
+    columns: ["spendingProfile", "defaultSpendingCategoryId", "deletedAt"],
+  },
+  {
+    compute: "table:Project",
+    columns: ["parentProjectId", "defaultTrade", "deletedAt"],
+  },
+  {
+    compute: "table:SpendingCategory",
+    columns: ["deletedAt"],
+  },
+] as const;
+
+const SHARE_EXPENSE_COLUMNS = [
+  "purchaseId",
+  "projectId",
+  "productId",
+  "spendingCategoryId",
+  "lineKind",
+  "trade",
+  "costType",
+  "costMinor",
+  "deletedAt",
+] as const;
+
+const SHARE_PURCHASE_COLUMNS = [
+  "defaultProjectId",
+  "defaultTrade",
+  "vendorId",
+  "spendingCategoryId",
+  "spendingCategoryOrigin",
+  "deletedAt",
+] as const;
+
+const SHARE_PRODUCT_COLUMNS = ["categoryId", "deletedAt"] as const;
+
+const dirtyMatchesColumns = (
+  alias: string,
+  columns: readonly string[],
+): SQL => {
+  const a = sql.identifier(alias);
+  return sql`(${a}.op <> ${sqlEnumConstant(derivedWriteOpSchema, "update")} OR ${a}.columns IS NULL OR EXISTS (SELECT 1 FROM unnest(${a}.columns) AS col WHERE col = ANY(${textArrayParam(columns)})))`;
+};
+
+const broadShareDirtyConditionSql = (): SQL =>
+  sql.join(
+    [
+      sql`d.compute = 'sweep:expense.shares'`,
+      sql`(d.compute IN ('table:Expense', 'table:Purchase', 'table:Product') AND d."entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid)`,
+      ...BROAD_SHARE_TABLES.map(
+        (entry) =>
+          sql`(d.compute = ${entry.compute} AND ${dirtyMatchesColumns("d", entry.columns)})`,
+      ),
+    ],
+    sql` OR `,
+  );
+
+/**
+ * Deterministic primary-key suffix per share row within an Expense:
+ * principals and unclassified lines emit 1 row; adjustments emit 1 row per
+ * eligible principal (or 1 fallback row when no principal supplies weight).
+ */
+const expenseShareRowKeySql = (alias = "a"): SQL => {
+  const a = sql.identifier(alias);
+  return sql`CASE
+    WHEN ${a}.basis = ${sqlEnumConstant(expenseLineKindSchema, expenseLineKindSchema.enum.principal)} THEN 'p:' || ${a}."expenseId"::text
+    WHEN ${a}.basis = ${sqlEnumConstant(expenseLineKindSchema, expenseLineKindSchema.enum.unclassified)} THEN 'u:' || ${a}."expenseId"::text
+    WHEN ${a}."principalExpenseId" IS NOT NULL THEN 'a:' || ${a}."principalExpenseId"::text
+    ELSE 'a:default'
+  END`;
+};
+
+/**
+ * Recompute and materialize `"ExpenseShare"` rows for every Expense in the
+ * given set plus all sibling Expenses sharing their Purchases. Soft-deleted
+ * Expenses have their stored shares removed.
+ */
+export async function refreshExpenseShares(
+  db: Database | DrizzleTransaction,
+  expenseIds: readonly string[],
+): Promise<void> {
+  const uniqueIds = [...new Set(expenseIds)].map((id) =>
+    parseEntityId("expense", id),
+  );
+  if (uniqueIds.length === 0) return;
+
+  const q = unwrapDb(db);
+  const expanded = await q.execute<{ id: string }>(sql`
+    WITH target_ids AS MATERIALIZED (
+      SELECT unnest(${uuidArrayParam(uniqueIds)}) AS id
+    ), affected_purchases AS MATERIALIZED (
+      SELECT DISTINCT e."purchaseId"
+      FROM "Expense" e
+      WHERE e.id IN (SELECT id FROM target_ids) AND e."purchaseId" IS NOT NULL
+    )
+    SELECT id::text AS id FROM target_ids
+    UNION
+    SELECT sibling.id::text AS id
+    FROM "Expense" sibling
+    WHERE sibling."purchaseId" IN (SELECT "purchaseId" FROM affected_purchases)
+  `);
+  const allIds = expanded.rows.map((r) => parseEntityId("expense", r.id));
+  if (allIds.length === 0) return;
+
+  await q.execute(sql`
+    DELETE FROM "ExpenseShare"
+    WHERE "expenseId" = ANY(${uuidArrayParam(allIds)})
+  `);
+
+  await q.execute(sql`
+    INSERT INTO "ExpenseShare" (
+      "expenseId", "rowKey", "purchaseId", "principalExpenseId",
+      "projectId", "spendingCategoryId", "productCategoryId", "productCategoryRemainder",
+      trade, "costType", basis, incomplete, "categoryIncomplete",
+      "sourceCents", "attributedCents", "updatedAt"
+    )
+    SELECT
+      a."expenseId",
+      ${expenseShareRowKeySql("a")} AS "rowKey",
+      a."purchaseId",
+      a."principalExpenseId",
+      a."projectId",
+      a."spendingCategoryId",
+      a."productCategoryId",
+      a."productCategoryRemainder",
+      a.trade,
+      a."costType",
+      a.basis,
+      a.incomplete,
+      a."categoryIncomplete",
+      a."sourceCents"::bigint,
+      a."attributedCents"::bigint,
+      now()
+    FROM (${expenseJointAllocationSql(allIds)}) a
+    ON CONFLICT ("expenseId", "rowKey") DO UPDATE SET
+      "purchaseId" = EXCLUDED."purchaseId",
+      "principalExpenseId" = EXCLUDED."principalExpenseId",
+      "projectId" = EXCLUDED."projectId",
+      "spendingCategoryId" = EXCLUDED."spendingCategoryId",
+      "productCategoryId" = EXCLUDED."productCategoryId",
+      "productCategoryRemainder" = EXCLUDED."productCategoryRemainder",
+      trade = EXCLUDED.trade,
+      "costType" = EXCLUDED."costType",
+      basis = EXCLUDED.basis,
+      incomplete = EXCLUDED.incomplete,
+      "categoryIncomplete" = EXCLUDED."categoryIncomplete",
+      "sourceCents" = EXCLUDED."sourceCents",
+      "attributedCents" = EXCLUDED."attributedCents",
+      "updatedAt" = EXCLUDED."updatedAt"
+  `);
+}
+
+/** Recompute `"ExpenseShare"` rows for all Expenses belonging to the given Purchases. */
+export async function refreshExpenseSharesForPurchases(
+  db: Database | DrizzleTransaction,
+  purchaseIds: readonly PurchaseId[],
+): Promise<void> {
+  const uniqueIds = [...new Set(purchaseIds)];
+  if (uniqueIds.length === 0) return;
+  const rows = await unwrapDb(db).execute<{ id: string }>(sql`
+    SELECT e.id::text AS id
+    FROM "Expense" e
+    WHERE e."purchaseId" = ANY(${uuidArrayParam(uniqueIds)})
+  `);
+  if (rows.rows.length === 0) return;
+  await refreshExpenseShares(
+    db,
+    rows.rows.map((r) => parseEntityId("expense", r.id)),
+  );
+}
+
+/**
+ * `storedOrLive` joint-allocation reader: serves materialized `"ExpenseShare"`
+ * rows for fresh Purchases and unions an ID-scoped live computation strictly
+ * for Purchases/Expenses currently dirty in `"DerivedDirtyTarget"` or missing
+ * materialization. Preview drafts always run live.
+ */
+export function expenseSharesStoredOrLiveSql(
+  expenseIds?: ExpenseIdSelection,
+  draft?: ExpenseSpendingCategoryResolutionDraft,
+  dimensions: {
+    categories?: boolean;
+    productCategories?: boolean;
+    trades?: boolean;
+    projects?: boolean;
+    principals?: boolean;
+  } = {},
+): SQL {
+  const {
+    categories = true,
+    productCategories = categories,
+    trades = categories,
+    projects = true,
+  } = dimensions;
+  if (draft !== undefined) {
+    return expenseJointAllocationSql(expenseIds, draft, dimensions);
+  }
+  const requestedCte = expenseIds
+    ? sql`requested_ids AS MATERIALIZED (${expenseSelectionIdsSql(expenseIds)}),`
+    : sql``;
+  const requestedFilter = expenseIds
+    ? sql`AND e.id IN (SELECT id FROM requested_ids)`
+    : sql``;
+  const storedFilter = expenseIds
+    ? sql`AND s."expenseId" IN (SELECT id FROM requested_ids)`
+    : sql``;
+
+  return sql`
+    WITH ${requestedCte} dirty_broad AS MATERIALIZED (
+      SELECT EXISTS (
+        SELECT 1 FROM "DerivedDirtyTarget" d
+        WHERE ${broadShareDirtyConditionSql()}
+      ) AS is_broad
+    ), dirty_direct_expenses AS MATERIALIZED (
+      SELECT e.id
+      FROM "Expense" e
+      WHERE (SELECT is_broad FROM dirty_broad)
+        AND ${notDeleted("e")}
+        ${requestedFilter}
+      UNION
+      SELECT e.id
+      FROM "Expense" e
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND ${notDeleted("e")}
+        ${requestedFilter}
+        AND NOT EXISTS (SELECT 1 FROM "ExpenseShare" s WHERE s."expenseId" = e.id)
+      UNION
+      SELECT d."entityId" AS id
+      FROM "DerivedDirtyTarget" d
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND (
+          d.compute = 'expense.shares'
+          OR (d.compute = 'table:Expense' AND ${dirtyMatchesColumns("d", SHARE_EXPENSE_COLUMNS)})
+        )
+      UNION
+      SELECT e.id
+      FROM "DerivedDirtyTarget" d
+      JOIN "Expense" e ON e."purchaseId" = d."entityId"
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND d.compute = 'table:Purchase'
+        AND ${dirtyMatchesColumns("d", SHARE_PURCHASE_COLUMNS)}
+      UNION
+      SELECT e.id
+      FROM "DerivedDirtyTarget" d
+      JOIN "Expense" e ON e."productId" = d."entityId"
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND d.compute = 'table:Product'
+        AND ${dirtyMatchesColumns("d", SHARE_PRODUCT_COLUMNS)}
+    ), dirty_purchases AS MATERIALIZED (
+      SELECT DISTINCT e."purchaseId"
+      FROM dirty_direct_expenses de
+      JOIN "Expense" e ON e.id = de.id
+      WHERE e."purchaseId" IS NOT NULL
+      UNION
+      SELECT DISTINCT NULLIF(val, '')::uuid AS "purchaseId"
+      FROM "DerivedDirtyTarget" d
+      CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'purchaseId', '[]'::jsonb)) AS val
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND d.compute = 'table:Expense'
+        AND NULLIF(val, '') IS NOT NULL
+    ), all_dirty_ids AS MATERIALIZED (
+      SELECT id FROM (
+        SELECT e.id
+        FROM dirty_direct_expenses de
+        JOIN "Expense" e ON e.id = de.id AND ${notDeleted("e")}
+        UNION
+        SELECT sibling.id
+        FROM "Expense" sibling
+        WHERE ${notDeleted("sibling")}
+          AND sibling."purchaseId" IN (SELECT "purchaseId" FROM dirty_purchases)
+      ) expanded
+      ${expenseIds ? sql`WHERE expanded.id IN (SELECT id FROM requested_ids)` : sql``}
+    )
+    SELECT
+      s."expenseId",
+      s."purchaseId",
+      s."principalExpenseId",
+      ${projects ? sql`s."projectId"` : sql`NULL::uuid`} AS "projectId",
+      ${projects ? sql`p.shortcode` : sql`NULL::text`} AS "projectShortcode",
+      ${projects ? sql`p.name` : sql`NULL::text`} AS "projectName",
+      ${productCategories ? sql`s."productCategoryId"` : sql`NULL::uuid`} AS "productCategoryId",
+      ${productCategories ? sql`pc.shortcode` : sql`NULL::text`} AS "productCategoryShortcode",
+      ${productCategories ? sql`pc.name` : sql`NULL::text`} AS "productCategoryName",
+      ${productCategories ? sql`s."productCategoryRemainder"` : sql`NULL::text`} AS "productCategoryRemainder",
+      ${categories ? sql`s."spendingCategoryId"` : sql`NULL::uuid`} AS "spendingCategoryId",
+      ${categories ? sql`c.shortcode` : sql`NULL::text`} AS "spendingCategoryShortcode",
+      ${categories ? sql`c.name` : sql`NULL::text`} AS "spendingCategoryName",
+      s."sourceCents"::text AS "sourceCents",
+      s."attributedCents"::text AS "attributedCents",
+      s.basis,
+      s.incomplete,
+      ${categories ? sql`s."categoryIncomplete"` : sql`true`} AS "categoryIncomplete",
+      ${trades ? sql`s.trade` : sql`NULL::text`} AS trade,
+      s."costType"
+    FROM "ExpenseShare" s
+    JOIN "Expense" e ON e.id = s."expenseId" AND ${notDeleted("e")}
+    ${projects ? sql`LEFT JOIN "Project" p ON p.id = s."projectId" AND ${notDeleted("p")}` : sql``}
+    ${productCategories ? sql`LEFT JOIN "ProductCategory" pc ON pc.id = s."productCategoryId" AND ${notDeleted("pc")}` : sql``}
+    ${categories ? sql`LEFT JOIN "SpendingCategory" c ON c.id = s."spendingCategoryId" AND ${notDeleted("c")}` : sql``}
+    WHERE NOT (SELECT is_broad FROM dirty_broad)
+      AND s."expenseId" NOT IN (SELECT id FROM all_dirty_ids)
+      ${storedFilter}
+    UNION ALL
+    SELECT live.*
+    FROM (${expenseJointAllocationSql({ select: sql`SELECT id FROM all_dirty_ids` }, undefined, dimensions)}) live
+    WHERE EXISTS (SELECT 1 FROM all_dirty_ids)
+  `;
+}
+
+export const expenseSharesSink = derivedSink({
+  preparationBatchSize: 200,
+  prepare: async (_db, ids) => ids,
+  publish: async (tx, ids) => {
+    await refreshExpenseShares(tx, ids);
+  },
+});

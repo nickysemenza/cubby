@@ -90,6 +90,7 @@ const tableDependencyClosure = (
 const columnBuilders = {
   text: "text",
   "text-array": "text",
+  boolean: "boolean",
   identifier: "uuid",
   integer: "integer",
   timestamp: "timestamp",

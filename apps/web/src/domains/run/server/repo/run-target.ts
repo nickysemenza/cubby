@@ -173,7 +173,7 @@ export async function listRunTargetOutcomes(
         eq(runOperation.kind, "target_outcome"),
         eq(runOperation.state, "completed"),
         subject
-          ? sql`${runOperation.result}->${"target"}->>'entityKind' = ${subject.entity} AND ${runOperation.result}->${"target"}->>'entityId' = ${subject.id}`
+          ? sql`${runOperation.targetEntityKind} = ${subject.entity} AND ${runOperation.targetEntityId} = ${subject.id}::uuid`
           : undefined,
       ),
     )
@@ -200,10 +200,8 @@ const runSubjectHistory = (subject: EntityRef<"purchase" | "product">) =>
     UNION
     SELECT ${runOperation.runId} FROM ${runOperation}
     WHERE ${runOperation.kind} = ${"target_outcome"} AND ${runOperation.state} = ${"completed"}
-      AND left(${runOperation.result} #>> '{target,entityId}', 64) = ${subject.id}
-      AND left(${runOperation.result} #>> '{target,entityKind}', 64) = ${subject.entity}
-      AND (${runOperation.result} #>> '{target,entityId}') = ${subject.id}
-      AND (${runOperation.result} #>> '{target,entityKind}') = ${subject.entity}
+      AND ${runOperation.targetEntityKind} = ${subject.entity}
+      AND ${runOperation.targetEntityId} = ${subject.id}::uuid
   )`;
 
 /** List write provenance and targeted no-op validation runs for a Purchase. */
@@ -300,14 +298,11 @@ async function readNewestMailOutcomes(
   if (!runIds.length) return [];
   const client = "select" in db ? db : unwrapDb(db);
   const rows = await client
-    .selectDistinctOn(
-      [runOperation.runId, sql`${runOperation.result} #>> '{target,entityId}'`],
-      {
-        runId: runOperation.runId,
-        emailId: sql<string>`${runOperation.result} #>> '{target,entityId}'`,
-        judgment: sql<unknown>`${runOperation.result} #> '{mailOutcome,judgment}'`,
-      },
-    )
+    .selectDistinctOn([runOperation.runId, runOperation.targetEntityId], {
+      runId: runOperation.runId,
+      emailId: sql<string>`${runOperation.targetEntityId}::text`,
+      judgment: sql<unknown>`${runOperation.result} #> '{mailOutcome,judgment}'`,
+    })
     .from(runOperation)
     .where(
       and(
@@ -317,12 +312,13 @@ async function readNewestMailOutcomes(
         ),
         eq(runOperation.kind, "target_outcome"),
         eq(runOperation.state, "completed"),
-        sql`(${runOperation.result}->'mailOutcome') IS NOT NULL`,
+        eq(runOperation.hasMailOutcome, true),
+        sql`${runOperation.targetEntityId} IS NOT NULL`,
       ),
     )
     .orderBy(
       runOperation.runId,
-      sql`${runOperation.result} #>> '{target,entityId}'`,
+      runOperation.targetEntityId,
       desc(runOperation.completedAt),
       desc(runOperation.id),
     );

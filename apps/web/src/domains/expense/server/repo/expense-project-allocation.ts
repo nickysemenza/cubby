@@ -337,16 +337,16 @@ export const expenseJointAllocationSql = (
   )
   SELECT a."expenseId", a."purchaseId", a."principalExpenseId", a."projectId",
     ${projects ? sql`p."shortcode"` : sql`NULL::text`} AS "projectShortcode", ${projects ? sql`p."name"` : sql`NULL::text`} AS "projectName",
-    a."productCategoryId", pc.shortcode AS "productCategoryShortcode", pc.name AS "productCategoryName",
+    a."productCategoryId", ${productCategories ? sql`pc.shortcode` : sql`NULL::text`} AS "productCategoryShortcode", ${productCategories ? sql`pc.name` : sql`NULL::text`} AS "productCategoryName",
     a."productCategoryRemainder",
-    a."spendingCategoryId", c."shortcode" AS "spendingCategoryShortcode", c."name" AS "spendingCategoryName",
+    a."spendingCategoryId", ${categories ? sql`c."shortcode"` : sql`NULL::text`} AS "spendingCategoryShortcode", ${categories ? sql`c."name"` : sql`NULL::text`} AS "spendingCategoryName",
     a.source_cents::text AS "sourceCents", a.attributed_cents::text AS "attributedCents",
     a.basis, a.incomplete, a.category_incomplete AS "categoryIncomplete",
     a.trade, a."costType"
   FROM allocated a
   ${projects ? sql`LEFT JOIN "Project" p ON p."id" = a."projectId" AND ${notDeleted("p")}` : sql``}
-  LEFT JOIN "ProductCategory" pc ON pc.id = a."productCategoryId" AND ${notDeleted("pc")}
-  LEFT JOIN ${spendingCategoryCatalogSql(draft)} c ON c."id" = a."spendingCategoryId" AND ${notDeleted("c")}
+  ${productCategories ? sql`LEFT JOIN "ProductCategory" pc ON pc.id = a."productCategoryId" AND ${notDeleted("pc")}` : sql``}
+  ${categories ? sql`LEFT JOIN ${spendingCategoryCatalogSql(draft)} c ON c."id" = a."spendingCategoryId" AND ${notDeleted("c")}` : sql``}
   ${expenseIds ? sql`WHERE a."expenseId" IN (SELECT "id" FROM selected_expense)` : sql``}
 `;
 };

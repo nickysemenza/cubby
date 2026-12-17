@@ -110,7 +110,8 @@ async function reapStaleRunsAndOrphanedEmails(
               SELECT 1 FROM "RunOperation" outcome
               WHERE outcome.kind = ${"target_outcome"}
                 AND outcome.state = ${"completed"}
-                AND outcome.result #>> '{target,entityId}' = "Email".id::text
+                AND outcome."hasMailOutcome" = true
+                AND outcome."targetEntityId" = "Email".id
                 AND outcome.result #>> '{mailOutcome,checksum}' = "Email".checksum
                 AND outcome.result #>> '{mailOutcome,judgment,kind}' IN (${"imported"}, ${"linked"})
             )
@@ -157,7 +158,8 @@ async function reapStaleRunsAndOrphanedEmails(
         JOIN "RunOperation" outcome ON outcome."runId" = e."runId"
           AND outcome.kind = ${"target_outcome"}
           AND outcome.state = ${"completed"}
-          AND outcome.result #>> '{target,entityId}' = e.id::text
+          AND outcome."hasMailOutcome" = true
+          AND outcome."targetEntityId" = e.id
           AND outcome.result #>> '{mailOutcome,checksum}' = e.checksum
         WHERE e.status = ${"unsettled"}
           AND ${notDeleted("e")}
