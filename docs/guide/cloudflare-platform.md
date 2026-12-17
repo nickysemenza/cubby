@@ -2,6 +2,54 @@
 
 Cubby runs as one Cloudflare Worker (`cubby`, placed in `aws:us-west-2` near Neon) serving the web app, operation API, MCP server, scheduled maintenance and queues. All bindings are declared in [`apps/web/cloudflare.config.ts`](../../apps/web/cloudflare.config.ts).
 
+## How Chrome, Pi and AI Gateway work together
+
+Follow a receipt from a store tab, or a scheduled mail import from
+CronGate. Each arrow names what crosses between components. Double arrows
+show a request and its reply.
+
+```mermaid
+flowchart TD
+  Agents["Claude Code or Codex"] <-->|OAuth| MCP["Cubby MCP server"]
+  MCP <-->|Tool calls| Ops
+  Store["Signed-in store tab"] <-->|Page reads| Chrome["Chrome Capture"]
+  Chrome <-->|Poll and report| Capture["Capture API"]
+  Capture -->|Receipt clips| Ops["Cubby operations"]
+  Queue -->|Dispatch| Pi
+  Pi <-->|Tools and results| Ops
+  Ops -->|Photos and files| R2[("R2")]
+  Ops -->|Records via Hyperdrive| DB[("Neon Postgres")]
+  Capture <-->|Reads and results| Pi["Hosted Pi"]
+  Cron["Hourly cron"] -->|Eligible work| Gate["CronGate"]
+  Gate -->|Run steps| Queue["Background queue"]
+  Web["Cubby web app"] -->|Investigation| Pi
+  Pi <-->|Mail evidence| Gmail["Gmail import"]
+  Pi <-->|Prompt and response| Route["Model routing"]
+  Route <-->|Credits or paid calls| Gateway["Cloudflare AI Gateway"]
+  Route <-->|Subscription calls| Plan["ChatGPT plan"]
+  Gateway <-->|Model requests| Provider["Anthropic or OpenAI"]
+
+  classDef cubby fill:#f4f0ff,stroke:#8a6bd9,color:midnightblue
+  classDef data fill:#f2fbf2,stroke:#4a9a4a,color:darkgreen
+  classDef model fill:#fff7ed,stroke:#c2410c,color:maroon
+  class Capture,Gate,Queue,Pi,Ops,MCP cubby
+  class R2,DB data
+  class Route,Gateway,Plan,Provider model
+```
+
+**Browser reads.** Chrome keeps the store session. It can save a receipt
+directly or pick up a command for Pi through the Capture API. See the
+[sequence for both paths](import-journey.md#chrome-capture-and-pi).
+
+**Model calls.** Pi asks a model what to do next. Cubby chooses an eligible
+[funding route](../adr/0027-tier-routed-models-on-a-funding-first-ladder.md)
+for each request. A connected ChatGPT plan can serve a request directly.
+AI Gateway forwards credit and paid requests to the selected provider.
+
+**Record changes.** Pi uses Cubby tools to act on a model response. The
+operation that owns the record checks the proposed change and writes it to
+Neon. The web and Apple apps read the updated record through Cubby.
+
 ## Worker topology and bindings
 
 ```mermaid

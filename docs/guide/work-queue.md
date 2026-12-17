@@ -75,11 +75,10 @@ establish who placed the order.
 
 In Laptop, preview an Amazon order-history export or eBay transaction report.
 Review every unmatched row, duplicate and conflicting itemization. eBay seller
-payouts, fees and refunds supply settlement evidence only. An approved Amazon
-visit can also supply order details through the [private Chrome package](../../apps/chrome/README.md).
-Chrome reads only the receipt pages a member opens; it never crawls order
-history. Search the order number to inspect the retained items, payment
-split, and any confirmed gift-card credits.
+payouts, fees and refunds supply settlement evidence only. With permission,
+[Chrome Capture](import-journey.md#chrome-capture-and-pi) reads Amazon
+receipts, syncs order lists and checks order history in a background tab.
+Search by order number for items, payment splits and confirmed gift-card credits.
 For a new item expense, Cubby checks the receipt's exact Amazon product ID
 against the catalog. A unique match can supply a Product link and a missing
 cover photo. Conflicting identifiers or variants stay unlinked. Reopening
