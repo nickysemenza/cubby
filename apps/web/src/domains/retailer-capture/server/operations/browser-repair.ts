@@ -92,7 +92,6 @@ import {
 import { z } from "zod";
 
 import { calculateFinancialReconciliation } from "~/domains/financial-transaction/server/repo/financial-reconciliation";
-import { detachImagesFromEntity } from "~/domains/image/server/repo/image";
 import {
   bindStagedImageUpload,
   linkBoundImageUpload,
@@ -173,6 +172,7 @@ import {
   browserEvidenceRef,
 } from "../policy/staged-image-evidence";
 import { stageListingReview } from "../repo/captured-label";
+import { coverReceipt, coverRevision } from "../repo/cover-receipt";
 import { type CaptureMember, fenceGrant, withGrantFence } from "../repo/grants";
 import {
   orderMemoryKey,
@@ -5222,7 +5222,9 @@ async function applyLinkExpenseProductAction(
     productShortcode,
     ...(createdProductShortcode ? { createdProductShortcode } : {}),
     ...(createdProductUpdatedAt ? { createdProductUpdatedAt } : {}),
-    ...(attachedImageShortcode ? { attachedImageShortcode } : {}),
+    ...(attachedImageShortcode
+      ? await coverReceipt(ctx.db, productShortcode, attachedImageShortcode)
+      : {}),
     before: {
       productId: prevProductId ?? null,
       productShortcode: prevProductShortcode,
@@ -5768,7 +5770,11 @@ async function applySingleRepairAction(
               reversible: true,
               kind: "attach_product_cover" as const,
               productShortcode: action.productShortcode,
-              attachedImageShortcode: attachedImageId,
+              ...(await coverReceipt(
+                ctx.db,
+                action.productShortcode,
+                attachedImageId,
+              )),
             },
           }
         : {}),
@@ -6771,7 +6777,13 @@ async function undoLinkExpenseProductInTx(
         );
       const attachmentsUnchanged = undo.attachedImageShortcode
         ? attachments.length === 1 &&
-          attachments[0]?.imageShortcode === undo.attachedImageShortcode
+          attachments[0]?.imageShortcode === undo.attachedImageShortcode &&
+          !!undo.attachmentRevision &&
+          (await coverRevision(
+            txDb,
+            undo.createdProductShortcode,
+            undo.attachedImageShortcode,
+          )) === undo.attachmentRevision
         : attachments.length === 0;
       createdProdUntouched = Boolean(
         prodRow &&
@@ -6864,35 +6876,27 @@ async function undoSingleActionInTx(
     undo.productShortcode &&
     undo.attachedImageShortcode
   ) {
-    const [prodUuid, imgUuid] = await Promise.all([
-      resolveLiveShortcode(txDb, undo.productShortcode, "product"),
-      resolveLiveShortcode(txDb, undo.attachedImageShortcode, "image"),
-    ]);
-    if (!prodUuid || !imgUuid) {
+    if (
+      !undo.attachmentRevision ||
+      (await coverRevision(
+        txDb,
+        undo.productShortcode,
+        undo.attachedImageShortcode,
+      )) !== undo.attachmentRevision
+    ) {
       throw new Error(
-        `Cover image or Product ${undo.productShortcode} no longer exists; undo skipped.`,
+        "The cover changed or its original attachment cannot be verified. Undo skipped.",
       );
     }
-    const [existingAtt] = await repositoryQueries(txDb)
-      .select({ id: entityAttachment.id })
-      .from(entityAttachment)
-      .where(
-        and(
-          eq(entityAttachment.entityId, parseEntityId("product", prodUuid)),
-          eq(entityAttachment.imageId, parseEntityId("image", imgUuid)),
-          notDeleted(entityAttachment),
-        ),
-      )
-      .for("no key update")
-      .limit(1);
-    if (!existingAtt) {
-      throw new Error(
-        `Cover image on ${undo.productShortcode} was already detached; undo skipped.`,
-      );
-    }
-    await detachImagesFromEntity(tx, parseEntityRef("product", prodUuid), [
-      parseEntityId("image", imgUuid),
-    ]);
+    await executeEntity(
+      kernelCtx,
+      entityBrowserMutationCommandSchema.parse({
+        action: "update",
+        entity: "product",
+        id: undo.productShortcode,
+        data: { removeImageIds: [undo.attachedImageShortcode] },
+      }),
+    );
     return;
   }
 
