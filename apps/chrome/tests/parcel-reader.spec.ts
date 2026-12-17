@@ -228,3 +228,60 @@ test("desktop parcel facts bind a wrapped label to its own adjacent value", asyn
     expect(await page.evaluate(read)).toMatchObject({ kind: "refused" });
   }
 });
+
+test("read the rendered event range across unrelated layout wrappers", async ({
+  page,
+}) => {
+  const id = target.trackingNumber;
+  const detail = `<div><button>Back</button><div>Tracking ID:</div><div>${id}</div><button>Copy</button></div>
+<main><div>Private destination</div><h2>Travel history</h2>
+<div><div>Wednesday</div><div>On the way</div><div hidden>Delivered</div></div>
+<h2>Shipment facts</h2><p>Shipment overview</p>
+<div><p>TRACKING NUMBER</p><p>${id}</p></div></main>`;
+  await page.setContent(detail);
+  expect(await page.evaluate(read)).toMatchObject({
+    kind: "parcel_page",
+    excerpt: id + "\nTravel history\nWednesday\nOn the way",
+  });
+  for (const html of [
+    desktopParcelDetails(id).replace(
+      "<div><h2>Shipment facts",
+      '<div role="region">Delivered</div><div><h2>Shipment facts',
+    ),
+    detail.replace("Wednesday", '<div role="region">Other parcel</div>'),
+    detail.replace(id, "999000000002"),
+    detail.replace("Wednesday", "<aside>Private</aside>"),
+    detail.replace("Wednesday", "Tracking number 999000000002"),
+    detail.replace("TRACKING NUMBER", "Reference"),
+    detail.replace("Wednesday", "<h2>Travel history</h2>"),
+  ]) {
+    await page.setContent(html);
+    expect(await page.evaluate(read)).toMatchObject({ kind: "refused" });
+  }
+});
+
+test("paired history preserves inline negation and single-card fallback", async ({
+  page,
+}) => {
+  const id = target.trackingNumber;
+  await page.setContent(
+    desktopParcelDetails(id).replace("On the way", "Not <b>Delivered</b>"),
+  );
+  const result =
+    await page.evaluate<ReturnType<typeof readEvidenceDocument>>(read);
+  if (result.kind !== "parcel_page") throw new Error("missing event");
+  expect(
+    verifiedParcelStatus(result, {
+      numberQuote: id,
+      statusQuote: "Delivered",
+      status: "delivered",
+    }),
+  ).toBeNull();
+  await page.setContent(
+    `<main><h2>Tracking history</h2><div>${id}</div><div>On the way</div></main>`,
+  );
+  expect(await page.evaluate(read)).toMatchObject({
+    kind: "parcel_page",
+    excerpt: expect.stringContaining("On the way"),
+  });
+});
