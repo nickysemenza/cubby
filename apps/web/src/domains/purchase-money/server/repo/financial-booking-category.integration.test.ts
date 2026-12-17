@@ -579,7 +579,10 @@ describe("finance.book_transaction", () => {
       postedDate: "2026-09-01",
       merchant: "SYNTHETIC LODGE CO",
     });
-    const income = async (merchant = "SYNTHETIC LODGE CO") =>
+    const income = async (
+      merchant = "SYNTHETIC LODGE CO",
+      rawDescription?: string,
+    ) =>
       (
         await createRepoEntity(ctx, "financialTransaction", {
           accountId: account.output.id,
@@ -588,6 +591,7 @@ describe("finance.book_transaction", () => {
           amount: -40,
           postedDate: "2026-09-05",
           merchant,
+          rawDescription,
         })
       ).output.id;
     return { vendor, purchase, income };
@@ -603,6 +607,33 @@ describe("finance.book_transaction", () => {
       })
       .from(expense)
       .where(eq(expense.purchaseId, purchaseId));
+
+  it("previews, stores and replays the same reimbursement label", async () => {
+    const { purchase, income } = await fixture();
+    const transactionId = await income(
+      "Synthetic wallet",
+      'Robin Example "Synthetic lodge"',
+    );
+    const review = await previewFinancialBooking(
+      ctx.db,
+      financialBookingInput.parse({
+        transactionId,
+        purchaseId: purchase.shortcode,
+        economicRole: "reimbursement",
+      }),
+    );
+    expect(review.name).toBe("Robin Example — Synthetic lodge");
+    const saved = await commitFinancialBooking(ctx.db, review, ctx.actor);
+    const [line] = await getDb(ctx.db)
+      .select({ name: expense.name })
+      .from(expense)
+      .where(eq(expense.bookingTransactionCode, transactionId));
+    expect(line?.name).toBe(review.name);
+    expect(await commitFinancialBooking(ctx.db, review, ctx.actor)).toEqual({
+      ...saved,
+      replayed: true,
+    });
+  });
 
   it("books posted income as a reimbursement into an existing Purchase over MCP", async () => {
     const { purchase, income } = await fixture();

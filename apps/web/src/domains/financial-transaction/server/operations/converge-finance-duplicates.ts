@@ -617,7 +617,6 @@ export async function convergeP2pReimbursementsPage(
   const matches: {
     txShortcode: string;
     purchaseShortcode: string;
-    expenseName: string;
   }[] = [];
   for (const row of inflows.rows) {
     const match = matchP2pReimbursementToPurchase(
@@ -634,7 +633,6 @@ export async function convergeP2pReimbursementsPage(
       matches.push({
         txShortcode: row.shortcode,
         purchaseShortcode: match.purchaseShortcode,
-        expenseName: match.expenseName,
       });
     }
   }
@@ -648,7 +646,7 @@ export async function convergeP2pReimbursementsPage(
     if (attempted > 0 && stopAtMs !== null && Date.now() >= stopAtMs) break;
     attempted += 1;
     try {
-      const result = await bookFinancialTransaction(
+      await bookFinancialTransaction(
         db,
         financialBookingInput.parse({
           transactionId: item.txShortcode,
@@ -659,20 +657,6 @@ export async function convergeP2pReimbursementsPage(
         }),
         actor,
       );
-      if (result.expenseId) {
-        await q
-          .update(expense)
-          .set({ name: item.expenseName, updatedAt: new Date() })
-          .where(
-            and(
-              eq(
-                expense.shortcode,
-                parseShortcodeFor("expense", result.expenseId),
-              ),
-              notDeleted(expense),
-            ),
-          );
-      }
       booked += 1;
     } catch {
       // SILENT: concurrent booking or validation conflict leaves the inflow untouched for a later pass.

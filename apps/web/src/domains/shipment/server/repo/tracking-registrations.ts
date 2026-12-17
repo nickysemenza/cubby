@@ -75,14 +75,14 @@ const retryable = () =>
 
 export const parcelDescriptionPrefix = "Cubby ";
 
-// A remote registration can outlive a deleted shipment. A tracking number
-// alone is reusable, so require our exact label and original account binding.
+// Parcel can retain a delivery across reconnects or after an add times out.
+// Match the exact Cubby label, member, carrier and number regardless of the
+// local registration lifecycle. A tracking number alone can be reused.
 export async function isDeletedParcelRegistration(
   db: Database,
   input: {
     description: string | null;
     ledgerPartyId: string;
-    generation: number;
     carrierCode: string;
     trackingNumber: string;
   },
@@ -101,12 +101,10 @@ export async function isDeletedParcelRegistration(
         ),
         isNotNull(shipment.deletedAt),
         eq(registration.provider, "parcel"),
-        eq(registration.status, "registered"),
         eq(
           registration.ledgerPartyId,
           parseEntityId("ledgerParty", input.ledgerPartyId),
         ),
-        eq(registration.connectionGeneration, input.generation),
         eq(registration.carrierCode, input.carrierCode),
         eq(registration.trackingNumber, input.trackingNumber),
       ),
