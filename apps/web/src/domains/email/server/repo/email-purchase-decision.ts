@@ -425,7 +425,7 @@ export async function assertPurchaseLinkQuestion(
     mail: MailLinkEvidence;
     purchaseIds: readonly string[];
     memberSessionReceipt: boolean;
-    verifySignedOrder?: (
+    verifyOrderEvidence?: (
       vendorId: VendorId,
       orderId: string,
     ) => Promise<boolean>;
@@ -444,7 +444,7 @@ export async function assertPurchaseLinkQuestion(
   if (!wait.validPrevious) {
     const held = wait.judgment.waitingOn;
     if (
-      input.verifySignedOrder &&
+      input.verifyOrderEvidence &&
       input.purchaseIds.length === 1 &&
       held?.kind === "order" &&
       held.vendorId &&
@@ -457,7 +457,7 @@ export async function assertPurchaseLinkQuestion(
       if (
         owner.kind === "one" &&
         owner.purchase.id === input.purchaseIds[0] &&
-        (await input.verifySignedOrder(held.vendorId, held.orderId))
+        (await input.verifyOrderEvidence(held.vendorId, held.orderId))
       ) {
         const decisions = emailLinkDecisionsReadForEmail(
           sql`${input.mail.emailId}::uuid`,

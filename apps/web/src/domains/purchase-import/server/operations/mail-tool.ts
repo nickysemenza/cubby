@@ -80,7 +80,11 @@ import {
 } from "~/domains/purchase-import/server/repo/mail-run-membership";
 import { readPurchaserGroup } from "~/domains/purchase-import/server/repo/purchaser-evidence";
 import { learnAcceptedSender } from "~/domains/purchase-import/server/repo/sender-attribution";
-import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
+import {
+  normalizeOrderKey,
+  ORDER_ID_REUSE_DAYS,
+} from "~/domains/purchase-money/server/policy/order-identity";
+import { acceptedOrdersBoundToSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { otherMemberPurchaseSql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import {
   assertMailFinancialEvidenceCurrent,
@@ -94,6 +98,7 @@ import {
   storedMailOutcome,
   writeMailOutcomeReceipt,
 } from "~/domains/purchase-money/server/repo/mail-outcome";
+import { matchingOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import { lockOrderLinkTargets } from "~/domains/purchase-money/server/repo/order-purchase-review";
 import {
   admitBankPaymentNotice,
@@ -111,7 +116,7 @@ import {
   convergeDeliveredOrderMail,
   recordShipmentEvidence,
 } from "~/domains/shipment/server/repo/evidence";
-import { householdLocalDate } from "~/lib/household-date";
+import { householdLocalDate, plainDateDaysBetween } from "~/lib/household-date";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { convertPdfToMarkdown } from "~/server/ai/markdown-conversion";
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -2221,11 +2226,20 @@ export async function resolveMail(
         mail,
         purchaseIds: ids,
         memberSessionReceipt: receiptMetadata.memberSessionReceipt,
-        verifySignedOrder: async (vendorId, orderId) => {
+        verifyOrderEvidence: async (vendorId, orderId) => {
           const [target] = targets;
           if (
             !target ||
             target.vendorId !== vendorId ||
+            disposition.event !== "confirmation" ||
+            !mail.receivedAt ||
+            !target.date ||
+            Math.abs(
+              plainDateDaysBetween(
+                target.date,
+                householdLocalDate(mail.receivedAt),
+              ),
+            ) > ORDER_ID_REUSE_DAYS ||
             target.vendorMember !== mail.ledgerPartyId ||
             target.accountPartyId !== mail.ledgerPartyId
           )
@@ -2234,9 +2248,30 @@ export async function resolveMail(
           if (
             !proof ||
             !("basis" in proof) ||
-            proof.basis !== "authenticated_account"
+            proof.partyId !== mail.ledgerPartyId
           )
             return false;
+          if (proof.basis !== "authenticated_account") {
+            if (disposition.purchaser || proof.basis !== "direct_mail")
+              return false;
+            const receipt = acceptedOrdersBoundToSql(
+              (id) => sql`${id}=${target.id}::uuid`,
+            );
+            const [accepted] = await getDb(tdb)
+              .select({ id: sql<string>`receipt.id` })
+              .from(sql`${receipt} receipt`)
+              .where(
+                and(
+                  sql`receipt."vendorId" = ${vendorId}::uuid`,
+                  matchingOrderIdSql(
+                    sql`receipt.extraction#>>'{candidate,orderId}'`,
+                    sql`${orderId}::text`,
+                  ),
+                ),
+              )
+              .limit(1);
+            if (!accepted) return false;
+          }
           await assertRetainedOrder(
             tdb,
             mail.emailId,
