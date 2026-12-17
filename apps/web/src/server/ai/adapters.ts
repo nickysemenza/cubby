@@ -22,7 +22,8 @@ import {
   type GatewayFetchFor,
   type RefusedAttempt,
 } from "~/server/ai/pi-providers";
-import { piTelemetry } from "~/server/observability/pi";
+import { afterResponse, getOtlpExporter } from "~/server/cf-env";
+import { tracePiCompletion } from "~/server/observability/pi";
 
 /** A chat model resolved against pi-ai's catalog, plus a `complete()` bound to it. */
 export interface PiCallTarget {
@@ -97,31 +98,35 @@ export function piCallTarget(
   }
   return {
     model: resolved,
-    complete: async (context, options) => {
-      const telemetry = await piTelemetry({
-        attributes: () => ({
-          "cubby.ai.feature": call.metadata.feature,
-          "cubby.ai.operation": call.metadata.operation,
-        }),
-        identity: () => ({
+    complete: (context, options) =>
+      tracePiCompletion(
+        {
+          exporter: getOtlpExporter(),
           agentName: call.metadata.feature,
           agentId: call.metadata.operation,
-        }),
-      });
-      const message = await telemetry.startSpan(
-        { name: "pi.ai.call" },
-        (telemetry) =>
-          models.complete(resolved, context, { ...options, telemetry }),
-      );
-      // The provider SDK replaces fetch refusals with "Connection error".
-      // Preserve the final admission/provider cause after its retries finish.
-      if (
-        (message.stopReason === "error" || message.stopReason === "aborted") &&
-        failedFetch
-      )
-        throw failedFetch.error;
-      return message;
-    },
+          model: resolved,
+          context,
+          attributes: {
+            "cubby.ai.feature": call.metadata.feature,
+            "cubby.ai.operation": call.metadata.operation,
+          },
+          scheduleFlush: (flush) => {
+            void afterResponse(flush);
+          },
+        },
+        async () => {
+          const message = await models.complete(resolved, context, options);
+          // The provider SDK replaces fetch refusals with "Connection error".
+          // Preserve the final admission/provider cause after its retries finish.
+          if (
+            (message.stopReason === "error" ||
+              message.stopReason === "aborted") &&
+            failedFetch
+          )
+            throw failedFetch.error;
+          return message;
+        },
+      ),
   };
 }
 

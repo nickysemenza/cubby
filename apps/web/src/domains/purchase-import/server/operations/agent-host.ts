@@ -250,6 +250,7 @@ function purchaseAgentEnvironment(
       }),
     unreportedReason,
     settlementPollMs: testDurationOverrideMs(env.CUBBY_TEST_SETTLEMENT_POLL_MS),
+    ...(env.OTLP && { otlpExporter: env.OTLP }),
   };
 }
 
@@ -727,6 +728,7 @@ class PurchaseImportRunAgentHost
     this.disposalAttempted = true;
     const agent = await this.loaded();
     await agent.abortForRetirement();
+    await agent.flushTracing();
     await agent.destroy();
     // Before destroy's deferred isolate abort runs.
     this.fence();
@@ -953,6 +955,14 @@ class PurchaseImportRunAgentHost
           if (wake?.at !== undefined) return { state: "waiting", at: wake.at };
           return { state: "idle" };
         } finally {
+          if (this.agent) {
+            this.ctx.waitUntil(
+              this.agent.then(
+                (agent) => agent.flushTracing(),
+                () => undefined,
+              ),
+            );
+          }
           this.turns.finishPage(page);
         }
       },
@@ -991,6 +1001,7 @@ class PurchaseImportRunAgentHost
             const result = await agent.dispatch(input);
             if (!result.accepted && !(await agent.working()))
               await this.clearAdmission(claim.token);
+            this.ctx.waitUntil(agent.flushTracing());
             return result;
           },
           { accepted: false },

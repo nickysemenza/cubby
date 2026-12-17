@@ -218,6 +218,7 @@ export const productionWorker = defineWorker({
     IMAGES: bindings.images({}),
     BROWSER: bindings.browser({}),
     LOADER: bindings.workerLoader(),
+    OTLP: bindings.otlp(),
     CF_VERSION_METADATA: bindings.versionMetadata(),
   },
   exports: {

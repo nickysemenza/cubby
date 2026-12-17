@@ -143,6 +143,9 @@ export const getTelemetryQueue = (): TelemetryQueueProducer | undefined => {
 /** Workers Analytics Engine dataset (`env.TELEMETRY`), absent outside Workers. */
 export const getTelemetryDataset = () => currentEnv()?.TELEMETRY;
 
+/** Cloudflare Agent Tracing OTLP sink (`env.OTLP`), absent in local dev/tests. */
+export const getOtlpExporter = () => currentEnv()?.OTLP;
+
 /** Cloudflare API token (`AI_GATEWAY_API_KEY`) used for Analytics Engine SQL reads. */
 export const getCloudflareApiToken = (): string | undefined =>
   currentEnv()?.AI_GATEWAY_API_KEY ||
