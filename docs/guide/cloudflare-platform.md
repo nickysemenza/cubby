@@ -2,44 +2,51 @@
 
 Cubby runs as one Cloudflare Worker (`cubby`, placed in `aws:us-west-2` near Neon) serving the web app, operation API, MCP server, scheduled maintenance and queues. All bindings are declared in [`apps/web/cloudflare.config.ts`](../../apps/web/cloudflare.config.ts).
 
-## How Chrome, Pi and AI Gateway work together
+## Cubby system map
 
-Follow a receipt from a store tab, or a scheduled mail import from
-CronGate. Each arrow names what crosses between components. Double arrows
-show a request and its reply.
+Open **System → Pipelines → Map** (`/system/pipelines?view=map`) to explore
+the connections. Select a component to follow its neighbors. Activity shows
+completed mail work over one hour and recorded AI calls over 24 hours.
+The arrows show possible paths, including when no activity was recorded.
+
+Follow a clip from Chrome or a scheduled job from CronGate. Solid arrows show
+requests and data, dashed arrows show background work, and double arrows show
+a request and its reply.
 
 ```mermaid
 flowchart TD
-  Agents["Claude Code or Codex"] <-->|OAuth| MCP["Cubby MCP server"]
-  MCP <-->|Tool calls| Ops
-  Store["Signed-in store tab"] <-->|Page reads| Chrome["Chrome Capture"]
-  Chrome <-->|Poll and report| Capture["Capture API"]
-  Capture -->|Receipt clips| Ops["Cubby operations"]
-  Queue -->|Dispatch| Pi
-  Pi <-->|Tools and results| Ops
-  Ops -->|Photos and files| R2[("R2")]
-  Ops -->|Records via Hyperdrive| DB[("Neon Postgres")]
-  Capture <-->|Reads and results| Pi["Hosted Pi"]
-  Cron["Hourly cron"] -->|Eligible work| Gate["CronGate"]
-  Gate -->|Run steps| Queue["Background queue"]
-  Web["Cubby web app"] -->|Investigation| Pi
-  Pi <-->|Mail evidence| Gmail["Gmail import"]
-  Pi <-->|Prompt and response| Route["Model routing"]
-  Route <-->|Credits or paid calls| Gateway["Cloudflare AI Gateway"]
-  Route <-->|Subscription calls| Plan["ChatGPT plan"]
-  Gateway <-->|Model requests| Provider["Anthropic or OpenAI"]
+  Agents["Claude Code · Codex"] <-->|MCP tools| Ops["Cubby operations"]
+  Apps["Web · Apple apps · CLI"] <-->|Records| Ops
+  Chrome["Chrome Capture"] <-->|Poll and report| Capture["Capture API"]
+  Capture -->|Clips| Ops
+  Capture <-->|Page reads| Pi["Hosted Pi"]
+  Cron["CronGate"] -. Jobs .-> Queue["Background queue"]
+  Queue -. Run steps .-> Pi
+  Queue -. Direct jobs .-> Ops
+  Pi <-->|Tools| Ops
+  Ops -->|Records| DB[("Neon Postgres")]
+  Ops -->|Files| R2[("R2")]
+  Ops <-->|Decisions| Needs["Needs you"]
+  Pi <-->|Prompts| Route["Model routing"]
+  Route <-->|API calls| Gateway["AI Gateway"]
+  Route <-->|Subscription| Plan["ChatGPT plan"]
+  Gateway <--> Provider["Anthropic · OpenAI"]
 
-  classDef cubby fill:#f4f0ff,stroke:#8a6bd9,color:midnightblue
+  classDef worker fill:#f4f0ff,stroke:#8a6bd9,color:midnightblue
   classDef data fill:#f2fbf2,stroke:#4a9a4a,color:darkgreen
   classDef model fill:#fff7ed,stroke:#c2410c,color:maroon
-  class Capture,Gate,Queue,Pi,Ops,MCP cubby
-  class R2,DB data
+  class Capture,Cron,Queue,Pi,Ops worker
+  class DB,R2 data
   class Route,Gateway,Plan,Provider model
 ```
 
 **Browser reads.** Chrome keeps the store session. It can save a receipt
 directly or pick up a command for Pi through the Capture API. See the
 [sequence for both paths](import-journey.md#chrome-capture-and-pi).
+
+**Public pages.** Cubby tries HTTP first for public product and recipe pages.
+[Browser Run](#browser-run-fallback-envbrowser) can render a blocked or empty
+page without the signed-in Chrome session.
 
 **Model calls.** Pi asks a model what to do next. Cubby chooses an eligible
 [funding route](../adr/0027-tier-routed-models-on-a-funding-first-ladder.md)
@@ -50,61 +57,15 @@ AI Gateway forwards credit and paid requests to the selected provider.
 operation that owns the record checks the proposed change and writes it to
 Neon. The web and Apple apps read the updated record through Cubby.
 
-## Worker topology and bindings
+**Background work.** [CronGate](work-queue.md#crongate-direct-domain-reconciliation-and-background-jobs)
+dispatches eligible jobs. Some run domain operations directly. Others start
+Pi, which can run read scripts in a Dynamic Worker. A decision that requires
+a member appears in [Needs you](work-queue.md#needs-you-questions-needsyouquestion).
 
-```mermaid
-flowchart LR
-  subgraph Entry["External triggers and clients"]
-    Web(["Web app<br/>cubby.nickysemenza.com"])
-    Apple(["iOS / macOS app<br/>and cubby CLI"])
-    Chrome(["Cubby Capture<br/>Chrome MV3 + WASM"])
-    Agents(["Claude / Codex<br/>MCP over OAuth"])
-    Cal(["Calendar apps<br/>webcal"])
-    Cron(["Hourly cron<br/>mail check + maintenance"])
-  end
-
-  subgraph Worker["Worker cubby (aws:us-west-2)"]
-    HTTP["HTTP / SSR / API / MCP<br/>src/server/worker/cf-server.ts"]
-    QueueH["queue() + scheduled()<br/>cubby-background, cubby-telemetry"]
-    Ops["Contracts + operations<br/>+ Entity kernel"]
-    Pi["Hosted Pi<br/>PurchaseImportRunAgent DO"]
-  end
-
-  subgraph Data["Data and storage bindings"]
-    HD[("Hyperdrive x3<br/>HYPERDRIVE / CACHED / BACKGROUND")] --> PG[("Neon PostgreSQL")]
-    R2[("R2 MEDIA_BUCKET<br/>+ USDA_RELEASES")]
-    Vec[("Vectorize<br/>512-dim EmbeddingGemma 2<br/>text + photo vectors")]
-    DocsSearch[("env.DOCS_SEARCH<br/>AI Search cubby-documents")]
-    DOs["SQLite Durable Objects<br/>CronGate, Images, USDA, AI Gateway Egress,<br/>AI Cache, ChatGPT Plan, Freshness, Feeds"]
-  end
-
-  subgraph Platform["Cloudflare platform bindings"]
-    Images["env.IMAGES<br/>vision renditions"]
-    Browser["env.BROWSER<br/>Browser Run Quick Actions"]
-    Loader["env.LOADER<br/>Dynamic Workers sandbox"]
-    AE[("env.TELEMETRY<br/>Analytics Engine cubby_telemetry")]
-    AI["env.AI + AI Gateway<br/>embeddings, rerank, toMarkdown"]
-  end
-
-  Web & Apple & Chrome & Agents & Cal --> HTTP --> Ops
-  Cron --> QueueH --> Ops
-  Ops --> HD & R2 & Vec & DocsSearch & DOs
-  Ops --> Images & Browser & AE & AI
-  QueueH --> Pi
-  Pi --> Loader
-  Pi -. "public operations" .-> Ops
-  R2 -- "R2 Event Notifications" --> QueueH
-  R2 -- "cubby/documents/**" --> DocsSearch
-
-  classDef client fill:#eef6ff,stroke:#5b8def
-  classDef entry fill:#f4f0ff,stroke:#8a6bd9
-  classDef store fill:#f2fbf2,stroke:#4a9a4a
-  classDef platform fill:#fff7ed,stroke:#c2410c
-  class Web,Apple,Chrome,Agents,Cal,Cron client
-  class HTTP,QueueH,Ops,Pi entry
-  class HD,PG,R2,Vec,DocsSearch,DOs store
-  class Images,Browser,Loader,AE,AI platform
-```
+**Evidence and storage.** [Mail, orders and bank records](import-journey.md#evidence-intake)
+converge through Cubby operations. The entity kernel and repositories write
+records through Hyperdrive. R2 stores files. Vectorize and AI Search hold
+rebuildable indexes.
 
 ## Media uploads, R2 Event Notifications and `env.IMAGES`
 

@@ -180,7 +180,7 @@ The purchase import service owns the admission, settlement, retry and coverage c
 
 ## Chrome Capture and Pi
 
-See [how Chrome, Pi and AI Gateway work together](cloudflare-platform.md#how-chrome-pi-and-ai-gateway-work-together) for the wider system.
+See the [Cubby system map](cloudflare-platform.md#cubby-system-map) for the wider system.
 
 Suppose a receipt is missing a product photo. A member can save the order page
 from [Cubby Capture](../../apps/chrome/README.md), or start a Run and let Pi
@@ -251,8 +251,22 @@ to interpret. Both report to the Run. Neither creates a Purchase.
 
 ## Evidence intake
 
+[Shop can track Shopify orders directly](https://help.shop.app/en/shop/delivery-tracking/track-orders).
+It can also use a separately connected inbox. Cubby imports Gmail and Shop
+independently and matches their evidence. An email-only Shop entry can help
+locate a purchase without establishing spending.
+
+For Monarch, an external agent reads transactions through Monarch MCP or
+processes an export, then submits evidence through Cubby MCP. See the
+[financial evidence playbook](../../.agents/skills/financial-evidence-import/SKILL.md).
+
 ```mermaid
 flowchart TD
+  Merchant["Merchant"] -->|Receipt| Gmail
+  Merchant -->|Shopify order| Shop["Shop MCP"]
+  Gmail -->|Optional inbox tracking| Shop
+  Shop -->|Structured order| Order
+  Shop -->|Email match| Email
   Gmail["Gmail discovery"] --> Email["Retained Email"]
   Email --> MailRun["mail_import Run"]
   MailRun --> Order["SourceOrderObservation"] --> PurchaseEvent["Direct purchase reconciliation"]
@@ -260,11 +274,15 @@ flowchart TD
   MailRun --> Catalog["Vendor and Product resolution"] --> PurchaseEvent
   Chrome["Cubby Capture (Chrome MV3)"] --> Order
   Chrome --> Catalog
-  Bank["Monarch or bank statement"] --> SourceRecord["SourceTransactionRecord"] --> Occurrence["SourceOccurrence"]
+  Monarch["Monarch MCP"] --> Agent["Claude Code or Codex"]
+  CSV["Statement export"] --> Agent
+  Agent -->|finance.record| SourceRecord["SourceTransactionRecord"] --> Occurrence["SourceOccurrence"]
   Occurrence --> BankEvent["Direct bank reconciliation"] --> Transaction["FinancialTransaction"] --> PurchaseEvent
   Manual["ManualEntry"] --> BankEvent
   Manual --> PurchaseEvent
   PurchaseEvent --> Spending["Purchase, Expense and allocations"]
+  PurchaseEvent -->|Unresolved choice| Needs["Needs you"]
+  Needs -->|Member decision| PurchaseEvent
   Upload["Apple photo upload"] --> Images["Image and ImageSighting"] --> PhotoRun["photo_inventory Run"]
   PhotoRun --> Review["Photo review writer"] --> Stock["Product and Inventory"]
 ```

@@ -173,39 +173,9 @@ beside the code they exercise. See [how the layers fit together](docs/adr/0019-d
 | [packages/wasm](packages/wasm)                   | WASM loaders and generated binaries                        |
 | [tools](tools)                                   | Repository commands, build helpers and lint rules          |
 
-Every client and background job calls the same contracts, and every entity write goes through the entity kernel:
+The [Cubby system map](docs/guide/cloudflare-platform.md#cubby-system-map) shows how Chrome Capture, the apps, MCP agents and background jobs reach Cubby operations, hosted Pi, AI Gateway and storage.
 
-```mermaid
-flowchart LR
-  Agents(["Claude / Codex<br/>sessions"]) --> MCP["/api/mcp"]
-  Web(["Web app"]) --> SSR["Pages +<br/>server functions"]
-  Apple(["iOS / macOS app,<br/>cubby CLI"]) --> HTTP["/api/operations/{operationId}<br/>+ /api/uploads"]
-  Chrome(["Cubby Capture<br/>Chrome MV3 + WASM"]) --> Capture["/api/capture/*<br/>(order, product, clip)"]
-  Cal(["Calendar &amp; Reminders"]) --> Feeds["CalDAV, VTODO +<br/>webcal feeds"]
-  Gmail(["Gmail"]) -- "discovery" --> BG["Cron +<br/>queues"]
-
-  MCP & SSR & HTTP & Capture & Feeds & BG --> Ops["Contracts +<br/>operations"]
-  BG -- "Mail import Runs" --> Pi["Pi: Mail import +<br/>photo Runs"]
-  Pi --> Loader["Dynamic Workers<br/>env.LOADER"]
-  Pi -. "same public MCP tools" .-> MCP
-
-  Ops --> Kernel["Entity kernel"] --> Repo["Repositories"] --> PG[("PostgreSQL<br/>Neon / Hyperdrive")]
-  Ops --> DOs["Durable Objects: images, USDA,<br/>AI funding and cache, calendar feeds"] --> R2[("R2 MEDIA_BUCKET<br/>+ Vectorize")]
-  R2 -. "Event Notifications" .-> BG
-  Ops --> CF["Cloudflare bindings:<br/>env.IMAGES, env.BROWSER,<br/>env.DOCS_SEARCH, env.TELEMETRY"]
-  Pi & Ops --> Models(["Models: Claude and OpenAI credit,<br/>ChatGPT plan, AI Gateway, Workers AI"])
-
-  classDef client fill:#eef6ff,stroke:#5b8def
-  classDef entry fill:#f4f0ff,stroke:#8a6bd9
-  classDef store fill:#f2fbf2,stroke:#4a9a4a
-  classDef platform fill:#fff7ed,stroke:#c2410c
-  class Agents,Web,Apple,Chrome,Cal,Gmail,Models client
-  class MCP,SSR,HTTP,Capture,Feeds,BG entry
-  class PG,R2 store
-  class Loader,CF platform
-```
-
-See [Chrome, Pi and AI Gateway](docs/guide/cloudflare-platform.md#how-chrome-pi-and-ai-gateway-work-together), [evidence intake](docs/guide/import-journey.md#evidence-intake), [Needs you questions](docs/guide/work-queue.md#needs-you-questions-needsyouquestion), [CronGate and background jobs](docs/guide/work-queue.md#crongate-direct-domain-reconciliation-and-background-jobs), [Work queue routing](docs/guide/work-queue.md#choose-the-executor), [Connect Calendar](docs/guide/caldav.md), and [Burn-down workflow](docs/guide/burn-down.md).
+See [evidence intake](docs/guide/import-journey.md#evidence-intake), [Needs you questions](docs/guide/work-queue.md#needs-you-questions-needsyouquestion), [CronGate and background jobs](docs/guide/work-queue.md#crongate-direct-domain-reconciliation-and-background-jobs), [Work queue routing](docs/guide/work-queue.md#choose-the-executor), [Connect Calendar](docs/guide/caldav.md), and [Burn-down workflow](docs/guide/burn-down.md).
 
 ```sh
 pnpm install     # install dependencies and Git hooks

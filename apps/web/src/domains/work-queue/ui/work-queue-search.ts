@@ -1,7 +1,7 @@
 import { z } from "zod";
 
-/** Pipelines views: the pulse and schedule, and open background queue. */
-const pipelinesViewSchema = z.enum(["overview", "queue"]);
+/** Pipelines views: the pulse and schedule, open background queue and system map. */
+const pipelinesViewSchema = z.enum(["overview", "queue", "map"]);
 export type PipelinesView = z.infer<typeof pipelinesViewSchema>;
 
 /** `/system/pipelines` URL state. */

@@ -29,7 +29,7 @@ request grants no permissions.
 | Needs you (`/work`)                      | Strict 3-item member questions (`NeedsYouQuestion`) answered in place with `AuditLog` undo.       |
 | Handled (`/work/handled`)                | Receipts by day with domain and record filters; Cubby's changes via `AuditLog`.                   |
 | Rules (`/work/standing-rules`)           | Standing account identities, Vendor aliases and mail purchasers.                                  |
-| System → Pipelines (`/system/pipelines`) | CronGate status, scheduled and recurring jobs, stuck work; `pane=overview` and `pane=background`. |
+| System → Pipelines (`/system/pipelines`) | Schedules, stuck work and activity by component. Use `view=overview`, `view=queue` or `view=map`. |
 | System → Runs (`/system/runs`)           | Retained Runs; a Run's record stays at `/runs/$shortcode`.                                        |
 | Settings → Maintenance                   | Upkeep and one-off repairs.                                                                       |
 
@@ -201,16 +201,11 @@ writer. Reuse Run references and preserve explicit stops and completed receipts.
 
 ## CronGate, direct domain reconciliation, and background jobs
 
-```mermaid
-flowchart TD
-  Cron["Hourly cron"] --> CronGate["CronGateDO (quiet hours 23:00–07:00 PT + gates + 4-slot leases)"]
-  CronGate --> Queue["BACKGROUND_QUEUE v4 jobs"]
-  Queue --> RunStep["run_step (Mail/Shop/Photo/Sweep/Maintenance)"]
-  Queue --> DirectJobs["derived / embedding / field_fill / record_analysis / cover_lookup"]
-  RunStep --> Pi["Hosted Pi (Postgres dispatchEventId fence)"] --> Ops["Direct transactional domain modules"] --> Audit["AuditLog + Decision + NeedsYouQuestion"]
-  Device["Apple device"] --> ImageClaim["Claim ImageProcessingJob"] --> ImageResult["Publish image result"]
-  Member["Member MCP (optional non-execution Member session Run)"] --> Chrome["Research in Chrome"] --> Ops
-```
+The [system map](cloudflare-platform.md#cubby-system-map) shows how CronGate
+dispatches work after checking quiet hours, provider limits and available slots.
+The queue sends Run steps to hosted Pi and direct jobs such as embedding and
+cover lookup to domain operations. Apple devices claim image processing jobs
+and publish results separately.
 
 Work diagnostics groups stuck work by producer and failure cause. Gate
 diagnostics show current PostgreSQL waiters and the holder's transaction age,
