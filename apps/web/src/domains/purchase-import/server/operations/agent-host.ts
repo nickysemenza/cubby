@@ -34,9 +34,11 @@ import {
   isMaintenanceMode,
   maintenanceResponse,
 } from "~/server/http/maintenance";
-import { memoryCheckpoint } from "~/server/observability/isolate-activity";
+import {
+  memoryCheckpoint,
+  withWorkerInvocation,
+} from "~/server/observability/isolate-activity";
 import { createLogger } from "~/server/observability/log";
-import { withInvocationTrace } from "~/server/observability/tracing";
 import { workerSentryOptions } from "~/server/observability/worker-sentry";
 import { testDurationOverrideMs } from "~/server/testing/test-duration-override";
 
@@ -793,7 +795,7 @@ class PurchaseImportRunAgentHost
     assertNotInMaintenance(this.env);
     // Checked and set with no await between, so concurrent RPCs cannot both pass.
     if (this.activeWork) return { state: "busy" };
-    const page = withInvocationTrace(
+    const page = withWorkerInvocation(
       "purchase-agent.work",
       async () => {
         memoryCheckpoint("agent.page.start");
@@ -999,7 +1001,7 @@ class PurchaseImportRunAgentHost
   ): ReturnType<PurchaseImportRunAgentRpc["dispatch"]> {
     if (this.ctx.id.name?.startsWith("agent-work:")) return { accepted: false };
     assertNotInMaintenance(this.env);
-    return withInvocationTrace(
+    return withWorkerInvocation(
       "purchase-agent.dispatch",
       () =>
         this.runUnderClaim(

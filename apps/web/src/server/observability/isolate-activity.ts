@@ -1,4 +1,5 @@
 import { createLogger, withLogContext } from "./log";
+import { wasmMemorySnapshot, withInvocationTrace } from "./tracing";
 
 const log = createLogger("isolate");
 let isolateId: string | undefined;
@@ -6,14 +7,6 @@ let sequence = 0;
 const active = { http: 0, queue: 0, agent: 0, other: 0 };
 let turns = 0;
 let requestBytes = 0;
-let wasmSnapshot: (() => Record<string, number>) | undefined;
-
-export function setWasmMemorySnapshotProvider(
-  provider: () => Record<string, number>,
-) {
-  wasmSnapshot = provider;
-}
-
 // Counts only instrumented handlers in this isolate. The platform reports V8
 // memory separately. Wire sizes and WASM linear memory are not a heap estimate.
 export function isolateActivity() {
@@ -28,12 +21,20 @@ export function isolateActivity() {
 }
 
 export function memorySnapshot() {
-  try {
-    return { ...isolateActivity(), ...wasmSnapshot?.() };
-  } catch {
-    return { ...isolateActivity(), wasmSampleFailed: true };
-  }
+  return { ...isolateActivity(), ...wasmMemorySnapshot() };
 }
+
+export const withWorkerInvocation: typeof withInvocationTrace = (
+  name,
+  fn,
+  attributes,
+) =>
+  withIsolateActivity(
+    name,
+    () =>
+      withInvocationTrace(name, fn, { ...attributes, ...isolateActivity() }),
+    attributes?.["cubby.run.id"],
+  );
 
 export async function withIsolateActivity<T>(
   name: string,

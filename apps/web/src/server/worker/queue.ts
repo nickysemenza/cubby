@@ -12,9 +12,11 @@ import {
   reportsWhenExhausted,
   unreportedReason,
 } from "~/server/errors/unreported-error";
-import { memoryCheckpoint } from "~/server/observability/isolate-activity";
+import {
+  memoryCheckpoint,
+  withWorkerInvocation,
+} from "~/server/observability/isolate-activity";
 import { createLogger, withLogContext } from "~/server/observability/log";
-import { withInvocationTrace } from "~/server/observability/tracing";
 import { QUEUE_NAMES } from "~/server/worker-identity";
 import {
   parseBackgroundJobMessage,
@@ -313,7 +315,7 @@ async function runQueueInvocation(
     },
     () =>
       withCfEnv(env, () =>
-        withInvocationTrace(
+        withWorkerInvocation(
           "cf.queue",
           async () => {
             if (batch.queue === QUEUE_NAMES.background)

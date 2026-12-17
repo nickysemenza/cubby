@@ -6,7 +6,8 @@ import { householdLocalDate, quietHoursEnd } from "~/lib/household-date";
 import { httpRouteTemplate } from "~/lib/http-route-template";
 import { runWithExecutionCtx, withCfEnv } from "~/server/cf-env";
 import { SqlDurableObject } from "~/server/durable-sql-object";
-import { withInvocationTrace, withTrace } from "~/server/observability/tracing";
+import { withWorkerInvocation } from "~/server/observability/isolate-activity";
+import { withTrace } from "~/server/observability/tracing";
 
 import type {
   CalDavBackend,
@@ -255,7 +256,7 @@ export class CalendarFeedDurableObject
     });
   }
   async alarm() {
-    return withInvocationTrace(
+    return withWorkerInvocation(
       "calendar.alarm",
       async () => {
         const { store } = await this.getRuntime();

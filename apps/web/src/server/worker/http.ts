@@ -38,7 +38,10 @@ import {
 } from "~/server/http/maintenance";
 import { withRequestMemo } from "~/server/http/request-memo";
 import { classifyHttpWorkload } from "~/server/http/workload";
-import { memoryCheckpoint } from "~/server/observability/isolate-activity";
+import {
+  memoryCheckpoint,
+  withWorkerInvocation,
+} from "~/server/observability/isolate-activity";
 import {
   createLogger,
   originalLoggedError,
@@ -47,7 +50,6 @@ import {
 import {
   type AppSpan,
   getRequestId,
-  withInvocationTrace,
   withManualTrace,
   withTrace,
 } from "~/server/observability/tracing";
@@ -415,7 +417,7 @@ export async function handleHttpRequest(
         runWithExecutionCtx(
           ctx,
           () =>
-            withInvocationTrace(
+            withWorkerInvocation(
               "cf.app.entry",
               (entrySpan) =>
                 withDatabaseRequestMetrics(

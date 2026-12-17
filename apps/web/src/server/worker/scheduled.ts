@@ -6,8 +6,8 @@ import { isMaintenanceMode } from "~/server/http/maintenance";
 import { retryDoCall } from "~/server/lib/do-retry";
 import type { CronGateTickResult } from "~/server/machinery/cron-gate/rpc";
 import { liveScheduledJobDescriptor } from "~/server/machinery/schedule-descriptors";
+import { withWorkerInvocation } from "~/server/observability/isolate-activity";
 import { createLogger, withLogContext } from "~/server/observability/log";
-import { withInvocationTrace } from "~/server/observability/tracing";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
 import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
 
@@ -54,7 +54,7 @@ async function runScheduledInvocation(
     },
     () =>
       withCfEnv(env, () =>
-        withInvocationTrace(
+        withWorkerInvocation(
           "cf.scheduled",
           async () => {
             if (isMaintenanceMode(env)) {

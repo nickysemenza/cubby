@@ -18,12 +18,23 @@ import {
   wrapCfSpan,
 } from "~/server/observability/span";
 
-import {
-  isolateActivity,
-  memorySnapshot,
-  withIsolateActivity,
-} from "./isolate-activity";
-export { setWasmMemorySnapshotProvider } from "./isolate-activity";
+type WasmMemorySnapshotProvider = () => Record<string, number>;
+let wasmMemorySnapshotProvider: WasmMemorySnapshotProvider | undefined;
+
+/** Register the server WASM memory telemetry collector for invocation spans. */
+export function setWasmMemorySnapshotProvider(
+  provider: WasmMemorySnapshotProvider,
+): void {
+  wasmMemorySnapshotProvider = provider;
+}
+
+export function wasmMemorySnapshot() {
+  try {
+    return wasmMemorySnapshotProvider?.() ?? {};
+  } catch {
+    return { wasmSampleFailed: true };
+  }
+}
 
 declare const __CF_WORKERS__: boolean | undefined;
 const isCloudflareWorkerBuild = (
@@ -285,36 +296,31 @@ export const withInvocationTrace = async <T>(
   fn: (span: AppSpan) => Promise<T>,
   attributes?: Record<string, SpanAttr>,
 ): Promise<T> => {
-  return withIsolateActivity(
-    name,
-    () =>
-      traceContext.run([name], () =>
-        withWasmMetrics(
-          (metrics) => {
-            withSynchronousManualTrace("wasm.request", (span, end) => {
-              span.setAttributes({
-                "wasm.call.count": metrics.calls,
-                "wasm.call.failure_count": metrics.failures,
-                "wasm.duration_sum_ms": Math.round(metrics.durationMs),
-                "wasm.methods": [...metrics.methods]
-                  .map(([method, count]) => `${method}:${count}`)
-                  .join(" "),
-                ...memorySnapshot(),
-              });
-              end();
-            });
-          },
-          async () => {
-            if (IS_CF)
-              return enterInvocationSpan(await getCfTracing(), name, fn, {
-                attributes: { ...attributes, ...isolateActivity() },
-                onError: recordSpanErrorDetails,
-              });
-            return fn(NOOP_TRACE_SPAN);
-          },
-        ),
-      ),
-    attributes?.["cubby.run.id"],
+  return traceContext.run([name], () =>
+    withWasmMetrics(
+      (metrics) => {
+        withSynchronousManualTrace("wasm.request", (span, end) => {
+          span.setAttributes({
+            "wasm.call.count": metrics.calls,
+            "wasm.call.failure_count": metrics.failures,
+            "wasm.duration_sum_ms": Math.round(metrics.durationMs),
+            "wasm.methods": [...metrics.methods]
+              .map(([method, count]) => `${method}:${count}`)
+              .join(" "),
+            ...wasmMemorySnapshot(),
+          });
+          end();
+        });
+      },
+      async () => {
+        if (IS_CF)
+          return enterInvocationSpan(await getCfTracing(), name, fn, {
+            attributes,
+            onError: recordSpanErrorDetails,
+          });
+        return fn(NOOP_TRACE_SPAN);
+      },
+    ),
   );
 };
 

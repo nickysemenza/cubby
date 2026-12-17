@@ -5,9 +5,9 @@ import {
   withIsolateActivity,
   withModelActivity,
   memorySnapshot,
-  setWasmMemorySnapshotProvider,
 } from "./isolate-activity";
 import { getLogContext } from "./log";
+import { setWasmMemorySnapshotProvider } from "./tracing";
 
 it("separates concurrent invocation logs and releases bytes even after a failed turn", async () => {
   const before = isolateActivity();
