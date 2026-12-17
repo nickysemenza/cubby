@@ -11,7 +11,7 @@ import {
   memberPiMessage,
 } from "@cubby/schemas/member-pi";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
@@ -99,7 +99,11 @@ export async function readLeasedRecords(
     .select({ result: runOperation.result })
     .from(runOperation)
     .where(
-      and(eq(runOperation.runId, runId), eq(runOperation.kind, ASSIGNMENT)),
+      and(
+        eq(runOperation.runId, runId),
+        eq(runOperation.kind, ASSIGNMENT),
+        eq(runOperation.state, "started"),
+      ),
     );
   return rows.flatMap(
     (row) => leaseResult.safeParse(row.result).data?.record ?? [],
@@ -158,7 +162,7 @@ export function withPiEditLock<T>(
   db: Database,
   runId: RunId,
   edit: { entity: string; id: string } | null,
-  work: (tx: Database) => Promise<T>,
+  work: (tx: Database, revision?: string) => Promise<T>,
 ) {
   return withTransactionDatabase(db, async (tx) => {
     const [active] = await getDb(tx)
@@ -180,11 +184,15 @@ export function withPiEditLock<T>(
       ).get(edit.entity);
       if (!table) throw notAvailable();
       const [row] = await getDb(tx)
-        .select({ id: table.id })
+        .select({
+          id: table.id,
+          revision: sql<string>`${table.updatedAt}::text`,
+        })
         .from(table)
         .where(eq(table.shortcode, edit.id))
         .for("update");
       if (!row) throw notAvailable();
+      return work(tx, row.id + "/" + row.revision);
     }
     return work(tx);
   });
@@ -245,6 +253,14 @@ function namedRecords(input: unknown): string[] {
   return [...found];
 }
 
+// Keep record revisions server-side. The proposed values and the version
+// they would replace must still agree when the member approves the call.
+export function piChangeFingerprint(call: MemberPiCall, revision?: string) {
+  return sha256Hex(
+    canonicalJson(jsonSnapshot.parse(revision ? { call, revision } : call)),
+  );
+}
+
 export async function insertPiChange(
   db: Database,
   runId: RunId,
@@ -254,6 +270,7 @@ export async function insertPiChange(
     summary: string;
     tainted: boolean;
     status: "pending" | "applied";
+    edit?: { entity: string; id: string } | null;
     undo: MemberPiUndo | null;
   },
 ): Promise<MemberPiChange> {
@@ -272,17 +289,47 @@ export async function insertPiChange(
     createdAt: new Date().toISOString(),
     decidedAt: input.status === "applied" ? new Date().toISOString() : null,
   });
-  await insertOperation(getDb(db), {
-    runId,
-    operationId: changeKey(id),
-    kind: CHANGE,
-    inputFingerprint: await sha256Hex(
-      canonicalJson(jsonSnapshot.parse(input.call)),
-    ),
-    state: stateOf(change.status),
-    result: change,
-  });
-  return change;
+  const save = async (tx: Database, revision?: string) => {
+    const fingerprint = await piChangeFingerprint(change.call, revision);
+    const q = getDb(tx);
+    if (input.status === "pending") {
+      // A repeated proposal shares the outstanding decision, never an earlier
+      // approval. Changed risk or provenance must still be shown to the member.
+      const rows = await q
+        .select({ result: runOperation.result })
+        .from(runOperation)
+        .where(
+          and(
+            eq(runOperation.runId, runId),
+            eq(runOperation.kind, CHANGE),
+            eq(runOperation.state, "started"),
+            eq(runOperation.inputFingerprint, fingerprint),
+          ),
+        )
+        .for("update");
+      for (const row of rows) {
+        const previous = memberPiChange.safeParse(row.result).data;
+        if (
+          previous?.status === "pending" &&
+          previous.provenance === change.provenance &&
+          previous.classification.reason === change.classification.reason
+        )
+          return previous;
+      }
+    }
+    await insertOperation(q, {
+      runId,
+      operationId: changeKey(id),
+      kind: CHANGE,
+      inputFingerprint: fingerprint,
+      state: stateOf(change.status),
+      result: change,
+    });
+    return change;
+  };
+  return input.status === "pending"
+    ? withPiEditLock(db, runId, input.edit ?? null, save)
+    : save(db);
 }
 
 export async function readPiChanges(
@@ -308,7 +355,10 @@ export async function transitionPiChange(
   runId: RunId,
   id: string,
   from: readonly MemberPiChangeStatus[],
-  patch: (change: MemberPiChange) => {
+  patch: (
+    change: MemberPiChange,
+    fingerprint: string,
+  ) => {
     status: MemberPiChangeStatus;
     error?: string | null;
     undo?: MemberPiUndo | null;
@@ -318,7 +368,10 @@ export async function transitionPiChange(
   return withTransactionDatabase(db, async (tx) => {
     const q = getDb(tx);
     const [row] = await q
-      .select({ result: runOperation.result })
+      .select({
+        result: runOperation.result,
+        fingerprint: runOperation.inputFingerprint,
+      })
       .from(runOperation)
       .where(
         and(
@@ -329,7 +382,7 @@ export async function transitionPiChange(
       )
       .for("update");
     const current = memberPiChange.safeParse(row?.result).data;
-    if (!current)
+    if (!current || !row)
       throw createAppError(
         "MACHINERY_DECISION_NOT_OFFERED",
         "This change is not part of the session.",
@@ -339,7 +392,7 @@ export async function transitionPiChange(
         "MACHINERY_DECISION_NOT_OFFERED",
         `This change is already ${current.status}. Refresh the session.`,
       );
-    const next = patch(current);
+    const next = patch(current, row.fingerprint);
     const change = memberPiChange.parse({
       ...current,
       status: next.status,

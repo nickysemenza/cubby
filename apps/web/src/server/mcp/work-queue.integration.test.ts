@@ -56,7 +56,10 @@ describe("Work causes MCP", () => {
         cursor?: string;
         pageSize?: number;
       },
-      actor = buildActorContext(ctx.actor.userId, "mcp"),
+      actor = buildActorContext(ctx.actor.userId, "mcp", {
+        oauthClientId: "synthetic-client",
+        agentId: "member-session:synthetic-client",
+      }),
     ) =>
       callMcpTool(
         createMcpServer(),
@@ -117,6 +120,20 @@ describe("Work causes MCP", () => {
       agentId: "member-pi:synthetic-work-session",
     });
     expect((await read(filter, agent)).isError).toBe(true);
+    const runId = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "mail_import",
+      trigger: "manual",
+    });
+    for (const attribution of [
+      { agentId: "member-session:other-client" },
+      { agentId: "member-session:synthetic-client", runId },
+    ]) {
+      const blocked = buildActorContext(ctx.actor.userId, "mcp", {
+        oauthClientId: "synthetic-client",
+        ...attribution,
+      });
+      expect((await read(filter, blocked)).isError).toBe(true);
+    }
   });
 });
 

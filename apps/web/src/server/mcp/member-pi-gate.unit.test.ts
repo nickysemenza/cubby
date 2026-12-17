@@ -95,6 +95,7 @@ function fakeBinding(overrides: Partial<MemberPiBinding> = {}) {
   const binding: MemberPiBinding = {
     run: "RUN-2ABC",
     leased: new Set(["TSK-2ABC"]),
+    stillLeased: async () => true,
     tainted: vi.fn(async () => false),
     stage: vi.fn(async ({ name }) => {
       events.push(`stage:${name}`);
