@@ -147,7 +147,7 @@ describe("set-based entity updates", () => {
     ).not.toMatchObject({ notes: "Synthetic declined" });
   });
 
-  it("attributes a failing bulk record after the set write refuses", async () => {
+  it("names the failing bulk record when the set write refuses", async () => {
     const ids = await transactions(2);
     const missing = "FTX-ZZZZ";
     await expect(
@@ -156,7 +156,7 @@ describe("set-based entity updates", () => {
         ids: [ids[0]!, missing, ids[1]!],
         data: { notes: "Synthetic bulk note" },
       }),
-    ).rejects.toThrow(new RegExp(`at row ${missing}; 3 selected rows`));
+    ).rejects.toThrow(new RegExp(`3 selected rows.*${missing}`));
     for (const id of ids)
       expect(
         (
