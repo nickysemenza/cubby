@@ -18,7 +18,10 @@ import {
   discoveryEmailAuditPage,
 } from "@cubby/schemas/mailbox-research";
 import { runTargetDeviceWorkState } from "@cubby/schemas/photo-import-run";
-import { purchaseRepairContextMcpResult } from "@cubby/schemas/purchase-agent-services";
+import {
+  purchaseRepairContextMcpResult,
+  repairEvidenceCursor,
+} from "@cubby/schemas/purchase-agent-services";
 import {
   proposedImportFix,
   runFindingEntity,
@@ -320,11 +323,12 @@ export const runContract = defineContract(
     }),
     repairContext: query({
       description:
-        "Read saved evidence for a private Chrome repair Run you own. Members supply its Run shortcode. A delegated repair Run omits the Run shortcode. For Vendor Accounts pass each nextAfterPurchase as afterPurchase until null.",
+        "Read saved evidence for a private Chrome repair Run you own. Members supply its Run shortcode. A delegated repair Run omits the Run shortcode. For Vendor Accounts pass each nextAfterPurchase as afterPurchase until null. If nextEvidence is present, arrays are partial. Repeat the same page with evidenceCursor set to nextEvidence until absent. Combine by shortcode and append shipment events before advancing afterPurchase.",
       readPolicy: "strong",
       input: z.strictObject({
         runId: runShortcode.optional(),
         afterPurchase: purchaseShortcode.optional(),
+        evidenceCursor: repairEvidenceCursor.optional(),
       }),
       output: purchaseRepairContextMcpResult,
     }),

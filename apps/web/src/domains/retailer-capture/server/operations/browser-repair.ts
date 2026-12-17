@@ -1325,12 +1325,11 @@ async function loadVendorAccountContextPurchases(
   const focused = focusPurchaseShortcodes?.length
     ? inArray(purchase.shortcode, focusPurchaseShortcodes)
     : sql`false::boolean`;
-  // Dates can tie or be missing. The public shortcode breaks ties and
-  // must still resolve in this member's account before we follow it.
-  const date = sql`coalesce(${purchase.date}::date,'-infinity'::date)`;
+  // A member may correct a purchase date between reads. Seek by immutable
+  // creation time and shortcode, preserving database timestamp precision.
   const [anchor] = afterPurchase
     ? await q
-        .select({ date: purchase.date })
+        .select({ created: sql<string>`${purchase.createdAt}::text` })
         .from(purchase)
         .where(and(scope, eq(purchase.shortcode, afterPurchase)))
         .limit(1)
@@ -1342,14 +1341,14 @@ async function loadVendorAccountContextPurchases(
     );
   const after =
     anchor && afterPurchase
-      ? sql`(${focused},${date},${purchase.shortcode}) <
-     (${focusPurchaseShortcodes?.includes(afterPurchase) ?? false}::boolean,coalesce(${anchor.date}::date,'-infinity'::date),${afterPurchase})`
+      ? sql`(${focused},${purchase.createdAt},${purchase.shortcode}) <
+     (${focusPurchaseShortcodes?.includes(afterPurchase) ?? false}::boolean,${anchor.created},${afterPurchase})`
       : undefined;
   const rows = await q
     .select(cols)
     .from(purchase)
     .where(and(scope, after))
-    .orderBy(desc(focused), desc(date), desc(purchase.shortcode))
+    .orderBy(desc(focused), desc(purchase.createdAt), desc(purchase.shortcode))
     .limit(ACCOUNT_CONTEXT_PAGE_SIZE + 1);
   return {
     rows: rows.slice(0, ACCOUNT_CONTEXT_PAGE_SIZE),

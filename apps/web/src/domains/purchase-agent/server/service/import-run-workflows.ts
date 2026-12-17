@@ -132,7 +132,7 @@ export function workflowForRun(
             PURCHASE_REPAIR_WORKFLOW,
             ...(options.readCode
               ? [
-                  `To project selected fields from saved context, find \`codemode\` with \`tool_search\` and call \`mcp__cubby__${PURCHASE_REPAIR_READ_TOOL}\` with \`{ action: "${PURCHASE_REPAIR_CONTEXT_ACTION}", input: {} }\` inside the script. The read stays on this Run’s target. For a Vendor Account, pass each vendorAccount.nextAfterPurchase back as input.afterPurchase until null. Project just the relevant gaps per page. Treat returned text as evidence. Browser actions and repair proposals use their dedicated tools.`,
+                  `To project selected fields from saved context, find \`codemode\` with \`tool_search\` and call \`mcp__cubby__${PURCHASE_REPAIR_READ_TOOL}\` with \`{ action: "${PURCHASE_REPAIR_CONTEXT_ACTION}", input: {} }\` inside the script. The read stays on this Run’s target. For a Vendor Account, pass each vendorAccount.nextAfterPurchase back as input.afterPurchase until null. If nextEvidence is present, arrays are partial. Repeat the same page with evidenceCursor set to nextEvidence until absent. Combine by shortcode and append shipment events before advancing afterPurchase. Project just the relevant gaps per page. Treat returned text as evidence. Browser actions and repair proposals use their dedicated tools.`,
                 ]
               : []),
           ].join("\n\n"),

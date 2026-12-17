@@ -51,6 +51,7 @@ import {
   entityExternalId,
   externalSource,
   product,
+  purchase,
   run,
   runOperation,
   vendorAccount,
@@ -623,25 +624,31 @@ describe("non-agent host service authority", () => {
     ).vendorAccount;
     expect(first.purchases).toHaveLength(25);
     expect(first.nextAfterPurchase).toBe(first.purchases.at(-1)?.shortcode);
+    // Correcting a statement date cannot move the cursor past other orders.
+    await getDb(ctx.db)
+      .update(purchase)
+      .set({ date: "2024-01-01" })
+      .where(eq(purchase.shortcode, first.nextAfterPurchase!));
     const last = accountPage.parse(
       (await page(first.nextAfterPurchase!)).structuredContent,
     ).vendorAccount;
     expect(last.nextAfterPurchase).toBeNull();
     expect(last.purchases).toHaveLength(2);
-    expect(last.purchases.flatMap((row) => row.products)).toEqual([
+    const traversed = [...first.purchases, ...last.purchases];
+    expect(traversed.flatMap((row) => row.products)).toEqual([
       {
         shortcode: linked.shortcode,
         explicitLink: true,
         gaps: expect.arrayContaining(["product_brand"]),
       },
     ]);
-    expect(last.purchases.flatMap((p) => p.emails)).toEqual([
+    expect(traversed.flatMap((p) => p.emails)).toEqual([
       { subject: "visible" },
     ]);
-    expect(last.purchases.flatMap((p) => p.shopOrders)).toEqual([
+    expect(traversed.flatMap((p) => p.shopOrders)).toEqual([
       { name: "visible" },
     ]);
-    expect(last.purchases.flatMap((p) => p.shipments)).toEqual([
+    expect(traversed.flatMap((p) => p.shipments)).toEqual([
       {
         trackingNumber: "TEST-TRACKING",
         events: expect.arrayContaining([
@@ -650,14 +657,14 @@ describe("non-agent host service authority", () => {
         ]),
       },
     ]);
-    expect(last.purchases.flatMap((row) => row.linkedTransactions)).toEqual([
+    expect(traversed.flatMap((row) => row.linkedTransactions)).toEqual([
       { merchant: "Visible receipt" },
     ]);
     expect(first.knownOrderIds).toHaveLength(25);
     expect(last.knownOrderIds).toHaveLength(2);
-    expect(
-      [...first.purchases, ...last.purchases].map((p) => p.shortcode).sort(),
-    ).toEqual(purchases.map((p) => p.shortcode).sort());
+    expect(traversed.map((p) => p.shortcode).sort()).toEqual(
+      purchases.map((p) => p.shortcode).sort(),
+    );
     expect(await page(foreign.shortcode)).toMatchObject({ isError: true });
     const instance = await resolveBrowserInstance(
       ctx.db,

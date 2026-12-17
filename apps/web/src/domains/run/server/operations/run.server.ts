@@ -69,6 +69,7 @@ import {
 
 import { retryRunStep } from "../service/step-run";
 import { startSweep, estimateSweep } from "../service/sweep";
+import { repairContextPage } from "./repair-context-page";
 
 /** Import runs belong to a household member's ledger party. */
 async function memberParty(context: AuthenticatedRequestContext) {
@@ -83,8 +84,9 @@ async function readPurchaseRepairRunContext(
   runId: RunId,
   generation?: string,
   afterPurchase?: string,
+  evidenceCursor?: Parameters<typeof repairContextPage>[1],
 ) {
-  return withTransactionDatabase(context.db, async (tx) => {
+  const result = await withTransactionDatabase(context.db, async (tx) => {
     const auth = await loadAgentMcpAuth(
       tx,
       runId,
@@ -106,6 +108,7 @@ async function readPurchaseRepairRunContext(
       );
     return loadPurchaseRepairContext(tx, runId, afterPurchase);
   });
+  return repairContextPage(result, evidenceCursor);
 }
 
 /** Store the public selection. The Run resolves it in bounded pages. */
@@ -257,6 +260,7 @@ export const runHandlers = implementOperationDomain(runContract, {
         actor.runId,
         actor.generation,
         input.afterPurchase,
+        input.evidenceCursor,
       );
     }
     if (!input.runId)
@@ -269,6 +273,7 @@ export const runHandlers = implementOperationDomain(runContract, {
       await resolveOrThrow(context.db, "run", input.runId),
       undefined,
       input.afterPurchase,
+      input.evidenceCursor,
     );
   },
   workSnapshot: async (context, input) => {

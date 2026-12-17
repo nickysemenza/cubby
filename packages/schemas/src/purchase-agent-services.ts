@@ -477,8 +477,13 @@ const purchaseRepairContextResult = z.object({
 
 const repairVendorAccount =
   purchaseRepairContextResult.shape.vendorAccount.unwrap();
+export const repairEvidenceCursor = z.object({
+  revision: z.string().regex(/^[a-f0-9]{64}$/u),
+  offset: z.int().positive(),
+});
 export const purchaseRepairContextMcpResult =
   purchaseRepairContextResult.extend({
+    nextEvidence: repairEvidenceCursor.optional(),
     purchase: repairPurchaseSnapshot.omit({ id: true }).nullable(),
     vendorAccount: repairVendorAccount
       .omit({ id: true })

@@ -1,0 +1,93 @@
+import { purchaseRepairContextMcpResult } from "@cubby/schemas/purchase-agent-services";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
+import type { z } from "zod";
+
+import { createAppError } from "~/server/errors/app-error";
+
+type Context = z.output<typeof purchaseRepairContextMcpResult>;
+type Cursor = Context["nextEvidence"];
+const encoder = new TextEncoder();
+const bytes = (value: unknown) =>
+  encoder.encode(JSON.stringify(value)).byteLength;
+const pageBytes = 192 * 1024;
+
+// Keep the order index and navigation stable. Only the evidence collections
+// advance. Split long timelines at event boundaries, repeating parcel identity.
+function sliceEvidence(context: Context, start: number, end: number) {
+  let index = 0;
+  function take<T>(rows: T[]) {
+    const base = index;
+    index += rows.length;
+    return rows.slice(Math.max(0, start - base), Math.max(0, end - base));
+  }
+  function order(
+    row: NonNullable<Context["vendorAccount"]>["purchases"][number],
+  ) {
+    const shipments = row.shipments.flatMap((parcel) => {
+      if (!parcel.events.length) return take([parcel]);
+      const events = take(parcel.events);
+      return events.length ? [{ ...parcel, events }] : [];
+    });
+    return {
+      ...row,
+      shipments,
+      expenses: take(row.expenses),
+      products: take(row.products),
+      linkedTransactions: take(row.linkedTransactions),
+      emails: take(row.emails),
+      shopOrders: take(row.shopOrders),
+    };
+  }
+  const account = context.vendorAccount;
+  const single = context.purchase;
+  const result = {
+    ...context,
+    vendorAccount: account && {
+      ...account,
+      purchases: account.purchases.map(order),
+      catalogCandidates: take(account.catalogCandidates),
+    },
+    purchase: single && {
+      ...order(single),
+      catalogCandidates: take(single.catalogCandidates),
+    },
+  };
+  return { result, count: index };
+}
+
+export async function repairContextPage(
+  raw: Context,
+  cursor?: Cursor,
+): Promise<Context> {
+  // Strip private IDs before measuring or hashing. Every continuation goes
+  // through the normal Run authorization and current ownership checks.
+  const context = purchaseRepairContextMcpResult.parse(raw);
+  const encoded = JSON.stringify(context);
+  if (!cursor && encoder.encode(encoded).byteLength <= pageBytes)
+    return context;
+  const revision = await sha256Hex(encoded);
+  const start = cursor?.offset ?? 0;
+  const { count } = sliceEvidence(context, 0, 0);
+  if (cursor && (cursor.revision !== revision || start >= count))
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "The evidence changed. Restart this purchase page.",
+    );
+  let low = start;
+  let high = count;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (bytes(sliceEvidence(context, start, mid).result) <= pageBytes)
+      low = mid;
+    else high = mid - 1;
+  }
+  if (low === start)
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "An individual record exceeds the evidence page limit.",
+    );
+  return {
+    ...sliceEvidence(context, start, low).result,
+    ...(low < count && { nextEvidence: { revision, offset: low } }),
+  };
+}
