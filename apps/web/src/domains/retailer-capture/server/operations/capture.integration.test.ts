@@ -7,7 +7,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { sourceOrderObservation } from "~/server/db/schema";
+import { auditLog, sourceOrderObservation } from "~/server/db/schema";
 
 import {
   listMemberGrants,
@@ -137,6 +137,21 @@ describe("Member-bound capture", () => {
     // own account at the store and files the order under it.
     const first = (await (await clip("SYN-0001")).json()) as BrowserClipOut;
     expect(first).toMatchObject({ entity: { kind: "purchase" } });
+    const history = await repositoryQueries(db)
+      .select({
+        source: auditLog.writeSource,
+        channel: auditLog.channel,
+        entity: auditLog.entityKind,
+        user: auditLog.userId,
+      })
+      .from(auditLog)
+      .where(eq(auditLog.writeSource, "chrome_capture"));
+    expect(history).toContainEqual({
+      source: "chrome_capture",
+      channel: "api",
+      entity: "vendorAccount",
+      user: actor.userId,
+    });
     const again = (await (await clip("SYN-0001")).json()) as BrowserClipOut;
     expect(again.entity?.shortcode).toBe(first.entity?.shortcode);
     expect(await observations("SYN-0001")).toEqual([{ party: party.id }]);

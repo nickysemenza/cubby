@@ -1,3 +1,4 @@
+import { auditLogListOut } from "@cubby/schemas/audit";
 import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
@@ -5,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditLog.gen";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
+import { AuditOrigin } from "./audit-log-entry";
+import { foldAuditEntries } from "./audit-log-fold";
 import {
   type AuditLogListOperations,
   type AuditLogSession,
@@ -48,6 +51,57 @@ function renderActivityLog() {
 }
 
 describe("AuditLogList", () => {
+  it("shows the workflow and separates nearby changes by source", () => {
+    const base = {
+      entryKey: "synthetic",
+      entityKind: "product",
+      entityId: "PRD-2CRC",
+      canonicalEntityId: null,
+      entityName: "Synthetic saw",
+      displayImage: null,
+      action: "update",
+      changes: { name: { to: "Saw" } },
+      references: {},
+      userId: "user-1",
+      channel: "api",
+      oauthClient: null,
+      device: null,
+      runId: null,
+      createdAt: new Date(),
+      user: null,
+    };
+    const { entries } = auditLogListOut.parse({
+      entries: [
+        null,
+        "chrome_capture",
+        "chrome_capture",
+        "pi_repair",
+        "approved_repair",
+        "repair_undo",
+      ].map((writeSource, index) => ({
+        ...base,
+        writeSource,
+        entryKey: String(index),
+      })),
+    });
+    expect(foldAuditEntries(entries).map((group) => group.length)).toEqual([
+      1, 2, 1, 1, 1,
+    ]);
+    render(
+      <>
+        {entries.map((entry) => (
+          <AuditOrigin key={entry.entryKey} entry={entry} />
+        ))}
+      </>,
+      { wrapper: harness.wrapper },
+    );
+    expect(screen.getAllByText("Chrome Capture")).toHaveLength(2);
+    expect(screen.getByText("Pi automatic repair")).toBeVisible();
+    expect(screen.getByText("Member-approved repair")).toBeVisible();
+    expect(screen.getByText("Repair undo")).toBeVisible();
+    expect(screen.getByText("api")).toBeVisible();
+  });
+
   it("distinguishes a failed activity load and offers retry", async () => {
     renderActivityLog();
 

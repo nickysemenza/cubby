@@ -52,6 +52,16 @@ struct AuditEntryFoldingTests {
         #expect(effects.first?.contains("GTIN: 09780306406158") == true)
     }
 
+    @Test func keepsCaptureAndRepairEditsSeparateFromOtherAPIWrites() throws {
+        let sources: [JSONValue] = [.null, "chrome_capture", "chrome_capture", "pi_repair", "repair_undo"]
+        let entries = try sources.enumerated().map { index, source in
+            var row = auditObject(String(index), minute: index, channel: "api")
+            row["writeSource"] = source
+            return try JSONValue.object(row).decoded(AuditLogEntryOut.self)
+        }
+        #expect(AuditEntryFolding.fold(entries).map { $0.entries.count } == [1, 2, 1, 1])
+    }
+
     @Test func entriesWithProvenanceDoNotFold() throws {
         var rawA = auditObject("a", minute: 0)
         rawA["provenance"] = [

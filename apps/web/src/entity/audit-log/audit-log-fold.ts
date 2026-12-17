@@ -11,6 +11,7 @@ export type FoldableAuditEntry = Pick<
   | "action"
   | "userId"
   | "channel"
+  | "writeSource"
   | "oauthClient"
   | "device"
   | "runId"
@@ -24,6 +25,7 @@ const FOLD_WINDOW_MS = 10 * 60_000;
 const sameWriter = (a: FoldableAuditEntry, b: FoldableAuditEntry) =>
   a.userId === b.userId &&
   a.channel === b.channel &&
+  (a.writeSource ?? null) === (b.writeSource ?? null) &&
   a.oauthClient?.id === b.oauthClient?.id &&
   a.device?.id === b.device?.id &&
   a.runId === b.runId;

@@ -6,7 +6,11 @@ import {
   type AuditLogListOut,
   type auditLogActionSchema,
 } from "@cubby/schemas/audit";
-import { auditChannelSchema, type AuditChannel } from "@cubby/schemas/context";
+import {
+  auditChannelSchema,
+  type AuditChannel,
+  type WriteSource,
+} from "@cubby/schemas/context";
 import { entityRefKey } from "@cubby/schemas/entity";
 import {
   entityManifest,
@@ -167,6 +171,7 @@ export async function getAuditLog(
     /** Mail and owned Run receipts follow the source record's member. */
     memberPartyId?: LedgerPartyId | null;
     channel?: AuditChannel | AuditChannel[];
+    writeSource?: WriteSource | WriteSource[];
     action?: AuditLogAction | AuditLogAction[];
     oauthClientId?: string;
     /** Device and Run uuids; the workflow resolves the public shortcodes. */
@@ -221,6 +226,8 @@ export async function getAuditLog(
 
   const channelCondition = eqAny(auditLog.channel, params.channel);
   if (channelCondition) conditions.push(channelCondition);
+  const sourceCondition = eqAny(auditLog.writeSource, params.writeSource);
+  if (sourceCondition) conditions.push(sourceCondition);
   const actionCondition = eqAny(auditLog.action, params.action);
   if (actionCondition) conditions.push(actionCondition);
   if (params.oauthClientId)

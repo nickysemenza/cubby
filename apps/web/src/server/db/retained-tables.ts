@@ -39,7 +39,11 @@ import {
 } from "@cubby/schemas/ai-analysis-fields";
 import type { AuditEntityKind, AuditFieldChange } from "@cubby/schemas/audit";
 import type { Amount } from "@cubby/schemas/codec";
-import { auditChannelSchema, type AuditChannel } from "@cubby/schemas/context";
+import {
+  auditChannelSchema,
+  type AuditChannel,
+  type WriteSource,
+} from "@cubby/schemas/context";
 import {
   type EntityAttachmentRole,
   entityAttachmentRoleValues,
@@ -692,6 +696,7 @@ export const auditLog = pgTable(
       .$type<UserId>()
       .references(() => user.id, { name: "AuditLog_userId_user_id_fk" }),
     channel: text("channel").notNull().$type<AuditChannel>().default("web"),
+    writeSource: text("writeSource").$type<WriteSource>(),
     // Deliberately not an FK: revoking an OAuth client deletes it, while the
     // audit trail must keep the caller identity.
     oauthClientId: text("oauthClientId"),

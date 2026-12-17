@@ -1,4 +1,5 @@
 import type { AuditJsonValue, AuditLogListOut } from "@cubby/schemas/audit";
+import { writeSourceLabels } from "@cubby/schemas/context";
 import { storedDateRangeSchema } from "@cubby/schemas/date-range";
 import type { Entity } from "@cubby/schemas/entity";
 import { identifierEffects } from "@cubby/schemas/external-id";
@@ -391,17 +392,19 @@ function ChangesList({
 }
 
 /**
- * How a write arrived: its OAuth client, else its device, else its channel.
+ * Show the workflow first. Fall back to the client, device or channel.
  * Plain web edits are the default route and read as null.
  */
 const auditVia = (entry: AuditLogEntry): string | null =>
-  entry.oauthClient
-    ? (entry.oauthClient.name ?? "OAuth client")
-    : entry.device
-      ? (entry.device.name ?? entry.device.id)
-      : entry.channel === "web"
-        ? null
-        : entry.channel;
+  entry.writeSource
+    ? writeSourceLabels[entry.writeSource]
+    : entry.oauthClient
+      ? (entry.oauthClient.name ?? "OAuth client")
+      : entry.device
+        ? (entry.device.name ?? entry.device.id)
+        : entry.channel === "web"
+          ? null
+          : entry.channel;
 
 const actorName = (entry: AuditLogEntry) =>
   !entry.user || entry.channel === "system"

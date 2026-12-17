@@ -49,6 +49,7 @@ public enum AuditEntryFolding {
             && (entry.provenance.valueIfPresent ?? nil) == nil
             && (previous.provenance.valueIfPresent ?? nil) == nil
             && entry.userId == previous.userId && entry.channel == previous.channel
+            && (entry.writeSource.valueIfPresent ?? nil) == (previous.writeSource.valueIfPresent ?? nil)
             && entry.oauthClient?.id == previous.oauthClient?.id
             && entry.device?.id == previous.device?.id && entry.runId == previous.runId
             && abs(previous.createdAt.timeIntervalSince(entry.createdAt)) <= window

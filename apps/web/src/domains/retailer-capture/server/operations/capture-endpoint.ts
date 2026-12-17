@@ -178,6 +178,7 @@ export type CaptureEndpointDeps = {
   quickAction?(
     grant: ActiveGrant,
     input: BrowserQuickActionInput,
+    request: Request,
   ): Promise<BrowserQuickActionOut>;
   statementDiff?(
     grant: ActiveGrant,
@@ -1040,11 +1041,11 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
   const quickAction = tokenPost(
     browserQuickActionInput,
     browserQuickActionOut,
-    (grant, input) => {
+    (grant, input, request) => {
       if (!deps.quickAction) {
         throw new ClipRefusal("not_found", "Quick action is unavailable.");
       }
-      return deps.quickAction(grant, input);
+      return deps.quickAction(grant, input, request);
     },
   );
 
