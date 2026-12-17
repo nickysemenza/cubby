@@ -74,7 +74,7 @@ pub enum WFoodAmountSource {
         derived_from: Option<WFoodDerivedFrom>,
     },
     Recipe {
-        batch: WNutritionTotals,
+        batch: Box<WNutritionTotals>,
         yield_basis: WFoodYieldBasis,
         #[serde(default)]
         #[cfg_attr(feature = "wasm", tsify(type = "WAmount | null"))]
@@ -373,7 +373,7 @@ pub fn calculate_food_amount_impl(input: WFoodAmountInput) -> Result<WFoodAmount
             scale,
         } => Ok(recipe_food(
             amount,
-            batch,
+            *batch,
             yield_basis,
             recipe_yield,
             recipe_yield_equivalents,

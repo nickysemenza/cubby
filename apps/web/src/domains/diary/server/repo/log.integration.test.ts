@@ -171,7 +171,7 @@ describe("logging in a meal slot", () => {
         .select()
         .from(mealFoodEntry)
         .where(eq(mealFoodEntry.id, existing.id));
-      expect(saved!.nutrients?.usda).toEqual(snapshot);
+      expect(saved!.nutrients).toEqual(existing.nutrients);
       expect(saved!.amountValue).toBe(existing.amountValue);
       const history = await readPersonFoodRows(ctx.db, {
         ledgerPartyId: first.id,
@@ -208,6 +208,28 @@ describe("logging in a meal slot", () => {
       expect(
         repeatedRows.people.flatMap((person) => person.foods)[0],
       ).toMatchObject({ sourceKind: "manual", usda: { food: { fdcId } } });
+      // A revision identifies an edit to this portion. Keep the evidence
+      // and ensure a newer USDA read cannot replace the explicit override.
+      await saveMealFood(
+        ctx.db,
+        {
+          id: existing.id,
+          expectedRevision: saved!.updatedAt.toISOString(),
+          isEstimate: false,
+          mealId,
+          ledgerPartyId: first.shortcode,
+          sourceKind: "manual",
+          name: "Same food corrected",
+          nutrients: { ...portion, kcal: 888 },
+        },
+        ctx.actor,
+      );
+      const [corrected] = await getDb(ctx.db)
+        .select()
+        .from(mealFoodEntry)
+        .where(eq(mealFoodEntry.id, existing.id));
+      expect(corrected!.nutrients?.usda).toEqual(snapshot);
+      expect(await calories()).toContain(888);
       await saveMealFood(
         ctx.db,
         {

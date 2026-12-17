@@ -506,15 +506,28 @@ async function writeFood(
     const next = optionalAmountFromColumns(baseValues);
     const sameAmount =
       previous?.value === next?.value && previous?.unit === next?.unit;
-    baseValues.nutrients = {
-      ...baseValues.nutrients,
-      usda: {
-        ...existing.nutrients.usda,
-        portionDescription: sameAmount
-          ? existing.nutrients.usda.portionDescription
-          : undefined,
-      },
-    };
+    if (input.expectedRevision !== undefined || input.fdcId !== undefined) {
+      baseValues.nutrients = {
+        ...baseValues.nutrients,
+        usda: {
+          ...existing.nutrients.usda,
+          portionDescription: sameAmount
+            ? existing.nutrients.usda.portionDescription
+            : undefined,
+        },
+      };
+    } else if (
+      sameAmount &&
+      TIER1_NUTRIENT_KEYS.every(
+        (key) =>
+          input.nutrients[key] == null ||
+          existing.nutrients?.[key] === input.nutrients[key],
+      )
+    ) {
+      // Older editors can rename a portion with a partial nutrient list.
+      // A changed value without a source or revision is a manual replacement.
+      baseValues.nutrients = { ...existing.nutrients, ...input.nutrients };
+    }
   }
   const kept =
     existing.sourceKind !== "manual" &&
