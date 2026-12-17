@@ -101,6 +101,15 @@ async function readLines(
     productId: row.productId,
     projectId: row.projectId,
     productQuantity: row.productQuantity,
+    unpaidFallback: (attributions[row.id] ?? []).every(
+      (item) =>
+        item.basis === "unknown" ||
+        item.basis === "derived_from_purchaser" ||
+        item.basis === "assumed_household",
+    ),
+    paymentDerived: (attributions[row.id] ?? []).some(
+      (item) => item.role === "funder" && item.basis === "derived_from_payment",
+    ),
     parties: JSON.stringify(
       (attributions[row.id] ?? [])
         .map((item) => [item.role, item.ledgerPartyId])
@@ -501,13 +510,9 @@ export async function planDuplicateSourceOrder(
     fromCode: string;
     toCode: string;
   }[] = [];
-  // On a price revision, the earlier source now disagrees with the final
-  // one. Record the reviewed destinations on both sides so reconciling the
-  // invoice also sees explicit choices for its previously inferred lines.
-  if (
-    review &&
-    paired.pairs.some(({ from, to }) => from.amountMinor !== to.amountMinor)
-  ) {
+  // Both originals must replay against the reviewed Expenses, even when
+  // the receipt adds an unpaired zero tax line or prints a different date.
+  if (review) {
     for (const capture of sources.filter(
       (row) => row.purchaseId === survivorId,
     )) {
@@ -519,7 +524,7 @@ export async function planDuplicateSourceOrder(
         );
         if (
           !current?.expenseId ||
-          !paired.pairs.some((pair) => pair.to.id === current.expenseId)
+          !survivorLines.some((line) => line.id === current.expenseId)
         )
           continue;
         decisions.push({
@@ -620,7 +625,10 @@ export async function verifyDuplicateSourceOrder(
   if (
     outcomes.some((row) => row.status === "failed" || row.status === "conflict")
   )
-    throw new Error("Duplicate source ownership did not reconcile");
+    throw createAppError(
+      "PURCHASE_SOURCE_CONVERGENCE_REFUSED",
+      "Duplicate source ownership did not reconcile. Review the accepted documents and their line assignments.",
+    );
   if (plan.review) {
     const [kept] = await q
       .select()
@@ -641,7 +649,11 @@ export async function verifyDuplicateSourceOrder(
     after.some(
       (row) =>
         !survivorLines.some(
-          (old) => old.id === row.id && old.amountMinor === row.amountMinor,
+          (old) =>
+            old.id === row.id &&
+            old.amountMinor === row.amountMinor &&
+            (!plan.review ||
+              old.effectiveAttribution === row.effectiveAttribution),
         ),
     )
   )

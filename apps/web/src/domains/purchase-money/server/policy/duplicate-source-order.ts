@@ -13,6 +13,8 @@ export type Line = {
   attribution: string;
   effectiveAttribution: string;
   parties: string;
+  unpaidFallback: boolean;
+  paymentDerived: boolean;
   /** Booking facts a retired line hands to its survivor when the survivor has none. */
   carried: Record<CarriedField, string | null>;
   economicRole: string;
@@ -42,7 +44,7 @@ function pairOne(
   line: Line,
   to: Line,
   survivor: readonly Line[],
-  reviewedPriceChange = false,
+  reviewedAttribution = false,
 ): Pair | { error: string } {
   const keeps = (from: unknown, into: unknown) =>
     from === null || from === into;
@@ -56,7 +58,7 @@ function pairOne(
     ],
     [
       "effective party attribution",
-      !reviewedPriceChange &&
+      !reviewedAttribution &&
         line.effectiveAttribution !== to.effectiveAttribution,
     ],
   ].find(([, differs]) => differs)?.[0];
@@ -214,12 +216,20 @@ export function pairReviewedLines(
       return {
         error: "Reviewed Expense pair changed or has a separate booking.",
       };
+    // An unpaid confirmation has no funding evidence. Only a fully paid
+    // invoice may replace those defaults. Never discard recorded shares.
+    const inheritsPayment =
+      paid &&
+      from.unpaidFallback &&
+      to.paymentDerived &&
+      from.attribution === "[]" &&
+      to.attribution === "[]";
     const changed = from.amountMinor !== to.amountMinor;
     if (
       changed &&
       (!paid ||
         from.parties === "[]" ||
-        from.parties !== to.parties ||
+        (!inheritsPayment && from.parties !== to.parties) ||
         from.attribution !== "[]" ||
         to.attribution !== "[]" ||
         from.amountMinor <= 0n ||
@@ -232,7 +242,7 @@ export function pairReviewedLines(
         error:
           "A changed price requires a paid final itemization with the same parties and products.",
       };
-    const pair = pairOne(from, to, survivor, changed);
+    const pair = pairOne(from, to, survivor, changed || inheritsPayment);
     if ("error" in pair) return pair;
     pairs.push(pair);
   }
