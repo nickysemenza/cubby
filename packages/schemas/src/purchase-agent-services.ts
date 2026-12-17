@@ -446,6 +446,7 @@ const purchaseRepairContextResult = z.object({
       savedOrderUrls: z.array(z.string()),
       knownOrderIds: z.array(z.string()),
       nextAfterPurchase: z.string().nullable().optional(),
+      remainingPurchases: z.int().nonnegative().optional(),
       focusOrderIds: z.array(z.string()).optional(),
       focusPurchaseShortcodes: z.array(z.string()).optional(),
       purchases: z.array(

@@ -323,7 +323,7 @@ export const runContract = defineContract(
     }),
     repairContext: query({
       description:
-        "Read saved evidence for a private Chrome repair Run you own. Members supply its Run shortcode. A delegated repair Run omits the Run shortcode. For Vendor Accounts pass each nextAfterPurchase as afterPurchase until null. If nextEvidence is present, arrays are partial. Repeat the same page with evidenceCursor set to nextEvidence until absent. Combine by shortcode and append shipment events before advancing afterPurchase.",
+        "Read saved evidence for a private Chrome repair Run you own. Members supply its Run shortcode. A delegated repair Run omits the Run shortcode. For Vendor Accounts pass each nextAfterPurchase as afterPurchase until null. remainingPurchases counts saved orders after this page within the authorized window. If nextEvidence is present, arrays are partial. Repeat the same page with evidenceCursor set to nextEvidence until absent. Combine by shortcode and append shipment events before advancing afterPurchase.",
       readPolicy: "strong",
       input: z.strictObject({
         runId: runShortcode.optional(),

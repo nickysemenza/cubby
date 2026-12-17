@@ -632,6 +632,7 @@ describe("non-agent host service authority", () => {
             ),
           }),
         ),
+        remainingPurchases: z.number(),
         nextAfterPurchase: z.string().nullable(),
         knownOrderIds: z.array(z.string()),
       }),
@@ -645,6 +646,7 @@ describe("non-agent host service authority", () => {
       (await page()).structuredContent,
     ).vendorAccount;
     expect(first.purchases).toHaveLength(25);
+    expect(first.remainingPurchases).toBe(2);
     expect(first.nextAfterPurchase).toBe(first.purchases.at(-1)?.shortcode);
     // Correcting a statement date cannot move the cursor past other orders.
     await getDb(ctx.db)
@@ -655,6 +657,7 @@ describe("non-agent host service authority", () => {
       (await page(first.nextAfterPurchase!)).structuredContent,
     ).vendorAccount;
     expect(last.nextAfterPurchase).toBeNull();
+    expect(last.remainingPurchases).toBe(0);
     expect(last.purchases).toHaveLength(2);
     const traversed = [...first.purchases, ...last.purchases];
     expect(traversed.flatMap((row) => row.products)).toEqual([
@@ -767,6 +770,7 @@ describe("non-agent host service authority", () => {
       },
       vendorAccount: {
         purchases: [{ shortcode: first.nextAfterPurchase }],
+        remainingPurchases: 0,
         nextAfterPurchase: null,
       },
     });

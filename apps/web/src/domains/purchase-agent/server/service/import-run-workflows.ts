@@ -40,6 +40,9 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
    (\`targetKind\`, \`purchase\` / \`vendorAccount\` / \`product\`, gaps, known URLs,
    and allowed origins).
    When reconciliation is set, work through every purchase page in scope.
+   On the first account page, estimate the saved orders in scope by adding
+   purchases.length and remainingPurchases. Report how many you verified,
+   skipped or still need to check. Reading a page does not verify its orders.
    For fill_gaps, reuse fresh evidence and research missing, stale or conflicting
    facts. For refresh_all, revisit the original sources even after prior success.
    Respect inclusive purchase dates from and to. Skip undated purchases in a

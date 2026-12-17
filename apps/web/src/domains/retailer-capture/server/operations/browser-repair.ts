@@ -1451,15 +1451,17 @@ async function loadVendorAccountContextPurchases(
      (${focusPurchaseShortcodes?.includes(afterPurchase) ?? false}::boolean,${anchor.created},${afterPurchase})`
       : undefined;
   const rows = await q
-    .select(cols)
+    .select({ ...cols, remaining: sql<number>`(count(*) OVER ())::int` })
     .from(purchase)
     .where(and(scope, after))
     .orderBy(desc(focused), desc(purchase.createdAt), desc(purchase.shortcode))
-    .limit(ACCOUNT_CONTEXT_PAGE_SIZE + 1);
+    .limit(ACCOUNT_CONTEXT_PAGE_SIZE);
+  const remainingPurchases = (rows[0]?.remaining ?? 0) - rows.length;
   return {
-    rows: rows.slice(0, ACCOUNT_CONTEXT_PAGE_SIZE),
+    rows,
+    remainingPurchases,
     nextAfterPurchase:
-      rows.length > ACCOUNT_CONTEXT_PAGE_SIZE
+      remainingPurchases > 0
         ? rows[ACCOUNT_CONTEXT_PAGE_SIZE - 1]!.shortcode
         : null,
   };
@@ -1602,6 +1604,7 @@ async function loadAccountRepairContextBranch(
         ),
       ],
       nextAfterPurchase: accountPage.nextAfterPurchase,
+      remainingPurchases: accountPage.remainingPurchases,
       ...(input.focusOrderIds?.length
         ? { focusOrderIds: input.focusOrderIds }
         : {}),
