@@ -74,6 +74,7 @@ struct ExplanationEvidenceValue: View {
     let value: JSONValue
     var property: String? = nil
     var hidesByteIdentity = false
+    var subjectKey: String? = nil
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .caption) private var labelWidth: CGFloat = 102
@@ -89,6 +90,25 @@ struct ExplanationEvidenceValue: View {
         }
     }
 
+    private func checkOutcome(_ item: JSONValue) -> (CubbyIcon, String, Color)? {
+        guard property == "checks" else { return nil }
+        switch item.stringValue {
+        case "pass": return (.check, "Passed", CubbyTokens.positive)
+        case "gap": return (.warning, "Gap", CubbyTokens.warningInk)
+        case "excepted": return (.excluded, "Exempt", CubbyTokens.graphiteSecondary)
+        case "not_applicable": return (.decrement, "Not applicable", CubbyTokens.graphiteSecondary)
+        default: return nil
+        }
+    }
+
+    private func factLabel(_ key: String) -> String {
+        let prefix = (subjectKey ?? "") + "_"
+        let name =
+            property == "checks" && subjectKey != nil && key.hasPrefix(prefix)
+            ? String(key.dropFirst(prefix.count)) : key
+        return FieldKeyWords.spaced(name).capitalized
+    }
+
     private func fact(_ key: String, _ item: JSONValue, fullWidth: Bool) -> some View {
         let stack = fullWidth || typeSize.isAccessibilitySize
         let layout =
@@ -96,12 +116,24 @@ struct ExplanationEvidenceValue: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm))
         return layout {
-            Text(FieldKeyWords.spaced(key).capitalized)
+            Text(factLabel(key))
                 .font(.caption).foregroundStyle(.secondary)
                 .frame(width: stack ? nil : labelWidth, alignment: .leading)
-            ExplanationEvidenceValue(value: item, property: key, hidesByteIdentity: hidesByteIdentity)
+            if let (symbol, label, ink) = checkOutcome(item) {
+                HStack(spacing: CubbyTokens.Space.xs) {
+                    Image(symbol).cubbyIconSlot(relativeTo: .caption).accessibilityHidden(true)
+                    Text(label)
+                }
+                .font(.caption)
+                .foregroundStyle(ink)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ExplanationEvidenceValue(
+                    value: item, property: key, hidesByteIdentity: hidesByteIdentity, subjectKey: subjectKey
+                )
                 .font(.callout)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .contain)
@@ -129,7 +161,8 @@ struct ExplanationEvidenceValue: View {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                     ForEach(Array(values.enumerated()), id: \.offset) { index, item in
                         if index > 0 { Divider() }
-                        ExplanationEvidenceValue(value: item, hidesByteIdentity: hidesByteIdentity)
+                        ExplanationEvidenceValue(
+                            value: item, hidesByteIdentity: hidesByteIdentity, subjectKey: subjectKey)
                     }
                 })
         case .object(let values):
@@ -138,7 +171,14 @@ struct ExplanationEvidenceValue: View {
             let keys = values.keys.filter {
                 (!hidesByteIdentity || $0 != "contentHash")
                     && (entity == nil || ($0 != "id" && $0 != "name"))
-            }.sorted()
+            }.sorted { lhs, rhs in
+                if property == "checks" {
+                    let left = values[lhs]?.stringValue == "gap"
+                    let right = values[rhs]?.stringValue == "gap"
+                    if left != right { return left }
+                }
+                return lhs < rhs
+            }
             if keys.isEmpty && entity == nil { return AnyView(Text("None").foregroundStyle(.secondary)) }
             let short = keys.filter { !needsRow(values[$0] ?? .null) }
             let wide = keys.filter { needsRow(values[$0] ?? .null) }

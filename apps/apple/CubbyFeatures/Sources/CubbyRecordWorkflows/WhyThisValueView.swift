@@ -712,8 +712,11 @@ package struct WhyThisValueView: View {
                 }
             }
             if let value, value != .null || source.entity == nil {
-                ExplanationEvidenceValue(value: sourceFacts(value, reference: source.entity?.entityId))
-                    .font(.caption)
+                ExplanationEvidenceValue(
+                    value: sourceFacts(value, reference: source.entity?.entityId),
+                    subjectKey: subject.entity.rawValue
+                )
+                .font(.caption)
             }
         }
     }
