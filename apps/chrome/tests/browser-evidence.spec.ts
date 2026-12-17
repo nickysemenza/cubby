@@ -96,6 +96,64 @@ async function setup(
   };
 }
 
+test("a same-address reload invalidates a background order observation", async () => {
+  const target = {
+    kind: "missing_order",
+    accountIdentityDigest: await sha256Hex("ebay:fixture-buyer"),
+    orderNumber,
+    page: 1,
+  } as const;
+  const fixture = await setup(
+    target,
+    `<nav id="gh-ug"><a href="/usr/fixture-buyer">Profile</a></nav>
+    <main><h1>Purchase history</h1>
+    <a href="/details?orderId=${orderNumber}">View order details</a></main>`,
+  );
+  try {
+    // Reload the disposable tab after extraction but before Chrome delivers
+    // the result. Identical URLs alone cannot establish document identity.
+    await fixture.harness.worker.evaluate(() => {
+      const execute = chrome.scripting.executeScript.bind(chrome.scripting);
+      Object.defineProperty(chrome.scripting, "executeScript", {
+        configurable: true,
+        value: async (
+          injection: Parameters<typeof chrome.scripting.executeScript>[0],
+        ) => {
+          const frames = await execute(injection);
+          const first = frames[0]?.result;
+          if (
+            first &&
+            typeof first === "object" &&
+            "kind" in first &&
+            first.kind === "order"
+          ) {
+            const { tabId } = injection.target;
+            const loaded = new Promise<void>((resolve) => {
+              const listener = (id: number, change: { status?: string }) => {
+                if (id === tabId && change.status === "complete") {
+                  chrome.tabs.onUpdated.removeListener(listener);
+                  resolve();
+                }
+              };
+              chrome.tabs.onUpdated.addListener(listener);
+            });
+            await chrome.tabs.reload(tabId, { bypassCache: true });
+            await loaded;
+          }
+          return frames;
+        },
+      });
+    });
+    await fixture.start();
+    await expect.poll(fixture.visits).toBeGreaterThan(1);
+    await expect
+      .poll(() => fixture.results)
+      .toEqual([{ kind: "refused", reason: "unavailable" }]);
+  } finally {
+    await fixture.harness.cleanup();
+  }
+});
+
 test("bound retailer evidence observes only the exact requested order", async () => {
   const target = {
     kind: "missing_order",

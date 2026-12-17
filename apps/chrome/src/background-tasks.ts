@@ -2756,13 +2756,12 @@ async function executeEvidenceClaim(
         const after = await authorizedDocument();
         if (after === "miss") return "miss";
         if (!after || after.url !== live.url) return;
-        if (history && !(await unchanged(read.documentId, live.url)))
-          return "miss";
+        if (!(await unchanged(read.documentId, live.url))) {
+          if (history) return "miss";
+          await refuse("unavailable");
+          return;
+        }
         if (observation.kind === "parcel_page") {
-          if (!(await unchanged(read.documentId, live.url))) {
-            await refuse("unavailable");
-            return;
-          }
           if (
             !singleParcelExcerpt(
               observation.excerpt,
