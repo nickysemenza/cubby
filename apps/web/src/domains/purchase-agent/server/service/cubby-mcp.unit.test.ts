@@ -656,3 +656,60 @@ it("rechecks a later saved listing before offering a member handoff", async () =
     tool.execute({ ...args, sourcePage }, api, BACKGROUND_CONTEXT),
   ).rejects.toThrow("Reached verified handoff");
 });
+
+it("replays a cached browser read from its authorized receipt without a second visit", async () => {
+  const url = "https://shop.example/lamp";
+  const observation = {
+    url,
+    finalUrl: url,
+    origin: new URL(url).origin,
+    title: "Lamp",
+    kind: "product",
+    headings: [],
+    text: "Lamp",
+    images: [],
+    links: [],
+    tables: [],
+    identifiers: {},
+    challenge: { detected: false },
+    truncated: true,
+    observedAt: new Date().toISOString(),
+  };
+  const commandId = crypto.randomUUID();
+  const enqueueBrowserCommand = vi
+    .fn()
+    .mockResolvedValue({ status: "already_completed", commandId, observation });
+  const readBrowserCommand = vi
+    .fn()
+    .mockResolvedValue({ status: "completed", commandId, observation });
+  const tool = browserRepairExtension({
+    services: () => fromPartial({ enqueueBrowserCommand, readBrowserCommand }),
+    generationFor: async () => "synthetic-generation",
+    loadContext: vi.fn(),
+  }).tools?.find((t) => t.name === "browser_read");
+  if (!tool) throw Error("Missing browser tool");
+  const doc = { pageOrder: [], pages: {}, observationsUsed: 0 };
+  const values = new Map<string, unknown>();
+  const api = fromPartial<ToolExecutionApi>({
+    memo: vi.fn(async (name: string, ...args: unknown[]) => {
+      if (args.length === 2 && !values.has(name)) values.set(name, args[0]);
+      return values.get(name);
+    }),
+    commit: vi.fn(async (write: (tx: unknown) => Promise<unknown>) =>
+      write({ doc: async () => doc }),
+    ),
+    taskId: "read-lamp",
+  });
+  const execute = () =>
+    tool.execute({ url, reason: "Inspect lamp" }, api, BACKGROUND_CONTEXT);
+  const first = await execute();
+  expect(await execute()).toEqual(first);
+  expect(doc).toMatchObject({ pageOrder: ["p1"], observationsUsed: 1 });
+  expect(readBrowserCommand).toHaveBeenCalledWith({ commandId });
+  readBrowserCommand.mockResolvedValueOnce({
+    status: "cancelled",
+    observation: null,
+  });
+  expect(await execute()).toMatchObject({ isError: true });
+  expect(enqueueBrowserCommand).toHaveBeenCalledTimes(1);
+});

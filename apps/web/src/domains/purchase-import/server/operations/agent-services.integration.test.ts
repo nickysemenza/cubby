@@ -29,9 +29,13 @@ import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/
 import {
   claimNextBrowserCommand,
   enqueueBrowserCommand,
+  readBrowserCommand,
   startPurchaseRepairRun,
 } from "~/domains/retailer-capture/server/operations/browser-repair";
-import { resolveBrowserInstance } from "~/domains/retailer-capture/server/repo/grants";
+import {
+  resolveBrowserInstance,
+  revokeMemberGrant,
+} from "~/domains/retailer-capture/server/repo/grants";
 import { repairProductSources } from "~/domains/retailer-capture/server/repo/product-evidence";
 import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
@@ -1299,6 +1303,28 @@ describe("non-agent host service authority", () => {
       status: "already_completed",
       commandId: seed.id,
     });
+    await db
+      .update(browserAgentCommand)
+      .set({
+        observation: {
+          ...observation,
+          truncated: true,
+          links: [
+            {
+              href: url + "/featured",
+              kind: "other",
+              ref: "featured",
+              label: "Featured lamp",
+            },
+          ],
+        },
+      })
+      .where(eq(browserAgentCommand.id, seed.id));
+    expect(await read()).toMatchObject({
+      status: "already_completed",
+      commandId: seed.id,
+      observation: { truncated: true },
+    });
     const fresh = await read("reread");
     if (fresh.status !== "queued")
       throw new Error("Expected an explicit new observation");
@@ -1317,6 +1343,19 @@ describe("non-agent host service authority", () => {
       commandId: fresh.commandId,
       observation: { text: "Updated" },
     });
+    await db
+      .update(browserAgentCommand)
+      .set({ url: url + "/featured", kind: "follow" })
+      .where(eq(browserAgentCommand.id, fresh.commandId));
+    expect(await read()).toMatchObject({
+      status: "already_completed",
+      commandId: fresh.commandId,
+      observation: { text: "Updated" },
+    });
+    await db
+      .update(browserAgentCommand)
+      .set({ url, kind: "reread" })
+      .where(eq(browserAgentCommand.id, fresh.commandId));
     expect(await commands()).toHaveLength(2);
     for (const patch of [
       { observedAt: "2020-01-01T00:00:00.000Z" },
@@ -1337,6 +1376,19 @@ describe("non-agent host service authority", () => {
     });
     // A newer pending command blocks reuse of the earlier full-page read.
     expect(await read()).toMatchObject({ status: "queued" });
+    const receive = () =>
+      readBrowserCommand(ctx.db, runId, { commandId: fresh.commandId });
+    expect(await receive()).toMatchObject({
+      status: "completed",
+      observation: { text: "Original" },
+    });
+    await revokeMemberGrant(ctx.db, ctx.actor.userId, instance.grant.id);
+    expect(await receive()).toMatchObject({
+      status: "cancelled",
+      observation: null,
+      url: null,
+    });
+    expect(await read()).toMatchObject({ status: "refused" });
   });
   it("joins a repeated private repair without starting another coordinator", async () => {
     const { party, env } = await services();

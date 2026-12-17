@@ -488,6 +488,31 @@ async function executeParkedBrowserCommand(args: {
   );
   const commandId = memo.commandId;
 
+  // A cache hit uses the source command's ID. Persist that receipt before
+  // recording its page so a replay after expiry cannot queue a second visit.
+  const receipt = await api.memo<string>("browser-page-receipt", context);
+  if (receipt) {
+    const saved = await args
+      .services()
+      .readBrowserCommand({ commandId: receipt });
+    if (saved.status !== "completed" || !saved.observation) {
+      return jsonResult(
+        {
+          ok: false,
+          refused: "The saved browser observation is no longer available.",
+        },
+        { isError: true },
+      );
+    }
+    const ref = await recordObservationPage(
+      api,
+      context,
+      saved.observation,
+      receipt,
+    );
+    return jsonResult(summarizeObservationForModel(ref, saved.observation));
+  }
+
   const enqueued = await args.services().enqueueBrowserCommand({
     commandId,
     generation,
@@ -504,6 +529,7 @@ async function executeParkedBrowserCommand(args: {
     );
   }
   if (enqueued.status === "already_completed") {
+    await api.memo("browser-page-receipt", enqueued.commandId, context);
     const pageRef = await recordObservationPage(
       api,
       context,

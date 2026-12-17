@@ -68,7 +68,11 @@ import {
   effectiveDeniedDomains,
   isAllowedBrowserHost,
 } from "../policy/browser-policy";
-import { type CaptureMember, withGrantFence } from "../repo/grants";
+import {
+  type CaptureMember,
+  lockLiveGrant,
+  withGrantFence,
+} from "../repo/grants";
 import { repairProductSources } from "../repo/product-evidence";
 import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
 import { readMemberSettings } from "../repo/settings";
@@ -453,15 +457,18 @@ export async function loadActivePurchaseRepairRun(db: Database, runId: RunId) {
 
 function reusableObservation(
   command: typeof browserAgentCommand.$inferSelect | undefined,
+  url: string,
   sectionHint?: string,
 ) {
   const page = command?.observation;
   if (command?.status !== "completed" || !command.completedAt || !page) return;
-  if (page.incomplete || page.truncated || page.challenge.detected) return;
   if (
-    command.sectionHint !== (sectionHint ?? null) ||
-    page.finalUrl !== command.url
+    page.incomplete ||
+    (page.truncated && command.piTaskId !== "seed") ||
+    page.challenge.detected
   )
+    return;
+  if (command.sectionHint !== (sectionHint ?? null) || page.finalUrl !== url)
     return;
   const cutoff = Date.now() - BROWSER_COMMAND_TTL_MS;
   if (!(
@@ -532,6 +539,19 @@ export async function enqueueBrowserCommand(
   }
 
   return withTransaction(db, async (tx) => {
+    if (
+      loaded.input.targetGrantId &&
+      (await lockLiveGrant(
+        databaseForTransaction(tx),
+        loaded.member,
+        loaded.input.targetGrantId,
+      ))
+    ) {
+      return {
+        status: "refused" as const,
+        reason: "This browser is no longer connected to this member.",
+      };
+    }
     await lockMemberCommands(
       databaseForTransaction(tx),
       loaded.member.ledgerPartyId,
@@ -602,7 +622,10 @@ export async function enqueueBrowserCommand(
           and(
             eq(browserAgentCommand.runId, runId),
             eq(browserAgentCommand.generation, input.generation),
-            eq(browserAgentCommand.url, parsedUrl.href),
+            or(
+              eq(browserAgentCommand.url, parsedUrl.href),
+              sql`${browserAgentCommand.observation}->>'finalUrl' = ${parsedUrl.href}`,
+            ),
           ),
         )
         .orderBy(
@@ -610,8 +633,18 @@ export async function enqueueBrowserCommand(
           desc(browserAgentCommand.id),
         )
         .limit(1);
-      const hit = reusableObservation(latest, input.sectionHint);
-      if (hit) return hit;
+      const hit = reusableObservation(
+        latest,
+        parsedUrl.href,
+        input.sectionHint,
+      );
+      if (
+        hit &&
+        latest &&
+        (latest.url === parsedUrl.href ||
+          (await canDeliverObservation(databaseForTransaction(tx), latest)))
+      )
+        return hit;
     }
 
     const [countRow] = await tx
@@ -658,13 +691,57 @@ export async function enqueueBrowserCommand(
   });
 }
 
+// A parked command can wake after its account, generation or permissions
+// changed. Apply the same checks to a durable replay and a fresh delivery.
+async function canDeliverObservation(
+  db: Database,
+  row: typeof browserAgentCommand.$inferSelect,
+) {
+  const loaded = await loadActivePurchaseRepairRun(db, row.runId);
+  if (
+    !loaded ||
+    loaded.run.status !== "running" ||
+    loaded.run.dispatchEventId !== row.generation ||
+    loaded.member.userId !== row.userId ||
+    loaded.member.ledgerPartyId !== row.ledgerPartyId
+  )
+    return false;
+  const grantId = loaded.input.targetGrantId;
+  if (
+    grantId &&
+    (await withTransaction(db, (tx) =>
+      lockLiveGrant(databaseForTransaction(tx), loaded.member, grantId),
+    ))
+  )
+    return false;
+  const settings = await readMemberSettings(db, loaded.member);
+  for (const raw of new Set([row.url, row.observation?.finalUrl])) {
+    const parsed = parseVerifiedBrowserUrl(raw);
+    if (
+      !parsed ||
+      !isOriginAllowedForRun(
+        parsed.hostname,
+        loaded.input.allowedOrigins,
+        settings,
+      )
+    )
+      return false;
+    if (
+      raw !== row.url &&
+      (await orderBinding(db, loaded, parsed.href)) === false
+    )
+      return false;
+  }
+  return commandStillAllowed(db, loaded, row);
+}
+
 export async function readBrowserCommand(
   db: Database,
   runId: RunId,
   rawInput: z.input<typeof readBrowserCommandInput>,
 ) {
   const input = readBrowserCommandInput.parse(rawInput);
-  const [row] = await repositoryQueries(db)
+  let [row] = await repositoryQueries(db)
     .select()
     .from(browserAgentCommand)
     .where(
@@ -731,16 +808,17 @@ export async function readBrowserCommand(
         ),
       )
       .limit(1);
-    if (latest) {
-      return {
-        commandId: latest.id,
-        status: latest.status,
-        url: latest.url,
-        observation: latest.observation ?? null,
-        errorCode: latest.errorCode ?? null,
-        errorMessage: latest.errorMessage ?? null,
-      };
-    }
+    if (latest) row = latest;
+  }
+  if (row.status === "completed" && !(await canDeliverObservation(db, row))) {
+    return {
+      commandId: row.id,
+      status: "cancelled" as const,
+      url: null,
+      observation: null,
+      errorCode: "scope_changed",
+      errorMessage: "This page is no longer in the active browser scope.",
+    };
   }
   return {
     commandId: row.id,

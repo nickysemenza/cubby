@@ -12,6 +12,7 @@
  * Nothing here keeps the worker alive on purpose; every feature resumes from
  * storage on the next event.
  */
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import {
   bareUrl,
   cubby,
@@ -1132,10 +1133,31 @@ async function startPopupInvestigate(
   const initiatingGrantId = bound.grantId;
   const state = bound.state;
   const safeUrl = sanitizeInvestigateUrl(request.url, state, connection.origin);
+  // Keep URLs out of session storage. Cubby still resolves the request
+  // under current authority, even when we can skip staging the same seed.
+  const seedScope =
+    safeUrl && request.tabId !== undefined
+      ? await sha256Hex(
+          JSON.stringify([
+            initiatingGrantId,
+            request.targetKind,
+            request.shortcode,
+            safeUrl,
+            request.reconciliation,
+            request.focusOrderIds,
+            request.focusPurchaseShortcodes,
+          ]),
+        )
+      : null;
+  const repeat =
+    seedScope &&
+    (await readSession()).activeRuns.some(
+      (run) => !run.terminal && run.seedScope === seedScope,
+    );
   // Seed Pi's first observation directly from the active tab when fresh & clean
   // so investigations avoid reopening the page the member is already viewing.
   const initialObservation =
-    request.tabId !== undefined
+    !repeat && request.tabId !== undefined
       ? await buildSeedObservationForTab(
           connection,
           request.tabId,
@@ -1186,6 +1208,7 @@ async function startPopupInvestigate(
       targetLabel: request.targetLabel,
       targetKind: request.targetKind,
       targetShortcode: request.shortcode,
+      ...(seedScope && (initialObservation || repeat) ? { seedScope } : {}),
       ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
       startedAt: Date.now(),
     },
@@ -1664,7 +1687,10 @@ async function handle(
       await applyTabBadge(request.tabId, request.badge, request.title);
       return true;
     case "investigate":
-      return startPopupInvestigate(request);
+      return navigator.locks.request(
+        `cubby-investigate:${request.targetKind}:${request.shortcode}`,
+        () => startPopupInvestigate(request),
+      );
     case "run-status":
       return readPopupRunStatus(request.runShortcode);
     case "run-decision":
