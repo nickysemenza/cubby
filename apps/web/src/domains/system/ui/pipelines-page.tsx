@@ -6,14 +6,21 @@ import type {
 import { Page } from "~/entity/page/page";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { Picker } from "~/ui/forms/picker";
+import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { ScheduledJobsSection } from "./scheduled-jobs";
 import { HealthLine, StuckWork } from "./stuck-work";
 
+const SystemMap = browserOnlyLazy(
+  import.meta.env.SSR ? null : () => import("./system-map"),
+  () => <output>Loading system map…</output>,
+);
+
 const VIEWS = [
   { value: "overview", label: "Overview" },
   { value: "queue", label: "Queue" },
+  { value: "map", label: "Map" },
 ] as const satisfies readonly { value: PipelinesView; label: string }[];
 
 /**
@@ -57,7 +64,9 @@ export function PipelinesPage({
             }}
           />
         </div>
-        {view === "queue" ? (
+        {view === "map" ? (
+          <SystemMap />
+        ) : view === "queue" ? (
           <BackgroundWorkPage />
         ) : (
           <>

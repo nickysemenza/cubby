@@ -94,9 +94,9 @@ export function HealthLine({ now }: { now: number }) {
     <QuerySection
       title="background status"
       fallback={
-        <p className="flex min-h-5.5 items-center" aria-busy="true">
+        <div className="flex min-h-5.5 items-center" aria-busy="true">
           <Skeleton className="h-4 w-96 max-w-full" />
-        </p>
+        </div>
       }
     >
       <HealthSentence now={now} />
