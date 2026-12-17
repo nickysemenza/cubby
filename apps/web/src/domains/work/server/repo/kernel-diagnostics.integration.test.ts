@@ -70,7 +70,7 @@ describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
       actorLedgerPartyName: "Synthetic Member A",
       actorLedgerPartyKind: "member",
       dispatchError:
-        'Upstream rejected Authorization: Bearer sk-live-raw-999 with {"api_key":"json-secret-888","password":"alpha beta,gamma","token":"tok-777"} and secret=\'delta epsilon\'',
+        'Upstream rejected Authorization: Bearer sk-live-raw-999 with {"api_key":"json-secret-888","password":"alpha beta,gamma","token":"tok-777"} and secret="trailing-escape\\',
     });
 
     await requestDerivedRefresh(ctx.db, {
@@ -148,8 +148,7 @@ describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
     expect(authFailure?.error).not.toContain("alpha");
     expect(authFailure?.error).not.toContain("beta");
     expect(authFailure?.error).not.toContain("gamma");
-    expect(authFailure?.error).not.toContain("delta");
-    expect(authFailure?.error).not.toContain("epsilon");
+    expect(authFailure?.error).not.toContain("trailing-escape");
     expect(authFailure?.error).toContain("[redacted]");
 
     // Household status does NOT disclose private auth_required / unknown_outcome reasons.

@@ -56,7 +56,20 @@ function Pane({
 
 function ProjectionFreshnessStrip({ enabled }: { enabled: boolean }) {
   const freshness = useQuery({
-    ...observability.projectionFreshness.queryOptions(undefined),
+    queryKey: observability.projectionFreshness.queryKey(undefined),
+    queryFn: async () => {
+      const now = new Date();
+      const until = quietHoursEnd(now);
+      if (until) {
+        return {
+          observedAt: now.toISOString(),
+          skippedQuietHours: true,
+          quietHoursUntil: until.toISOString(),
+          recompute: null,
+        } satisfies ProjectionFreshness;
+      }
+      return observability.projectionFreshness.call(undefined);
+    },
     enabled,
     retry: false,
   });

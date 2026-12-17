@@ -62,7 +62,7 @@ const isoText = (expression: SQL): SQL =>
   sql`to_char(${expression}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
 const SECRET_TOKEN_PATTERN =
-  /["']?authorization["']?\s*[:=]\s*(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|(?:(?:Bearer|Basic|Token)\s+)?[^\s,;'"&}]+)|\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}|["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|token|secret|password)["']?\s*[:=]\s*(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^\s,;'"&}]+)/giu;
+  /["']?authorization["']?\s*[:=]\s*(?:"(?:[^"\\]|\\(?:.|$))*(?:"|$)|'(?:[^'\\]|\\(?:.|$))*(?:'|$)|(?:(?:Bearer|Basic|Token)\s+)?[^\s,;'"&}]+)|\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}|["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|token|secret|password)["']?\s*[:=]\s*(?:"(?:[^"\\]|\\(?:.|$))*(?:"|$)|'(?:[^'\\]|\\(?:.|$))*(?:'|$)|[^\s,;'"&}]+)/giu;
 
 /** Strip SQL/params dumps and inline credentials before capping diagnostic length. */
 const errorText = (raw: string | null | undefined) => {

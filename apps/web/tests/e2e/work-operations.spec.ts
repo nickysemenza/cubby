@@ -148,26 +148,41 @@ test("navigate A · Impact Ledger, accessible SystemMap list, Infra Database, an
   await expect(page.getByRole("dialog")).toBeVisible();
   const sheetLayout = await page.evaluate(() => {
     const dialog = document.querySelector("[role='dialog']");
-    const scrollBody = dialog?.querySelector(
+    const scrollBody = dialog?.querySelector<HTMLElement>(
       "[data-side-panel] > .overflow-y-auto",
     );
-    const dialogRect = dialog?.getBoundingClientRect();
-    const scrollRect = scrollBody?.getBoundingClientRect();
+    if (!dialog || !scrollBody) {
+      return {
+        horizontalOverflow: true,
+        hasScrollBody: false,
+        fitsWithinDialog: false,
+        canScrollTallContent: false,
+      };
+    }
+    const spacer = document.createElement("div");
+    spacer.style.height = "1600px";
+    scrollBody.appendChild(spacer);
+    const dialogRect = dialog.getBoundingClientRect();
+    const scrollRect = scrollBody.getBoundingClientRect();
+    scrollBody.scrollTop = 200;
+    const scrolled = scrollBody.scrollTop > 0;
+    const fits =
+      scrollRect.height > 0 && scrollRect.height <= dialogRect.height + 1;
+    spacer.remove();
     return {
       horizontalOverflow:
         document.documentElement.scrollWidth >
         document.documentElement.clientWidth,
-      hasScrollBody: Boolean(scrollBody),
-      fitsWithinDialog:
-        Boolean(dialogRect && scrollRect) &&
-        scrollRect!.height > 0 &&
-        scrollRect!.height <= dialogRect!.height + 1,
+      hasScrollBody: true,
+      fitsWithinDialog: fits,
+      canScrollTallContent: scrolled,
     };
   });
   expect(sheetLayout).toEqual({
     horizontalOverflow: false,
     hasScrollBody: true,
     fitsWithinDialog: true,
+    canScrollTallContent: true,
   });
   await page.getByRole("button", { name: "Close panel" }).click();
 
