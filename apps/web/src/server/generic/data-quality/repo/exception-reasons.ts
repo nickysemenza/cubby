@@ -1,4 +1,9 @@
 import {
+  isResearchWaitReason,
+  isWaitingQualityReason,
+  researchDuplicateReason,
+  researchWaitReasons,
+  waitingQualityReasons,
   type DataCheck,
   type DataExceptionReason,
   dataCheckEntity,
@@ -10,28 +15,12 @@ import { sql, type SQL } from "drizzle-orm";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
 
-export const researchWaitReasons = [
-  "research_no_public_source",
-  "research_not_identifiable",
-] as const satisfies readonly DataExceptionReason[];
-
-export const isResearchWaitReason = (reason: string) =>
-  researchWaitReasons.some((candidate) => candidate === reason);
-
-export const researchDuplicateReason = "research_duplicate_pending";
-// A source being unavailable cannot establish that a fact was never issued.
-// Email is exceptional because its writer requires provider-confirmed deletion.
-const waitingQualityReasons = [
-  ...researchWaitReasons,
+export {
+  isResearchWaitReason,
+  isWaitingQualityReason,
   researchDuplicateReason,
-  "unavailable",
-  "history_expired",
-  "insufficient_detail",
-] as const satisfies readonly DataExceptionReason[];
-export const isWaitingQualityReason = (reason: string, check: string) =>
-  check !== "email_original_missing" &&
-  waitingQualityReasons.some((candidate) => candidate === reason);
-
+  researchWaitReasons,
+};
 export const researchDistinctReason = "research_duplicate_distinct";
 
 export const isResearchOutcome = (reason: string) =>

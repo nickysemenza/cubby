@@ -1,3 +1,4 @@
+import type { WorkCauseQueueOutput } from "@cubby/schemas/work-queue";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { groupBy } from "es-toolkit";
@@ -12,6 +13,8 @@ import { formatCount } from "~/lib/number-format";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Disclosure } from "~/ui/surfaces/disclosure";
+
+type CheckGroup = WorkCauseQueueOutput["causes"][number];
 
 /** Keep the cross-domain summary off the path to the first decision. */
 export function WorkChecks() {
@@ -29,7 +32,7 @@ export function WorkChecks() {
       >
         Record checks{" "}
         <span className="text-xs text-link">
-          {open ? "Hide" : "Show missing evidence"}
+          {open ? "Hide" : "Show open checks"}
         </span>
       </button>
       {open && <CheckGroups />}
@@ -66,7 +69,9 @@ function CheckGroups() {
         </output>
       ) : (
         groups.length === 0 && (
-          <p className="text-sm text-muted-foreground">No open checks.</p>
+          <p className="text-sm text-muted-foreground">
+            No open checks reported.
+          </p>
         )
       )}
       {groups.map((group) => (
@@ -79,16 +84,16 @@ function CheckGroups() {
               setSelected(selected === group.key ? undefined : group.key)
             }
           >
-            {group.label}
+            {group.label}{" "}
             <span className="text-muted-foreground tabular-nums">
               {group.count === null
-                ? "Check records"
+                ? "Count unavailable"
                 : formatCount(group.count)}
             </span>
           </button>
           {selected === group.key && (
             <CheckRecords
-              cause={group.key}
+              group={group}
               canReconcile={!!status?.connected && !status.paused}
             />
           )}
@@ -122,9 +127,9 @@ export function RecentShipmentChecks() {
       {groups.map((group) => (
         <div key={group.key}>
           <h3 className="text-sm font-medium text-foreground-strong">
-            {group.label}
+            {group.label}{" "}
           </h3>
-          <CheckRecords cause={group.key} recent />
+          <CheckRecords group={group} recent />
         </div>
       ))}
     </section>
@@ -132,17 +137,17 @@ export function RecentShipmentChecks() {
 }
 
 function CheckRecords({
-  cause,
+  group,
   recent = false,
   canReconcile = false,
 }: {
-  cause: string;
+  group: CheckGroup;
   recent?: boolean;
   canReconcile?: boolean;
 }) {
   const read = useInfiniteQuery(
     workQueue.causes.infiniteQueryOptions(
-      { cause, limit: 15, order: recent ? "newest" : "valuable" },
+      { cause: group.key, limit: 15, order: recent ? "newest" : "valuable" },
       {
         pageParamSchema: z.string().nullable(),
         initialPageParam: null,
@@ -158,6 +163,9 @@ function CheckRecords({
   );
   const [expanded, setExpanded] = useState(!recent);
   type Row = NonNullable<typeof read.data>["pages"][number]["items"][number];
+  const partial =
+    group.partialReason !== undefined ||
+    read.data?.pages.some((page) => page.partialReason !== undefined);
   const groups = Object.values(
     groupBy([...rows.values()], (row) =>
       recent && row.key.startsWith("shipment-order-gap:")
@@ -173,6 +181,9 @@ function CheckRecords({
       {row.id && row.entity && (
         <EntityRefLink entity={row.entity} id={row.id} name={row.name} />
       )}
+      <span className="text-xs text-muted-foreground">
+        {group.workClass === "evidence_wait" ? "Waiting" : "Unresolved"}
+      </span>
       {!recent && (
         <span className="min-w-0 flex-1 basis-48 text-muted-foreground">
           {row.reason}
@@ -195,6 +206,11 @@ function CheckRecords({
   return (
     <div className="grid gap-2 pb-3 text-sm">
       {read.isPending && <output>Loading records…</output>}
+      {read.isSuccess && partial && (
+        <output className="text-muted-foreground">
+          Some records could not be checked.
+        </output>
+      )}
       {recent && rows.size > 0 && (
         <p className="text-xs text-muted-foreground">
           {rows.values().next().value?.reason}
@@ -244,7 +260,8 @@ function CheckRecords({
         </Button>
       ) : (
         read.isSuccess &&
-        !rows.size && <p>No remaining records in this group.</p>
+        !partial &&
+        !rows.size && <p>No open records returned for this check.</p>
       )}
     </div>
   );
