@@ -1,6 +1,6 @@
 # Release Cubby Capture to Chrome Web Store trusted testers
 
-Cubby Capture (`apps/chrome`) ships to household browsers as a **Private**
+Cubby Capture (`apps/chrome`) can ship to household browsers as a **Private**
 Chrome Web Store item. Only the Google Accounts you list can see or install
 it, and Chrome keeps those installs up to date. This page covers the
 one-time listing setup, building a release zip, the submission form, and
@@ -44,7 +44,7 @@ CUBBY_CAPTURE_ORIGINS=https://cubby.example pnpm --dir apps/chrome package -- --
 ```
 
 `CUBBY_CAPTURE_ORIGINS` is the comma-separated list of Cubby origins that a
-connection code may point at. `--release` refuses to package when:
+release build can connect to. `--release` refuses to package when:
 
 - the list is empty, or an entry is not a bare `https://` origin;
 - an entry is local (`localhost`, `*.localhost`, `*.local`, loopback
@@ -81,29 +81,23 @@ Use this copy for the **Privacy** tab and adjust it if the manifest changes.
 Every permission in `apps/chrome/manifest.json` needs a justification, so
 remove a permission before submitting if nothing uses it.
 
-**Single purpose.** Saves orders, products and recipes the user chooses to
-their own Cubby household app, and keeps orders from stores the user has
-approved in sync.
+**Single purpose.** Cubby Capture saves receipts, products and recipes to a household’s Cubby account. It helps members investigate purchases and shipments using evidence from pages their browser can access.
 
-| Permission           | Justification                                                                                                                                                        |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `storage`            | Stores the connection key, cached household policy, the user's approved stores and recent activity locally.                                                          |
-| `scripting`          | Reads a compact summary of the current page (order, product or recipe details) when the user clips it, or on stores the user approved for order capture.             |
-| `activeTab`          | Reads the page the user is on when they open the popup, without asking for broader access.                                                                           |
-| `alarms`             | Refreshes household policy every 15 minutes and claims queued background order tasks once a minute, so the service worker never has to stay alive.                   |
-| `https://*/*` (host) | Orders come from any store the household approves. The extension checks a deny list (banks, mail, sign-in, health and work sites) before it reads or sends anything. |
+| Permission           | Justification                                                                                                                                                                |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `storage`            | Keep the installation ID, cached policy and index, enrollment choices, pause state and recent activity.                                                                      |
+| `scripting`          | Read compact page evidence for clips, completed receipts and authorized investigations.                                                                                      |
+| `activeTab`          | Inspect the current page when the member opens Capture.                                                                                                                      |
+| `alarms`             | Refresh policy, report browser availability and check for queued work when the service worker wakes.                                                                         |
+| `tabGroups`          | Group tabs opened for browser investigations.                                                                                                                                |
+| `contextMenus`       | Offer Capture actions from the page menu.                                                                                                                                    |
+| `nativeMessaging`    | Communicate with the local Capture companion for supported desktop commands and updates.                                                                                     |
+| `sidePanel`          | Keep the member’s investigation and recent activity available across pages.                                                                                                  |
+| `https://*/*` (host) | Read receipts on eligible sites, stage product images, fetch Cubby context and visit authorized order and shipment pages. Site restrictions and the deny policy still apply. |
 
-**Remote code.** Choose "No, I am not using remote code". Every script ships
-in the package, and the CSP is `script-src 'self'`. When a build bundles
-WebAssembly (`wasm/cubby_capture_bg.wasm`), the module ships inside the zip
-and the CSP adds only `'wasm-unsafe-eval'` so it can be compiled. Nothing is
-fetched and run at runtime.
+**Remote code.** Review the packaged scripts and bundled WebAssembly. The extension page policy permits `'wasm-unsafe-eval'` to compile the bundled reader. The native installer is a separate macOS distribution path.
 
-**Data usage.** Check the data types the extension sends to Cubby: website
-content (the pages the user saves or approves) and, for orders, purchase
-history. Certify the limited-use statements: the data goes only to the
-user's own Cubby deployment, is not sold, and is not used for advertising or
-creditworthiness. Link your Cubby deployment's privacy policy.
+**Data usage.** Review website content, browsing activity, purchase history, account identifiers, images and any personal information in receipts against the current build and privacy policy. Include automatic receipt detection, background checks and any processing of selected evidence by configured AI providers. Describe the Cubby session and installation grant. See [Capture behavior and storage](../../apps/chrome/README.md) before completing the disclosure.
 
 ## Updates
 
@@ -124,8 +118,10 @@ If an update adds a permission or host access, Chrome disables the extension
 until each tester accepts the new prompt, so list new permissions in the
 release notes.
 
-**Unpacked installs** (`chrome://extensions` → **Load unpacked** →
-`apps/chrome/dist`) never update on their own. Rebuild and click the reload
-icon on the extension's card. An unpacked install has a different extension
-id from the store install, so the two can sit side by side with separate
-storage. Each needs its own connection code.
+**Unpacked installs** from `apps/chrome/dist` need a rebuild and reload.
+For the managed macOS directory, the [native updater](../../apps/chrome/README.md)
+stages releases and waits for Capture to become idle. The installer compares
+the updater download with GitHub’s release asset SHA-256 before replacing the
+local executable. Both come from the same release publisher. The installer
+does not verify an independent developer signature. Sign in to Cubby in
+the same Chrome profile.
