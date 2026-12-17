@@ -15,7 +15,10 @@ import {
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
-import { startMemberSession } from "~/domains/run/server/repo/member-session";
+import {
+  memberAssignmentOpen,
+  startMemberSession,
+} from "~/domains/run/server/repo/member-session";
 import { controlRun } from "~/domains/run/server/repo/run-control";
 import { parseJsonAs } from "~/lib/parse-json-as";
 import { createAppError } from "~/server/errors/app-error";
@@ -40,6 +43,7 @@ import {
   insertPiChange,
   isPiTainted,
   markPiTainted,
+  piChangeFingerprint,
   type PiSessionRow,
   readLeasedRecords,
   readPiChanges,
@@ -328,11 +332,14 @@ export async function sendPiMessage(
     return {
       run: session.run,
       leased,
+      stillLeased: (id) => memberAssignmentOpen(db, session.runId, id),
       tainted: async () => !locked || isPiTainted(db, session.runId),
       stage: async ({ name, args, classification }) => {
         const [tool = "", action = ""] = name.split(".");
+        const call = { tool, action, input: { ...args } };
         return insertPiChange(db, session.runId, {
-          call: { tool, action, input: { ...args } },
+          call,
+          edit: editOf(call),
           classification,
           summary: summary || `${name} staged for approval.`,
           tainted: await isPiTainted(db, session.runId),
@@ -414,16 +421,8 @@ export async function sendPiMessage(
           const answer = await runMemberPiReadCode(input, {
             sandbox: ports.readSandbox,
             takeCall,
-            isLeased: async (id) => {
-              if (!leased.has(id)) return false;
-              const current = await requirePiSession(db, actor, code, {
-                running: true,
-              });
-              return (
-                current.runId === session.runId &&
-                (await readLeasedRecords(db, session.runId)).includes(id)
-              );
-            },
+            // The shared MCP gate verifies the live assignment for each read.
+            isLeased: async (id) => leased.has(id),
             call: callTool,
           });
           lines.push({
@@ -468,18 +467,25 @@ export async function sendPiMessage(
       };
     // Taint first: once untrusted text is read, nothing auto-applies again,
     // even if the extractor or this turn fails.
-    await withPiEditLock(db, session.runId, null, (tx) =>
-      markPiTainted(tx, session.runId, request.record),
-    );
-    const source = await ports.tools(
-      memberPrincipal(context, session),
-      session.runId,
-      (call) =>
-        call("entity_read", {
-          action: "get",
-          input: { entity: kind, id: request.record, resultDetail: "full" },
-        }),
-    );
+    const source = await withPiEditLock(db, session.runId, null, async (tx) => {
+      if (!(await memberAssignmentOpen(tx, session.runId, request.record)))
+        return null;
+      await markPiTainted(tx, session.runId, request.record);
+      return ports.tools(
+        memberPrincipal({ ...context, db: tx }, session),
+        session.runId,
+        (call) =>
+          call("entity_read", {
+            action: "get",
+            input: { entity: kind, id: request.record, resultDetail: "full" },
+          }),
+      );
+    });
+    if (!source)
+      return {
+        role: "tool" as const,
+        text: "extract refused: this record is no longer open in the session.",
+      };
     if (!source.ok)
       return {
         role: "tool" as const,
@@ -542,12 +548,14 @@ export async function decidePiChange(
         status: "rejected",
       }),
     );
+  let expectedFingerprint = "";
   const claimed = await transitionPiChange(
     db,
     session.runId,
     input.change,
     ["pending"],
-    (change) => {
+    (change, fingerprint) => {
+      expectedFingerprint = fingerprint;
       // Re-check the ceiling: an approval never reaches a `never` action,
       // whatever the stored classification says.
       const ceiling = classifyMemberPiCall(
@@ -568,8 +576,24 @@ export async function decidePiChange(
   const edit = editOf(claimed.call);
   const outcome = await settleOnThrow(
     () => {
-      const execute = (db: HandlerContext["db"]) =>
-        ports.tools(
+      const execute = async (db: HandlerContext["db"], revision?: string) => {
+        if (
+          edit &&
+          (!revision ||
+            (await piChangeFingerprint(claimed.call, revision)) !==
+              expectedFingerprint ||
+            (claimed.classification.reason === "tainted_session" &&
+              !(await memberAssignmentOpen(db, session.runId, edit.id))))
+        )
+          return {
+            answer: {
+              ok: false as const,
+              error:
+                "The record or its assignment changed after this proposal. Review the current record before proposing another edit.",
+            },
+            before: null,
+          };
+        return ports.tools(
           memberPrincipal({ ...context, db }, session),
           session.runId,
           async (call) => {
@@ -588,6 +612,7 @@ export async function decidePiChange(
             return { answer, before };
           },
         );
+      };
       return edit
         ? withPiEditLock(db, session.runId, edit, execute)
         : execute(db);
