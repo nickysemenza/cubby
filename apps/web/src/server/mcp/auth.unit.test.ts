@@ -1,4 +1,14 @@
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { verifyJwsAccessToken } from "better-auth/oauth2";
+import { exportJWK, generateKeyPair, type JSONWebKeySet, SignJWT } from "jose";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import {
   createMcpTokenVerifier,
@@ -130,6 +140,94 @@ describe("verifyMcpToken", () => {
     await expect(
       verifyMcpToken(request({ authorization: "Bearer t" })),
     ).resolves.toBeNull();
+  });
+});
+
+// A 401 makes an OAuth client discard its login. Production answered one for
+// valid tokens while the key-set read was stalled, so the MCP portal dropped
+// Cubby until someone signed in again. These run the real verifier: the split
+// depends on the errors it actually throws.
+describe("verifyMcpToken with the real verifier", () => {
+  type Keys = Awaited<ReturnType<typeof generateKeyPair>>;
+  let ours: Keys;
+  let theirs: Keys;
+  let jwks: JSONWebKeySet;
+
+  beforeAll(async () => {
+    ours = await generateKeyPair("RS256");
+    theirs = await generateKeyPair("RS256");
+    jwks = {
+      keys: [{ ...(await exportJWK(ours.publicKey)), kid: "k1", alg: "RS256" }],
+    };
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const sign = (
+    options: { key?: Keys; kid?: string; audience?: string; exp?: string } = {},
+  ) =>
+    new SignJWT({ sub: "user_1" })
+      .setProtectedHeader({ alg: "RS256", kid: options.kid ?? "k1" })
+      .setIssuer(ISSUER)
+      .setAudience(options.audience ?? RESOURCE)
+      .setExpirationTime(options.exp ?? "1h")
+      .sign((options.key ?? ours).privateKey);
+
+  const verify = (token: string, jwksFetch: () => Promise<JSONWebKeySet>) =>
+    createMcpTokenVerifier({
+      verifyAccessToken: verifyJwsAccessToken,
+      verificationOptions: {
+        jwksFetch,
+        jwksCacheKey: {},
+        verifyOptions: { issuer: ISSUER, audience: RESOURCE },
+      },
+      reportRejection,
+    })(request({ authorization: `Bearer ${token}` }));
+
+  it("accepts a token we signed", async () => {
+    await expect(verify(await sign(), async () => jwks)).resolves.toMatchObject(
+      { userId: "user_1" },
+    );
+  });
+
+  it.each([
+    ["undecodable", async () => "not-a-jwt"],
+    ["expired", () => sign({ exp: "-1h" })],
+    ["for another audience", () => sign({ audience: "https://other.test" })],
+    ["signed by another key", () => sign({ key: theirs })],
+    ["naming an unknown key", () => sign({ kid: "k2" })],
+  ])("rejects a token that is %s", async (_, token) => {
+    await expect(verify(await token(), async () => jwks)).resolves.toBeNull();
+  });
+
+  const unavailable = {
+    code: "SERVICE_UNAVAILABLE",
+    reason: "AUTH_VERIFICATION_UNAVAILABLE",
+  };
+
+  it.each([
+    ["fails", new Error("Connection terminated unexpectedly")],
+    ["throws a TypeError", new TypeError("fetch failed")],
+  ])("does not judge a token when the key-set read %s", async (_, error) => {
+    await expect(
+      verify(await sign(), () => Promise.reject(error)),
+    ).rejects.toMatchObject(unavailable);
+  });
+
+  it("does not judge a token when the key-set read stalls", async () => {
+    const token = await sign();
+    vi.useFakeTimers();
+    const [result] = await Promise.all([
+      Promise.allSettled([verify(token, () => new Promise(() => undefined))]),
+      vi.advanceTimersByTimeAsync(5_000),
+    ]);
+    expect(result).toMatchObject([
+      {
+        status: "rejected",
+        reason: { ...unavailable, cause: { code: "ERR_JWKS_TIMEOUT" } },
+      },
+    ]);
   });
 });
 

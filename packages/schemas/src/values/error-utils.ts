@@ -307,6 +307,9 @@ export const AppErrors = {
   // classify it as retryable infrastructure rather than a caller refusal.
   AI_GATEWAY_UNAVAILABLE: "SERVICE_UNAVAILABLE",
 
+  // A credential could not be checked (its key set was unreadable). Not a
+  // refusal: a 401 here would make an OAuth client discard a valid login.
+  AUTH_VERIFICATION_UNAVAILABLE: "SERVICE_UNAVAILABLE",
   // A checkout expired before the waiting statement or transaction could start.
   QUIET_HOURS_SESSION_UNAVAILABLE: "SERVICE_UNAVAILABLE",
   DATABASE_CONNECTION_TIMEOUT: "SERVICE_UNAVAILABLE",

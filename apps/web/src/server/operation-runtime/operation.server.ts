@@ -270,6 +270,8 @@ function unauthenticatedErrorMessage(
 ): string {
   if (code === "UNAUTHORIZED") return "Please sign in to continue";
   if (code === "FORBIDDEN") return "Access denied";
+  if (code === "SERVICE_UNAVAILABLE")
+    return "Cubby is temporarily unavailable. Try again shortly.";
   return stage === "input"
     ? "Invalid request input"
     : "The operation could not be completed";
