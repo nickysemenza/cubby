@@ -1,6 +1,5 @@
-import { financialTransactionRawOut as rawFinancialTransactionOut } from "@cubby/schemas/entity-contracts/financialTransaction";
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { SETTLEMENT_CANDIDATE_LIMIT } from "@cubby/schemas/financial-transaction";
 import {
   type linkExpensesToPurchaseInput,
   splitExpenseDelta,
@@ -30,8 +29,15 @@ import {
   LINK_PRODUCT_LIMIT,
 } from "~/domains/purchase/server/repo/purchase-link-draft";
 import { checkSettlementAllocationDraft } from "~/domains/purchase/server/repo/purchase-settlement-allocation";
-import { listPurchaseSettlementCandidates } from "~/domains/purchase/server/repo/purchase-settlement-candidates";
+import {
+  listPurchaseSettlementCandidates,
+  readPurchaseSettlementCandidates,
+} from "~/domains/purchase/server/repo/purchase-settlement-candidates";
 import { composeSettlementReview } from "~/domains/purchase/server/repo/purchase-settlement-review";
+import {
+  loadSettlementTransaction,
+  loadSettlementTransactions,
+} from "~/domains/purchase/server/repo/purchase-settlement-transactions";
 import { startSplitDraft } from "~/domains/purchase/server/repo/purchase-split-draft";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import { suggestSettlementMatch } from "~/server/ai/settlement-candidate-rank";
@@ -39,7 +45,6 @@ import { withTransactionDatabase } from "~/server/db/helpers/core";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
 import { createAppError } from "~/server/errors/app-error";
-import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { readPublicEntityRows } from "~/server/generic/derived/service/public-read";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
@@ -83,22 +88,6 @@ export async function splitExpenseWorkflow(
   return split.items;
 }
 
-async function loadSettlementTransaction(
-  context: EntityKernelContext,
-  transactionId: string,
-) {
-  const result =
-    await ENTITY_KERNEL_BINDINGS.financialTransaction.repository.get(
-      context,
-      parseShortcodeFor("financialTransaction", transactionId),
-    );
-  if (!result)
-    throw new Error(
-      "Entity kernel returned the wrong financial transaction detail",
-    );
-  return rawFinancialTransactionOut.parse(result);
-}
-
 async function readPurchase(context: EntityKernelContext, row: RawPurchaseOut) {
   return (
     await readPublicEntityRows({
@@ -124,19 +113,20 @@ async function readSplitExpenses(
 
 export const purchaseHandlers = implementOperationDomain(purchaseContract, {
   settlementCandidates: async (context, input) => {
-    const purchase = await readPurchaseByCode(context.db, input.purchaseId);
-    if (!purchase)
-      throw createAppError("PURCHASE_NOT_FOUND", "Purchase not found");
-    const candidates = await listPurchaseSettlementCandidates(
+    // The ranking's own Purchase facts: a full Purchase read hydrated its
+    // whole detail projection for four fields.
+    const { purchase, candidates } = await readPurchaseSettlementCandidates(
       context.db,
       input.purchaseId,
     );
-    const ranked = await Promise.all(
-      candidates.map(async ({ transactionId, ...rank }) => ({
-        ...rank,
-        transaction: await loadSettlementTransaction(context, transactionId),
-      })),
+    const transactions = await loadSettlementTransactions(
+      context,
+      candidates.map((candidate) => candidate.transactionId),
     );
+    const ranked = candidates.map(({ transactionId, ...rank }) => ({
+      ...rank,
+      transaction: transactions.get(transactionId)!,
+    }));
     const review = composeSettlementReview(
       {
         id: input.purchaseId,
@@ -147,7 +137,7 @@ export const purchaseHandlers = implementOperationDomain(purchaseContract, {
       },
       ranked,
     );
-    const transactions = await readPublicEntityRows({
+    const publicTransactions = await readPublicEntityRows({
       db: context.db,
       entity: "financialTransaction",
       projection: "detail",
@@ -158,7 +148,7 @@ export const purchaseHandlers = implementOperationDomain(purchaseContract, {
       ...review,
       candidates: review.candidates.map((candidate, index) => ({
         ...candidate,
-        transaction: transactions[index]!,
+        transaction: publicTransactions[index]!,
       })),
     };
   },
@@ -178,6 +168,21 @@ export const purchaseHandlers = implementOperationDomain(purchaseContract, {
     if (!purchase)
       throw createAppError("PURCHASE_NOT_FOUND", "Purchase not found");
     // Recomputed here, never taken from the client: the tie is a server fact.
+    const ranks = await listPurchaseSettlementCandidates(
+      context.db,
+      input.purchaseId,
+    );
+    // Every candidate the model compares, read as one set up front; a sole
+    // candidate costs no model call and so no read.
+    const transactions =
+      ranks.length < 2
+        ? new Map()
+        : await loadSettlementTransactions(
+            context,
+            ranks
+              .slice(0, SETTLEMENT_CANDIDATE_LIMIT)
+              .map((rank) => rank.transactionId),
+          );
     return suggestSettlementMatch({
       subject: {
         vendorName: purchase.vendorName,
@@ -185,11 +190,9 @@ export const purchaseHandlers = implementOperationDomain(purchaseContract, {
         statedTotal: purchase.statedTotal,
         orderId: purchase.orderId,
       },
-      ranks: await listPurchaseSettlementCandidates(
-        context.db,
-        input.purchaseId,
-      ),
-      loadTransaction: (id) => loadSettlementTransaction(context, id),
+      ranks,
+      loadTransaction: async (id) =>
+        transactions.get(id) ?? loadSettlementTransaction(context, id),
       openUsage: async () => ({
         db: context.db,
         ...aiCallOwner(context.actorContext),

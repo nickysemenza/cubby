@@ -5,6 +5,7 @@ import {
 import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
 import type { PurchaseShortcode } from "@cubby/schemas/identifiers";
 import { fxStatusSchema } from "@cubby/schemas/money";
+import { nullableMinorToMoney } from "@cubby/schemas/values/money";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { and, inArray, type SQL, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
@@ -48,11 +49,32 @@ export async function listPurchaseSettlementCandidates(
   db: Database,
   purchaseId: PurchaseShortcode,
 ) {
-  return (
-    (await listPurchasesSettlementCandidates(db, [purchaseId])).get(
-      purchaseId,
-    ) ?? []
-  );
+  return (await readPurchaseSettlementCandidates(db, purchaseId)).candidates;
+}
+
+/**
+ * {@link listPurchaseSettlementCandidates} with the Purchase facts the ranking
+ * read, decoded as the Purchase's own read decodes them, so a review needs no
+ * separate full Purchase read. Throws `PURCHASE_NOT_FOUND` when absent.
+ */
+export async function readPurchaseSettlementCandidates(
+  db: Database,
+  purchaseId: PurchaseShortcode,
+) {
+  const { subjects, candidates } = await listPurchasesSettlementCandidates(db, [
+    purchaseId,
+  ]);
+  const subject = subjects.get(purchaseId)!;
+  return {
+    purchase: {
+      date: subject.date,
+      statedTotal: nullableMinorToMoney(subject.statedTotal),
+      sourceCurrency: subject.sourceCurrency,
+      fxStatus: subject.fxStatus,
+      vendorName: subject.vendorName,
+    },
+    candidates: candidates.get(purchaseId) ?? [],
+  };
 }
 
 const candidateRow = z.object({
@@ -113,8 +135,12 @@ async function listPurchasesSettlementCandidates(
     return { code, ...row };
   });
   const out = new Map<string, Candidate[]>(codes.map((code) => [code, []]));
+  const result = {
+    subjects: new Map(subjects.map((subject) => [subject.code, subject])),
+    candidates: out,
+  };
   const dated = subjects.filter((subject) => subject.date !== null);
-  if (dated.length === 0) return out;
+  if (dated.length === 0) return result;
 
   const subjectRows = sql.join(
     dated.map(
@@ -176,7 +202,7 @@ async function listPurchasesSettlementCandidates(
         transaction: '"FinancialTransaction"',
       })}
   )`;
-  const result = await unwrapDb(db).execute(
+  const rows = await unwrapDb(db).execute(
     sql`
     SELECT subject.code AS "purchaseCode", ranked."transactionId", ranked.days,
       ranked."merchantMatches", ranked."exactAmount", ranked."nearAmount",
@@ -211,7 +237,7 @@ async function listPurchasesSettlementCandidates(
     ORDER BY subject.ordinal, ranked.rank`,
     "objects",
   );
-  for (const row of z.array(candidateRow).parse(result)) {
+  for (const row of z.array(candidateRow).parse(rows)) {
     const { purchaseCode, partyConflict, tenderConflict, ...candidate } = row;
     out.get(purchaseCode)?.push({
       ...candidate,
@@ -220,7 +246,7 @@ async function listPurchasesSettlementCandidates(
       ),
     });
   }
-  return out;
+  return result;
 }
 
 type Candidate = {

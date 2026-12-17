@@ -573,10 +573,16 @@ export const getRecipesForCosting = async (
   );
 };
 
-/** Sub-recipe closure shared by costing and needs expansion. */
+/**
+ * Sub-recipe closure shared by costing and needs expansion. `known` holds
+ * graphs the caller already read with {@link getRecipesForCosting} (a page of
+ * roots that are also each other's sub-recipes); those are taken as read
+ * rather than read again.
+ */
 export const getSubRecipeClosure = async (
   db: Database,
   roots: readonly RecipeGraphRecipe[],
+  known?: ReadonlyMap<string, CostingRecipeGraph>,
 ): Promise<Record<string, CostingRecipeGraph>> => {
   const closure: Record<string, CostingRecipeGraph> = {};
   let frontier = collectSubRecipeIds(roots);
@@ -590,12 +596,19 @@ export const getSubRecipeClosure = async (
         const toFetch = frontier.filter((id) => !seen.has(id));
         for (const id of toFetch) seen.add(id);
         if (toFetch.length === 0) break;
-        const fetched = await getRecipesForCosting(
-          db,
-          await resolveAllPresent(db, "recipe", toFetch),
-        );
+        const missing = toFetch.filter((id) => !known?.has(id));
+        const fetched =
+          missing.length > 0
+            ? await getRecipesForCosting(
+                db,
+                await resolveAllPresent(db, "recipe", missing),
+              )
+            : [];
         frontier = [];
-        for (const r of fetched) {
+        for (const r of [
+          ...toFetch.flatMap((id) => known?.get(id) ?? []),
+          ...fetched,
+        ]) {
           closure[r.id] = r;
           frontier.push(...collectSubRecipeIds([r]));
         }
