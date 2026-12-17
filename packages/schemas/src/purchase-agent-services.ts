@@ -8,6 +8,7 @@
  * proposal is validated extraction data; it grants no additional write authority.
  */
 import { z } from "zod";
+import { nutrientKey } from "./nutrition";
 import { purchaseShortcode } from "./identifiers";
 import { shipmentObservationInput } from "./shipment-evidence";
 import { aiCallCostFields } from "./ai-cost";
@@ -603,6 +604,14 @@ export const productResearchResult = z.discriminatedUnion("status", [
     excerpt: z.string(),
     publisherHost: z.string(),
     productName: z.string(),
+    label: z
+      .object({
+        servingGrams: z.number().positive(),
+        nutrients: z.partialRecord(nutrientKey, z.number().nonnegative()),
+        packageWeight: z.string().max(180).optional(),
+        ingredients: z.string().max(500).optional(),
+      })
+      .optional(),
     gtin: z.string(),
   }),
   z.object({

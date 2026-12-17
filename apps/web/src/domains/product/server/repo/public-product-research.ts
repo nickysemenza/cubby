@@ -139,8 +139,16 @@ export async function readResearchOutcomes(
               } as const
             )[result.reason];
     const focus = attempt.focus === "listing" ? "Listing" : "Specifications";
+    const panel =
+      result.status === "verified" && result.label
+        ? ` · ${result.label.servingGrams} g serving · ${Object.keys(result.label.nutrients).length} measured · ${result.publisherHost}`
+        : "";
     const line =
-      focus + (op.kind === reuseKind ? " (reused)" : "") + " · " + reason;
+      focus +
+      (op.kind === reuseKind ? " (reused)" : "") +
+      " · " +
+      reason +
+      panel;
     const group = lines.get(op.runId) ?? [];
     if (!group.includes(line)) group.push(line);
     lines.set(op.runId, group);

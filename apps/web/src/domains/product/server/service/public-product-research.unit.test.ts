@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { researchPublicProduct } from "~/domains/purchase-agent/server/service/product-research";
+import { extractHtmlStructuredMetadata } from "~/server/generic/web-fetch/service/readable-markdown";
 
 import {
   publicProductResearchService,
@@ -152,6 +153,78 @@ describe("public Product research", () => {
     ]);
   });
 
+  it("retains only measured label facts with the verified citation and reuses the same read", async () => {
+    const product = {
+      "@type": "Product",
+      name,
+      gtin14: gtin,
+      brand: "Synthetic Brand",
+      mpn: "MODEL-4",
+      ingredients: "Oats, salt",
+      weight: "340 g",
+      nutrition: {
+        servingSize: "35 g",
+        calories: "120 kcal",
+        sodiumContent: "0 mg",
+        proteinContent: "<1 g",
+      },
+    };
+    const markup = (value: unknown) =>
+      `<script type="application/ld+json">${JSON.stringify(value)}</script>`;
+    expect(extractHtmlStructuredMetadata(markup(product))).not.toHaveProperty(
+      "listingLabel",
+    );
+    const read = async (value: unknown, extra = "", status = 200) => {
+      const { service, ask, fetcher } = fixture(
+        vi.fn(
+          async () =>
+            new Response(
+              `<html><head>${markup(value)}${extra}</head><body><main><h1>${quote}</h1><p>This is a synthetic manufacturer page with public product information and measured serving details.</p></main></body></html>`,
+              { status, headers: { "content-type": "text/html" } },
+            ),
+        ),
+      );
+      const result = await researchPublicProduct(service, call, ask);
+      expect(await researchPublicProduct(service, call, ask)).toEqual(result);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      return result;
+    };
+    expect(await read({ "@graph": [product] })).toMatchObject({
+      status: "verified",
+      sourceUrl: url,
+      label: {
+        ingredients: "Oats, salt",
+        packageWeight: "340 g",
+        servingGrams: 35,
+        nutrients: { kcal: 120, sodium: 0 },
+      },
+    });
+    expect(
+      await read({
+        ...product,
+        ingredients: "Oats. Account: member@example.test",
+      }),
+    ).not.toHaveProperty("label.ingredients");
+    for (const result of [
+      await read({ ...product, gtin12: "012345678905" }),
+      await read({
+        ...product,
+        related: { "@type": "Product", gtin12: "012345678905" },
+      }),
+      await read(
+        product,
+        markup({
+          ...product,
+          nutrition: { calories: "140 kcal", servingSize: "35 g" },
+        }),
+      ),
+      await read(product, '<script type="application/ld+json">{</script>'),
+      await read(product, markup({}).repeat(24)),
+      await read(product, '<script type="application/ld+json">{'),
+      await read(product, "", 206),
+    ])
+      expect(result).not.toHaveProperty("label");
+  });
   const shell = () =>
     new Response(
       "<html><title>Store</title><script src='/app.js'></script></html>",

@@ -161,6 +161,7 @@ export type WebFetchVerdict = {
 };
 
 export type WebFetchRequest = {
+  collectListingLabel?: boolean;
   url: string | URL;
   caller: WebFetchCaller;
   entityType?: string | null;
@@ -256,6 +257,7 @@ function webFetchDocument(
   input: Omit<WebFetchDocument, "markdown" | "title" | "structured"> & {
     title?: string | null;
   },
+  collectListingLabel = false,
 ): WebFetchDocument {
   if (input.format === "html") {
     // Structured metadata lives in the <script> and <meta> tags the readable
@@ -263,6 +265,7 @@ function webFetchDocument(
     const structured = extractHtmlStructuredMetadata(
       input.body,
       input.finalUrl,
+      collectListingLabel,
     );
     const readable = htmlToReadableMarkdown(input.body);
     return {
@@ -546,15 +549,18 @@ async function directDocument(
     return { escalate: false, bytes: 0 };
   }
   const raw = await readResponseWithLimit(response, MAX_EXTERNAL_HTML_BYTES);
-  const document = webFetchDocument({
-    tier: "direct_http",
-    finalUrl,
-    status: response.status,
-    contentType,
-    format: formatOf(contentType),
-    body: new TextDecoder().decode(raw),
-    browserMsUsed: null,
-  });
+  const document = webFetchDocument(
+    {
+      tier: "direct_http",
+      finalUrl,
+      status: response.status,
+      contentType,
+      format: formatOf(contentType),
+      body: new TextDecoder().decode(raw),
+      browserMsUsed: null,
+    },
+    run.request.collectListingLabel && response.status === 200,
+  );
   direct.document = document;
   run.result.document = document;
   const verdict = judge(run, document);

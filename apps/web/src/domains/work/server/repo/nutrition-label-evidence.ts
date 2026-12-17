@@ -9,10 +9,42 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { entityAttachment, image } from "~/server/db/schema";
 
+// Never combine partial panels. A printed zero differs from an unknown value.
+export function sameLabelFacts(
+  a: ProductLabelNutrition,
+  b: ProductLabelNutrition,
+) {
+  const key = (facts: ProductLabelNutrition) =>
+    JSON.stringify([
+      facts.servingGrams,
+      Object.entries(facts.nutrients).sort(([x], [y]) => x.localeCompare(y)),
+      facts.formulation,
+      facts.inferredZeroNutrients,
+      facts.inferenceEvidence,
+    ]);
+  return key(a) === key(b);
+}
+export function agreedPackageLabels(
+  rows: readonly { owner: string; label: ProductLabelNutrition }[],
+) {
+  const labels = new Map<string, ProductLabelNutrition>();
+  const conflicts = new Set<string>();
+  for (const { owner, label } of rows) {
+    const prior = labels.get(owner);
+    if (prior && !sameLabelFacts(prior, label)) conflicts.add(owner);
+    // Stable citation even when attachment order changes.
+    if (!prior || (label.source ?? "") < (prior.source ?? ""))
+      labels.set(owner, label);
+  }
+  for (const owner of conflicts) labels.delete(owner);
+  // The review writer admits measured fields only.
+  for (const [owner, { servingGrams, nutrients, source }] of labels)
+    labels.set(owner, { servingGrams, nutrients, source });
+  return labels;
+}
 // Only reuse an existing analysis. Never order a new image analysis during maintenance.
 export async function labelEvidence(db: Database, ids: ProductId[]) {
-  const byProduct = new Map<string, ProductLabelNutrition>();
-  if (!ids.length) return byProduct;
+  if (!ids.length) return agreedPackageLabels([]);
   const rows = await getDb(db)
     .select({
       owner: entityAttachment.entityId,
@@ -33,18 +65,21 @@ export async function labelEvidence(db: Database, ids: ProductId[]) {
     db,
     rows.map((r) => r.id),
   );
-  const ambiguous = new Set<string>();
-  for (const row of rows) {
-    const analysis = preferred.get(row.id);
-    const facts = analysis?.result.nutritionFacts;
-    if (!analysis || !facts || !Object.keys(facts.nutrients).length) continue;
-    if (byProduct.has(row.owner)) ambiguous.add(row.owner);
-    byProduct.set(row.owner, {
-      servingGrams: facts.servingGrams,
-      nutrients: facts.nutrients,
-      source: labelNutritionSource(row.code, String(analysis.createdAt)),
-    });
-  }
-  for (const id of ambiguous) byProduct.delete(id);
-  return byProduct;
+  return agreedPackageLabels(
+    rows.flatMap((row) => {
+      const analysis = preferred.get(row.id);
+      const facts = analysis?.result.nutritionFacts;
+      if (!analysis || !facts || !Object.keys(facts.nutrients).length)
+        return [];
+      return [
+        {
+          owner: row.owner,
+          label: {
+            ...facts,
+            source: labelNutritionSource(row.code, String(analysis.createdAt)),
+          },
+        },
+      ];
+    }),
+  );
 }

@@ -1,7 +1,9 @@
 import { purchaseRepairRunInput } from "@cubby/schemas/browser-repair";
 import { expect, it } from "vite-plus/test";
 
-import { capturedLabel, repairLabel } from "./captured-label";
+import { capturedLabel } from "~/lib/listing-label";
+
+import { repairLabel } from "./captured-label";
 const listing = {
   "@type": "Product",
   name: "Example flakes",

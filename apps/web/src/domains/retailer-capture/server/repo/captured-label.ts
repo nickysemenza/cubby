@@ -3,13 +3,12 @@ import { and, eq, isNull } from "drizzle-orm";
 
 import { loadAllGtins } from "~/domains/product/server/repo/gtin";
 import { stageNutritionRepair } from "~/domains/work/server/repo/nutrition-repair";
+import { capturedLabel } from "~/lib/listing-label";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { ingredient, product } from "~/server/db/schema";
-
-import { capturedLabel } from "../policy/captured-label";
 
 // A listing is review evidence only. Keep account URLs and the rest of the page private.
 export async function stageCapturedLabel(
