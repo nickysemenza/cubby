@@ -619,36 +619,14 @@ function makeNutritionDay(
 }
 
 describe("coaching service, check-ins, access control, and historical MCP replay", () => {
-  it("enforces owner-only writes, shared household reads, and gated MCP health access", async () => {
+  it("enforces owner-only writes, shared household reads, and unconditional member MCP health access", async () => {
     const store = makeInMemoryCoachingRepo();
-    const grantedClients = new Map<string, Set<"read" | "history">>();
 
     const service = createCoachingService({
       repo: store.repo,
       getHealthWeights: async () => new Map([["2026-01-20", 80.0]]),
       getNutritionRange: async () => new Map(),
       requireHealthAccess: async (actor, memberId, scope) => {
-        if (actor.channel === "mcp") {
-          const grantKey = `${memberId}|${actor.oauthClientId ?? ""}`;
-          const scopes = grantedClients.get(grantKey);
-          if (!scopes || !scopes.has(scope)) {
-            throw createAppError(
-              "UNAUTHORIZED",
-              "Owner health grant required for this MCP client.",
-            );
-          }
-          if (scope === "history") {
-            const ownerUser = memberId === MEMBER_A_ID ? USER_A_ID : USER_B_ID;
-            if (actor.userId !== ownerUser) {
-              throw createAppError(
-                "HOUSEHOLD_MEMBER_REQUIRED",
-                "History writes require the owning member.",
-              );
-            }
-          }
-          return;
-        }
-        // Interactive web/api: household read allowed; history/profile writes owner only
         if (scope === "history") {
           const ownerUser = memberId === MEMBER_A_ID ? USER_A_ID : USER_B_ID;
           if (actor.userId !== ownerUser) {
@@ -664,21 +642,12 @@ describe("coaching service, check-ins, access control, and historical MCP replay
 
     const ownerA = buildActorContext(USER_A_ID, "web");
     const partnerB = buildActorContext(USER_B_ID, "web");
-    const ungrantedMcp = buildActorContext(USER_A_ID, "mcp", {
-      oauthClientId: "mcp-ungranted",
+    const mcpOwnerA = buildActorContext(USER_A_ID, "mcp", {
+      oauthClientId: "mcp-client",
     });
-    const grantedMcpRead = buildActorContext(USER_A_ID, "mcp", {
-      oauthClientId: "mcp-coach-read",
+    const mcpPartnerB = buildActorContext(USER_B_ID, "mcp", {
+      oauthClientId: "mcp-client",
     });
-    const grantedMcpHistory = buildActorContext(USER_A_ID, "mcp", {
-      oauthClientId: "mcp-history-writer",
-    });
-
-    grantedClients.set(`${MEMBER_A_ID}|mcp-coach-read`, new Set(["read"]));
-    grantedClients.set(
-      `${MEMBER_A_ID}|mcp-history-writer`,
-      new Set(["read", "history"]),
-    );
 
     // Owner A configures their independent goal
     const savedA = await service.saveProgram(ownerA, {
@@ -746,23 +715,16 @@ describe("coaching service, check-ins, access control, and historical MCP replay
       }),
     ).rejects.toBeInstanceOf(AppError);
 
-    // Ungranted MCP client is refused for both read and history writes
-    await expect(
-      service.readSummary(ungrantedMcp, {
-        memberId: MEMBER_A_CODE,
-        includeBenchmarks: true,
-      }),
-    ).rejects.toBeInstanceOf(AppError);
-
-    // Read-only granted MCP client can read summary, but CANNOT write history or change program
-    const summary = await service.readSummary(grantedMcpRead, {
+    // Any member MCP client can read summaries across the household
+    const summary = await service.readSummary(mcpOwnerA, {
       memberId: MEMBER_A_CODE,
       includeBenchmarks: true,
     });
     expect(summary.memberId).toBe(MEMBER_A_CODE);
 
+    // Partner B's MCP client CANNOT write Owner A's history
     await expect(
-      service.upsertHistoryBatch(grantedMcpRead, {
+      service.upsertHistoryBatch(mcpPartnerB, {
         memberId: MEMBER_A_CODE,
         batchKey: "denied-batch",
         source: "prior_quick",
@@ -785,9 +747,9 @@ describe("coaching service, check-ins, access control, and historical MCP replay
       }),
     ).rejects.toBeInstanceOf(AppError);
 
-    // Even history-granted MCP client CANNOT call UI program mutation
+    // MCP client CANNOT call interactive UI program mutation
     await expect(
-      service.saveProgram(grantedMcpHistory, {
+      service.saveProgram(mcpOwnerA, {
         memberId: MEMBER_A_CODE,
         goalKind: "maintain",
         weeklyRatePct: 0,

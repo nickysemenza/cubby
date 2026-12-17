@@ -15,7 +15,6 @@ function status(run: Record<string, unknown> | null, reportedAgoMs = 5_000) {
     owner: true,
     connected: true,
     generation: null,
-    grants: [],
     types,
     checks: [],
     reportedAt: new Date(now - reportedAgoMs).toISOString(),

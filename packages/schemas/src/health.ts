@@ -10,12 +10,6 @@ const type = z
 const instant = z.iso.datetime({ offset: true });
 const identity = z.object({ type, uuid: z.uuid() });
 const connection = z.object({ generation: z.uuid() });
-const client = z.string().trim().min(1).max(256);
-export const healthGrant = z.object({
-  client,
-  read: z.boolean(),
-  history: z.boolean(),
-});
 export const healthConsent = z.object({
   types: z.array(type).min(1).max(512),
   shareWithHousehold: z.literal(true),
@@ -107,7 +101,6 @@ export const healthStatus = z.object({
   connected: z.boolean(),
   generation: z.uuid().nullable(),
   types: z.array(type),
-  grants: z.array(healthGrant),
   checks: z.array(healthCheck),
   run: healthRun.nullable(),
   reportedAt: instant.nullable(),
@@ -154,7 +147,6 @@ export const healthDetailOut = z.object({
 });
 export type HealthBatch = z.infer<typeof healthBatch>;
 export type HealthPart = z.infer<typeof healthPart>;
-export type HealthGrant = z.infer<typeof healthGrant>;
 
 export const healthSeriesInput = healthScope.extend({
   type,

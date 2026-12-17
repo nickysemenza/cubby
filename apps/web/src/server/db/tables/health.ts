@@ -52,16 +52,6 @@ export const healthConnection = pgTable(
     index("HealthConnection_install").on(t.installId),
   ],
 );
-export const healthClientGrant = pgTable(
-  "HealthClientGrant",
-  {
-    memberId: owner(),
-    client: text("client").notNull(),
-    read: boolean("read").notNull(),
-    history: boolean("history").notNull(),
-  },
-  (t) => [primaryKey({ columns: [t.memberId, t.client] })],
-);
 export const healthCoverage = pgTable(
   "HealthCoverage",
   {

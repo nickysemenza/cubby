@@ -30,7 +30,6 @@ import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { householdDateTime } from "~/lib/household-date";
 import { mealTargetTime } from "~/lib/meal-intake";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
-import { oauthConsent, oauthClient } from "~/server/db/auth.schema";
 import {
   derivedDirtyTarget,
   tableDirtyCompute,
@@ -56,7 +55,6 @@ import { requireActor } from "~/server/http/request-context";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 import {
-  authorizeClient,
   browseHealth,
   connectHealth,
   disconnectHealth,
@@ -590,7 +588,6 @@ describe("Health archive", () => {
     expect(await healthStatus(other, owner.shortcode)).toMatchObject({
       owner: false,
       generation: null,
-      grants: [],
       coverage: [{ count: 1 }],
     });
     await expect(
@@ -783,7 +780,7 @@ describe("Health archive", () => {
       (await browseHealth(ctx.db, owner.id, { type, limit: 1 })).nextCursor,
     ).toBeNull();
   });
-  it("rejects stale consent, missing devices, unselected types and unauthorized clients", async () => {
+  it("rejects stale consent, missing devices, unselected types and delegated Pi runs while admitting member MCP sessions", async () => {
     const { phone, owner, batch } = await setup();
     await expect(
       uploadHealth({ ...phone, actorContext: ctx.actor }, batch),
@@ -791,55 +788,46 @@ describe("Health archive", () => {
     await expect(
       uploadHealth(phone, { ...batch, type: "Unavailable" }),
     ).rejects.toThrow("authorized Health connection");
-    const agent = {
+    const oauthMcp = {
       ...ctx.actor,
       channel: "mcp" as const,
       oauthClientId: "fixture-client",
       agentId: "member-session:fixture-client",
     };
-    const read = () => requireHealthAccess(ctx.db, agent, owner.id, "read");
-    await expect(read()).rejects.toThrow("authorized Health connection");
-    const clientId = "fixture-client";
-    await expect(
-      authorizeClient(phone, { client: clientId, read: true, history: false }),
-    ).rejects.toThrow("authorized Health connection");
-    await getDb(ctx.db)
-      .insert(oauthClient)
-      .values({
-        id: clientId,
-        clientId,
-        name: clientId,
-        redirectUris: ["https://example.com/callback"],
-      });
-    await getDb(ctx.db)
-      .insert(oauthConsent)
-      .values({
-        id: "grant",
-        clientId,
-        userId: ctx.actor.userId,
-        scopes: ["offline_access"],
-        createdAt: new Date(),
-      });
-    await authorizeClient(phone, {
-      client: "fixture-client",
-      read: true,
-      history: false,
-    });
-    await read();
+    const apiKeyMcp = {
+      ...ctx.actor,
+      channel: "mcp" as const,
+      agentId: "member-session:fixture-key",
+    };
+    const memberPi = {
+      ...ctx.actor,
+      channel: "mcp" as const,
+      runId: "00000000-0000-0000-0000-000000000001" as typeof ctx.actor.runId,
+      agentId: "member-pi:RUN-1",
+    };
+    await requireHealthAccess(ctx.db, oauthMcp, owner.id, "read");
+    await requireHealthAccess(ctx.db, oauthMcp, owner.id, "history");
+    await requireHealthAccess(ctx.db, apiKeyMcp, owner.id, "read");
+    await requireHealthAccess(ctx.db, apiKeyMcp, owner.id, "history");
+    await requireHealthAccess(ctx.db, memberPi, owner.id, "read");
     await expect(
       requireHealthAccess(
         ctx.db,
-        { ...agent, agentId: "pi:test" },
+        { ...oauthMcp, agentId: "pi:test" },
         owner.id,
         "read",
       ),
     ).rejects.toThrow("authorized Health connection");
     await expect(
-      requireHealthAccess(ctx.db, agent, owner.id, "history"),
+      requireHealthAccess(
+        ctx.db,
+        { ...ctx.actor, channel: "system" },
+        owner.id,
+        "read",
+      ),
     ).rejects.toThrow("authorized Health connection");
     await uploadHealth(phone, batch);
     await disconnectHealth(phone, false);
-    await expect(read()).rejects.toThrow("authorized Health connection");
     await expect(uploadHealth(phone, batch)).rejects.toThrow(
       "authorized Health connection",
     );

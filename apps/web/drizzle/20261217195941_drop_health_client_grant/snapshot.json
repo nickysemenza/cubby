@@ -1,0 +1,59 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "b7c354eb-94ca-40b5-9db0-dddf769a3a27",
+  "prevIds": [
+    "2afbc811-bf36-465c-8e54-55b25a4807bc"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "HealthClientGrant"
+      ],
+      "writes": [
+        "s|tbl|public.HealthClientGrant",
+        "n|tbl|public.HealthClientGrant",
+        "e|tbl|public.HealthClientGrant",
+        "n|rel|public.HealthClientGrant",
+        "n|type|public.HealthClientGrant"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"HealthClientGrant\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthClientGrant\",\"memberId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthClientGrant\",\"client\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthClientGrant\",\"read\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthClientGrant\",\"history\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"HealthClientGrant\",\"HealthClientGrant_memberId_LedgerParty_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"HealthClientGrant\",\"HealthClientGrant_pkey\"]"
+    }
+  ]
+}

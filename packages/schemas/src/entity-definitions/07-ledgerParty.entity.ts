@@ -11,7 +11,6 @@ const { definition, readSchemas } = defineEntityModel({
   edges: [
     ...[
       "HealthConnection",
-      "HealthClientGrant",
       "HealthCoverage",
       "HealthStream",
       "CoachingProgram",

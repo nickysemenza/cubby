@@ -138,10 +138,6 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "ownership",
     reason: "the member controls which health types the phone can upload",
   },
-  "HealthClientGrant.memberId": {
-    classification: "ownership",
-    reason: "the member controls agent access to the archive",
-  },
   "HealthCoverage.memberId": {
     classification: "ownership",
     reason: "sync progress belongs to the member’s private archive",

@@ -1,7 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type {
   HealthBatch,
-  HealthGrant,
   HealthPart,
   HealthProgress,
 } from "@cubby/schemas/health";
@@ -33,7 +32,6 @@ import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/cur
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
-import { oauthConsent } from "~/server/db/auth.schema";
 import { arrayElement, textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -56,7 +54,6 @@ import {
   healthReading as reading,
   healthReadingPart as part,
   healthStream as stream,
-  healthClientGrant as grant,
   ledgerParty,
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
@@ -93,19 +90,19 @@ export async function requireHealthAccess(
   if (!owner || (purpose === "history" && owner.id !== memberId)) denied();
   if (direct(actor)) return;
   if (
-    actor.channel !== "mcp" ||
-    !actor.oauthClientId ||
-    actor.agentId !== `member-session:${actor.oauthClientId}` ||
-    actor.runId
+    actor.channel === "mcp" &&
+    actor.agentId?.startsWith("member-pi:") &&
+    !actor.generation
   )
-    denied();
-  const [access] = await getDb(db)
-    .select()
-    .from(grant)
-    .where(
-      and(eq(grant.memberId, memberId), eq(grant.client, actor.oauthClientId)),
-    );
-  if (!access?.[purpose]) denied();
+    return;
+  if (
+    (actor.channel === "mcp" || actor.channel === "api") &&
+    !actor.runId &&
+    !actor.generation &&
+    (!actor.agentId || actor.agentId.startsWith("member-session:"))
+  )
+    return;
+  denied();
 }
 export async function archiveMember(
   context: AuthenticatedOperationContext,
@@ -415,7 +412,6 @@ export function disconnectHealth(
       .update(connection)
       .set({ revokedAt: new Date(), types: [], checks: null, run: null })
       .where(eq(connection.memberId, id));
-    await client.delete(grant).where(eq(grant.memberId, id));
     if (!erase) await discardStagedParts(db, id);
     if (erase) {
       await forgetWeightEvidence(db, id);
@@ -433,39 +429,6 @@ export function disconnectHealth(
       await client.delete(stream).where(eq(stream.memberId, id));
       await client.delete(coverage).where(eq(coverage.memberId, id));
     }
-  });
-}
-export function authorizeClient(
-  context: AuthenticatedOperationContext,
-  input: HealthGrant,
-) {
-  return ownerWrite(context, async (db, memberId) => {
-    if (!input.read && !input.history) {
-      await getDb(db)
-        .delete(grant)
-        .where(
-          and(eq(grant.memberId, memberId), eq(grant.client, input.client)),
-        );
-      return;
-    }
-    const [approved] = await getDb(db)
-      .select({ id: oauthConsent.id })
-      .from(oauthConsent)
-      .where(
-        and(
-          eq(oauthConsent.clientId, input.client),
-          eq(oauthConsent.userId, context.actorContext.userId),
-        ),
-      )
-      .for("share");
-    if (!approved) denied();
-    await getDb(db)
-      .insert(grant)
-      .values({ memberId, ...input })
-      .onConflictDoUpdate({
-        target: [grant.memberId, grant.client],
-        set: { read: input.read, history: input.history },
-      });
   });
 }
 const orderedArrayLiteral = (
@@ -1072,16 +1035,6 @@ export async function healthStatus(
     .from(ledgerParty)
     .where(and(eq(ledgerParty.kind, "member"), notDeleted(ledgerParty)))
     .orderBy(ledgerParty.name);
-  const grants = me
-    ? await client
-        .select({
-          client: grant.client,
-          read: grant.read,
-          history: grant.history,
-        })
-        .from(grant)
-        .where(eq(grant.memberId, target.id))
-    : [];
   const rows = await client
     .select({
       type: coverage.type,
@@ -1120,7 +1073,6 @@ export async function healthStatus(
     checks: active?.checks ?? [],
     run: active?.run ?? null,
     reportedAt: active?.reportedAt?.toISOString() ?? null,
-    grants,
     coverage: rows.map((row) => ({
       ...row,
       earliest: row.earliest?.toISOString() ?? null,
