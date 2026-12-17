@@ -1257,7 +1257,7 @@ export async function selectPendingEmbeddingBatch(
     SELECT sd.id::text AS id, sd."entityKind", sd."entityId"::text AS "entityId",
       sd.title, sd.body, sd."imageText"
     ${unembeddedDocumentsSql()}
-    ORDER BY sd."updatedAt" DESC, sd.id ASC
+    ORDER BY sd."updatedAt" DESC NULLS LAST, sd.id ASC
     LIMIT ${limit}
   `);
   return result.rows;

@@ -177,7 +177,7 @@ function relevanceKeyBranch(
       AND NOT EXISTS (SELECT 1 FROM resolved_subjects rs WHERE rs."subjectId" = o.id)
       ${scope ? sql`AND ${anyOf(sql`o."emailId"`, scope.emailIds)}` : sql``}
       ${reviewFilter}
-    ORDER BY o."createdAt" DESC, o.id DESC
+    ORDER BY o."createdAt" DESC NULLS LAST, o.id DESC NULLS LAST
     LIMIT ${branchLimit}
   )`;
 }
