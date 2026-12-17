@@ -23,6 +23,36 @@ import { formatInstant } from "~/lib/date-format";
 import { useColorScheme } from "~/lib/hooks/use-appearance";
 import { useMediaQuery } from "~/lib/hooks/use-media-query";
 import { formatCount } from "~/lib/number-format";
+import type { Icon } from "~/ui/icon";
+import { AgentIcon } from "~/ui/icons/agent.gen";
+import { AiIcon } from "~/ui/icons/ai.gen";
+import { AppIcon } from "~/ui/icons/app.gen";
+import { BranchIcon } from "~/ui/icons/branch.gen";
+import { CalendarIcon } from "~/ui/icons/calendar.gen";
+import { CodeIcon } from "~/ui/icons/code.gen";
+import { DownloadIcon } from "~/ui/icons/download.gen";
+import { EmailIcon } from "~/ui/icons/email.gen";
+import { FinanceIcon } from "~/ui/icons/finance.gen";
+import { FinancialAccountIcon } from "~/ui/icons/financial-account.gen";
+import { GraphIcon } from "~/ui/icons/graph.gen";
+import { ImageIcon } from "~/ui/icons/image.gen";
+import { InboxIcon } from "~/ui/icons/inbox.gen";
+import { InfrastructureIcon } from "~/ui/icons/infrastructure.gen";
+import { IntegrationIcon } from "~/ui/icons/integration.gen";
+import { PhotosIcon } from "~/ui/icons/photos.gen";
+import { PipelinesIcon } from "~/ui/icons/pipelines.gen";
+import { RecordsIcon } from "~/ui/icons/records.gen";
+import { SearchIcon } from "~/ui/icons/search.gen";
+import { ServerIcon } from "~/ui/icons/server.gen";
+import { ShipmentIcon } from "~/ui/icons/shipment.gen";
+import { ShopOrderIcon } from "~/ui/icons/shop-order.gen";
+import { StorageIcon } from "~/ui/icons/storage.gen";
+import { SyncIcon } from "~/ui/icons/sync.gen";
+import { TerminalIcon } from "~/ui/icons/terminal.gen";
+import { TimeIcon } from "~/ui/icons/time.gen";
+import { VendorIcon } from "~/ui/icons/vendor.gen";
+import { WebIcon } from "~/ui/icons/web.gen";
+import { WorkIcon } from "~/ui/icons/work.gen";
 import { Button } from "~/ui/primitives/button";
 
 import { scheduledJobsQueryOptions } from "./scheduled-jobs";
@@ -31,7 +61,8 @@ import { scheduledJobsQueryOptions } from "./scheduled-jobs";
 const components = {
   institutions: [
     -470,
-    -88,
+    -106,
+    FinancialAccountIcon,
     "Banks · card issuers",
     "Posted transactions",
     "Banks and issuers record purchases, transfers, refunds and fees. A posted charge can settle a purchase without identifying the items.",
@@ -39,6 +70,7 @@ const components = {
   aggregator: [
     -470,
     76,
+    IntegrationIcon,
     "Data providers",
     "Account connections",
     "With authorization, financial data providers pass account and transaction history to Monarch.",
@@ -46,27 +78,31 @@ const components = {
   carrier: [
     -210,
     17,
+    ShipmentIcon,
     "Carriers",
     "Delivery updates",
     "Carriers send tracking notices by email. With permission, Chrome can also check a signed-in carrier page.",
   ],
   parcel: [
-    474,
-    -88,
+    24,
+    -106,
+    ShipmentIcon,
     "Parcel",
     "Tracking sync",
     "Background work reads deliveries and can register eligible tracking numbers in the connected Parcel account.",
   ],
   google: [
-    720,
-    -88,
+    632,
+    -106,
+    CalendarIcon,
     "Google Calendar",
     "Read-only sync",
-    "Scheduled jobs import enabled calendars. Changes in Cubby do not write back to Google.",
+    "Calendar access is separate from Gmail. Scheduled jobs import enabled calendars. Changes in Cubby do not write back to Google.",
   ],
   calendar: [
     -225,
     460,
+    CalendarIcon,
     "Calendar · Reminders",
     "CalDAV and feeds",
     "Calendar and Reminders can exchange changes over CalDAV. A subscribed webcal feed is read-only.",
@@ -74,6 +110,7 @@ const components = {
   messages: [
     -470,
     388,
+    InboxIcon,
     "Messages",
     "Shortcuts",
     "An Apple Shortcuts automation forwards a received message after the local filter accepts it. Activity counts recorded messages in the last seven days.",
@@ -81,6 +118,7 @@ const components = {
   photos: [
     -470,
     487,
+    PhotosIcon,
     "Photos",
     "Camera and library",
     "Members upload photos for inventory or product identification. Cubby stores originals in R2 and indexes images for search.",
@@ -89,6 +127,7 @@ const components = {
   apps: [
     -225,
     378,
+    AppIcon,
     "Web · Apple · CLI",
     "Clients",
     "Members read and edit records through the web app, iOS, macOS and the CLI.",
@@ -96,6 +135,7 @@ const components = {
   claude: [
     -225,
     224,
+    TerminalIcon,
     "Claude Code",
     "Anthropic",
     "Anthropic’s client can read Monarch and submit financial evidence through Cubby MCP. Its own model session is separate from hosted Pi.",
@@ -103,6 +143,7 @@ const components = {
   codex: [
     -225,
     300,
+    TerminalIcon,
     "Codex",
     "OpenAI",
     "OpenAI’s client can read Monarch and submit evidence through Cubby MCP. Its own calls bypass Cubby’s AI Gateway.",
@@ -110,20 +151,23 @@ const components = {
   chrome: [
     -225,
     147,
+    WebIcon,
     "Chrome Capture",
     "Signed-in tab",
     "The extension reads permitted pages, keeps the store session in Chrome and polls for browser commands.",
   ],
   cron: [
-    681,
+    692,
     12,
+    TimeIcon,
     "CronGate",
     "Durable Object",
     "The hourly scheduler checks quiet hours, provider limits and available slots before dispatch.",
   ],
   shop: [
-    234,
-    -88,
+    223,
+    -106,
+    ShopOrderIcon,
     "Shop",
     "Order evidence",
     "Shop tracks Shopify orders directly and can read tracking emails if the member separately connects an inbox to Shop.",
@@ -131,6 +175,7 @@ const components = {
   sync: [
     220,
     89,
+    SyncIcon,
     "Shop sync",
     "Shop MCP",
     "Cubby retrieves orders and tracking through Shop MCP. It matches Shop evidence to retained Gmail messages and purchases.",
@@ -138,6 +183,7 @@ const components = {
   api: [
     24,
     353,
+    ServerIcon,
     "Pages · API · feeds",
     "Worker",
     "Web pages, operation requests and calendar feeds share Cubby records.",
@@ -145,6 +191,7 @@ const components = {
   mcp: [
     24,
     251,
+    IntegrationIcon,
     "MCP server",
     "Worker",
     "OAuth connects member sessions to Cubby tools.",
@@ -152,6 +199,7 @@ const components = {
   capture: [
     24,
     147,
+    WebIcon,
     "Capture API",
     "Worker",
     "Accepts clips and returns eligible commands to the connected browser.",
@@ -159,20 +207,23 @@ const components = {
   queue: [
     559,
     89,
-    "Background queue",
-    "Cloudflare",
+    PipelinesIcon,
+    "Background jobs",
+    "Cloudflare Queue",
     "Delivers Run steps and direct jobs such as cover lookup.",
   ],
   mail: [
-    13,
-    -88,
+    429,
+    -106,
+    EmailIcon,
     "Gmail",
     "Mail evidence",
-    "Cubby imports mail independently of Shop. The count covers emails processed by completed mail Runs in the preceding hour.",
+    "Gmail and Calendar have separate permissions. Cubby imports mail independently of Shop. The count covers emails processed by completed mail Runs in the preceding hour.",
   ],
   needs: [
     241,
     523,
+    WorkIcon,
     "Needs you",
     "Member decisions",
     "Questions that need a member appear in Work. Answers inform the owning operation.",
@@ -180,6 +231,7 @@ const components = {
   ops: [
     275,
     301,
+    RecordsIcon,
     "Cubby operations",
     "Entity kernel",
     "Domain operations validate changes and write through the entity kernel and repositories.",
@@ -187,6 +239,7 @@ const components = {
   pi: [
     417,
     179,
+    AgentIcon,
     "Hosted Pi",
     "Run agent",
     "Pi uses model responses to choose tools. The mail count covers completed mail Runs only.",
@@ -194,6 +247,7 @@ const components = {
   routing: [
     668,
     174,
+    BranchIcon,
     "Model routing",
     "Worker",
     "Cubby selects eligible funding for each model call.",
@@ -201,6 +255,7 @@ const components = {
   gateway: [
     679,
     264,
+    InfrastructureIcon,
     "AI Gateway",
     "Cloudflare",
     "Routes credit and paid calls to the selected provider. Counts include all recorded Gateway calls across Cubby.",
@@ -208,13 +263,15 @@ const components = {
   monarch: [
     -470,
     262,
+    FinanceIcon,
     "Monarch MCP",
     "Financial evidence",
     "Claude Code or Codex reads transactions and submits normalized evidence through Cubby MCP. Cubby has no direct Monarch sync.",
   ],
   merchant: [
     -225,
-    -88,
+    -106,
+    VendorIcon,
     "Merchants",
     "Orders and receipts",
     "Merchants email receipts. Shopify and Shop Pay orders can appear in Shop directly. Chrome can read an approved store in a signed-in tab.",
@@ -222,6 +279,7 @@ const components = {
   publicWeb: [
     -225,
     567,
+    WebIcon,
     "Public websites",
     "Products and recipes",
     "Cubby can fetch public merchant and recipe pages without the member’s store session.",
@@ -229,6 +287,7 @@ const components = {
   fetch: [
     24,
     537,
+    DownloadIcon,
     "Web fetch",
     "Direct HTTP",
     "Cubby fetches a public page first. A blocked or empty page can trigger Browser Run.",
@@ -236,6 +295,7 @@ const components = {
   db: [
     365,
     637,
+    StorageIcon,
     "Neon Postgres",
     "Via Hyperdrive",
     "Household records, ownership and decisions live in Postgres.",
@@ -243,6 +303,7 @@ const components = {
   sandbox: [
     468,
     258,
+    CodeIcon,
     "Dynamic Workers",
     "Code Mode",
     "Pi runs isolated read scripts without outbound networking. Typed callbacks enforce Run access.",
@@ -250,6 +311,7 @@ const components = {
   plan: [
     935,
     130,
+    AiIcon,
     "ChatGPT plan",
     "Subscription",
     "Eligible requests can use the connected plan directly. Counts include all recorded plan calls across Cubby.",
@@ -257,6 +319,7 @@ const components = {
   openai: [
     935,
     227,
+    AiIcon,
     "OpenAI API",
     "Model calls",
     "The Gateway forwards eligible API requests to OpenAI. Codex is a separate OpenAI client.",
@@ -264,6 +327,7 @@ const components = {
   anthropic: [
     935,
     354,
+    AiIcon,
     "Anthropic API",
     "Claude models",
     "AI Gateway can route requests to Anthropic. Claude Code runs separately on the client.",
@@ -271,6 +335,7 @@ const components = {
   browser: [
     26,
     449,
+    WebIcon,
     "Browser Run",
     "Public pages",
     "Cloudflare renders public product or recipe pages when direct fetches fail. It has no member store session.",
@@ -278,6 +343,7 @@ const components = {
   r2: [
     478,
     400,
+    ImageIcon,
     "R2",
     "Media and files",
     "Stores photos and documents. Object notifications trigger background processing.",
@@ -285,6 +351,7 @@ const components = {
   search: [
     482,
     530,
+    SearchIcon,
     "AI Search",
     "Document index",
     "Indexes documents in R2. Cubby checks results against current records.",
@@ -292,6 +359,7 @@ const components = {
   ai: [
     677,
     356,
+    AiIcon,
     "Workers AI",
     "Embeddings",
     "Produces text and photo embeddings and reranks search candidates.",
@@ -299,6 +367,7 @@ const components = {
   vectors: [
     687,
     479,
+    GraphIcon,
     "Vectorize",
     "Search index",
     "Stores rebuildable vectors for semantic search. The count covers ready photo vectors.",
@@ -313,7 +382,7 @@ const links: [Id, Id, string, ("job" | "both")?][] = [
   ["carrier", "mail", "Tracking emails"],
   ["carrier", "chrome", "Approved carrier checks", "both"],
   ["queue", "parcel", "Delivery sync", "both"],
-  ["google", "cron", "Scheduled calendar import"],
+  ["google", "queue", "Read-only calendar sync"],
   ["calendar", "api", "Events and tasks", "both"],
   ["messages", "apps", "Filtered messages"],
   ["photos", "apps", "Selected images"],
@@ -359,7 +428,13 @@ const links: [Id, Id, string, ("job" | "both")?][] = [
 ];
 
 type MapNode = Node<
-  { name: string; caption: string; active: boolean; onSelect: () => void },
+  {
+    icon: Icon;
+    name: string;
+    caption: string;
+    active: boolean;
+    onSelect: () => void;
+  },
   "component"
 >;
 type SystemNode = MapNode | Node<{ label: string }, "boundary">;
@@ -386,7 +461,10 @@ function ComponentNode({ data }: NodeProps<MapNode>) {
             : "border-border hover:border-primary",
         )}
       >
-        <span className="text-base font-semibold">{data.name}</span>
+        <span className="inline-flex items-center gap-1.5 text-sm font-semibold">
+          <data.icon aria-hidden="true" className="size-4 text-primary" />
+          {data.name}
+        </span>
         <span className="text-sm text-muted-foreground tabular-nums">
           {data.caption}
         </span>
@@ -403,12 +481,22 @@ const nodeTypes = {
   ),
 };
 const groups = {
+  googleAccount: {
+    label: "Google account",
+    x: 412,
+    y: -148,
+    width: 414,
+    height: 117,
+  },
   cloudflare: { label: "Cloudflare", x: 0, y: 0, width: 880, height: 606 },
   clients: { label: "Your devices", x: -244, y: 104, width: 214, height: 430 },
   openaiServices: { label: "OpenAI", x: 915, y: 86, width: 216, height: 226 },
 };
 function parentOf(id: Id): keyof typeof groups | undefined {
   switch (id) {
+    case "mail":
+    case "google":
+      return "googleAccount";
     case "calendar":
     case "apps":
     case "chrome":
@@ -423,13 +511,11 @@ function parentOf(id: Id): keyof typeof groups | undefined {
     case "institutions":
     case "aggregator":
     case "carrier":
-    case "google":
     case "parcel":
     case "merchant":
     case "publicWeb":
     case "monarch":
     case "shop":
-    case "mail":
     case "anthropic":
     case "db":
       return undefined;
@@ -445,15 +531,39 @@ function edgesFor(active: Id) {
       [tx, ty] = components[target];
     const catalog = source === "merchant" && target === "publicWeb";
     const storePage = source === "merchant" && target === "chrome";
-    const overInbox = source === "merchant" && target === "shop";
+    const merchantLink =
+      source === "merchant" && (target === "mail" || target === "shop");
+    const parcelSync = target === "parcel";
+
     const vertical =
       (source === "pi" && target === "ops") ||
       source === "cron" ||
       (source === "queue" && target === "pi") ||
-      (source === "mail" && target === "pi") ||
+      parcelSync ||
       Math.abs(y - ty) > Math.abs(x - tx);
-    const down = y < ty;
-    const right = x < tx;
+    const sameSide = storePage
+      ? Position.Right
+      : catalog
+        ? Position.Left
+        : merchantLink
+          ? Position.Top
+          : undefined;
+    const sourceSide = vertical
+      ? y < ty
+        ? Position.Bottom
+        : Position.Top
+      : x < tx
+        ? Position.Right
+        : Position.Left;
+    const targetSide = vertical
+      ? y < ty
+        ? Position.Top
+        : Position.Bottom
+      : x < tx
+        ? Position.Left
+        : Position.Right;
+    const intoOperations =
+      target === "ops" && (source === "capture" || source === "queue");
     const highlighted = source === active || target === active;
     const color = highlighted ? "var(--primary)" : "var(--muted-foreground)";
     const arrow = { type: MarkerType.ArrowClosed, color };
@@ -462,41 +572,17 @@ function edgesFor(active: Id) {
       source,
       target,
       ariaLabel: label,
-      sourceHandle: storePage
-        ? Position.Right
+      sourceHandle: sameSide ?? sourceSide,
+      targetHandle:
+        source === "carrier" && target === "mail"
+          ? Position.Bottom
+          : (sameSide ?? (intoOperations ? Position.Top : targetSide)),
+      pathOptions: merchantLink
+        ? { offset: target === "mail" ? 75 : 26 }
         : catalog
-          ? Position.Left
-          : overInbox
-            ? Position.Top
-            : vertical
-              ? down
-                ? Position.Bottom
-                : Position.Top
-              : right
-                ? Position.Right
-                : Position.Left,
-      targetHandle: storePage
-        ? Position.Right
-        : catalog
-          ? Position.Left
-          : overInbox ||
-              ((source === "capture" || source === "queue") && target === "ops")
-            ? Position.Top
-            : vertical
-              ? down
-                ? Position.Top
-                : Position.Bottom
-              : right
-                ? Position.Left
-                : Position.Right,
-      pathOptions: catalog ? { offset: 42 } : undefined,
-      type:
-        storePage ||
-        catalog ||
-        overInbox ||
-        (source === "mail" && target === "pi")
-          ? "smoothstep"
-          : "default",
+          ? { offset: 42 }
+          : undefined,
+      type: sameSide || parcelSync ? "smoothstep" : "default",
       markerEnd: arrow,
       markerStart: kind === "both" ? arrow : undefined,
       style: {
@@ -564,7 +650,7 @@ export default function SystemMap() {
       }),
     ),
     ...ids.map((id): MapNode => {
-      const [x, y, name, caption] = components[id];
+      const [x, y, icon, name, caption] = components[id];
       const parentId = parentOf(id);
       const origin = parentId ? groups[parentId] : { x: 0, y: 0 };
       return {
@@ -576,6 +662,7 @@ export default function SystemMap() {
         focusable: false,
         selectable: false,
         data: {
+          icon,
           name,
           caption: metrics[id] ?? caption,
           active: id === active,
@@ -646,10 +733,10 @@ export default function SystemMap() {
       </div>
       <section aria-live="polite" className="space-y-2">
         <div className="flex flex-wrap items-baseline gap-3">
-          <h2 className="text-base font-semibold">{selected[2]}</h2>
+          <h2 className="text-base font-semibold">{selected[3]}</h2>
           <span className="text-sm tabular-nums">{metrics[active]}</span>
         </div>
-        <p className="text-sm">{selected[4]}</p>
+        <p className="text-sm">{selected[5]}</p>
         {active === "institutions" && data && (
           <p className="text-sm tabular-nums">
             {formatCount(data.bankBalanceSheet.unmatchedCount)} unmatched
@@ -683,7 +770,7 @@ export default function SystemMap() {
                   onClick={() => select(other, true)}
                 >
                   {kind === "both" ? "↔" : a === active ? "→" : "←"}{" "}
-                  {components[other][2]} · {label}
+                  {components[other][3]} · {label}
                 </Button>
               );
             })}
