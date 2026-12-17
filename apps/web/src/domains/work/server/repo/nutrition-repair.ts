@@ -35,7 +35,7 @@ import { needsYouQuestion } from "~/server/db/tables/needs-you";
 import { createAppError } from "~/server/errors/app-error";
 
 import { nutritionImpact } from "./nutrition-impact";
-import { labelEvidence } from "./nutrition-label-evidence";
+import { labelEvidence, sameLabelFacts } from "./nutrition-label-evidence";
 import type { FoodLookup } from "./nutrition-usda";
 import {
   BRANDED_REVIEW_PREFIX,
@@ -217,17 +217,7 @@ async function inputs(
       if (
         !label ||
         label.source !== change.label?.source ||
-        label.servingGrams !== change.label.servingGrams ||
-        JSON.stringify(
-          Object.entries(label.nutrients).sort(([a], [b]) =>
-            a.localeCompare(b),
-          ),
-        ) !==
-          JSON.stringify(
-            Object.entries(change.label.nutrients).sort(([a], [b]) =>
-              a.localeCompare(b),
-            ),
-          )
+        !sameLabelFacts(label, change.label)
       )
         throw stale();
     }
