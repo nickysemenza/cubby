@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { previousKey } from "~/server/db/derived-capture";
 import {
   entityStoredDerivedDeclarations,
   storedDerived,
@@ -41,6 +42,16 @@ describe("stored derived inputs", () => {
           match: { shipmentId: "id" },
         }),
       );
+    const emailOrderKeyInput = storedDerived("shipment", "seller")?.inputs.find(
+      (input) => input.table === "Email" && "orderKeys" in input.match,
+    );
+    expect(emailOrderKeyInput).toEqual({
+      table: "Email",
+      match: { orderKeys: "orderId" },
+      columns: ["orderKeys", "mailKeysChecksum", "deletedAt"],
+      json: { elements: true },
+    });
+    expect(previousKey(emailOrderKeyInput!, "orderKeys")).toBe("orderKeys[*]");
   });
 
   it("gives every rebuild input a single match pair or a fixed target set", () => {

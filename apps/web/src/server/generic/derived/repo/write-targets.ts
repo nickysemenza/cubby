@@ -143,6 +143,16 @@ function seedValues(
       sql`SELECT DISTINCT ${source}::text AS value FROM ${sql.identifier(input.table)} source
         WHERE ${written}${filters}`,
     );
+  if ("elements" in json)
+    return distinctValues(
+      db,
+      sql`SELECT DISTINCT element AS value
+        FROM ${sql.identifier(input.table)} source
+        CROSS JOIN LATERAL jsonb_array_elements_text(
+          CASE WHEN jsonb_typeof(${source}) = 'array' THEN ${source} ELSE '[]'::jsonb END
+        ) element
+        WHERE ${written}${filters}`,
+    );
   if (!json.array?.length)
     return jsonUuids(
       distinctValues(
@@ -295,9 +305,11 @@ export async function resolveInputTargets(
     ...new Set([
       ...(direct ?? (await seedValues(db, input, sourceColumn, write.ids))),
       ...(input.json
-        ? canonicalUuids(
-            write.previous?.[previousKey(input, sourceColumn)] ?? [],
-          )
+        ? "elements" in input.json
+          ? (write.previous?.[previousKey(input, sourceColumn)] ?? [])
+          : canonicalUuids(
+              write.previous?.[previousKey(input, sourceColumn)] ?? [],
+            )
         : (write.previous?.[sourceColumn] ?? [])),
     ]),
   ];

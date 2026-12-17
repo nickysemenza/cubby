@@ -730,13 +730,9 @@ const { definition, readSchemas } = defineEntityModel({
           },
           {
             table: "Email",
-            match: { id: "id" },
-            columns: ["orderKeys", "mailKeysChecksum"],
-            targetWhere: {
-              deletedAt: null,
-              purchaseId: null,
-              purpose: "incoming",
-            },
+            match: { orderKeys: "orderId" },
+            columns: ["orderKeys", "mailKeysChecksum", "deletedAt"],
+            json: { elements: true },
           },
           {
             table: "Vendor",
@@ -795,6 +791,11 @@ const { definition, readSchemas } = defineEntityModel({
     indexes: [
       { on: ["purchaseId"] },
       { on: ["carrierId", "trackingNumber"] },
+      {
+        name: "Shipment_orderId_idx",
+        on: ["orderId"],
+        where: "{deletedAt} IS NULL AND {orderId} IS NOT NULL",
+      },
       {
         name: "Shipment_resolvedSellerVendor_idx",
         on: ["resolvedSellerVendorId"],

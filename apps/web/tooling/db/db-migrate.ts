@@ -433,6 +433,9 @@ export async function migrateDatabase(
           }
           await tx.execute(sql`INSERT INTO drizzle.__drizzle_migrations (hash, created_at, name)
           VALUES (${migration.hash}, ${migration.folderMillis}, ${migration.name})`);
+          // Flush deferred constraint triggers between migrations so a later
+          // migration's CREATE INDEX / ALTER TABLE never trips SQLSTATE 55006.
+          await tx.execute(sql`SET CONSTRAINTS ALL IMMEDIATE`);
         }
         for (const statement of lateIndexDrops.sort())
           await tx.execute(sql.raw(statement));

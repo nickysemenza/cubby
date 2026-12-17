@@ -1,0 +1,56 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "4e53cf56-4574-494f-abbe-6a28fe51cd70",
+  "prevIds": [
+    "dbe42840-9055-4d1e-9fde-6f04c7d9f69c"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Shipment",
+        "Shipment_orderId_idx"
+      ],
+      "writes": [
+        "s|idx|public.Shipment_orderId_idx",
+        "n|idx|public.Shipment_orderId_idx",
+        "e|idx|public.Shipment_orderId_idx",
+        "n|rel|public.Shipment_orderId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Shipment",
+        "n|sch|public",
+        "n|col|public.Shipment.orderId"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Shipment",
+        "name": "Shipment_orderId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "orderId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"deletedAt\" IS NULL AND \"orderId\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

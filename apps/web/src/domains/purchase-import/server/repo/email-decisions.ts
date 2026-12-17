@@ -34,6 +34,9 @@ const anyOf = (column: SQL, ids: readonly string[]) =>
 /**
  * Materialize all member reviews once per query instead of probing `"Decision"`
  * in a correlated lateral per observation/outcome row (~280k rows).
+ * Exposes 1-row JSONB lookup maps (`resolved_map`, `graded_map`) so Postgres
+ * probes them via O(log N) InitPlan binary search instead of misestimating
+ * `latest_grade` as 1 row and choosing a 40M-row nested loop.
  */
 const memberReviewsCtes = sql`
   member_reviews AS MATERIALIZED (
@@ -54,11 +57,14 @@ const memberReviewsCtes = sql`
       AND jsonb_typeof(d.value) = 'object'
       AND d.value->>'authority' = ${feedbackAuthority.enum.member}
   ),
-  resolved_subjects AS MATERIALIZED (
-    SELECT DISTINCT "subjectId"
-    FROM member_reviews
-    WHERE "operationId" = ${"resolution"}
-      AND "subjectId" IS NOT NULL
+  resolved_map AS MATERIALIZED (
+    SELECT coalesce(jsonb_object_agg("subjectId"::text, true), '{}'::jsonb) AS ids
+    FROM (
+      SELECT DISTINCT "subjectId"
+      FROM member_reviews
+      WHERE "operationId" = ${"resolution"}
+        AND "subjectId" IS NOT NULL
+    ) resolved
   ),
   latest_grade AS MATERIALIZED (
     SELECT DISTINCT ON ("subjectId")
@@ -68,20 +74,39 @@ const memberReviewsCtes = sql`
       AND "operationId" <> ${"decision"}
       AND "metaKind" IS DISTINCT FROM ${"assessment_application"}
     ORDER BY "subjectId", "createdAt" DESC, id DESC
+  ),
+  graded_map AS MATERIALIZED (
+    SELECT coalesce(jsonb_object_agg("subjectId"::text, verdict), '{}'::jsonb) AS verdicts
+    FROM latest_grade
   )`;
 
-const reviewJoin = (subject: SQL) =>
-  sql`LEFT JOIN latest_grade latest ON latest."subjectId" = ${subject}`;
+type ReviewStatusFilter = z.output<typeof emailDecisionsInput>["reviewStatus"];
+
+function reviewFilterFor(
+  reviewStatus: ReviewStatusFilter,
+  subjectIdText: SQL,
+): SQL {
+  if (reviewStatus === "wrong")
+    return sql`AND ((SELECT verdicts FROM graded_map) ->> ${subjectIdText}) = ${feedbackVerdict.enum.wrong}`;
+  if (reviewStatus === "unreviewed")
+    return sql`AND NOT ((SELECT verdicts FROM graded_map) ? ${subjectIdText})`;
+  if (reviewStatus === "reviewed")
+    return sql`AND ((SELECT verdicts FROM graded_map) ? ${subjectIdText})`;
+  return sql``;
+}
 
 const linkPurchaseIdSql = sql`coalesce(history_target."mergedIntoId", history_target.id, split_part(d.field, ':', 2)::uuid)`;
 
-const linkBaseFrom = sql`
-  FROM "Decision" d
-  LEFT JOIN "Entity" history_target
-    ON history_target.id = CASE WHEN d.field LIKE 'link:%' THEN split_part(d.field, ':', 2)::uuid END
-  LEFT JOIN "Email" owner
-    ON owner.id = CASE WHEN d.subject LIKE 'email:%' THEN substring(d.subject from 7)::uuid END
-    AND ${notDeleted("owner")}`;
+const linkBaseFrom = (scope: MailDecisionScope) =>
+  scope
+    ? sql`
+        FROM "Decision" d
+        LEFT JOIN "Entity" history_target
+          ON history_target.id = CASE WHEN d.field LIKE 'link:%' THEN split_part(d.field, ':', 2)::uuid END
+        LEFT JOIN "Email" owner
+          ON owner.id = CASE WHEN d.subject LIKE 'email:%' THEN substring(d.subject from 7)::uuid END
+          AND ${notDeleted("owner")}`
+    : sql`FROM "Decision" d`;
 
 const linkBaseWhere = (scope: MailDecisionScope) => sql`
   WHERE d.channel = ${"assignment"}
@@ -124,43 +149,50 @@ const outcomeBaseWhere = (scope: MailDecisionScope) => {
       }`;
 };
 
-function relevanceCountBranch(scope: MailDecisionScope, reviewFilter: SQL) {
+function relevanceCountBranch(
+  scope: MailDecisionScope,
+  reviewStatus: ReviewStatusFilter,
+) {
   return sql`
     SELECT count(*)::int AS cnt
     FROM "EmailClassificationObservation" o
-    ${reviewJoin(sql`o.id`)}
     WHERE o.application IN (${"applied"}, ${"unverified"})
-      AND NOT EXISTS (SELECT 1 FROM resolved_subjects rs WHERE rs."subjectId" = o.id)
+      AND NOT ((SELECT ids FROM resolved_map) ? o.id::text)
       ${scope ? sql`AND ${anyOf(sql`o."emailId"`, scope.emailIds)}` : sql``}
-      ${reviewFilter}`;
+      ${reviewFilterFor(reviewStatus, sql`o.id::text`)}`;
 }
 
-function linkCountBranch(scope: MailDecisionScope, reviewFilter: SQL) {
+function linkCountBranch(
+  scope: MailDecisionScope,
+  reviewStatus: ReviewStatusFilter,
+) {
   return sql`
     SELECT count(*)::int AS cnt
-    ${linkBaseFrom}
-    ${reviewJoin(sql`d.id`)}
+    ${linkBaseFrom(scope)}
     ${linkBaseWhere(scope)}
-    ${reviewFilter}`;
+    ${reviewFilterFor(reviewStatus, sql`d.id::text`)}`;
 }
 
-function outcomeCountBranch(scope: MailDecisionScope, reviewFilter: SQL) {
-  const handle = sql`(op.result #>> '{mailOutcome,id}')::uuid`;
+function outcomeCountBranch(
+  scope: MailDecisionScope,
+  reviewStatus: ReviewStatusFilter,
+) {
+  const handleText = sql`((op.result #>> '{mailOutcome,id}')::uuid)::text`;
   return sql`
     SELECT count(*)::int AS cnt
     FROM "RunOperation" op
-    ${reviewJoin(handle)}
     ${outcomeBaseWhere(scope)}
-    ${reviewFilter}`;
+    ${reviewFilterFor(reviewStatus, handleText)}`;
 }
 
 /**
  * Lightweight top-N key selector per branch: avoids building JSONB judgments,
- * refs, and `EmailPurchaseLink` aggregations for rows outside the requested page.
+ * refs, `EmailPurchaseLink` aggregations, and `latest_grade` joins for rows
+ * outside the requested page.
  */
 function relevanceKeyBranch(
   scope: MailDecisionScope,
-  reviewFilter: SQL,
+  reviewStatus: ReviewStatusFilter,
   branchLimit: number,
 ) {
   return sql`(
@@ -168,15 +200,12 @@ function relevanceKeyBranch(
       o.id,
       o.id AS "rowId",
       ${"email_relevance"}::text AS kind,
-      o."createdAt",
-      latest.verdict,
-      latest."createdAt" AS "reviewedAt"
+      o."createdAt"
     FROM "EmailClassificationObservation" o
-    ${reviewJoin(sql`o.id`)}
     WHERE o.application IN (${"applied"}, ${"unverified"})
-      AND NOT EXISTS (SELECT 1 FROM resolved_subjects rs WHERE rs."subjectId" = o.id)
+      AND NOT ((SELECT ids FROM resolved_map) ? o.id::text)
       ${scope ? sql`AND ${anyOf(sql`o."emailId"`, scope.emailIds)}` : sql``}
-      ${reviewFilter}
+      ${reviewFilterFor(reviewStatus, sql`o.id::text`)}
     ORDER BY o."createdAt" DESC NULLS LAST, o.id DESC NULLS LAST
     LIMIT ${branchLimit}
   )`;
@@ -184,7 +213,7 @@ function relevanceKeyBranch(
 
 function linkKeyBranch(
   scope: MailDecisionScope,
-  reviewFilter: SQL,
+  reviewStatus: ReviewStatusFilter,
   branchLimit: number,
 ) {
   return sql`(
@@ -192,13 +221,10 @@ function linkKeyBranch(
       d.id,
       d.id AS "rowId",
       ${"email_link"}::text AS kind,
-      d.at AS "createdAt",
-      latest.verdict,
-      latest."createdAt" AS "reviewedAt"
-    ${linkBaseFrom}
-    ${reviewJoin(sql`d.id`)}
+      d.at AS "createdAt"
+    ${linkBaseFrom(scope)}
     ${linkBaseWhere(scope)}
-    ${reviewFilter}
+    ${reviewFilterFor(reviewStatus, sql`d.id::text`)}
     ORDER BY d.at DESC, d.id DESC
     LIMIT ${branchLimit}
   )`;
@@ -206,7 +232,7 @@ function linkKeyBranch(
 
 function outcomeKeyBranch(
   scope: MailDecisionScope,
-  reviewFilter: SQL,
+  reviewStatus: ReviewStatusFilter,
   branchLimit: number,
 ) {
   const handle = sql`(op.result #>> '{mailOutcome,id}')::uuid`;
@@ -216,13 +242,10 @@ function outcomeKeyBranch(
       ${handle} AS id,
       op.id AS "rowId",
       ${"mail_import_outcome"}::text AS kind,
-      ${createdAt} AS "createdAt",
-      latest.verdict,
-      latest."createdAt" AS "reviewedAt"
+      ${createdAt} AS "createdAt"
     FROM "RunOperation" op
-    ${reviewJoin(handle)}
     ${outcomeBaseWhere(scope)}
-    ${reviewFilter}
+    ${reviewFilterFor(reviewStatus, sql`(${handle})::text`)}
     ORDER BY ${createdAt} DESC, ${handle} DESC
     LIMIT ${branchLimit}
   )`;
@@ -244,14 +267,6 @@ export async function listEmailDecisions(
   const scope: MailDecisionScope = records
     ? { emailIds: idsOf("email"), purchaseIds: idsOf("purchase") }
     : null;
-  const reviewFilter =
-    input.reviewStatus === "wrong"
-      ? sql`AND latest.verdict = ${feedbackVerdict.enum.wrong}`
-      : input.reviewStatus === "unreviewed"
-        ? sql`AND latest.id IS NULL`
-        : input.reviewStatus === "reviewed"
-          ? sql`AND latest.id IS NOT NULL`
-          : sql``;
   const enabledKinds = input.kind ? [input.kind] : emailEvidenceKind.options;
   const branchLimit = input.offset + input.limit;
 
@@ -267,16 +282,18 @@ export async function listEmailDecisions(
   };
 
   const countBranches = enabledKinds.map((kind) =>
-    countBuilders[kind](scope, reviewFilter),
+    countBuilders[kind](scope, input.reviewStatus),
   );
   const keyBranches = enabledKinds.map((kind) =>
-    keyBuilders[kind](scope, reviewFilter, branchLimit),
+    keyBuilders[kind](scope, input.reviewStatus, branchLimit),
   );
+  const countNeedsReviews =
+    enabledKinds.includes("email_relevance") || input.reviewStatus !== "all";
 
   const client = repositoryQueries(db);
   const [total, rows] = await Promise.all([
     client.execute<{ count: number }>(sql`
-      WITH ${memberReviewsCtes}
+      ${countNeedsReviews ? sql`WITH ${memberReviewsCtes}` : sql``}
       SELECT COALESCE(SUM(cnt), 0)::int AS count
       FROM (${sql.join(countBranches, sql` UNION ALL `)}) counts
     `),
@@ -294,8 +311,8 @@ export async function listEmailDecisions(
     }>(
       sql`
         WITH ${memberReviewsCtes},
-        page_keys AS (
-          SELECT id, "rowId", kind, "createdAt", verdict, "reviewedAt"
+        page_keys AS MATERIALIZED (
+          SELECT id, "rowId", kind, "createdAt"
           FROM (${sql.join(keyBranches, sql` UNION ALL `)}) combined
           ORDER BY "createdAt" DESC, id DESC
           LIMIT ${input.limit} OFFSET ${input.offset}
@@ -324,8 +341,8 @@ export async function listEmailDecisions(
               WHEN ${"email_relevance"} THEN (o.application = ${"applied"})
               ELSE true
             END AS "applicationVerified",
-            pk.verdict,
-            pk."reviewedAt",
+            latest.verdict,
+            latest."createdAt" AS "reviewedAt",
             CASE pk.kind
               WHEN ${"email_relevance"} THEN jsonb_build_array(${ref("email", sql`o."emailId"`)})
               WHEN ${"email_link"} THEN jsonb_build_array(
@@ -339,6 +356,8 @@ export async function listEmailDecisions(
                 ), '[]'::jsonb)
             END AS refs
           FROM page_keys pk
+          LEFT JOIN latest_grade latest
+            ON latest."subjectId" = pk.id
           LEFT JOIN "EmailClassificationObservation" o
             ON pk.kind = ${"email_relevance"} AND o.id = pk."rowId"
           LEFT JOIN "Decision" d
