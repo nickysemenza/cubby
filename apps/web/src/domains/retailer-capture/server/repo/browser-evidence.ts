@@ -23,6 +23,7 @@ import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { browserHostMatchesDomain } from "@cubby/schemas/values/browser-domains";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, asc, desc, eq, isNull, sql, type SQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import { missingOrderWaits } from "~/domains/purchase-import/server/repo/mail-import-run";
 import {
@@ -565,6 +566,30 @@ async function claimBrowserEvidence(
   const action = "claim";
   const version = BROWSER_EVIDENCE_VERSION;
   const q = repositoryQueries(tx);
+  const active = alias(run, "active_evidence");
+  const activeApproval = sql`${active.input}->'approval'`;
+  const approval = sql`${run.input}->'approval'`;
+  // The grant is locked for this transaction. A concurrent poll sees its
+  // predecessor's lease before it can take another job for that scope.
+  // The account identity digest already includes the store namespace.
+  const activeScope = q
+    .select({ id: active.id })
+    .from(active)
+    .where(
+      and(
+        eq(active.purpose, "background"),
+        eq(active.status, "paused_offline"),
+        notDeleted(active),
+        isNull(active.retiredAt),
+        sql`${active.input}->>'kind' = ${KIND}`,
+        sql`${active.input}->>'grantId' = ${grant.grantId}`,
+        sql`${active.input}->>'leaseUntil' > ${now.toISOString()}`,
+        sql`(
+          ${activeApproval}->>'carrier' = ${approval}->>'carrier'
+          or ${activeApproval}->>'accountIdentityDigest' = ${approval}->>'accountIdentityDigest'
+        )`,
+      ),
+    );
   const rows = await q
     .select()
     .from(run)
@@ -576,6 +601,7 @@ async function claimBrowserEvidence(
         sql`coalesce(${run.input}->>'leaseUntil', '') <= ${now.toISOString()}`,
         sql`coalesce(${run.input}->>'retryAfter', '') <= ${now.toISOString()}`,
         sql`${run.input}->>'approvedUntil' > ${now.toISOString()}`,
+        sql`not exists (${activeScope})`,
       ),
     )
     .orderBy(asc(run.updatedAt), asc(run.id))

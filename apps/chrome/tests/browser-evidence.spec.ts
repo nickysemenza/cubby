@@ -141,6 +141,89 @@ test("bound retailer evidence observes only the exact requested order", async ()
   }
 });
 
+test("defers updater activation during an evidence poll and observation", async () => {
+  const harness = await launch("consented", { updater: true });
+  let releasePoll!: () => void;
+  let releaseObservation!: () => void;
+  const poll = new Promise<void>((resolve) => {
+    releasePoll = resolve;
+  });
+  const observation = new Promise<void>((resolve) => {
+    releaseObservation = resolve;
+  });
+  const target = {
+    kind: "carrier_tracking",
+    carrier: "usps",
+    trackingNumber: "9400000000000000000000",
+  } as const;
+  let polling = false;
+  let observing = false;
+  try {
+    harness.mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    await harness.context.route(
+      browserEvidenceDestination(target)!.href,
+      async (route) => {
+        observing = true;
+        await observation;
+        await route.fulfill({
+          contentType: "text/html",
+          body: `<main><p data-testid="tracking-number">${target.trackingNumber}</p><p data-testid="tracking-status">Delivered</p></main>`,
+        });
+      },
+    );
+    harness.mock.setEvidence(async (request) => {
+      if (request.action === "check")
+        return { action: "check", version: 1, accepted: true };
+      if (request.action === "report")
+        return { action: "report", version: 1, accepted: true };
+      if (request.action !== "claim")
+        throw new Error(`Unexpected evidence action: ${request.action}`);
+      if (polling) return { action: "claim", version: 1, claim: null };
+      polling = true;
+      await poll;
+      return {
+        action: "claim",
+        version: 1,
+        claim: {
+          run: "RUN-AAAA" as BrowserEvidenceClaim["run"],
+          lease: crypto.randomUUID(),
+          expiresAt: new Date(Date.now() + 90_000).toISOString(),
+          target,
+        },
+      };
+    });
+    const page = await connect(harness);
+    const activate = () =>
+      page.evaluate(() =>
+        chrome.runtime.sendMessage({ type: "updater-activate" }),
+      );
+    await expect.poll(() => polling).toBe(true);
+    expect(await activate()).toMatchObject({
+      deferred: true,
+      message: "Waiting for background task to finish.",
+    });
+
+    releasePoll();
+    await expect.poll(() => observing).toBe(true);
+    expect(await activate()).toMatchObject({
+      deferred: true,
+      message: "Waiting for active work to finish.",
+    });
+
+    releaseObservation();
+    await expect.poll(activate).toEqual({
+      ok: false,
+      message: "Could not activate update.",
+    });
+  } finally {
+    releasePoll();
+    releaseObservation();
+    await harness.cleanup();
+  }
+});
+
 for (const sameOrigin of [false, true]) {
   test(`Pi completes during slow evidence · ${sameOrigin ? "same" : "independent"} evidence origin`, async () => {
     const harness = await launch("consented");

@@ -93,6 +93,7 @@ const EVIDENCE_SLOTS = [
 ];
 type EvidenceSlot = (typeof EVIDENCE_SLOTS)[number];
 const busyEvidenceSlots = new Set<EvidenceSlot>();
+export const hasBusyEvidenceSlots = () => busyEvidenceSlots.size > 0;
 const evidenceTabKey = (slot: EvidenceSlot) => `evidenceRunner:${slot}`;
 const evidenceTabs = new Map<number, { slot: EvidenceSlot; owned: boolean }>();
 export const isEvidenceRunnerTab = (tabId: number) => evidenceTabs.has(tabId);
@@ -2836,7 +2837,6 @@ function dispatchEvidence(
   const wait = Date.parse(claim.expiresAt) - Date.now() - LOAD_TIMEOUT;
   if (!(wait > 0)) return Promise.resolve(false);
   const signal = AbortSignal.timeout(wait);
-  busyEvidenceSlots.add(slot);
   return navigator.locks
     .request(`cubby-evidence:${origin}:${profile}`, { signal }, () =>
       executeEvidenceClaim(
@@ -2852,9 +2852,6 @@ function dispatchEvidence(
       if (error !== signal.reason) throw error;
       console.debug("Browser evidence deferred", { reason: "scope_busy" });
       return false;
-    })
-    .finally(() => {
-      busyEvidenceSlots.delete(slot);
     });
 }
 
@@ -2913,65 +2910,71 @@ export async function runAgentCommands(
             scope.carriers.length || scope.amazonProfile || scope.ebayProfile,
           );
         const discover = discoveryDue && authorized;
-        const res = await cubby<AgentCommandClaimResponse>(
-          connection,
-          "commands/next",
-          {
-            method: "POST",
-            body:
-              slot === undefined
-                ? {}
-                : {
-                    // Outside strict v1 evidence so a rolled-back Worker ignores it.
-                    canonicalTracking: true,
-                    parcelReview: true,
-                    evidence: {
-                      version: BROWSER_EVIDENCE_VERSION,
-                      action: "claim",
-                      ...(resumeParcel
-                        ? { resumeParcel, carriers: scope?.carriers }
-                        : {
-                            ...(authorized && scope),
-                            ...(!discover &&
-                              (authorized || executed > 0) && {
-                                pendingOnly: true,
-                              }),
-                          }),
-                    },
-                  },
-            expectedGrantId: grantId,
-          },
-        ).catch(() => null);
-        if (!res?.ok) return;
-        if (res.body.command) {
-          await executeClaimedAgentCommand(
+        if (slot !== undefined) busyEvidenceSlots.add(slot);
+        let done: Promise<boolean> | undefined;
+        try {
+          const res = await cubby<AgentCommandClaimResponse>(
             connection,
-            res.body.command,
-            grantId,
-          );
-          return { kind: "command" as const, more: res.body.pendingCount > 0 };
-        }
-        if (slot === undefined) return;
-        const evidence = browserEvidenceResponse.safeParse(res.body.evidence);
-        if (!evidence.success || evidence.data.action !== "claim") return;
-        const claim = evidence.data.claim;
-        if (discover && !resumeParcel && !claim)
-          await chrome.storage.local.set({ [lastKey]: Date.now() });
-        if (!claim) return;
-        // Register the scope lock and reserve the slot before another poll
-        // can claim work. Await the observation outside the interactive lock.
-        return {
-          kind: "evidence" as const,
-          done: dispatchEvidence(
+            "commands/next",
+            {
+              method: "POST",
+              body:
+                slot === undefined
+                  ? {}
+                  : {
+                      // Outside strict v1 evidence so a rolled-back Worker ignores it.
+                      canonicalTracking: true,
+                      parcelReview: true,
+                      evidence: {
+                        version: BROWSER_EVIDENCE_VERSION,
+                        action: "claim",
+                        ...(resumeParcel
+                          ? { resumeParcel, carriers: scope?.carriers }
+                          : {
+                              ...(authorized && scope),
+                              ...(!discover &&
+                                (authorized || executed > 0) && {
+                                  pendingOnly: true,
+                                }),
+                            }),
+                      },
+                    },
+              expectedGrantId: grantId,
+            },
+          ).catch(() => null);
+          if (!res?.ok) return;
+          if (res.body.command) {
+            await executeClaimedAgentCommand(
+              connection,
+              res.body.command,
+              grantId,
+            );
+            return {
+              kind: "command" as const,
+              more: res.body.pendingCount > 0,
+            };
+          }
+          if (slot === undefined) return;
+          const evidence = browserEvidenceResponse.safeParse(res.body.evidence);
+          if (!evidence.success || evidence.data.action !== "claim") return;
+          const claim = evidence.data.claim;
+          if (discover && !resumeParcel && !claim)
+            await chrome.storage.local.set({ [lastKey]: Date.now() });
+          if (!claim) return;
+          // Carry the reservation through observation and tab cleanup after
+          // releasing the interactive lock.
+          done = dispatchEvidence(
             slot,
             connection,
             grantId,
             claim,
             res.body.receiptPreview === true,
             res.body.parcelReview === true,
-          ),
-          discover,
-        };
+          ).finally(() => busyEvidenceSlots.delete(slot));
+          return { kind: "evidence" as const, done, discover };
+        } finally {
+          if (slot !== undefined && !done) busyEvidenceSlots.delete(slot);
+        }
       },
     );
     if (!next) break;

@@ -71,7 +71,9 @@ export type MockCubby = {
   commands: NonNullable<BrowserAgentCommandClaimOut["command"]>[];
   results: BrowserAgentCommandResultInput[];
   setEvidence(
-    handler: (request: BrowserEvidenceRequest) => BrowserEvidenceResponse,
+    handler: (
+      request: BrowserEvidenceRequest,
+    ) => BrowserEvidenceResponse | Promise<BrowserEvidenceResponse>,
     receiptPreview?: boolean,
     parcelReview?: boolean,
   ): void;
@@ -176,9 +178,7 @@ export async function startMockCubby(): Promise<MockCubby> {
   let parcelReview = false;
   const commands: MockCubby["commands"] = [];
   const results: MockCubby["results"] = [];
-  let handleEvidence:
-    | ((request: BrowserEvidenceRequest) => BrowserEvidenceResponse)
-    | undefined;
+  let handleEvidence: Parameters<MockCubby["setEvidence"]>[0] | undefined;
   const etag = () =>
     `"cfg-${state.configVersion}-${createHash("sha256")
       .update(JSON.stringify(state.config))
@@ -358,7 +358,7 @@ export async function startMockCubby(): Promise<MockCubby> {
     );
   };
 
-  const answer = (
+  const answer = async (
     path: string,
     method: string,
     body: Record<string, unknown> | null,
@@ -474,7 +474,7 @@ export async function startMockCubby(): Promise<MockCubby> {
       if (!handleEvidence || !evidence) return send(200, manual);
       const request = accept(path, browserEvidenceRequest, evidence, send);
       if (!request) return;
-      const answer = handleEvidence(request);
+      const answer = await handleEvidence(request);
       return reply(path, browserEvidenceResponse, answer, (_status, result) =>
         send(200, {
           ...manual,
@@ -490,7 +490,7 @@ export async function startMockCubby(): Promise<MockCubby> {
       return reply(
         path,
         browserEvidenceResponse,
-        handleEvidence(request),
+        await handleEvidence(request),
         send,
       );
     }

@@ -395,6 +395,62 @@ describe("browser evidence acquisition", () => {
     expect(next.claim.lease).not.toBe(first.claim.lease);
   });
 
+  it("leases only one job per scope across overlapping polls", async () => {
+    const { db, send, approval, now } = await setup();
+    const queued = [];
+    for (const [index, order] of [
+      orderNumber,
+      "12-34567-89013",
+      "12-34567-89014",
+    ].entries()) {
+      const approved = await send(
+        {
+          action: "approve",
+          version,
+          approval: {
+            ...approval,
+            orderNumber: order,
+            accountIdentityDigest:
+              index < 2 ? approval.accountIdentityDigest : "b".repeat(64),
+          },
+        },
+        new Date(now.getTime() + index),
+      );
+      if (approved.action !== "approve" || !approved.run)
+        throw new Error("Fixture approval failed");
+      queued.push(approved.run);
+    }
+    const poll = { action: "claim", version, pendingOnly: true } as const;
+    const pollTime = new Date(now.getTime() + 100);
+    const responses = await Promise.all(
+      Array.from({ length: 4 }, () => send(poll, pollTime)),
+    );
+    const leased = responses.flatMap((response) =>
+      response.action === "claim" && response.claim ? [response.claim.run] : [],
+    );
+    expect(leased).toHaveLength(2);
+    const sameScope = queued.slice(0, 2);
+    const active = sameScope.find((code) => leased.includes(code));
+    const blocked = sameScope.find((code) => !leased.includes(code));
+    if (!active || !blocked)
+      throw new Error("Expected exactly one shared lease");
+    expect(leased).toContain(queued[2]);
+    expect(await send(poll, pollTime)).toMatchObject({ claim: null });
+
+    const [row] = await repositoryQueries(db)
+      .select({ input: run.input })
+      .from(run)
+      .where(eq(run.shortcode, blocked));
+    expect(row?.input).toMatchObject({ attempts: 0, leaseUntil: null });
+
+    expect(
+      await send({ action: "cancel", version, run: active }, pollTime),
+    ).toMatchObject({ accepted: true });
+    expect(await send(poll, pollTime)).toMatchObject({
+      claim: { run: blocked },
+    });
+  });
+
   it("leaves unattended orders asleep on a manual overnight wake", async () => {
     const { send, request } = await missingOrder();
     const night = at("2026-12-16T07:00:00Z");

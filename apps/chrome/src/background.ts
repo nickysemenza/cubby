@@ -41,6 +41,7 @@ import {
   inspectUrlInBackground,
   recoverInterruptedWork,
   releaseFinishedRun,
+  hasBusyEvidenceSlots,
   isEvidenceRunnerTab,
   runAgentCommands,
   wakeAgentCommandsBurst,
@@ -344,7 +345,8 @@ async function applyTabBadge(
 /** Fingerprints in flight in this worker, so one receipt is sent once. */
 const passiveInFlight = new Set<string>();
 let activeManualClips = 0;
-const isUpdaterBusy = () => activeManualClips > 0 || passiveInFlight.size > 0;
+const isUpdaterBusy = () =>
+  activeManualClips > 0 || passiveInFlight.size > 0 || hasBusyEvidenceSlots();
 
 /** Whether passive capture sent this receipt recently; records it if not. */
 async function claimFingerprint(fingerprint: string) {
