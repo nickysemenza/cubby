@@ -84,7 +84,8 @@ async function querySleepRange(
     .limit(1);
   if (!sleepStream) return aggregateSleepByWakeDate([], { dateFrom, dateTo });
 
-  // Uses HealthReading_stream_range_gist_idx (`(streamId, tsrange(start, end, '[]'))`)
+  // Uses HealthReading_stream_range_gist_idx (`(streamId, tsrange(start, end, '[]'))`
+  // WHERE label IS NOT NULL AND start IS NOT NULL AND end IS NOT NULL AND start <= end)
   // with exact boundary parity (`end >= queryStart AND start < queryEnd`, including zero-length intervals).
   const startUtcIso = queryStart.toISOString();
   const endUtcIso = queryEnd.toISOString();
@@ -98,6 +99,7 @@ async function querySleepRange(
     .where(
       and(
         eq(reading.streamId, sleepStream.id),
+        isNotNull(reading.label),
         isNotNull(reading.start),
         isNotNull(reading.end),
         lte(reading.start, reading.end),
