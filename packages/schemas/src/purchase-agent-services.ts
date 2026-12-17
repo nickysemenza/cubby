@@ -8,6 +8,7 @@
  * proposal is validated extraction data; it grants no additional write authority.
  */
 import { z } from "zod";
+import { entityRefSchema } from "./entity-core";
 import { nutrientKey } from "./nutrition";
 import { purchaseShortcode } from "./identifiers";
 import { shipmentObservationInput } from "./shipment-evidence";
@@ -410,6 +411,13 @@ const repairPurchaseSnapshot = z.object({
           source: z.string(),
           kind: z.string(),
           externalId: z.string(),
+          listing: z
+            .object({
+              url: z.string(),
+              entityRef: entityRefSchema,
+              evidenceRef: z.string(),
+            })
+            .optional(),
         }),
       ),
       explicitLink: z.boolean(),

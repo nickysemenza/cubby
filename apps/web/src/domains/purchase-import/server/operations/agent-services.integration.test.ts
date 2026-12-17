@@ -48,6 +48,7 @@ import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import {
+  sourceOrderObservation,
   entityLink,
   orderMailEvent,
   aiUsage,
@@ -66,6 +67,7 @@ import {
   vendorAccount,
   vendor as vendorTable,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { linkValues } from "~/server/generic/entity-links/repo/entity-links";
 import { requireActor } from "~/server/http/request-context";
 import { handleMcpRequest } from "~/server/mcp/server";
@@ -416,6 +418,266 @@ describe("non-agent host service authority", () => {
     expect(await start(second.shortcode)).not.toBe(id);
   });
 
+  it("uses only a current member order line to recover a listing for a private repair", async () => {
+    const { owned, party } = await services();
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const db = getDb(ctx.db);
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic store",
+      website: "https://shop.example.com/",
+    });
+    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: party.id,
+    });
+    const order = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      orderId: "FIXTURE7",
+      date: "2026-09-01",
+    });
+    const item = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic cup",
+    });
+    const line = await insertWithShortcode(ctx.db, "expense", {
+      name: "Renamed cup",
+      date: "2026-09-01",
+      lineKind: "principal",
+      cost: 1200n,
+      costType: "materials",
+      trade: "other",
+      productId: item.id,
+      purchaseId: order.id,
+    });
+    const code = "00012345600012";
+    const url = "https://shop.example.com/items/" + code;
+    const source = "vendor-" + vendor.id;
+    await db
+      .insert(externalSource)
+      .values({ slug: source, label: "Synthetic issuer" });
+    await db.insert(entityExternalId).values({
+      entityKind: "product",
+      entityId: item.id,
+      source,
+      kind: "retailer_sku",
+      externalId: code,
+      isPrimary: true,
+    });
+    const [original] = await db
+      .insert(sourceOrderObservation)
+      .values({
+        orderKey: vendor.id + "/order/FIXTURE7",
+        orderScopeKey: "FIXTURE7",
+        purchaseId: order.id,
+        vendorId: vendor.id,
+        ledgerPartyId: party.id,
+        sourceKind: "vendor_export",
+        sourceExternalKey: "synthetic-7",
+        checksum: "a".repeat(64),
+        contentFingerprint: "b".repeat(64),
+        extraction: {
+          status: "ready",
+          candidate: {
+            merchant: "Synthetic store",
+            orderedAt: "2026-09-01",
+            currency: "USD",
+            orderId: "FIXTURE7",
+            printedGrandTotal: 12,
+            lines: [
+              {
+                title: "Original cup",
+                amount: 12,
+                lineKind: "principal",
+                productUrl: url,
+              },
+            ],
+            payments: [{ amount: 12, tender: "unknown" }],
+          },
+        },
+        productBindings: [
+          {
+            lineIndex: 0,
+            stableLineId: "cup",
+            productId: null,
+            createProduct: false,
+          },
+        ],
+      })
+      .returning();
+    const generation = crypto.randomUUID();
+    await db
+      .update(run)
+      .set({
+        purpose: "purchase_repair",
+        dispatchEventId: generation,
+        input: {
+          kind: "purchase_repair",
+          mode: "investigate",
+          purchaseId: order.id,
+          purchaseShortcode: order.shortcode,
+          initialUrl: null,
+          allowedOrigins: ["shop.example.com"],
+        },
+      })
+      .where(eq(run.id, owned.id));
+    const read = (kind: "read" | "reread" | "follow" = "read", page = url) =>
+      enqueueBrowserCommand(ctx.db, owned.id, {
+        commandId: crypto.randomUUID(),
+        generation,
+        piTaskId: crypto.randomUUID(),
+        kind,
+        url: page,
+      });
+    const snapshot = async () =>
+      (
+        await memberClient()("run_read", {
+          action: "repair_context",
+          input: { runId: owned.shortcode },
+        })
+      ).structuredContent;
+    expect(await read()).toMatchObject({ status: "refused" });
+    const slot = {
+      subject: "purchaseEvent:order:vendor:" + vendor.id + ":FIXTURE7",
+      channel: "assignment",
+      slot: "line-record:cup",
+      field: "line-record:cup",
+      actorKind: "system",
+    } as const;
+    await db.insert(decision).values({
+      ...slot,
+      kind: "set",
+      value: line.id,
+      at: new Date("2026-09-01"),
+    });
+    expect(await read()).toMatchObject({ status: "refused" });
+    await db
+      .update(externalSource)
+      .set({ vendorId: vendor.id, issuer: true })
+      .where(eq(externalSource.slug, source));
+    expect(await snapshot()).toMatchObject({
+      purchase: {
+        products: [
+          {
+            shortcode: item.shortcode,
+            identifiers: [
+              {
+                externalId: code,
+                listing: {
+                  url,
+                  entityRef: {
+                    entityKind: "expense",
+                    entityId: line.shortcode,
+                  },
+                  evidenceRef: expect.stringMatching(/^[a-f0-9]{64}$/u),
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Another buyer",
+      kind: "member",
+    });
+    await db
+      .update(sourceOrderObservation)
+      .set({ ledgerPartyId: other.id })
+      .where(eq(sourceOrderObservation.purchaseId, order.id));
+    expect(JSON.stringify(await snapshot())).not.toContain(url);
+    expect(await read()).toMatchObject({ status: "refused" });
+    await db
+      .update(sourceOrderObservation)
+      .set({ ledgerPartyId: party.id })
+      .where(eq(sourceOrderObservation.purchaseId, order.id));
+    const previous = await insertWithShortcode(ctx.db, "product", {
+      name: "Previous item",
+    });
+    const revise = async (productId: typeof item.id | null) =>
+      db
+        .update(sourceOrderObservation)
+        .set({
+          productBindings: [{ lineIndex: 0, stableLineId: "cup", productId }],
+        })
+        .where(eq(sourceOrderObservation.purchaseId, order.id));
+    await revise(previous.id);
+    expect(await read()).toMatchObject({ status: "refused" });
+    await revise(null);
+    const head = {
+      ...slot,
+      subject: "order:vendor:" + vendor.id + ":FIXTURE7",
+      slot: "source-head:synthetic",
+      field: "source-head:synthetic",
+    };
+    await db.insert(decision).values({
+      ...head,
+      kind: "set",
+      value: {
+        observationId: crypto.randomUUID(),
+        supersedes: [original!.id],
+      },
+      at: new Date("2026-09-02"),
+    });
+    expect(await read()).toMatchObject({ status: "refused" });
+    await db
+      .insert(decision)
+      .values({ ...head, kind: "none", at: new Date("2026-09-03") });
+    expect(await read()).toMatchObject({ status: "queued" });
+    const nextPage = url + "/details";
+    await db
+      .update(browserAgentCommand)
+      .set({
+        status: "completed",
+        completedAt: new Date(),
+        observation: {
+          url,
+          finalUrl: url,
+          origin: new URL(url).origin,
+          title: "Synthetic cup",
+          kind: "product",
+          headings: [],
+          text: "",
+          tables: [],
+          identifiers: {},
+          links: [
+            { href: nextPage, ref: "1", label: "Earlier", kind: "other" },
+          ],
+          images: [],
+          challenge: { detected: false },
+          truncated: false,
+          observedAt: new Date().toISOString(),
+        },
+      })
+      .where(
+        and(
+          eq(browserAgentCommand.runId, owned.id),
+          eq(browserAgentCommand.status, "pending"),
+        ),
+      );
+    expect(await read("follow", nextPage)).toMatchObject({ status: "queued" });
+    await db
+      .insert(decision)
+      .values({ ...slot, kind: "none", at: new Date("2026-09-02") });
+    expect(JSON.stringify(await snapshot())).not.toContain(url);
+    expect(await read()).toMatchObject({ status: "refused" });
+    expect(await read("reread")).toMatchObject({ status: "refused" });
+    expect(await read("follow", nextPage)).toMatchObject({ status: "refused" });
+    await db
+      .update(sourceOrderObservation)
+      .set({
+        orderScopeKey: null,
+        productBindings: [{ lineIndex: 0, productId: null }],
+      })
+      .where(eq(sourceOrderObservation.purchaseId, order.id));
+    await db.insert(decision).values({
+      ...slot,
+      field: "line-record:0",
+      slot: "line-record:0",
+      kind: "set",
+      value: line.id,
+    });
+    expect(JSON.stringify(await snapshot())).toContain(url);
+  }, 60000);
   it("checks an older product URL directly without granting another member's link", async () => {
     const { owned, party } = await services();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
@@ -1120,11 +1382,19 @@ describe("non-agent host service authority", () => {
       )
       .returning({ id: browserAgentCommand.id });
     expect(await enqueue(nextPage, "follow")).toMatchObject({
+      status: "refused",
+    });
+    expect(await enqueue(historyUrl, "reread")).toMatchObject({
+      status: "refused",
+    });
+    await bookmark(historyUrl);
+    expect(await enqueue(nextPage, "follow")).toMatchObject({
       status: "queued",
     });
     expect(await enqueue(historyUrl, "reread")).toMatchObject({
       status: "queued",
     });
+    await bookmark(null);
     await getDb(ctx.db)
       .update(browserAgentCommand)
       .set({ status: "cancelled", observation: null })

@@ -843,6 +843,13 @@ export function browserRepairExtension(input: {
               ctx.vendorAccount?.vendorWebsite ??
               ctx.vendorAccount?.savedOrderUrls[0] ??
               ctx.product?.listingUrls[0] ??
+              ctx.purchase?.products.flatMap((product) =>
+                product.hasImage
+                  ? []
+                  : product.identifiers.flatMap((id) =>
+                      id.listing ? [id.listing.url] : [],
+                    ),
+              )[0] ??
               undefined;
           }
           if (!targetUrl) {
@@ -850,7 +857,7 @@ export function browserRepairExtension(input: {
               ok: false,
               errorCode: "missing_url",
               errorMessage:
-                "This target has no URL yet. Call ask_member with kind='missing_url' so the member can provide one.",
+                "Check remaining context pages for saved listing URLs before asking the member for a missing URL.",
             });
           }
           return executeParkedBrowserCommand({

@@ -73,6 +73,7 @@ import {
   lockLiveGrant,
   withGrantFence,
 } from "../repo/grants";
+import { orderListings } from "../repo/order-listings";
 import { repairProductSources } from "../repo/product-evidence";
 import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
 import { readMemberSettings } from "../repo/settings";
@@ -207,18 +208,44 @@ async function commandStillAllowed(
     typeof browserAgentCommand.$inferSelect,
     "runId" | "generation" | "kind" | "url"
   >,
-) {
+  visited = new Set<string>(),
+): Promise<boolean> {
   const { runId, generation, kind, url } = command;
+  // Completed rereads can cite themselves and pages can link to each other.
+  // Each kind and URL needs just one live path back to an authorized start.
+  const key = kind + ":" + url;
+  if (visited.has(key)) return false;
+  visited.add(key);
   const bound = await orderBinding(db, target, url);
   if (bound === false) return false;
   if (kind !== "follow") {
     if (bound || (await collectAuthorizedStartUrls(db, target, url)).has(url))
       return true;
+    const input = target.input;
+    if (input.targetKind !== "product") {
+      const scope =
+        input.targetKind !== "vendor_account"
+          ? eq(purchase.id, parseEntityId("purchase", input.purchaseId))
+          : and(
+              eq(purchase.vendorId, parseEntityId("vendor", input.vendorId)),
+              eq(
+                purchase.vendorAccountId,
+                parseEntityId("vendorAccount", input.vendorAccountId),
+              ),
+              purchaseWindow(input.reconciliation),
+            )!;
+      if ((await orderListings(db, target.member, scope, url)).size)
+        return true;
+    }
     if (kind === "read") return false;
   }
   const observation = browserAgentCommand.observation;
-  const [proof] = await repositoryQueries(db)
-    .select({ id: browserAgentCommand.id })
+  const parents = await repositoryQueries(db)
+    .select({
+      kind: browserAgentCommand.kind,
+      url: browserAgentCommand.url,
+      finalUrl: sql<string>`${observation}->>'finalUrl'`,
+    })
     .from(browserAgentCommand)
     .where(
       and(
@@ -233,9 +260,24 @@ async function commandStillAllowed(
               sql`${observation}->>'finalUrl' = ${url}`,
             ),
       ),
+    );
+  for (const parent of parents) {
+    if (
+      parent.finalUrl !== parent.url &&
+      (await orderBinding(db, target, parent.finalUrl)) === false
     )
-    .limit(1);
-  return !!proof;
+      continue;
+    if (
+      await commandStillAllowed(
+        db,
+        target,
+        { runId, generation, kind: parent.kind, url: parent.url },
+        visited,
+      )
+    )
+      return true;
+  }
+  return false;
 }
 
 async function collectAuthorizedStartUrls(
