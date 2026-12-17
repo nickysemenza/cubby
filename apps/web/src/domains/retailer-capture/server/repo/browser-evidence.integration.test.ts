@@ -376,6 +376,25 @@ describe("browser evidence acquisition", () => {
     });
   });
 
+  it("drains an authorized lease without discovering new work or borrowing another profile", async () => {
+    const { send, request } = await missingOrder();
+    const drain = { ...request, pendingOnly: true } as const;
+    expect(await send(drain)).toMatchObject({ claim: null });
+    const first = await send(request);
+    if (first.action !== "claim" || !first.claim)
+      throw new Error("No initial claim");
+    const retryAt = at("2026-12-15T18:06:00Z");
+    expect(
+      await send({ ...drain, amazonProfile: "b".repeat(64) }, retryAt),
+    ).toMatchObject({ claim: null });
+    const next = await send(drain, retryAt);
+    expect(next).toMatchObject({
+      claim: { run: first.claim.run, automatic: true },
+    });
+    if (next.action !== "claim" || !next.claim) throw new Error("No retry");
+    expect(next.claim.lease).not.toBe(first.claim.lease);
+  });
+
   it("leaves unattended orders asleep on a manual overnight wake", async () => {
     const { send, request } = await missingOrder();
     const night = at("2026-12-16T07:00:00Z");

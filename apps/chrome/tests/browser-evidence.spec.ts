@@ -128,6 +128,12 @@ test("bound retailer evidence observes only the exact requested order", async ()
         .map((request) => request.action)
         .filter((action) => action !== "claim"),
     ).toEqual(["check", "check", "report"]);
+    await expect
+      .poll(() => fixture.requests.filter((r) => r.action === "claim").length)
+      .toBeGreaterThan(1);
+    expect(
+      fixture.requests.filter((r) => r.action === "claim")[1],
+    ).toMatchObject({ pendingOnly: true });
     expect(fixture.harness.mock.clips).toEqual([]);
     expect(fixture.harness.mock.uploads.size).toBe(0);
   } finally {
@@ -259,12 +265,28 @@ test("revocation after claim blocks the first external request", async () => {
     { revokedBeforeNavigation: true },
   );
   try {
+    const page = await fixture.harness.context.newPage();
+    await page.goto(
+      `chrome-extension://${fixture.harness.extensionId}/options.html`,
+    );
+    await page.evaluate(async () =>
+      chrome.storage.local.set({
+        "parcelReview:00000000-0000-4000-8000-000000000001": ["ups"],
+      }),
+    );
     await fixture.start();
     await expect
       .poll(() =>
         fixture.requests.some((request) => request.action === "check"),
       )
       .toBe(true);
+    expect(
+      await page.evaluate(async () =>
+        Object.keys(await chrome.storage.local.get(null)).filter((k) =>
+          k.startsWith("lastTracking:"),
+        ),
+      ),
+    ).toEqual([]);
     expect(fixture.visits()).toBe(0);
     expect(fixture.results).toEqual([]);
   } finally {

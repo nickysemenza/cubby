@@ -2244,6 +2244,7 @@ async function executeEvidenceClaim(
   };
   let ownedTab: number | undefined;
   let handedOff = false;
+  let verified = false;
   const report = async (
     result: BrowserEvidenceResult,
     explanation?: string,
@@ -2258,6 +2259,9 @@ async function executeEvidenceClaim(
       return;
     const receipt =
       result.kind === "missing_order" ? result.receipt : undefined;
+    verified =
+      result.kind !== "refused" &&
+      (result.kind !== "parcel_page" || !!ack.verifiedStatus);
     const paused =
       result.kind === "refused" &&
       (result.reason === "permission" || result.reason === "challenge") &&
@@ -2386,10 +2390,11 @@ async function executeEvidenceClaim(
         !exactUrl(tab.url)
       )
         continue;
-      if ((await observe(tab)) !== "miss") return;
+      if ((await observe(tab)) !== "miss") return verified;
     }
   }
   await observe();
+  return verified;
 
   function canTryFreshHistory(
     reason:
@@ -2653,6 +2658,22 @@ async function executeEvidenceClaim(
   }
 }
 
+async function evidenceScope(
+  grantId: string,
+  state: Awaited<ReturnType<typeof readState>>,
+) {
+  const profile = await orderProfile(grantId, "amazon");
+  const ebayProfile = await orderProfile(grantId, "ebay");
+  const enabled = await enabledCarriers(grantId);
+  const carriers = [];
+  for (const site of enabled) {
+    const origin = browserCarrierOrigins[site];
+    if (!isDenied(origin, state) && (await hasHostPermission(origin)))
+      carriers.push(site);
+  }
+  return { carriers, amazonProfile: profile, ebayProfile };
+}
+
 /**
  * Claim and execute any pending Pi durable browser commands for this member.
  * Safari unloads nonpersistent background workers after ~30 s, so Safari caps
@@ -2680,37 +2701,31 @@ export async function runAgentCommands(
       const initiatingGrantId = resolveActiveAgentGrantId(connection, state);
       if (!initiatingGrantId) return;
       if (requestedGrant && requestedGrant !== initiatingGrantId) return;
-      const profile = await orderProfile(initiatingGrantId, "amazon");
-      const ebayProfile = await orderProfile(initiatingGrantId, "ebay");
-      const enabled = await enabledCarriers(initiatingGrantId);
-      const carriers = [];
-      for (const site of enabled) {
-        const origin = browserCarrierOrigins[site];
-        if (
-          !resumeParcel ||
-          (!isDenied(origin, state) && (await hasHostPermission(origin)))
-        )
-          carriers.push(site);
-      }
       const lastKey = "lastTracking:" + initiatingGrantId;
       const last = Number(
         (await chrome.storage.local.get(lastKey))[lastKey] ?? 0,
       );
-      const discover =
-        !isQuietHoursNow(state.config?.config.quietHours) &&
-        (carriers.length > 0 || !!profile || !!ebayProfile) &&
-        // A member can ask for one immediate pass. Keep normal claim,
-        // permission and retry checks, including the server's parcel history.
-        (requestedGrant === initiatingGrantId ||
-          Date.now() - last >= 15 * 60_000);
-      if (resumeParcel && (!discover || !carriers.length)) return;
+      let discoveryDue =
+        requestedGrant === initiatingGrantId ||
+        Date.now() - last >= 15 * 60_000;
       for (let i = 0; i < limit; i += 1) {
+        const current = await readState();
         if (
-          resolveActiveAgentGrantId(connection, await readState()) !==
-          initiatingGrantId
-        ) {
+          resolveActiveAgentGrantId(connection, current) !== initiatingGrantId
+        )
           break;
-        }
+        const scope =
+          supportsBrowserEvidence &&
+          !isQuietHoursNow(current.config?.config.quietHours)
+            ? await evidenceScope(initiatingGrantId, current)
+            : undefined;
+        if (resumeParcel && !scope?.carriers.length) break;
+        const discover =
+          discoveryDue &&
+          !!scope &&
+          Boolean(
+            scope.carriers.length || scope.amazonProfile || scope.ebayProfile,
+          );
         const res = await cubby<AgentCommandClaimResponse>(
           connection,
           "commands/next",
@@ -2725,12 +2740,9 @@ export async function runAgentCommands(
                   evidence: {
                     version: BROWSER_EVIDENCE_VERSION,
                     action: "claim",
-                    ...(discover && {
-                      carriers,
-                      ...(resumeParcel
-                        ? { resumeParcel }
-                        : { amazonProfile: profile, ebayProfile }),
-                    }),
+                    ...(resumeParcel
+                      ? { resumeParcel, carriers: scope?.carriers }
+                      : { ...scope, ...(!discover && { pendingOnly: true }) }),
                   },
                 },
             expectedGrantId: initiatingGrantId,
@@ -2739,26 +2751,27 @@ export async function runAgentCommands(
         const command = res?.ok ? res.body.command : null;
         if (!command) {
           if (!supportsBrowserEvidence) break;
-          if (discover && !resumeParcel && res?.ok && res.body.evidence)
-            await chrome.storage.local.set({ [lastKey]: Date.now() });
           const evidence = browserEvidenceResponse.safeParse(
             res?.ok ? res.body.evidence : null,
           );
-          if (
-            evidence.success &&
-            evidence.data.action === "claim" &&
-            evidence.data.claim
-          ) {
-            await executeEvidenceClaim(
+          if (!evidence.success || evidence.data.action !== "claim") break;
+          const claim = evidence.data.claim;
+          if (claim) {
+            const verified = await executeEvidenceClaim(
               connection,
               initiatingGrantId,
-              evidence.data.claim,
+              claim,
               res?.ok === true && res.body.receiptPreview === true,
               res?.ok === true && res.body.parcelReview === true,
             );
             executed += 1;
+            if (!verified || resumeParcel) break;
           }
-          break;
+          if (discover && !resumeParcel)
+            await chrome.storage.local.set({ [lastKey]: Date.now() });
+          if (!claim) break;
+          discoveryDue = false;
+          continue;
         }
         await executeClaimedAgentCommand(
           connection,

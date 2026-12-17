@@ -711,6 +711,8 @@ async function discoverEvidence(
   canonicalTracking: boolean,
   parcelReview: boolean,
 ): Promise<BrowserEvidenceResponse> {
+  if (request.pendingOnly && request.resumeParcel)
+    return { action: request.action, version: request.version, claim: null };
   if (request.resumeParcel) {
     const none = {
       action: request.action,
@@ -809,7 +811,7 @@ async function discoverEvidence(
     now,
     parcelReview,
   );
-  if (pending.claim) return pending;
+  if (pending.claim || request.pendingOnly) return pending;
   if (
     (request.amazonProfile &&
       (await discoverOrders(

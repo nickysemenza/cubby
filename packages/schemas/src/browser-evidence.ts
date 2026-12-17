@@ -205,6 +205,8 @@ const protocol = z.literal(BROWSER_EVIDENCE_VERSION);
 export const evidenceClaimRequest = z.strictObject({
   action: z.literal("claim"),
   version: protocol,
+  /** Lease previously approved work only. Discovery has its own cadence. */
+  pendingOnly: z.literal(true).optional(),
   amazonProfile: identityDigest.optional(),
   ebayProfile: identityDigest.optional(),
   carriers: z.array(browserEvidenceCarrier).max(3).optional(),
