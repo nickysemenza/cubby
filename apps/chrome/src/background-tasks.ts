@@ -2373,7 +2373,15 @@ async function executeEvidenceClaim(
     if (!(await localGrant())) return;
     const receipt =
       result.kind === "missing_order" ? result.receipt : undefined;
+    // The server acknowledges the last page but retains a scan_limit refusal.
+    const scanLimit =
+      result.kind === "missing_order" &&
+      !result.orderFound &&
+      result.hasNextPage &&
+      claim.target.kind === "missing_order" &&
+      claim.target.page >= BROWSER_EVIDENCE_MAX_PAGE;
     outcome.verified =
+      !scanLimit &&
       result.kind !== "refused" &&
       (result.kind !== "parcel_page" || !!ack.verifiedStatus);
     const paused =
@@ -2402,9 +2410,11 @@ async function executeEvidenceClaim(
                 ? receipt
                   ? "Receipt preview"
                   : "Order found"
-                : result.hasNextPage
-                  ? "Checking more orders"
-                  : "Order not found";
+                : scanLimit
+                  ? "History scan limit reached. Order still unresolved."
+                  : result.hasNextPage
+                    ? "Checking more orders"
+                    : "Not found on the pages checked";
     await appendActivity(
       connection,
       {
@@ -2419,11 +2429,7 @@ async function executeEvidenceClaim(
         kind: "background",
         at: new Date().toISOString(),
         title: displayDomain(url) + " · " + detail,
-        outcome:
-          result.kind === "refused" ||
-          (result.kind === "parcel_page" && !ack.verifiedStatus)
-            ? "needs_human"
-            : "saved",
+        outcome: outcome.verified ? "saved" : "needs_human",
         detail,
         entityShortcode: claim.run,
         ...(receipt

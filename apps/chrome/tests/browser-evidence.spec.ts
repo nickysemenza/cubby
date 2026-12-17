@@ -4,6 +4,7 @@ import {
   dividedParcelDetails,
 } from "./parcel-layout.ts";
 import {
+  BROWSER_EVIDENCE_MAX_PAGE,
   browserEvidenceDestination,
   browserEvidenceUrlMatches,
   verifiedParcelStatus,
@@ -140,6 +141,43 @@ test("bound retailer evidence observes only the exact requested order", async ()
     ).toMatchObject({ pendingOnly: true });
     expect(fixture.harness.mock.clips).toEqual([]);
     expect(fixture.harness.mock.uploads.size).toBe(0);
+  } finally {
+    await fixture.harness.cleanup();
+  }
+});
+
+test("history scan limit leaves the missing order unresolved", async () => {
+  const fixture = await setup(
+    {
+      kind: "missing_order",
+      accountIdentityDigest: await sha256Hex("ebay:fixture-buyer"),
+      orderNumber,
+      page: BROWSER_EVIDENCE_MAX_PAGE,
+    },
+    `<nav id="gh-ug"><a href="/usr/fixture-buyer">Profile</a></nav>
+     <main><h1>Purchase history</h1>
+       <a href="/details?orderId=12-34567-89013">View order details</a>
+       <a rel="next" href="/older">Next</a>
+     </main>`,
+  );
+  try {
+    await fixture.start();
+    await expect
+      .poll(() => fixture.results)
+      .toMatchObject([
+        { kind: "missing_order", orderFound: false, hasNextPage: true },
+      ]);
+    await expect
+      .poll(() =>
+        fixture.harness.worker.evaluate(async () => {
+          const { activity } = await chrome.storage.local.get("activity");
+          return Array.isArray(activity) ? activity[0] : undefined;
+        }),
+      )
+      .toMatchObject({
+        outcome: "needs_human",
+        detail: "History scan limit reached. Order still unresolved.",
+      });
   } finally {
     await fixture.harness.cleanup();
   }
