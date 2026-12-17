@@ -69,6 +69,7 @@ import {
   usdaFoodContract,
   usdaSuggestionReason,
 } from "~/domains/usda-food/usda.contract";
+import { workQueueContract } from "~/domains/work-queue/work-queue.contract";
 import { workContract } from "~/domains/work/work.contract";
 
 const usdaFoodLookupOut = z.object({ food: usdaFoodMcpOut });
@@ -367,6 +368,9 @@ export const MCP_ACTION_OVERRIDES = {
     workContract.ops.retailerShortlist,
     { page: { items: "retailers" } },
   ),
+  "workQueue.causes": mcpActionOverride(workQueueContract.ops.causes, {
+    page: { fullRows: true },
+  }),
   "entity.graph": mcpActionOverride(entityGraphContract.ops.graph, {
     input: mcpEntityGraphInput,
     mapInput: ({ roots, ...rest }) => ({

@@ -51,9 +51,9 @@ export const workQueueContract = defineContract(
   "workQueue",
   {
     causes: query({
-      exposure: "internal",
+      exposure: "capability",
       description:
-        "Groups of outstanding record checks visible to the current member. Open one group to page its evidence.",
+        "List groups of outstanding record checks in your own member session. Pass a returned group key as cause to page its records in the same order and scope as Work.",
       input: workCauseQueueInput.pick({
         cause: true,
         reason: true,

@@ -1078,7 +1078,7 @@ function causePosition(input: CauseInput, read: CauseRead) {
     scope,
     position,
     seek: after
-      ? sql`AND ${position(sql`amount`, sql`date`, sql`key`)} >
+      ? sql`AND ${position(sql`amount`, sql`date`, sql`page_key`)} >
           ${position(sql`${after.amount}`, sql`${after.date}`, sql`${after.key}`)}`
       : sql``,
   };
@@ -1108,17 +1108,25 @@ async function selectCausePage(
   read: CauseRead,
 ) {
   const { scope, position, seek } = causePosition(input, read);
-  const order = position(sql`amount`, sql`date`, sql`key`);
+  const order = position(sql`amount`, sql`date`, sql`page_key`);
+  // Some sources use internal UUIDs as tie-breakers. Use the same public key
+  // for the row and cursor so decoding the cursor cannot expose the UUID.
+  const pageKey = read.memberOnly
+    ? sql`CASE WHEN key ~* ${"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"}
+        THEN 'work:' || md5(key) ELSE key END`
+    : sql`key`;
   const result = await getDb(db).execute(
     sql`
-    WITH ${membersCte}, records AS NOT MATERIALIZED (${causeRelation(prepared, filters)}),
+    WITH ${membersCte}, records AS NOT MATERIALIZED (
+      SELECT *, ${pageKey} AS page_key FROM (${causeRelation(prepared, filters)}) candidates
+    ),
     page AS MATERIALIZED (
       SELECT * FROM records
       WHERE NOT input_incomplete ${input.cause ? sql`AND cause_key = ${input.cause}` : sql``} ${seek}
       ORDER BY ${order} LIMIT ${input.limit + 1}
     )
     SELECT
-      key, entity, id, name, family, executor, reason, reason_keys AS "reasonKeys", shared, amount, date::text, cause,
+      page_key AS key, entity, id, name, family, executor, reason, reason_keys AS "reasonKeys", shared, amount, date::text, cause,
       coalesce((SELECT jsonb_agg(jsonb_build_object('id', member.shortcode, 'name', member.name)
         ORDER BY member.name, member.shortcode)
         FROM members member WHERE member.shortcode = ANY(page.owner_codes)), '[]'::jsonb) AS owners

@@ -16,6 +16,12 @@ import { implementOperationDomain } from "~/server/operation-runtime/operation-d
 
 export const workQueueHandlers = implementOperationDomain(workQueueContract, {
   causes: async (context, input) => {
+    const actor = context.actorContext;
+    if (actor.runId || actor.agentId || actor.channel === "system")
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "Open checks require the household member's own session.",
+      );
     const member = await context.currentParty();
     if (!member)
       throw createAppError(
