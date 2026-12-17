@@ -22,6 +22,7 @@ import { refreshShipmentSellers } from "~/domains/shipment/server/repo/shipment-
 import { refreshVendorReadSnapshots } from "~/domains/vendor/server/repo/read-snapshot";
 import { vendorScaffold } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { storedDerived } from "~/server/db/derived-declarations";
 import { getDb } from "~/server/db/helpers/core";
 import {
   decision,
@@ -38,6 +39,7 @@ import {
   runOperation,
   searchDocument,
 } from "~/server/db/schema";
+import { resolveInputTargets } from "~/server/generic/derived/repo/write-targets";
 import { findGroupedSearchHits } from "~/server/generic/search/service/search-grouping.service";
 import { findLexicalSearchCandidates } from "~/server/generic/search/service/search.service";
 
@@ -533,6 +535,94 @@ describe("PR 3 non-money projections parity", () => {
       offset: 0,
     });
     expect(unreviewedOnly.totalCount).toBe(2);
+
+    const reviewedOnly = await listEmailDecisions(db, {
+      reviewStatus: "reviewed",
+      limit: 10,
+      offset: 0,
+    });
+    expect(reviewedOnly.totalCount).toBe(1);
+    expect(reviewedOnly.items[0]?.id).toBe(obs1!.id);
+  });
+
+  it("scopes shipment.seller Email.orderKeys fan-out to matching Shipment.orderId only", async () => {
+    const db = ctx.db;
+    const party = await insertWithShortcode(db, "ledgerParty", {
+      name: "Synthetic Member",
+      kind: "member",
+    });
+    const matchedShip = await insertWithShortcode(db, "shipment", {
+      name: "Synthetic Matched Shipment",
+      purpose: "incoming",
+      orderId: "111-2222222-3333333",
+    });
+    const unrelatedShip = await insertWithShortcode(db, "shipment", {
+      name: "Synthetic Unrelated Shipment",
+      purpose: "incoming",
+      orderId: "999-8888888-7777777",
+    });
+    const mailWithOrder = await insertWithShortcode(db, "email", {
+      ledgerPartyId: party.id,
+      mailboxId: "synthetic-mailbox",
+      messageId: "syn-ord-msg-1",
+      sender: "orders@synthetic-shop.test",
+      subject: "Synthetic order receipt",
+      receivedAt: new Date("2026-07-10T10:00:00Z"),
+      checksum: "syn-ord-chk-1",
+      status: "completed",
+      orderKeys: ["111-2222222-3333333"],
+    });
+    const mailEmpty = await insertWithShortcode(db, "email", {
+      ledgerPartyId: party.id,
+      mailboxId: "synthetic-mailbox",
+      messageId: "syn-ord-msg-2",
+      sender: "newsletter@synthetic-shop.test",
+      subject: "Synthetic newsletter",
+      receivedAt: new Date("2026-07-10T11:00:00Z"),
+      checksum: "syn-ord-chk-2",
+      status: "completed",
+      orderKeys: [],
+    });
+
+    const sellerDecl = storedDerived("shipment", "seller")!;
+    const orderKeyInput = sellerDecl.inputs.find(
+      (input) => input.table === "Email" && "orderKeys" in input.match,
+    )!;
+
+    expect(
+      await resolveInputTargets(
+        db,
+        sellerDecl,
+        orderKeyInput,
+        { table: "Email", ids: [mailEmpty.id], columns: ["orderKeys"] },
+        50,
+      ),
+    ).toEqual([]);
+
+    expect(
+      await resolveInputTargets(
+        db,
+        sellerDecl,
+        orderKeyInput,
+        { table: "Email", ids: [mailWithOrder.id], columns: ["orderKeys"] },
+        50,
+      ),
+    ).toEqual([matchedShip.id]);
+
+    expect(
+      await resolveInputTargets(
+        db,
+        sellerDecl,
+        orderKeyInput,
+        {
+          table: "Email",
+          ids: [mailEmpty.id],
+          columns: ["orderKeys"],
+          previous: { "orderKeys[*]": ["999-8888888-7777777"] },
+        },
+        50,
+      ),
+    ).toEqual([unrelatedShip.id]);
   });
 
   it("ranks prefix, FTS, and fuzzy SearchDocument hits via bounded UNION", async () => {

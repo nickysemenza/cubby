@@ -32,7 +32,13 @@ const storedInput = z.strictObject({
   path: z.array(storedPathStep).optional(),
   paths: z.array(z.array(storedPathStep)).optional(),
   json: z
-    .strictObject({ array: z.array(z.string()).optional(), key: z.string() })
+    .union([
+      z.strictObject({
+        array: z.array(z.string()).optional(),
+        key: z.string(),
+      }),
+      z.strictObject({ elements: z.literal(true) }),
+    ])
     .optional(),
   targetWhere: z.record(z.string(), z.string().nullable()).optional(),
   selection: z

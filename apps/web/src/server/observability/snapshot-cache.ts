@@ -128,8 +128,8 @@ export async function readWithNightSnapshot<T>(
           ? JSON.parse(snapshot.payload)
           : snapshot.payload;
       cached = schema.parse(raw);
-    } catch {
-      // SILENT: A damaged snapshot is a cache miss. Night reads still avoid Postgres.
+    } catch (error) {
+      log.warn("Observability snapshot failed schema parse", { key, error });
     }
   }
   const flags = {

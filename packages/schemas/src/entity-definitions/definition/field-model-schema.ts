@@ -834,14 +834,20 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
         })
         .optional(),
       /**
-       * The matched column is JSON: read `key` from the object, or from each
-       * element at `array` (a mail-import Run's `input.sources`).
+       * The matched column is JSON: read `key` from the object, from each
+       * element at `array` (a mail-import Run's `input.sources`), or directly
+       * from each primitive string element (`{ elements: true }`, e.g. `orderKeys`).
        */
       json: z
-        .strictObject({
-          array: z.array(nonEmptyString()).min(1).optional(),
-          key: nonEmptyString(),
-        })
+        .union([
+          z.strictObject({
+            array: z.array(nonEmptyString()).min(1).optional(),
+            key: nonEmptyString(),
+          }),
+          z.strictObject({
+            elements: z.literal(true),
+          }),
+        ])
         .optional(),
     })
     .refine(
