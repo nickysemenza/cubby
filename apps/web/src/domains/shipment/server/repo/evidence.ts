@@ -116,6 +116,7 @@ import {
   type PacketState,
   type ShipmentWriterInput,
 } from "./evidence-intake";
+import { undoShopParcelItems } from "./parcel-receipt";
 import { canonicalShipment, shipmentEvidenceRef } from "./timeline";
 
 export async function recordShipmentEvidence(
@@ -900,7 +901,7 @@ export async function associateShipment(
     return constraintViolation("The Run has no approved Shipment assignment.");
   const input = associateShipmentInput.parse(raw);
   if (
-    input.parcelItem &&
+    (input.parcelItem || input.undoShopItems) &&
     (actor.runId ||
       actor.channel === "system" ||
       actor.agentId?.startsWith("pi:"))
@@ -969,6 +970,18 @@ export async function associateShipment(
     if (actor.runId || actor.channel === "system")
       await assertShipmentAssociation(tdb, row.id, purchaseId);
     else await assertMemberShipmentAssociation(tdb, row, purchaseId);
+    if (input.undoShopItems) {
+      if (
+        input.parcelItem ||
+        purchaseId !== row.purchaseId ||
+        row.shortcode !== input.shipmentId
+      )
+        return constraintViolation(
+          "Undo Shop items by itself on the original Shipment and unchanged Purchase.",
+        );
+      await undoShopParcelItems(tdb, actor, row, input.undoShopItems);
+      return { shipmentId: parseShortcodeFor("shipment", row.shortcode) };
+    }
     if (input.parcelItem) {
       const changed = await associateParcelItem(
         tdb,

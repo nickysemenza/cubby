@@ -78,7 +78,7 @@ export async function recoverMailTracking(
       : { ...skipped, missingVendors: [] },
     requeuedUnsettled: await requeueRecentUnsettled(db, input),
     shopItems: input.backfillShopItems
-      ? await backfillShopParcelItems(db, input)
+      ? await backfillShopParcelItems(db, actor, input)
       : skipped,
     staleSnapshots: input.refreshStaleShipmentSnapshots
       ? await refreshStaleShipmentSnapshots(db, input)

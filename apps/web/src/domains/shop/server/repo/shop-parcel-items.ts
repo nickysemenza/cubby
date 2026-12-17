@@ -1,6 +1,8 @@
+import type { ActorContext } from "@cubby/schemas/context";
 import { parseEntityId, type PurchaseId } from "@cubby/schemas/identifiers";
 import { and, eq, notExists, sql, isNull } from "drizzle-orm";
 
+import { recordShopParcelReceipt } from "~/domains/shipment/server/repo/parcel-receipt";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -39,14 +41,18 @@ type ShopParcelItemsInput = {
 export function attachShopParcelItems(
   db: Database,
   input: ShopParcelItemsInput,
+  actor: ActorContext,
+  source: string,
 ) {
   return withMoneyLock(db, async (tx) => {
-    const rows = await planShopParcelItems(tx, input);
-    if (typeof rows === "string") return 0;
+    const plan = await planShopParcelItems(tx, input);
+    if (typeof plan === "string") return 0;
+    const { target, rows } = plan;
     const inserted = await getDb(tx)
       .insert(shipmentItem)
       .values(rows)
       .returning({ id: shipmentItem.id });
+    await recordShopParcelReceipt(tx, actor, target, source, inserted.length);
     return inserted.length;
   });
 }
@@ -64,7 +70,12 @@ export async function previewShopParcelItems(
 async function planShopParcelItems(db: Database, input: ShopParcelItemsInput) {
   const q = getDb(db);
   const [target] = await q
-    .select({ id: shipment.id })
+    .select({
+      id: shipment.id,
+      purchaseId: shipment.purchaseId,
+      purpose: shipment.purpose,
+      trackingNumber: shipment.trackingNumber,
+    })
     .from(shipment)
     .where(
       and(
@@ -87,8 +98,13 @@ async function planShopParcelItems(db: Database, input: ShopParcelItemsInput) {
             .from(auditLog)
             .where(
               and(
-                eq(auditLog.entityId, shipment.id),
-                sql`${auditLog.changes}->'parcelItem'->'to' = 'null'::jsonb`,
+                eq(auditLog.entityKind, "shipment"),
+                // Merge keeps the original audit subject and flattens redirects.
+                sql`${auditLog.entityId} IN (
+                  SELECT ${shipment.id} UNION ALL
+                  SELECT prior.id FROM "Entity" prior WHERE prior."mergedIntoId" = ${shipment.id}
+                )`,
+                sql`(${auditLog.changes}->'parcelItem'->'to' = 'null'::jsonb OR ${auditLog.changes} ? 'undoShopItems')`,
               ),
             ),
         ),
@@ -143,7 +159,9 @@ async function planShopParcelItems(db: Database, input: ShopParcelItemsInput) {
       quantity: item.quantity,
     });
   }
-  return rows.size ? [...rows.values()] : ("unresolved" as const);
+  return rows.size
+    ? { target, rows: [...rows.values()] }
+    : ("unresolved" as const);
 }
 
 // Variant identity can disambiguate a title. Never combine the Product

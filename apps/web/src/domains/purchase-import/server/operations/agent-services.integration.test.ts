@@ -48,6 +48,7 @@ import {
 import { repairProductSources } from "~/domains/retailer-capture/server/repo/product-evidence";
 import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
+import { attachShopParcelItems } from "~/domains/shop/server/repo/shop-parcel-items";
 import { summarizesRun } from "~/server/ai/fields/analysis";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { cubbyPiProviders, piTokenUsage } from "~/server/ai/pi-providers";
@@ -1038,6 +1039,144 @@ describe("non-agent host service authority", () => {
       .delete(browserProductEvidence)
       .where(eq(browserProductEvidence.url, url(0)));
     expect(await read(0)).toMatchObject({ status: "refused" });
+  });
+
+  it("reads, corrects and replays Shop parcels through member MCP without touching siblings", async () => {
+    const { party } = await services();
+    const db = getDb(ctx.db);
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic ceramics",
+    });
+    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: party.id,
+    });
+    const order = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      date: "2026-01-02",
+    });
+    const items: { title: string; quantity: number; variantId: null }[] = [];
+    for (const title of ["Mug", "Cup", "Plate"]) {
+      const item = await insertWithShortcode(ctx.db, "product", {
+        name: title,
+      });
+      await insertWithShortcode(ctx.db, "expense", {
+        name: title,
+        purchaseId: order.id,
+        productId: item.id,
+        productQuantity: 1,
+        lineKind: "principal",
+        cost: 1000n,
+        date: "2026-01-02",
+        costType: "materials",
+        trade: "other",
+      });
+      items.push({ title, quantity: 1, variantId: null });
+    }
+    const box = (name: string) =>
+      insertWithShortcode(ctx.db, "shipment", {
+        name,
+        purpose: "incoming",
+        purchaseId: order.id,
+      });
+    const first = await box("Box A"),
+      second = await box("Box B");
+    const seed = (shipmentCode: string, lines: typeof items) =>
+      attachShopParcelItems(
+        ctx.db,
+        { shipmentCode, purchaseId: order.id, items: lines },
+        ctx.actor,
+        "SHP-TEST1",
+      );
+    const replay = () => seed(first.shortcode, items.slice(0, 2));
+    const invoke = memberClient();
+    async function read() {
+      const result = await invoke("run_read", {
+        action: "repair_context",
+        input: { purchaseShortcode: order.shortcode },
+      });
+      return z
+        .object({
+          purchase: z.object({
+            gaps: z.array(z.string()),
+            shipments: z.array(
+              z.object({ shortcode: z.string(), items: z.array(z.unknown()) }),
+            ),
+          }),
+        })
+        .parse(result.structuredContent).purchase;
+    }
+    expect((await read()).gaps).toContain("shipment_contents");
+    expect(await replay()).toBe(2);
+    expect(await replay()).toBe(0);
+    expect(await seed(second.shortcode, items.slice(2))).toBe(1);
+    const before = await read();
+    expect(before.gaps).not.toContain("shipment_contents");
+    const audits = () =>
+      db.select().from(auditLog).where(eq(auditLog.entityId, first.id));
+    const receipts = (await audits()).filter(
+      (row) => row.changes?.shopParcelItems,
+    );
+    expect(receipts).toHaveLength(1);
+    const audit = await invoke("activity_read", {
+      action: "list",
+      input: {
+        entityKind: "shipment",
+        entityId: first.shortcode,
+        fields: ["entryKey", "changes"],
+      },
+    });
+    const { entries } = z
+      .object({
+        entries: z.array(
+          z.object({
+            entryKey: z.string(),
+            changes: z.record(z.string(), z.unknown()).nullable(),
+          }),
+        ),
+      })
+      .parse(audit.structuredContent);
+    const undoShopItems = entries.find(
+      (entry) => entry.changes?.shopParcelItems,
+    )?.entryKey;
+    if (!undoShopItems) throw new Error("Missing Shop parcel receipt");
+    const undo = (shipmentId: string) =>
+      invoke("shipments", {
+        action: "associate",
+        input: { shipmentId, purchaseId: order.shortcode, undoShopItems },
+      });
+    expect((await undo(second.shortcode)).isError).toBe(true);
+    await db
+      .update(shipmentItem)
+      .set({ quantity: 2 })
+      .where(eq(shipmentItem.shipmentId, first.id));
+    expect((await undo(first.shortcode)).isError).toBe(true);
+    await db
+      .update(shipmentItem)
+      .set({ quantity: 1 })
+      .where(eq(shipmentItem.shipmentId, first.id));
+    for (let i = 0; i < 2; i++)
+      expect((await undo(first.shortcode)).isError).not.toBe(true);
+    expect(await replay()).toBe(0);
+    const after = await read();
+    expect(after.gaps).toContain("shipment_contents");
+    expect(
+      after.shipments.find((s) => s.shortcode === first.shortcode)?.items,
+    ).toEqual([]);
+    expect(
+      after.shipments.find((s) => s.shortcode === second.shortcode),
+    ).toEqual(before.shipments.find((s) => s.shortcode === second.shortcode));
+    expect(
+      (await audits()).filter((row) => row.changes?.undoShopItems),
+    ).toHaveLength(1);
+    const survivor = await box("Duplicate box A");
+    const merge = await invoke("shipments", {
+      action: "merge",
+      input: { sourceId: first.shortcode, targetId: survivor.shortcode },
+    });
+    expect(merge.isError).not.toBe(true);
+    expect(await seed(survivor.shortcode, items.slice(0, 2))).toBe(0);
   });
 
   it("drops account context when a repair target changes owners", async () => {

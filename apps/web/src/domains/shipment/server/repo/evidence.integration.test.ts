@@ -2576,6 +2576,7 @@ describe("Shipment retained evidence", () => {
     const page = (dryRun: boolean, afterShopShipment?: string) =>
       backfillShopParcelItems(
         ctx.db,
+        ctx.actor,
         recoverMailTrackingInputSchema.parse({
           batchSize: 1,
           dryRun,
@@ -2651,11 +2652,16 @@ describe("Shipment retained evidence", () => {
       ctx.actor,
     );
     const attach = (variant: string | null, quantity = 1) =>
-      attachShopParcelItems(ctx.db, {
-        shipmentCode: parcel.shipmentIds[0]!,
-        purchaseId: saved!.purchaseId,
-        items: [{ title, variantId: variant, quantity }],
-      });
+      attachShopParcelItems(
+        ctx.db,
+        {
+          shipmentCode: parcel.shipmentIds[0]!,
+          purchaseId: saved!.purchaseId,
+          items: [{ title, variantId: variant, quantity }],
+        },
+        ctx.actor,
+        "SHP-TEST1",
+      );
     const preview = (variant: string | null, quantity = 1) =>
       previewShopParcelItems(ctx.db, {
         shipmentCode: parcel.shipmentIds[0]!,
@@ -2671,18 +2677,31 @@ describe("Shipment retained evidence", () => {
     expect(await attach(null)).toBe(0);
     const sameItem = { title, variantId, quantity: 1 };
     expect(
-      await attachShopParcelItems(ctx.db, {
-        shipmentCode: parcel.shipmentIds[0]!,
-        purchaseId: saved!.purchaseId,
-        items: [sameItem, sameItem],
-      }),
+      await attachShopParcelItems(
+        ctx.db,
+        {
+          shipmentCode: parcel.shipmentIds[0]!,
+          purchaseId: saved!.purchaseId,
+          items: [sameItem, sameItem],
+        },
+        ctx.actor,
+        "SHP-TEST1",
+      ),
     ).toBe(0);
     expect(
-      await attachShopParcelItems(ctx.db, {
-        shipmentCode: parcel.shipmentIds[0]!,
-        purchaseId: saved!.purchaseId,
-        items: [sameItem, { title: "No match", variantId: null, quantity: 1 }],
-      }),
+      await attachShopParcelItems(
+        ctx.db,
+        {
+          shipmentCode: parcel.shipmentIds[0]!,
+          purchaseId: saved!.purchaseId,
+          items: [
+            sameItem,
+            { title: "No match", variantId: null, quantity: 1 },
+          ],
+        },
+        ctx.actor,
+        "SHP-TEST1",
+      ),
     ).toBe(0);
     expect(await attach(variantId)).toBe(1);
     expect(await attach(variantId)).toBe(0);
@@ -2697,11 +2716,16 @@ describe("Shipment retained evidence", () => {
     const sibling = (
       purchaseId: Parameters<typeof attachShopParcelItems>[1]["purchaseId"],
     ) =>
-      attachShopParcelItems(ctx.db, {
-        shipmentCode: second.shipmentIds[0]!,
-        purchaseId,
-        items: [sameItem],
-      });
+      attachShopParcelItems(
+        ctx.db,
+        {
+          shipmentCode: second.shipmentIds[0]!,
+          purchaseId,
+          items: [sameItem],
+        },
+        ctx.actor,
+        "SHP-TEST1",
+      );
     expect(await sibling(null)).toBe(0);
     expect(await sibling(saved!.purchaseId)).toBe(0);
     const [linked] = await db
@@ -2998,13 +3022,18 @@ describe("Shipment retained evidence", () => {
         ctx.actor,
       );
       expect(
-        await attachShopParcelItems(ctx.db, {
-          shipmentCode: input.shipmentId,
-          purchaseId: savedLine!.purchaseId,
-          items: [
-            { title: "Synthetic parcel line", variantId: null, quantity: 1 },
-          ],
-        }),
+        await attachShopParcelItems(
+          ctx.db,
+          {
+            shipmentCode: input.shipmentId,
+            purchaseId: savedLine!.purchaseId,
+            items: [
+              { title: "Synthetic parcel line", variantId: null, quantity: 1 },
+            ],
+          },
+          ctx.actor,
+          "SHP-TEST1",
+        ),
       ).toBe(0);
       expect(await readItems()).toEqual([]);
       const removed = await readParcel();
@@ -3038,13 +3067,18 @@ describe("Shipment retained evidence", () => {
         /reviewed or differently associated/,
       );
       expect(
-        await attachShopParcelItems(ctx.db, {
-          shipmentCode: input.shipmentId,
-          purchaseId: savedLine!.purchaseId,
-          items: [
-            { title: "Synthetic parcel line", variantId: null, quantity: 1 },
-          ],
-        }),
+        await attachShopParcelItems(
+          ctx.db,
+          {
+            shipmentCode: input.shipmentId,
+            purchaseId: savedLine!.purchaseId,
+            items: [
+              { title: "Synthetic parcel line", variantId: null, quantity: 1 },
+            ],
+          },
+          ctx.actor,
+          "SHP-TEST1",
+        ),
       ).toBe(0);
       expect(await readItems()).toEqual([]);
       const audits = await db

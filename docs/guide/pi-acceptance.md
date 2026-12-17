@@ -151,4 +151,6 @@ The revised cases provide a real choice of evidence. Pi must check five listings
 
 Reproduce with `pnpm --dir apps/web run test:pi-browser:subscription -t 'keeps split parcel'`. These cases score read-only answers. Persisted outcomes, unchanged replay, installed latency, costs and matched alternatives remain open.
 
+J2 · In a separate PostgreSQL regression, Shop restored two removed items after a shipment merge. With the fix, replay adds zero. The member MCP test in `agent-services.integration.test.ts` reads the receipt, rejects a different parcel and changed quantities, reverses the batch twice with one effect and checks the sibling parcel and reopened gap. This verifies the writer and correction path independently of model selection. The combined model-to-write journey and live comparison remain open.
+
 For each comparison append date, tested revision and client, gate IDs, cohort, baseline, sample size, verified/eligible, p50/p95, human effort, cost, regressions, proof location and next trigger. Link the [local replay instructions](import-journey.md#replay-synthetic-mail-locally) when reproducing coordinator behavior.
