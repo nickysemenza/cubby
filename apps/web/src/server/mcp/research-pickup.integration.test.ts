@@ -6,6 +6,7 @@ import {
 } from "node:crypto";
 import { createServer } from "node:http";
 
+import { buildActorContext } from "@cubby/schemas/context";
 import { runShortcode, userId } from "@cubby/schemas/identifiers";
 import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -31,6 +32,7 @@ import {
 } from "~/lib/public-manual-pickup";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { withCfEnv } from "~/server/cf-env";
+import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import {
   entityAttachment,
@@ -38,9 +40,13 @@ import {
   publicManualPickup,
   vendor,
 } from "~/server/db/schema";
+import { requireActor } from "~/server/http/request-context";
+import { callMcpTool } from "~/server/testing/mcp-test-utils";
+import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { runPublicManualPickup } from "../../../tooling/research/public-manual-runner";
 import { verifyMcpToken } from "./auth";
+import { createMcpServer } from "./server";
 
 const brand = "Synthetic Tools";
 const model = "SYN-100/05";
@@ -529,13 +535,58 @@ describe("restricted public manual pickup", () => {
         runShortcode.parse(previous.run),
       ),
     ).toBe(false);
+    const handBack = (
+      actorContext = buildActorContext(ctx.actor.userId, "mcp"),
+    ) =>
+      callMcpTool(
+        createMcpServer(),
+        "run",
+        { action: "hand_back_manual", input: { runId: current.run } },
+        {
+          ...requireActor(
+            createTestRequestContext(ctx.db, {
+              auth: { userId: actorContext.userId },
+            }),
+          ),
+          actorContext,
+        },
+      );
+    const other = userId.parse("synthetic-manual-other");
+    await getDb(ctx.db)
+      .insert(user)
+      .values({ id: other, name: "Other member", email: "other@example.test" });
+    await insertFieldsFixture(ctx.db, "ledgerParty", {
+      kind: "member",
+      userId: other,
+      name: "Other member",
+    });
+    expect((await handBack(buildActorContext(other, "mcp"))).isError).toBe(
+      true,
+    );
+    for (const agentId of ["pi:synthetic", "member-pi:synthetic"])
+      expect(
+        (
+          await handBack(
+            buildActorContext(ctx.actor.userId, "mcp", { agentId }),
+          )
+        ).isError,
+      ).toBe(true);
+    expect((await handBack()).structuredContent).toEqual({
+      runId: current.run,
+    });
+    expect((await handBack()).isError).toBe(true);
     expect(
-      await handBackPublicManualPickup(
-        ctx.db,
-        ctx.actor.userId,
-        runShortcode.parse(current.run),
-      ),
-    ).toBe(true);
+      await readPublicManualPickup(ctx.db, ctx.actor.userId, runner),
+    ).toMatchObject({
+      enabled: true,
+      cases: expect.arrayContaining([
+        expect.objectContaining({
+          run: current.run,
+          status: "manual",
+          evidenceUrl: null,
+        }),
+      ]),
+    });
     expect(
       (
         await request({

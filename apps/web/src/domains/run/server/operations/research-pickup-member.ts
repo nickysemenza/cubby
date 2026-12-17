@@ -1,9 +1,5 @@
 import { buildActorContext } from "@cubby/schemas/context";
-import {
-  productShortcode,
-  runShortcode,
-  userId,
-} from "@cubby/schemas/identifiers";
+import { productShortcode, userId } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
@@ -18,7 +14,6 @@ import { db } from "~/server/db";
 import { getAuth } from "~/server/http/auth";
 
 import {
-  handBackPublicManualPickup,
   previewPublicManualTarget,
   queuePublicManualPickup,
   readPublicManualPickup,
@@ -32,7 +27,6 @@ const memberAction = z.discriminatedUnion("action", [
     product: productShortcode,
     identity: publicManualIdentity,
   }),
-  z.strictObject({ action: z.literal("hand_back"), run: runShortcode }),
 ]);
 
 export async function handleMemberResearchPickup(request: Request) {
@@ -85,9 +79,6 @@ export async function handleMemberResearchPickup(request: Request) {
           action.product,
           action.identity,
         ));
-      break;
-    case "hand_back":
-      saved = await handBackPublicManualPickup(db, member, action.run);
       break;
   }
   return saved

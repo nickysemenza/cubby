@@ -30,7 +30,10 @@ import {
   completeMemberSessionAssignment,
   readMemberSession,
 } from "~/domains/run/server/repo/member-session";
-import { readPublicManualCase } from "~/domains/run/server/repo/research-pickup";
+import {
+  handBackPublicManualPickup,
+  readPublicManualCase,
+} from "~/domains/run/server/repo/research-pickup";
 import {
   controlRun,
   loadAgentMcpAuth,
@@ -235,6 +238,20 @@ export const runHandlers = implementOperationDomain(runContract, {
           ? end
           : null,
     };
+  },
+  handBackManual: async (context, { runId }) => {
+    const actor = context.actorContext;
+    if (
+      actor.runId ||
+      actor.agentId ||
+      (actor.channel !== "web" && actor.channel !== "mcp") ||
+      !(await handBackPublicManualPickup(context.db, actor.userId, runId))
+    )
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "Only the owner can continue a pending manual search.",
+      );
+    return { runId };
   },
   startRepair: async (context, input) => {
     requireMemberControl(context.actorContext);
