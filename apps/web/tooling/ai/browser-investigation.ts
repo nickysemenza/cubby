@@ -1,0 +1,350 @@
+import { purchaseRepairContextMcpResult } from "@cubby/schemas/purchase-agent-services";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import { createModels } from "@earendil-works/pi-ai/models";
+import {
+  AssistantEntry,
+  createRegistry,
+  Harness,
+} from "@earendil-works/pi-durable";
+import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
+import { fromPartial } from "@total-typescript/shoehorn";
+import { startSubscriptionReplay } from "tooling/e2e/subscription-replay";
+
+import {
+  browserRepairExtension,
+  initialInspectionHook,
+} from "~/domains/purchase-agent/server/service/browser-tools";
+import { createContextRecorder } from "~/domains/purchase-agent/server/service/context-breakdown";
+import {
+  cubbyAgentModel,
+  cubbyAgentProviders,
+} from "~/domains/purchase-agent/server/service/cubby-ai-provider";
+import { workflowForRun } from "~/domains/purchase-agent/server/service/import-run-workflows";
+
+export const preload = process.env.CUBBY_BROWSER_PREFETCH !== "0";
+export const orderUrl = "https://store.example/orders/TEST-495";
+type Listings = readonly {
+  name: string;
+  sku: string;
+  url: string;
+  observed: string;
+  weight: string;
+}[];
+export async function runInvestigation(
+  label: string,
+  listings: Listings,
+  prompt: string,
+  order?: {
+    refund: "posted" | "pending";
+    status: "posted" | "pending";
+    basis: "estimate" | "stated_event";
+    split?: "forward" | "reversed" | "manifest";
+  },
+) {
+  const transaction = {
+    date: "2026-01-02",
+    accountName: "Fixture Card",
+    merchant: "Synthetic Ceramics",
+  };
+  const snapshot = purchaseRepairContextMcpResult.parse({
+    targetKind: "purchase",
+    mode: "investigate",
+    initialUrl: null,
+    hasConnectedBrowser: true,
+    allowedOrigins: ["https://store.example"],
+    vendorAccount: null,
+    product: null,
+    purchase: {
+      shortcode: "PUR-TEST1",
+      vendorName: "Synthetic Ceramics",
+      vendorShortcode: null,
+      vendorAccountShortcode: null,
+      vendorWebsite: null,
+      orderId: "TEST-495",
+      orderUrl,
+      purchaseDate: "2026-01-02",
+      statedTotal: 30,
+      currency: "USD",
+      notes: null,
+      locatorDetailUrl: null,
+      expenses: [],
+      catalogCandidates: [],
+      linkedTransactions: order
+        ? [
+            {
+              ...transaction,
+              shortcode: "FTX-TEST1",
+              kind: "purchase",
+              amount: 30,
+              status: order.status,
+              postedDate: order.status === "posted" ? "2026-01-03" : null,
+            },
+            {
+              ...transaction,
+              shortcode: "FTX-TEST2",
+              kind: "refund",
+              amount: -4,
+              status: order.refund,
+              postedDate: order.refund === "posted" ? "2026-01-04" : null,
+            },
+          ]
+        : [],
+      emails: order
+        ? [{ shortcode: "EML-TEST1", subject: "Your order shipped" }]
+        : [],
+      shopOrders: order
+        ? [{ shortcode: "SHP-TEST1", source: "shop", name: "TEST-495" }]
+        : [],
+      gaps: order ? ["shipment_contents"] : [],
+      shipments: order
+        ? (order.split
+            ? order.split === "forward"
+              ? ["A", "B"]
+              : ["B", "A"]
+            : ["A"]
+          ).map((key) => ({
+            shortcode: "SHIP-TEST" + key,
+            purpose: "incoming",
+            carrier: null,
+            trackingNumber: "TESTTRACK" + key,
+            otherTrackingNumbers: [],
+            items:
+              key === "A"
+                ? []
+                : [
+                    {
+                      productShortcode: "PRD-TEST2",
+                      expenseShortcode: null,
+                      quantity: 1,
+                    },
+                  ],
+            events: [
+              {
+                kind: "delivered",
+                basis: key === "A" ? order.basis : "stated_event",
+                time: { kind: "date", value: "2026-01-05" },
+              },
+            ],
+          }))
+        : [],
+      products: listings.map(({ name, sku, url }, i) => ({
+        shortcode: "PRD-TEST" + i,
+        name,
+        brand: null,
+        model: null,
+        hasImage: false,
+        explicitLink: true,
+        acquisitionConfirmed: true,
+        gaps: null,
+        identifiers: [
+          {
+            kind: "sku",
+            source: "synthetic",
+            externalId: sku,
+            listing: {
+              url,
+              entityRef: { entityKind: "product", entityId: "PRD-TEST" + i },
+              evidenceRef: "fixture-" + i,
+            },
+          },
+        ],
+      })),
+    },
+  });
+  return investigateFixture(
+    label,
+    listings,
+    prompt,
+    async () => snapshot,
+    order?.split
+      ? "Order TEST-495 includes BR-17, SP-62, BR-18, PN-24 and CD-16. Parcel TESTTRACKB contains BR-18. " +
+          (order.split === "manifest"
+            ? "Packing slip for TESTTRACKA: PN-24 only. Remaining items await dispatch."
+            : "Tracking TESTTRACKA. No packing slip available.")
+      : undefined,
+  );
+}
+
+export async function investigateFixture(
+  label: string,
+  listings: Listings,
+  prompt: string,
+  load: () => Promise<typeof purchaseRepairContextMcpResult._output>,
+  orderText?: string,
+) {
+  if (process.env.CI || process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL !== "1")
+    throw new Error("Local synthetic subscription only");
+  const replay = await startSubscriptionReplay({
+    synthetic: true,
+    maxTurns: 9,
+  });
+  try {
+    const models = createModels();
+    const requests: string[] = [];
+    for (const provider of cubbyAgentProviders({
+      fixedModel: "openai-responses",
+      fundingFallback: false,
+      gateway: () => {
+        throw new Error("No production gateway in this replay");
+      },
+      recorder: createContextRecorder(),
+      testModel: {
+        fetch: async (request) => {
+          const path = new URL(request.url).pathname;
+          if (path !== "/openai/responses")
+            throw new Error("Unexpected replay route");
+          return fetch(replay.agent.vars.REPLAY_ORIGIN + path, {
+            method: "POST",
+            headers: {
+              authorization: "Bearer " + replay.agent.secrets.REPLAY_TOKEN,
+            },
+            body: await request.text(),
+            signal: request.signal,
+            redirect: "error",
+          });
+        },
+      },
+    }))
+      models.setProvider(provider);
+    const registry = createRegistry();
+    let reads = 0;
+    const snapshotRead = async () => {
+      reads++;
+      return load();
+    };
+    let pi: Harness;
+    const browser = browserRepairExtension({
+      initialInspection: preload
+        ? initialInspectionHook({
+            root: (ctx) => pi.root(ctx),
+            generation: () => "fixture",
+            read: snapshotRead,
+          })
+        : undefined,
+      services: () =>
+        fromPartial({
+          enqueueBrowserCommand: async ({
+            url,
+            commandId,
+          }: {
+            url: string;
+            commandId: string;
+          }) => {
+            requests.push(url);
+            if (orderText && url === orderUrl) {
+              return {
+                status: "already_completed",
+                commandId,
+                observation: fromPartial({
+                  url,
+                  finalUrl: url,
+                  origin: new URL(url).origin,
+                  title: "Order TEST-495",
+                  kind: "order",
+                  headings: [],
+                  links: [],
+                  images: [],
+                  tables: [],
+                  identifiers: {},
+                  challenge: { detected: false },
+                  truncated: false,
+                  text: orderText,
+                }),
+              };
+            }
+            const item = listings.find((row) => row.url === url);
+            if (!item) return { status: "refused", reason: "Unknown listing" };
+            return {
+              status: "already_completed",
+              commandId,
+              observation: fromPartial({
+                url,
+                finalUrl: url,
+                origin: new URL(url).origin,
+                title: item.name,
+                kind: "product",
+                headings: [],
+                text: `Selected SKU ${item.observed}. Net weight ${item.weight} g.`,
+                links: [],
+                images: [],
+                tables: [],
+                identifiers: { sku: item.observed },
+                challenge: { detected: false },
+                truncated: false,
+              }),
+            };
+          },
+        }),
+      generationFor: async () => "fixture",
+      loadContext: snapshotRead,
+    });
+    registry.install({
+      ...browser,
+      tools: browser.tools?.filter((t) =>
+        ["inspect_target_purchase", "browser_read"].includes(t.name),
+      ),
+    });
+    pi = await Harness.open(
+      new MemoryStorage(),
+      {
+        models,
+        registry,
+        settings: { toolExecution: "sequential", retry: { maxRetries: 0 } },
+      },
+      context,
+    );
+    try {
+      const root = await pi.root(context);
+      await root.configure(
+        {
+          model: cubbyAgentModel("gpt-6.1-terra", "openai-responses"),
+          instructions:
+            workflowForRun("purchase_repair", "RUN-TEST1").instructions +
+            "\nThis investigation is read-only. Finish with the requested report in place of a proposal. No writes or member questions.",
+        },
+        context,
+      );
+      const start = Date.now();
+      const submission = await root.submit(
+        {
+          type: "input",
+          content: prompt,
+        },
+        context,
+      );
+      const settled = await submission.wait(context);
+      console.log(
+        JSON.stringify({
+          kind: "browser-investigation",
+          fixture: label,
+          reads,
+          preload,
+          completed: replay.completed(),
+          selections: replay.selections(),
+          requestedPages: requests.length,
+          uniquePages: new Set(requests).size,
+          ms: Date.now() - start,
+          status: settled.status,
+        }),
+      );
+      if (settled.status !== "done" || settled.type !== "input")
+        throw new Error("Investigation did not finish");
+      if (reads !== 1) throw new Error("Expected exactly one context read");
+      const answer = await root.commit(
+        (tx) => tx.entry(AssistantEntry, settled.answer),
+        context,
+      );
+      const message = answer?.model?.[0];
+      if (message?.role !== "assistant")
+        throw new Error("Missing assistant response");
+      const body = message.content
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+        .join("");
+      return { body, requests, selections: replay.selections().flat() };
+    } finally {
+      await pi.close(context);
+    }
+  } finally {
+    await replay.close();
+  }
+}

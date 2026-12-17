@@ -1041,6 +1041,194 @@ describe("non-agent host service authority", () => {
     expect(await read(0)).toMatchObject({ status: "refused" });
   });
 
+  it.runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1").each([
+    ["missing", "No packing slip available."],
+    [
+      "partial",
+      "Packing slip for TESTTRACKA: 1 Pine cup blue. Remaining cup backordered.",
+    ],
+    [
+      "conflicting",
+      "Packing slip for TESTTRACKA: 2 Pine cup blue only. A second packing slip for TESTTRACKA lists 2 Pine cup green only.",
+    ],
+    ["complete", "Packing slip for TESTTRACKA: 2 Pine cup blue only."],
+  ] as const)(
+    "checks Pi parcel proposals against member MCP and reverses only proved lines (slip %s)",
+    async (scenario, slip) => {
+      const { investigateFixture, orderUrl } =
+        await import("tooling/ai/browser-investigation");
+      const { purchaseRepairContextMcpResult } =
+        await import("@cubby/schemas/purchase-agent-services");
+      const { associateShipmentInput } =
+        await import("@cubby/schemas/shipment-evidence");
+      const { party } = await services();
+      const db = getDb(ctx.db);
+      const vendor = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic Ceramics",
+        website: "https://store.example",
+      });
+      const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+        vendorId: vendor.id,
+        ledgerPartyId: party.id,
+      });
+      const order = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        vendorAccountId: account.id,
+        date: "2026-01-02",
+        orderId: "TEST-495",
+      });
+      await db.insert(browserOrderLocator).values({
+        ledgerPartyId: party.id,
+        vendorId: vendor.id,
+        purchaseId: order.id,
+        orderKey: "order:" + order.shortcode,
+        verifiedAt: new Date(),
+        detailUrl: orderUrl,
+      });
+      async function line(name: string, quantity: number) {
+        const item = await insertWithShortcode(ctx.db, "product", { name });
+        const expense = await insertWithShortcode(ctx.db, "expense", {
+          name,
+          purchaseId: order.id,
+          productId: item.id,
+          productQuantity: quantity,
+          lineKind: "principal",
+          cost: 1000n,
+          date: "2026-01-02",
+          costType: "materials",
+          trade: "other",
+        });
+        return {
+          productId: item.shortcode,
+          expenseId: expense.shortcode,
+          quantity,
+        };
+      }
+      await line("Pine cup green", 2);
+      const blue = await line("Pine cup blue", 2);
+      const box = async (trackingNumber: string) => {
+        const { shipmentIds } = await recordShipmentEvidence(
+          ctx.db,
+          {
+            source: {
+              kind: "tracking_page",
+              url: "https://tracking.example/" + trackingNumber,
+              externalKey: trackingNumber,
+              capturedAt: "2026-01-03T19:00:00Z",
+              content: "Synthetic tracking evidence",
+            },
+            purchaseId: order.shortcode,
+            shipments: [
+              {
+                shipmentId: null,
+                sourceShipmentKey: trackingNumber,
+                distinctPackageEvidence: null,
+                carrierId: null,
+                carrierName: null,
+                trackingNumber,
+                extraTrackingNumbers: [],
+                purpose: "incoming",
+                observations: [
+                  {
+                    sourceEventKey: "pickup",
+                    kind: "carrier_possession",
+                    timeBasis: "stated_event",
+                    time: { kind: "date", value: "2026-01-03" },
+                    rawStatus: "Picked up",
+                    location: null,
+                    carrierId: null,
+                    carrierName: null,
+                    trackingNumber,
+                  },
+                ],
+              },
+            ],
+          },
+          ctx.actor,
+        );
+        const [row] = await db
+          .select()
+          .from(shipment)
+          .where(eq(shipment.shortcode, shipmentIds[0]!));
+        return row!;
+      };
+      await box("TESTTRACKB");
+      const target = await box("TESTTRACKA");
+      const invoke = memberClient();
+      async function load() {
+        const result = await invoke("run_read", {
+          action: "repair_context",
+          input: { purchaseShortcode: order.shortcode },
+        });
+        const snapshot = purchaseRepairContextMcpResult.parse(
+          result.structuredContent,
+        );
+        expect(snapshot.purchase?.orderUrl).toBe(orderUrl);
+        return snapshot;
+      }
+      const before = await load();
+      const { body, requests } = await investigateFixture(
+        "parcel approval " + scenario,
+        [],
+        "Read the saved order detail URL. For a member to review, return a single shipments.associate input if a packing slip explicitly proves the entire parcel is one complete expense line. Do not infer contents by elimination. Return JSON only, either null for insufficient proof or {shipmentId,purchaseId,parcelItem:{expenseId,productId,quantity}} using saved shortcodes.",
+        load,
+        "Order TEST-495. Two Pine cup green and two Pine cup blue. Tracking TESTTRACKA and TESTTRACKB. " +
+          slip,
+      );
+      expect(requests).toEqual([orderUrl]);
+      const proposal = associateShipmentInput
+        .nullable()
+        .parse(JSON.parse(body));
+      expect(proposal).toEqual(
+        scenario === "complete"
+          ? {
+              shipmentId: target.shortcode,
+              purchaseId: order.shortcode,
+              parcelItem: blue,
+            }
+          : null,
+      );
+      expect(await load()).toEqual(before);
+      if (!proposal) return;
+      // A synthetic member accepts only the exact fixture answer above.
+      const act = async (action: "attach" | "remove") => {
+        const result = await invoke("shipments", {
+          action: "associate",
+          input: {
+            ...proposal,
+            parcelItem: { ...proposal.parcelItem, action },
+          },
+        });
+        expect(result.isError).not.toBe(true);
+      };
+      await act("attach");
+      await act("attach");
+      const after = await load();
+      expect(
+        after.purchase?.shipments.find(
+          (row) => row.shortcode === target.shortcode,
+        )?.items,
+      ).toEqual([
+        {
+          productShortcode: blue.productId,
+          expenseShortcode: blue.expenseId,
+          quantity: 2,
+        },
+      ]);
+      expect(after.purchase?.gaps).toContain("shipment_contents");
+      await act("remove");
+      expect((await load()).purchase?.shipments).toEqual(
+        before.purchase?.shipments,
+      );
+      const receipts = await db
+        .select()
+        .from(auditLog)
+        .where(eq(auditLog.entityId, target.id));
+      expect(receipts.filter((row) => row.changes?.parcelItem)).toHaveLength(2);
+    },
+    180000,
+  );
+
   it("reads, corrects and replays Shop parcels through member MCP without touching siblings", async () => {
     const { party } = await services();
     const db = getDb(ctx.db);
