@@ -139,7 +139,7 @@ flowchart LR
      - Finds active non-Amazon shipments (undelivered, last event `<= 14d`, recognized `carrier_code`, no `ShipmentTrackingRegistration` yet) and registers them under the 15/day `parcel:add` quota via the purchaser's account or `isHouseholdDefault`.
      - Writes `ParcelSyncReceipt` and triggers existing push + Apple Live Activity notifications on `out_for_delivery` / `delivered` transitions.
    - Wire `"parcel-sync"` into `CronGateDO` (`HOURLY_JOBS`), `schedule-descriptors.ts`, and `background-jobs.ts` (plus `"parcel_burst_sync"` and `"parcel_register_shipment"` jobs).
-   - Update [`apps/web/src/domains/shipment/server/operations/tracking-links.ts`](../../apps/web/src/domains/shipment/server/operations/tracking-links.ts): skip periodic tracking-page scraping when the linked `Shipment` already has an active Parcel registration (`registered` or `synced_from_provider`).
+   - Update [`apps/web/src/domains/shipment/server/service/tracking-links.ts`](../../apps/web/src/domains/shipment/server/service/tracking-links.ts): skip periodic tracking-page scraping when the linked `Shipment` already has an active Parcel registration (`registered` or `synced_from_provider`).
 
 ---
 

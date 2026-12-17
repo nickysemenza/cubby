@@ -2468,6 +2468,7 @@ export async function linkShipmentFromSources(
     tdb,
     {
       purchaseId: resolved.purchaseId,
+      ...(resolved.outgoingLabel ? { purpose: "outgoing" as const } : {}),
       ...(row.orderId === null && resolved.orderId
         ? { orderId: resolved.orderId }
         : {}),

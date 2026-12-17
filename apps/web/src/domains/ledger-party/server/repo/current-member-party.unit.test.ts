@@ -1,32 +1,30 @@
 import { userId } from "@cubby/schemas/identifiers";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   createDatabase,
   type DatabaseRuntime,
 } from "~/server/db/database-runtime";
+import { withInvocationDb, withRequestDb } from "~/server/db/request-scope";
 
 import { currentMemberLedgerParty } from "./current-member-party";
 
-/** The database scope of the inbound request `inRequest` is running. */
-const activeScope = vi.hoisted(() => ({
-  current: undefined as { kind: "http" | "background" } | undefined,
-}));
-vi.mock("~/server/db/request-scope", () => ({
-  getRequestDbScope: () => activeScope.current,
-}));
-
-/** Runs `run` as one inbound HTTP request (or background invocation). */
-async function inRequest<T>(
-  run: () => Promise<T>,
+/** The counting pool supplies the client. Only the request lifetime is real. */
+async function inRequest(
+  run: () => Promise<unknown>,
   kind: "http" | "background" = "http",
-): Promise<T> {
-  activeScope.current = { kind };
-  try {
-    return await run();
-  } finally {
-    activeScope.current = undefined;
+): Promise<void> {
+  if (kind === "background") {
+    await withInvocationDb("unused", run);
+    return;
   }
+  await withRequestDb(
+    { strong: "unused", boundedStale: "unused" },
+    async () => {
+      await run();
+      return new Response(null);
+    },
+  );
 }
 
 const member = {

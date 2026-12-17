@@ -43,6 +43,7 @@ import {
   trackingIdentityNumber,
   USPS_NUMBER,
 } from "~/domains/shipment/server/repo/carrier-recognition";
+import { TRACKING_LINK_LIFETIME_MS } from "~/domains/shipment/server/repo/tracking-portals";
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
@@ -319,28 +320,75 @@ type KeyedMail = Pick<
  * text its read shows. Structured markup is read from the full HTML, and
  * tracking links from every compacted link, not only the read's bounded page.
  */
-function retainedMailEvidence(
+export function retainedMailEvidence(
   mail: Omit<KeyedMail, "id" | "rawChecksum">,
 ): MailKeys & { structuredSignals: EmailStructuredSignals } {
   const content = mailReadContent(mail.content, {});
   const text = [content.preheader, content.bodyText].filter(Boolean).join("\n");
-  const links = mail.content.bodyHtml
-    ? htmlWasm.compact_email_html(mail.content.bodyHtml).links
-    : content.links;
+  const compact = mail.content.bodyHtml
+    ? htmlWasm.compact_email_html(mail.content.bodyHtml)
+    : null;
+  const links = compact?.links ?? content.links;
+  // The read page drops long links, images and trailing text for display.
+  // Only accept Narvar's parcel image format, never fetch remote images.
+  const keys = extractMailKeys({
+    subject: mail.subject,
+    text,
+    links: links.map((link) => link.href),
+  });
+  const found = new Map(keys.trackingKeys.map((key) => [key.number, key]));
+  for (const body of new Set([compact?.text, mail.content.bodyText])) {
+    if (!body || body === content.bodyText) continue;
+    for (const key of trackingKeys(body, [])) {
+      if (!found.has(key.number)) found.set(key.number, key);
+    }
+  }
+  const images: NonNullable<EmailStructuredSignals["resolvedTracking"]> = [];
+  for (const { src } of compact?.images ?? []) {
+    if (
+      !/^https:\/\/prod\.narvar\.com\/[^/]+\/trackingimg\/[a-z0-9_-]+\?/iu.test(
+        src,
+      )
+    )
+      continue;
+    const url = new URL(src);
+    const order = url.searchParams.get("order_number");
+    if (
+      !order ||
+      url.searchParams.getAll("order_number").length !== 1 ||
+      !keys.orderKeys.includes(normalizeOrderKey(order))
+    )
+      continue;
+    for (const raw of url.searchParams
+      .getAll("tracking_numbers")
+      .flatMap((value) => value.split(","))) {
+      const number = trackingIdentityNumber(normalizeTrackingNumber(raw));
+      const carrier = carrierFromNumberInContext(number, url.pathname);
+      if (carrier && !found.has(number))
+        images.push({ order: normalizeOrderKey(order), number, carrier });
+    }
+  }
   return {
-    ...extractMailKeys({
-      subject: mail.subject,
-      text,
-      links: content.links.map((link) => link.href),
-    }),
-    structuredSignals: extractStructuredSignals({
-      sender: mail.sender ?? mail.content.headers?.from ?? null,
-      subject: mail.subject,
-      html: mail.content.bodyHtml,
-      text,
-      links,
-      receivedDay: mail.receivedAt ? householdLocalDate(mail.receivedAt) : null,
-    }),
+    orderKeys: keys.orderKeys.filter(
+      (key) => !found.has(normalizeTrackingNumber(key)),
+    ),
+    trackingKeys: [...found.values()],
+    structuredSignals: {
+      trackingIndexVersion: 2,
+      ...(images.length && images.length <= 50
+        ? { resolvedTracking: images }
+        : {}),
+      ...extractStructuredSignals({
+        sender: mail.sender ?? mail.content.headers?.from ?? null,
+        subject: mail.subject,
+        html: mail.content.bodyHtml,
+        text,
+        links,
+        receivedDay: mail.receivedAt
+          ? householdLocalDate(mail.receivedAt)
+          : null,
+      }),
+    },
   };
 }
 
@@ -387,27 +435,51 @@ export async function readEmailStructuredSignals(
 const MAIL_KEYS_REFRESH_PAGE = 50;
 
 /**
- * Recompute one page of stored keys that went stale while the Email's original
- * is still retained: keyed once, then invalidated (`mailKeysChecksum` no longer
- * the Email's checksum). A change to the key extractor ships a migration that
- * clears `mailKeysChecksum` on the keys it would change; the maintenance pass
- * then rewrites them here instead of waiting for each Email to be read again.
- * Never-keyed Emails stay lazy, and a disposed original keeps its last keys.
+ * Refresh stale originals and previously unindexed related mail. Revisit older
+ * shipment notices once per tracking index revision, even at the same checksum.
+ * Only related mail is eligible for external tracking link registration.
  */
 export async function refreshStaleMailKeysPage(
   db: Database,
   afterId: string | null,
+  register?: (
+    db: Database,
+    input: { ledgerPartyId: string; orderMailId: string },
+  ) => Promise<void>,
 ): Promise<{ refreshed: number; nextAfterId: string | null }> {
   const rows = await getDb(db)
-    .select({ id: orderMail.id, ledgerPartyId: orderMail.ledgerPartyId })
+    .select({
+      id: orderMail.id,
+      ledgerPartyId: orderMail.ledgerPartyId,
+      classification: emailTable.classification,
+    })
     .from(emailTable)
     .innerJoin(orderMail, retainedMailJoin)
     .where(
       and(
         notDeleted(emailTable),
         inArray(emailTable.provider, [...RETAINED_MAIL_PROVIDERS]),
-        isNotNull(emailTable.orderKeys),
-        sql`${emailTable.mailKeysChecksum} IS DISTINCT FROM ${emailTable.checksum}`,
+        or(
+          isNotNull(emailTable.orderKeys),
+          eq(emailTable.classification, "related"),
+        ),
+        or(
+          sql`${emailTable.mailKeysChecksum} IS DISTINCT FROM ${emailTable.checksum}`,
+          and(
+            eq(emailTable.classification, "related"),
+            or(
+              sql`${emailTable.structuredSignals}->>'trackingIndexVersion' IS NULL`,
+              and(
+                gt(
+                  emailTable.receivedAt,
+                  new Date(Date.now() - TRACKING_LINK_LIFETIME_MS),
+                ),
+                sql`${emailTable.structuredSignals}->'trackingLinks'->0 IS NOT NULL`,
+                sql`${emailTable.structuredSignals}->>'trackingLinksChecked' IS DISTINCT FROM 'true'`,
+              ),
+            ),
+          ),
+        ),
         isNotNull(orderMail.contentObjectKey),
         eq(orderMail.rawChecksum, emailTable.checksum),
         afterId ? gt(orderMail.id, afterId) : undefined,
@@ -420,7 +492,20 @@ export async function refreshStaleMailKeysPage(
     ledgerPartyIds: [...new Set(rows.map((row) => row.ledgerPartyId))],
     orderMailIds: rows.map((row) => row.id),
   });
-  await readMailEvidenceForMails(db, mails);
+  const indexed = await readMailEvidenceForMails(db, mails);
+  if (register)
+    for (const mail of mails) {
+      if (
+        rows.some(
+          (row) => row.id === mail.id && row.classification === "related",
+        ) &&
+        indexed.get(mail.id)?.structuredSignals.trackingLinks.length
+      )
+        await register(db, {
+          ledgerPartyId: mail.ledgerPartyId,
+          orderMailId: mail.id,
+        });
+    }
   return {
     refreshed: mails.length,
     nextAfterId:
@@ -478,6 +563,7 @@ async function readMailEvidenceForMails(
       row?.orderKeys &&
       row.trackingKeys &&
       signals.success &&
+      signals.data.trackingIndexVersion === 2 &&
       row.checksum === mail.rawChecksum
     ) {
       keys.set(mail.id, {
@@ -488,6 +574,17 @@ async function readMailEvidenceForMails(
       continue;
     }
     const computed = retainedMailEvidence(mail);
+    if (
+      row?.checksum === mail.rawChecksum &&
+      signals.success &&
+      signals.data.resolvedTracking?.length
+    ) {
+      const merged = [
+        ...signals.data.resolvedTracking,
+        ...(computed.structuredSignals.resolvedTracking ?? []),
+      ];
+      computed.structuredSignals.resolvedTracking = merged.slice(0, 50);
+    }
     await getDb(db)
       .update(emailTable)
       .set({

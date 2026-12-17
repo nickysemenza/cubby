@@ -150,7 +150,7 @@ const runParcelSync = lazyJob(
   "runParcelSync",
 );
 const pollDueTrackingLinks = lazyJob(
-  () => import("~/domains/shipment/server/operations/tracking-links"),
+  () => import("~/domains/shipment/server/service/tracking-links"),
   "pollDueTrackingLinks",
 );
 const runDirectShopDiscovery = lazyJob(

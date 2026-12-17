@@ -16,7 +16,6 @@ import type {
   WebFetchAttempt,
   WebFetchProbeOut,
 } from "@cubby/schemas/web-fetch";
-import { and, eq } from "drizzle-orm";
 
 import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { retainedTrackingLinks } from "~/domains/purchase-import/server/repo/mail-rule-evidence";
@@ -24,7 +23,10 @@ import { datedDeliveryEstimate } from "~/domains/shipment/server/repo/estimate";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import {
   claimDueTrackingLinks,
-  TRACKING_LINK_LIFETIME_MS,
+  readTrackingMessage,
+  readDiscoveredTrackingMessage,
+  storeResolvedTracking,
+  purchaseCode,
   emailShipmentAnchor,
   getTrackingLink,
   listTrackingLinks,
@@ -38,7 +40,12 @@ import {
   trackingLinkOwnerUser,
   type TrackingLinkRow,
 } from "~/domains/shipment/server/repo/tracking-links";
-import { redactTrackingUrl } from "~/domains/shipment/server/repo/tracking-portals";
+import {
+  isBrandedSendgrid,
+  redactTrackingUrl,
+  TRACKING_LINK_LIFETIME_MS,
+} from "~/domains/shipment/server/repo/tracking-portals";
+import { merchantTracking } from "~/domains/shipment/server/service/merchant-tracking";
 import {
   resolveTrackingLink,
   type TrackingLinkResolverPorts,
@@ -51,12 +58,6 @@ import {
 import { householdLocalDate } from "~/lib/household-date";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
-import { notDeleted } from "~/server/db/helpers/predicates";
-import {
-  email as emailTable,
-  purchase as purchaseTable,
-} from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -88,20 +89,7 @@ async function registerEmailTrackingLinks(
   emailId: string,
   ports: TrackingLinkPorts = {},
 ): Promise<{ unwrapped: Unwrapped[]; links: TrackingLinkRow[] }> {
-  const [message] = await getDb(db)
-    .select({
-      shortcode: emailTable.shortcode,
-      orderMailId: emailTable.orderMailId,
-      ledgerPartyId: emailTable.ledgerPartyId,
-    })
-    .from(emailTable)
-    .where(
-      and(
-        eq(emailTable.id, parseEntityId("email", emailId)),
-        notDeleted(emailTable),
-      ),
-    )
-    .limit(1);
+  const message = await readTrackingMessage(db, emailId);
   if (!message?.orderMailId) return { unwrapped: [], links: [] };
   const [mail] = await readRetainedMail(db, {
     ledgerPartyIds: [message.ledgerPartyId],
@@ -111,6 +99,14 @@ async function registerEmailTrackingLinks(
   const unwrapped: Unwrapped[] = [];
   const register: Parameters<typeof registerTrackingLinks>[1][number][] = [];
   const anchor = await emailShipmentAnchor(db, emailId);
+  const proofs = new Map(
+    (message.signals?.resolvedTracking ?? []).map((proof) => [
+      proof.order + ":" + proof.number,
+      proof,
+    ]),
+  );
+
+  let checked = true;
   for (const candidate of retainedTrackingLinks(mail).slice(
     0,
     MAX_EMAIL_LINKS,
@@ -122,6 +118,31 @@ async function registerEmailTrackingLinks(
         entityId: parseShortcodeFor("email", message.shortcode),
       },
     });
+    if (resolved.outcome === "failed") checked = false;
+    const wrapper = resolved.wrapped ? new URL(candidate.href) : null;
+    if (
+      wrapper &&
+      isBrandedSendgrid(wrapper) &&
+      resolved.finalUrl &&
+      message.signals &&
+      ((wrapper.hostname === "link.order.homedepot.com" &&
+        new URL(resolved.finalUrl).hostname.endsWith(".homedepot.com")) ||
+        (wrapper.hostname.endsWith(".sendcutsend.com") &&
+          new URL(resolved.finalUrl).hostname === "app.sendcutsend.com"))
+    ) {
+      const found = await merchantTracking(
+        resolved.finalUrl,
+        message.sender ?? "",
+        message.orderKeys ?? [],
+        ports.fetcher,
+      );
+      if (found === null) checked = false;
+      for (const proof of found ?? []) {
+        proofs.set(proof.order + ":" + proof.number, proof);
+        if (!resolved.trackingNumbers.includes(proof.number))
+          resolved.trackingNumbers.push(proof.number);
+      }
+    }
     unwrapped.push({
       href: redactTrackingUrl(resolved.href),
       outcome: resolved.outcome,
@@ -146,6 +167,16 @@ async function registerEmailTrackingLinks(
     }
   }
   const links = await registerTrackingLinks(db, register);
+  if (message.signals && proofs.size <= 50) {
+    await storeResolvedTracking(
+      db,
+      emailId,
+      mail.rawChecksum,
+      message.signals,
+      [...proofs.values()],
+      checked,
+    );
+  }
   return { unwrapped, links };
 }
 
@@ -157,33 +188,18 @@ async function registerEmailTrackingLinks(
 export async function registerDiscoveredTrackingLinks(
   db: Database,
   input: { ledgerPartyId: string; orderMailId: string },
+  ports: TrackingLinkPorts = {},
 ): Promise<void> {
   try {
-    const [row] = await getDb(db)
-      .select({
-        id: emailTable.id,
-        signals: emailTable.structuredSignals,
-        receivedAt: emailTable.receivedAt,
-      })
-      .from(emailTable)
-      .where(
-        and(
-          eq(emailTable.orderMailId, input.orderMailId),
-          eq(
-            emailTable.ledgerPartyId,
-            parseEntityId("ledgerParty", input.ledgerPartyId),
-          ),
-          notDeleted(emailTable),
-        ),
-      )
-      .limit(1);
+    const row = await readDiscoveredTrackingMessage(db, input);
     if (
       !row?.signals?.trackingLinks.length ||
-      (row.receivedAt &&
-        Date.now() - row.receivedAt.getTime() > TRACKING_LINK_LIFETIME_MS)
+      row.signals.trackingLinksChecked ||
+      !row.receivedAt ||
+      Date.now() - row.receivedAt.getTime() > TRACKING_LINK_LIFETIME_MS
     )
       return;
-    await registerEmailTrackingLinks(db, row.id);
+    await registerEmailTrackingLinks(db, row.id, ports);
   } catch {
     // SILENT: tracking pages are an optional enrichment; the Email imports without them.
   }
@@ -399,20 +415,6 @@ async function pollTrackingLink(
 /** A tracking-page capture is never a Run's write; the member records it. */
 function capturingActor(actor: ActorContext): ActorContext {
   return { ...actor, runId: null };
-}
-
-async function purchaseCode(db: Database, purchaseId: string) {
-  const [row] = await getDb(db)
-    .select({ shortcode: purchaseTable.shortcode })
-    .from(purchaseTable)
-    .where(
-      and(
-        eq(purchaseTable.id, parseEntityId("purchase", purchaseId)),
-        notDeleted(purchaseTable),
-      ),
-    )
-    .limit(1);
-  return row ? parseShortcodeFor("purchase", row.shortcode) : null;
 }
 
 /**

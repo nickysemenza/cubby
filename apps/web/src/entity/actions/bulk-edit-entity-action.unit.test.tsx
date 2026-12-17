@@ -48,17 +48,17 @@ function stubSearchProviderFor() {
   };
 }
 
+function SyntheticPurchaseSearch({ children }: SearchProviderProps<string>) {
+  return children({
+    items: [{ id: "PUR-ABCD", name: "Synthetic purchase" }],
+    onSearchChange: vi.fn(),
+    isLoading: false,
+    onOpenChange: vi.fn(),
+  });
+}
+
 function purchaseSearchProviderFor() {
-  return function SyntheticPurchaseSearch({
-    children,
-  }: SearchProviderProps<string>) {
-    return children({
-      items: [{ id: "PUR-ABCD", name: "Synthetic purchase" }],
-      onSearchChange: vi.fn(),
-      isLoading: false,
-      onOpenChange: vi.fn(),
-    });
-  };
+  return SyntheticPurchaseSearch;
 }
 
 let harness: ReturnType<typeof createBrowserTestHarness>;
@@ -184,9 +184,8 @@ describe("BulkEditDialogBody", () => {
     purchase.focus();
     fireEvent.keyDown(purchase, { key: "ArrowDown" });
     fireEvent.change(purchase, { target: { value: "Synthetic" } });
-    fireEvent.click(
-      await screen.findByRole("option", { name: "Synthetic purchase" }),
-    );
+    fireEvent.click(screen.getByRole("option", { name: "Synthetic purchase" }));
+    expect(purchase).toHaveValue("Synthetic purchase");
     fireEvent.change(within(additions).getByLabelText("Amount"), {
       target: { value: "6" },
     });

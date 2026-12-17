@@ -1,8 +1,4 @@
 import {
-  fetchShipmentTrackingLinks,
-  replayTrackingLinkProbe,
-} from "~/domains/shipment/server/operations/tracking-links";
-import {
   recordShipmentEvidence,
   associateShipment,
   mergeShipment,
@@ -10,6 +6,10 @@ import {
   editShipmentObservation,
 } from "~/domains/shipment/server/repo/evidence";
 import { readShipmentTimeline } from "~/domains/shipment/server/repo/timeline";
+import {
+  fetchShipmentTrackingLinks,
+  replayTrackingLinkProbe,
+} from "~/domains/shipment/server/service/tracking-links";
 import { shipmentContract } from "~/domains/shipment/shipment.contract";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 

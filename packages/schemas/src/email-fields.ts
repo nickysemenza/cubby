@@ -122,6 +122,19 @@ export const emailStructuredSignals = z.object({
   /** A carrier digest that lists only letters or mailpieces, no parcel. */
   letterOnly: z.boolean(),
   trackingLinks: z.array(emailTrackingLinkCandidate).max(20),
+  trackingLinksChecked: z.boolean().optional(),
+  trackingIndexVersion: z.literal(2).optional(),
+  /** Order-bound tracker evidence. Never treat these as printed mail keys. */
+  resolvedTracking: z
+    .array(
+      z.object({
+        order: z.string().min(1).max(100),
+        number: z.string().min(1).max(40),
+        carrier: shipmentCarrierFamily.nullable(),
+      }),
+    )
+    .max(50)
+    .optional(),
 });
 export type EmailStructuredSignals = z.infer<typeof emailStructuredSignals>;
 /**

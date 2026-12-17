@@ -37,6 +37,8 @@ export const TRACKING_PARAMS = new Set([
   "tracknum",
   "tracknums",
   "tracking_number",
+  "tracking_numbers",
+  "qtctlabels1",
   "trackingnumber",
   "tracknumbers",
   "tlabels",
