@@ -159,14 +159,14 @@ export async function readEvidenceDocument(
         expected.username ||
         expected.password
       )
-        return paths;
+        return;
       for (const link of document.querySelectorAll<HTMLAnchorElement>(
         'nav a[rel~="me"][href],[role=navigation] a[rel~="me"][href]',
       )) {
         const nav = link.closest("nav,[role=navigation]");
         if (
           !nav ||
-          nav.closest(
+          link.closest(
             "main,article,aside,footer,[role=main],[role=article],[contenteditable]",
           ) ||
           !show(link) ||
@@ -177,13 +177,15 @@ export async function readEvidenceDocument(
         const accountLabel = /^(?:my|your) account$/iu;
         if (!accountLabel.test(accountMenu(nav) ?? "")) {
           if (accountLabel.test(nav.getAttribute("aria-label")?.trim() ?? ""))
-            return new Set<string>();
+            return;
           continue;
         }
         const url = URL.parse(link.href);
         const id = nav.getAttribute("data-account-id");
+        const path = url?.pathname.replace(/\/$/u, "");
         if (
           !url ||
+          !path ||
           url.origin !== expected.origin ||
           url.username ||
           url.password ||
@@ -191,11 +193,11 @@ export async function readEvidenceDocument(
           url.hash ||
           !id ||
           !/^[a-zA-Z0-9_-]{4,100}$/u.test(id) ||
-          !/^\/[a-zA-Z0-9_/-]+$/u.test(url.pathname) ||
-          url.pathname.split("/").at(-1) !== id
+          !/^\/[a-zA-Z0-9_/-]+$/u.test(path) ||
+          path.split("/").at(-1) !== id
         )
-          return new Set<string>();
-        paths.add(url.pathname);
+          return;
+        paths.add(path);
       }
       return paths;
     };
@@ -243,14 +245,21 @@ export async function readEvidenceDocument(
     // with no previous marker uses the same proof as any other origin.
     // Ambiguous identities never fall through to a different proof.
     const accountProof = () => {
+      const paths = accountMarkers();
+      if (!paths || paths.size > 1) return;
+      const [path] = paths;
       if (previousNamespace) {
         const ids = previousAccountIds();
         if (ids.size > 1) return;
         const [id] = ids;
-        if (id) return previousNamespace + ":" + id;
+        if (id) {
+          // During a navigation redesign both account markers can coexist.
+          // Retain the enrolled digest only when their identifiers agree.
+          if (path && path.split("/").at(-1) !== id) return;
+          return previousNamespace + ":" + id;
+        }
       }
-      const paths = accountMarkers();
-      if (paths.size === 1) return JSON.stringify([expected.origin, ...paths]);
+      if (path) return JSON.stringify([expected.origin, path]);
     };
     const proof = accountProof();
     if (!proof) return { kind: "refused", reason: "identity" };
