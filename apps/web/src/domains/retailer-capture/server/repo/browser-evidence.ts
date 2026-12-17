@@ -8,6 +8,7 @@ import {
   browserEvidenceDestination,
   browserCarrierOrigins,
   browserEvidenceOrderRetailer,
+  previousProfileSites,
   historyOrderNumber,
   browserEvidenceRunInput,
   browserEvidenceRefusal,
@@ -827,7 +828,7 @@ async function orderDiscoveries(
   request: Extract<BrowserEvidenceRequest, { action: "claim" }>,
 ): Promise<OrderDiscovery[]> {
   const histories = request.histories ?? [];
-  const legacy = request.amazonProfile || request.ebayProfile;
+  const legacy = previousProfileSites.some((site) => request[`${site}Profile`]);
   if (!legacy && !histories.length) return [];
   const rows = await memberAccounts(
     tx,
@@ -851,7 +852,7 @@ async function orderDiscoveries(
     seen.add(vendorAccount);
     result.push({ account, history, digest: accountIdentityDigest });
   }
-  for (const retailer of ["amazon", "ebay"] as const) {
+  for (const retailer of previousProfileSites) {
     const digest = request[`${retailer}Profile`];
     if (!digest) continue;
     const account = legacyAccount(rows, retailer);
@@ -1360,8 +1361,16 @@ async function transition(
                 ?.href) ||
           (input.automatic &&
             target.kind === "missing_order" &&
-            result.reason === "unavailable");
+            (result.reason === "unavailable" ||
+              // The client persisted a pause before reporting. Its polls omit
+              // this exact profile until the member verifies it again. Keep
+              // the current page and spend the existing retry budget.
+              (request.profilePaused &&
+                ["challenge", "permission", "identity"].includes(
+                  result.reason,
+                ))));
         if (transient && input.attempts < ATTEMPT_LIMIT) {
+          const retryAfter = isoAfter(now, RETRY_MS * input.attempts);
           await q
             .update(run)
             .set({
@@ -1369,11 +1378,17 @@ async function transition(
               input: {
                 ...input,
                 leaseUntil: null,
-                retryAfter: isoAfter(now, RETRY_MS * input.attempts),
+                retryAfter,
               },
               updatedAt: now,
             })
             .where(eq(run.id, row.id));
+          if (
+            request.profilePaused &&
+            target.kind === "missing_order" &&
+            input.automatic
+          )
+            return { action, version, accepted: true, retryAfter };
         } else {
           await endAttempt(tx, row, input, now, result);
         }

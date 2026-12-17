@@ -510,6 +510,14 @@ export async function startMockCubby(): Promise<MockCubby> {
         send(200, {
           ...manual,
           evidence: result,
+          ...(!legacyEvidence &&
+            "profilePause" in poll &&
+            poll.profilePause === true &&
+            answer?.action === "claim" &&
+            answer.claim?.automatic &&
+            answer.claim.target.kind === "missing_order" && {
+              profilePause: true,
+            }),
           ...(receiptPreview && { receiptPreview: true }),
           ...(receiptPreview &&
             !legacyEvidence &&

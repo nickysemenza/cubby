@@ -28,6 +28,7 @@ async function setup(
     receiptPreview?: boolean;
     parcelReview?: boolean;
     legacy?: boolean;
+    loseReport?: boolean;
     automatic?: boolean;
     revokedBeforeNavigation?: boolean;
     restricted?: boolean;
@@ -77,6 +78,7 @@ async function setup(
           };
         case "report":
           results.push(request.result);
+          if (options.loseReport) return null;
           return { action: "report", version: 1, accepted: true };
         default:
           throw new Error(`Unexpected evidence action: ${request.action}`);
@@ -1369,6 +1371,53 @@ test("uses the signed-in order history without another visit or closing the memb
   }
 });
 
+for (const legacy of [false, true]) {
+  test(`an order account mismatch stays paused after report loss · legacy ${legacy}`, async () => {
+    const digest = await sha256Hex("ebay:fixture-buyer");
+    const fixture = await setup(
+      {
+        kind: "missing_order",
+        accountIdentityDigest: digest,
+        orderNumber,
+        page: 1,
+      },
+      '<nav id="gh-ug"><a href="/usr/another-buyer">Profile</a></nav><main><h1>Purchase history</h1></main>',
+      { automatic: true, legacy, loseReport: true },
+    );
+    try {
+      const grant = fixture.harness.mock.config.grant.id;
+      const key = "ebay:" + grant;
+      const pause = "evidencePause:" + grant + ":" + digest;
+      await fixture.harness.worker.evaluate(
+        async (values) => chrome.storage.local.set(values),
+        { [key]: digest },
+      );
+      await fixture.start();
+      await expect
+        .poll(() => fixture.results, { timeout: 15000 })
+        .toEqual([{ kind: "refused", reason: "identity" }]);
+      const report = fixture.requests.find((r) => r.action === "report");
+      expect(report?.profilePaused).toBe(legacy ? undefined : true);
+      await expect
+        .poll(() =>
+          fixture.harness.worker.evaluate(async () => {
+            const { activity } = await chrome.storage.local.get("activity");
+            return Array.isArray(activity) ? activity[0]?.detail : undefined;
+          }),
+        )
+        .toContain("could not confirm this report");
+      expect(
+        await fixture.harness.worker.evaluate(
+          async (keys) => chrome.storage.local.get(keys),
+          [key, pause],
+        ),
+      ).toEqual({ [key]: digest, [pause]: true });
+    } finally {
+      await fixture.harness.cleanup();
+    }
+  });
+}
+
 test("an automatic history challenge stops further checks on that profile", async () => {
   const digest = await sha256Hex("amazon:amzn1.account.SYNTHETIC1234");
   const fixture = await setup(
@@ -1395,6 +1444,9 @@ test("an automatic history challenge stops further checks on that profile", asyn
     await expect
       .poll(() => fixture.results)
       .toEqual([{ kind: "refused", reason: "challenge" }]);
+    expect(fixture.requests.find((r) => r.action === "report")).toMatchObject({
+      profilePaused: true,
+    });
     await expect
       .poll(() =>
         page.evaluate(
@@ -1404,9 +1456,9 @@ test("an automatic history challenge stops further checks on that profile", asyn
       )
       .toBe(digest);
     await page.reload();
-    await expect(page.locator("#amazon-toggle")).toHaveText(
-      "Verify this account",
-    );
+    await expect(
+      page.locator("#order-history-controls button").first(),
+    ).toHaveText("Verify this account");
     const handoff = page.locator("#open-handoff button");
     await expect(handoff).toHaveText("Open amazon.com");
     const challenge = fixture.harness.context

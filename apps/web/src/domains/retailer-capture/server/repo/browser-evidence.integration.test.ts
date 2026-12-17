@@ -543,6 +543,56 @@ describe("browser evidence acquisition", () => {
     expect(next.claim.lease).not.toBe(first.claim.lease);
   });
 
+  it("resumes a locally paused order only with its original scope and finite attempt budget", async () => {
+    const { send, request } = await missingOrder();
+    const initial = await send(request);
+    if (initial.action !== "claim" || !initial.claim)
+      throw new Error("Missing order");
+    const code = initial.claim.run;
+    let lease = initial.claim.lease;
+    for (const [minute, next, reason] of [
+      ["00", "05", "challenge"],
+      ["05", "15", "identity"],
+      ["15", "30", "permission"],
+    ] as const) {
+      const now = at(`2026-12-15T18:${minute}:00Z`);
+      const report = {
+        action: "report",
+        version,
+        run: code,
+        lease,
+        profilePaused: true,
+        result: { kind: "refused", reason },
+      } as const;
+      const ack = await send(report, now);
+      expect(ack).toMatchObject({ accepted: true });
+      expect(ack.action === "report" ? ack.retryAfter : null).toBe(
+        next === "30"
+          ? undefined
+          : at(`2026-12-15T18:${next}:00Z`).toISOString(),
+      );
+      expect(await send(report, now)).toMatchObject({ accepted: false });
+      expect(await send(request, now)).toMatchObject({ claim: null });
+      const later = at(`2026-12-15T18:${next}:00Z`);
+      expect(
+        await send({ action: "claim", version, pendingOnly: true }, later),
+      ).toMatchObject({ claim: null });
+      expect(
+        await send({ ...request, amazonProfile: "a".repeat(64) }, later),
+      ).toMatchObject({ claim: null });
+      const resumed = await send({ ...request, pendingOnly: true }, later);
+      expect(resumed).toMatchObject({
+        claim:
+          next === "30" ? null : { run: code, target: initial.claim.target },
+      });
+      if (next === "30") break;
+      if (resumed.action !== "claim" || !resumed.claim)
+        throw new Error("Missing resumed claim");
+      expect(resumed.claim.lease).not.toBe(lease);
+      lease = resumed.claim.lease;
+    }
+  });
+
   it("leases only one job per scope across overlapping polls", async () => {
     const { db, send, approval, now } = await setup();
     const queued = [];

@@ -102,9 +102,12 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
        incomplete, report the remaining work and never infer absence.
        - **Missing orders on the store website not in Cubby**: report each one
          as a \`finding\` with \`severity: "gap"\`, verified \`sourceUrl\` (the
-         exact observed direct order detail URL from \`links\` or \`finalUrl\`),
+         exact detail URL paired with the printed ID in \`visibleOrders\`, or the
+         verified order detail \`finalUrl\` showing that one order number),
          and \`missingOrder: { orderId, orderDate, total, itemSummary }\` so the
-         member can import it in 1 click.
+         member can import it in 1 click. Only include an orderDate when the
+         detail page labels that ISO order date in text or Order JSON-LD. Dated runs require
+         that proof. Otherwise leave the date gap in an ordinary finding.
        - **Existing Cubby Purchases with gaps** (missing \`orderUrl\`, unlinked
          expenses, missing cover images, mismatches): follow their order detail
          pages and propose repair actions tagged with each action's exact

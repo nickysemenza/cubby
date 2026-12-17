@@ -59,10 +59,9 @@ import {
   evidencePaused,
   evidencePauseKey,
   consumeVerificationTab,
-  orderProfile,
-  orderHistoryProfiles,
+  orderEnrollments,
+  type OrderEnrollment,
   updateOrderHistoryProfile,
-  enableLegacyOrderProfile,
   carrierSites,
   enabledCarriers,
 } from "./state.ts";
@@ -915,7 +914,6 @@ async function renderHandoff(grantId: string | null, signal: AbortSignal) {
 let evidenceControls = new AbortController();
 let discoveryCheck: { grantId: string; pending: boolean } | null = null;
 
-const legacyOrderSites = ["amazon", "ebay"] as const;
 const orderHistoryPage = browserHistoryProfile.omit({
   accountIdentityDigest: true,
 });
@@ -932,8 +930,10 @@ function detectedOrderHistory(detected: Detected | null, url: string) {
 async function proveOrderHistory(
   info: PageInfo,
   grantId: string,
-  target: Pick<BrowserHistoryProfile, "vendorAccount" | "historyUrl">,
-  existing?: BrowserHistoryProfile,
+  target:
+    | Pick<BrowserHistoryProfile, "vendorAccount" | "historyUrl">
+    | { historyUrl: string; origin: string },
+  existing?: OrderEnrollment,
 ) {
   const rev = pageRevision;
   const tabId = info.tab.id;
@@ -952,7 +952,9 @@ async function proveOrderHistory(
     return (
       page === info &&
       pageRevision === rev &&
-      info.context?.vendorAccount?.shortcode === target.vendorAccount &&
+      ("origin" in target
+        ? URL.parse(info.url)?.origin === target.origin
+        : info.context?.vendorAccount?.shortcode === target.vendorAccount) &&
       tab?.id === tabId &&
       tab?.url === target.historyUrl &&
       !tab.pendingUrl
@@ -972,51 +974,52 @@ async function proveOrderHistory(
       args: [target.historyUrl, { kind: "enroll_order" }],
     })
     .catch(() => []);
-  const parsed = browserHistoryProfile.safeParse({
-    ...target,
-    accountIdentityDigest:
-      proof?.result?.kind === "profile" ? proof.result.identity : undefined,
-  });
-  if (!parsed.success) {
+  if (proof?.result?.kind !== "profile") {
     message.textContent = "Couldn’t verify the signed-in account.";
     return;
   }
-  if (
-    existing &&
-    existing.accountIdentityDigest !== parsed.data.accountIdentityDigest
-  ) {
+  const accountIdentityDigest = proof.result.identity;
+  if (existing && existing.accountIdentityDigest !== accountIdentityDigest) {
     message.textContent = "Sign in to the original store account to resume.";
+    return;
+  }
+  const profile =
+    existing ??
+    browserHistoryProfile.safeParse({ ...target, accountIdentityDigest }).data;
+  if (!profile) {
+    message.textContent = changed;
     return;
   }
   if (!(await unchanged(await readState()))) {
     message.textContent = changed;
     return;
   }
-  const detected = await sendToWorker<Detected | null>({
-    type: "detect",
-    tabId,
-  });
-  if (!detected || !detectedOrderHistory(detected, target.historyUrl)) {
-    message.textContent = changed;
-    return;
-  }
-  const context = await cubby<PageContext>(state.connection, "context", {
-    body: contextRequest(detected),
-    expectedGrantId: grantId,
-  });
-  if (
-    !context.ok ||
-    context.body.vendorAccount?.shortcode !== target.vendorAccount
-  ) {
-    message.textContent =
-      "The Cubby account for this store could not be verified.";
-    return;
+  if ("vendorAccount" in target) {
+    const detected = await sendToWorker<Detected | null>({
+      type: "detect",
+      tabId,
+    });
+    if (!detected || !detectedOrderHistory(detected, target.historyUrl)) {
+      message.textContent = changed;
+      return;
+    }
+    const context = await cubby<PageContext>(state.connection, "context", {
+      body: contextRequest(detected),
+      expectedGrantId: grantId,
+    });
+    if (
+      !context.ok ||
+      context.body.vendorAccount?.shortcode !== target.vendorAccount
+    ) {
+      message.textContent =
+        "The Cubby account for this store could not be verified.";
+      return;
+    }
   }
   const outcome = await updateOrderHistoryProfile(
     grantId,
-    parsed.data,
+    profile,
     existing ? "resume" : "enroll",
-    legacyOrderSites,
     async (current) => {
       if (!proof?.documentId || !(await unchanged(current))) return false;
       // Hydration can switch accounts without changing the active tab or URL.
@@ -1029,13 +1032,15 @@ async function proveOrderHistory(
         .catch(() => []);
       return (
         latest?.result?.kind === "profile" &&
-        latest.result.identity === parsed.data.accountIdentityDigest &&
+        latest.result.identity === accountIdentityDigest &&
         (await unchanged(await readState()))
       );
     },
   );
   message.textContent = {
-    updated: existing ? "Order checks resumed." : "Order checks enabled.",
+    updated: existing
+      ? "Account verified for eligible checks."
+      : "Order checks enabled.",
     enrolled: "This account is already enrolled.",
     limit: "You can enable checks for up to 20 accounts.",
     changed,
@@ -1055,7 +1060,7 @@ async function renderOrderHistoryControls(
     byId("order-history-message").textContent = "";
     return;
   }
-  const profiles = await orderHistoryProfiles(grantId);
+  const profiles = await orderEnrollments(grantId);
   const paused = await Promise.all(
     profiles.map((profile) =>
       evidencePaused(grantId, profile.accountIdentityDigest),
@@ -1100,26 +1105,10 @@ async function renderOrderHistoryControls(
     );
     return control;
   };
-  if (
-    info &&
-    target &&
-    !profiles.some((entry) => entry.vendorAccount === target.vendorAccount)
-  ) {
-    list.append(
-      button("Enable checks for this account", () =>
-        proveOrderHistory(info, grantId, target),
-      ),
-    );
-  }
   for (const [index, profile] of profiles.entries()) {
     const row = element("div", { className: "actions" });
     const change = async (action: "pause" | "revoke") => {
-      const result = await updateOrderHistoryProfile(
-        grantId,
-        profile,
-        action,
-        legacyOrderSites,
-      );
+      const result = await updateOrderHistoryProfile(grantId, profile, action);
       byId("order-history-message").textContent =
         result !== "updated"
           ? "This enrollment changed. Check its current status."
@@ -1128,15 +1117,36 @@ async function renderOrderHistoryControls(
             : "Order checks stopped.";
       await render();
     };
+    const previous = "origin" in profile;
     row.append(
-      link(
-        profile.historyUrl,
-        displayDomain(profile.historyUrl) + " order history",
-      ),
+      previous
+        ? element("span", {
+            text: displayDomain(profile.origin) + " order checks",
+          })
+        : link(
+            profile.historyUrl,
+            displayDomain(profile.historyUrl) + " order history",
+          ),
     );
     if (paused[index]) {
       row.append(element("span", { text: "Paused" }));
-      if (
+      if (previous) {
+        row.append(
+          button("Verify this account", async () => {
+            if (!info || URL.parse(info.url)?.origin !== profile.origin) {
+              byId("order-history-message").textContent =
+                "Open the original signed-in store account to resume.";
+              return;
+            }
+            await proveOrderHistory(
+              info,
+              grantId,
+              { historyUrl: info.url, origin: profile.origin },
+              profile,
+            );
+          }),
+        );
+      } else if (
         info &&
         target?.historyUrl === profile.historyUrl &&
         target.vendorAccount === profile.vendorAccount
@@ -1153,6 +1163,29 @@ async function renderOrderHistoryControls(
     row.append(button("Stop checking", () => change("revoke")));
     list.append(row);
   }
+  if (
+    info &&
+    target &&
+    !profiles.some(
+      (entry) =>
+        "vendorAccount" in entry &&
+        entry.vendorAccount === target.vendorAccount,
+    )
+  ) {
+    const sameStore = profiles.some(
+      (entry) =>
+        ("origin" in entry
+          ? entry.origin
+          : new URL(entry.historyUrl).origin) ===
+        new URL(target.historyUrl).origin,
+    );
+    list.append(
+      button(
+        sameStore ? "Add another account" : "Enable checks for this account",
+        () => proveOrderHistory(info, grantId, target),
+      ),
+    );
+  }
 }
 
 async function renderEvidenceControls(
@@ -1166,109 +1199,6 @@ async function renderEvidenceControls(
   void renderHandoff(currentGrantId, signal);
   await renderOrderHistoryControls(state, currentGrantId, liveReady, signal);
   if (signal.aborted) return;
-  for (const site of legacyOrderSites) {
-    const section = byId(site + "-profile");
-    section.hidden = !currentGrantId;
-    if (currentGrantId) {
-      const enrolled = await orderProfile(currentGrantId, site);
-      const paused =
-        enrolled && (await evidencePaused(currentGrantId, enrolled));
-      if (version !== revision) return;
-      const toggle = byId<HTMLButtonElement>(site + "-toggle");
-      toggle.disabled = !enrolled && !liveReady;
-      section.querySelector("[data-stop-paused]")?.remove();
-      if (paused && enrolled) {
-        const stop = element("button", {
-          className: "secondary",
-          text: "Stop checking",
-        });
-        stop.type = "button";
-        stop.dataset.stopPaused = "true";
-        stop.addEventListener(
-          "click",
-          () => {
-            void chrome.storage.local
-              .remove([
-                site + ":" + currentGrantId,
-                evidencePauseKey(currentGrantId, enrolled),
-              ])
-              .then(() => render());
-          },
-          { signal },
-        );
-        toggle.after(stop);
-      }
-      toggle.textContent = paused
-        ? "Verify this account"
-        : enrolled
-          ? "Stop checking " + (site === "amazon" ? "Amazon" : "eBay")
-          : "Use this account";
-      toggle.addEventListener(
-        "click",
-        () => {
-          void (async () => {
-            const message = byId(site + "-message");
-            message.textContent = "";
-            const key = site + ":" + currentGrantId;
-            if (enrolled && !paused) {
-              await chrome.storage.local.remove(key);
-              await render();
-              return;
-            }
-            const [tab] = await chrome.tabs.query({
-              active: true,
-              currentWindow: true,
-            });
-            if (
-              !tab?.id ||
-              !tab.url ||
-              URL.parse(tab.url)?.origin !== `https://www.${site}.com` ||
-              isDenied(tab.url, state)
-            ) {
-              message.textContent =
-                "Open the signed-in store account in this tab first.";
-              return;
-            }
-            const [read] = await chrome.scripting
-              .executeScript({
-                target: { tabId: tab.id },
-                func: readEvidenceDocument,
-                args: [tab.url, { kind: "enroll_order" }],
-              })
-              .catch(() => []);
-            if (read?.result?.kind !== "profile") {
-              message.textContent =
-                "Couldn’t verify the signed-in profile. No checks enabled.";
-              return;
-            }
-            if (paused && enrolled !== read.result.identity) {
-              message.textContent =
-                "This is a different account. Open the original account to resume.";
-              return;
-            }
-            const outcome = await enableLegacyOrderProfile(
-              currentGrantId,
-              site,
-              read.result.identity,
-              enrolled,
-            );
-            if (outcome !== "updated") {
-              message.textContent =
-                outcome === "enrolled"
-                  ? "This account is already enrolled in order history checks."
-                  : "This enrollment changed. Try again.";
-              return;
-            }
-            await render();
-          })().catch(() => {
-            byId(site + "-message").textContent =
-              "Couldn’t update this account. Try again.";
-          });
-        },
-        { signal },
-      );
-    }
-  }
   const status = byId("check-now-status");
   if (discoveryCheck?.grantId !== currentGrantId) {
     discoveryCheck = null;

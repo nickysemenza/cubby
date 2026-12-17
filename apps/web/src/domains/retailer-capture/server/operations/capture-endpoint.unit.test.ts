@@ -826,8 +826,12 @@ describe("capture browser evidence protocol", () => {
       },
     });
     expect(order.body).not.toHaveProperty("receiptCharges");
+    expect(order.body).not.toHaveProperty("profilePause");
 
-    browserEvidence.mockResolvedValueOnce(orderClaim);
+    browserEvidence.mockResolvedValueOnce({
+      ...orderClaim,
+      claim: { ...orderClaim.claim, automatic: true },
+    });
     const pending = {
       action: "claim",
       version: 1,
@@ -844,6 +848,7 @@ describe("capture browser evidence protocol", () => {
       {
         pendingEvidence: pending,
         histories,
+        profilePause: true,
         receiptCharges: true,
         parcelLinks: true,
       },
@@ -857,6 +862,7 @@ describe("capture browser evidence protocol", () => {
     );
     expect(next.body).toMatchObject({
       receiptPreview: true,
+      profilePause: true,
       receiptCharges: true,
     });
   });

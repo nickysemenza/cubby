@@ -2564,7 +2564,8 @@ export function compactPageBundle(limits: {
         )
       )
         continue;
-      pairs.push({ orderId: orderId.slice(0, 64), detailUrl: chosen[0]!.href });
+      if (orderId.length <= 64)
+        pairs.push({ orderId, detailUrl: chosen[0]!.href });
     }
     return pairs;
   };
