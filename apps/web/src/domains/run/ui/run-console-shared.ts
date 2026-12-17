@@ -287,9 +287,12 @@ function deriveWaterfallMarkers(
 
 /**
  * Unified data hook shared by Orchard Console (`?lens=summary`) and Telemetry
- * Deck (`?lens=record`). React Query deduplicates every read across both views.
+ * Deck (`?lens=record`). Only the Deck requests the full AI timeline.
  */
-export function useRunConsoleData(record: RunOut) {
+export function useRunConsoleData(
+  record: RunOut,
+  { includeTimeline = false } = {},
+) {
   const queryClient = useQueryClient();
   const runQuery = useRun(record.id);
   const run = runQuery.data;
@@ -361,7 +364,11 @@ export function useRunConsoleData(record: RunOut) {
     ? Date.parse(run.endedAt) + USAGE_SETTLE_MS
     : Number.POSITIVE_INFINITY;
   const aiUsage = useQuery({
-    ...runOperations.aiUsage.queryOptions({ runId: record.id, limit: 1 }),
+    ...runOperations.aiUsage.queryOptions({
+      runId: record.id,
+      limit: 1,
+      includeTimeline,
+    }),
     enabled: Boolean(run),
     refetchInterval: (query) =>
       run?.endedAt !== null &&

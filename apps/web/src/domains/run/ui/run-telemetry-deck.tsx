@@ -584,7 +584,7 @@ export function RunTelemetryDeck({
   onOpenSummary,
   fallbackRecordBody,
 }: EntityRecordProps<"run">) {
-  const data = useRunConsoleData(record);
+  const data = useRunConsoleData(record, { includeTimeline: true });
   const hash = useLocation({
     select: (location) => location.hash.replace(/^#/u, ""),
   });

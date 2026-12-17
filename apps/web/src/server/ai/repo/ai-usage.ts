@@ -454,7 +454,11 @@ const runUsageCursor = jsonCursor(
 export async function listAiUsageForRun(
   db: Database,
   runId: RunId,
-  options: { cursor?: string | null; limit?: number } = {},
+  options: {
+    cursor?: string | null;
+    limit?: number;
+    includeTimeline?: boolean;
+  } = {},
 ) {
   const limit = z
     .number()
@@ -532,7 +536,26 @@ export async function listAiUsageForRun(
     standard = answerCost(true);
   const tokenSum = (column: AnyColumn) =>
     sql<number>`coalesce(sum(${column}), 0)::int`;
-  const [totals, rows, coverage, tokensByModel] = await Promise.all([
+  // Bucket by call order so idle stretches consume no samples. Pin each
+  // increment to the last call in its group to avoid counting future work.
+  const calls = database
+    .select({
+      bucket:
+        sql<number>`ntile(256) over (order by ${aiUsage.createdAt}, ${aiUsage.id})`.as(
+          "bucket",
+        ),
+      at: aiUsage.createdAt,
+      input: aiUsage.inputTokens,
+      output: aiUsage.outputTokens,
+      read: aiUsage.cacheReadTokens,
+      write: aiUsage.cacheWriteTokens,
+      charge: charged.as("charge"),
+      failedWithoutUsage: failedWithoutUsage.as("failed_without_usage"),
+    })
+    .from(aiUsage)
+    .where(attributed)
+    .as("calls");
+  const [totals, rows, coverage, tokensByModel, timeline] = await Promise.all([
     database
       .select({
         ...aiCostSummarySql(charged, standard),
@@ -593,6 +616,7 @@ export async function listAiUsageForRun(
         feature: aiUsage.feature,
         provider: aiUsage.provider,
         model: aiUsage.model,
+        ...aiChargedCostSql(charged),
         inputTokens: tokenSum(aiUsage.inputTokens),
         outputTokens: tokenSum(aiUsage.outputTokens),
         cacheReadTokens: tokenSum(aiUsage.cacheReadTokens),
@@ -602,6 +626,22 @@ export async function listAiUsageForRun(
       .where(and(attributed))
       .groupBy(aiUsage.feature, aiUsage.provider, aiUsage.model)
       .orderBy(aiUsage.feature, aiUsage.provider, aiUsage.model),
+    options.includeTimeline
+      ? database
+          .select({
+            atMs: sql<number>`floor(extract(epoch from max(${calls.at})) * 1000)::float8`,
+            calls: sql<number>`count(*)::int`,
+            inputTokens: sql<number | null>`sum(${calls.input})::int`,
+            outputTokens: sql<number | null>`sum(${calls.output})::int`,
+            cacheReadTokens: sql<number | null>`sum(${calls.read})::int`,
+            cacheWriteTokens: sql<number | null>`sum(${calls.write})::int`,
+            chargedCost: sql<number>`coalesce(sum(${calls.charge}), 0)`,
+            chargedUnpricedCount: sql<number>`count(*) filter (where ${calls.charge} is null and not ${calls.failedWithoutUsage})::int`,
+          })
+          .from(calls)
+          .groupBy(calls.bucket)
+          .orderBy(calls.bucket)
+      : undefined,
   ]);
   const records = rows.slice(0, limit);
   const last = records.at(-1);
@@ -625,6 +665,7 @@ export async function listAiUsageForRun(
       (totals[0]?.standardUnpricedCount ?? 0) === 0,
     records,
     tokensByModel,
+    ...(timeline && { timeline }),
     nextCursor:
       rows.length > limit && last
         ? runUsageCursor.encode({
