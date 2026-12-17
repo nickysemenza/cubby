@@ -322,11 +322,21 @@ const SPECIMEN_SPECS = {
     [
       "echarts",
       "Apache ECharts canvas renderer",
-      { files: ["ui/data-ink/echarts.tsx", "ui/data-ink/echarts-client.tsx"] },
+      {
+        files: [
+          "ui/data-ink/echarts.tsx",
+          "ui/data-ink/echarts-client.tsx",
+          "ui/data-ink/period-chart.tsx",
+        ],
+      },
     ],
     "chart-tooltip",
     ["visualization", "Visualization states"],
-    "spark-bars",
+    [
+      "spark-bars",
+      "Period bars and sparklines",
+      { files: ["ui/data-ink/spark-bars.tsx", "ui/data-ink/spark-line.tsx"] },
+    ],
     "meter-bar",
     "nutrition-bars",
     "cross-tab-table",

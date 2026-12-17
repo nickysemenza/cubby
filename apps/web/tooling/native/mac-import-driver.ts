@@ -154,7 +154,9 @@ export class MacImportDriver {
     try {
       output = execFileSync(this.helper, args, {
         encoding: "utf8",
-        timeout: 10000,
+        // A full SwiftUI table and its popover can take over ten seconds
+        // to enumerate under load. Keep the shorter input deadline.
+        timeout: args[0] === "snapshot" ? 30000 : 10000,
         maxBuffer: 4 * 1024 * 1024,
       });
     } catch (error) {

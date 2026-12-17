@@ -52,14 +52,17 @@ import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { MiddleTruncate } from "~/ui/data-ink/middle-truncate";
 import { NetworkChart } from "~/ui/data-ink/network-chart";
 import NutritionBars from "~/ui/data-ink/nutrition-bars";
+import { PeriodChart } from "~/ui/data-ink/period-chart";
 import {
   PackageBuyDisplay,
   QuantityDisplay,
   UnitSystemSwitch,
 } from "~/ui/data-ink/quantity-display";
 import { NumberValue, renderScalarValue } from "~/ui/data-ink/scalar-value";
+import { useSeriesCursor } from "~/ui/data-ink/series-cursor";
 import { SourceMoneySubtext } from "~/ui/data-ink/source-money-subtext";
 import { PeriodBars, SparkBars } from "~/ui/data-ink/spark-bars";
+import { SparkLine } from "~/ui/data-ink/spark-line";
 import { StackedValue } from "~/ui/data-ink/stacked-value";
 import { BulkActionBar } from "~/ui/data-ink/table/bulk/bulk-action-bar";
 import { CellEditTrigger } from "~/ui/data-ink/table/cell-edit-trigger";
@@ -869,6 +872,8 @@ function ChartKitSpecimen() {
 }
 
 function EChartSpecimen() {
+  const periods = ["Sep", "Oct", "Nov"];
+  const spend = [512, 441, 598];
   const tokens = useChartTokens();
   const axis = orchardAxisStyle(tokens);
   const option: EChartsCoreOption = {
@@ -876,7 +881,7 @@ function EChartSpecimen() {
     grid: { top: 8, right: 8, bottom: 24, left: 44 },
     xAxis: {
       type: "category",
-      data: ["Sep", "Oct", "Nov"],
+      data: periods,
       ...axis,
       splitLine: { show: false },
     },
@@ -896,13 +901,18 @@ function EChartSpecimen() {
           color: tokens.resolveColor("var(--chart-1)"),
           borderRadius: [2, 2, 0, 0],
         },
-        data: [512, 441, 598],
+        data: spend,
       },
     ],
   };
   return (
     <div className="h-48">
-      <EChart option={option} ariaLabel="Monthly spend sample" />
+      <PeriodChart
+        option={option}
+        ariaLabel="Monthly spend sample"
+        periods={periods}
+        describe={(i) => formatCurrencyAxisTick(spend[i]!)}
+      />
     </div>
   );
 }
@@ -948,8 +958,33 @@ function VisualizationSpecimen() {
 }
 
 function SparkBarsSpecimen() {
+  const samples = [
+    { date: "Mon", x: 0, count: 2 },
+    { date: "Tue", x: 25, count: 6 },
+    { date: "Fri", x: 100, count: 4 },
+  ];
+  const periods = samples.map((sample) => sample.date);
+  const positions = new Map(samples.map(({ date, x }) => [date, x]));
+  const selection = useSeriesCursor((day) => positions.has(day));
+  const date = selection.cursor?.period ?? "Fri";
+  const describe = (i: number) =>
+    periods[i] + " · " + samples[i]?.count + " orders";
   return (
     <Demo label="Weekly, signed, flat and empty">
+      <SparkLine
+        label="Orders"
+        periods={periods}
+        positions={positions}
+        date={date}
+        describe={describe}
+        selection={selection}
+        points={samples.map(({ date, x, count }) => ({
+          date,
+          x,
+          y: 24 - 3 * count,
+        }))}
+      />
+      <span className="tabular-nums">{describe(periods.indexOf(date))}</span>
       <PeriodBars
         label="Net by week"
         points={[3, 0, -2, 8, 6, 9, 4].map((value, index) => ({

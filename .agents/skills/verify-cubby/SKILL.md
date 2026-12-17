@@ -5,31 +5,26 @@ description: Drive and verify Cubby across local dev web, live production web, m
 
 # Verify Cubby
 
-Scripted verification for Cubby across four clients and post-deploy checks. Read [features/README.md](features/README.md) before driving a user journey, and follow the matching feature recipe.
+Read [features/README.md](features/README.md) and follow the matching journey.
 
 ## Quick UI iteration
 
-Start with the smallest test that renders the changed component. Keep the browser warm while editing. These checks use synthetic inputs and need no running Cubby server or database.
+Start with synthetic component tests. Neither needs a server.
 
-- For web, run `pnpm --dir apps/web exec vp test --watch --project preview src/entity/fields/field-explanation.preview.test.tsx`. Substitute the affected preview file. Filter to a case with `-t "loads on demand"` or press `r` to rerun. Press `q` to close. Omit `--watch` and use `vp test run` for one pass.
-- For SwiftUI, run `swift test --package-path apps/apple/CubbyFeatures --filter CheckOutcomeTests` on a prepared checkout. Substitute the affected suite. SwiftPM reuses its build between edits. This renders the row on the host and checks its marks and wrapping. Use the device for platform gestures, appearance and accessibility.
-- To verify sorting, scrolling, opening a quality row and following a reference together, use the focused Mac fixture below. Run the full affected journey for changes to multiple screens, writes, permissions, persistence or platform integration. Keep release checks and live verification separate from edit retries.
+- Web: `pnpm --dir apps/web exec vp test --watch --project preview src/entity/fields/field-explanation.preview.test.tsx`. Substitute the preview file. Press `r` to rerun, `q` to exit.
+- SwiftUI: `swift test --package-path apps/apple/CubbyFeatures --filter CheckOutcomeTests` renders marks and wrapping on the host. Verify gestures, appearance and accessibility on device.
+
+Run affected journeys for cross-screen changes, writes, permissions, persistence and platform integration.
 
 ## Launch
 
 ### Chrome Capture
 
-For fast feedback, run the affected Chromium fixture first. For discovery, use
-`pnpm --dir apps/chrome test tests/browser-evidence.spec.ts --workers=1 -g "Check now"`.
-For an approved live pass, verify the installed build and enabled sources, then use
-**Capture settings → Check now** once and confirm the Run in Recent activity and
-Cubby. This asks for the next eligible job across enabled sources. If approval
-covers only a particular job, verify the scope before clicking. Keep scheduled
-cadence, stored attempts and permissions intact. Use fixtures for repeated trials.
+Run `pnpm --dir apps/chrome test tests/browser-evidence.spec.ts --workers=1 -g "Check now"`. Live **Capture settings → Check now** runs the next eligible job across enabled sources. Verify approval scope, installed build and sources first. Click once, confirm in Recent activity and Cubby. Preserve schedule, attempts and permissions.
 
 ### Local web
 
-Start an isolated local Worker and PostgreSQL database from the repository root. Set `CUBBY_DEV_INSTANCE` to a short lowercase slug (`[a-z0-9_]`, up to 24 characters) so the run owns its state directory, database, and port:
+From the repo root isolate the Worker, database and port with a unique slug (1–24 lowercase letters, digits or underscores).
 
 ```sh
 CUBBY_DEV_INSTANCE=verify pnpm dev
@@ -55,11 +50,12 @@ Production runs at `https://cubby.nickysemenza.com`. Nothing launches locally. T
 
 ### iOS simulator
 
-- Interactive session: call T3 `device_list`, then `device_open` with `hostId` and `deviceId` so the simulator appears in the Device panel. Use the returned `agent-device` command for launches, taps, text entry, and screenshots, and call `device_screenshot` to inspect the screen.
+- Call T3 `device_list`, then `device_open` with `hostId` and `deviceId`. Drive with its `agent-device` command and inspect via `device_screenshot`.
+
 - Against a running local web instance: run `CUBBY_DEV_INSTANCE=verify pnpm dev sim` (or `pnpm apple sim --server <local-origin>`).
 - Scripted iOS E2E: export `CUBBY_E2E_AGENT_DEVICE` with the JSON `{ "command": ..., "targetArgs": [...] }` from `device_open`, then run `pnpm test:e2e:sim` (modes: default smoke, `--extended-journey`, `--product-clarity`, `--input-journey`, `--qa [--hold] [--journey ids]`, `--headless [--photo [--purchase]]`). `apps/web/tooling/native/shared-device-command.ts` routes simulator commands through the open T3 session without closing it.
 - Keep simulator memory and CPU low with `simslim`: run `simslim list --booted`, slim a booted device with `simslim on <udid> --no-reboot` (or persist disables with `simslim on <udid>`), and check required daemons with `simslim doctor <udid>`.
-- Release the simulator as soon as local simulator checks finish, before any CI or deploy wait: call T3 `device_close` for the session you opened so sibling threads do not hit `DEVICE_IN_USE`. Reopen it with `device_open` if a later check needs it.
+- Before CI or deployment waits, release your session with T3 `device_close`.
 
 ### Isolation rules
 
@@ -99,11 +95,9 @@ Require exit code `0`, `checks.session: true`, `checks.process: true`, `checks.r
 
 ### Interactive web via T3 preview browser
 
-1. Call `preview_status`.
-2. Call `preview_open` with `profileId: "incognito"` and `target: { kind: "environment-port", port: <port>, path: "/__dev/login?next=/" }` for local dev, or `url: "https://cubby.nickysemenza.com/"` for live production. On a cold local Vite route, `preview_open` can hit its default 15-second navigation timeout while SSR compiles; call `preview_status` or `preview_navigate` with `timeoutMs: 45000` to finish loading.
-3. Call `preview_snapshot` to inspect the accessibility tree and get fresh `aria-ref` handles. When the expanded sidebar with record counts truncates the snapshot before `<main>`, use ARIA role locators such as `role=searchbox[name="Search Cubby"]` or collapse the sidebar first.
-4. Act through `preview_act` with `locator: "aria-ref=<ref>"` or an ARIA role locator (never screen coordinates when an accessible handle exists). Wait for settled UI with `preview_wait_for`.
-5. Capture visual proof with `preview_snapshot({ tabId, save: true })`.
+1. Check `preview_status`. Use `preview_open` with `profileId: "incognito"` and local `target: { kind: "environment-port", port: <port>, path: "/__dev/login?next=/" }` or production `url: "https://cubby.nickysemenza.com/"`. For cold SSR timeouts use `preview_navigate` with `timeoutMs: 45000`.
+2. Get fresh handles via `preview_snapshot`. Collapse lengthy sidebars or target ARIA roles directly.
+3. Prefer `preview_act` with `locator: "aria-ref=<ref>"` or roles over coordinates. Settle with `preview_wait_for`, then capture `preview_snapshot({ tabId, save: true })`.
 
 ### Scripted web via Playwright
 

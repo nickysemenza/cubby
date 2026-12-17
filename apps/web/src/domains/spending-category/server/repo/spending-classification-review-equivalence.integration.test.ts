@@ -416,10 +416,11 @@ async function referencePreview(
   const facts = (
     await unwrapDb(db).execute<{
       id: string;
+      shortcode: string;
       before: string | null;
       after: string | null;
     }>(sql`
-      SELECT e.id, ${expenseSpendingCategoryResolutionSql("e")}->>'categoryId' AS before,
+      SELECT e.id, e.shortcode, ${expenseSpendingCategoryResolutionSql("e")}->>'categoryId' AS before,
         ${expenseSpendingCategoryResolutionSql("e", draft)}->>'categoryId' AS after
       FROM "Expense" e WHERE e."deletedAt" IS NULL`)
   ).rows;
@@ -474,6 +475,10 @@ async function referencePreview(
   const uncategorized = (row: ExpenseJointAllocationRow) =>
     row.spendingCategoryId === null || row.categoryIncomplete;
   return {
+    changedIds: facts
+      .filter((row) => changed.has(row.id))
+      .map((row) => row.shortcode)
+      .sort(),
     expenseCount: facts.length,
     changedExpenseCount: changed.size,
     unpricedExpenseCount: expensesWhere(
@@ -645,10 +650,25 @@ describe("spending classification preview equivalence", () => {
         request: _request,
         policyRevision: _revision,
         fingerprint: _fingerprint,
+        records = [],
+        recordCounts,
         ...impact
       } = await previewSpendingClassificationReview(ctx.db, request);
       expect(impact.changedExpenseCount).toBeGreaterThan(0);
-      expect({ name, impact }).toEqual({
+      // This fixture fits below the per-outcome cap, so every count must
+      // agree with the returned rows and every changed shortcode must match.
+      const ids = (outcome: "changed" | "preserved" | "assignment") =>
+        records
+          .filter((row) => row.outcome === outcome)
+          .map((row) => row.expenseId)
+          .sort();
+      const changedIds = ids("changed");
+      expect(recordCounts).toEqual({
+        changed: changedIds.length,
+        assignment: ids("assignment").length,
+        preserved: ids("preserved").length,
+      });
+      expect({ name, impact: { ...impact, changedIds } }).toEqual({
         name,
         // Every preview is read-only; the original allocation baseline is
         // shared, while each draft's expected result is resolved afresh.
