@@ -93,6 +93,7 @@ export const MemberApprovalSignal = defineSignal({
 // ---- Durable Conversation Document ---------------------------------------
 
 type StoredPageRecord = {
+  requestedUrl?: string;
   commandId?: string;
   pageRef: string;
   url: string;
@@ -294,6 +295,7 @@ async function recordObservationPage(
     doc.pages[pageRef] = {
       commandId,
       pageRef,
+      requestedUrl: observation.url,
       url: observation.finalUrl,
       origin: observation.origin,
       title: observation.title,
@@ -588,7 +590,7 @@ const readSchema = z.toJSONSchema(
       .url()
       .optional()
       .describe(
-        "Authorized starting HTTPS URL for this Purchase (omit to read the Purchase's primary order URL). To visit links found on a page, use browser_follow; for a new URL, use ask_member(kind='missing_url').",
+        "Authorized starting HTTPS URL for this Purchase (omit for the primary URL or, when absent, the next unvisited listing on the first context page). To visit links found on a page, use browser_follow; for a new URL, use ask_member(kind='missing_url').",
       ),
     reason: z
       .string()
@@ -833,24 +835,59 @@ export function browserRepairExtension(input: {
               reason: z.string().trim().min(1).max(240),
             })
             .parse(rawArgs);
-          let targetUrl = parsed.url;
+          let targetUrl =
+            parsed.url ??
+            (await api.memo<string>("browser-default-url", context));
           if (!targetUrl) {
             const ctx = await loadContext(api, context);
-            targetUrl =
+            const primary =
               ctx.initialUrl ??
               ctx.purchase?.orderUrl ??
               ctx.purchase?.locatorDetailUrl ??
               ctx.vendorAccount?.vendorWebsite ??
-              ctx.vendorAccount?.savedOrderUrls[0] ??
-              ctx.product?.listingUrls[0] ??
-              ctx.purchase?.products.flatMap((product) =>
-                product.hasImage
-                  ? []
-                  : product.identifiers.flatMap((id) =>
-                      id.listing ? [id.listing.url] : [],
-                    ),
-              )[0] ??
-              undefined;
+              ctx.vendorAccount?.savedOrderUrls[0];
+            let next = primary;
+            if (!next) {
+              const listings =
+                ctx.product?.listingUrls ??
+                ctx.purchase?.products.flatMap((product) =>
+                  product.hasImage
+                    ? []
+                    : product.identifiers.flatMap((id) =>
+                        id.listing ? [id.listing.url] : [],
+                      ),
+                ) ??
+                [];
+              if (listings.length) {
+                const state = await api.snapshot(
+                  BrowserInvestigationDoc,
+                  api.conversationId,
+                  context,
+                );
+                const visited = new Set(
+                  Object.values(state?.pages ?? {}).flatMap((page) =>
+                    page.kind === "challenge"
+                      ? []
+                      : [page.url, page.requestedUrl],
+                  ),
+                );
+                next = listings.find((url) => !visited.has(url));
+                if (!next)
+                  return jsonResult({
+                    ok: false,
+                    errorCode: "listings_visited",
+                    errorMessage:
+                      "Use the existing observations. Check later context pages for additional listings. Reread incomplete pages explicitly.",
+                  });
+              }
+            }
+            // A replay must keep its selection even after the page enters the document.
+            if (next)
+              targetUrl = await api.memo<string>(
+                "browser-default-url",
+                next,
+                context,
+              );
           }
           if (!targetUrl) {
             return jsonResult({
