@@ -15,3 +15,13 @@ export const desktopParcelDetails = (id: string, value = id) =>
   <div><h2>Shipment facts</h2><div>Shipment overview</div>
   <div><div><span>TRACKING NUMBER</span></div><div><span>${value}</span></div>
   <div>Ship date</div><div>Tuesday</div></div></div></main>`;
+
+export const dividedParcelDetails = (id: string) => `
+<nav><span>Tracking ID:</span><span>${id}</span><button>Copy</button></nav>
+<main><div>Private destination</div>
+<h2>Travel history</h2>
+<event-list><div>Wednesday</div><div>On the way</div></event-list>
+<hr><hr>
+<h2>Shipment facts</h2>
+<parcel-facts><table><tbody><tr><td><span>TRACKING NUMBER</span></td><td><span>${id}</span></td></tr></tbody></table></parcel-facts>
+</main>`;
