@@ -3,6 +3,7 @@ import { useId, useState } from "react";
 
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { SparkBars } from "~/ui/data-ink/spark-bars";
+import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { ChipCluster } from "~/ui/domain/chip-cluster";
 import { DecisionSteps } from "~/ui/domain/decision-steps";
 import { DocumentViewerList } from "~/ui/domain/document-viewer-list";
@@ -377,6 +378,32 @@ function OptionGlyphSpecimen() {
   );
 }
 
+function AttributeIconSpecimen() {
+  return (
+    <Demo label="Muted attribute glyphs beside labels">
+      {(
+        [
+          ["kind", "Kind"],
+          ["tags", "Tags"],
+          ["date", "Date"],
+          ["money", "Cost"],
+          ["choice", "Choice"],
+          ["structured", "Structured"],
+          ["product", "Product"],
+        ] as const
+      ).map(([name, label]) => (
+        <span
+          key={name}
+          className="inline-flex items-center gap-1.5 text-sm text-foreground"
+        >
+          <AttributeIcon name={name} />
+          {label}
+        </span>
+      ))}
+    </Demo>
+  );
+}
+
 function IconTileSpecimen() {
   return (
     <Demo label="Sizes">
@@ -644,6 +671,7 @@ export const domainSpecimens: SpecimenRenderers<"domain"> = {
   "filter-chips": FilterChipsSpecimen,
   "kind-tag": KindTagSpecimen,
   "option-glyph": OptionGlyphSpecimen,
+  "attribute-icon": AttributeIconSpecimen,
   "icon-tile": IconTileSpecimen,
   "person-avatar": PersonAvatarSpecimen,
   image: ImageSpecimen,
