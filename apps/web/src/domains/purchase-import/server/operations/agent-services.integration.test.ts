@@ -686,6 +686,21 @@ describe("non-agent host service authority", () => {
         .update(run)
         .set({ status: "completed", endedAt: new Date() })
         .where(eq(run.shortcode, code));
+    const byVendor = () =>
+      withCfEnv(bindings, () =>
+        invoke("run", {
+          action: "start_repair",
+          input: {
+            vendorShortcode: vendor.shortcode,
+            mode: "repair",
+            reconciliation: {
+              mode: "fill_gaps",
+              from: "2024-01-01",
+              to: "2024-01-01",
+            },
+          },
+        }),
+      );
     const busy = await startWindow("fill_gaps");
     expect(busy.isError).toBe(true);
     expect(JSON.stringify(busy.content)).toContain("Another Run is active");
@@ -694,6 +709,10 @@ describe("non-agent host service authority", () => {
     expect(response.isError).not.toBe(true);
     const fill = started.parse(response.structuredContent);
     expect(fill.created).toBe(true);
+    expect((await byVendor()).structuredContent).toMatchObject({
+      runId: fill.runId,
+      created: false,
+    });
     expect((await startWindow("fill_gaps")).structuredContent).toMatchObject({
       runId: fill.runId,
       created: false,
@@ -758,6 +777,9 @@ describe("non-agent host service authority", () => {
     expect(
       await invoke("run_read", { ...read, input: { runId: refresh.runId } }),
     ).toMatchObject({ isError: true });
+    const denied = await byVendor();
+    expect(denied.isError).toBe(true);
+    expect(JSON.stringify(denied.content)).toContain("No active account");
     expect(await claimNextBrowserCommand(ctx.db, grant)).toMatchObject({
       command: null,
     });

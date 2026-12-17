@@ -1,11 +1,19 @@
 import type { StartPurchaseRepairInput } from "@cubby/schemas/browser-repair";
+import {
+  vendorShortcode,
+  vendorAccountShortcode,
+  purchaseShortcode,
+} from "@cubby/schemas/identifiers";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useId, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
-import { VendorAccountMailHistory } from "~/domains/email/ui/import-mail-history";
+import {
+  VendorMailHistory,
+  VendorAccountMailHistory,
+} from "~/domains/email/ui/import-mail-history";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { PurchaseDetailActions } from "~/entity/entity-detail/report-slot";
@@ -146,15 +154,58 @@ function StartInvestigationButton({
   );
 }
 
-type ReconciliationTarget = Extract<
-  StartPurchaseRepairInput,
-  { vendorAccountShortcode: string } | { purchaseShortcode: string }
->;
+type ReconciliationTarget =
+  | { vendorShortcode: DetailRecordOf<"vendor">["id"]; mode: "repair" }
+  | Extract<
+      StartPurchaseRepairInput,
+      { vendorAccountShortcode: string } | { purchaseShortcode: string }
+    >;
 
 const reconciliationDate = z.iso.date();
 
 function ReconcileNow({ target }: { target: ReconciliationTarget }) {
   const { status } = useChromeBridgeStatus();
+  return status?.connected && !status.paused ? (
+    <ReconciliationDialog target={target} />
+  ) : null;
+}
+
+// The Work list checks the extension once for the whole selection.
+export function ReconcileWorkRecord({
+  entity,
+  id,
+}: {
+  entity: string;
+  id: string;
+}) {
+  if (entity === "purchase")
+    return (
+      <ReconciliationDialog
+        target={{
+          purchaseShortcode: purchaseShortcode.parse(id),
+          mode: "repair",
+        }}
+      />
+    );
+  if (entity === "vendorAccount")
+    return (
+      <ReconciliationDialog
+        target={{
+          vendorAccountShortcode: vendorAccountShortcode.parse(id),
+          mode: "repair",
+        }}
+      />
+    );
+  if (entity === "vendor")
+    return (
+      <ReconciliationDialog
+        target={{ vendorShortcode: vendorShortcode.parse(id), mode: "repair" }}
+      />
+    );
+  return null;
+}
+
+function ReconciliationDialog({ target }: { target: ReconciliationTarget }) {
   const navigate = useNavigate();
   const id = useId();
   const [open, setOpen] = useState(false);
@@ -162,8 +213,7 @@ function ReconcileNow({ target }: { target: ReconciliationTarget }) {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [starting, setStarting] = useState(false);
-  const account = "vendorAccountShortcode" in target;
-  if (!status?.connected || status.paused) return null;
+  const account = !("purchaseShortcode" in target);
 
   const start = async () => {
     const startDate = account ? from.trim() : "";
@@ -221,7 +271,13 @@ function ReconcileNow({ target }: { target: ReconciliationTarget }) {
         }
         setOpen(next);
       }}
-      title={account ? "Reconcile account" : "Reconcile purchase"}
+      title={
+        "vendorShortcode" in target
+          ? "Reconcile your vendor account"
+          : account
+            ? "Reconcile account"
+            : "Reconcile purchase"
+      }
       trigger={
         <DialogTrigger
           disabled={starting}
@@ -293,6 +349,19 @@ function ReconcileNow({ target }: { target: ReconciliationTarget }) {
         </fieldset>
       )}
     </Overlay>
+  );
+}
+
+export function VendorHeaderActions({
+  record,
+}: {
+  record: DetailRecordOf<"vendor">;
+}) {
+  return (
+    <Row gap="xs" wrap>
+      <ReconcileNow target={{ vendorShortcode: record.id, mode: "repair" }} />
+      <VendorMailHistory record={record} />
+    </Row>
   );
 }
 

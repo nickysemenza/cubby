@@ -6,6 +6,7 @@ import {
   purchaseShortcode,
   runShortcode,
   vendorAccountShortcode,
+  vendorShortcode,
 } from "./identifier-fields";
 
 /**
@@ -618,6 +619,11 @@ export type BrowserLiveState = z.infer<typeof browserLiveStateSchema>;
 // ---- Member HTTP actions -------------------------------------------------
 
 export const startPurchaseRepairInput = z.union([
+  z.strictObject({
+    vendorShortcode,
+    mode: purchaseRepairMode.default("repair"),
+    reconciliation: accountReconciliationRequest,
+  }),
   z.strictObject({
     purchaseShortcode: purchaseShortcode,
     reconciliation: reconciliationRequest.optional(),

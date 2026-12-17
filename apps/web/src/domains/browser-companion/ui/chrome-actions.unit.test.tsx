@@ -11,6 +11,7 @@ import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 
 import {
   PurchaseHeaderActions,
+  ReconcileWorkRecord,
   VendorAccountHeaderActions,
 } from "./chrome-actions";
 
@@ -35,6 +36,7 @@ vi.mock("./chrome-bridge", () => ({
 }));
 vi.mock("~/domains/email/ui/import-mail-history", () => ({
   VendorAccountMailHistory: () => null,
+  VendorMailHistory: () => null,
 }));
 vi.mock("~/entity/entity-detail/report-slot", () => ({
   PurchaseDetailActions: () => null,
@@ -59,6 +61,20 @@ function openReconciliation() {
 }
 
 describe("header reconciliation", () => {
+  it("routes Vendor work through the member account with the same default", async () => {
+    render(<ReconcileWorkRecord entity="vendor" id="VEN-SHP22" />);
+    const dialog = openReconciliation();
+    fireEvent.click(
+      dialog.getByRole("button", { name: "Start reconciliation" }),
+    );
+    await waitFor(() =>
+      expect(startRepair).toHaveBeenCalledExactlyOnceWith({
+        vendorShortcode: "VEN-SHP22",
+        mode: "repair",
+        reconciliation: { mode: "fill_gaps" },
+      }),
+    );
+  });
   it("defaults a purchase to Fill gaps and opens the run returned by the server", async () => {
     startRepair.mockResolvedValueOnce({ runId, created: false });
     render(<PurchaseHeaderActions record={purchase} />);

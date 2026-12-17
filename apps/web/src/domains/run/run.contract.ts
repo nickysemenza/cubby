@@ -314,7 +314,7 @@ export const runContract = defineContract(
     }),
     startRepair: mutation({
       description:
-        "Start or join a private Chrome investigation by Purchase, Vendor Account or Product shortcode. For a Purchase or Vendor Account set reconciliation.mode to fill_gaps to reuse current evidence or refresh_all to revisit prior successes. Optional inclusive from and to on accounts exclude undated purchases. Use investigate to inspect or repair for verified reversible corrections. For a public barcode search specify Product, investigate and publicResearch without a URL. Returns the Run shortcode for work_snapshot.",
+        "Start or join a private Chrome investigation by Purchase, Vendor Account or Product shortcode. Supply vendorShortcode with reconciliation to use your own active Vendor Account. For a Purchase or Vendor Account set reconciliation.mode to fill_gaps to reuse current evidence or refresh_all to revisit prior successes. Optional inclusive from and to on accounts exclude undated purchases. Use investigate to inspect or repair for verified reversible corrections. For a public barcode search specify Product, investigate and publicResearch without a URL. Returns the Run shortcode for work_snapshot.",
       openWorld: true,
       nativeModels: { input: "json" },
       input: startPurchaseRepairInput,

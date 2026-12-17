@@ -89,7 +89,7 @@ import {
   isNull,
   sql,
 } from "drizzle-orm";
-import type { z } from "zod";
+import { z } from "zod";
 
 import { calculateFinancialReconciliation } from "~/domains/financial-transaction/server/repo/financial-reconciliation";
 import { detachImagesFromEntity } from "~/domains/image/server/repo/image";
@@ -636,6 +636,39 @@ async function planAccountRepair(
   };
 }
 
+// A Vendor resolves to the same account Run as an explicit account start.
+// VendorAccount_vendor_member_key permits just one live row per pair.
+async function resolveRepairTarget(
+  db: Database,
+  party: CurrentParty,
+  input: StartPurchaseRepairInput,
+): Promise<Exclude<StartPurchaseRepairInput, { vendorShortcode: string }>> {
+  if (!("vendorShortcode" in input)) return input;
+  const [row] = await repositoryQueries(db)
+    .select({ shortcode: vendorAccount.shortcode })
+    .from(vendorAccount)
+    .innerJoin(vendor, eq(vendor.id, vendorAccount.vendorId))
+    .where(
+      and(
+        eq(vendor.shortcode, input.vendorShortcode),
+        notDeleted(vendor),
+        eq(vendorAccount.ledgerPartyId, party.id),
+        notDeleted(vendorAccount),
+      ),
+    )
+    .limit(1);
+  if (!row)
+    throw createAppError(
+      "VENDOR_ACCOUNT_NOT_FOUND",
+      "No active account for this vendor belongs to this member.",
+    );
+  return {
+    vendorAccountShortcode: parseShortcodeFor("vendorAccount", row.shortcode),
+    mode: input.mode,
+    reconciliation: input.reconciliation,
+  };
+}
+
 export async function startPurchaseRepairRun(
   db: Database,
   actor: {
@@ -651,7 +684,11 @@ export async function startPurchaseRepairRun(
     initialObservation?: BrowserCommandObservation;
   },
 ): Promise<StartPurchaseRepairOut> {
-  const input = startPurchaseRepairInput.parse(rawInput);
+  const input = await resolveRepairTarget(
+    db,
+    party,
+    startPurchaseRepairInput.parse(rawInput),
+  );
   const member: CaptureMember = {
     userId: actor.userId,
     ledgerPartyId: party.id,
@@ -4238,9 +4275,7 @@ function requireOrderInWindow(
   if (!request?.from && !request?.to) return;
   if (
     !date ||
-    !/^\d{4}-\d{2}-\d{2}$/u.test(date) ||
-    !Number.isFinite(Date.parse(date)) ||
-    new Date(date).toISOString().slice(0, 10) !== date ||
+    !z.iso.date().safeParse(date).success ||
     (request.from && date < request.from) ||
     (request.to && date > request.to)
   )

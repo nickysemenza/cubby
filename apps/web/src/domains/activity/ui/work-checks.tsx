@@ -4,6 +4,8 @@ import { groupBy } from "es-toolkit";
 import { useState } from "react";
 import { z } from "zod";
 
+import { ReconcileWorkRecord } from "~/domains/browser-companion/ui/chrome-actions";
+import { useChromeBridgeStatus } from "~/domains/browser-companion/ui/chrome-bridge";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { formatCount } from "~/lib/number-format";
@@ -36,6 +38,7 @@ export function WorkChecks() {
 }
 
 function CheckGroups() {
+  const { status } = useChromeBridgeStatus();
   const summary = useQuery(workQueue.causes.queryOptions({}));
   const [selected, setSelected] = useState<string>();
   if (summary.isError)
@@ -83,7 +86,12 @@ function CheckGroups() {
                 : formatCount(group.count)}
             </span>
           </button>
-          {selected === group.key && <CheckRecords cause={group.key} />}
+          {selected === group.key && (
+            <CheckRecords
+              cause={group.key}
+              canReconcile={!!status?.connected && !status.paused}
+            />
+          )}
         </div>
       ))}
     </>
@@ -126,9 +134,11 @@ export function RecentShipmentChecks() {
 function CheckRecords({
   cause,
   recent = false,
+  canReconcile = false,
 }: {
   cause: string;
   recent?: boolean;
+  canReconcile?: boolean;
 }) {
   const read = useInfiniteQuery(
     workQueue.causes.infiniteQueryOptions(
@@ -167,6 +177,9 @@ function CheckRecords({
         <span className="min-w-0 flex-1 basis-48 text-muted-foreground">
           {row.reason}
         </span>
+      )}
+      {canReconcile && row.entity && row.id && (
+        <ReconcileWorkRecord entity={row.entity} id={row.id} />
       )}
       {row.id && (
         <Link
