@@ -18,7 +18,6 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { readCohorts } from "./cohorts";
 import { readIdentity } from "./identity";
 import { reportRows } from "./query";
-import { readRecipeWaterfall } from "./recipe";
 const shape = qualityOverviewData.shape;
 const provenance = z.enum(
   fieldProvenance.options.map((o) => o.shape.kind.value),
@@ -133,14 +132,12 @@ export async function readQualityOverview(
   const standingAnswerImpact: z.output<
     typeof qualityOverviewData
   >["standingAnswerImpact"] = [];
-  const recipeWaterfall = await readRecipeWaterfall(db);
   const leverageRanking = await readLeverage(db);
   return {
     ...cohorts,
     ...identity,
     provenanceMix,
     standingAnswerImpact,
-    recipeWaterfall,
     leverageRanking,
   };
 }

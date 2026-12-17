@@ -7,6 +7,8 @@ import {
   overviewInput,
   sourcesOverview,
   qualityOverview,
+  recipeCoverageInput,
+  recipeCoveragePage,
   qualityComparison,
   qualityComparisonInput,
 } from "@cubby/schemas/observability";
@@ -73,6 +75,17 @@ export const observabilityContract = defineContract(
         "Compare one page of current record checks, excluding diagnostics from the score.",
       cache: { tags: [["workQueue"]], profile: "live-status" },
     }),
+    recipeCoverage: query({
+      readPolicy: "strong",
+      input: recipeCoverageInput,
+      output: recipeCoveragePage,
+      description:
+        "Count recipe lines and retained nutrition, unit and price evidence on one page. Sum counts and pass nextAfter as after until null.",
+      cache: {
+        tags: [["recipe"], ["product"], ["ingredient"]],
+        profile: "live-status",
+      },
+    }),
     qualityOverview: query({
       readPolicy: "strong",
       input: overviewInput
@@ -81,7 +94,7 @@ export const observabilityContract = defineContract(
         .optional(),
       output: qualityOverview,
       description:
-        "Quality cohorts, identity coverage, provenance and recipe evidence. Quiet hours serve the last retained snapshot.",
+        "Quality cohorts, identity coverage, and provenance. Read recipe_coverage separately for recipe lines. Quiet hours serve the last retained snapshot.",
       cache: { tags: [], profile: "live-status" },
     }),
   },

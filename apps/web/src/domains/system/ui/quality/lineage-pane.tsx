@@ -1,8 +1,12 @@
+import type { RecipeCoveragePage } from "@cubby/schemas/observability";
+import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 
+import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatCount } from "~/lib/number-format";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -183,14 +187,14 @@ const RECIPE_STEPS = [
   ["hasUnitConversion", "Has unit conversion"],
   ["hasUsablePrice", "Has usable price"],
 ] as const satisfies readonly (readonly [
-  keyof QualityData["recipeWaterfall"],
+  keyof RecipeCoveragePage["counts"],
   string,
 ])[];
 
 function RecipeResolutionCoverage({
   waterfall,
 }: {
-  waterfall: QualityData["recipeWaterfall"];
+  waterfall: RecipeCoveragePage["counts"];
 }) {
   const total = waterfall.totalLines;
   const steps = RECIPE_STEPS.map(([key, label]) => ({
@@ -242,13 +246,53 @@ function RecipeResolutionCoverage({
   );
 }
 
+function RecipeCoverage({ revision }: { revision: string | null }) {
+  const read = useQuery({
+    queryKey: [...observability.recipeCoverage.queryKey({}), revision],
+    queryFn: async ({ signal }) => {
+      const result = await observability.recipeCoverage.call({});
+      const totals = { ...result.counts };
+      let after = result.nextAfter;
+      while (after) {
+        signal.throwIfAborted();
+        const page = await observability.recipeCoverage.call({ after });
+        for (const [key] of RECIPE_STEPS) totals[key] += page.counts[key];
+        if (page.nextAfter === after)
+          throw new Error("Recipe coverage did not advance");
+        after = page.nextAfter;
+      }
+      return totals;
+    },
+    retry: false,
+  });
+  if (read.isError)
+    return (
+      <ErrorDisplay
+        title="recipe coverage"
+        error={read.error}
+        onRetry={() => void read.refetch()}
+      />
+    );
+  return read.data ? (
+    <RecipeResolutionCoverage waterfall={read.data} />
+  ) : (
+    <output>Checking recipe lines…</output>
+  );
+}
+
 /** Where values come from: field provenance, standing answers, and recipe-line resolution. */
-export function LineagePane({ data }: { data: QualityData }) {
+export function LineagePane({
+  data,
+  revision,
+}: {
+  data: QualityData;
+  revision: string | null;
+}) {
   return (
     <Stack gap="lg">
       <ProvenanceMix rows={data.provenanceMix} labelFor={entityLabels(data)} />
       <StandingAnswers rows={data.standingAnswerImpact} />
-      <RecipeResolutionCoverage waterfall={data.recipeWaterfall} />
+      <RecipeCoverage revision={revision} />
     </Stack>
   );
 }

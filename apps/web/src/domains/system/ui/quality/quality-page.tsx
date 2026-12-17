@@ -25,12 +25,20 @@ const VIEWS = [
   { value: "integrity", label: "Integrity" },
 ] as const satisfies readonly { value: QualityView; label: string }[];
 
-function Pane({ view, data }: { view: QualityView; data: QualityData }) {
+function Pane({
+  view,
+  data,
+  revision,
+}: {
+  view: QualityView;
+  data: QualityData;
+  revision: string | null;
+}) {
   switch (view) {
     case "external-ids":
       return <ExternalIdsPane data={data} />;
     case "lineage":
-      return <LineagePane data={data} />;
+      return <LineagePane data={data} revision={revision} />;
     default:
       return <ScorecardPane data={data} />;
   }
@@ -128,7 +136,11 @@ export function QualityPage({
             <ErrorDisplay title="a fresh snapshot" error={refresh.error} />
           ) : null}
           {overview.data ? (
-            <Pane view={view} data={overview.data} />
+            <Pane
+              view={view}
+              data={overview.data}
+              revision={overview.meta.computedAt}
+            />
           ) : (
             <EmptyState
               size="page"

@@ -3,6 +3,7 @@ import type { WorkStatus } from "@cubby/schemas/work-status";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { WorkTabStatus } from "~/entity/navigation/work-nav-status";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import * as clipboard from "~/lib/clipboard";
 import type { OperationWireValue } from "~/lib/operation-result";
@@ -15,7 +16,8 @@ const health: WorkStatus = {
   readAt: now,
   lastFinishedAt: null,
   behind: false,
-  needsYouCount: 1,
+  needsYouCount: 3,
+  alertCount: 1,
   stuckGroups: [],
   stuckCount: 2,
   sources: { runsAvailable: true, providersAvailable: true },
@@ -145,6 +147,16 @@ function renderWork({
 }
 
 describe("Work health", () => {
+  it("counts Priority alerts on the Work tab without counting optional questions", async () => {
+    harness = createBrowserTestHarness();
+    restore = overrideOperationDispatch(async () => ({
+      ok: true,
+      data: health,
+    }));
+    render(<WorkTabStatus />, { wrapper: harness.wrapper });
+    expect(await screen.findByText(/1 priority alert/)).toBeInTheDocument();
+    expect(screen.queryByText("3")).toBeNull();
+  });
   it("keeps background counts visible when the stuck count fails", async () => {
     const { operations } = renderWork({
       status: new Error("Stuck count timed out"),
