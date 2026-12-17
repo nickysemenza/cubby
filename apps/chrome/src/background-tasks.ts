@@ -60,7 +60,12 @@ import {
   isCubbyOrigin,
   isDenied,
 } from "./config-sync.ts";
-import { displayDomain, hostOf, safeOrderDetailUrl } from "./deny-list.ts";
+import {
+  displayDomain,
+  hostOf,
+  safeOrderDetailUrl,
+  verificationDestination,
+} from "./deny-list.ts";
 import { inspectBundle, showsOrder } from "./inspect.ts";
 import { stageEachImage } from "./media-upload.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
@@ -109,13 +114,12 @@ function humanUrl(
   try {
     const { pathname, hostname } = new URL(rawUrl);
     if (
-      (hostname === "www.amazon.com" && pathname.startsWith("/checkpoint/")) ||
-      /captcha|\/challenge\b/iu.test(pathname) ||
-      hostname === "challenges.cloudflare.com"
+      /captcha|\/(?:checkpoint|challenge)\b/iu.test(pathname) ||
+      /^challenges\./iu.test(hostname)
     )
       return "captcha";
     return /\/(?:signin|sign-in|login|log-in)\b/iu.test(pathname) ||
-      /^(?:login|signin|auth|accounts)\./u.test(hostname)
+      /^(?:login|signin|auth|accounts|sso|idp)\./u.test(hostname)
       ? "login_required"
       : null;
   } catch {
@@ -2313,11 +2317,9 @@ async function executeEvidenceClaim(
       (!claim.automatic || !(await evidencePaused(grantId, scope))) &&
       (!claim.automatic ||
         (claim.target.kind === "missing_order" &&
+          retailer &&
           claim.target.accountIdentityDigest ===
-            (await orderProfile(
-              grantId,
-              new URL(url).hostname === "www.amazon.com" ? "amazon" : "ebay",
-            ))) ||
+            (await orderProfile(grantId, retailer))) ||
         (claim.target.kind === "carrier_tracking" &&
           (await enabledCarriers(grantId)).includes(claim.target.carrier))) &&
       Date.parse(claim.expiresAt) > Date.now() &&
@@ -2459,13 +2461,18 @@ async function executeEvidenceClaim(
       owns(ownedTab)
     ) {
       const tab = await chrome.tabs.get(ownedTab).catch(() => null);
-      const origin = new URL(url).origin;
+      const state = await readState();
       if (
         tab?.url &&
         !tab.active &&
         !tab.pendingUrl &&
-        URL.parse(tab.url)?.origin === origin &&
-        !isDenied(tab.url, await readState()) &&
+        !isCubbyOrigin(tab.url, state.connection) &&
+        verificationDestination(
+          url,
+          tab.url,
+          deniedDomains(state.config?.config),
+        ) &&
+        (humanUrl(tab.url) || !isDenied(tab.url, state)) &&
         owns(ownedTab)
       ) {
         // Relinquish the runner before surfacing the live page. No URL or
@@ -2584,12 +2591,7 @@ async function executeEvidenceClaim(
         const live = await chrome.tabs.get(guarded.tabId).catch(() => null);
         if (!stillOwnsTab() || (!history && live?.active)) return null;
         if (
-          [live?.pendingUrl, live?.url].some(
-            (href) =>
-              href &&
-              humanUrl(href) &&
-              URL.parse(href)?.origin === new URL(url).origin,
-          )
+          [live?.pendingUrl, live?.url].some((href) => href && humanUrl(href))
         ) {
           await refuse("challenge");
           return null;

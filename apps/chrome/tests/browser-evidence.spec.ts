@@ -15,6 +15,7 @@ import {
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { expect, test } from "@playwright/test";
 
+import { isDeniedUrl, verificationDestination } from "../src/deny-list.ts";
 import { connect, fireAlarm, launch } from "./harness.ts";
 
 const orderNumber = "12-34567-89012";
@@ -1374,3 +1375,76 @@ for (const layout of [desktopParcelDetails, dividedParcelDetails])
       }
     },
   );
+
+test("a sibling sign-in redirect stays available for member verification only", async () => {
+  const target = {
+    kind: "carrier_tracking",
+    carrier: "ups",
+    trackingNumber: "1Z0000000000000000",
+  } as const;
+  const auth = "https://login.ups.com/login?session=synthetic-session";
+  const fixture = await setup(
+    target,
+    `<script>location.replace(${JSON.stringify(auth)})</script>`,
+  );
+  const { harness } = fixture;
+  try {
+    await harness.serve(auth, "<main>Private challenge text</main>");
+    const page = await connect(harness);
+    await expect
+      .poll(() => fixture.results)
+      .toEqual([{ kind: "refused", reason: "challenge" }]);
+    await page.reload();
+    const handoff = page.locator("#open-handoff button");
+    await expect(handoff).toHaveText("Open login.ups.com");
+    const saved = await page.evaluate(() =>
+      chrome.storage.session.get("evidenceHandoff"),
+    );
+    expect(JSON.stringify([saved, harness.mock.calls])).not.toMatch(
+      /synthetic-session|Private challenge text/,
+    );
+    const tab = () =>
+      page.evaluate(async () => {
+        const tabs = await chrome.tabs.query({
+          url: "https://login.ups.com/*",
+        });
+        return tabs.map(({ active, url }) => ({ active, url }));
+      });
+    await expect.poll(tab).toEqual([{ active: false, url: auth }]);
+    await page.locator("#settings > summary").click();
+    await handoff.click();
+    await expect.poll(tab).toEqual([{ active: true, url: auth }]);
+    await expect
+      .poll(() =>
+        page.evaluate(
+          async () =>
+            (await chrome.storage.session.get("evidenceHandoff"))
+              .evidenceHandoff,
+        ),
+      )
+      .toEqual([]);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("human verification never grants Capture access or follows lookalikes", () => {
+  const source = "https://www.store.example/purchases";
+  const signin = "https://signin.store.example/login";
+  expect(verificationDestination(source, signin, [])).toBe(true);
+  expect(isDeniedUrl(signin)).toBe(true);
+  expect(isDeniedUrl("https://www.store.example/checkpoint/continue")).toBe(
+    true,
+  );
+  expect(
+    verificationDestination(source, signin, ["signin.store.example"]),
+  ).toBe(false);
+  for (const url of [
+    "https://signin.store.example.invalid/",
+    "https://user@signin.store.example/",
+    "http://signin.store.example/",
+    "https://signin.store.example:444/",
+    "https://other.store.example/signin",
+  ])
+    expect(verificationDestination(source, url, [])).toBe(false);
+});
