@@ -7,7 +7,7 @@ import type { RunHealth } from "@cubby/schemas/run-health";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { useLocation } from "@tanstack/react-router";
 import { cn } from "cn";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { GATE_STATUS_LABEL } from "~/domains/system/ui/sources/provider-gate-model";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -593,6 +593,27 @@ export function RunTelemetryDeck({
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("details");
   const [armedId, setArmedId] = useState<string | null>(null);
   const [rawOpen, setRawOpen] = useState(() => hash !== "");
+
+  // When a deep link (#import-purchases, #changes, #evidence) lands on or
+  // updates the Telemetry Deck after SSR hydration, open the declared record
+  // disclosure and jump to the target band once the deck settles.
+  useEffect(() => {
+    if (!hash) return;
+    setRawOpen(true);
+  }, [hash]);
+
+  useEffect(() => {
+    if (!hash || !rawOpen || data.runQuery.isPending) return;
+    const frame = requestAnimationFrame(() => {
+      const target =
+        document.getElementById(hash) ??
+        document.querySelector<HTMLElement>(
+          `[data-anchor="${CSS.escape(hash)}"]`,
+        );
+      target?.scrollIntoView({ behavior: "instant", block: "start" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [hash, rawOpen, data.runQuery.isPending]);
 
   useScopedHotkeys((event) => {
     if (event.key !== "l" && event.key !== "L") return false;

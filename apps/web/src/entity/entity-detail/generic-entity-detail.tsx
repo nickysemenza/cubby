@@ -1009,11 +1009,13 @@ function FullEntityDetail<E extends GenericDetailEntity>({
   const status = headerStatus(queryClient, entity, record);
   const summary = aiSummaryOf(queryClient, entity, record);
   // A hosted native workspace confines navigation to this record; list links
-  // in the trail would be dead there.
+  // in the trail would be dead there, and native evidence hosts expect the
+  // declared RecordDetailBody bands directly rather than web lenses.
   const hosted = useSearch({
     from: "__root__",
     select: (search) => search.nativeWorkspace !== undefined,
   });
+  const effectiveLens = hosted ? "record" : lens;
   // An absorbed code opens its survivor (ADR 0029 section 9); say so.
   const requested = useLocation({
     select: (location) =>
@@ -1067,7 +1069,7 @@ function FullEntityDetail<E extends GenericDetailEntity>({
     // control reads "Edit Ingredient" to assistive tech and tests.
     primary: (
       <span className="inline-flex items-center gap-2">
-        {lensToggle}
+        {hosted ? null : lensToggle}
         {editable ? (
           <Button
             variant="outline"
@@ -1133,7 +1135,7 @@ function FullEntityDetail<E extends GenericDetailEntity>({
                 <EntityRefLink entity={entity} id={bag.id} name={title} />
               </p>
             ) : null}
-            {summary && lens === "record" ? (
+            {summary && effectiveLens === "record" ? (
               <div className="basis-full">
                 <RecordAiSummary
                   text={summary.text}
@@ -1149,7 +1151,7 @@ function FullEntityDetail<E extends GenericDetailEntity>({
         }
         heroActions={plateActions}
       >
-        {lens === "summary" ? (
+        {effectiveLens === "summary" ? (
           <RecordSummaryLens
             entity={entity}
             record={record}
@@ -1158,7 +1160,9 @@ function FullEntityDetail<E extends GenericDetailEntity>({
           />
         ) : (
           (() => {
-            const SpecializedRecord = resolveEntityRecordComponent(entity);
+            const SpecializedRecord = hosted
+              ? undefined
+              : resolveEntityRecordComponent(entity);
             const fallbackRecordBody = (
               <RecordDetailBody
                 entity={entity}
