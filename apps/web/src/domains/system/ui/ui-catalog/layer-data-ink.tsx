@@ -59,7 +59,7 @@ import {
 } from "~/ui/data-ink/quantity-display";
 import { NumberValue, renderScalarValue } from "~/ui/data-ink/scalar-value";
 import { SourceMoneySubtext } from "~/ui/data-ink/source-money-subtext";
-import { SparkBars } from "~/ui/data-ink/spark-bars";
+import { PeriodBars, SparkBars } from "~/ui/data-ink/spark-bars";
 import { StackedValue } from "~/ui/data-ink/stacked-value";
 import { BulkActionBar } from "~/ui/data-ink/table/bulk/bulk-action-bar";
 import { CellEditTrigger } from "~/ui/data-ink/table/cell-edit-trigger";
@@ -949,7 +949,15 @@ function VisualizationSpecimen() {
 
 function SparkBarsSpecimen() {
   return (
-    <Demo label="Weekly, flat and empty">
+    <Demo label="Weekly, signed, flat and empty">
+      <PeriodBars
+        label="Net by week"
+        points={[3, 0, -2, 8, 6, 9, 4].map((value, index) => ({
+          period: String(index + 1),
+          value,
+          description: "Week " + (index + 1) + " · " + value,
+        }))}
+      />
       <SparkBars values={[3, 5, 2, 8, 6, 9, 4]} />
       <SparkBars values={[2, 2, 2, 2]} />
       <SparkBars values={[]} />

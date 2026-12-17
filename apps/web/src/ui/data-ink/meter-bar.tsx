@@ -25,7 +25,7 @@ export function MeterBar({
   color?: string;
 }) {
   const share =
-    max > 0 && Number.isFinite(value)
+    max > 0 && Number.isFinite(max) && Number.isFinite(value)
       ? Math.min(100, Math.max(value > 0 ? 1 : 0, (100 * value) / max))
       : 0;
   return (
@@ -39,8 +39,11 @@ export function MeterBar({
       )}
     >
       <span
-        className={cn("h-full bg-chart-1", fillClassName)}
-        style={{ width: `${share}%`, backgroundColor: color }}
+        className={cn(
+          "h-full w-full origin-left bg-chart-1 motion-safe:transition-transform motion-safe:duration-150 rtl:origin-right",
+          fillClassName,
+        )}
+        style={{ transform: `scaleX(${share / 100})`, backgroundColor: color }}
       />
     </span>
   );

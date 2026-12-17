@@ -124,6 +124,20 @@ export type ProductFindOrCreateByCodeInput = z.infer<
   typeof productFindOrCreateByCodeInput
 >;
 
+/** Dated receipt facts, independent of the editable valuation price. */
+export const productPaidPriceInput = z.object({
+  ids: z.array(productShortcode).min(1).max(100),
+});
+export const productPaidPrice = z.object({
+  productId: productShortcode,
+  expenseId: expenseShortcode,
+  expenseName: z.string().nullable(),
+  date: z.iso.date(),
+  costMinor: z.number().int().nonnegative(),
+  quantity: z.number().positive(),
+});
+export type ProductPaidPrice = z.infer<typeof productPaidPrice>;
+
 export const productShortcodesInput = z.object({
   shortcodes: z.array(productShortcode),
 });

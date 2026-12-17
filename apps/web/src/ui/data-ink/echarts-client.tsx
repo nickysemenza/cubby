@@ -93,6 +93,7 @@ export default function EChartClient({
 }: EChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const instanceRef = useRef<EChartsType | null>(null);
+  const previousOption = useRef<EChartsCoreOption | null>(null);
   const focusRef = useRef(onBucketFocus);
   focusRef.current = onBucketFocus;
   const onClickRef = useRef(onClick);
@@ -212,9 +213,32 @@ export default function EChartClient({
     // If the container just became visible after initial mount (e.g. tab switch),
     // ensure dimensions match before painting.
     const el = containerRef.current;
-    if (el && el.clientWidth > 0 && el.clientHeight > 0) {
+    if (
+      el &&
+      el.clientWidth > 0 &&
+      el.clientHeight > 0 &&
+      (chart.getWidth() !== el.clientWidth ||
+        chart.getHeight() !== el.clientHeight)
+    ) {
       chart.resize({ width: el.clientWidth, height: el.clientHeight });
     }
+    // Fade the new plot as one layer. Historical values are never tweened
+    // and pointer events do not schedule a new animation.
+    const previous = previousOption.current;
+    previousOption.current = option;
+    if (
+      !el ||
+      !previous ||
+      previous.series === option.series ||
+      reducedMotion ||
+      !el.animate
+    )
+      return;
+    const transition = el.animate([{ opacity: 0.72 }, { opacity: 1 }], {
+      duration: 150,
+      easing: "ease-out",
+    });
+    return () => transition.cancel();
   }, [option]);
 
   return (

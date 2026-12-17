@@ -13,6 +13,7 @@ import {
   trackedItemName,
 } from "~/lib/parse-drift";
 import { wasm } from "~/lib/wasm";
+import { CountedSearch } from "~/ui/forms/search-field";
 import { Button } from "~/ui/primitives/button";
 import { formatAmounts } from "~/ui/primitives/format-amount";
 
@@ -40,6 +41,7 @@ export function RecipeUsagesTable({
    */
   onReparse?: (usage: UsageRow) => Promise<void>;
 }) {
+  const [search, setSearch] = useState("");
   const [reparsingId, setReparsingId] = useState<string | null>(null);
   const rows = useMemo<UsageRow[]>(() => {
     const knownNames = [ingredientName, ...(aliases ?? [])];
@@ -73,17 +75,29 @@ export function RecipeUsagesTable({
       })
       .sort(
         (a, b) =>
+          (b.lastCookedAt ?? "").localeCompare(a.lastCookedAt ?? "") ||
           a.recipe.name.localeCompare(b.recipe.name) ||
+          a.recipe.id.localeCompare(b.recipe.id) ||
           (a.sectionName ?? "").localeCompare(b.sectionName ?? ""),
       );
   }, [usages, ingredientName, aliases]);
+  const visible = useMemo(() => {
+    const query = search.trim().toLocaleLowerCase();
+    return query
+      ? rows.filter((row) =>
+          [row.recipe.name, row.sectionName, row.rawLine].some((text) =>
+            text?.toLocaleLowerCase().includes(query),
+          ),
+        )
+      : rows;
+  }, [search, rows]);
   const imageRefs = useMemo(
     () =>
-      rows.map((row) => ({
+      visible.map((row) => ({
         entityKind: "recipe" as const,
         entityId: row.recipe.id,
       })),
-    [rows],
+    [visible],
   );
   const displayImages = useEntityDisplayImages(imageRefs);
 
@@ -91,6 +105,16 @@ export function RecipeUsagesTable({
 
   return (
     <div className="@container min-w-0 text-sm">
+      <CountedSearch
+        label="Search recipes and lines"
+        value={search}
+        onChange={setSearch}
+        shown={new Set(visible.map((row) => row.recipe.id)).size}
+        total={new Set(rows.map((row) => row.recipe.id)).size}
+      />
+      {visible.length === 0 && (
+        <p className="py-2 text-muted-foreground">No matching recipes</p>
+      )}
       <div
         aria-hidden="true"
         className="hidden grid-cols-[minmax(0,4fr)_minmax(0,2fr)_minmax(0,4fr)] gap-4 pb-1 text-xs text-muted-foreground @xl:grid"
@@ -100,7 +124,7 @@ export function RecipeUsagesTable({
         <span>Original line</span>
       </div>
       <ul className="divide-y divide-border border-t border-border">
-        {rows.map((row) => {
+        {visible.map((row) => {
           const amount = formatAmounts(row.amounts);
           return (
             <li
@@ -121,6 +145,11 @@ export function RecipeUsagesTable({
                     entity="recipe"
                     data={row.recipe}
                   />
+                  {row.lastCookedAt && (
+                    <div className="text-xs text-muted-foreground tabular-nums">
+                      Cooked {row.lastCookedAt}
+                    </div>
+                  )}
                   {row.sectionName && (
                     <div className="mt-1 text-xs text-muted-foreground">
                       {row.sectionName}

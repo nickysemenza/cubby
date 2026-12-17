@@ -23,7 +23,7 @@ import {
   type ChartRowsDatum,
   ChartSwatch,
 } from "~/ui/data-ink/chart-card";
-import { EChart } from "~/ui/data-ink/echarts";
+import { PeriodChart } from "~/ui/data-ink/period-chart";
 import { EnergyExpenditureIcon } from "~/ui/icons/energy-expenditure.gen";
 import { WeightIcon } from "~/ui/icons/weight.gen";
 import { Badge } from "~/ui/primitives/badge";
@@ -766,7 +766,33 @@ export function WeightTrendChart({
           aria-label={chartAriaLabel}
           className="h-[232px] min-w-0 sm:h-[260px]"
         >
-          <EChart option={option} ariaLabel={chartAriaLabel} />
+          <PeriodChart
+            option={option}
+            ariaLabel={chartAriaLabel}
+            periods={allDates}
+            initial={latestTrendDay?.date}
+            describe={(i, date) => {
+              const trend = trendPoints[i]?.y,
+                scale = scalePoints[i]?.y,
+                goal = projectionByDate.get(date);
+              return (
+                [
+                  scale != null && "Measured " + formatCount(scale, 1),
+                  trend != null &&
+                    (carriedDates.has(date) ? "Carried " : "Trend ") +
+                      formatCount(trend, 1),
+                  goal != null &&
+                    date !== latestTrendDay?.date &&
+                    "Goal " + formatCount(goal, 1),
+                ]
+                  .filter(Boolean)
+                  .join(" · ") +
+                (scale != null || trend != null || goal != null
+                  ? " " + BODY_WEIGHT_UNIT
+                  : "No reading")
+              );
+            }}
+          />
         </figure>
       )}
     </ChartCard>
@@ -1570,7 +1596,32 @@ export function ExpenditureIntakeChart({
           aria-label={chartAriaLabel}
           className="h-[232px] min-w-0 sm:h-[260px]"
         >
-          <EChart option={option} ariaLabel={chartAriaLabel} />
+          <PeriodChart
+            option={option}
+            ariaLabel={chartAriaLabel}
+            periods={dates}
+            describe={(i) => {
+              const energy = expenditurePoints[i]?.y,
+                intake = intakePoints[i]?.y;
+              return (
+                [
+                  energy != null && "Expenditure " + formatKcal(energy),
+                  intake != null && "Intake " + formatKcal(intake),
+                ]
+                  .filter(Boolean)
+                  .join(" · ") || "No reading"
+              );
+            }}
+            source={(date) => (
+              <Link
+                to="/meals"
+                search={{ view: "nutrition", date }}
+                className="text-link hover:underline"
+              >
+                Day log
+              </Link>
+            )}
+          />
         </figure>
       )}
       {overview.latestUpdateBreakdown && (

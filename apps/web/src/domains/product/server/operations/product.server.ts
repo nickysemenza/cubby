@@ -54,6 +54,7 @@ import {
 import { findProductExternalIdCollisions } from "~/domains/product/server/repo/external-id-collisions";
 import { loadProductInventoryEntries } from "~/domains/product/server/repo/lookup";
 import { previewProductMergeDecisions } from "~/domains/product/server/repo/merge";
+import { loadProductPaidPrices } from "~/domains/product/server/repo/pricing";
 import {
   listKitComponentRows,
   listKitMembership,
@@ -522,6 +523,11 @@ export const productHandlers = implementOperationDomain(productContract, {
     listProductComponents(
       context.db,
       await productShortcodes.one(context.db, input.parentProductId),
+    ),
+  paidPrices: async (context, input) =>
+    loadProductPaidPrices(
+      context.db,
+      await productShortcodes.all(context.db, input.ids),
     ),
   kitComponentRows: async (context, input) => {
     const rows = await listKitComponentRows(

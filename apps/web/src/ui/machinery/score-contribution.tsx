@@ -102,7 +102,7 @@ export function SegmentedScoreBar({
       ...(segment.state === "exempt" ? HATCH : null),
     };
     const fill = cn(
-      "min-w-0.5 transition-opacity duration-150",
+      "min-w-0.5 duration-150 motion-safe:transition-opacity",
       SEGMENT_FILL[segment.state],
       activeKey && activeKey !== segment.key && "opacity-35",
     );
@@ -310,7 +310,7 @@ export function ContributionRow({
       data-contribution-row={rowKey}
       data-highlighted={highlighted || undefined}
       className={cn(
-        "transition-opacity duration-150",
+        "duration-150 motion-safe:transition-opacity",
         highlighted && "bg-row-current",
         dimmed && "opacity-45",
       )}
@@ -329,7 +329,7 @@ export function ContributionRow({
                 aria-hidden
                 weight="bold"
                 className={cn(
-                  "size-3 shrink-0 translate-y-0.5 text-muted-foreground transition-transform duration-150",
+                  "size-3 shrink-0 translate-y-0.5 text-muted-foreground duration-150 motion-safe:transition-transform",
                   expanded && "rotate-90",
                 )}
               />

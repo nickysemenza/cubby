@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
   createProductIdentityFixture,
@@ -16,6 +17,7 @@ import {
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { productScaffold, readProduct } from "./crud";
+import { loadProductPaidPrices } from "./pricing";
 
 const priceRead = z.object({
   price: z.number().nullable(),
@@ -86,6 +88,12 @@ describe("Product valuation price resolution on canonical reads", () => {
     await drainStoredDerived(ctx.db);
     const mixed = priceRead.parse(await readProduct(ctx.db, product.id));
     expect(mixed.pricing.derivedPrice).toBe(5);
+    expect(
+      await loadProductPaidPrices(
+        ctx.db,
+        await bindShortcodeResolver("product").all(ctx.db, [product.id]),
+      ),
+    ).toEqual([expect.objectContaining({ costMinor: 2000, quantity: 4 })]);
   });
 
   // A by-weight line (0.41 lb) is a legitimate fractional acquisition; its
@@ -108,6 +116,12 @@ describe("Product valuation price resolution on canonical reads", () => {
     );
     await drainStoredDerived(ctx.db);
     const detail = await readProduct(ctx.db, product.id);
+    expect(
+      await loadProductPaidPrices(
+        ctx.db,
+        await bindShortcodeResolver("product").all(ctx.db, [product.id]),
+      ),
+    ).toEqual([expect.objectContaining({ costMinor: 1025, quantity: 0.41 })]);
     expect(detail?.pricing).toMatchObject({
       knownUnitCount: 0.41,
       derivedPrice: 25,

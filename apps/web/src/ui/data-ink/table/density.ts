@@ -25,7 +25,7 @@ import { createContext, useContext, useSyncExternalStore } from "react";
 /** Single rows, or the title over its subline. */
 export type RowLines = "single" | "double";
 
-/** The person's table density; comfortable is the default. */
+/** The person's table density; compact is the desktop default. */
 export type TableDensity = "comfortable" | "dense";
 
 /** Desktop row and head heights in px, mirrored by styles.css. */
@@ -70,7 +70,7 @@ let chosenDensity: TableDensity | null = null;
 
 function readChosenDensity(): TableDensity {
   if (chosenDensity) return chosenDensity;
-  if (typeof window === "undefined") return "comfortable";
+  if (typeof window === "undefined") return "dense";
   let stored: string | null = null;
   try {
     stored = localStorage.getItem(DENSITY_KEY);
@@ -78,7 +78,7 @@ function readChosenDensity(): TableDensity {
     // SILENT: storage can be blocked (private mode); the default applies.
     stored = null;
   }
-  chosenDensity = stored === "dense" ? "dense" : "comfortable";
+  chosenDensity = stored === "comfortable" ? "comfortable" : "dense";
   return chosenDensity;
 }
 
@@ -163,7 +163,7 @@ export const TableDensityOverrideContext =
 /**
  * `rowDensity` that re-reads when a window crosses the density breakpoint or
  * the person flips the toolbar toggle. The hydrating render keeps the
- * server's comfortable desktop scale, so streamed rows hydrate at the
+ * server's compact desktop scale, so streamed rows hydrate at the
  * geometry the server laid out; the stored choice applies next render.
  */
 export function useRowDensity(options: { embedded?: boolean }): RowDensity {
@@ -176,7 +176,7 @@ export function useRowDensity(options: { embedded?: boolean }): RowDensity {
   const chosen = useSyncExternalStore(
     subscribe,
     readChosenDensity,
-    (): TableDensity => "comfortable",
+    (): TableDensity => "dense",
   );
   return rowDensity(options, profile, override?.density ?? chosen);
 }

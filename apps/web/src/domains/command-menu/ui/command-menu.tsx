@@ -248,7 +248,20 @@ export function GlobalCommandMenu({
     }
   };
 
+  // Keep record labels and links in this mounted session only.
+  const [recentRecords, setRecentRecords] = React.useState<SearchDestination[]>(
+    [],
+  );
   const goToSearchResult = (item: SearchDestination) => {
+    setRecentRecords((previous) =>
+      [
+        item,
+        ...previous.filter(
+          (record) =>
+            record.id !== item.id || record.entityKind !== item.entityKind,
+        ),
+      ].slice(0, RECENT_PAGE_LIMIT),
+    );
     void navigate(getSearchResultRoute(item));
     setOpen(false);
   };
@@ -707,6 +720,31 @@ export function GlobalCommandMenu({
 
                 <MatchingPages pages={pages} onGoToPage={goToPage} />
 
+                {!hasSearch && !searchScope && recentRecords.length > 0 && (
+                  <CommandGroup heading="Recent records">
+                    {recentRecords.map((item) => (
+                      <CommandItem
+                        key={item.id}
+                        value={`recent:${item.entityKind}:${item.id}`}
+                        onSelect={() => goToSearchResult(item)}
+                      >
+                        <span className="min-w-0 flex-1 truncate">
+                          {item.title}
+                        </span>
+                        <span className="text-xs text-muted-foreground">
+                          {entities[item.entityKind].label}
+                        </span>
+                      </CommandItem>
+                    ))}
+                    <CommandItem
+                      value="recent:clear"
+                      onSelect={() => setRecentRecords([])}
+                      className="text-xs text-muted-foreground"
+                    >
+                      Clear recent records
+                    </CommandItem>
+                  </CommandGroup>
+                )}
                 <DefaultCommandMenu
                   onFill={fillSearch}
                   recentPages={recentPages}

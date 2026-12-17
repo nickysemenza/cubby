@@ -14,7 +14,7 @@ import { formatCalendarDay } from "~/lib/date-format";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import { ChartCard } from "~/ui/data-ink/chart-card";
-import { EChart } from "~/ui/data-ink/echarts";
+import { PeriodChart } from "~/ui/data-ink/period-chart";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { Row } from "~/ui/surfaces/row";
@@ -171,17 +171,28 @@ export function MeasurementChart({
       formatValue={format}
       total={null}
     >
-      {result.isError ? (
+      {result.isError && (
         <Button variant="outline" onClick={() => void result.refetch()}>
-          Retry chart
+          {latest ? "Showing previous readings · Retry" : "Retry chart"}
         </Button>
-      ) : !latest ? (
+      )}
+      {!latest && result.isError ? null : !latest ? (
         <Description>
           {result.isPending ? "Loading chart…" : "No readings in this period."}
         </Description>
       ) : (
         <div className="h-64 min-w-0">
-          <EChart option={option} ariaLabel="Daily measurements" />
+          <PeriodChart
+            key={JSON.stringify([type, member, days])}
+            option={option}
+            ariaLabel="Daily measurements"
+            initial={latest.day}
+            periods={data.map((row) => row.x)}
+            describe={(i) => {
+              const value = data[i]?.y;
+              return value == null ? "No reading" : format(value);
+            }}
+          />
         </div>
       )}
     </ChartCard>

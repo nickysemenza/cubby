@@ -1635,7 +1635,7 @@ Rules:
             columnGroup: "Purchasing",
             labelPath: "unitPriceLabel",
             detailLabelPath: "unitPriceDetailLabel",
-            width: "sm",
+            width: "lg",
           },
           provenance: {
             kind: "derived",

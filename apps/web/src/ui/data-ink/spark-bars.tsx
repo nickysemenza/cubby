@@ -1,5 +1,7 @@
 import { cn } from "cn";
 
+import { seriesControls, useSeriesCursor } from "./series-cursor";
+
 /**
  * Which way a negative value reads. `expense` (spend series) treats a negative
  * as a credit — good news, green. `cashflow` (net/income series) treats it as
@@ -22,11 +24,13 @@ export function SparkBars({
   values,
   className,
   polarity = "expense",
+  activeIndex,
 }: {
   values: readonly number[];
   className?: string;
   /** How a negative period reads; defaults to a spend series (negative = credit). */
   polarity?: ValuePolarity;
+  activeIndex?: number;
 }) {
   const finite = values.filter((value) => Number.isFinite(value));
   const peak = Math.max(0, ...finite);
@@ -36,7 +40,7 @@ export function SparkBars({
   const zero = peak + trough === 0 ? 100 : (peak / range) * 100;
   // Bars have no identity beyond their period's place in the run.
   const bars = values.map((value, at) => ({
-    value: Number.isFinite(value) ? value : 0,
+    value: Number.isFinite(value) ? value : null,
     key: `period-${at}`,
     current: at === values.length - 1,
   }));
@@ -51,9 +55,16 @@ export function SparkBars({
           className="absolute inset-x-0 bottom-0 h-px bg-hairline-strong"
         />
       ) : null}
-      {bars.map(({ value, key, current }) => (
-        <span key={key} className="relative h-full min-w-0 flex-1">
-          {value === 0 ? (
+      {bars.map(({ value, key, current }, index) => (
+        <span
+          key={key}
+          className={cn(
+            "relative h-full min-w-0 flex-1 motion-safe:transition-opacity",
+            activeIndex !== undefined && activeIndex !== index && "opacity-45",
+            activeIndex === index && "bg-foreground/10",
+          )}
+        >
+          {value === null ? null : value === 0 ? (
             <span
               data-zero=""
               className="absolute inset-x-0 h-px bg-hairline-strong"
@@ -65,7 +76,7 @@ export function SparkBars({
                 "absolute inset-x-0 rounded-[1px]",
                 value < 0
                   ? negativeFillClass(polarity)
-                  : current
+                  : current || activeIndex === index
                     ? "bg-chart-1"
                     : "bg-chart-1/45",
               )}
@@ -79,6 +90,49 @@ export function SparkBars({
           )}
         </span>
       ))}
+    </span>
+  );
+}
+
+export function PeriodBars({
+  points,
+  label,
+}: {
+  points: readonly { period: string; value: number; description: string }[];
+  label: string;
+}) {
+  const selection = useSeriesCursor();
+  const periods = points.map(({ period }) => period);
+  const active = selection.cursor
+    ? periods.indexOf(selection.cursor.period)
+    : -1;
+  const describe = (index: number) => {
+    const point = points[index];
+    return point ? point.description : "";
+  };
+  return (
+    <span className="inline-flex flex-wrap items-center gap-2 text-xs">
+      <button
+        {...seriesControls({
+          periods,
+          label,
+          format: describe,
+          selection,
+          spacing: "bars",
+        })}
+        className="inline-flex min-h-7 cursor-crosshair items-center rounded-sm focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <SparkBars
+          className="h-6 w-24"
+          values={points.map(({ value }) => value)}
+          activeIndex={active < 0 ? undefined : active}
+        />
+      </button>
+      {active >= 0 && (
+        <span className="font-mono tabular-nums" aria-live="polite">
+          {describe(active)}
+        </span>
+      )}
     </span>
   );
 }

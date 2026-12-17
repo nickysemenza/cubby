@@ -414,7 +414,7 @@ function SummaryReports({
     <div
       className={
         columns === 2 && model.reports.length > 1
-          ? "grid min-w-0 gap-x-8 gap-y-6 md:grid-cols-2"
+          ? "grid min-w-0 gap-x-5 gap-y-4 md:grid-cols-2"
           : "grid min-w-0 gap-y-6"
       }
     >
@@ -574,8 +574,8 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
           <>
             {masthead}
             <div className="@container">
-              <div className="flex min-w-0 flex-col gap-6 @2xl:flex-row @2xl:gap-8">
-                <div className="flex min-w-0 flex-col gap-4 empty:hidden has-[>div:only-child:empty]:hidden @2xl:flex-[1.2]">
+              <div className="flex min-w-0 flex-col gap-4 @2xl:flex-row @2xl:gap-5">
+                <div className="flex min-w-0 flex-col gap-3 empty:hidden has-[>div:only-child:empty]:hidden @2xl:flex-[1.2]">
                   {figures}
                   {primaryFacts.length ? (
                     <ReceiptLedger lines={toLines(primaryFacts)} />
@@ -592,7 +592,7 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
                     dropCap={editorial && !model.notes.length}
                   />
                 </div>
-                <div className="flex min-w-0 flex-col gap-4 empty:hidden @2xl:flex-1">
+                <div className="flex min-w-0 flex-col gap-3 empty:hidden @2xl:flex-1">
                   <KeyFacts
                     model={{ ...model, facts: details }}
                     title={
@@ -615,12 +615,12 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
             <div
               className={
                 photos.length > 0
-                  ? "grid min-w-0 gap-6 sm:grid-cols-[minmax(0,11rem)_minmax(0,1fr)]"
-                  : "grid min-w-0 gap-6"
+                  ? "grid min-w-0 gap-4 sm:grid-cols-[minmax(0,11rem)_minmax(0,1fr)]"
+                  : "grid min-w-0 gap-4"
               }
             >
               <CompactPhotoGrid images={photos} layout="cover" />
-              <div className="flex min-w-0 flex-col gap-5">
+              <div className="flex min-w-0 flex-col gap-3">
                 {masthead}
                 {figures}
                 <SummaryAi model={model} dropCap />
@@ -639,7 +639,7 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
             {figures}
             <CompactPhotoGrid images={photos} />
             <SummaryNotes model={model} dropCap />
-            <div className="grid min-w-0 gap-x-8 gap-y-6 md:grid-cols-2">
+            <div className="grid min-w-0 gap-x-5 gap-y-4 md:grid-cols-2">
               <KeyFacts model={model} title="Details" />
               <SummaryReports
                 entity={entity}
@@ -671,7 +671,7 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
           <>
             {masthead}
             {figures}
-            <div className="grid min-w-0 gap-x-8 gap-y-6 md:grid-cols-2">
+            <div className="grid min-w-0 gap-x-5 gap-y-4 md:grid-cols-2">
               <KeyFacts model={model} />
               <SummaryAi model={model} />
             </div>
@@ -687,7 +687,7 @@ export function GenericEntitySummary<E extends GenericDetailEntity>({
     <article
       aria-label={`${model.singular} summary`}
       data-summary-layout={layout}
-      className="flex min-w-0 flex-col gap-3.5 px-4 pt-3.5 pb-4 sm:gap-4.5 sm:px-5 sm:pt-4 sm:pb-5 [&_.text-hero]:text-xl [&>div:empty]:hidden"
+      className="flex min-w-0 flex-col gap-3 px-3 py-3 sm:px-4 sm:pb-4 [&_.text-hero]:text-xl [&>div:empty]:hidden"
     >
       {body}
       {footer}

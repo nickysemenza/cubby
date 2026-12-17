@@ -7,6 +7,7 @@ import { createActionFor } from "~/entity/actions/action-items";
 import { entities, isBrowserRoutedEntity } from "~/entity/entities";
 import { useEntityMetadata } from "~/entity/metadata";
 import type { CubbyTable as Table } from "~/ui/data-ink/table/table-features";
+import { mobileColumnLabel } from "~/ui/data-ink/table/table-meta";
 import { SearchIcon } from "~/ui/icons/search.gen";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
@@ -73,11 +74,13 @@ export function EntityEmptyState({
 }
 
 function FilteredEmptyState({
+  relax,
   isFiltered = true,
   onClearFilters,
 }: {
   isFiltered?: boolean;
   onClearFilters?: () => void;
+  relax?: { label: string; remove: () => void };
 }) {
   return (
     <EmptyState
@@ -90,9 +93,16 @@ function FilteredEmptyState({
       icon={SearchIcon}
       action={
         isFiltered && onClearFilters ? (
-          <Button size="sm" variant="outline" onClick={onClearFilters}>
-            Clear filters
-          </Button>
+          <div className="flex flex-wrap justify-center gap-2">
+            {relax && (
+              <Button size="sm" variant="outline" onClick={relax.remove}>
+                Remove {relax.label}
+              </Button>
+            )}
+            <Button size="sm" variant="outline" onClick={onClearFilters}>
+              Clear filters
+            </Button>
+          </div>
         ) : undefined
       }
     >
@@ -121,6 +131,28 @@ export function TableEmptyState<TData extends RowData>({
         onClearAdditionalFilters?.();
       }
     : undefined;
+  const last = table.state.columnFilters.at(-1);
+  if (
+    last &&
+    (additionalFilterActive || table.state.columnFilters.length > 1)
+  ) {
+    const column = table
+      .getAllLeafColumns()
+      .find((item) => item.id === last.id);
+    if (column)
+      return (
+        <FilteredEmptyState
+          onClearFilters={onClearFilters}
+          relax={{
+            label: mobileColumnLabel(column),
+            remove: () =>
+              table.setColumnFilters((filters) =>
+                filters.filter((filter) => filter.id !== last.id),
+              ),
+          }}
+        />
+      );
+  }
   return entity && isBrowserRoutedEntity(entity) ? (
     <EntityEmptyState
       entity={entity}

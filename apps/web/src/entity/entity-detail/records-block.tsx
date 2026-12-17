@@ -5,6 +5,7 @@ import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { Image } from "~/ui/domain/image";
 import { RecordDetail } from "~/ui/domain/record-list";
+import { CountedSearch } from "~/ui/forms/search-field";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
@@ -134,17 +135,56 @@ function RecordsRows({
   block: RecordsBlock;
   context: LedgerContext;
 }) {
+  const [search, setSearch] = useState("");
   if (block.presentation === "filmstrip")
     return <RecordFilmstrip block={block} context={context} />;
   if (block.rows.length === 0)
     return block.empty ? <Description>{block.empty}</Description> : null;
+  // Choice sets must remain complete while the member submits answers.
+  const recipes = block.rows.every((row) => row.entity === "recipe");
+  const searchable =
+    (recipes || block.rows.length >= 8) &&
+    !block.rows.some((row) => row.choice);
+  const needle = searchable ? search.trim().toLocaleLowerCase() : "";
+  const rows = needle
+    ? block.rows.filter((row) =>
+        [row.title, ...(row.lines ?? []).map((line) => line.text)].some(
+          (text) => text?.toLocaleLowerCase().includes(needle),
+        ),
+      )
+    : block.rows;
   return (
-    <RecordLedger
-      rows={block.rows}
-      context={context}
-      timeline={block.presentation === "timeline"}
-      dayHeading={!block.title}
-    />
+    <>
+      {searchable && (
+        <CountedSearch
+          label={
+            recipes
+              ? "Search recipes and lines"
+              : "Search " + (block.title ?? "records")
+          }
+          value={search}
+          onChange={setSearch}
+          shown={
+            recipes ? new Set(rows.map((row) => row.id)).size : rows.length
+          }
+          total={
+            recipes
+              ? new Set(block.rows.map((row) => row.id)).size
+              : block.rows.length
+          }
+        />
+      )}
+      {rows.length === 0 ? (
+        <Description>No matches</Description>
+      ) : (
+        <RecordLedger
+          rows={rows}
+          context={context}
+          timeline={block.presentation === "timeline"}
+          dayHeading={!block.title}
+        />
+      )}
+    </>
   );
 }
 

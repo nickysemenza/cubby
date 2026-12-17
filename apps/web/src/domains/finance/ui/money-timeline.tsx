@@ -46,6 +46,8 @@ export function MoneyTimeline({
 }) {
   const tokens = useChartTokens();
   const [selected, setSelected] = useState<string>();
+  const [preview, setPreview] = useState<string>();
+  const [segment, setSegment] = useState<EChartClickEvent>();
   const [rows, setRows] = useState(linked);
   const [range, setRange] = useState(0);
   const rail = useRef<HTMLDivElement>(null);
@@ -53,7 +55,10 @@ export function MoneyTimeline({
     () => (range ? months.slice(-range) : months),
     [months, range],
   );
-  const focus = visible.findIndex((m) => m.month === selected);
+  const locked = visible.some((m) => m.month === selected);
+  const focus = visible.findIndex(
+    (m) => m.month === (locked ? selected : preview),
+  );
   const index = focus >= 0 ? focus : projection ? 0 : visible.length - 1;
   const current = visible[index];
   const previous = visible[index - 1]?.value;
@@ -150,7 +155,16 @@ export function MoneyTimeline({
     return <p className="text-sm text-muted-foreground">No dated entries.</p>;
   function select(i: number) {
     const m = visible[i];
-    if (m) setSelected(m.month);
+    if (m) {
+      setPreview(undefined);
+      setSelected(m.month);
+      setSegment(undefined);
+    }
+  }
+  function release() {
+    setPreview(undefined);
+    setSelected(undefined);
+    setSegment(undefined);
   }
   return (
     <section
@@ -165,7 +179,7 @@ export function MoneyTimeline({
           <button
             type="button"
             className="text-xs text-link hover:underline"
-            onClick={() => setSelected(peak.month)}
+            onClick={() => select(visible.indexOf(peak))}
           >
             Peak {monthLabel(peak.month)} · {amount(peak.value)}
           </button>
@@ -182,7 +196,7 @@ export function MoneyTimeline({
                 aria-pressed={range === n}
                 onClick={() => {
                   setRange(n);
-                  setSelected(undefined);
+                  release();
                 }}
               >
                 {n ? n + "M" : "All"}
@@ -196,20 +210,49 @@ export function MoneyTimeline({
         >
           Monthly rows
         </Button>
+        {locked && (
+          <Button size="sm" variant="outline" onClick={release}>
+            Release {monthLabel(current.month)}
+          </Button>
+        )}
+        {locked &&
+          segment &&
+          onClick &&
+          current.details.some(
+            (detail) => detail.key === segment.seriesId && detail.open,
+          ) && (
+            <Button size="sm" onClick={() => onClick(segment)}>
+              Inspect {segment.seriesName}
+            </Button>
+          )}
       </div>
       <div className="grid min-w-0 gap-3 @min-[680px]:grid-cols-[minmax(0,1fr)_16rem]">
         <div className="relative min-w-0">
-          <div className="relative h-[300px]">
+          <div
+            className="relative h-[300px]"
+            onPointerLeave={() => setPreview(undefined)}
+            onPointerCancel={() => setPreview(undefined)}
+          >
             <EChart
               option={option}
-              onBucketFocus={select}
+              onBucketFocus={(i) => {
+                if (!locked) setPreview(visible[i]?.month);
+              }}
               ariaLabel={
                 projection
                   ? "Projected and cumulative outflow"
                   : "Monthly and cumulative net"
               }
-              interactive={!!onClick}
-              onClick={onClick}
+              interactive
+              onClick={(event) => {
+                if (
+                  typeof event.dataIndex !== "number" ||
+                  !visible[event.dataIndex]
+                )
+                  return;
+                select(event.dataIndex);
+                if (onClick) setSegment(event);
+              }}
             />
             <span className="pointer-events-none absolute top-[184px] left-[58px] text-2xs text-muted-foreground">
               {projection
@@ -227,7 +270,13 @@ export function MoneyTimeline({
             </div>
           </div>
           <input
-            className="absolute inset-x-0 bottom-0 h-2 w-full cursor-pointer opacity-0 focus-visible:opacity-100"
+            className="absolute inset-x-0 bottom-0 h-4 w-full cursor-pointer accent-foreground opacity-50 hover:opacity-100 focus-visible:opacity-100 pointer-coarse:h-7"
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && (locked || preview)) {
+                event.stopPropagation();
+                release();
+              }
+            }}
             aria-label="Inspect month"
             type="range"
             min={0}

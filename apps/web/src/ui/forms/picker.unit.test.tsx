@@ -84,6 +84,21 @@ function PlantingHarness() {
 }
 
 describe("Picker records", () => {
+  it("compares without replacing the current record", async () => {
+    render(<PlantingHarness />);
+    const input = screen.getByRole("combobox", { name: "Planting" });
+    openPicker(input);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Compare records" }),
+    );
+    expect(screen.getByText("Current")).toBeVisible();
+    expect(screen.getByText("Candidate")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Pin candidate" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reset pair" }));
+    expect(screen.getByRole("option", { name: /replacement/ })).toBeVisible();
+    fireEvent.keyDown(input, { key: "Escape" });
+    await waitFor(() => expect(input).toHaveValue("Example crop · current"));
+  });
   it("selects a replacement planting and can clear it", async () => {
     render(<PlantingHarness />);
     const input = screen.getByRole("combobox", { name: "Planting" });

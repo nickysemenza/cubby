@@ -25,7 +25,7 @@ import {
   knownStockValue,
 } from "~/lib/pricing-counts";
 import { formatRecipeTime } from "~/lib/recipe-time";
-import { formatPerUnitPrice } from "~/lib/unit-price-format";
+import { formatPerUnitPrice, formatUnitPrice } from "~/lib/unit-price-format";
 import { wasmServerFormat } from "~/server/wasm";
 
 /**
@@ -97,8 +97,15 @@ export const recipeListLabels = (recipe: {
 
 export const unitPriceLabel = (
   prices: PerUnitPrices | null | undefined,
-): string | null =>
-  prices?.natural ? formatPerUnitPrice(prices.natural) : null;
+): string | null => {
+  if (!prices) return null;
+  const natural = prices.natural && formatPerUnitPrice(prices.natural);
+  // Normalize only when the conversion graph can reach mass. Keep the
+  // original basis visible for products sold by count or volume.
+  if (prices.perGram === null || prices.natural?.unit === "g") return natural;
+  const mass = formatUnitPrice(prices.perGram) + "/g";
+  return natural ? natural + " · " + mass : mass;
+};
 
 /**
  * A $0.00 total means "empty" or "nothing priced", never a real value, so the

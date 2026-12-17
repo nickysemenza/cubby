@@ -4,8 +4,13 @@ import { FIELD_RESET_LABEL } from "@cubby/schemas/field-envelope-presentation";
 import { type ProductFilters } from "@cubby/schemas/product";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 
+import {
+  PaidPriceCell,
+  PaidPriceSeries,
+} from "~/domains/product/ui/paid-price-series";
 import { ProductCostValue } from "~/entity/display/product-cost-value";
 import { useEntityMetadata } from "~/entity/metadata";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
 
 type ProductListItem = EntityFieldEnvelopeRead<"product", "list">;
 import { ID_CHUNK_SIZE } from "@cubby/schemas/entity-media";
@@ -438,6 +443,23 @@ export const productListOverride = defineListOverride<
           place("cost");
           place("price");
           place("unitPrice");
+          add(
+            columnHelper.display({
+              id: "paidPrices",
+              header: "Paid / item",
+              size: 192,
+              minSize: 166,
+              meta: attachCubbyColumnMeta({
+                numeric: true,
+                provenance: relationshipFieldProvenance(
+                  queryClient,
+                  "product",
+                  "expenses",
+                ),
+              }),
+              cell: ({ row }) => <PaidPriceCell id={row.original.id} />,
+            }),
+          );
           place("expenseTotal");
           place("servingAsLocations");
           place("componentCount");
@@ -637,5 +659,6 @@ function ProductListHydration({
     [kitIdsKey],
   );
   useEffect(() => onKitIds(stableKitIds), [onKitIds, stableKitIds]);
-  return children;
+  const ids = useMemo(() => uniq(data.map((row) => row.id)), [data]);
+  return <PaidPriceSeries ids={ids}>{children}</PaidPriceSeries>;
 }

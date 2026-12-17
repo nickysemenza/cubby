@@ -13,7 +13,7 @@ import {
 } from "~/lib/chart-theme";
 import { formatCurrency } from "~/lib/number-format";
 import { ChartCard, ChartSwatch } from "~/ui/data-ink/chart-card";
-import { EChart } from "~/ui/data-ink/echarts";
+import { PeriodChart } from "~/ui/data-ink/period-chart";
 import { Visualization } from "~/ui/data-ink/visualization";
 import { CalendarIcon } from "~/ui/icons/calendar.gen";
 
@@ -209,7 +209,20 @@ export function MonthlySpend({
       }
     >
       <div className={compact ? "h-40" : "h-[232px]"}>
-        <EChart option={option} ariaLabel="Net spend by month" />
+        <PeriodChart
+          option={option}
+          ariaLabel="Net spend by month"
+          periods={data.map((row) => row.month)}
+          describe={(i) => {
+            const row = data[i];
+            return row?.net != null
+              ? formatCurrency(row.net) +
+                  (row.committed
+                    ? " · " + formatCurrency(row.committed) + " committed"
+                    : "")
+              : "No data";
+          }}
+        />
       </div>
     </ChartCard>
   );

@@ -218,6 +218,7 @@ export const recipeLineAsInput = (
 };
 
 export const recipeUsageOut = z.object({
+  lastCookedAt: z.iso.date().nullish(),
   id: z.uuid(),
   // A usage names its recipe; amounts and source-line evidence belong to the usage.
   recipe: recipeRefOut,
