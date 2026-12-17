@@ -17,8 +17,12 @@ import {
   importSourceKind,
   type ImportExtractionOutcome,
 } from "@cubby/schemas/purchase-import";
-import type { ShipmentEvidenceSource } from "@cubby/schemas/shipment-evidence";
+import {
+  shipmentEventKind,
+  type ShipmentEvidenceSource,
+} from "@cubby/schemas/shipment-evidence";
 import type { ExtractedCaptureEvidence } from "@cubby/schemas/shipment-evidence";
+import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import {
   SHIPMENT_IDENTITY_PERIOD_DAYS,
   shipmentTrackingIdentityNumber,
@@ -682,9 +686,7 @@ async function resolveCarrierOnlyPurchase(
         : sql.empty()
     }
     ${
-      input.mirrorOwner &&
-      (!family || family === "USPS") &&
-      /^9[0-9]{19,25}$/u.test(number)
+      input.mirrorOwner && input.carrierName
         ? sql`
       UNION ALL
       -- A purchased postal label proves direction for a tracking-only mirror.
@@ -697,7 +699,17 @@ async function resolveCarrierOnlyPurchase(
         AND ${!input.requiredEmailId && !input.checkoutId}::boolean
         AND NOT EXISTS (SELECT 1 FROM "Decision" d WHERE d.subject = ${"shipment:" + input.shipmentId}
           AND d.channel = ${decisionChannel.enum.assignment} AND d.slot = 'purpose')
+        AND coalesce(
+          parcel->>'purpose' = ${shipmentPurpose.enum.outgoing}
+          AND lower(trim(parcel->>'carrierName')) IN (lower(${input.carrierName}::text), lower(${family ?? input.carrierName}::text))
+          AND EXISTS (
+            SELECT FROM jsonb_array_elements(parcel->'observations') event
+            WHERE event->>'kind' = ${shipmentEventKind.enum.label_created}
+              AND shipment_tracking_key(event->>'trackingNumber') = ${number}
+              AND lower(trim(event->>'carrierName')) = lower(trim(parcel->>'carrierName'))
+          ), false)
       FROM "SourceOrderObservation" so
+      CROSS JOIN LATERAL jsonb_array_elements(so.extraction#>'{candidate,shipments}') parcel
       JOIN "Purchase" p ON p.id = so."purchaseId" AND p."vendorId" = so."vendorId" AND ${notDeleted("p")}
       JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
       LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
@@ -709,12 +721,12 @@ async function resolveCarrierOnlyPurchase(
           partyId: sql`so."ledgerPartyId"`,
           mode: "requireKnownOwner",
         })}
-        AND v.website IN ('https://goshippo.com','https://goshippo.com/')
+        AND shipment_tracking_key(parcel->>'trackingNumber') = ${number}
         AND p."lifecycleDisposition" = ${purchaseLifecycleDisposition.enum.active} AND p.date BETWEEN w.last_day - ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int AND w.first_day + ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int
         AND so.extraction->>'status' = ${"ready" satisfies ImportExtractionOutcome["status"]}
         AND so.extraction#>>'{candidate,orderId}' = p."orderId"
         AND so.extraction#>'{candidate,lines}' @> jsonb_build_array(jsonb_build_object(
-          'lineKind',${expenseLineKindSchema.enum.shipping}::text,'title',${"USPS shipping label " + number}::text))
+          'lineKind',${expenseLineKindSchema.enum.shipping}::text))
         AND NOT EXISTS (SELECT 1 FROM "AuditLog" a WHERE a."entityKind" = ${auditEntitySchema.enum.shipment}
           AND a."entityId" = ${input.shipmentId}::uuid AND a.action = ${auditLogActionSchema.enum.update} AND a.changes ? 'purpose')
         AND NOT EXISTS (SELECT 1 FROM shipment_identity_candidates(
@@ -750,6 +762,7 @@ export async function shipmentPurchaseSources(
     ownerId: LedgerPartyId | null;
     emailId: string | null;
     shopOrderId: string | null;
+    mirrorCarrier: string | null;
     carrierOnly: boolean;
     neutral: boolean;
     sender: string | null;
@@ -766,7 +779,7 @@ export async function shipmentPurchaseSources(
       FROM "ShipmentObservation" ob
       WHERE ob."shipmentId" = ${shipmentId}::uuid
     )
-    SELECT ssc."emailId", ssc."shopOrderId", e.sender, e.subject, coalesce(e."ledgerPartyId", so."ledgerPartyId") AS "ownerId",
+    SELECT ssc."emailId", ssc."shopOrderId", ssc.source->>'carrierName' AS "mirrorCarrier", e.sender, e.subject, coalesce(e."ledgerPartyId", so."ledgerPartyId") AS "ownerId",
       ssc.source->>'kind' = ANY(${textArrayParam(["tracking_page", "carrier_api"] satisfies ShipmentEvidenceSource["kind"][])}) AS neutral,
       CASE WHEN ${notDeleted("e")} AND e.checksum = ssc.checksum
         AND ${isNotificationSenderSql(sql`e`)}
@@ -866,6 +879,19 @@ export async function resolveShipmentPurchaseFromSources(
         row.emailId && row.ownerId ? [row.ownerId] : [],
       ),
     );
+    // A tracking-only Shop capture may predate the corresponding carrier Vendor.
+    // Conflicting retained claims cannot establish a label's direction.
+    const carriers = new Set(
+      [
+        shipmentRow.carrierName,
+        ...captures.map((row) => (row.shopOrderId ? row.mirrorCarrier : null)),
+      ].flatMap((name) =>
+        name?.trim()
+          ? [carrierFamilyName(name) ?? name.trim().toLowerCase()]
+          : [],
+      ),
+    );
+    if (carriers.size > 1) return null;
     return resolveCarrierOnlyPurchase(db, {
       mirrorOwner: captures.every(
         (row) => row.shopOrderId && row.ownerId === captures[0]?.ownerId,
@@ -875,7 +901,7 @@ export async function resolveShipmentPurchaseFromSources(
       noticeOwner: noticeOwners.size === 1 ? [...noticeOwners][0]! : null,
       shipmentId,
       trackingNumber: shipmentRow.trackingNumber,
-      carrierName: shipmentRow.carrierName,
+      carrierName: shipmentRow.carrierName ?? [...carriers][0] ?? null,
       requiredEmailId: options?.carrierOnlyEmailId,
       checkoutId: options?.checkoutId,
     });

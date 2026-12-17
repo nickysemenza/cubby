@@ -757,6 +757,12 @@ describe("Shipment retained evidence", () => {
   it.each([
     "exact",
     "different label",
+    "other carrier",
+    "carrier conflict",
+    "text only",
+    "incoming packet",
+    "scan only",
+    "direction conflict",
     "unowned bill",
     "two bills",
     "confirmed incoming",
@@ -766,9 +772,25 @@ describe("Shipment retained evidence", () => {
     "matches a tracking mirror to an exported postal label (%s)",
     async (scenario) => {
       const world = await memberImportWorld(ctx.db, ctx.actor, {
-        vendor: { name: "Synthetic postage", website: "https://goshippo.com" },
+        vendor: {
+          name: "Synthetic postage",
+          website: "https://postage.example",
+        },
       });
-      const number = "9400111899223856928499";
+      const number =
+        scenario === "other carrier"
+          ? "1Z999AA10123456784"
+          : "9400111899223856928499";
+      const carrier = scenario === "other carrier" ? "UPS" : "USPS";
+      const label = packet(
+        scenario === "different label" ? "9400111899223856928400" : number,
+      );
+      label.carrierName = scenario === "carrier conflict" ? "UPS" : carrier;
+      label.purpose = scenario === "incoming packet" ? "incoming" : "outgoing";
+      label.observations[0]!.kind =
+        scenario === "scan only" ? "carrier_possession" : "label_created";
+      label.observations[0]!.carrierName = label.carrierName;
+      label.observations[0]!.rawStatus = "Synthetic printed postage";
       const sync = await startShopSync(
         ctx.db,
         ctx.actor,
@@ -783,7 +805,7 @@ describe("Shipment retained evidence", () => {
               {
                 type: "in_transit",
                 tracking_number: number,
-                carrier: "USPS",
+                carrier,
                 occurred_at: "2026-06-03T12:00:00Z",
               },
             ],
@@ -823,15 +845,20 @@ describe("Shipment retained evidence", () => {
                 lines: [
                   {
                     title:
-                      "USPS shipping label " +
-                      (scenario === "different label"
-                        ? "9400111899223856928400"
-                        : number),
+                      scenario === "text only"
+                        ? "USPS shipping label " + number
+                        : "Parcel postage",
                     amount: 10,
                     lineKind: "shipping",
                     costType: "services",
                   },
                 ],
+                shipments:
+                  scenario === "text only"
+                    ? []
+                    : scenario === "direction conflict"
+                      ? [label, { ...label, purpose: "incoming" }]
+                      : [label],
                 payments: [],
                 allShipmentsDelivered: true,
               },
@@ -886,7 +913,10 @@ describe("Shipment retained evidence", () => {
       await convergeShipmentsPage(ctx.db, null);
       await convergeShipmentsPage(ctx.db, null);
       const [row] = await getDb(ctx.db).select().from(shipment);
-      const matched = scenario === "exact" || scenario === "label receipt";
+      const matched =
+        scenario === "exact" ||
+        scenario === "label receipt" ||
+        scenario === "other carrier";
       expect(row?.purchaseId).toBe(matched ? order.id : null);
       expect(row?.purpose).toBe(matched ? "outgoing" : "incoming");
     },

@@ -192,7 +192,7 @@ const shipmentEvidenceFields = z.strictObject({
     )
     .max(20),
   purpose: shipmentPurpose.describe(
-    "Incoming or outgoing relative to the household. Received carrier SMS implies incoming; eBay sales and purchased postage labels are outgoing. Replacement and return details remain in the evidence.",
+    "Incoming or outgoing relative to the household. Received carrier SMS implies incoming. Sales and purchased postage labels are outgoing. For a label use label_created and copy the printed carrier and tracking number into both the package and its observation. Replacement and return details remain in the evidence.",
   ),
   observations: z.array(newShipmentObservationInput).min(1).max(500),
 });
