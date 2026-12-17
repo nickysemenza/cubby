@@ -17,6 +17,8 @@ import { EChart } from "~/ui/data-ink/echarts";
 import { Visualization } from "~/ui/data-ink/visualization";
 import { CalendarIcon } from "~/ui/icons/calendar.gen";
 
+import { postingMonths } from "./posting-months";
+
 type MonthDatum = {
   month: string;
   label: string;
@@ -24,7 +26,7 @@ type MonthDatum = {
   settled: number;
   /** Planned (`future`) spend not yet made; drawn hatched. */
   committed: number;
-  net: number;
+  net: number | null;
 };
 
 const COMMITTED_COLOR = "var(--chart-6)";
@@ -46,12 +48,12 @@ export function MonthlySpend({
   const tokens = useChartTokens();
   const data = useMemo(
     (): MonthDatum[] =>
-      monthly.map((row) => ({
-        month: row.month,
-        label: monthLabel(row.month),
-        settled: row.net - row.committed,
-        committed: row.committed,
-        net: row.net,
+      postingMonths(monthly).map(({ row, month }) => ({
+        month,
+        label: monthLabel(month),
+        settled: row ? row.net - row.committed : 0,
+        committed: row?.committed ?? 0,
+        net: row?.net ?? null,
       })),
     [monthly],
   );
@@ -59,8 +61,8 @@ export function MonthlySpend({
   const currentMonth = data.at(-1)?.month;
   const settledColor = useCallback(
     (d: MonthDatum) => {
-      if (d.settled < 0) return "var(--chart-negative)";
-      if (!compact) return "var(--chart-1)";
+      if (d.settled < 0) return "var(--positive)";
+      if (!compact) return "var(--brand-domain-finance)";
       return d.month === currentMonth ? "var(--chart-1)" : "var(--chart-2)";
     },
     [compact, currentMonth],
@@ -76,7 +78,7 @@ export function MonthlySpend({
       ...orchardBaseOption(tokens),
       grid: compact
         ? { top: 8, right: 8, bottom: 26, left: 48 }
-        : { top: 10, right: 16, bottom: 48, left: 64 },
+        : { top: 10, right: 16, bottom: 28, left: 64 },
       tooltip: {
         ...orchardBaseOption(tokens).tooltip,
         trigger: "axis",
@@ -89,8 +91,10 @@ export function MonthlySpend({
               ? data[first.dataIndex]
               : undefined;
           if (!d) return "";
+          if (d.net === null)
+            return escapeTooltipHtml(d.label) + " · No entries";
           const netColor = tokens.resolveColor(
-            d.net < 0 ? "var(--chart-negative)" : "var(--chart-1)",
+            d.net < 0 ? "var(--positive)" : "var(--chart-1)",
           );
           return [
             `<div style="margin-bottom:3px;font-weight:500;">${escapeTooltipHtml(d.label)}</div>`,
@@ -108,7 +112,8 @@ export function MonthlySpend({
         splitLine: { show: false },
         axisLabel: {
           ...axis.axisLabel,
-          rotate: compact ? 0 : -45,
+          rotate: 0,
+          hideOverlap: true,
           interval: (index: number) =>
             index % stride === 0 || index === data.length - 1,
         },
@@ -130,7 +135,7 @@ export function MonthlySpend({
           stackStrategy: "samesign",
           barMaxWidth: 28,
           data: data.map((d) => ({
-            value: d.settled,
+            value: d.net === null ? null : d.settled,
             itemStyle: {
               color: tokens.resolveColor(settledColor(d)),
               borderColor: tokens.card,
@@ -148,7 +153,7 @@ export function MonthlySpend({
                 stackStrategy: "samesign",
                 barMaxWidth: 28,
                 data: data.map((d) => ({
-                  value: d.committed,
+                  value: d.net === null ? null : d.committed,
                   itemStyle: {
                     ...committedStyle,
                     borderRadius: [2, 2, 0, 0],
@@ -188,7 +193,11 @@ export function MonthlySpend({
         hasCommitted ? (
           <p className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs text-muted-foreground">
             <span className="inline-flex items-center gap-1.5">
-              <ChartSwatch color="var(--chart-1)" />
+              <ChartSwatch
+                color={
+                  compact ? "var(--chart-1)" : "var(--brand-domain-finance)"
+                }
+              />
               Settled
             </span>
             <span className="inline-flex items-center gap-1.5">
@@ -199,7 +208,7 @@ export function MonthlySpend({
         ) : null
       }
     >
-      <div className={compact ? "h-40" : "h-[300px]"}>
+      <div className={compact ? "h-40" : "h-[232px]"}>
         <EChart option={option} ariaLabel="Net spend by month" />
       </div>
     </ChartCard>

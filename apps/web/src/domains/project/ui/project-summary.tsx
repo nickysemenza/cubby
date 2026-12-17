@@ -28,15 +28,11 @@ import { formatDateSpan } from "~/lib/date-span";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { householdLocalDate } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
+import { ChartRows, type ChartRowsDatum } from "~/ui/data-ink/chart-card";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
-import { SparkBars } from "~/ui/data-ink/spark-bars";
 import { Image } from "~/ui/domain/image";
 import { StateBadge } from "~/ui/domain/state-badge";
-import {
-  FullRecordBridgeFooter,
-  StackedBreakdown,
-  type BreakdownItem,
-} from "~/ui/domain/summary-blocks";
+import { FullRecordBridgeFooter } from "~/ui/domain/summary-blocks";
 import { Picker } from "~/ui/forms/picker";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { Skeleton } from "~/ui/primitives/skeleton";
@@ -54,6 +50,7 @@ import {
   DisclosureTrigger,
 } from "~/ui/surfaces/disclosure";
 
+import { ProjectFinance } from "./project-finance";
 import {
   parseProjectNotes,
   type ProjectDecision,
@@ -270,9 +267,9 @@ function costTypeSegments(analytics: ExpenseAnalyticsOut): Segment[] {
 
 /** Top vendors by net, the rest folded into one row, never an invented bucket. */
 function vendorSegments(analytics: ExpenseAnalyticsOut) {
-  const ranked = [...analytics.byVendor]
-    .filter((row) => row.net > 0)
-    .sort((a, b) => b.net - a.net);
+  const ranked = [...analytics.byVendor].sort(
+    (a, b) => Math.abs(b.net) - Math.abs(a.net),
+  );
   const top = ranked.slice(0, VENDOR_LIMIT);
   const rest = ranked.slice(VENDOR_LIMIT);
   const restNet = rest.reduce((total, row) => total + row.net, 0);
@@ -286,7 +283,7 @@ function vendorSegments(analytics: ExpenseAnalyticsOut) {
         value: row.net,
         color: seriesColor(index),
       })),
-      ...(restNet > 0
+      ...(rest.length > 0
         ? [
             {
               id: "other-vendors",
@@ -299,7 +296,7 @@ function vendorSegments(analytics: ExpenseAnalyticsOut) {
         : []),
     ],
     /** Spend with no purchase (so no vendor) recorded: shown, not hidden. */
-    unattributed: Math.max(0, analytics.summary.net - vendorNet),
+    unattributed: analytics.summary.net - vendorNet,
   };
 }
 
@@ -732,24 +729,32 @@ function ScheduleRibbon({ model }: { model: ScheduleModel }) {
 
 function VendorBreakdown({ analytics }: { analytics: ExpenseAnalyticsOut }) {
   const { rows, unattributed } = vendorSegments(analytics);
-  if (rows.length === 0) return null;
-  const items: BreakdownItem[] = rows.map((row) => ({
-    id: row.id,
+  if (!rows.length && !unattributed) return null;
+  const items: ChartRowsDatum[] = rows.map((row) => ({
+    key: row.id,
     label: row.vendorId ? (
       <EntityRefLink entity="vendor" id={row.vendorId} name={row.label} />
     ) : (
       <span className="text-muted-foreground">{row.label}</span>
     ),
     value: row.value,
-    display: columnMoney(row.value),
+    color: row.value < 0 ? "var(--positive)" : "var(--brand-domain-finance)",
+    detail:
+      analytics.summary.net !== 0
+        ? ((100 * row.value) / analytics.summary.net).toFixed(1) + "% of net"
+        : undefined,
   }));
-  if (unattributed > 0) {
+  if (Math.abs(unattributed) >= 0.005) {
     items.push({
-      id: "unattributed",
+      key: "unattributed",
       label: <span className="text-muted-foreground">No vendor recorded</span>,
       value: unattributed,
-      display: columnMoney(unattributed),
-      tone: "muted",
+      color: unattributed < 0 ? "var(--positive)" : "var(--muted-foreground)",
+      detail:
+        analytics.summary.net !== 0
+          ? ((100 * unattributed) / analytics.summary.net).toFixed(1) +
+            "% of net"
+          : undefined,
     });
   }
   return (
@@ -763,15 +768,16 @@ function VendorBreakdown({ analytics }: { analytics: ExpenseAnalyticsOut }) {
       >
         Where the money went
       </SectionHeading>
-      <StackedBreakdown
+      <ChartRows
         label={`Spend by vendor, ${money(analytics.summary.net)} net`}
-        items={items}
+        rows={items}
       />
     </section>
   );
 }
 
 function ReportMode({
+  finance,
   title,
   state,
   dateSpan,
@@ -784,6 +790,7 @@ function ReportMode({
   notes,
   onOpenPhotos,
 }: {
+  finance?: ReactNode;
   title: string;
   state: ReactNode;
   dateSpan: string | null;
@@ -798,7 +805,7 @@ function ReportMode({
 }) {
   const [pull, ...restDecisions] = notes.decisions;
   return (
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col gap-4">
       <header
         className={cn(
           "grid gap-6",
@@ -825,17 +832,20 @@ function ReportMode({
         <PhotoGridInline photos={photos} onMore={onOpenPhotos} />
       </header>
 
+      {finance}
       {budget && (
         <HairlineStrip>
-          <Figure
-            label="Recorded charges"
-            value={money(budget.actual)}
-            hint={
-              budget.credits > 0
-                ? `${money(-budget.credits)} in credits`
-                : undefined
-            }
-          />
+          {!finance && (
+            <Figure
+              label="Recorded charges"
+              value={money(budget.actual)}
+              hint={
+                budget.credits > 0
+                  ? `${money(-budget.credits)} in credits`
+                  : undefined
+              }
+            />
+          )}
           <Figure
             label="Estimate"
             value={budget.estimate == null ? "—" : money(budget.estimate)}
@@ -1080,38 +1090,6 @@ function CostTypeBars({ analytics }: { analytics: ExpenseAnalyticsOut }) {
   );
 }
 
-function MonthlySpend({ analytics }: { analytics: ExpenseAnalyticsOut }) {
-  const months = analytics.monthly;
-  if (months.length < 2) return null;
-  const first = months[0];
-  const last = months.at(-1);
-  const peak = months.reduce(
-    (best, row) => (row.net > best.net ? row : best),
-    months[0] ?? { month: "", net: 0 },
-  );
-  return (
-    <section className="flex flex-col gap-3" aria-label="Monthly spend">
-      <SectionHeading
-        aside={
-          <span className="font-mono text-xs text-muted-foreground tabular-nums">
-            Peak {money(peak.net)} · {formatPlainDate(`${peak.month}-01`)}
-          </span>
-        }
-      >
-        Monthly spend
-      </SectionHeading>
-      <SparkBars
-        values={months.map((row) => row.net)}
-        className="h-14 w-full gap-1"
-      />
-      <div className="flex justify-between font-mono text-2xs text-muted-foreground tabular-nums">
-        <span>{first ? formatPlainDate(`${first.month}-01`) : ""}</span>
-        <span>{last ? formatPlainDate(`${last.month}-01`) : ""}</span>
-      </div>
-    </section>
-  );
-}
-
 function ContributionTable({ data }: { data: ProjectContributionOut }) {
   const rows = contributionRows(data);
   const unattributed =
@@ -1249,7 +1227,7 @@ function FinancialsMode({
   const colorById = new Map(segments.map((s) => [s.id, s.color]));
 
   return (
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col gap-4">
       {budget && (
         <HairlineStrip>
           <Figure
@@ -1396,7 +1374,7 @@ function FinancialsMode({
       {analytics && (
         <div className="grid gap-8 md:grid-cols-2">
           <CostTypeBars analytics={analytics} />
-          <MonthlySpend analytics={analytics} />
+          <VendorBreakdown analytics={analytics} />
         </div>
       )}
       {contribution && <ContributionTable data={contribution} />}
@@ -1495,9 +1473,19 @@ export const ProjectSummary: EntitySummaryComponent<"project"> = ({
     /photo|image/i.test(`${link.id} ${link.label}`),
   );
   const loading = !hydrated || reports.isPending;
+  const residence = fieldValueOf(record.fields.kind) === "residence";
+  const finance =
+    analytics.data && analytics.data.summary.count > 0 ? (
+      <ProjectFinance
+        data={analytics.data}
+        id={record.id}
+        residence={residence}
+        linked={mode === "financials"}
+      />
+    ) : null;
 
   return (
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col gap-4">
       <div className="flex justify-end">
         <Segmented
           label="Summary view"
@@ -1517,6 +1505,7 @@ export const ProjectSummary: EntitySummaryComponent<"project"> = ({
         </div>
       ) : mode === "report" ? (
         <ReportMode
+          finance={residence ? finance : null}
           title={record.name}
           state={
             state ? (
@@ -1538,13 +1527,16 @@ export const ProjectSummary: EntitySummaryComponent<"project"> = ({
           onOpenPhotos={() => onOpenFullRecord(photoLink?.id)}
         />
       ) : (
-        <FinancialsMode
-          budget={budget}
-          budgetNotes={budgetNotes}
-          model={model}
-          analytics={analytics.data}
-          contribution={contribution.data}
-        />
+        <>
+          {finance}
+          <FinancialsMode
+            budget={budget}
+            budgetNotes={budgetNotes}
+            model={model}
+            analytics={analytics.data}
+            contribution={contribution.data}
+          />
+        </>
       )}
       <FullRecordBridgeFooter
         items={fullRecordLinks}

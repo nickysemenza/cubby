@@ -101,10 +101,10 @@ export function SpendingCategoryBreakdown({
         margin={{ top: 10, right: 40, bottom: 32, left: 180 }}
         color={(row) =>
           row.net < 0
-            ? "var(--chart-negative)"
+            ? "var(--positive)"
             : UNRESOLVED.has(row.key)
               ? "var(--chart-neutral)"
-              : "var(--chart-1)"
+              : "var(--brand-domain-finance)"
         }
         pattern={(row) => (UNRESOLVED.has(row.key) ? "hatch" : undefined)}
         formatAxisLabel={(row) =>

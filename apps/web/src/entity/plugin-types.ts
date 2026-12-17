@@ -118,6 +118,7 @@ type DetailExtensions<E extends Entity> = [E] extends [GenericDetailEntity]
         >
       >;
       readonly detailEditOverride?: DetailEditOverride<DetailRecordOf<E>>;
+      readonly recordOverview?: DetailSlot<E>;
       readonly detailSummary?: LazyEntitySummaryComponent<E>;
     }
   : {
@@ -125,6 +126,7 @@ type DetailExtensions<E extends Entity> = [E] extends [GenericDetailEntity]
       readonly sectionActions?: undefined;
       readonly collectionActions?: undefined;
       readonly detailEditOverride?: undefined;
+      readonly recordOverview?: undefined;
       readonly detailSummary?: undefined;
     };
 
@@ -192,6 +194,7 @@ export interface AnyEntityWebPlugin {
     >
   >;
   readonly detailEditOverride?: DetailEditOverride<never>;
+  readonly recordOverview?: DetailSlot<never>;
   readonly detailSummary?: LazyEntitySummaryComponent<never>;
   readonly controlRenderers?: Readonly<
     Partial<

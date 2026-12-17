@@ -528,7 +528,7 @@ export function SpendingWorkbench({
       onClose={evidence.close}
       actions={evidenceActions}
     >
-      <Stack gap="md">
+      <Stack gap="sm">
         <SpendingControlBar
           search={search}
           onSearchChange={onSearchChange}
@@ -599,7 +599,7 @@ export function SpendingWorkbench({
                   subtitle={`Click any bar to inspect underlying expenses${
                     compareLabel ? ` · vs ${compareLabel}` : ""
                   }`}
-                  height={360}
+                  height={300}
                   breakdownMode={breakdownMode}
                   onBreakdownModeChange={setBreakdownMode}
                   showNetLine

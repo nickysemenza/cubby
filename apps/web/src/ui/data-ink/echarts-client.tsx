@@ -68,6 +68,8 @@ export interface EChartProps {
   group?: string;
   /** Invoked when a chart mark (bar, slice, node, link, point) is clicked. */
   onClick?: (event: EChartClickEvent) => void;
+  /** Category under the pointer, including buckets without a visible mark. */
+  onBucketFocus?: (index: number) => void;
   /** Invoked when a dataZoom window changes. */
   onDataZoom?: (event: {
     start?: number;
@@ -86,10 +88,13 @@ export default function EChartClient({
   group,
   onClick,
   onDataZoom,
+  onBucketFocus,
   interactive,
 }: EChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const instanceRef = useRef<EChartsType | null>(null);
+  const focusRef = useRef(onBucketFocus);
+  focusRef.current = onBucketFocus;
   const onClickRef = useRef(onClick);
   const onDataZoomRef = useRef(onDataZoom);
   onClickRef.current = onClick;
@@ -118,6 +123,15 @@ export default function EChartClient({
       }
     };
 
+    chart.on("updateAxisPointer", (event: unknown) => {
+      if (!focusRef.current) return;
+      const { axesInfo } = event as {
+        axesInfo?: { axisDim: string; value: unknown }[];
+      };
+      const index = axesInfo?.find((axis) => axis.axisDim === "x")?.value;
+      if (typeof index === "number" && Number.isInteger(index))
+        focusRef.current(index);
+    });
     chart.on("click", handleClick);
     chart.on("datazoom", handleDataZoom);
 

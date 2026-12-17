@@ -13,6 +13,7 @@ import {
   type EChartClickEvent,
   type EChartsCoreOption,
 } from "~/ui/data-ink/echarts";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Picker } from "~/ui/forms/picker";
 import { DownloadIcon } from "~/ui/icons/download.gen";
 import { MoreIcon } from "~/ui/icons/more.gen";
@@ -650,9 +651,16 @@ export function PlotCanvas({
     />
   );
 
+  const moneySeries =
+    singleUnit && (primaryUnit === "usd" || primaryUnit === "currency_cents");
   return (
     <ChartCard
       title={title}
+      className={
+        moneySeries
+          ? "rounded-none border-x-0 px-0 py-2 shadow-none"
+          : undefined
+      }
       meta={subtitle}
       controls={controls}
       rows={summaryRows}
@@ -665,22 +673,173 @@ export function PlotCanvas({
       {showPivotTable ? (
         <PlotPivotTable data={data} series={plotted} styles={styles} />
       ) : (
-        <div
-          className="h-[260px] sm:h-(--plot-height)"
-          style={{ ["--plot-height" as string]: `${height}px` }}
+        <PeriodPlot
+          netTotal={netTotal}
+          compareTotal={compareTotal}
+          data={data}
+          plotted={plotted}
+          styles={styles}
+          canSelect={canSelect}
+          select={select}
+          inspectPeriod={
+            moneySeries && ["breakdown", "overlay"].includes(effectiveLayout)
+          }
         >
-          {mainOption ? (
-            <EChart
-              option={mainOption}
-              group={externalConnectGroup}
-              ariaLabel={title ?? "Chart"}
-              interactive={interactive}
-              onClick={interactive ? handleMainClick : undefined}
-            />
-          ) : null}
-        </div>
+          {(onFocus) => (
+            <div
+              className="h-[260px] min-w-0 sm:h-(--plot-height)"
+              style={{ ["--plot-height" as string]: `${height}px` }}
+            >
+              {mainOption ? (
+                <EChart
+                  option={mainOption}
+                  onBucketFocus={onFocus}
+                  group={externalConnectGroup}
+                  ariaLabel={title ?? "Chart"}
+                  interactive={interactive}
+                  onClick={interactive ? handleMainClick : undefined}
+                />
+              ) : null}
+            </div>
+          )}
+        </PeriodPlot>
       )}
     </ChartCard>
+  );
+}
+
+function PeriodPlot({
+  netTotal,
+  compareTotal,
+  data,
+  plotted,
+  styles,
+  canSelect,
+  select,
+  inspectPeriod,
+  children,
+}: {
+  data: PlotQueryOutput;
+  plotted: readonly PlotSeriesOut[];
+  styles: ReadonlyMap<string, PlotSeriesStyle>;
+  canSelect: (s: PlotSeriesOut) => boolean;
+  select: (s: PlotSeriesOut, i: number) => void;
+  inspectPeriod: boolean;
+  netTotal: (number | null)[] | null;
+  compareTotal: (number | null)[] | null;
+  children: (focus?: (index: number) => void) => ReactNode;
+}) {
+  const [focusKey, setFocusKey] = useState<string>();
+  const focused = data.buckets.findIndex((b) => b.key === focusKey);
+  const period = focused < 0 ? data.buckets.length - 1 : focused;
+  const bucket = data.buckets[period];
+  if (!inspectPeriod || !bucket) return children();
+  const compare = plotted.some((s) => s.compareValues != null);
+  const numeric = "text-right font-mono tabular-nums";
+  const unit = plotted[0]?.unit;
+  const total = netTotal?.[period];
+  const prior = compareTotal?.[period];
+  return (
+    <div className="@container/plot">
+      <div className="grid gap-2 @min-[780px]/plot:grid-cols-[minmax(0,1fr)_19rem]">
+        {children((i) => setFocusKey(data.buckets[i]?.key))}
+        <div className="min-w-0 border-border text-xs @min-[780px]/plot:border-l @min-[780px]/plot:pl-3">
+          <div className="flex items-center justify-between py-1">
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label="Previous period"
+              disabled={period === 0}
+              onClick={() => setFocusKey(data.buckets[period - 1]?.key)}
+            >
+              ‹
+            </Button>
+            <strong>
+              {bucket.label}
+              {bucket.isPartial ? " · Partial" : ""}
+            </strong>
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label="Next period"
+              disabled={period === data.buckets.length - 1}
+              onClick={() => setFocusKey(data.buckets[period + 1]?.key)}
+            >
+              ›
+            </Button>
+          </div>
+
+          {unit && total != null && (
+            <div className="flex flex-wrap items-baseline justify-between gap-1 border-y border-border py-1.5">
+              <span>
+                Net{" "}
+                <span className="font-mono text-sm tabular-nums">
+                  {formatPlotValue(total, unit)}
+                </span>
+              </span>
+              {prior != null && (
+                <span className="text-muted-foreground">
+                  {total > prior ? "+" : ""}
+                  {formatPlotValue(total - prior, unit)} vs{" "}
+                  {data.compare === "prior_year" ? "prior year" : "prior"}
+                </span>
+              )}
+            </div>
+          )}
+          <StaticTable
+            rows={plotted}
+            rowKey={(s) => s.id}
+            containerClassName="max-h-64 overflow-auto"
+            cellClassName="px-1 py-1 text-xs"
+            headClassName="px-1 text-xs"
+            columns={[
+              {
+                id: "series",
+                header: "Series",
+                cell: (s) => {
+                  const style = styles.get(s.id);
+                  const label = (
+                    <>
+                      <ChartSwatch
+                        color={style?.color ?? "var(--muted-foreground)"}
+                        pattern={style?.pattern ?? undefined}
+                      />{" "}
+                      {seriesDisplayLabel(s)}
+                    </>
+                  );
+                  return canSelect(s) && s.values[period] != null ? (
+                    <button
+                      className="text-left text-link hover:underline"
+                      type="button"
+                      onClick={() => select(s, period)}
+                    >
+                      {label}
+                    </button>
+                  ) : (
+                    label
+                  );
+                },
+              },
+              {
+                id: "amount",
+                header: "Amount",
+                headClassName: "text-right",
+                cellClassName: numeric,
+                cell: (s) => formatPlotValue(s.values[period], s.unit),
+              },
+              {
+                id: "prior",
+                header: data.compare === "prior_year" ? "Prior year" : "Prior",
+                hidden: !compare,
+                headClassName: "text-right",
+                cellClassName: numeric,
+                cell: (s) => formatPlotValue(s.compareValues?.[period], s.unit),
+              },
+            ]}
+          />
+        </div>
+      </div>
+    </div>
   );
 }
 

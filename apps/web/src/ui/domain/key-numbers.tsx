@@ -200,6 +200,7 @@ function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
       className={cn(
         "@container/cell",
         glance ? GLANCE_CELL_CLASS : CELL_CLASS,
+        item.money && !glance && "px-2 py-1.5",
         (item.onSelect || item.interactive) && "relative hover:bg-well",
         item.onSelect && "group/number cursor-pointer",
       )}
@@ -230,7 +231,9 @@ function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
             ? item.money
               ? "text-lg/6"
               : "text-base/5.5"
-            : "text-[clamp(1.125rem,10.5cqi,1.75rem)]/9",
+            : item.money
+              ? "text-[clamp(1rem,9.5cqi,1.375rem)]/7"
+              : "text-[clamp(1.125rem,10.5cqi,1.75rem)]/9",
           item.tone && TONE_TEXT[item.tone],
           item.active && "text-link",
         )}

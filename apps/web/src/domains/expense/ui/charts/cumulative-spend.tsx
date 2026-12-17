@@ -6,6 +6,8 @@ import { SpendTrend } from "~/ui/data-ink/kit";
 import { Visualization } from "~/ui/data-ink/visualization";
 import { TrendIcon } from "~/ui/icons/trend.gen";
 
+import { postingMonths } from "./posting-months";
+
 /**
  * Monthly cumulative net spend — the analytics-view lens over
  * `expense.analytics`'s `cumulative` aggregate (a running sum the server
@@ -16,11 +18,13 @@ export function CumulativeSpend({
 }: {
   cumulative: ExpenseCumulativePoint[];
 }) {
-  const points = useMemo(
-    () =>
-      cumulative.map((p) => ({ x: monthLabel(p.month), y: p.cumulativeNet })),
-    [cumulative],
-  );
+  const points = useMemo(() => {
+    let running = 0;
+    return postingMonths(cumulative).map(({ month, row }) => {
+      if (row) running = row.cumulativeNet;
+      return { x: monthLabel(month), y: running };
+    });
+  }, [cumulative]);
 
   if (points.length === 0) {
     return (
@@ -38,14 +42,23 @@ export function CumulativeSpend({
 
   return (
     <SpendTrend
-      data={[{ id: "Cumulative net", color: "var(--chart-1)", data: points }]}
+      data={[
+        {
+          id: "Cumulative net",
+          color: "var(--brand-domain-finance)",
+          data: points,
+        },
+      ]}
       yMin={minY < 0 ? minY * 1.1 : 0}
       yMax={Math.max(maxY * 1.1, 10)}
       rows={[...cumulative].reverse().map((p) => ({
         key: p.month,
         label: monthLabel(p.month),
         value: p.cumulativeNet,
-        color: p.cumulativeNet < 0 ? "var(--chart-negative)" : "var(--chart-1)",
+        color:
+          p.cumulativeNet < 0
+            ? "var(--positive)"
+            : "var(--brand-domain-finance)",
       }))}
       rowsLabel="Cumulative net spend by month"
       total={null}

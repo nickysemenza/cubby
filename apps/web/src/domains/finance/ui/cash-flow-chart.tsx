@@ -1,23 +1,19 @@
 import type { CashFlowProjectionOut } from "@cubby/schemas/cash-flow";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
-import type { EChartsCoreOption } from "echarts/core";
 import { type ReactNode, useMemo } from "react";
 
-import { monthLabel } from "~/domains/project/ui/project-formatting";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { RecordBucketLabel } from "~/entity/components/record-mark";
 import {
-  escapeTooltipHtml,
-  formatCurrencyAxisTick,
-  orchardAxisStyle,
-  orchardBaseOption,
   patternedItemStyle,
   type SunroomPattern,
-  tooltipSwatchHtml,
   useChartTokens,
 } from "~/lib/chart-theme";
 import { formatCurrency } from "~/lib/number-format";
 import { ChartCard } from "~/ui/data-ink/chart-card";
-import { EChart } from "~/ui/data-ink/echarts";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+
+import { MoneyTimeline } from "./money-timeline";
 
 /** A clicked segment's source: a baseline bucket's Ledger rows or a project. */
 export type CashFlowSegmentTarget =
@@ -46,7 +42,7 @@ const TOP_ENVELOPE_COLORS = [
 const OTHER_ENVELOPES_COLOR = "var(--chart-remainder)";
 const COMMITTED_COLOR = "var(--chart-6)";
 const COMMITTED_CREDIT_COLOR = "var(--chart-positive)";
-const SCENARIO_OUT_COLOR = "var(--chart-4)";
+const SCENARIO_OUT_COLOR = "var(--brand-domain-finance)";
 const SCENARIO_IN_COLOR = "var(--chart-positive)";
 export const CASH_FLOW_NET_COLOR = "var(--foreground-strong)";
 
@@ -58,26 +54,9 @@ interface PreparedCashFlow {
   /** Exact per-category baseline + per-project envelope rows for the Rows view. */
   detailRows: Array<{ segment: CashFlowPlotSegment; value: number }>;
   months: Array<{
-    fullLabel: string;
-    axisLabel: string;
     net: number;
     values: Record<string, number>;
   }>;
-}
-
-function compactMonthAxisLabel(
-  month: string,
-  index: number,
-  prevMonth?: string,
-): string {
-  const full = monthLabel(month); // e.g. "Dec 26" or "Dec 2026"
-  const mon = full.split(" ")[0] ?? full;
-  const yy = month.slice(2, 4);
-  const prevYear = prevMonth?.slice(0, 4);
-  if (index === 0 || month.slice(0, 4) !== prevYear) {
-    return `${mon} '${yy}`;
-  }
-  return mon;
 }
 
 /**
@@ -228,7 +207,7 @@ export function prepareCashFlowData(
   }
 
   // Monthly values keyed by chart segment key.
-  const months = data.months.map((month, idx) => {
+  const months = data.months.map((month) => {
     const values: Record<string, number> = {};
     let regularSum = 0;
     let irregularSum = 0;
@@ -263,12 +242,6 @@ export function prepareCashFlowData(
     }
 
     return {
-      fullLabel: monthLabel(month.month),
-      axisLabel: compactMonthAxisLabel(
-        month.month,
-        idx,
-        idx > 0 ? data.months[idx - 1]?.month : undefined,
-      ),
       net: month.net,
       values,
     };
@@ -397,8 +370,6 @@ export function CashFlowChart({
     const byKey = new Map(
       prepared.chartSegments.map((segment) => [segment.key, segment]),
     );
-    const axis = orchardAxisStyle(tokens);
-    const stride = Math.max(1, Math.ceil(prepared.months.length / 8));
     const netColor = tokens.resolveColor(CASH_FLOW_NET_COLOR);
 
     const series: unknown[] = prepared.chartSegments.map((segment) => {
@@ -412,6 +383,13 @@ export function CashFlowChart({
         barMaxWidth: 32,
         itemStyle: {
           ...style,
+          ...(segment.pattern === "dots"
+            ? {
+                color: tokens.resolveColor(
+                  "color-mix(in oklab, " + segment.color + " 28%, var(--card))",
+                ),
+              }
+            : {}),
           borderRadius: 1,
         },
         data: prepared.months.map((month) => month.values[segment.key] ?? 0),
@@ -440,75 +418,76 @@ export function CashFlowChart({
       });
     }
 
-    const option: EChartsCoreOption = {
-      ...orchardBaseOption(tokens),
-      grid: { top: 14, right: 16, bottom: 28, left: 60 },
-      tooltip: {
-        ...orchardBaseOption(tokens).tooltip,
-        trigger: "axis",
-        axisPointer: { type: "shadow" },
-        formatter: (params: unknown) => {
-          const items = Array.isArray(params) ? params : [params];
-          const first = items[0] as { dataIndex?: number } | undefined;
-          const month =
-            typeof first?.dataIndex === "number"
-              ? prepared.months[first.dataIndex]
-              : undefined;
-          if (!month) return "";
-          const lines = items
-            .map((raw) => {
-              const item = raw as {
-                seriesId?: string;
-                seriesName?: string;
-                value?: number;
-                color?: string;
-              };
-              const val = Number(item.value ?? 0);
-              if (item.seriesId !== "__net__" && val === 0) return "";
-              const seg = item.seriesId ? byKey.get(item.seriesId) : undefined;
-              const swatchColor = seg
-                ? tokens.resolveColor(seg.color)
-                : item.seriesId === "__net__"
-                  ? netColor
-                  : String(item.color ?? tokens.palette[0]);
-              return `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${tooltipSwatchHtml(swatchColor, seg?.pattern)}<span>${escapeTooltipHtml(String(item.seriesName ?? ""))}</span><strong style="margin-left:auto;padding-left:10px;font-family:${tokens.fontMono};font-weight:500;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatCurrency(val))}</strong></div>`;
-            })
-            .filter(Boolean);
-          return `<div style="margin-bottom:4px;font-weight:600;">${escapeTooltipHtml(month.fullLabel)}</div>${lines.join("")}`;
-        },
-      },
-      xAxis: {
-        type: "category",
-        data: prepared.months.map((month) => month.axisLabel),
-        ...axis,
-        splitLine: { show: false },
-        axisLabel: {
-          ...axis.axisLabel,
-          interval: (index: number) =>
-            index % stride === 0 || index === prepared.months.length - 1,
-        },
-      },
-      yAxis: {
-        type: "value",
-        ...axis,
-        splitNumber: 5,
-        axisLabel: {
-          ...axis.axisLabel,
-          formatter: (val: number) => formatCurrencyAxisTick(val),
-        },
-      },
-      series,
-    };
-
-    return { prepared, byKey, option };
-  }, [data, showNet, tokens]);
+    let running = 0;
+    const months = data.months.map((m, i) => {
+      running += Math.round(m.outflow * 100);
+      const values = prepared.months[i]?.values ?? {};
+      const commitments = data.commitments.filter((row) => {
+        const month = (row.scenarioDate ?? row.date).slice(0, 7);
+        return month === m.month || (i === 0 && month < m.month);
+      });
+      return {
+        month: m.month,
+        value: m.outflow,
+        running: running / 100,
+        details: [
+          ...prepared.chartSegments.flatMap((segment) => {
+            const amount = values[segment.key];
+            if (!amount) return [];
+            const target = segment.target;
+            return [
+              {
+                key: segment.key,
+                label: segment.label,
+                amount:
+                  segment.key === "scenarioInflow" ? m.scenarioInflow : amount,
+                color: segment.color,
+                pattern: segment.pattern,
+                open: target ? () => onOpen(target) : undefined,
+              },
+            ];
+          }),
+          ...(showNet
+            ? [
+                { label: "Current plan", amount: m.currentPlanOutflow },
+                {
+                  label: "Outflow change",
+                  amount: m.outflow - m.currentPlanOutflow,
+                },
+                { label: "Modeled net", amount: m.net },
+              ]
+            : []),
+        ],
+        evidence: commitments.length ? (
+          <Disclosure summary={<>Commitments ({commitments.length})</>}>
+            {commitments.map((row) => (
+              <div key={row.id} className="border-t border-border py-1">
+                <EntityRefLink entity="expense" id={row.id} name={row.name} />
+                <div className="flex flex-wrap justify-between gap-1 font-mono">
+                  <span>
+                    {row.date}
+                    {row.scenarioDate && " → " + row.scenarioDate}
+                  </span>
+                  {row.amount === null
+                    ? "Unpriced"
+                    : formatCurrency(row.amount)}
+                </div>
+              </div>
+            ))}
+          </Disclosure>
+        ) : null,
+      };
+    });
+    return { prepared, byKey, series, months };
+  }, [data, showNet, tokens, onOpen]);
 
   return (
     <ChartCard
+      className="rounded-none border-0 p-0 shadow-none"
       title={showNet ? "Monthly what-if cash flow" : "Monthly current plan"}
       meta={
         showNet
-          ? "Solid line shows modeled net · inflows and credits appear below $0"
+          ? "Solid line shows inflow minus outflow · inflows and credits plot below $0"
           : "Outflows appear above $0 · credits appear below $0"
       }
       legend={
@@ -536,21 +515,16 @@ export function CashFlowChart({
       rowsLabel="Cash flow segments"
       polarity="cashflow"
     >
-      <div className="h-[280px] sm:h-[340px]">
-        <EChart
-          option={view.option}
-          ariaLabel={
-            showNet ? "Monthly what-if cash flow" : "Monthly current plan"
-          }
-          interactive
-          onClick={(event) => {
-            const segment = event.seriesId
-              ? view.byKey.get(event.seriesId)
-              : undefined;
-            if (segment?.target) onOpen(segment.target);
-          }}
-        />
-      </div>
+      <MoneyTimeline
+        months={view.months}
+        projection={view.series}
+        onClick={(event) => {
+          const segment = event.seriesId
+            ? view.byKey.get(event.seriesId)
+            : undefined;
+          if (segment?.target) onOpen(segment.target);
+        }}
+      />
     </ChartCard>
   );
 }

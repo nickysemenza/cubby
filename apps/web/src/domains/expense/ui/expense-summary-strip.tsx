@@ -16,7 +16,7 @@ export function ExpenseSummaryStrip({
   className,
 }: {
   summary?: ExpenseSummary;
-  basis?: "ledger" | "allocation";
+  basis?: "ledger" | "allocation" | "project";
   loading?: boolean;
   className?: string;
 }) {
@@ -28,8 +28,14 @@ export function ExpenseSummaryStrip({
     [label("Recorded charges"), money(summary?.actual), true],
     [label("Committed"), money(summary?.committed), true],
     [label("Credits"), money(summary ? -summary.credits : undefined), true],
-    [label("Net with commitments"), money(summary?.net), true],
-    ["Count", summary?.count ?? "Unavailable", false],
+    [
+      basis === "project" ? "Project net" : label("Net with commitments"),
+      money(summary?.net),
+      true,
+    ],
+    ...(basis === "project"
+      ? []
+      : [["Count", summary?.count ?? "Unavailable", false] as const]),
   ] as const;
 
   return (

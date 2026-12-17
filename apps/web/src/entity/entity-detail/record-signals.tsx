@@ -30,6 +30,7 @@ import { entityGraph } from "~/integrations/tanstack-query/generated/domains/ent
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCount, formatCurrency } from "~/lib/number-format";
+import { ChartRows } from "~/ui/data-ink/chart-card";
 import { SparkBars } from "~/ui/data-ink/spark-bars";
 import { StateMark, StageGlyph, StateBadge } from "~/ui/domain/state-badge";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
@@ -403,7 +404,32 @@ function SpendFigure({
   if (months.length === 0) return null;
   if (part === "spark")
     return <SparkBars values={months.map((month) => month.cents)} />;
-  return `${formatCurrency(total / 100 / months.length)} a month`;
+  return (
+    <Popover>
+      <PopoverTrigger
+        className="text-link underline decoration-dotted underline-offset-2"
+        aria-label="Inspect monthly spending"
+      >
+        {formatCurrency(total / 100 / months.length)} a month
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        className="max-h-[min(30rem,var(--available-height))] w-[min(23rem,calc(100vw-1rem))] overflow-y-auto"
+      >
+        <ChartRows
+          label={slot.title}
+          total={total / 100}
+          rows={months.map(({ month, cents }) => ({
+            key: month,
+            label: month,
+            value: cents / 100,
+            color:
+              cents < 0 ? "var(--positive)" : "var(--brand-domain-finance)",
+          }))}
+        />
+      </PopoverContent>
+    </Popover>
+  );
 }
 
 interface GlanceStat {
