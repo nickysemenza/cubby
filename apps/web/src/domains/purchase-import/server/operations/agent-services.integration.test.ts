@@ -48,6 +48,7 @@ import {
   aiUsage,
   browserAgentCommand,
   browserOrderLocator,
+  browserProductEvidence,
   browserRepairProposal,
   entityExternalId,
   externalSource,
@@ -403,6 +404,66 @@ describe("non-agent host service authority", () => {
     const id = await start(first.shortcode);
     expect(await start(first.shortcode)).toBe(id);
     expect(await start(second.shortcode)).not.toBe(id);
+  });
+
+  it("checks an older product URL directly without granting another member's link", async () => {
+    const { owned, party } = await services();
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const db = getDb(ctx.db);
+    const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Other synthetic buyer",
+    });
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic seller",
+      website: "https://shop.example.com/",
+    });
+    const target = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic listing",
+    });
+    const generation = crypto.randomUUID();
+    await db
+      .update(run)
+      .set({
+        purpose: "purchase_repair",
+        dispatchEventId: generation,
+        input: {
+          kind: "purchase_repair",
+          targetKind: "product",
+          mode: "investigate",
+          productId: target.id,
+          productName: target.name,
+          productShortcode: target.shortcode,
+          vendorId: vendor.id,
+          initialUrl: null,
+          allowedOrigins: ["shop.example.com"],
+        },
+      })
+      .where(eq(run.id, owned.id));
+    const url = (index: number) => "https://shop.example.com/listings/" + index;
+    await db.insert(browserProductEvidence).values(
+      Array.from({ length: 17 }, (_, i) => ({
+        ledgerPartyId: i === 16 ? other.id : party.id,
+        productId: target.id,
+        vendorId: vendor.id,
+        url: url(i),
+        observedAt: new Date(1700000000000 + i * 1000),
+      })),
+    );
+    const read = (index: number) =>
+      enqueueBrowserCommand(ctx.db, owned.id, {
+        commandId: crypto.randomUUID(),
+        generation,
+        piTaskId: crypto.randomUUID(),
+        kind: "read",
+        url: url(index),
+      });
+    expect(await read(16)).toMatchObject({ status: "refused" });
+    expect(await read(0)).toMatchObject({ status: "queued" });
+    await db
+      .delete(browserProductEvidence)
+      .where(eq(browserProductEvidence.url, url(0)));
+    expect(await read(0)).toMatchObject({ status: "refused" });
   });
 
   it("drops account context when a repair target changes owners", async () => {

@@ -3,6 +3,52 @@ import { describe, expect, it } from "vite-plus/test";
 import { repairContextPage } from "./repair-context-page";
 
 describe("repair evidence continuation", () => {
+  it("pages product listings and identifiers without dropping or repeating evidence", async () => {
+    const listingUrls = Array.from(
+      { length: 600 },
+      (_, i) => "https://shop.example/item/" + i + "/" + "a".repeat(330),
+    );
+    const externalIds = listingUrls.map((url, i) => ({
+      url,
+      provider: "synthetic",
+      externalId: String(i),
+    }));
+    const input = {
+      targetKind: "product" as const,
+      mode: "investigate" as const,
+      purchase: null,
+      vendorAccount: null,
+      product: {
+        shortcode: "PRD-1234",
+        name: "Synthetic kettle",
+        notes: null,
+        brand: null,
+        hasImage: false,
+        listingUrls,
+        externalIds,
+      },
+      allowedOrigins: [],
+      initialUrl: null,
+      hasConnectedBrowser: false,
+    };
+    const urls: string[] = [];
+    const keys: { provider: string; externalId: string; url: string | null }[] =
+      [];
+    let page = await repairContextPage(input);
+    expect(page.nextEvidence).toBeDefined();
+    for (let i = 0; i < 10; i++) {
+      expect(
+        new TextEncoder().encode(JSON.stringify(page)).byteLength,
+      ).toBeLessThanOrEqual(192 * 1024);
+      urls.push(...page.product!.listingUrls);
+      keys.push(...page.product!.externalIds);
+      if (!page.nextEvidence) break;
+      page = await repairContextPage(input, page.nextEvidence);
+    }
+    expect(urls).toEqual(listingUrls);
+    expect(keys).toEqual(externalIds);
+  });
+
   it("keeps the account cursor and all evidence across byte-limited reads and rejects stale continuations", async () => {
     const emails = Array.from({ length: 1300 }, (_, i) => ({
       shortcode: "EML-" + i,
