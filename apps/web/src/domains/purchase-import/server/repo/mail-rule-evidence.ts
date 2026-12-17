@@ -43,6 +43,7 @@ import {
   trackingIdentityNumber,
   USPS_NUMBER,
 } from "~/domains/shipment/server/repo/carrier-recognition";
+import { TRACKING_LINK_LIFETIME_MS } from "~/domains/shipment/server/repo/tracking-portals";
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
@@ -466,8 +467,17 @@ export async function refreshStaleMailKeysPage(
           sql`${emailTable.mailKeysChecksum} IS DISTINCT FROM ${emailTable.checksum}`,
           and(
             eq(emailTable.classification, "related"),
-            sql`${emailTable.structuredSignals}->>'trackingIndexVersion' IS NULL`,
-            sql`(${emailTable.subject} ~* '(ship|deliver|track|package|parcel|your way|arriv)' OR ${emailTable.sender} ~* '@(order.homedepot|sendcutsend|mail.route)[.]com')`,
+            or(
+              sql`${emailTable.structuredSignals}->>'trackingIndexVersion' IS NULL`,
+              and(
+                gt(
+                  emailTable.receivedAt,
+                  new Date(Date.now() - TRACKING_LINK_LIFETIME_MS),
+                ),
+                sql`${emailTable.structuredSignals}->'trackingLinks'->0 IS NOT NULL`,
+                sql`${emailTable.structuredSignals}->>'trackingLinksChecked' IS DISTINCT FROM 'true'`,
+              ),
+            ),
           ),
         ),
         isNotNull(orderMail.contentObjectKey),

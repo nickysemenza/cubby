@@ -887,87 +887,96 @@ describe("Shipment retained evidence", () => {
     },
   );
 
-  it.each(["never keyed", "old index", "expired"])(
-    "recovers tracking during maintenance (%s)",
-    async (scenario) => {
-      const world = await memberImportWorld(ctx.db, ctx.actor);
-      const original = await retainedMailFixture(ctx.db, {
-        ledgerPartyId: world.party.id,
-        messageId: "synthetic-tracker",
-        receivedAt:
-          scenario === "expired" ? new Date("2020-01-01") : new Date(),
-        checksum: "d".repeat(64),
-        subject: "Order S1234567 shipped",
-        sender: "Store <support@sendcutsend.com>",
-        content: {
-          snippet: null,
-          bodyText: "Order S1234567 shipped",
-          bodyHtml: `<a href="http://url4400.sendcutsend.com/ls/click?upn=${"x".repeat(1550)}">VIEW MY ORDER</a>`,
-        },
-      });
-      if (scenario === "old index")
+  it.each([
+    "never keyed",
+    "old index",
+    "expired",
+    "ordinary read",
+    "generic subject",
+  ])("recovers tracking during maintenance (%s)", async (scenario) => {
+    const world = await memberImportWorld(ctx.db, ctx.actor);
+    const original = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: world.party.id,
+      messageId: "synthetic-tracker",
+      receivedAt: scenario === "expired" ? new Date("2020-01-01") : new Date(),
+      checksum: "d".repeat(64),
+      subject:
+        scenario === "generic subject" ? "Thanks" : "Order S1234567 shipped",
+      sender:
+        scenario === "generic subject"
+          ? "store@example.test"
+          : "Store <support@sendcutsend.com>",
+      content: {
+        snippet: null,
+        bodyText: "Order S1234567 shipped",
+        bodyHtml: `<a href="http://url4400.sendcutsend.com/ls/click?upn=${"x".repeat(1550)}">VIEW MY ORDER</a>`,
+      },
+    });
+    if (scenario === "ordinary read") await readEmailMailKeys(ctx.db, original);
+    if (scenario === "old index" || scenario === "generic subject")
+      await getDb(ctx.db)
+        .update(email)
+        .set({
+          trackingKeys: [],
+          orderKeys: [],
+          mailKeysChecksum: original.rawChecksum,
+        })
+        .where(eq(email.orderMailId, original.id));
+    const read = async () =>
+      (
         await getDb(ctx.db)
-          .update(email)
-          .set({
-            trackingKeys: [],
-            orderKeys: [],
-            mailKeysChecksum: original.rawChecksum,
-          })
-          .where(eq(email.orderMailId, original.id));
-      const read = async () =>
-        (
-          await getDb(ctx.db)
-            .select()
-            .from(email)
-            .where(eq(email.orderMailId, original.id))
-        )[0]!;
-      const calls: string[] = [];
-      const page = await refreshStaleMailKeysPage(ctx.db, null, (db, input) =>
-        registerDiscoveredTrackingLinks(db, input, {
-          egress: null,
-          fetcher: async (url) => {
-            calls.push(String(url));
-            return calls.length === 1
-              ? new Response(null, {
-                  status: 302,
-                  headers: {
-                    location:
-                      "https://app.sendcutsend.com/public#/tracker?code=syntheticSecret0000",
-                  },
-                })
-              : Response.json({
-                  data: {
-                    reference_number: "S1234567",
-                    shipments: [
-                      { service: "ups", tracking_number: "1Z999AA10123456789" },
-                    ],
-                  },
-                });
-          },
-        }),
-      );
-      expect(page.refreshed).toBe(1);
-      expect(calls).toHaveLength(scenario === "expired" ? 0 : 2);
-      expect(calls.every((url) => url.startsWith("https://"))).toBe(true);
-      expect(JSON.stringify((await read()).structuredSignals)).not.toContain(
-        "syntheticSecret",
-      );
-      const indexed = await read();
-      expect(indexed.trackingKeys).toEqual([]);
-      expect(indexed.structuredSignals?.resolvedTracking).toEqual(
-        scenario === "expired"
-          ? undefined
-          : [
-              {
-                order: "S1234567",
-                carrier: "UPS",
-                number: "1Z999AA10123456789",
-              },
-            ],
-      );
-      expect((await refreshStaleMailKeysPage(ctx.db, null)).refreshed).toBe(0);
-    },
-  );
+          .select()
+          .from(email)
+          .where(eq(email.orderMailId, original.id))
+      )[0]!;
+    const calls: string[] = [];
+    const page = await refreshStaleMailKeysPage(ctx.db, null, (db, input) =>
+      registerDiscoveredTrackingLinks(db, input, {
+        egress: null,
+        fetcher: async (url) => {
+          calls.push(String(url));
+          return calls.length === 1
+            ? new Response(null, {
+                status: 302,
+                headers: {
+                  location:
+                    "https://app.sendcutsend.com/public#/tracker?code=syntheticSecret0000",
+                },
+              })
+            : Response.json({
+                data: {
+                  reference_number: "S1234567",
+                  shipments: [
+                    { service: "ups", tracking_number: "1Z999AA10123456789" },
+                  ],
+                },
+              });
+        },
+      }),
+    );
+    expect(page.refreshed).toBe(1);
+    expect(calls).toHaveLength(
+      scenario === "expired" ? 0 : scenario === "generic subject" ? 1 : 2,
+    );
+    expect(calls.every((url) => url.startsWith("https://"))).toBe(true);
+    expect(JSON.stringify((await read()).structuredSignals)).not.toContain(
+      "syntheticSecret",
+    );
+    const indexed = await read();
+    expect(indexed.trackingKeys).toEqual([]);
+    expect(indexed.structuredSignals?.resolvedTracking).toEqual(
+      scenario === "expired" || scenario === "generic subject"
+        ? undefined
+        : [
+            {
+              order: "S1234567",
+              carrier: "UPS",
+              number: "1Z999AA10123456789",
+            },
+          ],
+    );
+    expect((await refreshStaleMailKeysPage(ctx.db, null)).refreshed).toBe(0);
+  });
 
   it.each([
     "carrier first",

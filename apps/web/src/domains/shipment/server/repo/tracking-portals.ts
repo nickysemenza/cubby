@@ -199,3 +199,5 @@ export function redactTrackingUrl(href: string): string {
       url.pathname.length > 24 ? `${url.pathname.slice(0, 16)}…` : url.pathname;
   return url.toString();
 }
+
+export const TRACKING_LINK_LIFETIME_MS = 14 * 24 * 60 * 60 * 1000;

@@ -27,7 +27,6 @@ import {
   readDiscoveredTrackingMessage,
   storeResolvedTracking,
   purchaseCode,
-  TRACKING_LINK_LIFETIME_MS,
   emailShipmentAnchor,
   getTrackingLink,
   listTrackingLinks,
@@ -41,7 +40,10 @@ import {
   trackingLinkOwnerUser,
   type TrackingLinkRow,
 } from "~/domains/shipment/server/repo/tracking-links";
-import { redactTrackingUrl } from "~/domains/shipment/server/repo/tracking-portals";
+import {
+  redactTrackingUrl,
+  TRACKING_LINK_LIFETIME_MS,
+} from "~/domains/shipment/server/repo/tracking-portals";
 import { merchantTracking } from "~/domains/shipment/server/service/merchant-tracking";
 import {
   resolveTrackingLink,
@@ -102,7 +104,7 @@ async function registerEmailTrackingLinks(
       proof,
     ]),
   );
-  const initialSize = proofs.size;
+
   for (const candidate of retainedTrackingLinks(mail).slice(
     0,
     MAX_EMAIL_LINKS,
@@ -149,7 +151,8 @@ async function registerEmailTrackingLinks(
       });
     }
   }
-  if (message.signals && proofs.size > initialSize && proofs.size <= 50) {
+  const links = await registerTrackingLinks(db, register);
+  if (message.signals && proofs.size <= 50) {
     await storeResolvedTracking(
       db,
       emailId,
@@ -158,7 +161,6 @@ async function registerEmailTrackingLinks(
       [...proofs.values()],
     );
   }
-  const links = await registerTrackingLinks(db, register);
   return { unwrapped, links };
 }
 
@@ -176,6 +178,7 @@ export async function registerDiscoveredTrackingLinks(
     const row = await readDiscoveredTrackingMessage(db, input);
     if (
       !row?.signals?.trackingLinks.length ||
+      row.signals.trackingLinksChecked ||
       !row.receivedAt ||
       Date.now() - row.receivedAt.getTime() > TRACKING_LINK_LIFETIME_MS
     )

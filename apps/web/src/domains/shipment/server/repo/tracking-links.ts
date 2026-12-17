@@ -28,7 +28,10 @@ import {
 } from "~/server/db/schema";
 import { sqlEnumList } from "~/server/db/sql-enum";
 
-import { redactTrackingUrl } from "./tracking-portals";
+import {
+  redactTrackingUrl,
+  TRACKING_LINK_LIFETIME_MS,
+} from "./tracking-portals";
 
 /**
  * Registered public tracking pages and their decaying re-poll schedule:
@@ -38,7 +41,7 @@ import { redactTrackingUrl } from "./tracking-portals";
  */
 
 const HOUR = 3_600_000;
-export const TRACKING_LINK_LIFETIME_MS = 14 * 24 * HOUR;
+
 const CADENCE_HOURS = [6, 12, 24] as const;
 /** Checks after which a link that keeps failing stops polling. */
 const MAX_FAILING_ATTEMPTS = 4;
@@ -544,7 +547,8 @@ export async function storeResolvedTracking(
     .set({
       structuredSignals: {
         ...signals,
-        resolvedTracking: proofs,
+        trackingLinksChecked: true,
+        ...(proofs.length ? { resolvedTracking: proofs } : {}),
       },
       updatedAt: sql`${email.updatedAt}`,
     })
