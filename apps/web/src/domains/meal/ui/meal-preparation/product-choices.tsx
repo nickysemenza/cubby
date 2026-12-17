@@ -1,29 +1,38 @@
 import type { ProductShortcode } from "@cubby/schemas/identifiers";
+import { hasKnownEstimate } from "@cubby/schemas/nutrition";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useRecipeCostingData } from "~/entity/hooks/use-recipe-costing-data";
 import { Picker } from "~/entity/picker/picker";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
+import { productEvidence } from "~/lib/label-nutrition";
+import { formatCurrency } from "~/lib/number-format";
+import { formatKcal } from "~/lib/nutrition-format";
+import type { RecipeCostingIngredient } from "~/lib/recipe-costing";
 import {
   applySubRecipeDecision,
   resolveRecipeDecisions,
 } from "~/lib/recipe-decisions";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { formatAmount } from "../meal-format";
+import { hasMissingAlternatives } from "../meal-measurement";
 import type { MealPreparation } from "./types";
 
 export function MealRecipeProductChoices({
   source,
+  decisions = source.decisions,
   disabled,
   onUpdate,
 }: {
   source: MealPreparation;
+  decisions?: RecipeDecisions;
   disabled: boolean;
   onUpdate: (decisions: RecipeDecisions) => void | Promise<void>;
 }) {
@@ -35,7 +44,7 @@ export function MealRecipeProductChoices({
     recipeMap,
     isLoading,
     isError: ingredientsFailed,
-  } = useRecipeCostingData(data ?? [], source.decisions);
+  } = useRecipeCostingData(data ?? [], decisions);
   if (isPending || isLoading || !ingMap) {
     return <Description as="output">Loading linked products…</Description>;
   }
@@ -44,11 +53,7 @@ export function MealRecipeProductChoices({
     return <Description>Could not load the recipe ingredients.</Description>;
   }
 
-  const { resolvedByPath } = resolveRecipeDecisions(
-    root,
-    recipeMap,
-    source.decisions,
-  );
+  const { resolvedByPath } = resolveRecipeDecisions(root, recipeMap, decisions);
   const sectionByLineId = new Map(
     [root, ...Object.values(recipeMap)].flatMap((graph) =>
       graph.sections.flatMap((section) =>
@@ -60,7 +65,7 @@ export function MealRecipeProductChoices({
     if (line.kind !== "ingredient" || line.excluded) return [];
     const ingredient = ingMap[line.targetId];
     const products = ingredient?.product ?? [];
-    const savedProduct = source.decisions?.[path]?.productId;
+    const savedProduct = decisions?.[path]?.productId;
     if (!savedProduct && products.length === 0) return [];
     const parentSeparator = path.lastIndexOf("/");
     const parent =
@@ -108,7 +113,7 @@ export function MealRecipeProductChoices({
     productId: ProductShortcode | undefined,
   ) => {
     const next = applySubRecipeDecision(
-      source.decisions ?? {},
+      decisions ?? {},
       [],
       path,
       { productId },
@@ -156,6 +161,7 @@ export function MealRecipeProductChoices({
                   .map((product) => ({
                     value: product.id,
                     label: product.name || "Unnamed product",
+                    detail: productDetail(product),
                   }))
                   .sort((a, b) => a.label.localeCompare(b.label))}
                 value={chosen?.id ?? null}
@@ -166,6 +172,16 @@ export function MealRecipeProductChoices({
                   if (id === null || product) setProduct(path, product?.id);
                 }}
               />
+            )}
+            {products.length > 0 && (
+              <Disclosure summary="Product nutrition details">
+                <ProductRange
+                  source={source}
+                  decisions={decisions}
+                  path={path}
+                  products={products}
+                />
+              </Disclosure>
             )}
             {unavailable && (
               <Row align="center" gap="xs" wrap>
@@ -186,6 +202,155 @@ export function MealRecipeProductChoices({
           </Stack>
         );
       })}
+    </Stack>
+  );
+}
+
+type LinkedProduct = RecipeCostingIngredient["product"][number];
+
+function productDetail(product: LinkedProduct) {
+  const label = product.labelNutrition;
+  const evidence = productEvidence(label, product.food);
+  const kcal = evidence.nutrients[1008];
+  const protein = evidence.nutrients[1003];
+  const carbs = evidence.nutrients[1005];
+  const fat = evidence.nutrients[1004];
+  const nutrients = [
+    kcal != null && formatKcal(kcal),
+    protein != null && `${formatAmount(protein, "g")} protein`,
+    carbs != null && `${formatAmount(carbs, "g")} carbs`,
+    fat != null && `${formatAmount(fat, "g")} fat`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const basis =
+    evidence.basis === "g"
+      ? "100 g"
+      : evidence.basis === "ml"
+        ? "100 mL"
+        : "reported basis";
+  return [
+    label
+      ? (label.source ?? "Nutrition label")
+      : product.food && `USDA · ${product.food.foodInfo.description}`,
+    nutrients ? `${nutrients} per ${basis}` : "Nutrition unavailable",
+    label && `Label serving ${formatAmount(label.servingGrams, "g")}`,
+    product.price != null && formatCurrency(product.price),
+    product.primaryGtin && `GTIN ${product.primaryGtin}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function ProductRange({
+  source,
+  decisions,
+  path,
+  products,
+}: {
+  source: MealPreparation;
+  decisions: RecipeDecisions | undefined;
+  path: string;
+  products: LinkedProduct[];
+}) {
+  const queries = useQueries({
+    queries: products.map((product) =>
+      recipe.explainCosting.queryOptions({
+        id: source.recipe.id,
+        decisions: applySubRecipeDecision(
+          decisions ?? {},
+          [],
+          path,
+          { productId: product.id },
+          "single",
+        ),
+      }),
+    ),
+  });
+  const scenarios = products.map((product, index) => {
+    const estimate = queries[index]?.data?.computed.totals.nutrition.kcal;
+    return {
+      product,
+      failed: queries[index]?.isError,
+      range:
+        estimate && hasKnownEstimate(estimate)
+          ? {
+              lower: estimate.lower * source.scale,
+              upper: (estimate.upper ?? estimate.lower) * source.scale,
+              complete:
+                estimate.status === "complete" &&
+                !hasMissingAlternatives(estimate),
+            }
+          : null,
+    };
+  });
+  const complete = scenarios.flatMap(({ product, range }) =>
+    range?.complete ? [{ product, ...range }] : [],
+  );
+  const lower = Math.min(...complete.map((range) => range.lower));
+  const upper = Math.max(...complete.map((range) => range.upper));
+  const extent = Math.max(upper - lower, 1);
+  const namesAt = (end: "lower" | "upper", value: number) =>
+    complete
+      .filter((range) => range[end] === value)
+      .map(({ product }) => product.name || "Unnamed product")
+      .join(", ");
+  return (
+    <Stack gap="sm">
+      <Description size="xs">
+        Whole-batch calories with each product selected for this ingredient.
+        Other choices stay as shown.
+      </Description>
+      {queries.some((query) => query.isPending) ? (
+        <Description as="output">Calculating product ranges…</Description>
+      ) : (
+        complete.length > 0 && (
+          <Description size="xs">
+            Lowest complete estimate · {formatKcal(lower)} ·{" "}
+            {namesAt("lower", lower)}
+            <br />
+            Highest complete estimate · {formatKcal(upper)} ·{" "}
+            {namesAt("upper", upper)}
+          </Description>
+        )
+      )}
+      <ul className="grid gap-2 text-xs">
+        {scenarios.map(({ product, range, failed }) => (
+          <li key={product.id} className="grid gap-1">
+            <EntityRefLink
+              entity="product"
+              id={product.id}
+              name={product.name || "Unnamed product"}
+            />
+            <Description size="xs">{productDetail(product)}</Description>
+            {failed && (
+              <Description size="xs">
+                Could not calculate this product’s batch estimate.
+              </Description>
+            )}
+            {range && (
+              <span>
+                {range.lower === range.upper
+                  ? formatKcal(range.lower)
+                  : `${formatKcal(range.lower)}–${formatKcal(range.upper)}`}
+                {!range.complete && " · Partial"}
+              </span>
+            )}
+            {range?.complete && (
+              <div aria-hidden="true" className="relative mx-1 h-2">
+                <div className="absolute top-1/2 w-full border-t" />
+                <div
+                  className="absolute top-1/2 h-1.5 min-w-1.5 -translate-y-1/2 rounded-full bg-current"
+                  style={{
+                    left: `${((range.lower - lower) / extent) * 100}%`,
+                    width: `${((range.upper - range.lower) / extent) * 100}%`,
+                  }}
+                />
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
     </Stack>
   );
 }

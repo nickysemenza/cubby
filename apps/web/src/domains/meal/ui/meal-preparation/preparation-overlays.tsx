@@ -57,6 +57,7 @@ export function MealPreparationOverlays({
       </Overlay>
       {selected ? (
         <PortionSheet
+          key={selected.mealRecipeId}
           source={selected}
           currentMealId={currentMealId}
           targetMeals={preparation.targetMeals}
@@ -68,23 +69,29 @@ export function MealPreparationOverlays({
           isSaving={preparation.isSaving}
           onSave={preparation.save}
           isUpdatingDecisions={preparation.isUpdatingDecisions}
+          decisionDraft={preparation.decisionReview?.decisions}
+          decisionPreview={
+            preparation.decisionReview?.mealRecipeId ===
+              selected.mealRecipeId && (
+              <PreparationDecisionImpact
+                request={preparation.decisionReview}
+                onDismiss={() => preparation.setDecisionReview(null)}
+                onSave={preparation.saveDecisions}
+              />
+            )
+          }
           onUpdateDecisions={(decisions) =>
             preparation.setDecisionReview({
               mealId: selected.sourceMeal.id,
               mealRecipeId: selected.mealRecipeId,
-              previous: selected.decisions,
+              previous: preparation.decisionReview
+                ? preparation.decisionReview.previous
+                : selected.decisions,
               decisions,
             })
           }
         />
       ) : null}
-      {preparation.decisionReview && (
-        <PreparationDecisionImpact
-          request={preparation.decisionReview}
-          onDismiss={() => preparation.setDecisionReview(null)}
-          onSave={preparation.saveDecisions}
-        />
-      )}
     </>
   );
 }

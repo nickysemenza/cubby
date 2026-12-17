@@ -8,7 +8,7 @@ import type {
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { useEntityMetadata } from "~/entity/metadata";
 import { buildRecordComboboxItem } from "~/entity/picker/combobox-builders";
@@ -19,6 +19,7 @@ import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
 import { formatCount } from "~/lib/number-format";
 import {
   proposeAdditionalSharedGrams,
+  recipeYieldGramRange,
   totalNetGramsForYieldDetails,
 } from "~/lib/preparation-yield";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
@@ -198,6 +199,8 @@ export function PortionSheet({
   onSave,
   isSaving = false,
   onUpdateDecisions,
+  decisionDraft,
+  decisionPreview,
   isUpdatingDecisions = false,
 }: {
   source: MealPreparation;
@@ -208,6 +211,8 @@ export function PortionSheet({
   onOpenChange: (open: boolean) => void;
   onSave: (request: PreparationSaveRequest) => void | Promise<void>;
   isSaving?: boolean;
+  decisionDraft?: RecipeDecisions;
+  decisionPreview?: ReactNode;
   onUpdateDecisions?: (decisions: RecipeDecisions) => void | Promise<void>;
   isUpdatingDecisions?: boolean;
 }) {
@@ -262,16 +267,24 @@ export function PortionSheet({
       ),
     [kitchenEquipmentQuery.data],
   );
-  const [rows, setRows] = useState<PortionDraft[]>(() =>
-    source.portions.length
-      ? source.portions.map((portion) => ({
+  const skipped = source.portions.filter(
+    ({ intakeState }) => intakeState === "skipped",
+  );
+  const [rows, setRows] = useState<PortionDraft[]>(() => {
+    const editable = source.portions.filter(
+      ({ intakeState }) => intakeState !== "skipped",
+    );
+    return editable.length
+      ? editable.map((portion) => ({
           id: portionKey(portion.targetMeal.id, portion.eater.id),
           targetMealId: portion.targetMeal.id,
           eaterId: portion.eater.id,
           amount: portion.amount,
         }))
-      : [newDraft()],
-  );
+      : source.portions.length
+        ? []
+        : [newDraft()];
+  });
 
   useEffect(() => {
     setRows((current) =>
@@ -303,17 +316,31 @@ export function PortionSheet({
   const expectedIsValid =
     expectedYield === "" ||
     (expectedNumber > 0 && Number.isInteger(expectedNumber));
+  const draftYieldBasis: MealPreparationYieldBasis =
+    yieldIsValid && yieldNumber > 0
+      ? { kind: "actual", lowerGrams: yieldNumber, upperGrams: null }
+      : expectedIsValid && expectedNumber > 0
+        ? { kind: "estimated", lowerGrams: expectedNumber, upperGrams: null }
+        : recipeYieldBasis(source);
   const sharedNumber = sharedGrams === "" ? 0 : Number(sharedGrams);
   const sharedIsValid =
     sharedGrams === "" || (Number.isInteger(sharedNumber) && sharedNumber >= 0);
   const hasInvalidPortion = rows.some((row) => !draftIsValid(row));
   const hasDuplicatePortion = hasDuplicateDraft(rows);
+  const overlapsSkipped = rows.some((row) =>
+    skipped.some(
+      (portion) =>
+        portion.targetMeal.id === row.targetMealId &&
+        portion.eater.id === row.eaterId,
+    ),
+  );
   const canSave =
     yieldIsValid &&
     expectedIsValid &&
     sharedIsValid &&
     !hasInvalidPortion &&
     !hasDuplicatePortion &&
+    !overlapsSkipped &&
     !isSaving;
 
   const sourceDate = useMemo(() => {
@@ -338,6 +365,7 @@ export function PortionSheet({
     const removed = source.portions
       .filter(
         (portion) =>
+          portion.intakeState !== "skipped" &&
           !currentKeys.has(portionKey(portion.targetMeal.id, portion.eater.id)),
       )
       .map(removeCommand);
@@ -427,10 +455,22 @@ export function PortionSheet({
           closed={closed}
           onClosedChange={setClosed}
           onUpdateDecisions={onUpdateDecisions}
+          decisionDraft={decisionDraft}
           isUpdatingDecisions={isUpdatingDecisions}
         />
+        {decisionPreview}
+        {skipped.length > 0 && (
+          <Description size="xs">
+            Skipped portions stay as recorded.{" "}
+            {overlapsSkipped &&
+              "Choose another person or meal for the new portion."}
+          </Description>
+        )}
         <PeopleFields
-          source={source}
+          source={{
+            ...source,
+            yieldBasis: draftYieldBasis,
+          }}
           currentMealId={currentMealId}
           rows={rows}
           eaters={eaters}
@@ -474,6 +514,7 @@ function YieldFields({
   closed,
   onClosedChange,
   onUpdateDecisions,
+  decisionDraft,
   isUpdatingDecisions = false,
 }: {
   source: MealPreparation;
@@ -500,14 +541,15 @@ function YieldFields({
   onSharedGramsChange: (value: string) => void;
   closed: boolean;
   onClosedChange: (value: boolean) => void;
+  decisionDraft?: RecipeDecisions;
   onUpdateDecisions?: (decisions: RecipeDecisions) => void | Promise<void>;
   isUpdatingDecisions?: boolean;
 }) {
   const [reweighOpen, setReweighOpen] = useState(false);
   const [reweighGross, setReweighGross] = useState("");
   const decisionSummary = useMemo(
-    () => summarizeRecipeDecisions(source.decisions),
-    [source.decisions],
+    () => summarizeRecipeDecisions(decisionDraft ?? source.decisions),
+    [decisionDraft, source.decisions],
   );
   const primaryContainer =
     containers[0] && Number(containers[0].tareGrams) > 0
@@ -538,10 +580,8 @@ function YieldFields({
   const proposedSharedAddition = useMemo(() => {
     if (reweighNet == null || reweighNet < 0) return null;
     const currentShared = sharedGrams === "" ? 0 : Number(sharedGrams) || 0;
-    const consumed =
-      source.sourceSummary?.consumedGrams ??
-      source.sourceSummary?.assignedGrams ??
-      0;
+    const consumed = source.sourceSummary?.consumedGrams;
+    if (consumed == null || !sharedIsValid) return null;
     return proposeAdditionalSharedGrams({
       producedGrams: producedGramsForReweigh,
       consumedGrams: consumed,
@@ -552,7 +592,7 @@ function YieldFields({
     producedGramsForReweigh,
     reweighNet,
     sharedGrams,
-    source.sourceSummary?.assignedGrams,
+    sharedIsValid,
     source.sourceSummary?.consumedGrams,
   ]);
 
@@ -1015,7 +1055,10 @@ function YieldFields({
                         disabled={isUpdatingDecisions}
                         onClick={() =>
                           void onUpdateDecisions(
-                            removeLineDecision(source.decisions, linePath),
+                            removeLineDecision(
+                              decisionDraft ?? source.decisions,
+                              linePath,
+                            ),
                           )
                         }
                         className="inline-flex items-center rounded-sm hover:text-foreground disabled:opacity-50"
@@ -1034,6 +1077,7 @@ function YieldFields({
         <Disclosure summary="Ingredient products">
           <MealRecipeProductChoices
             source={source}
+            decisions={decisionDraft ?? source.decisions}
             disabled={isUpdatingDecisions}
             onUpdate={onUpdateDecisions}
           />
@@ -1052,6 +1096,17 @@ function YieldFields({
       </Disclosure>
     </Stack>
   );
+}
+
+function recipeYieldBasis(source: MealPreparation): MealPreparationYieldBasis {
+  const range = recipeYieldGramRange(source.recipeYield);
+  return range
+    ? {
+        kind: "recipe",
+        lowerGrams: range.lower * source.scale,
+        upperGrams: range.upper == null ? null : range.upper * source.scale,
+      }
+    : { kind: "missing", lowerGrams: null, upperGrams: null };
 }
 
 function PeopleFields({

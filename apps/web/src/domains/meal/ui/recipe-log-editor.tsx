@@ -44,12 +44,16 @@ import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { Label } from "~/ui/primitives/label";
 import { LoadingLine } from "~/ui/primitives/loading-line";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { FoodAmountEditor, formatFoodAmount } from "./food-amount-editor";
 import { amountRange } from "./meal-measurement";
 import { ServingYieldWarnings } from "./meal-nutrition";
+import { PreparationDecisionImpact } from "./meal-preparation/decision-impact";
+import { MealRecipeProductChoices } from "./meal-preparation/product-choices";
+import type { PreparationDecisionReview } from "./meal-preparation/use-meal-preparation-controller";
 import { useInvalidateMeals } from "./use-meal-mutations";
 
 export function recentPreparationText(batch: DiaryRecentPreparation) {
@@ -174,11 +178,11 @@ export function RecipeLogEditor(props: RecipeLogEditorProps) {
         hasRemainingPortion(batch),
     ),
   );
-  const latest = matching[0];
   const cooks = discoverLatest
-    ? latest
-      ? [{ batch: latest, summary: discoveredPreparationSummary(latest) }]
-      : []
+    ? matching.map((batch) => ({
+        batch,
+        summary: discoveredPreparationSummary(batch),
+      }))
     : knownCooks.flatMap((summary) => {
         const batch = matching.find(
           (entry) =>
@@ -323,7 +327,7 @@ function RecipePortions({
   );
   const leftover = chosen?.summary;
   const batch = chosen?.batch;
-  const newBatch = preferNewBatch || cooks.length === 0;
+  const newBatch = preferNewBatch;
   const leftoverBecameUnavailable =
     !preferNewBatch && selectedCookId != null && !leftover;
   const [amounts, setAmounts] =
@@ -401,10 +405,11 @@ function RecipePortions({
     <Stack gap="sm">
       <h3 className="text-sm font-semibold">{name}</h3>
       <fieldset disabled={save.isPending} className="space-y-3">
-        {cooks.length > 0 && (
+        {(cooks.length > 0 || leftoverBecameUnavailable) && (
           <Stack gap="xs">
             <Row gap="xs" wrap>
               <Button
+                disabled={cooks.length === 0}
                 variant={newBatch ? "outline" : "default"}
                 aria-pressed={!newBatch}
                 onClick={() => setPreferNewBatch(false)}
@@ -424,40 +429,40 @@ function RecipePortions({
                 {recentPreparationText(leftover)}
               </Description>
             )}
-            {!newBatch && (cooks.length > 1 || !leftover) && (
-              <fieldset className="grid gap-1.5">
-                <legend className="mb-1 text-xs font-medium text-muted-foreground">
-                  Cooked batches
-                </legend>
-                {cooks.map(({ summary }, index) => {
-                  const selected = summary.mealRecipeId === selectedCookId;
-                  const sameDay = cooks.filter(
-                    (cook) => cook.summary.cookedOn === summary.cookedOn,
-                  );
-                  return (
-                    <Button
-                      key={summary.mealRecipeId}
-                      type="button"
-                      variant={selected ? "secondary" : "outline"}
-                      aria-pressed={selected}
-                      className="h-auto min-h-8 justify-start py-1.5 text-left whitespace-normal"
-                      onClick={() => setSelectedCookId(summary.mealRecipeId)}
-                    >
-                      {sameDay.length > 1 && `Batch ${index + 1} · `}
-                      {recentPreparationText(summary)}
-                    </Button>
-                  );
-                })}
-              </fieldset>
-            )}
+            {!newBatch &&
+              cooks.length > 0 &&
+              (cooks.length > 1 || !leftover) && (
+                <fieldset className="grid gap-1.5">
+                  <legend className="mb-1 text-xs font-medium text-muted-foreground">
+                    Cooked batches
+                  </legend>
+                  {cooks.map(({ summary }, index) => {
+                    const selected = summary.mealRecipeId === selectedCookId;
+                    const sameDay = cooks.filter(
+                      (cook) => cook.summary.cookedOn === summary.cookedOn,
+                    );
+                    return (
+                      <Button
+                        key={summary.mealRecipeId}
+                        type="button"
+                        variant={selected ? "secondary" : "outline"}
+                        aria-pressed={selected}
+                        className="h-auto min-h-8 justify-start py-1.5 text-left whitespace-normal"
+                        onClick={() => setSelectedCookId(summary.mealRecipeId)}
+                      >
+                        {sameDay.length > 1 && `Batch ${index + 1} · `}
+                        {recentPreparationText(summary)}
+                      </Button>
+                    );
+                  })}
+                </fieldset>
+              )}
           </Stack>
         )}
         {leftoverBecameUnavailable && (
           <Description size="xs" aria-live="polite">
-            That leftover batch is no longer available.{" "}
-            {cooks.length === 0
-              ? "Logging will start a new batch."
-              : "Choose another batch or start a new one."}
+            That leftover batch is no longer available. Choose another batch or
+            start a new one.
           </Description>
         )}
         {newBatch && (
@@ -473,6 +478,9 @@ function RecipePortions({
               }
             />
           </Stack>
+        )}
+        {!newBatch && batch && (
+          <LeftoverBatchChoices key={batch.mealRecipeId} batch={batch} />
         )}
         <ServingYieldWarnings warnings={warnings} />
         {eaters.map((eater, index) => {
@@ -552,5 +560,46 @@ function RecipePortions({
         </Row>
       </fieldset>
     </Stack>
+  );
+}
+
+function LeftoverBatchChoices({ batch }: { batch: MealRecipePreparationOut }) {
+  const [review, setReview] = useState<PreparationDecisionReview | null>(null);
+  const invalidate = useInvalidateMeals();
+  const update = useMutation(
+    meal.updateRecipe.mutationOptions({
+      onSuccess: () => {
+        setReview(null);
+        invalidate();
+      },
+    }),
+  );
+  return (
+    <>
+      <Disclosure summary="Ingredient products for this batch">
+        <MealRecipeProductChoices
+          source={batch}
+          decisions={review?.decisions ?? batch.decisions}
+          disabled={update.isPending}
+          onUpdate={(decisions) =>
+            setReview({
+              mealId: batch.sourceMeal.id,
+              mealRecipeId: batch.mealRecipeId,
+              previous: review ? review.previous : batch.decisions,
+              decisions,
+            })
+          }
+        />
+      </Disclosure>
+      {review && (
+        <PreparationDecisionImpact
+          request={review}
+          onDismiss={() => setReview(null)}
+          onSave={async ({ mealRecipeId, decisions }) => {
+            await update.mutateAsync({ id: mealRecipeId, decisions });
+          }}
+        />
+      )}
+    </>
   );
 }

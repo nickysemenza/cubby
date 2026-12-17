@@ -183,8 +183,15 @@ describe("Recipe logging", () => {
       );
       expect(screen.getByLabelText("Alex’s portion")).toHaveValue("150");
       expect(screen.getByLabelText("Sam’s portion")).toHaveValue("1");
-      if (mode === "newBatch")
+      if (mode === "newBatch") {
         fireEvent.click(screen.getByRole("button", { name: "New batch" }));
+        fireEvent.change(
+          screen.getByLabelText("Actual cooked yield (g, optional)"),
+          {
+            target: { value: "750" },
+          },
+        );
+      }
       expect(mutationFn).not.toHaveBeenCalled();
 
       const button = screen.getByRole("button", { name: "Log for both" });
@@ -194,7 +201,7 @@ describe("Recipe logging", () => {
       expect(mutationFn.mock.calls[0]?.[0]).toMatchObject({
         mode,
         ...(mode === "newBatch"
-          ? { recipeId }
+          ? { recipeId, actualYieldGrams: 750 }
           : { mealRecipeId: batch.mealRecipeId }),
         portions: [
           { ledgerPartyId: first, amount: { value: 150, unit: "g" } },
@@ -263,7 +270,7 @@ describe("Recipe logging", () => {
     expect(save).toBeEnabled();
   });
 
-  it("shows new-batch controls and notice when a live refresh closes the leftover", async () => {
+  it("requires explicit new-batch selection when the only leftover closes", async () => {
     const { client } = await setup();
     expect(screen.getByRole("button", { name: "Leftovers" })).toBeVisible();
     expect(
@@ -278,10 +285,13 @@ describe("Recipe logging", () => {
     );
 
     expect(
-      await screen.findByLabelText("Actual cooked yield (g, optional)"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/leftover batch is no longer available/i),
+      await screen.findByText(/leftover batch is no longer available/i),
     ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Log for both" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "New batch" }));
+    expect(
+      screen.getByLabelText("Actual cooked yield (g, optional)"),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Log for both" })).toBeEnabled();
   });
 });

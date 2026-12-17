@@ -509,16 +509,17 @@ export const saveMealRecipePreparationTx = async (
       confirmedAt?: Date | null;
     },
   ) => {
-    if (portion.intakeIntent === "planned") return false;
     const target = mealById.get(targetId)!;
-    return resolveMealIntake({
-      mealDate: target.date,
-      mealType: target.mealType,
-      intakeIntent: portion.intakeIntent,
-      confirmedAt: portion.confirmedAt,
-      asOf: clock.asOf,
-      today: clock.today,
-    }).countsAsActual;
+    return (
+      resolveMealIntake({
+        mealDate: target.date,
+        mealType: target.mealType,
+        intakeIntent: portion.intakeIntent,
+        confirmedAt: portion.confirmedAt,
+        asOf: clock.asOf,
+        today: clock.today,
+      }).state === "logged"
+    );
   };
   const writes = input.changes.map((change, index) => {
     if (change.action === "remove") return null;
@@ -530,6 +531,20 @@ export const saveMealRecipePreparationTx = async (
         "CONSTRAINT_VIOLATION",
         "This serving already exists. Open the meal to edit it.",
       );
+    if (onExisting === "serveMore" && prior?.intakeIntent === "skipped")
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "This portion was skipped. Open the meal to change its intake status.",
+      );
+    if (
+      onExisting === "serveMore" &&
+      prior?.intakeIntent === null &&
+      !recordedEaten(targetId, prior)
+    )
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "This serving has no recorded intake status. Open the meal to review it before adding another helping.",
+      );
     const intent = resolvePortionWriteIntent({
       explicitIntent: change.intakeIntent,
       legacyConfirmed: change.confirmed,
@@ -539,7 +554,7 @@ export const saveMealRecipePreparationTx = async (
       asOf: clock.asOf,
       today: clock.today,
     });
-    // Logging supersedes a plan, even an elapsed one, or a skipped serving.
+    // A newly logged amount supersedes an explicitly planned serving.
     if (
       onExisting !== "serveMore" ||
       !prior?.amount ||

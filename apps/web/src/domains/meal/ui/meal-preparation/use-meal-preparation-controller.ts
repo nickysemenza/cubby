@@ -202,6 +202,8 @@ export function useMealPreparationController({
     mealOperations.updateRecipe.mutationOptions({
       onSuccess: () => {
         setDecisionReview(null);
+        void preparationQuery.refetch();
+        void sourcePreparationQuery.refetch();
         invalidate();
       },
     }),
@@ -235,6 +237,7 @@ export function useMealPreparationController({
       setOpenMealRecipeId(selectedSourceChoice.mealRecipeId);
     },
     closePreparation: () => {
+      setDecisionReview(null);
       setOpenMealRecipeId(null);
       setSourceSelectionId(null);
     },
