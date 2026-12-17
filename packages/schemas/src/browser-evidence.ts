@@ -181,6 +181,11 @@ export function verifiedParcelStatus(
   // innerText separates table cells with tabs. Only accept the entire
   // delivery cell, never a clipped prediction within it.
   const text = result.excerpt.replace(/\t/gu, "\n");
+  // Older clients can include a whole progress indicator. A bare future
+  // step beside other milestones cannot establish delivery.
+  const otherStep =
+    /^(?:on the way|in transit|out for delivery|label created|shipped|not|not yet)[.!]?$/iu;
+  if (text.split("\n").some((part) => otherStep.test(part.trim()))) return null;
   const end = text.indexOf("\n", start);
   const line = text
     .slice(text.lastIndexOf("\n", start) + 1, end < 0 ? undefined : end)

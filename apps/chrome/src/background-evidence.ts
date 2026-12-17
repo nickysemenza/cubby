@@ -536,6 +536,34 @@ export async function readEvidenceDocument(
       "(?<![A-Z0-9])" + id.split("").join("[\\s-]*") + "(?![A-Z0-9])",
       "iu",
     );
+    // A progress widget prints future milestones as if they were facts.
+    // Only its one visible current step is a usable observation.
+    const progressSteps = (root: HTMLElement) => {
+      const skipped: Element[] = [];
+      const selector = 'ol,ul,[role="list"]';
+      const lists = [...root.querySelectorAll<HTMLElement>(selector)];
+      if (root.matches(selector)) lists.unshift(root);
+      for (const list of lists) {
+        const items = [
+          ...list.querySelectorAll<HTMLElement>(
+            ':scope > li,:scope > [role="listitem"]',
+          ),
+        ].filter(show);
+        const current = items.filter((item) =>
+          item.matches('[aria-current="step"],[aria-current="true"]'),
+        );
+        if (
+          !current.length &&
+          !items.some((item) =>
+            /^delivered[.!]?$/iu.test(item.innerText.trim()),
+          )
+        )
+          continue;
+        if (current.length !== 1 || items.length < 2) return null;
+        for (const item of items) if (item !== current[0]) skipped.push(item);
+      }
+      return skipped;
+    };
     // Some detail views put the identity in the title and repeat it in
     // a facts table. Keep the adjacent event section, not the entire page.
     const readSeparateHistory = (): DomRead | undefined => {
@@ -640,6 +668,9 @@ export async function readEvidenceDocument(
       if (!bound(before)) return missing("Check the tracking ID above history");
       if (!bound(after))
         return missing("Check the tracking number in shipment facts");
+      const skipped = progressSteps(events);
+      if (!skipped || skipped.length)
+        return missing("History includes a progress list");
       const excerpt =
         (flat ? history.innerText.trim() + "\n" : "") + events.innerText.trim();
       if (
@@ -684,6 +715,8 @@ export async function readEvidenceDocument(
           break;
         // Copy and subscription controls next to the identifier aren't
         // evidence. Look for the first enclosing result with body text.
+        const skipped = progressSteps(candidate);
+        if (!skipped) return { kind: "refused", reason: "unavailable" };
         const content = document.createTreeWalker(
           candidate,
           NodeFilter.SHOW_TEXT,
@@ -695,6 +728,17 @@ export async function readEvidenceDocument(
           const parent = part.parentElement;
           const value = part.textContent?.trim();
           if (!value || !parent || !show(parent)) continue;
+          if (skipped.some((item) => item.contains(parent))) continue;
+          const control = parent.closest<HTMLElement>(
+            'a,button,[role="button"]',
+          );
+          if (
+            control &&
+            /^(?:copy|share|back|add to|subscribe|remove|change delivery)\b/iu.test(
+              control.innerText.trim(),
+            )
+          )
+            continue;
           // Inline controls can touch the identifier in innerText. Preserve
           // text-node boundaries so a Copy button cannot change the number.
           // Keep inline fragments together so a clipped quote cannot turn
@@ -710,16 +754,6 @@ export async function readEvidenceDocument(
           if (lastBlock === line) visible[visible.length - 1] += " " + fragment;
           else visible.push(fragment);
           lastBlock = line;
-          const control = parent.closest<HTMLElement>(
-            'a,button,[role="button"]',
-          );
-          if (
-            control &&
-            /^(?:copy|share|back|add to|subscribe|remove)\b/iu.test(
-              control.innerText.trim(),
-            )
-          )
-            continue;
           body += " " + value;
         }
         if (
