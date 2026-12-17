@@ -1290,6 +1290,100 @@ describe("public mail tool", () => {
 
     const cursors = () => getDb(ctx.db).select().from(mailboxCursor);
 
+    it("a signed receipt settles an exact order wait without a prior agent link", async () => {
+      const party = await member();
+      const vendor = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic subscription seller",
+        website: "https://shop.example",
+        orderEmailSenders: ["orders@shop.example"],
+        orderEmailSenderPolicies: { "orders@shop.example": "confirmed" },
+      });
+      const source = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId,
+        messageId: "ambiguous-order-link",
+        checksum: "a".repeat(64),
+        bodyText: "Order SYN-LINK-41 confirmation.",
+      });
+      expect(
+        await readSenderAttributions(ctx.db, ["orders@shop.example"]),
+      ).toMatchObject([{ state: "verified", vendorId: vendor.shortcode }]);
+      await getDb(ctx.db)
+        .update(emailTable)
+        .set({
+          orderKeys: ["SYN-LINK-41"],
+          mailKeysChecksum: source.rawChecksum,
+        })
+        .where(eq(emailTable.id, source.emailId));
+      const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+        vendorId: vendor.id,
+        ledgerPartyId: party.id,
+      });
+      const ref = { mailboxId, messageId: source.messageId };
+      const agentActor = {
+        ...ctx.actor,
+        oauthClientId: "synthetic-agent",
+        agentId: "member-session:synthetic-agent",
+      };
+      const initial = await readMail(ctx.db, ref, ctx.actor);
+      if (!initial.state) throw new Error("Synthetic Email state missing");
+      await resolveMail(
+        ctx.db,
+        {
+          ...ref,
+          checksum: source.rawChecksum,
+          expected: initial.state,
+          disposition: {
+            kind: "unresolved",
+            category: "member_decision",
+            question: "purchase_link",
+            waitingOn: {
+              kind: "order",
+              orderId: "SYN-LINK-41",
+              vendorId: vendor.shortcode,
+            },
+            reason: "Only nearby statement entries are available.",
+          },
+          _runExecution: { operationId: "held:question" },
+        },
+        agentActor,
+      );
+      const target = await createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        vendorAccountId: account.id,
+        orderId: "SYN-LINK-41",
+      });
+      const held = await readMail(ctx.db, ref, ctx.actor);
+      const link = (quote: string) =>
+        resolveMail(
+          ctx.db,
+          {
+            ...ref,
+            checksum: source.rawChecksum,
+            expected: held.state!,
+            disposition: {
+              kind: "linked",
+              event: "confirmation",
+              purchaseIds: [target.shortcode],
+              purchaser: {
+                kind: "authenticated_account",
+                url: "https://shop.example/orders",
+                quote,
+              },
+            },
+            _runExecution: { operationId: "held:link" },
+          },
+          agentActor,
+        );
+      await expect(link("Order #SYN-LINK-410")).rejects.toThrow(
+        /same-original/,
+      );
+      await link("Order #SYN-LINK-41");
+      expect((await readMail(ctx.db, ref, ctx.actor)).purchaseIds).toEqual([
+        target.shortcode,
+      ]);
+    });
+
     it("requires a member's link or distinct choice until independent order evidence exists", async () => {
       const party = await member();
       const vendor = await insertWithShortcode(ctx.db, "vendor", {

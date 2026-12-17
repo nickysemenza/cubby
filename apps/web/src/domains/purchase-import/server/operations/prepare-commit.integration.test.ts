@@ -1055,6 +1055,77 @@ describe("caller-driven purchase import", () => {
       orderMailId: newsletter.id,
     });
   });
+  it("binds a signed-in vendor export to the buyer before any mail or payment arrives", async () => {
+    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: party.id,
+    });
+    const orderId = "SYN-EXPORT-47";
+    const receipt = (key: string, url: string, quotedId = orderId) =>
+      memberImport(ctx.db, ctx.actor, {
+        key,
+        orders: [
+          {
+            stableOrderId: key,
+            vendorId: vendor.shortcode,
+            source: {
+              kind: "vendor_export",
+              externalKey: "synthetic:signed-receipt",
+              checksum: "d".repeat(64),
+            },
+            purchaser: {
+              kind: "authenticated_account",
+              url,
+              quote: `Order #${quotedId}`,
+            },
+            extraction: {
+              status: "ready",
+              candidate: {
+                orderId,
+                orderedAt: "2026-09-20",
+                merchant: vendor.name,
+                currency: "USD",
+                printedGrandTotal: 12,
+                lines: [
+                  {
+                    title: "Synthetic labor",
+                    amount: 12,
+                    lineKind: "principal",
+                  },
+                ],
+                payments: [],
+              },
+            },
+          },
+        ],
+      });
+    await expect(
+      receipt("wrong-seller", "https://other.example/orders"),
+    ).rejects.toThrow(/evidence/i);
+    const url = "https://shop.example/orders";
+    await expect(receipt("wrong-order", url, orderId + "0")).rejects.toThrow(
+      /evidence/i,
+    );
+    const first = await receipt("signed-receipt", url);
+    const again = await receipt("signed-replay", url);
+    const saved = await getDb(ctx.db)
+      .select()
+      .from(purchase)
+      .where(eq(purchase.vendorId, vendor.id));
+    expect(saved).toMatchObject([
+      {
+        vendorAccountId: account.id,
+        purchaserOverrideId: null,
+        shortcode: first.committed.items[0]?.purchaseId,
+      },
+    ]);
+    expect(again.committed.items[0]).toMatchObject({
+      outcome: "replayed",
+      purchaseId: saved[0]?.shortcode,
+    });
+  });
+
   // Failure: two Emails in different threads carrying one order without an
   // order id, both prepared before either commits, book it twice.
   // Exact verification of an accepted source writes no binding, so it needs

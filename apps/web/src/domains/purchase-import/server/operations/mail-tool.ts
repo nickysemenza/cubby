@@ -1561,6 +1561,22 @@ async function assertPurchaseLinkWait(
       "MAIL_REQUEST_REFUSED",
       "A Purchase-link question must wait on this Email's exact order and Vendor.",
     );
+  return assertRetainedOrder(
+    db,
+    input.emailId,
+    input.checksum,
+    await resolveOrThrow(db, "vendor", waitingOn.vendorId),
+    waitingOn.orderId,
+  );
+}
+
+async function assertRetainedOrder(
+  db: Database,
+  emailId: EmailId,
+  checksum: string,
+  vendorId: VendorId,
+  orderId: string,
+) {
   const [source] = await getDb(db)
     .select({
       orderKeys: emailTable.orderKeys,
@@ -1571,9 +1587,9 @@ async function assertPurchaseLinkWait(
     })
     .from(emailTable)
     .leftJoin(orderMail, eq(orderMail.id, emailTable.orderMailId))
-    .where(eq(emailTable.id, input.emailId))
+    .where(eq(emailTable.id, emailId))
     .limit(1);
-  const vendorId = await resolveOrThrow(db, "vendor", waitingOn.vendorId);
+
   const senderAttribution =
     source?.sender && !source.vendorId
       ? (await readSenderAttributions(db, [source.sender]))[0]
@@ -1585,11 +1601,11 @@ async function assertPurchaseLinkWait(
       : null);
   if (
     !source ||
-    source.checksum !== input.checksum ||
-    source.orderKeysChecksum !== input.checksum ||
+    source.checksum !== checksum ||
+    source.orderKeysChecksum !== checksum ||
     source.orderKeys?.length !== 1 ||
     normalizeOrderKey(source.orderKeys[0] ?? "") !==
-      normalizeOrderKey(waitingOn.orderId) ||
+      normalizeOrderKey(orderId) ||
     retainedVendorId !== vendorId
   )
     throw createAppError(
@@ -2181,16 +2197,6 @@ export async function resolveMail(
         );
       const targets = await lockOrderLinkTargets(tdb, ids);
       await assertNoMemberDistinctForTargets(tdb, mail, ids);
-      await assertPurchaseLinkQuestion(tdb, {
-        mail,
-        purchaseIds: ids,
-        memberSessionReceipt: receiptMetadata.memberSessionReceipt,
-        history: await readPurchaseLinkResolutionHistory(
-          tdb,
-          mail,
-          disposition,
-        ),
-      });
       const controlled = actor.runId
         ? await controlledMailScopeForRun(tdb, actor.runId)
         : null;
@@ -2210,6 +2216,41 @@ export async function resolveMail(
             ?.judgment?.label ?? null,
         context: purchaserContext,
         session: actor.runId ? undefined : disposition.purchaser,
+      });
+      await assertPurchaseLinkQuestion(tdb, {
+        mail,
+        purchaseIds: ids,
+        memberSessionReceipt: receiptMetadata.memberSessionReceipt,
+        verifySignedOrder: async (vendorId, orderId) => {
+          const [target] = targets;
+          if (
+            !target ||
+            target.vendorId !== vendorId ||
+            target.vendorMember !== mail.ledgerPartyId ||
+            target.accountPartyId !== mail.ledgerPartyId
+          )
+            return false;
+          const proof = proofs.get(target.id);
+          if (
+            !proof ||
+            !("basis" in proof) ||
+            proof.basis !== "authenticated_account"
+          )
+            return false;
+          await assertRetainedOrder(
+            tdb,
+            mail.emailId,
+            mail.rawChecksum,
+            vendorId,
+            orderId,
+          );
+          return true;
+        },
+        history: await readPurchaseLinkResolutionHistory(
+          tdb,
+          mail,
+          disposition,
+        ),
       });
       const provenParty = (id: string) => {
         const proof = proofs.get(id);

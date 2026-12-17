@@ -2214,43 +2214,56 @@ async function commitInRun(
                     LIMIT 1`)
                 ).rows
               : [];
-            // Mail binds only the member its evidence proves bought the
-            // order; a Run-supplied account must be that member's.
-            const proof =
-              mail && !exactReplay
-                ? await readPurchaserProof(database, {
+            // A member can prove the buyer from the signed-in order page even
+            // when the receipt is the first source and no Email is linked yet.
+            const orderId = extraction.candidate.orderId;
+            const resolvePurchaserProof = () => {
+              const session =
+                reviewed?.authenticated && !actor.runId
+                  ? {
+                      partyId: scope.ledgerPartyId,
+                      url: reviewed.authenticated.url,
+                      quote: reviewed.authenticated.quote,
+                    }
+                  : null;
+              const signedReceipt =
+                session &&
+                source.kind === "vendor_export" &&
+                scope.purpose === "file_import";
+              return (mail && !exactReplay) || signedReceipt
+                ? readPurchaserProof(database, {
                     vendorId,
                     sourcePartyId: scope.ledgerPartyId,
-                    mail,
-                    htmlText: purchaserHtml.get(mail.id) ?? null,
+                    mail: mail ?? null,
+                    htmlText: mail
+                      ? (purchaserHtml.get(mail.id) ?? null)
+                      : null,
                     owner: ownerContext,
                     judgment: reviewed?.judgment ?? null,
-                    session:
-                      reviewed?.authenticated && !actor.runId
-                        ? {
-                            partyId: scope.ledgerPartyId,
-                            url: reviewed.authenticated.url,
-                            quote: reviewed.authenticated.quote,
-                          }
-                        : null,
-                    orderId: extraction.candidate.orderId,
+                    session,
+                    orderId,
                     allowStanding:
+                      !!mail &&
                       [...mailSources.values()].filter(
                         (source) => source?.id === mail.id,
                       ).length === 1,
-                    email: {
-                      emailId: mail.emailId,
-                      checksum: mail.rawChecksum,
-                    },
+                    email: mail
+                      ? {
+                          emailId: mail.emailId,
+                          checksum: mail.rawChecksum,
+                        }
+                      : null,
                   })
                 : source.kind === "shop_order" && scope.purpose === "shop_sync"
-                  ? await connectedOrderPurchaserProof(database, {
+                  ? connectedOrderPurchaserProof(database, {
                       member: scope.ledgerPartyId,
                       externalKey: source.externalKey,
                       checksum: source.checksum,
                       vendorId,
                     })
                   : null;
+            };
+            const proof = await resolvePurchaserProof();
             const binding = proof
               ? await assertPurchaserBinding(database, {
                   vendorId,
