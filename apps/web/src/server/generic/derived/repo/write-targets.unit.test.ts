@@ -28,7 +28,6 @@ describe("stored derived inputs", () => {
       "json",
       "targetWhere",
       "capture",
-      "selection",
     ] as const;
     expect(
       fields.filter((field) =>

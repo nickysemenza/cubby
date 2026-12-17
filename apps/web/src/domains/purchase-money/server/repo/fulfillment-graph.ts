@@ -1408,7 +1408,7 @@ export async function findPurchasesForEmailViaShipment(
 /**
  * Bounded catch-up pass that dirties `emailState` scopes for unsettled live
  * `Email`s whose tracking numbers or shipment captures match a live linked
- * `Shipment`, when their `EmailReadSnapshot` does not yet reflect `linked: true`.
+ * `Shipment`, when their projected `funnelLinked` flag is not yet true.
  */
 export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
   db: Database,
@@ -1422,9 +1422,9 @@ export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
     WITH candidate_emails AS (
       SELECT DISTINCT e.id
       FROM "Email" e
-      CROSS JOIN LATERAL jsonb_array_elements(e."trackingKeys") AS tk(entry)
+      JOIN "EmailTrackingRef" etr ON etr."emailId" = e.id
       JOIN "Shipment" s
-        ON s."trackingNumber" = NULLIF(BTRIM(tk.entry->>'number'), '')
+        ON upper(regexp_replace(coalesce(s."trackingNumber", ''), '[^A-Za-z0-9]', '', 'g')) = etr."normalizedNumber"
        AND ${notDeleted("s")}
        AND s."purchaseId" IS NOT NULL
       JOIN "Purchase" p ON p.id = s."purchaseId" AND ${notDeleted("p")}
@@ -1432,9 +1432,7 @@ export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
         ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
       WHERE ${notDeleted("e")}
         AND e.status = ${emailStatus.enum.unsettled}
-        AND jsonb_typeof(e."trackingKeys") = 'array'
-        AND jsonb_array_length(e."trackingKeys") > 0
-        AND NULLIF(BTRIM(tk.entry->>'number'), '') IS NOT NULL
+        AND NOT e."funnelLinked"
         ${afterFilter}
         AND ${purchaseOwnerMatchesPartySql({
           purchaserOverrideId: sql`p."purchaserOverrideId"`,
@@ -1456,6 +1454,7 @@ export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
         ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
       WHERE ${notDeleted("e")}
         AND e.status = ${emailStatus.enum.unsettled}
+        AND NOT e."funnelLinked"
         ${afterFilter}
         AND ${purchaseOwnerMatchesPartySql({
           purchaserOverrideId: sql`p."purchaserOverrideId"`,
@@ -1466,8 +1465,6 @@ export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
     )
     SELECT c.id::text AS id
     FROM candidate_emails c
-    LEFT JOIN "EmailReadSnapshot" snap ON snap."entityId" = c.id
-    WHERE COALESCE(snap."relationshipFacts"->>'linked', 'false') <> 'true'
     ORDER BY c.id ASC
     LIMIT ${limit}
   `);

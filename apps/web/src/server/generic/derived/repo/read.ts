@@ -19,7 +19,10 @@ import {
   storedDerived,
 } from "~/server/db/derived-declarations";
 import { storedSourceSql } from "~/server/db/derived-source-sql";
-import { sweepMarker } from "~/server/db/derived-write-schema";
+import {
+  sweepMarker,
+  tableDirtyCompute,
+} from "~/server/db/derived-write-schema";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
@@ -196,7 +199,7 @@ export function projectStoredValue(
 
 /**
  * Every captured table a stored declaration reads, directly or through the
- * values it depends on, and their pending sweeps: a `DerivedWrite` row under
+ * values it depends on, and their pending sweeps: a `DerivedDirtyTarget` row under
  * any of these names can change it.
  */
 function readTables(declaration: EntityStoredDerivedDeclaration): string[] {
@@ -238,27 +241,32 @@ export async function readPendingDerived(
     }))
     .filter((entry) => entry.tables.length);
   if (!reads.length) return [];
+  const marker = sweepMarker("");
+  const toCompute = (table: string) =>
+    table.startsWith(marker) ? table : tableDirtyCompute(table);
   const { rows } = await unwrapDb(db).execute<{
-    table: string;
+    compute: string;
     oldestAgeMs: string;
   }>(sql`
-    SELECT "table", floor(extract(epoch FROM now() - min("createdAt")) * 1000)::text AS "oldestAgeMs"
-    FROM "DerivedWrite" WHERE "table" = ANY(${textArrayParam([...new Set(reads.flatMap((entry) => entry.tables))])})
+    SELECT compute, floor(extract(epoch FROM now() - min("dirtyAt")) * 1000)::text AS "oldestAgeMs"
+    FROM "DerivedDirtyTarget"
+    WHERE compute = ANY(${textArrayParam([...new Set(reads.flatMap((entry) => entry.tables.map(toCompute)))])})
     GROUP BY 1`);
-  const age = new Map(rows.map((row) => [row.table, Number(row.oldestAgeMs)]));
-  const marker = sweepMarker("");
+  const age = new Map(
+    rows.map((row) => [row.compute, Number(row.oldestAgeMs)]),
+  );
   return reads.flatMap(({ key, tables }) => {
-    const waiting = tables.filter((table) => age.has(table));
+    const waiting = tables.map(toCompute).filter((compute) => age.has(compute));
     if (!waiting.length) return [];
     // A sweep recomputes every record of the kind; captured writes may reach
     // only some, and drain within seconds. The age is the sweep's when one is
     // pending, so the label and the wait describe the same request.
-    const sweeps = waiting.filter((table) => table.startsWith(marker));
+    const sweeps = waiting.filter((compute) => compute.startsWith(marker));
     const shown = sweeps.length ? sweeps : waiting;
     return [
       {
         key,
-        oldestAgeMs: Math.max(...shown.map((table) => age.get(table)!)),
+        oldestAgeMs: Math.max(...shown.map((compute) => age.get(compute)!)),
         sweep: sweeps.length > 0,
       },
     ];
@@ -292,19 +300,22 @@ export async function loadStoredDerived(
   // A value is stale while a captured write to a table it reads waits for the
   // drain. `computedAt` is when the value last changed, not when it was last
   // checked: publication skips writes that leave it unchanged.
+  const marker = sweepMarker("");
+  const toCompute = (table: string) =>
+    table.startsWith(marker) ? table : tableDirtyCompute(table);
   const result = await unwrapDb(db).execute(
     sql`
     WITH keys AS (
       SELECT declared.key, EXISTS (
-        SELECT 1 FROM "DerivedWrite" w WHERE w."table" = ANY(declared.tables)
+        SELECT 1 FROM "DerivedDirtyTarget" w WHERE w.compute = ANY(declared.computes)
       ) AS stale
       FROM (VALUES ${sql.join(
         declarations.map(
           (declaration) =>
-            sql`(${declaration.key}::text, ${textArrayParam(readTables(declaration))})`,
+            sql`(${declaration.key}::text, ${textArrayParam(readTables(declaration).map(toCompute))})`,
         ),
         sql`, `,
-      )}) AS declared(key, tables))
+      )}) AS declared(key, computes))
     SELECT i.id AS "entityId", k.key, v.value,
            ${options.includeEvidence ? sql`v."decidedBy"` : sql`v."decidedBy" - ${storedFieldDecision.keyof().enum.evidence}`} AS "decidedBy", v."computedAt",
            k.stale

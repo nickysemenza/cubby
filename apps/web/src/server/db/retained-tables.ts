@@ -1,11 +1,20 @@
 export {
   messageIntakeReceipt,
+  observabilitySnapshot,
   parcelSyncReceipt,
   shopSyncWindowReceipt,
   qualitySnapshotCohort,
 } from "./observability-schema";
-export { derivedDrain, derivedWrite } from "./derived-write-schema";
+export { derivedDirtyTarget, derivedDrain } from "./derived-write-schema";
 export { qualitySnapshot } from "./quality-snapshot-schema";
+export {
+  emailPurchaseLink,
+  emailTrackingRef,
+} from "./tables/email-projections";
+export {
+  expenseContribution,
+  expenseShare,
+} from "./tables/expense-projections";
 export {
   browserAgentCommand,
   browserCompanionGrant,
@@ -16,7 +25,11 @@ export {
   browserRunScreenshot,
   memberBrowserCompanionSettings,
 } from "./browser-companion-schema";
-export { answer, decision } from "./tables/field-provenance";
+export {
+  answer,
+  decision,
+  decisionCurrentState,
+} from "./tables/field-provenance";
 export { needsYouQuestion } from "./tables/needs-you";
 export { standingRule } from "./tables/standing-rules";
 import { type AiAnalysisRuntime } from "@cubby/schemas/ai";

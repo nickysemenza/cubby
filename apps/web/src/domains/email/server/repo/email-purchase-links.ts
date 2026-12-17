@@ -9,11 +9,7 @@ import {
   type EmailLinkState,
   type EmailPurchaseLink,
 } from "@cubby/schemas/email-fields";
-import {
-  emailPurchaseFact,
-  emailRelationshipResult,
-} from "@cubby/schemas/email-relationship-facts";
-import { entitySchema } from "@cubby/schemas/entity";
+import { emailPurchaseFact } from "@cubby/schemas/email-relationship-facts";
 import type {
   EmailId,
   LedgerPartyId,
@@ -38,7 +34,6 @@ import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/re
 import { matchingOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { type Database } from "~/server/db/database";
-import { declaredStoredSourceSql } from "~/server/db/derived-source-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   householdDaySqlText,
@@ -51,7 +46,6 @@ import {
   purchase,
   vendorAccount,
 } from "~/server/generated/entity-table-definitions.gen";
-import type { PageStoredMeta } from "~/server/generic/derived/repo/read-context";
 
 /**
  * The record an Emails section or filter is scoped to. A Vendor scope also
@@ -402,43 +396,26 @@ const scopedPurchasesSql = (
     ? sql`p.id = ANY(${uuidArrayParam(scope.purchaseIds)})`
     : sql`p."vendorId" = ${scope.vendorId}::uuid`;
 
-// The expression matches EmailReadSnapshot_facts_gin_idx. A scoped Purchase
-// probes the index with its id and kind in the same fact object.
-const snapshotFacts = sql`snapshot."relationshipFacts"->'facts'`;
-const computedRelationship = sql`snapshot.kind = ${entitySchema.enum.email} AND snapshot."relationshipFactsComputedAt" IS NOT NULL
-  AND snapshot."relationshipFactsDecision"#>>'{outcome,kind}' = 'value'
-  AND jsonb_typeof(${snapshotFacts}) = 'array'`;
-
-/** Membership sets are independent of the outer list row, including the current owner check. */
+/** Membership sets probe the relational `EmailPurchaseLink` index with live owner/deletion checks. */
 function matchingRelationshipEmails(
   scope: EmailPurchaseScope | null,
   kinds: readonly string[] = [],
 ): SQL {
   const liveOwner = sql`LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted(liveAccount)}
-    JOIN "Email" owner_mail ON owner_mail.id = matched."entityId"
+    JOIN "Email" owner_mail ON owner_mail.id = epl."emailId"
       AND ${purchaseOwnerMatchesPartySql({
         purchaserOverrideId: sql`p."purchaserOverrideId"`,
         accountPartyId: sql`account."ledgerPartyId"`,
         partyId: sql`owner_mail."ledgerPartyId"`,
       })}`;
+  const kindFilter = kinds.length
+    ? sql`AND epl.kind = ANY(${textArrayParam(kinds)})`
+    : sql``;
   if (scope) {
-    const purchaseFact = (kind?: string) => {
-      const value =
-        scope.kind === "purchase"
-          ? sql`${JSON.stringify([{ purchaseId: scope.purchaseId, kind }])}::jsonb`
-          : sql`jsonb_build_array(jsonb_build_object('purchaseId', p.id ${kind ? sql`, ${"kind"}::text, ${kind}::text` : sql``}))`;
-      return sql`(${snapshotFacts}) @> ${value}`;
-    };
-    const matches = kinds.length
-      ? sql.join(kinds.map(purchaseFact), sql` OR `)
-      : purchaseFact();
     return sql`"Email".id IN (
-      SELECT matched."entityId" FROM "Purchase" p
-      -- Keep each scoped Purchase as the index probe, even for a broad Vendor.
-      CROSS JOIN LATERAL (
-        SELECT snapshot."entityId" FROM "EmailReadSnapshot" snapshot
-        WHERE (${matches}) AND ${computedRelationship} OFFSET 0
-      ) matched
+      SELECT epl."emailId"
+      FROM "Purchase" p
+      JOIN "EmailPurchaseLink" epl ON epl."purchaseId" = p.id ${kindFilter}
       ${liveOwner}
       WHERE ${notDeleted(livePurchase)} AND ${
         scope.kind === "purchase"
@@ -447,24 +424,12 @@ function matchingRelationshipEmails(
       }
     )`;
   }
-  // Start with snapshots containing the requested evidence. Expand their facts
-  // once per set to exclude deleted Purchases and another owner's accounts.
   return sql`"Email".id IN (
-    SELECT matched."entityId" FROM (
-      SELECT snapshot."entityId", ${snapshotFacts} AS facts FROM "EmailReadSnapshot" snapshot
-      WHERE ${computedRelationship} AND (${sql.join(
-        kinds.map(
-          (kind) =>
-            sql`(${snapshotFacts}) @> ${JSON.stringify([{ kind }])}::jsonb`,
-        ),
-        sql` OR `,
-      )})
-    ) matched
-    CROSS JOIN LATERAL jsonb_to_recordset(CASE WHEN jsonb_typeof(matched.facts) = 'array'
-      THEN matched.facts ELSE '[]'::jsonb END) AS fact("purchaseId" uuid, kind text)
-    JOIN "Purchase" p ON p.id = fact."purchaseId" AND ${notDeleted(livePurchase)}
+    SELECT epl."emailId"
+    FROM "EmailPurchaseLink" epl
+    JOIN "Purchase" p ON p.id = epl."purchaseId" AND ${notDeleted(livePurchase)}
     ${liveOwner}
-    WHERE fact.kind = ANY(${textArrayParam(kinds)})
+    WHERE true ${kindFilter}
   )`;
 }
 
@@ -475,10 +440,8 @@ const senderProofSql = (
   WHERE original."vendorId" = ${vendorId}::uuid
 ) IS TRUE`;
 
-/** A missing computation is not a successful no-match result. */
-const emailRelationshipResultExistsSql = sql`"Email".id IN (
-  SELECT snapshot."entityId" FROM "EmailReadSnapshot" snapshot WHERE ${computedRelationship}
-)`;
+/** A missing reconciliation is not a successful no-match result. */
+const emailRelationshipResultExistsSql = sql`"Email"."projectionComputedAt" IS NOT NULL`;
 
 export const emailInScopeSql = (scope: EmailPurchaseScope): SQL => {
   const matches = matchingRelationshipEmails(scope);
@@ -505,29 +468,6 @@ export const emailInScopeSql = (scope: EmailPurchaseScope): SQL => {
         : sql`CASE WHEN "Email".id = ${scope.excludeEmailId}::uuid THEN false ELSE ${related} END`;
   }
 };
-
-/** Fixed typed facts, with current account-owner eligibility kept separate. */
-const cachedEmailPurchaseEvidenceSql = (
-  accountOwnerScope: "respect" | "ignore" = "respect",
-): SQL => sql`
-  SELECT fact."purchaseId", fact."eventId", fact."decisionId", fact.kind, fact.changed, fact."proposedBy"
-  FROM (${declaredStoredSourceSql("email", "relationshipFacts", sql`"Email".id`)}) v
-  CROSS JOIN LATERAL jsonb_to_recordset(CASE WHEN jsonb_typeof(v.value->'facts') = 'array'
-    THEN v.value->'facts' ELSE '[]'::jsonb END)
-    AS fact("purchaseId" uuid, "eventId" uuid, "decisionId" uuid, kind text, changed boolean, "proposedBy" text)
-  JOIN "Purchase" p ON p.id = fact."purchaseId" AND ${notDeleted(livePurchase)}
-  LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted(liveAccount)}
-  WHERE v."decidedBy"#>>'{outcome,kind}' = 'value'
-    AND ${
-      accountOwnerScope === "respect"
-        ? purchaseOwnerMatchesPartySql({
-            purchaserOverrideId: sql`p."purchaserOverrideId"`,
-            accountPartyId: sql`account."ledgerPartyId"`,
-            partyId: sql`"Email"."ledgerPartyId"`,
-          })
-        : sql`true`
-    }
-`;
 
 /**
  * The scope-relative link state of the correlated `"Email"`: its strongest
@@ -597,30 +537,37 @@ export async function readEmailPurchaseEvidence(
 ): Promise<EvidenceRow[]> {
   if (emailIds.length === 0) return [];
   const result = await unwrapDb(db).execute(
-    sql`
-    SELECT "Email"."id" AS "emailId", evidence."purchaseId",
-      p."shortcode" AS "purchaseShortcode", p."vendorId", evidence."eventId", evidence."decisionId", evidence."kind",
-      evidence."changed", evidence."proposedBy"
-    FROM "Email"
-    CROSS JOIN LATERAL (
-      ${
-        source === "live"
-          ? emailPurchaseEvidenceSql(accountOwnerScope)
-          : sql`
-        SELECT * FROM (${cachedEmailPurchaseEvidenceSql(accountOwnerScope)}) cached
-        UNION ALL
-        SELECT * FROM (${emailPurchaseEvidenceSql(accountOwnerScope)}) pending
-        WHERE NOT EXISTS (
-          SELECT 1 FROM "EmailReadSnapshot" snapshot
-          WHERE snapshot."entityId" = "Email".id AND ${computedRelationship}
-        )
+    source === "live"
+      ? sql`
+        SELECT "Email"."id" AS "emailId", evidence."purchaseId",
+          p."shortcode" AS "purchaseShortcode", p."vendorId", evidence."eventId", evidence."decisionId", evidence."kind",
+          evidence."changed", evidence."proposedBy"
+        FROM "Email"
+        CROSS JOIN LATERAL (${emailPurchaseEvidenceSql(accountOwnerScope)}) evidence
+        INNER JOIN "Purchase" p ON p."id" = evidence."purchaseId"
+        WHERE "Email"."id" = ANY(${uuidArrayParam(emailIds)})
+          ${scope ? sql`AND ${inScope(scope, sql`evidence."purchaseId"`)}` : sql``}
       `
-      }
-    ) evidence
-    INNER JOIN "Purchase" p ON p."id" = evidence."purchaseId"
-    WHERE "Email"."id" = ANY(${uuidArrayParam(emailIds)})
-      ${scope ? sql`AND ${inScope(scope, sql`evidence."purchaseId"`)}` : sql``}
-  `,
+      : sql`
+        SELECT epl."emailId", epl."purchaseId",
+          p."shortcode" AS "purchaseShortcode", p."vendorId", epl."eventId", epl."decisionId", epl."kind",
+          epl."changed", epl."source" AS "proposedBy"
+        FROM "EmailPurchaseLink" epl
+        INNER JOIN "Email" ON "Email"."id" = epl."emailId"
+        INNER JOIN "Purchase" p ON p."id" = epl."purchaseId" AND ${notDeleted(livePurchase)}
+        LEFT JOIN "VendorAccount" account ON account."id" = p."vendorAccountId" AND ${notDeleted(liveAccount)}
+        WHERE epl."emailId" = ANY(${uuidArrayParam(emailIds)})
+          AND ${
+            accountOwnerScope === "respect"
+              ? purchaseOwnerMatchesPartySql({
+                  purchaserOverrideId: sql`p."purchaserOverrideId"`,
+                  accountPartyId: sql`account."ledgerPartyId"`,
+                  partyId: sql`"Email"."ledgerPartyId"`,
+                })
+              : sql`true`
+          }
+          ${scope ? sql`AND ${inScope(scope, sql`epl."purchaseId"`)}` : sql``}
+      `,
     "objects",
   );
   return z.array(evidenceRow).parse(result);
@@ -762,28 +709,6 @@ const currentPurchase = z.object({
   ownerId: z.string().nullable(),
 });
 
-/** Current cheap eligibility gates do not rerun candidate discovery. */
-async function loadRelationshipPurchaseGates(
-  db: Database | DrizzleTransaction,
-  ids: readonly string[],
-) {
-  if (ids.length === 0)
-    return new Map<string, z.output<typeof currentPurchase>>();
-  const result = await unwrapDb(db).execute(
-    sql`
-    SELECT p.id, p."vendorId", coalesce(p."purchaserOverrideId", account."ledgerPartyId") AS "ownerId" FROM "Purchase" p
-    LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted(liveAccount)}
-    WHERE p.id = ANY(${uuidArrayParam(ids)}) AND ${notDeleted(livePurchase)}`,
-    "objects",
-  );
-  return new Map(
-    z
-      .array(currentPurchase)
-      .parse(result)
-      .map((row) => [row.id, row]),
-  );
-}
-
 export function foldScopedEmailPurchaseFacts({
   facts,
   emailId,
@@ -810,12 +735,15 @@ export function foldScopedEmailPurchaseFacts({
     : foldPurchaseLinks(rows).filter(keep);
 }
 
-/** Page hydration folds the same cached facts its SQL predicates use. */
+/** Page hydration folds the same relational `EmailPurchaseLink` rows its SQL predicates use. */
 export async function readCachedEmailPurchaseLinks(
   db: Database | DrizzleTransaction,
-  emails: readonly { id: string; ledgerPartyId: string }[],
+  emails: readonly {
+    id: EmailId;
+    ledgerPartyId: string;
+    projectionComputedAt: Date | null;
+  }[],
   scope: EmailPurchaseScope | null,
-  started: Promise<PageStoredMeta>,
 ): Promise<
   Map<
     string,
@@ -827,47 +755,39 @@ export async function readCachedEmailPurchaseLinks(
     }
   >
 > {
-  const stored = await started;
-  const results = emails.flatMap((email) => {
-    const read = stored.get(email.id)?.get("relationshipFacts");
-    if (!read)
-      throw new Error("Email stored input was not loaded: relationshipFacts");
-    const parsed = emailRelationshipResult.safeParse(read.value);
-    return read.resultExists && read.computedAt && parsed.success
-      ? [{ email, read, result: parsed.data, computedAt: read.computedAt }]
-      : [];
-  });
-  const purchases = await loadRelationshipPurchaseGates(db, [
-    ...new Set(
-      results.flatMap(({ result }) =>
-        result.facts.map((fact) => fact.purchaseId),
-      ),
-    ),
-  ]);
+  const computed = emails.filter((e) => e.projectionComputedAt !== null);
+  if (computed.length === 0) return new Map();
+  const rows = await readEmailPurchaseEvidence(
+    db,
+    computed.map((e) => e.id),
+    null,
+    "respect",
+    "stored",
+  );
+  const byEmail = new Map<string, EvidenceRow[]>();
+  for (const row of rows) {
+    const group = byEmail.get(row.emailId) ?? [];
+    group.push(row);
+    byEmail.set(row.emailId, group);
+  }
+  const keep = pairInScope(scope, rows);
   return new Map(
-    results.map(({ email, result, computedAt }) => {
-      const globalLinks = foldScopedEmailPurchaseFacts({
-        facts: result.facts,
-        emailId: email.id,
-        ownerId: email.ledgerPartyId,
-        purchases,
-        scope: null,
-      });
+    computed.map((email) => {
+      const group = byEmail.get(email.id) ?? [];
+      const globalLinks = foldPurchaseLinks(group);
+      const scopedLinks =
+        scope?.kind === "vendorAccount" && scope.ownerId !== email.ledgerPartyId
+          ? []
+          : scope
+            ? globalLinks.filter(keep)
+            : globalLinks;
       return [
         email.id,
         {
-          links: scope
-            ? foldScopedEmailPurchaseFacts({
-                facts: result.facts,
-                emailId: email.id,
-                ownerId: email.ledgerPartyId,
-                purchases,
-                scope,
-              })
-            : globalLinks,
+          links: scopedLinks,
           linked: globalLinks.some((link) => link.state === "linked"),
           accepted: globalLinks.some((link) => link.accepted),
-          computedAt,
+          computedAt: email.projectionComputedAt!.toISOString(),
         },
       ];
     }),

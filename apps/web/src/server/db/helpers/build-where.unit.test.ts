@@ -137,9 +137,11 @@ describe("purchaseScaffold.where", () => {
   });
 
   it("bounds the expense total of priced purchases only", async () => {
-    expect(await where({ expenseTotalMin: 100 })).toMatch(
-      /CASE WHEN .* > .* THEN .* END >= \$\d+/s,
+    const predicate = await where({ expenseTotalMin: 100 });
+    expect(predicate).toMatch(
+      /CASE WHEN prs\."expenseCount" > prs\."unpricedExpenseCount" THEN .* END/s,
     );
+    expect(predicate).toMatch(/CASE WHEN .* > .* THEN .* END.*>= \$\d+/s);
   });
 
   it.each([
@@ -151,7 +153,7 @@ describe("purchaseScaffold.where", () => {
     {
       name: "expenseStatus",
       filters: { expenseStatus: "empty" as const },
-      contains: "= 0 THEN $1::text",
+      contains: '"expenseCount" = 0 THEN',
     },
     {
       name: "documentPresenceFilter",

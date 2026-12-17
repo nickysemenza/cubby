@@ -12,7 +12,16 @@ export const EXPENSE_BENEFICIARY_INPUTS: DerivedStoredInput[] = [
   {
     table: "Expense",
     match: { id: "id" },
-    columns: ["cost", "future", "purchaseId", "deletedAt", "name"],
+    columns: [
+      "costMinor",
+      "future",
+      "purchaseId",
+      "projectId",
+      "productId",
+      "lineKind",
+      "deletedAt",
+      "name",
+    ],
   },
   { table: "ExpenseAttribution", match: { expenseId: "id" } },
   { table: "Purchase", match: { id: "purchaseId" } },

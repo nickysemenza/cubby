@@ -433,7 +433,8 @@ async function readWokenOrderTargets(
       SELECT o.result #> '{mailOutcome,judgment,waitingOn}' AS on_
       FROM "RunOperation" o
       WHERE o.kind = ${"target_outcome"} AND o.state = ${runStatus.enum.completed}
-        AND o.result #>> '{target,entityId}' = ${email.emailId}
+        AND o."hasMailOutcome" = true
+        AND o."targetEntityId" = ${email.emailId}::uuid
         AND o.result #>> '{mailOutcome,checksum}' = ${email.checksum}
       ORDER BY o."completedAt" DESC, o.id DESC LIMIT 1
     )

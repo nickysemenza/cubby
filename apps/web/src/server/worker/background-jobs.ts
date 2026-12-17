@@ -61,7 +61,7 @@ const derivedSnapshotJobSchema = z.strictObject({
 });
 
 /**
- * Refresh what pending captured writes reach (`DerivedWrite`). Carries no
+ * Refresh what pending captured writes reach (`DerivedDirtyTarget`). Carries no
  * payload: the writer's transaction already recorded the work.
  */
 const derivedDrainJobSchema = z.strictObject({

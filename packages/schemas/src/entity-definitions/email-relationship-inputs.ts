@@ -1,5 +1,11 @@
 import type { DerivedStoredInput } from "./definition/primitives";
 
+const EMAIL_VIA_PURCHASE = {
+  table: "EmailPurchaseLink",
+  from: "purchaseId",
+  to: "emailId",
+} as const;
+
 // Canonical families are a root and direct aliases; seeds keep root-owned orders.
 const sourceClaimPurchases = [
   {
@@ -15,9 +21,10 @@ const sourceClaimPurchases = [
     recursive: { maxDepth: 1 },
   },
   { table: "ImportSourceOrder", from: "sourceClaimId", to: "purchaseId" },
+  EMAIL_VIA_PURCHASE,
 ];
 
-/** Inputs of canonical candidate discovery, retained evidence and review precedence. */
+/** Inputs of canonical email-purchase projection, funnel flags, and review precedence. */
 export const EMAIL_RELATIONSHIP_INPUTS: DerivedStoredInput[] = [
   {
     table: "Email",
@@ -49,25 +56,38 @@ export const EMAIL_RELATIONSHIP_INPUTS: DerivedStoredInput[] = [
     columns: ["orderMailId", "providerAttachmentId", "checksum"],
   },
   {
+    table: "EmailCandidateObservation",
+    match: { emailId: "id" },
+    columns: ["preview"],
+  },
+  {
     table: "Decision",
     match: { value: "id" },
     json: { key: "emailId" },
     where: { channel: "assignment" },
   },
-  // Stable Purchase IDs reach current candidates and retained prior facts.
+  {
+    table: "SourceOrderObservation",
+    match: { emailId: "id" },
+    columns: ["emailId", "purchaseId", "ledgerPartyId", "vendorId"],
+  },
+  {
+    table: "SourceOrderObservation",
+    match: { purchaseId: "id" },
+    path: [EMAIL_VIA_PURCHASE],
+    columns: ["emailId", "purchaseId", "ledgerPartyId", "vendorId"],
+  },
   {
     table: "Purchase",
     match: { id: "id" },
     targetWhere: { deletedAt: null },
-    selection: {
-      key: "purchaseEvidence",
-      retained: { array: ["facts"], key: "purchaseId" },
-    },
+    path: [EMAIL_VIA_PURCHASE],
     columns: [
       "orderId",
       "vendorId",
       "vendorAccountId",
-      "statedTotal",
+      "purchaserOverrideId",
+      "statedTotalMinor",
       "date",
       "deletedAt",
     ],
@@ -76,61 +96,31 @@ export const EMAIL_RELATIONSHIP_INPUTS: DerivedStoredInput[] = [
     table: "VendorAccount",
     match: { id: "id" },
     targetWhere: { deletedAt: null },
-    selection: {
-      key: "purchaseEvidence",
-      path: [{ table: "Purchase", from: "vendorAccountId", to: "id" }],
-      retained: { array: ["facts"], key: "purchaseId" },
-    },
+    path: [
+      { table: "Purchase", from: "vendorAccountId", to: "id" },
+      EMAIL_VIA_PURCHASE,
+    ],
     columns: ["ledgerPartyId", "deletedAt"],
   },
   {
-    table: "ImportSourceClaim",
-    // Pending Claim-ID tickets retain their conservative expansion.
-    capture: false,
-    match: { id: "id" },
-    targetWhere: { deletedAt: null },
-    columns: ["canonicalClaimId", "ledgerPartyId", "kind", "externalKey"],
-  },
-  {
     table: "ImportSourceOrder",
-    // Existing tickets still contain SourceOrder IDs and expand conservatively.
-    capture: false,
-    match: { id: "id" },
-    targetWhere: { deletedAt: null },
-    columns: ["sourceClaimId", "purchaseId", "checksum"],
-  },
-  {
-    table: "ImportSourceOrder",
-    // Capture both Purchase references before reassignment, detach or deletion.
     match: { purchaseId: "id" },
     targetWhere: { deletedAt: null },
-    selection: {
-      key: "purchaseEvidence",
-      retained: { array: ["facts"], key: "purchaseId" },
-    },
+    path: [EMAIL_VIA_PURCHASE],
     columns: ["sourceClaimId", "purchaseId", "checksum"],
   },
   {
     table: "ImportSourceClaim",
     match: { id: "id" },
     targetWhere: { deletedAt: null },
-    selection: {
-      key: "purchaseEvidence",
-      path: sourceClaimPurchases,
-      retained: { array: ["facts"], key: "purchaseId" },
-    },
+    path: sourceClaimPurchases,
     columns: ["canonicalClaimId", "ledgerPartyId", "kind", "externalKey"],
   },
   {
     table: "ImportSourceClaim",
-    // Old and new parents keep both families reachable after a move or detach.
     match: { canonicalClaimId: "id" },
     targetWhere: { deletedAt: null },
-    selection: {
-      key: "purchaseEvidence",
-      path: sourceClaimPurchases,
-      retained: { array: ["facts"], key: "purchaseId" },
-    },
+    path: sourceClaimPurchases,
     columns: ["canonicalClaimId", "ledgerPartyId", "kind", "externalKey"],
   },
 ];

@@ -1,4 +1,3 @@
-import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import {
   financialTransactionKind,
   financialTransactionStatus,
@@ -8,7 +7,10 @@ import { retailerShortlistInput } from "@cubby/schemas/retailer-capture";
 import { shopOrderSource } from "@cubby/schemas/shop-fields";
 import { sql } from "drizzle-orm";
 
-import { purchaseEmailSourcesSql } from "~/domains/email/server/repo/email-sql";
+import {
+  computePurchaseReadSnapshotRowsSql,
+  dirtyPurchaseSnapshotIdsSql,
+} from "~/domains/purchase/server/repo/purchase-read-snapshot";
 import { readRetailerShortlist } from "~/domains/work/server/repo/retailer-shortlist";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -20,57 +22,42 @@ export function readConvergence(db: Database) {
   return reportRow(
     db,
     shape.purchaseConvergence,
-    sql`WITH live_purchases AS MATERIALIZED (
- SELECT p.id, p.shortcode, p.date, p."vendorId", p."vendorAccountId"
- FROM "Purchase" p WHERE ${notDeleted("p")}
- ),
- email_linked AS MATERIALIZED (
- SELECT DISTINCT source."purchaseId" AS id
- FROM (${purchaseEmailSourcesSql(sql`SELECT id FROM live_purchases`)}) source
- JOIN "Email" e ON e.id = source."emailId" AND ${notDeleted("e")}
- JOIN live_purchases p ON p.id = source."purchaseId"
- LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
- WHERE account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = e."ledgerPartyId"
- ),
- shop_linked AS MATERIALIZED (
- SELECT s."linkedPurchaseId" AS id,
-  bool_or(s.source <> ${shopOrderSource.enum.shipment}) AS "hasShop",
-  bool_or(s.source = ${shopOrderSource.enum.shopify}) AS "shopOriginIndependent"
- FROM "ShopOrder" s
- WHERE ${notDeleted("s")} AND s."linkedPurchaseId" IS NOT NULL
- GROUP BY s."linkedPurchaseId"
- ),
- bank_linked AS MATERIALIZED (
- SELECT DISTINCT a."purchaseId" AS id
- FROM "FinancialTransactionAllocation" a
- JOIN "FinancialTransaction" t ON t.id = a."transactionId" AND ${notDeleted("t")}
- WHERE ${notDeleted("a")} AND a."purchaseId" IS NOT NULL
- ),
- shipment_linked AS MATERIALIZED (
- SELECT DISTINCT s."purchaseId" AS id
- FROM "Shipment" s
- WHERE ${notDeleted("s")} AND s."purchaseId" IS NOT NULL
- ),
- freight_linked AS MATERIALIZED (
- SELECT DISTINCT e."purchaseId" AS id
- FROM "Expense" e
- WHERE ${notDeleted("e")} AND e."lineKind" = ${expenseLineKindSchema.enum.shipping}
- ),
- flags AS MATERIALIZED (
- SELECT p.shortcode, p.date, v.name AS "vendorName",
-  (el.id IS NOT NULL) AS "hasEmail",
-  coalesce(sl."hasShop", false) AS "hasShop",
-  coalesce(sl."shopOriginIndependent", false) AS "shopOriginIndependent",
-  (bl.id IS NOT NULL) AS "hasBank",
-  (shl.id IS NOT NULL) AS "hasShipment",
-  (fl.id IS NOT NULL) AS freight
- FROM live_purchases p
- LEFT JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
- LEFT JOIN email_linked el ON el.id = p.id
- LEFT JOIN shop_linked sl ON sl.id = p.id
- LEFT JOIN bank_linked bl ON bl.id = p.id
- LEFT JOIN shipment_linked shl ON shl.id = p.id
- LEFT JOIN freight_linked fl ON fl.id = p.id
+    sql`WITH dirty_ids AS MATERIALIZED (
+  ${dirtyPurchaseSnapshotIdsSql()}
+ ), snap_rows AS (
+  SELECT
+   prs."purchaseId",
+   prs."hasEmail",
+   prs."hasShop",
+   prs."shopOriginIndependent",
+   prs."hasBank",
+   prs."hasShipment",
+   prs."hasFreight" AS freight
+  FROM "PurchaseReadSnapshot" prs
+  WHERE prs."purchaseId" NOT IN (SELECT id FROM dirty_ids)
+  UNION ALL
+  SELECT
+   live."purchaseId",
+   live."hasEmail",
+   live."hasShop",
+   live."shopOriginIndependent",
+   live."hasBank",
+   live."hasShipment",
+   live."hasFreight" AS freight
+  FROM (${computePurchaseReadSnapshotRowsSql(sql`SELECT id FROM dirty_ids`)}) live
+  WHERE EXISTS (SELECT 1 FROM dirty_ids)
+ ), flags AS MATERIALIZED (
+  SELECT p.shortcode, p.date, v.name AS "vendorName",
+   coalesce(s."hasEmail", false) AS "hasEmail",
+   coalesce(s."hasShop", false) AS "hasShop",
+   coalesce(s."shopOriginIndependent", false) AS "shopOriginIndependent",
+   coalesce(s."hasBank", false) AS "hasBank",
+   coalesce(s."hasShipment", false) AS "hasShipment",
+   coalesce(s.freight, false) AS freight
+  FROM "Purchase" p
+  JOIN snap_rows s ON s."purchaseId" = p.id
+  LEFT JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
+  WHERE ${notDeleted("p")}
  ), scored AS (SELECT *, ("hasEmail" OR ("hasShop" AND NOT "shopOriginIndependent"))::int+"shopOriginIndependent"::int+"hasBank"::int AS sources,
  ("hasShipment" OR freight OR "shopOriginIndependent") AS "shippingExpected" FROM flags)
  SELECT count(*)::int AS total,count(*) FILTER(WHERE sources=3)::int AS "threeWayMatched",count(*) FILTER(WHERE sources=2)::int AS "twoWayMatched",

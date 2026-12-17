@@ -1,3 +1,4 @@
+import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -12,10 +13,6 @@ import {
 import { and, desc, eq, gte, inArray, isNotNull, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import {
-  emailPurchaseAssociationsSql,
-  purchaseEmailSourcesSql,
-} from "~/domains/email/server/repo/email-sql";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import { distinctSenderDomain, senderAddress } from "~/lib/vendor/domains";
@@ -313,7 +310,7 @@ const emailPillLabel = (subject: string | null, shortcode: string): string => {
   return trimmed ? trimmed : shortcode;
 };
 
-/** Batched Gmail Email pills per Purchase via canonical purchaseEmailSourcesSql. */
+/** Batched Gmail Email pills per Purchase via indexed `EmailPurchaseLink`. */
 export async function loadEmailsByPurchaseIds(
   db: Database | DrizzleTransaction,
   purchaseIds: readonly PurchaseId[],
@@ -328,20 +325,22 @@ export async function loadEmailsByPurchaseIds(
     shortcode: string;
     subject: string | null;
   }>(sql`
-    SELECT DISTINCT ON (source."purchaseId", e.id)
-      source."purchaseId",
+    SELECT DISTINCT ON (epl."purchaseId", e.id)
+      epl."purchaseId",
       e.shortcode,
       e.subject
-    FROM (${purchaseEmailSourcesSql(sql`SELECT unnest(${columnArrayParam(uniqueIds)}::uuid[]) AS id`)}) source
-    JOIN "Email" e ON e.id = source."emailId" AND ${notDeleted("e")}
-    JOIN "Purchase" p ON p.id = source."purchaseId" AND ${notDeleted("p")}
+    FROM "EmailPurchaseLink" epl
+    JOIN "Email" e ON e.id = epl."emailId" AND ${notDeleted("e")}
+    JOIN "Purchase" p ON p.id = epl."purchaseId" AND ${notDeleted("p")}
     LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
-    WHERE ${purchaseOwnerMatchesPartySql({
-      purchaserOverrideId: sql`p."purchaserOverrideId"`,
-      accountPartyId: sql`account."ledgerPartyId"`,
-      partyId: sql`e."ledgerPartyId"`,
-    })}
-    ORDER BY source."purchaseId", e.id, e."receivedAt" DESC
+    WHERE epl."purchaseId" = ANY(${columnArrayParam(uniqueIds)}::uuid[])
+      AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
+      AND ${purchaseOwnerMatchesPartySql({
+        purchaserOverrideId: sql`p."purchaserOverrideId"`,
+        accountPartyId: sql`account."ledgerPartyId"`,
+        partyId: sql`e."ledgerPartyId"`,
+      })}
+    ORDER BY epl."purchaseId", e.id, e."receivedAt" DESC
   `);
 
   for (const row of rows.rows) {
@@ -504,14 +503,11 @@ export async function loadEmailsByShopOrderIds(
               e."ledgerPartyId",
               e.shortcode,
               e.subject,
-              upper(regexp_replace(coalesce(tk->>'number', ''), '[^A-Za-z0-9]', '', 'g')) AS "trackingNumber"
-            FROM "Email" e
-            CROSS JOIN LATERAL jsonb_array_elements(e."trackingKeys") tk
-            WHERE ${notDeleted("e")}
+              tr."normalizedNumber" AS "trackingNumber"
+            FROM "EmailTrackingRef" tr
+            JOIN "Email" e ON e.id = tr."emailId" AND ${notDeleted("e")}
+            WHERE tr."normalizedNumber" = ANY(${textArrayParam(trackingList)})
               AND e."ledgerPartyId" = ANY(${columnArrayParam(partyList)})
-              AND e."trackingKeys" IS NOT NULL
-              AND jsonb_typeof(e."trackingKeys") = 'array'
-              AND upper(regexp_replace(coalesce(tk->>'number', ''), '[^A-Za-z0-9]', '', 'g')) = ANY(${textArrayParam(trackingList)})
           `)
         : Promise.resolve({ rows: [] }),
       contentWindows.length > 0
@@ -655,17 +651,25 @@ export async function loadShopOrdersByEmailIds(
         shortcode: string;
         displayName: string;
       }>(sql`
-        SELECT DISTINCT ON ("Email".id, so.id)
-          "Email".id AS "emailId",
+        SELECT DISTINCT ON (epl."emailId", so.id)
+          epl."emailId",
           so.shortcode,
           so."displayName"
-        FROM "Email"
-        CROSS JOIN LATERAL (${emailPurchaseAssociationsSql()}) assoc
-        JOIN "ShopOrder" so ON so."linkedPurchaseId" = assoc."purchaseId"
-          AND so."ledgerPartyId" = "Email"."ledgerPartyId"
+        FROM "EmailPurchaseLink" epl
+        JOIN "Email" e ON e.id = epl."emailId" AND ${notDeleted("e")}
+        JOIN "Purchase" p ON p.id = epl."purchaseId" AND ${notDeleted("p")}
+        LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+        JOIN "ShopOrder" so ON so."linkedPurchaseId" = epl."purchaseId"
+          AND so."ledgerPartyId" = e."ledgerPartyId"
           AND ${notDeleted("so")}
-        WHERE "Email".id = ANY(${columnArrayParam(emailIds)})
-        ORDER BY "Email".id, so.id, so."placedAt" DESC NULLS LAST
+        WHERE epl."emailId" = ANY(${columnArrayParam(emailIds)}::uuid[])
+          AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
+          AND ${purchaseOwnerMatchesPartySql({
+            purchaserOverrideId: sql`p."purchaserOverrideId"`,
+            accountPartyId: sql`account."ledgerPartyId"`,
+            partyId: sql`e."ledgerPartyId"`,
+          })}
+        ORDER BY epl."emailId", so.id, so."placedAt" DESC NULLS LAST
       `),
       q.execute<{
         emailId: string;
@@ -819,13 +823,10 @@ export async function findPurchaseForShopOrderViaEmails(
     trackingNums.length > 0
       ? q.execute<{ id: string; orderKeys: unknown }>(sql`
           SELECT DISTINCT e.id, e."orderKeys"
-          FROM "Email" e
-          CROSS JOIN LATERAL jsonb_array_elements(e."trackingKeys") tk
-          WHERE ${notDeleted("e")}
+          FROM "EmailTrackingRef" tr
+          JOIN "Email" e ON e.id = tr."emailId" AND ${notDeleted("e")}
+          WHERE tr."normalizedNumber" = ANY(${textArrayParam(trackingNums)})
             AND e."ledgerPartyId" = ${input.ledgerPartyId}::uuid
-            AND e."trackingKeys" IS NOT NULL
-            AND jsonb_typeof(e."trackingKeys") = 'array'
-            AND upper(regexp_replace(coalesce(tk->>'number', ''), '[^A-Za-z0-9]', '', 'g')) = ANY(${textArrayParam(trackingNums)})
         `)
       : Promise.resolve({ rows: [] }),
     input.placedAt
@@ -880,13 +881,20 @@ export async function findPurchaseForShopOrderViaEmails(
 
   const candidatePurchaseIds = new Set<PurchaseId>();
 
-  // 1. Follow canonical Email -> Purchase associations (accepted + linked)
+  // 1. Follow relational Email -> Purchase associations (accepted + linked)
   const assocRows = await q.execute<{ purchaseId: string }>(sql`
     SELECT DISTINCT p.id AS "purchaseId"
-    FROM "Email"
-    CROSS JOIN LATERAL (${emailPurchaseAssociationsSql()}) assoc
-    JOIN "Purchase" p ON p.id = assoc."purchaseId" AND ${notDeleted("p")}
-    WHERE "Email".id = ANY(${columnArrayParam([...matchedEmailIds])})
+    FROM "EmailPurchaseLink" epl
+    JOIN "Email" e ON e.id = epl."emailId" AND ${notDeleted("e")}
+    JOIN "Purchase" p ON p.id = epl."purchaseId" AND ${notDeleted("p")}
+    LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+    WHERE epl."emailId" = ANY(${columnArrayParam([...matchedEmailIds])}::uuid[])
+      AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
+      AND ${purchaseOwnerMatchesPartySql({
+        purchaserOverrideId: sql`p."purchaserOverrideId"`,
+        accountPartyId: sql`account."ledgerPartyId"`,
+        partyId: sql`e."ledgerPartyId"`,
+      })}
       ${input.vendorId ? sql`AND p."vendorId" = ${input.vendorId}::uuid` : sql``}
   `);
   for (const row of assocRows.rows) {

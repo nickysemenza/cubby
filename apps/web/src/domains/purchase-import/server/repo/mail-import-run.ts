@@ -2,6 +2,7 @@ import { systemActor } from "@cubby/schemas/context";
 import { emailEvidenceKind } from "@cubby/schemas/email-decision-review";
 import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
 import { MAIL_IMPORT_GAP_EXECUTOR } from "@cubby/schemas/email-fields";
+import { entitySchema } from "@cubby/schemas/entity";
 /**
  * Mail import admission: classified Emails become one Pi Run's targets. The
  * Run freezes each Email's checksum and owns it through `Email.runId`,
@@ -517,7 +518,7 @@ const outcomeFreeAttempt = (
   sql`(${run.endedAt} IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM "RunOperation" outcome
     WHERE outcome."runId" = ${run.id} AND outcome.kind = ${"target_outcome"}
-      AND outcome.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'entityId' = ${emailTable.id}::text)
+      AND outcome."targetEntityId" = ${emailTable.id})
   AND EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(${run.input}->'sources', '[]'::jsonb)) frozen
     WHERE frozen->>'orderMailId' = ${emailTable.orderMailId}::text
       AND frozen->>'checksum' ${sourceChanged ? sql`<>` : sql`=`} ${emailTable.checksum})
@@ -531,9 +532,8 @@ const unresolvedOutcome = (
   SELECT 1 FROM "RunOperation" outcome
   WHERE outcome."runId" = ${run.id}
     AND outcome.kind = 'target_outcome' AND outcome.state = ${sqlEnumConstant(runStatus, runStatus.enum.completed)}
-    AND left(outcome.result #>> '{target,entityId}', 64) = left(${emailTable.id}::text, 64)
-    AND outcome.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'entityKind' = ${"email"}
-    AND outcome.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'entityId' = ${emailTable.id}::text
+    AND outcome."targetEntityKind" = ${"email"}
+    AND outcome."targetEntityId" = ${emailTable.id}
     AND outcome.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'state' = ${"unresolved"}
     AND ${
       sourceChanged
@@ -546,7 +546,7 @@ const unresolvedOutcome = (
     }
     AND NOT EXISTS (SELECT 1 FROM "RunOperation" newer
       WHERE newer."runId" = outcome."runId" AND newer.kind = 'target_outcome'
-        AND newer.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'entityId' = ${emailTable.id}::text
+        AND newer."targetEntityId" = ${emailTable.id}
         AND newer."completedAt" > outcome."completedAt")
     AND ${newEvidenceAt ? sql`outcome."completedAt" < ${evidenceInstant(newEvidenceAt)}` : sql`true`}
 )`;
@@ -1570,37 +1570,29 @@ const capabilityRevision = () =>
 /** The holder Run's newest outcome for the Email, when it is an unresolved one at the current checksum. */
 export const newestUnresolvedOutcome = sql`SELECT o.result, o."completedAt" FROM "RunOperation" o
   WHERE o."runId" = ${run.id} AND o.kind = 'target_outcome' AND o.state = ${sqlEnumConstant(runStatus, runStatus.enum.completed)}
-    AND (o.result->'mailOutcome') IS NOT NULL
-    AND o.result #>> '{target,entityId}' = ${emailTable.id}::text
+    AND o."hasMailOutcome" = true
+    AND o."targetEntityId" = ${emailTable.id}
     AND o.result #>> '{mailOutcome,checksum}' = ${emailTable.checksum}
     AND o.result #>> '{mailOutcome,judgment,kind}' = ${"unresolved"}
     AND NOT EXISTS (SELECT 1 FROM "RunOperation" newer
       WHERE newer."runId" = o."runId" AND newer.kind = 'target_outcome'
-        AND newer.result #>> '{target,entityId}' = ${emailTable.id}::text
+        AND newer."targetEntityId" = ${emailTable.id}
         AND newer."completedAt" > o."completedAt")
   ORDER BY o."completedAt" DESC, o.id DESC LIMIT 1`;
 
-/**
- * The Email's newest outcome from any Run, when it is an Evidence wait at the
- * current checksum: a Mail import's, or a Member session's recorded on its
- * receipt Run, which never takes the Email's Run stamp.
- * Literal kind/state and the `left(..., 64)` target prefix let the anti-join
- * use `RunOperation_completed_target_idx` instead of scanning every completed
- * target outcome per Email.
- */
 const newestUnresolvedOf = (
   narrow: SQL,
 ) => sql`SELECT o."runId", o.result, o."completedAt" FROM "RunOperation" o
   WHERE o.kind = 'target_outcome' AND o.state = ${sqlEnumConstant(runStatus, runStatus.enum.completed)}
-    AND (o.result->'mailOutcome') IS NOT NULL
-    AND o.result #>> '{target,entityId}' = ${emailTable.id}::text
+    AND o."hasMailOutcome" = true
+    AND o."targetEntityId" = ${emailTable.id}
     AND o.result #>> '{mailOutcome,checksum}' = ${emailTable.checksum}
     AND o.result #>> '{mailOutcome,judgment,kind}' = ${"unresolved"}
     AND ${narrow}
     AND NOT EXISTS (SELECT 1 FROM "RunOperation" newer
       WHERE newer.kind = 'target_outcome' AND newer.state = ${sqlEnumConstant(runStatus, runStatus.enum.completed)}
-        AND left(newer.result #>> '{target,entityId}', 64) = left(${emailTable.id}::text, 64)
-        AND newer.result #>> '{target,entityId}' = ${emailTable.id}::text
+        AND newer."targetEntityKind" = ${sqlEnumConstant(entitySchema, entitySchema.enum.email)}
+        AND newer."targetEntityId" = ${emailTable.id}
         AND newer."completedAt" > o."completedAt")
   ORDER BY o."completedAt" DESC, o.id DESC LIMIT 1`;
 const newestWaitOutcome = newestUnresolvedOf(
@@ -1730,8 +1722,8 @@ const waitedSourceSettledSql = sql`SELECT at, evidence FROM (
   SELECT awaited."completedAt", 'email-outcome:' || awaited.id::text FROM "RunOperation" awaited
   WHERE ${waitingOn("kind")} = ${"email"}
     AND awaited.kind = ${"target_outcome"} AND awaited.state = ${runStatus.enum.completed}
-    AND (awaited.result->'mailOutcome') IS NOT NULL
-    AND awaited.result #>> '{target,entityId}' = ${waitingOn("emailId")}
+    AND awaited."hasMailOutcome" = true
+    AND awaited."targetEntityId" = NULLIF(${waitingOn("emailId")}, '')::uuid
     AND awaited.result #>> '{mailOutcome,judgment,kind}' IN (${"imported"}, ${"linked"})
   UNION ALL
   SELECT greatest(t."createdAt", observation."createdAt"), 'transaction:' || t.id::text || ':' || coalesce(o."currentObservationId"::text, '')
@@ -2947,7 +2939,7 @@ export async function importPendingEmails(
               outcomeAt:
                 sql<Date | null>`greatest(coalesce((SELECT max(prior."completedAt") FROM "RunOperation" prior
               WHERE prior."runId" = ${run.id} AND prior.kind = ${"target_outcome"} AND prior.state = ${runStatus.enum.completed}
-              AND prior.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'entityId' = ${emailTable.id}::text
+              AND prior."targetEntityId" = ${emailTable.id}
               AND prior.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'state' = ${"unresolved"}), ${run.endedAt}), CASE WHEN ${memberStoppedHolder} THEN ${run.endedAt} END)`.mapWith(
                   runOperation.completedAt,
                 ),

@@ -32,6 +32,9 @@ async function readLocalCounts(db: Database) {
     DASHBOARD_COUNTS_SNAPSHOT_KEY,
     dashboardLocalCounts,
     () => getEntityCounts(db),
+    false,
+    false,
+    db,
   );
   return data ?? getEntityCounts(db);
 }

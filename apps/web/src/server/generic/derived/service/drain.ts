@@ -24,8 +24,8 @@ import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("derived-drain");
 
-/** Captured statements one drain refreshes together. */
-const DRAIN_ROWS = 200;
+/** Coalesced dirty targets one drain refreshes together (must exceed `REFRESH_TARGET_LIMIT` so broad writes escalate to sweeps). */
+const DRAIN_ROWS = 1000;
 /** How long a drain that dies holding the lease blocks the next one. */
 const DRAIN_LEASE_MS = 5 * 60_000;
 
@@ -81,7 +81,7 @@ export async function drainDerivedWrites(
   try {
     const rows = await readCapturedWrites(db, DRAIN_ROWS);
     if (rows.length)
-      oldest = Math.min(...rows.map((row) => row.createdAt.getTime()));
+      oldest = Math.min(...rows.map((row) => row.dirtyAt.getTime()));
     const { writes, broadTables } = mergeCapturedWrites(rows);
     try {
       const refresh = await refreshDerivedForWrite(db, computes, writes, {
@@ -119,11 +119,7 @@ export async function drainDerivedWrites(
         failure: error,
       };
     }
-    await deleteCapturedWrites(
-      db,
-      rows.map((row) => row.seq),
-      fence,
-    );
+    await deleteCapturedWrites(db, rows, fence);
   } catch (error) {
     if (!(error instanceof DrainLeaseLost)) throw error;
     log.warn("derived drain outlived its lease; leaving its rows");

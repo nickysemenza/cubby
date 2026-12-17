@@ -31,12 +31,15 @@ import { householdDateTime } from "~/lib/household-date";
 import { mealTargetTime } from "~/lib/meal-intake";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { oauthConsent, oauthClient } from "~/server/db/auth.schema";
+import {
+  derivedDirtyTarget,
+  tableDirtyCompute,
+} from "~/server/db/derived-write-schema";
 import { getDb } from "~/server/db/helpers/core";
 import { repositoryTransaction } from "~/server/db/repository-access.boundary";
 import {
   coachingDailyState,
   coachingDiaryDay,
-  derivedWrite,
   healthOrigin,
   healthReading,
   healthReadingPart,
@@ -371,12 +374,16 @@ describe("Health archive", () => {
       brandId: await findOrCreateVendor(ctx.db, "Coaching fixture"),
     });
     await getDb(ctx.db)
-      .insert(derivedWrite)
+      .insert(derivedDirtyTarget)
       .values({
-        table: "Product",
+        compute: tableDirtyCompute("Product"),
+        entityId: unrelated.id,
         op: "update",
-        ids: [unrelated.id],
         columns: ["labelNutrition"],
+      })
+      .onConflictDoUpdate({
+        target: [derivedDirtyTarget.compute, derivedDirtyTarget.entityId],
+        set: { op: "update", columns: ["labelNutrition"] },
       });
     const editPortion = (grams: number) =>
       getDb(ctx.db)

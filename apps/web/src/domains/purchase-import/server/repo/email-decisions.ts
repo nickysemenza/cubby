@@ -10,7 +10,6 @@ import { z } from "zod";
 
 import {
   emailLinkDecisionHistorySql,
-  emailLinkDecisionsSql,
   emailReviewsForFieldSql,
   emailReviewsForSubjectSql,
 } from "~/domains/email/server/repo/email-decision-sql";
@@ -89,13 +88,12 @@ function linkBranch(scope: MailDecisionScope, reviewFilter: SQL) {
 
 function outcomeBranch(scope: MailDecisionScope, reviewFilter: SQL) {
   const handle = sql`(op.result #>> '{mailOutcome,id}')::uuid`;
-  const target = sql`(op.result #>> '{target,entityId}')::uuid`;
+  const target = sql`op."targetEntityId"`;
   const createdAt = sql`((op.result #>> '{mailOutcome,createdAt}')::timestamptz AT TIME ZONE 'UTC')`;
-  // The Email's linked Purchases, from either its id or its retained original.
-  const linked = sql`${emailLinkDecisionsSql} link
-    WHERE link.active AND link.decision = ${"linked"} AND EXISTS (
-      SELECT 1 FROM "Email" mail WHERE mail.id = ${target} AND ${notDeleted("mail")}
-        AND (link."emailId" = mail.id OR link."originalId" = mail."orderMailId"))`;
+  const linked = sql`"EmailPurchaseLink" link
+    WHERE link."emailId" = ${target}
+      AND link."ownerEligible" = true
+      AND link.kind IN (${"accepted"}, ${"linked"})`;
   return sql`
     SELECT ${handle} AS id, ${"mail_import_outcome"}::text AS kind,
       op.result #> '{mailOutcome,judgment}' AS judgment,
@@ -103,10 +101,10 @@ function outcomeBranch(scope: MailDecisionScope, reviewFilter: SQL) {
       op.result #>> '{mailOutcome,checksum}' AS checksum, true AS "applicationVerified",
       latest.verdict, latest."createdAt" AS "reviewedAt",
       jsonb_build_array(${ref("email", target)})
-        || COALESCE((SELECT jsonb_agg(${ref("purchase", sql`link."purchaseId"`)}) FROM ${linked}), '[]'::jsonb) AS refs
+        || COALESCE((SELECT jsonb_agg(DISTINCT ${ref("purchase", sql`link."purchaseId"`)}) FROM ${linked}), '[]'::jsonb) AS refs
     FROM "RunOperation" op
     ${latestReview(handle)}
-    WHERE op.kind = ${"target_outcome"} AND (op.result->'mailOutcome') IS NOT NULL
+    WHERE op.kind = ${"target_outcome"} AND op."hasMailOutcome" = true AND op."targetEntityId" IS NOT NULL
       ${
         scope
           ? sql`AND (${anyOf(target, scope.emailIds)}

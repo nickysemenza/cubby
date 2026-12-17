@@ -68,9 +68,9 @@ const calendarFeedStateFor = lazyJob(
   () => import("~/domains/calendar/server/repo/client"),
   "calendarFeedStateFor",
 );
-const reconcileEmail = lazyJob(
+const reconcileEmails = lazyJob(
   () => import("~/domains/email/server/repo/reconcile-email"),
-  "reconcileEmail",
+  "reconcileEmails",
 );
 const snapUnsettledForeignPurchasesFx = lazyJob(
   () => import("~/domains/fx/server/repo/fx-snap"),
@@ -726,7 +726,7 @@ async function runBackgroundJobV4(
         drainDerivedWrites(db, await loadDerivedComputes(), {
           reconcilers: {
             emailState: async (database, ids) => {
-              for (const id of ids) await reconcileEmail(database, id);
+              await reconcileEmails(database, ids);
             },
           },
           afterRefresh: async (writes, broadTables) => {

@@ -16,6 +16,7 @@ import { expenseDerivedCostsSql } from "~/domains/expense/server/repo/expense-de
 import { effectiveExpenseProjectSql } from "~/domains/expense/server/repo/expense-inheritance";
 import { paymentFundingPartySql } from "~/domains/financial-account/server/repo/funding-sql";
 import { purchaseRowSql } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
+import { loadStoredOrLiveExpenseAllocations } from "~/domains/household-contribution/server/repo/expense-contribution-store";
 import { purchasePurchasersSql } from "~/domains/purchase/server/repo/purchase-purchaser";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
@@ -133,7 +134,7 @@ const scopeCondition = (
  * one role (halving the split) or none (money vanishing from both the party
  * totals and the unattributed bucket, while still counting in `expenseTotal`).
  */
-const expenseAllocationSeedsSql = (
+export const expenseAllocationSeedsSql = (
   scope: ExpenseAllocationScope,
   { includeUnpriced = false }: { includeUnpriced?: boolean } = {},
 ): SQL => {
@@ -398,8 +399,8 @@ const expenseAllocationSeedsSql = (
     )`;
 };
 
-/** Live cost selection and largest-remainder rounding remain authoritative. */
-export async function loadExpenseAllocations(
+/** Live cost selection and largest-remainder rounding (used by materializer, parity tests, and dirty-row fallback). */
+export async function loadExpenseAllocationsLive(
   db: Database | DrizzleTransaction,
   scope: ExpenseAllocationScope,
 ): Promise<ExpenseAllocationRow[]> {
@@ -453,6 +454,18 @@ export async function loadExpenseAllocations(
     ORDER BY "expenseId", role, "allocationKey"
   `);
   return result.rows.map((row) => ({ ...row, cents: BigInt(row.cents) }));
+}
+
+/** Serves materialized `"ExpenseContribution"` rows with targeted live fallback for dirty rows. */
+export async function loadExpenseAllocations(
+  db: Database | DrizzleTransaction,
+  scope: ExpenseAllocationScope,
+): Promise<ExpenseAllocationRow[]> {
+  return loadStoredOrLiveExpenseAllocations(
+    db,
+    scope,
+    loadExpenseAllocationsLive,
+  );
 }
 
 const beneficiarySeedRow = expenseBeneficiaryEvidence

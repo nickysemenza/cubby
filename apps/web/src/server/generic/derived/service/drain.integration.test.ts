@@ -195,8 +195,8 @@ describe("derived write drain", () => {
   it("re-requests only overdue sweeps no chain is running and reports their age", async () => {
     const request = (target: string, minutesAgo: number) =>
       unwrapDb(ctx.db).execute(
-        sql`INSERT INTO "DerivedWrite" ("table", op, "createdAt")
-          VALUES (${`sweep:${target}`}, ${derivedWriteOpSchema.enum.sweep}, now() - make_interval(mins => ${minutesAgo}))`,
+        sql`INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, "dirtyAt")
+          VALUES (${`sweep:${target}`}, '00000000-0000-0000-0000-000000000000'::uuid, ${derivedWriteOpSchema.enum.sweep}, now() - make_interval(mins => ${minutesAgo}))`,
       );
     await request("synthetic.stranded", 45);
     await request("synthetic.running", 45);

@@ -35,7 +35,6 @@ import { readEmailFinancialAssociations } from "~/domains/email/server/repo/emai
 import { readEmailPurchaseAssociations } from "~/domains/email/server/repo/email-purchase-associations";
 import {
   emailInScopeSql,
-  emailLinkedPurchaseEvidenceSql,
   cachedEmailLinkedSql,
   emailLinkRankSql,
   emailLinkStateSql,
@@ -373,7 +372,7 @@ const emailRead: ListReadOptions<EmailRow> = {
     runId: { kind: "lookup", missing: "null", includeDeleted: true },
   },
   bindings: (bind) => {
-    const facts = bind.batch(async ({ db, rows, context, idPage }) => {
+    const facts = bind.batch(async ({ db, rows, context }) => {
       // The actor reads `ownedByViewer`; a read without one owns nothing. An
       // unscoped read loads no `emailScope` and links across every Purchase.
       const viewer = context.actor ?? null;
@@ -438,7 +437,7 @@ const emailRead: ListReadOptions<EmailRow> = {
                 )
                 .orderBy(desc(pageReviews.createdAt), desc(pageReviews.id));
             })(),
-        readCachedEmailPurchaseLinks(db, rows, scope, idPage.stored),
+        readCachedEmailPurchaseLinks(db, rows, scope),
         viewer === null || rows.length === 0
           ? []
           : unwrapDb(db)
@@ -482,6 +481,8 @@ const emailRead: ListReadOptions<EmailRow> = {
         rows.map((row) => ({
           id: row.id,
           accepted: purchaseLinks.get(row.id)?.accepted ?? null,
+          latestOutcomeDetail: row.latestOutcomeDetail,
+          projectionComputedAt: row.projectionComputedAt,
         })),
       );
       return {
@@ -554,7 +555,6 @@ const emailRead: ListReadOptions<EmailRow> = {
           reviewedClassificationReason:
             loaded.reviews.get(row.id)?.reason ?? null,
         }),
-        { storedKeys: ["relationshipFacts"] },
       ),
     ];
   },
@@ -631,9 +631,13 @@ export const emailScaffold = listScaffold("email", emailTable, {
         WHERE ${notDeleted(emailTable)} AND ${orderMail.vendorId} IS NOT NULL
         UNION
         SELECT ${emailTable.id}, p."vendorId" FROM ${emailTable}
-        CROSS JOIN LATERAL (${emailLinkedPurchaseEvidenceSql()}) evidence
-        JOIN "Purchase" p ON p.id = evidence."purchaseId"
-        WHERE ${notDeleted(emailTable)} AND ${notDeleted("p")} AND evidence.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
+        JOIN "EmailPurchaseLink" epl ON epl."emailId" = ${emailTable.id}
+          AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
+        JOIN "Purchase" p ON p.id = epl."purchaseId" AND ${notDeleted("p")}
+        LEFT JOIN "VendorAccount" va ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
+        WHERE ${notDeleted(emailTable)}
+          AND (coalesce(p."purchaserOverrideId", va."ledgerPartyId") IS NULL
+            OR coalesce(p."purchaserOverrideId", va."ledgerPartyId") = ${emailTable.ledgerPartyId})
       )
       SELECT membership."owner", membership.vendor, stages.stage FROM membership
       JOIN ${emailTable} ON ${emailTable.id} = membership."owner"
@@ -641,7 +645,16 @@ export const emailScaffold = listScaffold("email", emailTable, {
         (${mailCoverageStage.enum.known}::text, true),
         (${mailCoverageStage.enum.classified}::text, ${emailTable.classification} IS NOT NULL),
         (${mailCoverageStage.enum.retained}::text, ${emailTable.contentClearedAt} IS NULL AND EXISTS (SELECT 1 FROM ${orderMail} WHERE ${orderMail.id} = ${emailTable.orderMailId} AND ${orderMail.ledgerPartyId} = ${emailTable.ledgerPartyId})),
-        (${mailCoverageStage.enum.linked}::text, EXISTS (SELECT 1 FROM (${emailLinkedPurchaseEvidenceSql()}) evidence JOIN "Purchase" p ON p.id = evidence."purchaseId" WHERE ${notDeleted("p")} AND p."vendorId" = membership.vendor AND evidence.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})))
+        (${mailCoverageStage.enum.linked}::text, EXISTS (
+          SELECT 1 FROM "EmailPurchaseLink" epl
+          JOIN "Purchase" p ON p.id = epl."purchaseId" AND ${notDeleted("p")}
+          LEFT JOIN "VendorAccount" va ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
+          WHERE epl."emailId" = ${emailTable.id}
+            AND p."vendorId" = membership.vendor
+            AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
+            AND (coalesce(p."purchaserOverrideId", va."ledgerPartyId") IS NULL
+              OR coalesce(p."purchaserOverrideId", va."ledgerPartyId") = ${emailTable.ledgerPartyId})
+        ))
       ) stages(stage, included)
       WHERE stages.included
     `,

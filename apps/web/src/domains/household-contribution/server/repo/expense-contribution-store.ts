@@ -1,0 +1,410 @@
+import { decisionChannel } from "@cubby/schemas/field-provenance";
+import { parseEntityId } from "@cubby/schemas/identifiers";
+import { and, isNotNull, lte, sql, type SQL } from "drizzle-orm";
+
+import { expenseDerivedCostsSql } from "~/domains/expense/server/repo/expense-derived-read";
+import {
+  expenseAllocationSeedsSql,
+  type ExpenseAllocationRow,
+  type ExpenseAllocationScope,
+} from "~/domains/household-contribution/server/repo/allocation";
+import type { Database, DrizzleTransaction } from "~/server/db";
+import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
+import {
+  DERIVED_BROAD_ENTITY_ID,
+  derivedWriteOpSchema,
+} from "~/server/db/derived-write-schema";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
+import { expense } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { derivedSink } from "~/server/generic/derived/repo/compute";
+
+const BROAD_CONTRIBUTION_TABLES = [
+  {
+    compute: "table:LedgerParty",
+    columns: ["kind", "name", "shortcode", "deletedAt"],
+  },
+  {
+    compute: "table:ImportSourceClaim",
+    columns: ["canonicalClaimId", "ledgerPartyId", "kind", "externalKey"],
+  },
+  { compute: "table:VendorAccount", columns: ["ledgerPartyId", "deletedAt"] },
+  { compute: "table:Project", columns: ["deletedAt"] },
+  { compute: "table:ProductCategory", columns: ["parentId", "deletedAt"] },
+  { compute: "table:Product", columns: ["categoryId", "deletedAt"] },
+] as const;
+
+const CONTRIBUTION_EXPENSE_COLUMNS = [
+  "costMinor",
+  "future",
+  "purchaseId",
+  "projectId",
+  "productId",
+  "lineKind",
+  "deletedAt",
+] as const;
+
+const dirtyMatchesColumns = (
+  alias: string,
+  columns: readonly string[] | null,
+): SQL => {
+  if (columns === null) return sql`true`;
+  const a = sql.identifier(alias);
+  return sql`(${a}.op <> ${sqlEnumConstant(derivedWriteOpSchema, "update")} OR ${a}.columns IS NULL OR EXISTS (SELECT 1 FROM unnest(${a}.columns) AS col WHERE col = ANY(${textArrayParam(columns)})))`;
+};
+
+const broadContributionDirtyConditionSql = (): SQL =>
+  sql.join(
+    [
+      sql`d.compute = 'sweep:expense.contributions'`,
+      sql`(d.compute IN ('table:Expense', 'table:ExpenseAttribution', 'table:Purchase', 'table:FinancialTransactionAllocation', 'table:FinancialTransaction', 'table:FinancialAccount', 'table:ImportSourceOrder', 'table:Decision') AND d."entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid)`,
+      ...BROAD_CONTRIBUTION_TABLES.map(
+        (entry) =>
+          sql`(d.compute = ${entry.compute} AND ${dirtyMatchesColumns("d", entry.columns)})`,
+      ),
+    ],
+    sql` OR `,
+  );
+
+/**
+ * Recompute and materialize `"ExpenseContribution"` rows for the given
+ * Expenses. Soft-deleted or unpriced Expenses have their rows removed.
+ */
+export async function refreshExpenseContributions(
+  db: Database | DrizzleTransaction,
+  expenseIds: readonly string[],
+): Promise<void> {
+  const uniqueIds = [...new Set(expenseIds)].map((id) =>
+    parseEntityId("expense", id),
+  );
+  if (uniqueIds.length === 0) return;
+
+  const q = unwrapDb(db);
+  await q.execute(sql`
+    DELETE FROM "ExpenseContribution"
+    WHERE "expenseId" = ANY(${uuidArrayParam(uniqueIds)})
+  `);
+
+  await q.execute(sql`
+    ${expenseAllocationSeedsSql({ expenseIds: uniqueIds, includeFuture: true })},
+    weighted AS (
+      SELECT
+        seeded.*,
+        sum(weight) OVER (PARTITION BY "expenseId", role) AS total_weight
+      FROM seeded
+    ), based AS (
+      SELECT
+        weighted.*,
+        floor(abs(cost_cents)::numeric * weight / total_weight)::bigint AS base_cents,
+        mod(
+          abs(cost_cents)::numeric * weight::numeric,
+          total_weight::numeric
+        ) AS fractional_remainder
+      FROM weighted
+    ), ranked AS (
+      SELECT
+        based.*,
+        sum(base_cents) OVER (PARTITION BY "expenseId", role) AS assigned_cents,
+        row_number() OVER (
+          PARTITION BY "expenseId", role
+          ORDER BY fractional_remainder DESC, "allocationKey" ASC
+        ) AS remainder_rank
+      FROM based
+    )
+    INSERT INTO "ExpenseContribution" (
+      "expenseId", role, "allocationKey", "purchaseId", "projectId",
+      "ledgerPartyId", "partyDeleted", basis, weight, "amountCents", "updatedAt"
+    )
+    SELECT
+      r."expenseId",
+      r.role,
+      r."allocationKey",
+      e."purchaseId",
+      r."projectId",
+      r."ledgerPartyId",
+      r."partyDeleted",
+      r.basis,
+      r.weight,
+      (
+        CASE WHEN r.cost_cents < 0 THEN -1 ELSE 1 END
+        * (r.base_cents + CASE
+            WHEN r.remainder_rank <= abs(r.cost_cents) - r.assigned_cents THEN 1
+            ELSE 0
+          END)
+      )::bigint AS "amountCents",
+      now()
+    FROM ranked r
+    JOIN "Expense" e ON e.id = r."expenseId"
+    ON CONFLICT ("expenseId", role, "allocationKey") DO UPDATE SET
+      "purchaseId" = EXCLUDED."purchaseId",
+      "projectId" = EXCLUDED."projectId",
+      "ledgerPartyId" = EXCLUDED."ledgerPartyId",
+      "partyDeleted" = EXCLUDED."partyDeleted",
+      basis = EXCLUDED.basis,
+      weight = EXCLUDED.weight,
+      "amountCents" = EXCLUDED."amountCents",
+      "updatedAt" = EXCLUDED."updatedAt"
+  `);
+}
+
+type RawStoredAllocationRow = Omit<ExpenseAllocationRow, "cents"> & {
+  cents: string | number;
+};
+
+const storedScopeCondition = (scope: ExpenseAllocationScope): SQL =>
+  and(
+    notDeleted(expense),
+    scope.expenseIds
+      ? sql`${expense.id} = ANY(${uuidArrayParam(scope.expenseIds)})`
+      : undefined,
+    scope.asOf ? lte(expense.date, scope.asOf) : undefined,
+    scope.includeFuture ? undefined : actualExpense(),
+    isNotNull(expense.cost),
+  ) ?? sql`true`;
+
+/**
+ * `storedOrLive` contribution reader: serves fresh priced Expenses straight
+ * from `"ExpenseContribution"` (combining stored weights with `"ExpenseShare"`
+ * project costs when `projectIds` is scoped) and unions a live fallback only
+ * for Expenses currently dirty in `"DerivedDirtyTarget"` or missing rows.
+ */
+export async function loadStoredOrLiveExpenseAllocations(
+  db: Database | DrizzleTransaction,
+  scope: ExpenseAllocationScope,
+  loadLive: (
+    db: Database | DrizzleTransaction,
+    scope: ExpenseAllocationScope,
+  ) => Promise<ExpenseAllocationRow[]>,
+): Promise<ExpenseAllocationRow[]> {
+  if (scope.projectIds?.length === 0 || scope.expenseIds?.length === 0)
+    return [];
+
+  const q = unwrapDb(db);
+  const condition = storedScopeCondition(scope);
+
+  // 1. Check whether any broad input table is dirty or which scoped expenses are dirty/missing.
+  const dirtyCheck = await q.execute<{
+    isBroad: boolean;
+    dirtyIds: string[] | null;
+  }>(sql`
+    WITH dirty_broad AS MATERIALIZED (
+      SELECT EXISTS (
+        SELECT 1 FROM "DerivedDirtyTarget" d
+        WHERE ${broadContributionDirtyConditionSql()}
+      ) AS is_broad
+    ), scoped_ids AS MATERIALIZED (
+      SELECT ${expense.id} AS id, ${expense.purchaseId} AS "purchaseId"
+      FROM ${expense}
+      WHERE ${condition}
+    ), dirty_purchases AS MATERIALIZED (
+      SELECT d."entityId" AS "purchaseId"
+      FROM "DerivedDirtyTarget" d
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND d.compute = 'table:Purchase'
+      UNION
+      SELECT fta."purchaseId"
+      FROM "DerivedDirtyTarget" d
+      JOIN "FinancialTransactionAllocation" fta ON fta.id = d."entityId"
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND d.compute = 'table:FinancialTransactionAllocation'
+      UNION
+      SELECT NULLIF(val, '')::uuid
+      FROM "DerivedDirtyTarget" d
+      CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'purchaseId', '[]'::jsonb)) AS val
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND d.compute = 'table:FinancialTransactionAllocation'
+        AND NULLIF(val, '') IS NOT NULL
+      UNION
+      SELECT fta."purchaseId"
+      FROM "DerivedDirtyTarget" d
+      JOIN "FinancialTransactionAllocation" fta ON fta."transactionId" = d."entityId"
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND d.compute = 'table:FinancialTransaction'
+      UNION
+      SELECT fta."purchaseId"
+      FROM "DerivedDirtyTarget" d
+      JOIN "FinancialTransaction" ft ON ft."accountId" = d."entityId"
+      JOIN "FinancialTransactionAllocation" fta ON fta."transactionId" = ft.id AND ${notDeleted("fta")}
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND d.compute = 'table:FinancialAccount'
+      UNION
+      SELECT (dec.value->>'purchaseId')::uuid
+      FROM "DerivedDirtyTarget" d
+      JOIN "Decision" dec ON dec.id = d."entityId"
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND d.compute = 'table:Decision'
+        AND dec.channel = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)}
+        AND (dec.value->>'purchaseId') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      UNION
+      SELECT NULLIF(val, '')::uuid
+      FROM "DerivedDirtyTarget" d
+      CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'value.purchaseId', '[]'::jsonb)) AS val
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND d.compute = 'table:Decision'
+        AND val ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      UNION
+      SELECT iso."purchaseId"
+      FROM "DerivedDirtyTarget" d
+      JOIN "ImportSourceOrder" iso ON iso.id = d."entityId"
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND d.compute = 'table:ImportSourceOrder'
+        AND iso."purchaseId" IS NOT NULL
+      UNION
+      SELECT NULLIF(val, '')::uuid
+      FROM "DerivedDirtyTarget" d
+      CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'purchaseId', '[]'::jsonb)) AS val
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND d.compute = 'table:ImportSourceOrder'
+        AND NULLIF(val, '') IS NOT NULL
+    ), dirty_ids AS MATERIALIZED (
+      SELECT s.id
+      FROM scoped_ids s
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND (
+          NOT EXISTS (SELECT 1 FROM "ExpenseContribution" ec WHERE ec."expenseId" = s.id)
+          OR EXISTS (
+            SELECT 1 FROM "DerivedDirtyTarget" d
+            WHERE (
+              d.compute = 'expense.contributions'
+              OR (d.compute = 'table:Expense' AND ${dirtyMatchesColumns("d", CONTRIBUTION_EXPENSE_COLUMNS)})
+            ) AND d."entityId" = s.id
+          )
+          OR EXISTS (
+            SELECT 1 FROM "DerivedDirtyTarget" d
+            JOIN "ExpenseAttribution" a ON a.id = d."entityId"
+            WHERE d.compute = 'table:ExpenseAttribution' AND a."expenseId" = s.id
+          )
+          OR EXISTS (
+            SELECT 1 FROM "DerivedDirtyTarget" d
+            WHERE d.compute = 'table:ExpenseAttribution'
+              AND d.previous->'expenseId' ? s.id::text
+          )
+          OR (s."purchaseId" IS NOT NULL AND s."purchaseId" IN (SELECT "purchaseId" FROM dirty_purchases))
+        )
+    )
+    SELECT
+      (SELECT is_broad FROM dirty_broad) AS "isBroad",
+      (SELECT array_agg(id::text) FROM dirty_ids) AS "dirtyIds"
+  `);
+
+  const check = dirtyCheck.rows[0];
+  if (check?.isBroad) {
+    return loadLive(db, scope);
+  }
+  const dirtyIds = (check?.dirtyIds ?? []).map((id) =>
+    parseEntityId("expense", id),
+  );
+  const excludeDirty = dirtyIds.length
+    ? sql`AND ec."expenseId" <> ALL(${uuidArrayParam(dirtyIds)})`
+    : sql``;
+
+  const storedPromise = scope.projectIds
+    ? q.execute<RawStoredAllocationRow>(sql`
+        WITH derived_cost AS (
+          ${expenseDerivedCostsSql({ projectIds: scope.projectIds }, scope.expenseIds)}
+        ), stored AS (
+          SELECT
+            ec."expenseId",
+            ${expense.shortcode} AS "expenseShortcode",
+            dc."projectId",
+            ec.role,
+            ec."ledgerPartyId",
+            ec."allocationKey",
+            ec."partyDeleted",
+            ec.basis,
+            ec.weight,
+            dc."costCents" AS cost_cents
+          FROM "ExpenseContribution" ec
+          JOIN ${expense} ON ${expense.id} = ec."expenseId"
+          JOIN derived_cost dc ON dc."expenseId" = ec."expenseId"
+          WHERE ${condition} ${excludeDirty}
+        ), weighted AS (
+          SELECT
+            stored.*,
+            sum(weight) OVER (PARTITION BY "expenseId", role) AS total_weight
+          FROM stored
+        ), based AS (
+          SELECT
+            weighted.*,
+            floor(abs(cost_cents)::numeric * weight / total_weight)::bigint AS base_cents,
+            mod(
+              abs(cost_cents)::numeric * weight::numeric,
+              total_weight::numeric
+            ) AS fractional_remainder
+          FROM weighted
+        ), ranked AS (
+          SELECT
+            based.*,
+            sum(base_cents) OVER (PARTITION BY "expenseId", role) AS assigned_cents,
+            row_number() OVER (
+              PARTITION BY "expenseId", role
+              ORDER BY fractional_remainder DESC, "allocationKey" ASC
+            ) AS remainder_rank
+          FROM based
+        )
+        SELECT
+          "expenseId",
+          "expenseShortcode",
+          "projectId",
+          role,
+          "ledgerPartyId",
+          "allocationKey",
+          "partyDeleted",
+          basis,
+          (
+            CASE WHEN cost_cents < 0 THEN -1 ELSE 1 END
+            * (base_cents + CASE
+                WHEN remainder_rank <= abs(cost_cents) - assigned_cents THEN 1
+                ELSE 0
+              END)
+          )::text AS cents
+        FROM ranked
+        ORDER BY "expenseId", role, "allocationKey"
+      `)
+    : q.execute<RawStoredAllocationRow>(sql`
+        SELECT
+          ec."expenseId",
+          ${expense.shortcode} AS "expenseShortcode",
+          ec."projectId",
+          ec.role,
+          ec."ledgerPartyId",
+          ec."allocationKey",
+          ec."partyDeleted",
+          ec.basis,
+          ec."amountCents"::text AS cents
+        FROM "ExpenseContribution" ec
+        JOIN ${expense} ON ${expense.id} = ec."expenseId"
+        WHERE ${condition} ${excludeDirty}
+        ORDER BY ec."expenseId", ec.role, ec."allocationKey"
+      `);
+
+  const [storedResult, liveRows] = await Promise.all([
+    storedPromise,
+    dirtyIds.length > 0
+      ? loadLive(db, { ...scope, expenseIds: dirtyIds })
+      : Promise.resolve<ExpenseAllocationRow[]>([]),
+  ]);
+
+  const storedRows: ExpenseAllocationRow[] = storedResult.rows.map((row) => ({
+    ...row,
+    cents: BigInt(row.cents),
+  }));
+
+  if (liveRows.length === 0) return storedRows;
+  return [...storedRows, ...liveRows].sort(
+    (a, b) =>
+      a.expenseId.localeCompare(b.expenseId) ||
+      a.role.localeCompare(b.role) ||
+      a.allocationKey.localeCompare(b.allocationKey),
+  );
+}
+
+export const expenseContributionsSink = derivedSink({
+  preparationBatchSize: 200,
+  prepare: async (_db, ids) => ids,
+  publish: async (tx, ids) => {
+    await refreshExpenseContributions(tx, ids);
+  },
+});
