@@ -6,7 +6,7 @@
  * any in-flight Pi agent command cleanly.
  *
  * Guardrails:
- * - At most one quiet background tab at a time (shared `RUNNER_LOCK` Web Lock).
+ * - One interactive runner, plus bounded evidence tabs scoped to origin/profile.
  * - Tucked into a single collapsed green "Cubby" tab group when non-active.
  * - Content-aware load readiness + bounded `MutationObserver` settle.
  * - Immediate abort on sign-in, CAPTCHA, denied domain, Cubby origin, or
@@ -74,6 +74,7 @@ import {
   readState,
   sameConnection,
   rememberVerificationTab,
+  verificationTabs,
   writeRunnerSession,
   type IdleObservation,
   type RunnerTab,
@@ -82,6 +83,20 @@ import {
 
 const RUNNER_LOCK = "cubby-runner";
 const LOAD_TIMEOUT = 15_000;
+// Reserve one slot for an explicit check or retry even while both unattended
+// slots are leased. All slots share the same origin/profile locks.
+const BACKGROUND_EVIDENCE_SLOTS = [0, 1] as const;
+const INTERACTIVE_EVIDENCE_SLOT = 2;
+const EVIDENCE_SLOTS = [
+  ...BACKGROUND_EVIDENCE_SLOTS,
+  INTERACTIVE_EVIDENCE_SLOT,
+];
+type EvidenceSlot = (typeof EVIDENCE_SLOTS)[number];
+const busyEvidenceSlots = new Set<EvidenceSlot>();
+const evidenceTabKey = (slot: EvidenceSlot) => `evidenceRunner:${slot}`;
+const evidenceTabs = new Map<number, { slot: EvidenceSlot; owned: boolean }>();
+export const isEvidenceRunnerTab = (tabId: number) => evidenceTabs.has(tabId);
+let evidenceRecovery: Promise<void> | undefined;
 const COMMAND_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
@@ -211,31 +226,37 @@ function waitForLoad(
  * Tucks a background capture tab into a single collapsed green "Cubby" tab
  * group in its window so background fetches never clutter the tab strip.
  */
-async function tuckTabInCubbyGroup(tabId: number) {
-  if (
-    typeof chrome.tabs.group !== "function" ||
-    typeof chrome.tabGroups?.query !== "function" ||
-    typeof chrome.tabGroups?.update !== "function"
-  )
-    return;
-  try {
-    const tab = await chrome.tabs.get(tabId);
-    const existing = await chrome.tabGroups.query({
-      title: "Cubby",
-      ...(tab.windowId !== undefined ? { windowId: tab.windowId } : {}),
-    });
-    const groupId = existing[0]?.id;
-    const assignedId = await chrome.tabs.group(
-      groupId !== undefined ? { tabIds: tabId, groupId } : { tabIds: tabId },
-    );
-    await chrome.tabGroups.update(assignedId, {
-      title: "Cubby",
-      color: "green",
-      collapsed: true,
-    });
-  } catch {
-    // Gracefully skip grouping where unsupported (e.g. headless or incognito).
-  }
+async function tuckTabInCubbyGroup(
+  tabId: number,
+  mayGroup?: (tabId: number) => boolean,
+) {
+  await navigator.locks.request("cubby-tab-group", async () => {
+    if (
+      typeof chrome.tabs.group !== "function" ||
+      typeof chrome.tabGroups?.query !== "function" ||
+      typeof chrome.tabGroups?.update !== "function"
+    )
+      return;
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      const existing = await chrome.tabGroups.query({
+        title: "Cubby",
+        ...(tab.windowId !== undefined ? { windowId: tab.windowId } : {}),
+      });
+      if (tab.active || (mayGroup && !mayGroup(tabId))) return;
+      const groupId = existing[0]?.id;
+      const assignedId = await chrome.tabs.group(
+        groupId !== undefined ? { tabIds: tabId, groupId } : { tabIds: tabId },
+      );
+      await chrome.tabGroups.update(assignedId, {
+        title: "Cubby",
+        color: "green",
+        collapsed: true,
+      });
+    } catch {
+      // Gracefully skip grouping where unsupported (e.g. headless or incognito).
+    }
+  });
 }
 
 // Raw URLs live only in memory. Session fingerprints bind a later
@@ -253,6 +274,13 @@ let agentTab: number | undefined;
 // Once a member visits the tab, returning to another tab never hands it back.
 chrome.tabs.onActivated.addListener(({ tabId }) => {
   activatedDuringRecovery?.add(tabId);
+  const evidence = evidenceTabs.get(tabId);
+  if (evidence) {
+    evidence.owned = false;
+    void chrome.storage.session
+      .remove(evidenceTabKey(evidence.slot))
+      .catch(() => {});
+  }
   if (agentTab !== tabId) return;
   agentTab = undefined;
   void navigator.locks.request(RUNNER_LOCK, async () => {
@@ -429,6 +457,7 @@ async function openTab(
   onCreated?: (tabId: number) => Promise<boolean | void>,
   probe = true,
   previous?: RunPage,
+  mayNavigate?: (tabId: number) => boolean,
 ): Promise<{ tabId: number; loaded: Promise<chrome.tabs.Tab | null> } | null> {
   if (previous) {
     const { tabId, documentId } = previous;
@@ -463,13 +492,16 @@ async function openTab(
   const tab = await chrome.tabs.create({ url: "about:blank", active });
   if (tab.id === undefined) return null;
   const tabId = tab.id;
-  if (!active) await tuckTabInCubbyGroup(tabId);
+  if (!active && !mayNavigate) await tuckTabInCubbyGroup(tabId);
   if ((await onCreated?.(tabId)) === false) return null;
+  if (!active && mayNavigate && mayNavigate(tabId))
+    await tuckTabInCubbyGroup(tabId, mayNavigate);
   for (let waited = 0; waited < 1_000; waited += 50) {
     const current = await chrome.tabs.get(tabId).catch(() => null);
     if (!current || current.status === "complete") break;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
+  if (mayNavigate && !mayNavigate(tabId)) return null;
   const loaded = waitForLoad(tabId, url, LOAD_TIMEOUT, probe);
   await chrome.tabs.update(tabId, { url }).catch(() => {});
   return { tabId, loaded };
@@ -584,20 +616,46 @@ async function recoverRunner(
   }
 }
 
+function recoverEvidenceTabs() {
+  if (!supportsBrowserEvidence) return Promise.resolve();
+  return (evidenceRecovery ??= (async () => {
+    const keys = EVIDENCE_SLOTS.map(evidenceTabKey);
+    const stored = await chrome.storage.session.get(keys);
+    for (const key of keys) {
+      const tabId: unknown = stored[key];
+      if (typeof tabId !== "number") continue;
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      if (tab?.active === false && !activatedDuringRecovery?.has(tabId))
+        await closeTab(tabId);
+      await chrome.storage.session.remove(key);
+    }
+  })().catch((error: unknown) => {
+    evidenceRecovery = undefined;
+    throw error;
+  }));
+}
+
 /**
  * Cleans up after a worker that stopped mid-command. Runs on every worker
  * start; a no-op while a live command holds the lock.
  */
 export function recoverInterruptedWork(): Promise<void> {
-  return navigator.locks
-    .request(RUNNER_LOCK, { ifAvailable: true }, async (lock) => {
-      if (!lock) return;
-      const { connection, config } = await readState();
-      await recoverRunner(connection, {
-        reportNetwork: !isQuietHoursNow(config?.config.quietHours),
-        currentGrantId: config?.config.grant.id ?? null,
-      });
-    })
+  return Promise.all([
+    recoverEvidenceTabs(),
+    navigator.locks.request(
+      RUNNER_LOCK,
+      { ifAvailable: true },
+      async (lock) => {
+        if (!lock) return;
+        const { connection, config } = await readState();
+        await recoverRunner(connection, {
+          reportNetwork: !isQuietHoursNow(config?.config.quietHours),
+          currentGrantId: config?.config.grant.id ?? null,
+        });
+      },
+    ),
+  ])
+    .then(() => undefined)
     .finally(() => {
       activatedDuringRecovery = undefined;
     });
@@ -754,6 +812,10 @@ async function openGuardedBackgroundTab(options: {
   allowLoadingParcel?: boolean;
   beforeNavigate?: () => Promise<boolean>;
   command?: ClaimedAgentCommand;
+  evidenceTab?: {
+    register: (id: number) => Promise<void>;
+    owns: (id: number) => boolean;
+  };
 }): Promise<GuardedTabOutcome> {
   const expectedHost = hostOf(options.url);
   if (!expectedHost || !URL.canParse(options.url))
@@ -823,39 +885,45 @@ async function openGuardedBackgroundTab(options: {
 
   let tabId: number | undefined;
   let runnerRejected = false;
-  const previous = await takeRunPage(
-    options.command,
-    options.grantId ?? undefined,
-  );
+  const previous = options.evidenceTab
+    ? undefined
+    : await takeRunPage(options.command, options.grantId ?? undefined);
   const opened = await openTab(
     options.url,
     false,
     async (id) => {
       tabId = id;
       if (options.command && !previous) agentTab = id;
-      const saved = await writeRunnerSession(
-        {
-          tabId: id,
-          taskId: options.taskId,
-          ...(options.claimToken ? { claimToken: options.claimToken } : {}),
-          ...(options.grantId !== undefined
-            ? { grantId: options.grantId }
-            : {}),
-          startedAt: Date.now(),
-        },
-        options.grantId,
-      );
+      let saved = true;
+      if (options.evidenceTab) {
+        await options.evidenceTab.register(id);
+      } else {
+        saved = await writeRunnerSession(
+          {
+            tabId: id,
+            taskId: options.taskId,
+            ...(options.claimToken ? { claimToken: options.claimToken } : {}),
+            ...(options.grantId !== undefined
+              ? { grantId: options.grantId }
+              : {}),
+            startedAt: Date.now(),
+          },
+          options.grantId,
+        );
+      }
       if (
         !saved ||
         (options.beforeNavigate && !(await options.beforeNavigate()))
       ) {
         runnerRejected = true;
-        if (!options.command || agentTab === id) await closeTab(id);
+        if (!options.evidenceTab && (!options.command || agentTab === id))
+          await closeTab(id);
         return false;
       }
     },
     !options.exactUrl,
     previous,
+    options.evidenceTab?.owns,
   );
   if (!opened || runnerRejected)
     return { ok: false, tabId, kind: "open_failed" };
@@ -2217,6 +2285,7 @@ async function executeEvidenceClaim(
   claim: BrowserEvidenceClaim,
   allowReceipt: boolean,
   parcelReview: boolean,
+  slot: EvidenceSlot,
 ) {
   const url = browserEvidenceDestination(claim.target)?.href;
   if (!url) return;
@@ -2257,24 +2326,34 @@ async function executeEvidenceClaim(
     (await localGrant()) &&
     (await agentBindingStillValid(connection, url, grantId));
 
+  let ownedTab: number | undefined;
+  let handedOff = false;
+  const owns = (tabId: number) => evidenceTabs.get(tabId)?.owned === true;
+  const stillOwnsTab = () => ownedTab === undefined || owns(ownedTab);
   const check = async () => {
-    if (!(await localAccess()) || !(await hasHostPermission(url))) return false;
+    if (
+      !stillOwnsTab() ||
+      !(await localAccess()) ||
+      !(await hasHostPermission(url))
+    )
+      return false;
     const result = await exchangeEvidence(connection, grantId, {
       ...lease,
       action: "check",
     });
     return (
-      result?.action === "check" && result.accepted && (await localAccess())
+      result?.action === "check" &&
+      result.accepted &&
+      (await localAccess()) &&
+      stillOwnsTab()
     );
   };
-  let ownedTab: number | undefined;
-  let handedOff = false;
   let verified = false;
   const report = async (
     result: BrowserEvidenceResult,
     explanation?: string,
   ) => {
-    if (!(await localGrant())) return;
+    if (!(await localGrant()) || (!handedOff && !stillOwnsTab())) return;
     const ack = await exchangeEvidence(connection, grantId, {
       ...lease,
       action: "report",
@@ -2374,19 +2453,22 @@ async function executeEvidenceClaim(
     if (
       reason === "challenge" &&
       ownedTab !== undefined &&
-      (await localGrant())
+      (await localGrant()) &&
+      owns(ownedTab)
     ) {
       const tab = await chrome.tabs.get(ownedTab).catch(() => null);
       const origin = new URL(url).origin;
       if (
         tab?.url &&
+        !tab.active &&
         !tab.pendingUrl &&
         URL.parse(tab.url)?.origin === origin &&
-        !isDenied(tab.url, await readState())
+        !isDenied(tab.url, await readState()) &&
+        owns(ownedTab)
       ) {
         // Relinquish the runner before surfacing the live page. No URL or
         // tracking number is saved, and a member's own tab is never adopted.
-        await writeRunnerSession(null);
+        await chrome.storage.session.remove(evidenceTabKey(slot));
         handedOff = true;
         await chrome.tabs.ungroup?.(ownedTab).catch(() => {});
         await rememberVerificationTab(grantId, ownedTab, tab.url);
@@ -2403,9 +2485,17 @@ async function executeEvidenceClaim(
   // crash cleanup or close a member's tab. The reader checks account identity.
   if (retailer && BROWSER_TARGET === "chrome") {
     const tabs = await chrome.tabs.query({ url: new URL(url).origin + "/*" });
+    const [{ runner }, handoffs] = await Promise.all([
+      readSession(),
+      verificationTabs(grantId),
+    ]);
     for (const tab of tabs) {
       if (
         !tab.id ||
+        tab.id === agentTab ||
+        tab.id === runner?.tabId ||
+        isEvidenceRunnerTab(tab.id) ||
+        handoffs.some((entry) => entry.tabId === tab.id) ||
         tab.pendingUrl ||
         tab.status !== "complete" ||
         !tab.url ||
@@ -2428,7 +2518,6 @@ async function executeEvidenceClaim(
 
   async function observe(history?: chrome.tabs.Tab): Promise<"miss" | void> {
     if (!url) return;
-    let tabId: number | undefined;
     try {
       const guarded =
         history?.id !== undefined
@@ -2443,8 +2532,20 @@ async function executeEvidenceClaim(
                 parcelReview && claim.target.kind === "carrier_tracking",
               allowRootRedirect: claim.target.kind === "carrier_tracking",
               beforeNavigate: check,
+              evidenceTab: {
+                owns,
+                async register(id) {
+                  ownedTab = id;
+                  const evidence = { slot, owned: true };
+                  evidenceTabs.set(id, evidence);
+                  await chrome.storage.session.set({
+                    [evidenceTabKey(slot)]: id,
+                  });
+                  const tab = await chrome.tabs.get(id).catch(() => null);
+                  if (tab?.active) evidence.owned = false;
+                },
+              },
             });
-      if (!history) ownedTab = tabId = guarded.tabId;
       if (!guarded.ok) {
         const stopReason = ():
           | Extract<BrowserEvidenceResult, { kind: "refused" }>["reason"]
@@ -2475,6 +2576,7 @@ async function executeEvidenceClaim(
       };
       const authorizedDocument = async () => {
         const live = await chrome.tabs.get(guarded.tabId).catch(() => null);
+        if (!stillOwnsTab() || (!history && live?.active)) return null;
         if (
           [live?.pendingUrl, live?.url].some(
             (href) =>
@@ -2557,6 +2659,7 @@ async function executeEvidenceClaim(
         active: boolean | undefined,
         attempt: number,
       ) => {
+        if (!stillOwnsTab()) return {};
         const [read] = await chrome.scripting
           .executeScript({
             target: { tabId: guarded.tabId },
@@ -2672,9 +2775,17 @@ async function executeEvidenceClaim(
         return;
       }
     } finally {
-      if (!history && !handedOff) {
-        if (tabId !== undefined) await closeTab(tabId);
-        await writeRunnerSession(null);
+      if (!history && ownedTab !== undefined) {
+        try {
+          if (!handedOff) {
+            const tab = await chrome.tabs.get(ownedTab).catch(() => null);
+            if (tab?.active === false && owns(ownedTab))
+              await closeTab(ownedTab);
+            await chrome.storage.session.remove(evidenceTabKey(slot));
+          }
+        } finally {
+          evidenceTabs.delete(ownedTab);
+        }
       }
     }
   }
@@ -2706,52 +2817,96 @@ async function evidenceScope(
   };
 }
 
+function dispatchEvidence(
+  slot: EvidenceSlot,
+  connection: Connection,
+  grantId: string,
+  claim: BrowserEvidenceClaim,
+  allowReceipt: boolean,
+  parcelReview: boolean,
+) {
+  const origin = browserEvidenceDestination(claim.target)?.origin;
+  if (!origin) return Promise.resolve(false);
+  const profile =
+    claim.target.kind === "missing_order"
+      ? claim.target.accountIdentityDigest
+      : "";
+  // A leased claim may arrive for a busy scope. Wait only while there is
+  // time to observe it. The server can retry an unreported lease on expiry.
+  const wait = Date.parse(claim.expiresAt) - Date.now() - LOAD_TIMEOUT;
+  if (!(wait > 0)) return Promise.resolve(false);
+  const signal = AbortSignal.timeout(wait);
+  busyEvidenceSlots.add(slot);
+  return navigator.locks
+    .request(`cubby-evidence:${origin}:${profile}`, { signal }, () =>
+      executeEvidenceClaim(
+        connection,
+        grantId,
+        claim,
+        allowReceipt,
+        parcelReview,
+        slot,
+      ),
+    )
+    .catch((error: unknown) => {
+      if (error !== signal.reason) throw error;
+      console.debug("Browser evidence deferred", { reason: "scope_busy" });
+      return false;
+    })
+    .finally(() => {
+      busyEvidenceSlots.delete(slot);
+    });
+}
+
 /**
- * Claim and execute any pending Pi durable browser commands for this member.
- * Safari unloads nonpersistent background workers after ~30 s, so Safari caps
- * each alarm/burst pass to one command at a time; if unloaded mid-command,
- * `recoverRunner` closes the orphaned tab without permanently failing the
- * command so the server's claim lease expires and retries on the next wake.
- * Returns how many commands ran.
+ * Poll and run pending Pi commands under the interactive lock. Evidence
+ * uses its own slots, so independent observations can continue while Pi
+ * uses the runner. Safari retains its one-command suspension boundary.
  */
 export async function runAgentCommands(
   maxCommands = BROWSER_TARGET === "safari" ? 1 : 5,
   requestedGrant?: string,
   resumeParcel?: string,
 ): Promise<number> {
+  await recoverEvidenceTabs();
   const limit =
     BROWSER_TARGET === "safari" ? Math.min(maxCommands, 1) : maxCommands;
+  const state = await readState();
+  const connection = state.connection;
+  if (!connection) return 0;
+  const grantId = resolveActiveAgentGrantId(connection, state);
+  if (!grantId || (requestedGrant && requestedGrant !== grantId)) return 0;
+
+  const lastKey = "lastTracking:" + grantId;
+  const last = Number((await chrome.storage.local.get(lastKey))[lastKey] ?? 0);
+  let discoveryDue =
+    requestedGrant === grantId || Date.now() - last >= 15 * 60_000;
   let executed = 0;
-  await navigator.locks.request(
-    RUNNER_LOCK,
-    { ifAvailable: true },
-    async (lock) => {
-      if (!lock) return;
-      const state = await readState();
-      const connection = state.connection;
-      if (!connection) return;
-      const initiatingGrantId = resolveActiveAgentGrantId(connection, state);
-      if (!initiatingGrantId) return;
-      if (requestedGrant && requestedGrant !== initiatingGrantId) return;
-      const lastKey = "lastTracking:" + initiatingGrantId;
-      const last = Number(
-        (await chrome.storage.local.get(lastKey))[lastKey] ?? 0,
-      );
-      let discoveryDue =
-        requestedGrant === initiatingGrantId ||
-        Date.now() - last >= 15 * 60_000;
-      for (let i = 0; i < limit; i += 1) {
+
+  for (let i = 0; i < limit; i += 1) {
+    const next = await navigator.locks.request(
+      RUNNER_LOCK,
+      { ifAvailable: true },
+      async (lock) => {
+        if (!lock) return;
         const current = await readState();
-        if (
-          resolveActiveAgentGrantId(connection, current) !== initiatingGrantId
-        )
-          break;
+        if (resolveActiveAgentGrantId(connection, current) !== grantId) return;
+
+        const availableSlots =
+          requestedGrant === grantId
+            ? [INTERACTIVE_EVIDENCE_SLOT, ...BACKGROUND_EVIDENCE_SLOTS]
+            : BACKGROUND_EVIDENCE_SLOTS;
+        const slot = supportsBrowserEvidence
+          ? availableSlots.find(
+              (candidate) => !busyEvidenceSlots.has(candidate),
+            )
+          : undefined;
         const scope =
-          supportsBrowserEvidence &&
+          slot !== undefined &&
           !isQuietHoursNow(current.config?.config.quietHours)
-            ? await evidenceScope(initiatingGrantId, current)
+            ? await evidenceScope(grantId, current)
             : undefined;
-        if (resumeParcel && !scope?.carriers.length) break;
+        if (resumeParcel && !scope?.carriers.length) return;
         const authorized =
           !!scope &&
           Boolean(
@@ -2763,64 +2918,73 @@ export async function runAgentCommands(
           "commands/next",
           {
             method: "POST",
-            body: !supportsBrowserEvidence
-              ? {}
-              : {
-                  // Outside strict v1 evidence so a rolled-back Worker ignores it.
-                  canonicalTracking: true,
-                  parcelReview: true,
-                  evidence: {
-                    version: BROWSER_EVIDENCE_VERSION,
-                    action: "claim",
-                    ...(resumeParcel
-                      ? { resumeParcel, carriers: scope?.carriers }
-                      : {
-                          ...(authorized && scope),
-                          ...(!discover &&
-                            (authorized || executed > 0) && {
-                              pendingOnly: true,
-                            }),
-                        }),
+            body:
+              slot === undefined
+                ? {}
+                : {
+                    // Outside strict v1 evidence so a rolled-back Worker ignores it.
+                    canonicalTracking: true,
+                    parcelReview: true,
+                    evidence: {
+                      version: BROWSER_EVIDENCE_VERSION,
+                      action: "claim",
+                      ...(resumeParcel
+                        ? { resumeParcel, carriers: scope?.carriers }
+                        : {
+                            ...(authorized && scope),
+                            ...(!discover &&
+                              (authorized || executed > 0) && {
+                                pendingOnly: true,
+                              }),
+                          }),
+                    },
                   },
-                },
-            expectedGrantId: initiatingGrantId,
+            expectedGrantId: grantId,
           },
         ).catch(() => null);
-        const command = res?.ok ? res.body.command : null;
-        if (!command) {
-          if (!supportsBrowserEvidence) break;
-          const evidence = browserEvidenceResponse.safeParse(
-            res?.ok ? res.body.evidence : null,
+        if (!res?.ok) return;
+        if (res.body.command) {
+          await executeClaimedAgentCommand(
+            connection,
+            res.body.command,
+            grantId,
           );
-          if (!evidence.success || evidence.data.action !== "claim") break;
-          const claim = evidence.data.claim;
-          if (claim) {
-            const verified = await executeEvidenceClaim(
-              connection,
-              initiatingGrantId,
-              claim,
-              res?.ok === true && res.body.receiptPreview === true,
-              res?.ok === true && res.body.parcelReview === true,
-            );
-            executed += 1;
-            if (!verified || resumeParcel) break;
-          }
-          if (discover && !resumeParcel)
-            await chrome.storage.local.set({ [lastKey]: Date.now() });
-          if (!claim) break;
-          discoveryDue = false;
-          continue;
+          return { kind: "command" as const, more: res.body.pendingCount > 0 };
         }
-        await executeClaimedAgentCommand(
-          connection,
-          command,
-          initiatingGrantId,
-        );
-        executed += 1;
-        if (!res?.body.pendingCount) break;
-      }
-    },
-  );
+        if (slot === undefined) return;
+        const evidence = browserEvidenceResponse.safeParse(res.body.evidence);
+        if (!evidence.success || evidence.data.action !== "claim") return;
+        const claim = evidence.data.claim;
+        if (discover && !resumeParcel && !claim)
+          await chrome.storage.local.set({ [lastKey]: Date.now() });
+        if (!claim) return;
+        // Register the scope lock and reserve the slot before another poll
+        // can claim work. Await the observation outside the interactive lock.
+        return {
+          kind: "evidence" as const,
+          done: dispatchEvidence(
+            slot,
+            connection,
+            grantId,
+            claim,
+            res.body.receiptPreview === true,
+            res.body.parcelReview === true,
+          ),
+          discover,
+        };
+      },
+    );
+    if (!next) break;
+    executed += 1;
+    if (next.kind === "command") {
+      if (!next.more) break;
+      continue;
+    }
+    if (!(await next.done) || resumeParcel) break;
+    if (next.discover)
+      await chrome.storage.local.set({ [lastKey]: Date.now() });
+    discoveryDue = false;
+  }
   return executed;
 }
 
@@ -2836,13 +3000,15 @@ export function wakeAgentCommandsBurst(durationMs = 90_000) {
   burstUntil = Math.max(burstUntil, Date.now() + durationMs);
   const tick = async () => {
     burstTimer = null;
+    if (Date.now() < burstUntil)
+      burstTimer = setTimeout(() => void tick(), 2_500);
     const ran = await runAgentCommands(
       BROWSER_TARGET === "safari" ? 1 : 3,
     ).catch(() => 0);
     if (ran > 0) {
       burstUntil = Math.max(burstUntil, Date.now() + 60_000);
     }
-    if (Date.now() < burstUntil) {
+    if (burstTimer === null && Date.now() < burstUntil) {
       burstTimer = setTimeout(() => void tick(), 2_500);
     }
   };

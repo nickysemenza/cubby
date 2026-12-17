@@ -41,6 +41,7 @@ import {
   inspectUrlInBackground,
   recoverInterruptedWork,
   releaseFinishedRun,
+  isEvidenceRunnerTab,
   runAgentCommands,
   wakeAgentCommandsBurst,
 } from "./background-tasks.ts";
@@ -450,13 +451,14 @@ async function onPageSettled(
   tabId: number,
   expectedUrl?: string,
 ): Promise<{ url: string; domSignature?: string } | null> {
+  await runnerReady;
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const url = tab?.url;
   if (!url || tab.incognito || tab.status !== "complete" || tab.pendingUrl)
     return null;
   if (expectedUrl !== undefined && url !== expectedUrl) return null;
   const { runner } = await readSession();
-  if (runner?.tabId === tabId) return null;
+  if (runner?.tabId === tabId || isEvidenceRunnerTab(tabId)) return null;
 
   const isKnown = await refreshOfflineBadge(tabId, url);
   let cached = await readState();

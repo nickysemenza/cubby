@@ -14,7 +14,7 @@ import {
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { expect, test } from "@playwright/test";
 
-import { connect, launch } from "./harness.ts";
+import { connect, fireAlarm, launch } from "./harness.ts";
 
 const orderNumber = "12-34567-89012";
 
@@ -140,6 +140,132 @@ test("bound retailer evidence observes only the exact requested order", async ()
     await fixture.harness.cleanup();
   }
 });
+
+for (const sameOrigin of [false, true]) {
+  test(`Pi completes during slow evidence · ${sameOrigin ? "same" : "independent"} evidence origin`, async () => {
+    const harness = await launch("consented");
+    const { context, mock } = harness;
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      mock.setConfig((config) => {
+        config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+      });
+      const firstTarget = {
+        kind: "carrier_tracking",
+        carrier: "usps",
+        trackingNumber: "9400000000000000000000",
+      } as const;
+      const secondTarget = sameOrigin
+        ? { ...firstTarget, trackingNumber: "9400000000000000000001" }
+        : {
+            kind: "carrier_tracking" as const,
+            carrier: "ups" as const,
+            trackingNumber: "1Z0000000000000000",
+          };
+      const targets = [firstTarget, secondTarget];
+      const claims: BrowserEvidenceClaim[] = targets.map((target, index) => ({
+        target,
+        run: (index === 0
+          ? "RUN-AAAA"
+          : "RUN-BBBB") as BrowserEvidenceClaim["run"],
+        lease: crypto.randomUUID(),
+        expiresAt: new Date(Date.now() + 90_000).toISOString(),
+      }));
+      const reports: string[] = [];
+      let firstVisit = false;
+      let secondVisit = false;
+      for (const [index, target] of targets.entries()) {
+        const url = browserEvidenceDestination(target)!.href;
+        await context.route(
+          (candidate) => candidate.href === url,
+          async (route) => {
+            if (index === 0) {
+              firstVisit = true;
+              await hold;
+            } else {
+              secondVisit = true;
+            }
+            await route.fulfill({
+              contentType: "text/html",
+              body: `<main><p data-testid="tracking-number">${target.trackingNumber}</p><p data-testid="tracking-status">Delivered</p></main>`,
+            });
+          },
+        );
+      }
+      mock.setEvidence((request) => {
+        switch (request.action) {
+          case "claim":
+            return {
+              action: "claim",
+              version: 1,
+              claim: claims.shift() ?? null,
+            };
+          case "check":
+            return { action: "check", version: 1, accepted: true };
+          case "report":
+            if (request.result.kind === "carrier_tracking")
+              reports.push(request.run);
+            return { action: "report", version: 1, accepted: true };
+          default:
+            throw new Error(`Unexpected evidence action: ${request.action}`);
+        }
+      });
+
+      await connect(harness);
+      await expect.poll(() => firstVisit).toBe(true);
+      await fireAlarm(harness, "cubby-tasks");
+      await expect.poll(() => claims.length).toBe(0);
+      if (!sameOrigin) await expect.poll(() => reports).toEqual(["RUN-BBBB"]);
+
+      const url = "https://shop.example.com/records";
+      await harness.serve(
+        url,
+        `<main><h1>Records</h1><p>${"Order line ".repeat(40)}</p></main>`,
+      );
+      mock.commands.push({
+        id: crypto.randomUUID(),
+        claimToken: crypto.randomUUID(),
+        runShortcode:
+          "RUN-CCCC" as (typeof mock.commands)[number]["runShortcode"],
+        kind: "read",
+        url,
+        expectedHost: "shop.example.com",
+        sectionHint: null,
+        claimExpiresAt: new Date(Date.now() + 90_000).toISOString(),
+      });
+      await fireAlarm(harness, "cubby-tasks");
+      await expect
+        .poll(() => mock.results)
+        .toMatchObject([{ outcome: "completed" }]);
+      expect(reports).not.toContain("RUN-AAAA");
+      expect(secondVisit).toBe(!sameOrigin);
+
+      release();
+      await expect
+        .poll(() => [...reports].toSorted())
+        .toEqual(["RUN-AAAA", "RUN-BBBB"]);
+      await expect
+        .poll(() =>
+          harness.worker.evaluate(async () => {
+            const session = await chrome.storage.session.get([
+              "evidenceRunner:0",
+              "evidenceRunner:1",
+            ]);
+            return Object.keys(session).filter((key) =>
+              key.startsWith("evidenceRunner:"),
+            );
+          }),
+        )
+        .toEqual([]);
+    } finally {
+      release();
+      await harness.cleanup();
+    }
+  });
+}
 
 test("refuses an account switch even when the exact order appears", async () => {
   const fixture = await setup(
