@@ -6,7 +6,7 @@ import { MAIL_READ_RESPONSE_MAX_BYTES } from "@cubby/schemas/mailbox-research";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   fitMailRead,
@@ -16,7 +16,9 @@ import { wrapAiGatewayError } from "~/server/ai/gateway-error";
 import { createAppError } from "~/server/errors/app-error";
 import { describeToolError } from "~/server/mcp/tools/tool-error";
 
+import { browserRepairExtension } from "./browser-tools";
 import {
+  loadPurchaseRepairMcpContext,
   cubbyMcpExtension,
   cubbyToolResult,
   mailAttemptOutcome,
@@ -548,4 +550,64 @@ describe("Email work-item memory", () => {
     });
     expect(JSON.stringify(result.output)).not.toContain("Synthetic next body");
   });
+});
+
+it("keeps the current Run and generation when inspecting the next evidence page", async () => {
+  const calls: unknown[] = [];
+  const selection = {
+    afterPurchase: "PUR-2ABC",
+    evidenceCursor: { revision: "a".repeat(64), offset: 12 },
+  };
+  const tool = browserRepairExtension({
+    services: () => {
+      throw Error("No browser needed");
+    },
+    generationFor: async () => "synthetic-generation",
+    loadContext: async (_api, _context, page) =>
+      loadPurchaseRepairMcpContext(
+        async (name, args) => {
+          calls.push({ name, args });
+          return {
+            content: [],
+            structuredContent: {
+              targetKind: "product",
+              mode: "investigate",
+              product: null,
+              purchase: null,
+              vendorAccount: null,
+              allowedOrigins: [],
+              initialUrl: null,
+              hasConnectedBrowser: false,
+            },
+          };
+        },
+        "synthetic-run",
+        async () => "synthetic-generation",
+        undefined,
+        page,
+      ),
+  }).tools?.find((tool) => tool.name === "inspect_target_purchase");
+  if (!tool) throw Error("Missing inspection tool");
+  const api = fromPartial<ToolExecutionApi>({
+    commit: vi.fn(),
+    details: vi.fn(),
+  });
+  expect(tool.outputLimits?.maxBytes).toBe(192 * 1024);
+  await expect(
+    tool.execute({ ...selection, runId: "foreign" }, api, BACKGROUND_CONTEXT),
+  ).rejects.toThrow(/runId/);
+  await tool.execute(selection, api, BACKGROUND_CONTEXT);
+  expect(calls).toMatchObject([
+    {
+      name: "run_read",
+      args: {
+        action: "repair_context",
+        input: selection,
+        _runExecution: {
+          generation: "synthetic-generation",
+          runId: "synthetic-run",
+        },
+      },
+    },
+  ]);
 });

@@ -31,15 +31,40 @@ describe("repair evidence continuation", () => {
       initialUrl: null,
       hasConnectedBrowser: false,
     };
+    // A single large field cannot be split. Keep it intact when it fits
+    // the hard ceiling, including when the page has no collection rows.
+    const atomic = {
+      ...input,
+      product: {
+        ...input.product,
+        listingUrls: [],
+        externalIds: [],
+        notes: "茶".repeat(21000),
+      },
+    };
+    expect(await repairContextPage(atomic)).toEqual(atomic);
+    const batch = listingUrls.slice(0, 50);
+    const largeFixed = await repairContextPage({
+      ...atomic,
+      product: { ...atomic.product, listingUrls: batch },
+    });
+    expect(largeFixed.product?.listingUrls).toEqual(batch);
+    expect(largeFixed.nextEvidence).toBeUndefined();
+    await expect(
+      repairContextPage({
+        ...atomic,
+        product: { ...atomic.product, notes: "茶".repeat(70000) },
+      }),
+    ).rejects.toThrow(/exceeds/);
     const urls: string[] = [];
     const keys: { provider: string; externalId: string; url: string | null }[] =
       [];
     let page = await repairContextPage(input);
     expect(page.nextEvidence).toBeDefined();
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 24; i++) {
       expect(
         new TextEncoder().encode(JSON.stringify(page)).byteLength,
-      ).toBeLessThanOrEqual(192 * 1024);
+      ).toBeLessThanOrEqual(48 * 1024);
       urls.push(...page.product!.listingUrls);
       keys.push(...page.product!.externalIds);
       if (!page.nextEvidence) break;
@@ -120,7 +145,7 @@ describe("repair evidence continuation", () => {
     expect(first.nextEvidence).toBeDefined();
     const rows = [];
     let page = first;
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 24; i++) {
       const text = JSON.stringify(page);
       expect(text).not.toContain(order.id);
       expect(new TextEncoder().encode(text).length).toBeLessThan(256 * 1024);

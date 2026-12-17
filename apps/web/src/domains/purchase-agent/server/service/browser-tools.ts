@@ -16,6 +16,8 @@ import {
   productResearchFocus,
   productResearchResult,
   type purchaseRepairContextMcpResult,
+  repairContextSelection,
+  REPAIR_CONTEXT_MAX_BYTES,
 } from "@cubby/schemas/purchase-agent-services";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -721,6 +723,7 @@ export function browserRepairExtension(input: {
   loadContext: (
     api: ToolExecutionApi,
     context: Context,
+    selection?: z.input<typeof repairContextSelection>,
   ) => Promise<z.output<typeof purchaseRepairContextMcpResult>>;
   generationFor: (
     api: ToolExecutionApi,
@@ -735,15 +738,16 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "inspect_target_purchase",
         description:
-          "Load the target Purchase, VendorAccount, or Product context in Cubby (including expenses, linked products, gaps, known order/listing URLs, allowed origins, and catalog candidates). Call this first.",
-        parameters: {
-          type: "object",
-          properties: {},
-          additionalProperties: false,
-        },
+          "Load the target Purchase, VendorAccount, or Product context in Cubby (including expenses, linked products, gaps, known order/listing URLs, allowed origins, and catalog candidates). Call first with {}. Repeat with evidenceCursor from nextEvidence before advancing afterPurchase from vendorAccount.nextAfterPurchase.",
+        parameters: z.toJSONSchema(repairContextSelection),
+        outputLimits: { maxBytes: REPAIR_CONTEXT_MAX_BYTES },
         replay: "safe",
-        execute: async (_args, api, context) => {
-          const data = await loadContext(api, context);
+        execute: async (args, api, context) => {
+          const data = await loadContext(
+            api,
+            context,
+            repairContextSelection.parse(args),
+          );
           const label =
             data.targetKind === "vendor_account" && data.vendorAccount
               ? `${data.vendorAccount.shortcode} (${data.vendorAccount.vendorName})`
