@@ -132,4 +132,15 @@ Two synthetic Product lookups per case through the scripted coordinator in worke
 
 **G5 remains open.** Overlap is real. Median active lookup time did not improve. One sequential case took almost 32 seconds in dispatch and settlement. Worker startup also varied. Do not attribute the suite time difference to concurrency. Prefer one bulk lookup when available. Measure expensive independent sources and browser pickup on matched installed clients next.
 
+### Sequential Chrome pickup
+
+G3 and J5 · Disposable Chromium against a simulated Worker, based on `b7470610bd`. Six fictional listings completed in both runs. Each follow-up became ready 150 ms after the preceding report reached the server. The mock recorded time from queue insertion to claim.
+
+| Poll after report | Follow-ups | Median   | Maximum  | Total wait |
+| ----------------- | ---------- | -------- | -------- | ---------- |
+| Existing cadence  | 5          | 1,914 ms | 2,369 ms | 9,980 ms   |
+| One early poll    | 5          | 213 ms   | 214 ms   | 1,057 ms   |
+
+The regression in `browser-reread.spec.ts` checks sequential pickup with no pending sibling at claim time. This sample measures browser scheduling only. No inference, household writes or paid calls ran. G3 stays open pending installed-client pickup, including commands that arrive after the early poll. Measure the extra requests on quiet Runs and the full time to a verified outcome.
+
 For each comparison append date, tested revision and client, gate IDs, cohort, baseline, sample size, verified/eligible, p50/p95, human effort, cost, regressions, proof location and next trigger. Link the [local replay instructions](import-journey.md#replay-synthetic-mail-locally) when reproducing coordinator behavior.
