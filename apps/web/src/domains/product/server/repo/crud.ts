@@ -90,7 +90,10 @@ import {
   resolveProductCategory,
   loadCategorySummaries,
 } from "~/domains/product-category/server/repo/product-category";
-import { requestCatalogLookup } from "~/domains/product/server/repo/catalog-requests";
+import {
+  requestCatalogLookup,
+  requestCatalogLookups,
+} from "~/domains/product/server/repo/catalog-requests";
 import {
   currentProductConversionCoverageCondition,
   markProductConversionCoverageInputStale,
@@ -1884,6 +1887,72 @@ const isExternalIdPatch = (
   value: ExternalIdInput[] | ExternalIdPatch,
 ): value is ExternalIdPatch => isCollectionPatch(value);
 
+export const productAuditFields = [
+  ...entityFieldModels.product.audit,
+  "notes",
+  "externalIds",
+] as const;
+
+export async function followUpProductUpdates(
+  tx: DrizzleTransaction,
+  actor: ActorContext,
+  edits: readonly {
+    id: ProductId;
+    patch: Readonly<Record<string, unknown>>;
+    changed: boolean;
+    identifiersRequested?: boolean;
+    addedExternalId?: boolean;
+  }[],
+) {
+  const lookup = new Set<ProductId>();
+  const reconsider = new Set<ProductId>();
+  const converge = new Set<ProductId>();
+  for (const {
+    id,
+    patch,
+    changed,
+    identifiersRequested,
+    addedExternalId,
+  } of edits) {
+    const identity = [
+      "name",
+      "aliases",
+      "brandId",
+      "model",
+      "sizeSystem",
+      "size",
+      "color",
+      "fit",
+    ].some((key) => patch[key] !== undefined);
+    if (
+      (identity || identifiersRequested) &&
+      changed &&
+      actor.agentId !== "catalog:shopify"
+    )
+      lookup.add(id);
+    if (identity || addedExternalId) reconsider.add(id);
+    if (
+      identity ||
+      identifiersRequested ||
+      patch.materialComposition !== undefined ||
+      patch.categoryId !== undefined
+    )
+      converge.add(id);
+  }
+  if (lookup.size)
+    await requestCatalogLookups(
+      databaseForTransaction(tx),
+      [...lookup],
+      "identity:" + crypto.randomUUID(),
+    );
+  if (reconsider.size)
+    await reconsiderRetainedImportProductsForProductsAfterCommit(tx, actor, [
+      ...reconsider,
+    ]);
+  if (converge.size)
+    await convergeOpenPhotoProposalsForProductsAfterCommit(tx, [...converge]);
+}
+
 /**
  * `detachedImageKeys` are R2 objects that `removeImageIds` reaped. They have no
  * rollback, so they ride out of the transaction rather than being dropped inside
@@ -2194,7 +2263,7 @@ export async function updateProduct<TOutput>(
       const scalarChanges = computeChanges(
         { ...beforeProduct, externalIds: beforeExternalIds },
         { ...updated, externalIds: currentExternalIdRows },
-        [...entityFieldModels.product.audit, "notes", "externalIds"],
+        [...productAuditFields],
       );
       const changes = galleryRequested
         ? {
@@ -2212,19 +2281,7 @@ export async function updateProduct<TOutput>(
         });
       }
 
-      const changedIdentityFields =
-        data.name !== undefined ||
-        data.aliases !== undefined ||
-        data.brandId !== undefined ||
-        data.model !== undefined ||
-        data.sizeSystem !== undefined ||
-        data.size !== undefined ||
-        data.color !== undefined ||
-        data.fit !== undefined;
-      if (
-        !options?.deferConvergence &&
-        (identifiersRequested || changedIdentityFields)
-      ) {
+      if (!options?.deferConvergence) {
         const beforeIds = new Set(
           beforeExternalIds.map(
             ({ kind, source, externalId }) =>
@@ -2237,31 +2294,16 @@ export async function updateProduct<TOutput>(
             ({ kind, source, externalId }) =>
               !beforeIds.has(`${kind}\0${source}\0${externalId}`),
           );
-        if (changes && actor.agentId !== "catalog:shopify")
-          await requestCatalogLookup(
-            databaseForTransaction(tx),
-            updated.id,
-            "identity:" + crypto.randomUUID(),
-          );
-        if (addedExternalId || changedIdentityFields)
-          await reconsiderRetainedImportProductsForProductsAfterCommit(
-            tx,
-            actor,
-            [updated.id],
-          );
-      }
-      // Open photo proposals pre-bound to this Product stage only the fields
-      // it lacks, so any identity or missing-only field change re-stages them.
-      if (
-        !options?.deferConvergence &&
-        (identifiersRequested ||
-          changedIdentityFields ||
-          data.materialComposition !== undefined ||
-          data.categoryId !== undefined)
-      )
-        await convergeOpenPhotoProposalsForProductsAfterCommit(tx, [
-          updated.id,
+        await followUpProductUpdates(tx, actor, [
+          {
+            id: updated.id,
+            patch: data,
+            changed: !!changes,
+            identifiersRequested,
+            addedExternalId,
+          },
         ]);
+      }
       await recordChange(tx, { kind: "source", categories: ["product"] });
 
       if (readOutput) return readOutput(tx, updated);

@@ -18,14 +18,23 @@ export async function requestCatalogLookup(
   productId: ProductId,
   evidence: string,
 ) {
+  return requestCatalogLookups(db, [productId], evidence);
+}
+
+export async function requestCatalogLookups(
+  db: Database,
+  productIds: readonly ProductId[],
+  evidence: string,
+) {
+  if (!productIds.length) return;
   const inserted = await repositoryQueries(db)
     .insert(productCatalogLookup)
-    .values({ productId, evidence })
+    .values(productIds.map((productId) => ({ productId, evidence })))
     .onConflictDoUpdate({
       target: productCatalogLookup.productId,
       set: {
         evidence,
-        requestId: crypto.randomUUID(),
+        requestId: sql`gen_random_uuid()`,
         attempts: 0,
         nextAttemptAt: sql`now()`,
         requestedAt: sql`now()`,

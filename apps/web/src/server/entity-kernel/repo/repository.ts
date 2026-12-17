@@ -716,6 +716,7 @@ export type RepositorySpec<
   /** `update` for many records at once; see {@link EntityRepository.updateMany}. */
   updateMany?: EntityRepository<E, SchemasFor<E>>["updateMany"];
   updatePolicy?: { recordFields: readonly string[] };
+  afterColumnUpdates?: EntityRepository<E, SchemasFor<E>>["afterColumnUpdates"];
   /**
    * An entity-specific delete. Omit it to delete by the declared
    * `lifecycle.delete` policy with `deleteHooks` and `afterDelete`.
@@ -864,6 +865,7 @@ export function defineRepository<
   const repository: EntityRepository<E, SchemasFor<E>> = {
     scaffold,
     updatePolicy: spec.updatePolicy,
+    afterColumnUpdates: spec.afterColumnUpdates,
     listRead,
     read,
     get: async (ctx, id) => {
