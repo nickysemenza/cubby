@@ -101,6 +101,18 @@ export const sourcesOverviewData = z.object({
       messages: z.array(sourceReceiptDay),
     })
     .optional(),
+  /** Current records grouped by UTC activity day. These are not sync attempts. */
+  activityHistory: z
+    .array(
+      z.object({
+        day: z.iso.date(),
+        emailsAdded: count,
+        bankImports: count,
+        photosLastEmbedded: count,
+        calDavWrites: count,
+      }),
+    )
+    .optional(),
   globalEmailFunnel: funnel.extend({
     bodyDropped: count,
     previewSkipped: count,

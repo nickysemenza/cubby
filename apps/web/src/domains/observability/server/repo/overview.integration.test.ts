@@ -225,6 +225,12 @@ describe("observability overview", () => {
       },
     });
     const day = receiptAt.toISOString().slice(0, 10);
+    expect(
+      data.activityHistory?.reduce((sum, day) => sum + day.emailsAdded, 0),
+    ).toBe(1);
+    expect(data.activityHistory?.map((row) => row.day)).toEqual(
+      data.receiptHistory?.shop.map((row) => row.day),
+    );
     expect(data.receiptHistory?.shop).toHaveLength(7);
     expect(
       data.receiptHistory?.shop.filter((bucket) => bucket.receipts > 0),
