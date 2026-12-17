@@ -527,6 +527,10 @@ export const financeAnomalies = z.object({
   ),
 });
 export const traceInput = z.strictObject({
+  referencesOnly: z
+    .boolean()
+    .optional()
+    .describe("Use shortcodes as labels and skip record text lookup."),
   id: z
     .string()
     .trim()

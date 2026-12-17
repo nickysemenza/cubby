@@ -28,6 +28,7 @@ function runWith(
         execute: async () => {
           expect(tools?.map((tool) => tool.name)).toEqual([
             "mcp__cubby__entity_read",
+            "mcp__cubby__entity_graph_read",
           ]);
           const tool = tools?.[0];
           if (!tool) throw new Error("Missing synthetic read tool.");

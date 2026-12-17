@@ -67,7 +67,17 @@ const text = (value: unknown) =>
   typeof value === "string" ? value : undefined;
 
 /** Whether a read returns text from outside the household. */
-function untrustedRead(facts: MemberPiCallFacts): boolean {
+function untrustedRead(
+  facts: MemberPiCallFacts,
+  session: MemberPiSessionFacts,
+): boolean {
+  if (facts.name === "entity_graph_read.trace")
+    return (
+      facts.openWorld ||
+      facts.args.referencesOnly !== true ||
+      typeof facts.args.id !== "string" ||
+      !session.leased.has(facts.args.id)
+    );
   if (facts.openWorld || facts.name !== MCP_PI_POLICY.directRead) return true;
   const { entity, fields } = facts.args;
   return (
@@ -163,7 +173,7 @@ export function classifyMemberPiCall(
       `${facts.name} stays with the member; do it in Cubby directly.`,
     );
   if (facts.kind === "query")
-    return untrustedRead(facts)
+    return untrustedRead(facts, session)
       ? decide(
           "never",
           "untrusted_read",

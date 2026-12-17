@@ -24,6 +24,13 @@ const recordRead = z.strictObject({
     fields: z.array(z.string().max(40)).min(1).max(8),
   }),
 });
+const traceRead = z.strictObject({
+  action: z.literal("trace"),
+  input: z.strictObject({
+    id: z.string().max(40),
+    referencesOnly: z.literal(true),
+  }),
+});
 const scriptReads = new Set<string>(CUBBY_MCP_SCRIPT_READS);
 const selectedFields = z.record(z.string(), z.string().nullable());
 
@@ -58,6 +65,63 @@ export async function runMemberPiReadCode(
     if (limit) throw new Error(limit);
   }
 
+  async function read(name: string, args: unknown, signal: AbortSignal) {
+    signal.throwIfAborted();
+    requireBudget();
+    if (calls++ >= MAX_READS || !ports.takeCall()) {
+      limit = "Code Mode reached its read call limit.";
+      throw new Error(limit);
+    }
+    const request = (name === "entity_read" ? recordRead : traceRead).safeParse(
+      args,
+    );
+    if (!request.success || !scriptReads.has(name + "." + request.data.action))
+      throw new Error("Use a supported scoped read and explicit fields.");
+    const { id } = request.data.input;
+    const record = parseShortcode(id);
+    if (
+      !record ||
+      record.shortcode !== id ||
+      ("entity" in request.data.input &&
+        request.data.input.entity !== record.type)
+    )
+      throw new Error("Use a canonical shortcode for the named entity.");
+    if (
+      "fields" in request.data.input &&
+      !reversibleEditFields(record.type, request.data.input.fields)
+    )
+      throw new Error("These fields require the isolated extractor.");
+    if (!(await ports.isLeased(id)))
+      throw new Error("The record is outside the current session lease.");
+    signal.throwIfAborted();
+    requireBudget();
+    const answer = await ports.call(name, request.data);
+    signal.throwIfAborted();
+    requireBudget();
+    if (!answer.ok) throw new Error("The session gate refused the read.");
+    let values = answer.value;
+    if ("fields" in request.data.input) {
+      const item = answer.value.item;
+      if (typeof item !== "object" || item === null)
+        throw new Error("The scoped read did not return a record.");
+      values = selectedFields.parse(
+        Object.fromEntries(
+          request.data.input.fields.map((field) => [
+            field,
+            Reflect.get(item, field),
+          ]),
+        ),
+      );
+    }
+    remainingBytes -= new TextEncoder().encode(
+      JSON.stringify(values),
+    ).byteLength;
+    if (remainingBytes < 0) {
+      limit = "Code Mode reached its read result limit.";
+      throw new Error(limit);
+    }
+    return values;
+  }
   try {
     const sandbox = await ports.sandbox({
       timeoutMs: WALL_MS,
@@ -68,53 +132,13 @@ export async function runMemberPiReadCode(
         {
           name: "mcp__cubby__entity_read",
           description: "Get selected plain-text fields on one leased record.",
-          execute: async (args, { signal }) => {
-            signal.throwIfAborted();
-            requireBudget();
-            if (calls++ >= MAX_READS || !ports.takeCall()) {
-              limit = "Code Mode reached its read call limit.";
-              throw new Error(limit);
-            }
-            const request = recordRead.safeParse(args);
-            if (!request.success)
-              throw new Error("Use get with entity, id and explicit fields.");
-            const { entity, id, fields } = request.data.input;
-            const record = parseShortcode(id);
-            if (record?.type !== entity || record.shortcode !== id)
-              throw new Error(
-                "Use a canonical shortcode for the named entity.",
-              );
-            if (!reversibleEditFields(entity, fields))
-              throw new Error("These fields require the isolated extractor.");
-            if (!(await ports.isLeased(id)))
-              throw new Error(
-                "The record is outside the current session lease.",
-              );
-            signal.throwIfAborted();
-            requireBudget();
-            const answer = await ports.call("entity_read", request.data);
-            signal.throwIfAborted();
-            requireBudget();
-            if (!answer.ok)
-              throw new Error("The session gate refused the read.");
-
-            const item = answer.value.item;
-            if (typeof item !== "object" || item === null)
-              throw new Error("The scoped read did not return a record.");
-            const values = selectedFields.parse(
-              Object.fromEntries(
-                fields.map((field) => [field, Reflect.get(item, field)]),
-              ),
-            );
-            remainingBytes -= new TextEncoder().encode(
-              JSON.stringify(values),
-            ).byteLength;
-            if (remainingBytes < 0) {
-              limit = "Code Mode reached its read result limit.";
-              throw new Error(limit);
-            }
-            return values;
-          },
+          execute: (args, { signal }) => read("entity_read", args, signal),
+        },
+        {
+          name: "mcp__cubby__entity_graph_read",
+          description: "Trace saved evidence by shortcode for a leased record.",
+          execute: (args, { signal }) =>
+            read("entity_graph_read", args, signal),
         },
       ],
     });

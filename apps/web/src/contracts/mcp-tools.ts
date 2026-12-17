@@ -386,7 +386,7 @@ export const MCP_ACTION_OVERRIDES = {
   }),
   "entity.trace": mcpActionOverride(entityGraphContract.ops.trace, {
     input: mcpTraceInput,
-    mapInput: ({ id }) => ({ id }),
+    mapInput: ({ id, referencesOnly }) => ({ id, referencesOnly }),
     telemetryEntity: (input) => input.entity ?? parseShortcode(input.id)?.type,
   }),
   "fieldExplanation.explain": mcpActionOverride(

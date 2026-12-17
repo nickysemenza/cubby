@@ -245,7 +245,7 @@ export async function endPiSession(
   return { ended: true };
 }
 
-const READ_CODE = `For several related reads, send {tool: "codemode", action: "read", inputJson: JSON.stringify({code}), summary}. The script can use top-level await and text(value). Call tools.mcp__cubby__entity_read({action: "get", input: {entity, id, fields}}) for one leased shortcode and its explicit plain-text fields. The fields are the same ones allowed for reversible edits. Each read uses the turn's tool budget. Use text(value) to send results back.`;
+const READ_CODE = `For several related reads, send {tool: "codemode", action: "read", inputJson: JSON.stringify({code}), summary}. The script can use top-level await and text(value). Call tools.mcp__cubby__entity_read({action: "get", input: {entity, id, fields}}) for one leased shortcode and its explicit plain-text fields. The fields are the same ones allowed for reversible edits. Use tools.mcp__cubby__entity_graph_read({action: "trace", input: {id, referencesOnly: true}}) to follow one leased record to related evidence in a single read. Each read uses the turn's tool budget. Use text(value) to send results back.`;
 
 const SYSTEM = `You are Pi, the member's assistant inside Cubby, working the records the member selected for this session.
 
@@ -254,7 +254,7 @@ Answer with one step: a short reply, the Cubby tool calls you want, an optional 
 Tool calls use Cubby's MCP tools: {tool, action, inputJson, summary}. Encode the input object as a JSON string in inputJson. Use action "describe" with input {"actions": [...]} to read an action's input before using it. Write each summary as one plain sentence the member will read on an approval card.
 
 The server decides what runs:
-- Reads run at once.
+- Start with entity_graph_read.trace with {id, referencesOnly: true} for a selected order, transaction or email. Follow its evidence, products, shipments and settlement together. Related IDs do not grant additional write permissions.
 - A plain-text edit of a task's name, a project's or location's name or notes, or a recipe's or plant's notes, on one of the session's records, runs at once and the member can Undo it.
 - Every other write is staged on an approval card. Do not retry a staged call; the member decides.
 - Some actions are refused outright. Do not try to work around a refusal.

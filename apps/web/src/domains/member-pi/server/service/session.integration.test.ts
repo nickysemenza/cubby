@@ -116,6 +116,31 @@ describe("member Pi sessions", () => {
     return (answer.value.item as { name: string }).name;
   }
 
+  it("traces only leased roots without returning record text", async () => {
+    const id = await chore("Private text");
+    const other = await chore("Another private task");
+    const { run } = await startPiSession(ctx.db, ctx.actor, [id]);
+    const trace = (root: string, referencesOnly: boolean) => ({
+      tool: "entity_graph_read",
+      action: "trace",
+      input: { id: root, referencesOnly },
+    });
+    const { port } = ports([
+      step([trace(id, true), trace(id, false), trace(other, true)]),
+    ]);
+    const result = await sendPiMessage(context(), run, "Trace the chore", port);
+    const replies = result.messages
+      .filter((message) => message.role === "tool")
+      .map((message) => message.text);
+    expect(replies[0]).toContain(id);
+    expect(replies[0]).toContain("Selected record");
+    expect(replies[0]).not.toContain("Private text");
+    expect(replies.slice(1)).toEqual([
+      expect.stringContaining("refused"),
+      expect.stringContaining("refused"),
+    ]);
+  });
+
   it("reads a leased record through the session-gated MCP client", async () => {
     const id = await chore();
     const { run } = await startPiSession(ctx.db, ctx.actor, [id]);

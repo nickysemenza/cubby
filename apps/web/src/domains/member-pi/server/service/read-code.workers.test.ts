@@ -11,19 +11,26 @@ describe("Member Pi in a Dynamic Worker", () => {
         code: `
         if (typeof fetch !== "undefined" || "mcp__cubby__entity" in tools) throw new Error("Unexpected authority");
         const item = await tools.mcp__cubby__entity_read({action: "get", input: {entity: "task", id: "TSK-2ABC", fields: ["name"]}});
-        text(item.name);
+        const trace = await tools.mcp__cubby__entity_graph_read({action: "trace", input: {id: "TSK-2ABC", referencesOnly: true}});
+        text(item.name + " " + trace.root.shortcode);
       `,
       },
       {
         sandbox: async (options) => createMemberReadSandbox(options),
         takeCall: () => true,
         isLeased: async (id) => id === "TSK-2ABC",
-        call: async () => ({
-          ok: true,
-          value: { item: { name: "Synthetic task", notes: "Private" } },
-        }),
+        call: async (name) =>
+          name === "entity_graph_read"
+            ? { ok: true, value: { root: { shortcode: "TSK-2ABC" } } }
+            : {
+                ok: true,
+                value: { item: { name: "Synthetic task", notes: "Private" } },
+              },
       },
     );
-    expect(result).toEqual({ ok: true, value: { output: "Synthetic task" } });
+    expect(result).toEqual({
+      ok: true,
+      value: { output: "Synthetic task TSK-2ABC" },
+    });
   });
 });
