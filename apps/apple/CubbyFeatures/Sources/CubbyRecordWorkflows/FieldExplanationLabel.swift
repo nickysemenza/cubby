@@ -75,7 +75,37 @@ struct ExplanationEvidenceValue: View {
     var property: String? = nil
     var hidesByteIdentity = false
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .caption) private var labelWidth: CGFloat = 102
+
     var body: some View { content(value) }
+
+    private func needsRow(_ item: JSONValue) -> Bool {
+        switch item {
+        case .object(let fields): !fields.isEmpty
+        case .array(let items): !items.isEmpty
+        case .string(let text): text.count > 32 || text.contains("\n") || text.hasPrefix("http")
+        default: false
+        }
+    }
+
+    private func fact(_ key: String, _ item: JSONValue, fullWidth: Bool) -> some View {
+        let stack = fullWidth || typeSize.isAccessibilitySize
+        let layout =
+            stack
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm))
+        return layout {
+            Text(FieldKeyWords.spaced(key).capitalized)
+                .font(.caption).foregroundStyle(.secondary)
+                .frame(width: stack ? nil : labelWidth, alignment: .leading)
+            ExplanationEvidenceValue(value: item, property: key, hidesByteIdentity: hidesByteIdentity)
+                .font(.callout)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .contain)
+    }
 
     private func content(_ value: JSONValue) -> AnyView {
         switch value {
@@ -94,15 +124,24 @@ struct ExplanationEvidenceValue: View {
             }
             return AnyView(Text(value.replacingOccurrences(of: "_", with: " ")).textSelection(.enabled))
         case .array(let values):
+            if values.isEmpty { return AnyView(Text("None").foregroundStyle(.secondary)) }
             return AnyView(
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                    ForEach(Array(values.enumerated()), id: \.offset) { _, item in
-                        ExplanationEvidenceValue(value: item)
+                    ForEach(Array(values.enumerated()), id: \.offset) { index, item in
+                        if index > 0 { Divider() }
+                        ExplanationEvidenceValue(value: item, hidesByteIdentity: hidesByteIdentity)
                     }
                 })
         case .object(let values):
             let identifier = values["id"]?.stringValue
             let entity = identifier.flatMap { EntityCatalog.descriptor(forShortcode: $0) }
+            let keys = values.keys.filter {
+                (!hidesByteIdentity || $0 != "contentHash")
+                    && (entity == nil || ($0 != "id" && $0 != "name"))
+            }.sorted()
+            if keys.isEmpty && entity == nil { return AnyView(Text("None").foregroundStyle(.secondary)) }
+            let short = keys.filter { !needsRow(values[$0] ?? .null) }
+            let wide = keys.filter { needsRow(values[$0] ?? .null) }
             return AnyView(
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     if let identifier, let entity {
@@ -110,20 +149,18 @@ struct ExplanationEvidenceValue: View {
                             ref: RecordReference(
                                 entity: entity.key, id: identifier, title: values["name"]?.stringValue))
                     }
-                    ForEach(
-                        values.keys.filter {
-                            (!hidesByteIdentity || $0 != "contentHash")
-                                && (entity == nil || ($0 != "id" && $0 != "name"))
-                        }.sorted(),
-                        id: \.self
-                    ) { key in
-                        if let item = values[key] {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(FieldKeyWords.spaced(key).capitalized)
-                                    .font(.caption).foregroundStyle(.secondary)
-                                ExplanationEvidenceValue(value: item, property: key).font(.callout)
+                    if !short.isEmpty {
+                        LazyVGrid(
+                            columns: [GridItem(.adaptive(minimum: 268), spacing: 16, alignment: .topLeading)],
+                            alignment: .leading, spacing: CubbyTokens.Space.xs
+                        ) {
+                            ForEach(short, id: \.self) { key in
+                                fact(key, values[key] ?? .null, fullWidth: false)
                             }
                         }
+                    }
+                    ForEach(wide, id: \.self) { key in
+                        fact(key, values[key] ?? .null, fullWidth: true)
                     }
                 })
         }

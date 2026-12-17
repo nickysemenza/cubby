@@ -384,35 +384,80 @@ package struct WhyThisValueView: View {
     private func content(_ explanation: FieldExplanationOutput) -> some View {
         let envelope = (try? JSONValue(encoding: explanation.envelope)).flatMap(FieldEnvelope.init)
         publicationNotice(explanation.publication)
-        if let envelope {
-            explainedResult(envelope, origin: explanation.origin)
-            choice(envelope)
-            if case .cached = envelope.result {
-                Text(
-                    "Sources below describe current inputs. The cached result keeps its recorded provenance until it is recalculated."
-                )
-                .font(.caption).foregroundStyle(.secondary)
+        if let breakdown = explanation.qualityBreakdown {
+            sectionLabel("Quality checks")
+            QualityExplanationView(
+                breakdown: breakdown, currentControls: explanation.currentQualityControls,
+                inspection: inspection)
+        }
+        let unlisted = CurrentQualityControls.unlisted(in: explanation)
+        if !unlisted.isEmpty {
+            Divider()
+            CurrentQualityControls(checks: unlisted, inspection: inspection)
+        }
+        if explanation.qualityBreakdown != nil {
+            DisclosureGroup("Published evidence") {
+                sourceEvidence(explanation, envelope: envelope)
             }
         } else {
-            Text("Unsupported field state").font(.headline).foregroundStyle(CubbyTokens.warning)
-            ExplanationEvidenceValue(value: (try? JSONValue(encoding: explanation.envelope)) ?? .null)
+            sourceEvidence(explanation, envelope: envelope)
         }
-        if let interpretation = explanation.interpretation {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                if !hasEvidence(explanation) {
-                    Text(interpretation.result).font(.callout.weight(.semibold))
+        if explanation.truncated {
+            Text("Evidence is bounded; the displayed sources are not an exhaustive list.")
+                .font(.caption)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+        }
+        ForEach(Array(explanation.actions.enumerated()), id: \.offset) { _, action in
+            if action.kind == "editSource" {
+                NavigationLink(
+                    value: Route.entityDetail(action.target.entityKind, id: action.target.entityId)
+                ) {
+                    Label(action.label, icon: .open)
+                        .foregroundStyle(CubbyTokens.interaction)
+                        .frame(minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
                 }
-                Text(interpretation.summary).font(.callout)
-                if explanation.qualityBreakdown == nil {
-                    ForEach(interpretation.caveats, id: \.self) { caveat in
-                        Text(caveat).font(.caption).foregroundStyle(.secondary)
-                    }
-                    ForEach(interpretation.nextSteps, id: \.self) { step in
-                        Text(step).font(.caption)
-                    }
-                }
+                .buttonStyle(.plain)
             }
-            .fixedSize(horizontal: false, vertical: true)
+        }
+        technicalDetails(explanation, envelope: envelope)
+        if let envelope { freshness(envelope) }
+    }
+
+    @ViewBuilder
+    private func sourceEvidence(_ explanation: FieldExplanationOutput, envelope: FieldEnvelope?) -> some View
+    {
+        if explanation.qualityBreakdown == nil {
+            if let envelope {
+                explainedResult(envelope, origin: explanation.origin)
+                choice(envelope)
+                if case .cached = envelope.result {
+                    Text(
+                        "Sources below describe current inputs. The cached result keeps its recorded provenance until it is recalculated."
+                    )
+                    .font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                Text("Unsupported field state").font(.headline).foregroundStyle(CubbyTokens.warning)
+                ExplanationEvidenceValue(value: (try? JSONValue(encoding: explanation.envelope)) ?? .null)
+            }
+            if let interpretation = explanation.interpretation {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    if !hasEvidence(explanation) {
+                        Text(interpretation.result).font(.callout.weight(.semibold))
+                    }
+                    Text(interpretation.summary).font(.callout)
+                    if explanation.qualityBreakdown == nil {
+                        ForEach(interpretation.caveats, id: \.self) { caveat in
+                            Text(caveat).font(.caption).foregroundStyle(.secondary)
+                        }
+                        ForEach(interpretation.nextSteps, id: \.self) { step in
+                            Text(step).font(.caption)
+                        }
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
         }
         if case .value(.some(let evidence)) = explanation.resolutionEvidence {
             Divider()
@@ -462,38 +507,6 @@ package struct WhyThisValueView: View {
             sectionLabel("Display image sources")
             DisplayImageChainStack(chain: imageChain, subject: subject)
         }
-        if let breakdown = explanation.qualityBreakdown {
-            Divider()
-            sectionLabel("Quality checks")
-            QualityExplanationView(
-                breakdown: breakdown, currentControls: explanation.currentQualityControls,
-                inspection: inspection)
-        }
-        let unlisted = CurrentQualityControls.unlisted(in: explanation)
-        if !unlisted.isEmpty {
-            Divider()
-            CurrentQualityControls(checks: unlisted, inspection: inspection)
-        }
-        if explanation.truncated {
-            Text("Evidence is bounded; the displayed sources are not an exhaustive list.")
-                .font(.caption)
-                .foregroundStyle(CubbyTokens.graphiteSecondary)
-        }
-        ForEach(Array(explanation.actions.enumerated()), id: \.offset) { _, action in
-            if action.kind == "editSource" {
-                NavigationLink(
-                    value: Route.entityDetail(action.target.entityKind, id: action.target.entityId)
-                ) {
-                    Label(action.label, icon: .open)
-                        .foregroundStyle(CubbyTokens.interaction)
-                        .frame(minHeight: CubbyTokens.hitTarget)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        technicalDetails(explanation, envelope: envelope)
-        if let envelope { freshness(envelope) }
     }
 
     /// Whether the evidence below still describes the published value.

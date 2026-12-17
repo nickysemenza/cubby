@@ -115,7 +115,16 @@ package struct SpendingImpactReview: View {
                     if let id = purchase?.id {
                         let updatedPurchase = try await appModel.client.row(EntityCatalog[.purchase], id: id)
                         try Task.checkCancellation()
-                        purchase = updatedPurchase
+                        if let target = editablePurchase(updatedPurchase) {
+                            purchase = target
+                        } else {
+                            purchase = nil
+                            if upstream {
+                                upstream = false
+                                resetReview()
+                                failure = "Purchase unavailable. Reopen to choose a new target."
+                            }
+                        }
                     }
                 } catch { if !Task.isCancelled { failure = "Saved. Reopen to refresh the assignments." } }
             }
@@ -124,18 +133,23 @@ package struct SpendingImpactReview: View {
                 else { return }
                 do {
                     let value = try await appModel.client.row(EntityCatalog[.purchase], id: id)
-                    guard !Task.isCancelled, let value,
-                        let origin = value.raw.recordValue("spendingCategoryOrigin")?.stringValue,
-                        origin == "manual" || origin == "legacy",
-                        let field = FieldEnvelope.of(value.raw, key: "spendingCategoryId"),
-                        case .editable = field.controls, field.unsupportedKinds.isEmpty
-                    else { return }
-                    purchase = value
+                    guard !Task.isCancelled else { return }
+                    purchase = editablePurchase(value)
                 } catch {
                     if !Task.isCancelled { failure = error.userMessage }
                 }
             }
         }
+    }
+
+    private func editablePurchase(_ value: EntityRow?) -> EntityRow? {
+        guard let value,
+            let origin = value.raw.recordValue("spendingCategoryOrigin")?.stringValue,
+            origin == "manual" || origin == "legacy",
+            let field = FieldEnvelope.of(value.raw, key: "spendingCategoryId"),
+            case .editable = field.controls, field.unsupportedKinds.isEmpty
+        else { return nil }
+        return value
     }
 
     private func resetReview() {
