@@ -9,20 +9,24 @@ import { shopOrderSource } from "@cubby/schemas/shop-fields";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 
 import { reportRows } from "./query";
 
 const shape = sourcesOverviewData.shape;
-const emailFunnelCounts = sql`count(f.id)::int AS known,
+const emailFunnelCounts = (
+  acceptedExpr = sql`f.accepted`,
+  linkedExpr = sql`f.linked`,
+) => sql`count(f.id)::int AS known,
  count(f.id) FILTER (WHERE classification=${mailboxClassification.enum.related})::int AS related,
  count(f.id) FILTER (WHERE classification=${mailboxClassification.enum.unrelated})::int AS disregarded,
  count(f.id) FILTER (WHERE dropped)::int AS "bodyDropped",
  count(f.id) FILTER (WHERE state=${emailCandidatePreview.options[0].shape.status.value})::int AS "previewReady",
  count(f.id) FILTER (WHERE state=${emailCandidatePreview.options[1].shape.status.value})::int AS "previewSkipped",
- count(f.id) FILTER (WHERE accepted)::int AS accepted,
- count(f.id) FILTER (WHERE linked)::int AS linked,
+ count(f.id) FILTER (WHERE ${acceptedExpr})::int AS accepted,
+ count(f.id) FILTER (WHERE ${linkedExpr})::int AS linked,
  count(f.id) FILTER (WHERE failed)::int AS failed,
  count(f.id) FILTER (WHERE status=${emailStatus.enum.pending})::int AS pending,
  count(f.id) FILTER (WHERE status=${emailStatus.enum.unsettled})::int AS unsettled`;
@@ -39,34 +43,38 @@ function emailEvidenceCtes(since?: string, vendorId?: string) {
     ? sql`AND p."vendorId" = ${vendorId}::uuid`
     : sql``;
   return sql`linked_vendors AS MATERIALIZED (
-    SELECT DISTINCT epl."emailId" AS id, p."vendorId",
+    SELECT epl."emailId" AS id, p."vendorId",
       bool_or(epl.kind = ${emailLinkEvidenceKind.enum.accepted}) AS accepted
     FROM "EmailPurchaseLink" epl
+    JOIN "Email" e ON e.id = epl."emailId" AND ${notDeleted("e")} ${period}
     JOIN "Purchase" p ON p.id = epl."purchaseId" AND ${notDeleted("p")} ${vendorPurchaseFilter}
-    WHERE epl."ownerEligible" = true
-      AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
+    LEFT JOIN "VendorAccount" va ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
+    WHERE epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
+      AND ${purchaseOwnerMatchesPartySql({
+        purchaserOverrideId: sql`p."purchaserOverrideId"`,
+        accountPartyId: sql`va."ledgerPartyId"`,
+        partyId: sql`e."ledgerPartyId"`,
+      })}
     GROUP BY epl."emailId", p."vendorId"
+  ), linked_emails AS MATERIALIZED (
+    SELECT id, bool_or(accepted) AS accepted
+    FROM linked_vendors
+    GROUP BY id
   ), f AS MATERIALIZED (
     SELECT e.id, e."receivedAt", e."attributedVendorId" AS "vendorId", e.classification, e.status,
       e."contentClearedAt" IS NOT NULL AS dropped,
       e."funnelPreviewState" AS state,
-      ${
-        vendorId ? sql`COALESCE(lv.accepted, false)` : sql`e."funnelAccepted"`
-      } AS accepted,
-      ${vendorId ? sql`(lv.id IS NOT NULL)` : sql`e."funnelLinked"`} AS linked,
+      COALESCE(le.accepted, false) AS accepted,
+      (le.id IS NOT NULL) AS linked,
       e."funnelFailed" AS failed
     FROM "Email" e
-    ${
-      vendorId
-        ? sql`LEFT JOIN linked_vendors lv ON lv.id = e.id
-          WHERE ${notDeleted("e")} ${period}
-            AND (e."attributedVendorId" = ${vendorId}::uuid OR lv.id IS NOT NULL)`
-        : sql`WHERE ${notDeleted("e")} ${period}`
-    }
+    LEFT JOIN linked_emails le ON le.id = e.id
+    WHERE ${notDeleted("e")} ${period}
+      ${vendorId ? sql`AND (e."attributedVendorId" = ${vendorId}::uuid OR le.id IS NOT NULL)` : sql``}
   ), attribution AS (
     SELECT id, "vendorId" FROM f WHERE "vendorId" IS NOT NULL
     UNION
-    SELECT lv.id, lv."vendorId" FROM linked_vendors lv JOIN f ON f.id = lv.id
+    SELECT lv.id, lv."vendorId" FROM linked_vendors lv JOIN f ON f.id = lv.id WHERE lv."vendorId" IS NOT NULL
   )`;
 }
 const vendorFunnelSummarySchema = shape.globalEmailFunnel.omit({
@@ -79,7 +87,7 @@ export async function readVendorEmailFunnel(db: Database, vendorId: string) {
     db,
     vendorFunnelSummarySchema,
     sql`WITH ${emailEvidenceCtes(undefined, vendorId)}
-      SELECT ${emailFunnelCounts}
+      SELECT ${emailFunnelCounts()}
       FROM f`,
   );
   return row ?? null;
@@ -110,13 +118,16 @@ export async function readEmailFunnels(db: Database) {
       WHERE ${notDeleted("p")} AND p."vendorId" IS NOT NULL AND t."transactionDate">=current_date-30
     ) src GROUP BY "vendorId"
   ), vendor_agg AS (
-    SELECT a."vendorId", ${emailFunnelCounts},
+    SELECT a."vendorId",
+      ${emailFunnelCounts(sql`COALESCE(lv.accepted, false)`, sql`(lv.id IS NOT NULL)`)},
       count(f.id) FILTER (WHERE f."vendorId" IS NULL)::int AS "unattributedCount",
       count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '30 days')::int AS recent,
       count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '90 days' AND f."receivedAt"<now()-interval '30 days')::int AS baseline,
       count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '30 days' AND (f.failed OR f.state=${emailCandidatePreview.options[1].shape.status.value}))::int AS "recentSkipped",
       count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '90 days' AND f."receivedAt"<now()-interval '30 days' AND (f.failed OR f.state=${emailCandidatePreview.options[1].shape.status.value}))::int AS "baselineSkipped"
-    FROM attribution a JOIN f ON f.id=a.id
+    FROM attribution a
+    JOIN f ON f.id = a.id
+    LEFT JOIN linked_vendors lv ON lv.id = a.id AND lv."vendorId" = a."vendorId"
     GROUP BY a."vendorId"
   ), combined AS (
     SELECT v.id, v.shortcode AS "vendorShortcode", v.name AS "vendorName",
@@ -143,7 +154,7 @@ export async function readEmailFunnels(db: Database) {
     WHERE ${notDeleted("v")} AND v."systemKey" IS NULL
     UNION ALL
     SELECT NULL::uuid AS id, NULL::text AS "vendorShortcode", NULL::text AS "vendorName",
-      ${emailFunnelCounts},
+      ${emailFunnelCounts()},
       count(f.id) FILTER (WHERE f."vendorId" IS NULL)::int AS "unattributedCount",
       count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '30 days')::int AS recent,
       count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '90 days' AND f."receivedAt"<now()-interval '30 days')::int AS baseline,

@@ -48,7 +48,14 @@ describe("stored derived inputs", () => {
     expect(emailOrderKeyInput).toEqual({
       table: "Email",
       match: { orderKeys: "orderId" },
-      columns: ["orderKeys", "mailKeysChecksum", "deletedAt"],
+      columns: [
+        "orderKeys",
+        "mailKeysChecksum",
+        "checksum",
+        "ledgerPartyId",
+        "sender",
+        "deletedAt",
+      ],
       json: { elements: true },
     });
     expect(previousKey(emailOrderKeyInput!, "orderKeys")).toBe("orderKeys[*]");

@@ -696,6 +696,19 @@ const { definition, readSchemas } = defineEntityModel({
             columns: ["shipmentId", "sourceCaptureId", "supersededById"],
           },
           {
+            // Superseding or reassigning a FedEx proof observation on a
+            // purchase-linked shipment can establish or revoke seller proof for
+            // peer unlinked incoming shipments.
+            table: "ShipmentObservation",
+            match: { id: "id" },
+            columns: ["shipmentId", "supersededById"],
+            targetWhere: {
+              deletedAt: null,
+              purchaseId: null,
+              purpose: "incoming",
+            },
+          },
+          {
             table: "Purchase",
             match: { id: "purchaseId" },
             columns: ["vendorId", "deletedAt"],
@@ -731,8 +744,51 @@ const { definition, readSchemas } = defineEntityModel({
           {
             table: "Email",
             match: { orderKeys: "orderId" },
-            columns: ["orderKeys", "mailKeysChecksum", "deletedAt"],
+            columns: [
+              "orderKeys",
+              "mailKeysChecksum",
+              "checksum",
+              "ledgerPartyId",
+              "sender",
+              "deletedAt",
+            ],
             json: { elements: true },
+          },
+          {
+            table: "ShipmentSourceCapture",
+            match: { id: "id" },
+            columns: ["checksum", "emailId", "shopOrderId"],
+            path: [
+              {
+                table: "ShipmentObservationCapture",
+                from: "captureId",
+                to: "observationId",
+              },
+              { table: "ShipmentObservation", from: "id", to: "shipmentId" },
+            ],
+          },
+          {
+            // FedEx SMS proof aggregates across purchase-linked shipments; edits to
+            // searchText/source can establish or revoke seller proof for peer unlinked
+            // incoming shipments, not just the capture's own shipment.
+            table: "ShipmentSourceCapture",
+            match: { id: "id" },
+            columns: ["searchText", "source"],
+            targetWhere: {
+              deletedAt: null,
+              purchaseId: null,
+              purpose: "incoming",
+            },
+          },
+          {
+            table: "ShipmentObservationCapture",
+            match: { id: "id" },
+            columns: ["observationId", "captureId"],
+            targetWhere: {
+              deletedAt: null,
+              purchaseId: null,
+              purpose: "incoming",
+            },
           },
           {
             table: "Vendor",

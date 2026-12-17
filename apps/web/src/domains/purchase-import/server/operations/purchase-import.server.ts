@@ -100,7 +100,8 @@ export const purchaseImportHandlers = implementOperationDomain(
       }),
     operationStatus: (context, input) =>
       purchaseImportOperationStatus(context.db, input, context.actorContext),
-    emailDecisions: (context, input) => listEmailDecisions(context.db, input),
+    emailDecisions: (context, input) =>
+      listEmailDecisions(context.db, input, context.actorContext),
     reviewEmailEvidence: (context, input) =>
       reviewEmailEvidence(context.db, context, input),
     mailImportOutcomes: async (context, input) => {

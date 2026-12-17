@@ -93,7 +93,13 @@ front. An explicitly deferred index drop takes its exclusive lock just before
 commit. A migration that only
 reads a table it needs stable names it in `LOCK TABLE`; the runner cannot see
 tables touched only through dynamic SQL. A wide copy holds these locks for many
-minutes; the Deploy job's 25-minute timeout bounds the whole run.
+minutes; the runner enforces a finite 20-minute monotonic budget via PostgreSQL
+`statement_timeout` and `transaction_timeout` (within the Deploy job's
+25-minute timeout) so direct CLI invocations fail closed and roll back cleanly
+as well. Between pending migrations, the runner flushes only unambiguous
+`DEFERRABLE INITIALLY DEFERRED` constraints by qualified name and restores them
+to `DEFERRED` immediately, preventing SQLSTATE `55006` before later DDL without
+leaking `IMMEDIATE` mode into subsequent migrations.
 
 The runner retries the whole transaction on deadlock (`40P01`) or lock timeout
 (`55P03`), up to six attempts 15 seconds apart; each attempt rolls back every

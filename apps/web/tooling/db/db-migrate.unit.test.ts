@@ -233,3 +233,16 @@ it.each([
   ).rejects.toThrow(/Refusing to migrate/);
   expect(state.writes).toEqual([]);
 });
+
+it("refuses a non-positive or non-finite timeoutMs before touching the database", async () => {
+  const state = fixture();
+  for (const timeoutMs of [0, -10, Number.POSITIVE_INFINITY, Number.NaN]) {
+    await expect(
+      migrateDatabase(state.db, {
+        migrationsFolder: state.migrationsFolder,
+        timeoutMs,
+      }),
+    ).rejects.toThrow(/timeoutMs must be a positive finite number/);
+  }
+  expect(state.writes).toEqual([]);
+});
