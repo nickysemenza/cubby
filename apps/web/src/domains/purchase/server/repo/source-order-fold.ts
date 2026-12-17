@@ -11,6 +11,7 @@ import {
   type ReviewedDocuments,
 } from "@cubby/schemas/purchase";
 import { tradeSchema } from "@cubby/schemas/task-fields";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 
@@ -27,7 +28,10 @@ import {
   type Line,
 } from "~/domains/purchase-money/server/policy/duplicate-source-order";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
-import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
+import {
+  orderEventKey,
+  orderSourceHeadField,
+} from "~/domains/purchase-money/server/policy/payment-keys";
 import {
   acceptedOrders,
   acceptedOrdersBoundTo,
@@ -330,6 +334,126 @@ export async function mergeDuplicateOrderSources(
   });
 }
 
+async function recordReviewedSources(
+  q: RepositoryQueryClient,
+  sources: (typeof import("~/server/db/schema").sourceOrderObservation.$inferSelect)[],
+  lineOwners: Awaited<ReturnType<typeof readOrderLineOwners>>,
+  survivorId: PurchaseId,
+  survivorLines: Line[],
+  duplicateLines: Line[],
+  paid: boolean,
+  decisions: DirectDecisionRow[],
+) {
+  // A member-session MCP call is audited as an agent. Keep that provenance:
+  // record exactly which observations the line review covers instead of
+  // treating every assignment by that actor as a member decision.
+
+  const heads = sources.map((capture) => ({
+    subject: orderEventKey(capture),
+    field: orderSourceHeadField(capture),
+    capture,
+  }));
+  const existing = await q
+    .select({ subject: decision.subject, field: decision.field })
+    .from(decision)
+    .where(
+      and(
+        eq(decision.channel, "assignment"),
+        inArray(
+          decision.subject,
+          heads.flatMap((h) => [h.subject, `purchaseEvent:${h.subject}`]),
+        ),
+      ),
+    );
+  for (const { subject, field, capture } of heads) {
+    // Never replace a prior revision choice or select between revisions.
+    if (
+      existing.some(
+        (row) =>
+          row.field === field &&
+          (row.subject === subject ||
+            row.subject === `purchaseEvent:${subject}`),
+      ) ||
+      heads.some(
+        (h) =>
+          h.subject === subject &&
+          h.field === field &&
+          h.capture.id !== capture.id,
+      )
+    )
+      continue;
+    const lines = capture.extraction.candidate?.lines;
+    // Older receipts may have immutable product bindings but no recorded
+    // Expense destinations. Only restore a complete, unique paid match.
+    const owners = lineOwners.rows.filter(
+      (row) => row.sourceOrderId === capture.id,
+    );
+    if (
+      paid &&
+      capture.purchaseId === survivorId &&
+      lines?.length === survivorLines.length &&
+      owners.length === lines.length &&
+      owners.every((row) => row.expenseId === null) &&
+      !existing.some(
+        (row) =>
+          (row.subject === subject ||
+            row.subject === `purchaseEvent:${subject}`) &&
+          row.field?.startsWith("line-record:"),
+      )
+    ) {
+      const matches = owners.map((owner) => {
+        const original = lines[owner.lineIndex];
+        const binding = capture.productBindings.find(
+          (b) => b.lineIndex === owner.lineIndex,
+        );
+        if (!original || original.amount === null || !binding) return null;
+        const amount = moneyToMinor(original.amount);
+        const candidates = survivorLines.filter(
+          (line) =>
+            line.amountMinor === amount &&
+            line.lineKind === original.lineKind &&
+            line.productId === binding.productId &&
+            (line.lineKind !== "principal" ||
+              (line.productId !== null &&
+                line.productQuantity === original.quantity)),
+        );
+        return candidates.length === 1 ? candidates[0]!.id : null;
+      });
+      if (matches.some((id) => !id) || new Set(matches).size !== owners.length)
+        throw createAppError(
+          "PURCHASE_SOURCE_CONVERGENCE_REFUSED",
+          "The paid receipt lines do not uniquely match the reviewed Expenses.",
+        );
+      // The decisions below publish these destinations. Verification reads
+      // them back under the same lock before the transaction can commit.
+      owners.forEach((owner, index) => {
+        owner.expenseId = matches[index]!;
+      });
+    }
+    const owned =
+      capture.purchaseId === survivorId ? survivorLines : duplicateLines;
+    if (
+      !lines?.length ||
+      !lines.every((_, index) =>
+        lineOwners.rows.some(
+          (row) =>
+            row.sourceOrderId === capture.id &&
+            row.lineIndex === index &&
+            owned.some((line) => line.id === row.expenseId),
+        ),
+      )
+    )
+      continue;
+    decisions.push({
+      channel: "assignment",
+      kind: "set",
+      subject,
+      field,
+      value: { observationId: capture.id, supersedes: [] },
+    });
+  }
+}
+
 /** Shared source matching and rebinding assignments. Preview reads the same facts without locking. */
 export async function planDuplicateSourceOrder(
   database: Database,
@@ -510,6 +634,17 @@ export async function planDuplicateSourceOrder(
     fromCode: string;
     toCode: string;
   }[] = [];
+  if (review)
+    await recordReviewedSources(
+      q,
+      sources,
+      lineOwners,
+      survivorId,
+      survivorLines,
+      duplicateLines,
+      paid,
+      decisions,
+    );
   // Both originals must replay against the reviewed Expenses, even when
   // the receipt adds an unpaired zero tax line or prints a different date.
   if (review) {
