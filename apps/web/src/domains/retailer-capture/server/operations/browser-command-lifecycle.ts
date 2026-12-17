@@ -29,6 +29,7 @@ import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import {
   and,
   asc,
+  desc,
   eq,
   gt,
   inArray,
@@ -450,6 +451,31 @@ export async function loadActivePurchaseRepairRun(db: Database, runId: RunId) {
 
 // ---- Pi -> Server browser command queue ----------------------------------
 
+function reusableObservation(
+  command: typeof browserAgentCommand.$inferSelect | undefined,
+  sectionHint?: string,
+) {
+  const page = command?.observation;
+  if (command?.status !== "completed" || !command.completedAt || !page) return;
+  if (page.incomplete || page.truncated || page.challenge.detected) return;
+  if (
+    command.sectionHint !== (sectionHint ?? null) ||
+    page.finalUrl !== command.url
+  )
+    return;
+  const cutoff = Date.now() - BROWSER_COMMAND_TTL_MS;
+  if (!(
+    command.completedAt.getTime() > cutoff &&
+    Date.parse(page.observedAt) > cutoff
+  ))
+    return;
+  return {
+    status: "already_completed" as const,
+    commandId: command.id,
+    observation: page,
+  };
+}
+
 export async function enqueueBrowserCommand(
   db: Database,
   runId: RunId,
@@ -566,29 +592,26 @@ export async function enqueueBrowserCommand(
       };
     }
 
-    // Instant Pi: if Chrome seeded a fresh, verified observation of this exact
-    // URL when launching the Run, return it immediately without parking.
-    if (input.kind === "read") {
-      const [seeded] = await tx
+    // Recheck authority above even for cache hits. Never reach past a newer
+    // failure, challenge or pending reread to return an older successful page.
+    if (input.kind !== "reread") {
+      const [latest] = await tx
         .select()
         .from(browserAgentCommand)
         .where(
           and(
             eq(browserAgentCommand.runId, runId),
             eq(browserAgentCommand.generation, input.generation),
-            eq(browserAgentCommand.piTaskId, "seed"),
-            eq(browserAgentCommand.status, "completed"),
             eq(browserAgentCommand.url, parsedUrl.href),
           ),
         )
+        .orderBy(
+          desc(browserAgentCommand.createdAt),
+          desc(browserAgentCommand.id),
+        )
         .limit(1);
-      if (seeded?.observation) {
-        return {
-          status: "already_completed" as const,
-          commandId: seeded.id,
-          observation: seeded.observation,
-        };
-      }
+      const hit = reusableObservation(latest, input.sectionHint);
+      if (hit) return hit;
     }
 
     const [countRow] = await tx

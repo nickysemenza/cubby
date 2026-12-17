@@ -93,6 +93,7 @@ export const MemberApprovalSignal = defineSignal({
 // ---- Durable Conversation Document ---------------------------------------
 
 type StoredPageRecord = {
+  commandId?: string;
   pageRef: string;
   url: string;
   origin: string;
@@ -273,9 +274,14 @@ async function recordObservationPage(
   api: ToolExecutionApi,
   context: Context,
   observation: BrowserCommandObservation,
+  commandId: string,
 ): Promise<string> {
   return api.commit(async (tx) => {
     const doc = await tx.doc(BrowserInvestigationDoc, api.conversationId);
+    const existing = doc.pageOrder.find(
+      (ref) => doc.pages[ref]?.commandId === commandId,
+    );
+    if (existing) return existing;
     const pageRef = `p${doc.pageOrder.length + 1}`;
     const links: Record<string, BrowserCommandLink> = {};
     for (const link of observation.links) {
@@ -286,6 +292,7 @@ async function recordObservationPage(
       images[img.ref] = img;
     }
     doc.pages[pageRef] = {
+      commandId,
       pageRef,
       url: observation.finalUrl,
       origin: observation.origin,
@@ -445,6 +452,7 @@ async function executeParkedBrowserCommand(args: {
         api,
         context,
         result.observation,
+        checkpoint.commandId,
       );
       await api.details(
         {
@@ -500,6 +508,7 @@ async function executeParkedBrowserCommand(args: {
       api,
       context,
       enqueued.observation,
+      enqueued.commandId,
     );
     return jsonResult(
       summarizeObservationForModel(pageRef, enqueued.observation),

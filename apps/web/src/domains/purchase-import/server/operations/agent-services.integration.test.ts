@@ -1214,6 +1214,130 @@ describe("non-agent host service authority", () => {
       .where(eq(browserAgentCommand.runId, repair.id));
     expect(cancelled?.status).toBe("cancelled");
   });
+  it("joins repeated Capture starts and reuses only the latest fresh observation in scope", async () => {
+    const { party, env } = await services();
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const product = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic lamp",
+    });
+    const instance = await resolveBrowserInstance(
+      ctx.db,
+      ctx.actor.userId,
+      crypto.randomUUID(),
+      { autoRegister: true },
+    );
+    if (instance.kind !== "active")
+      throw new Error("Expected browser instance");
+    const bindings = {
+      ...env,
+      BACKGROUND_QUEUE: fromPartial<Env["BACKGROUND_QUEUE"]>({
+        send: vi.fn(async () => {}),
+      }),
+    };
+    const url = "https://shop.example.com/lamp";
+    const observation = {
+      url,
+      finalUrl: url,
+      origin: new URL(url).origin,
+      kind: "product" as const,
+      title: "Lamp",
+      text: "Original",
+      headings: [],
+      tables: [],
+      identifiers: {},
+      links: [],
+      images: [],
+      observedAt: new Date().toISOString(),
+      challenge: { detected: false },
+      truncated: false,
+    };
+    const start = () =>
+      withCfEnv(bindings, () =>
+        startPurchaseRepairRun(
+          ctx.db,
+          { userId: ctx.actor.userId, name: party.name, email: null },
+          {
+            ...party,
+            shortcode: parseShortcodeFor("ledgerParty", party.shortcode),
+          },
+          {
+            mode: "repair",
+            productShortcode: parseShortcodeFor("product", product.shortcode),
+            url,
+          },
+          {
+            targetGrantId: instance.grant.id,
+            initialObservation: {
+              ...observation,
+              observedAt: new Date().toISOString(),
+            },
+          },
+        ),
+      );
+    const first = await start();
+    expect(await start()).toEqual({ ...first, created: false });
+    const db = getDb(ctx.db);
+    const runId = parseEntityId("run", first.runId);
+    const commands = () =>
+      db
+        .select()
+        .from(browserAgentCommand)
+        .where(eq(browserAgentCommand.runId, runId));
+    const seeds = await commands();
+    expect(seeds).toHaveLength(1);
+    const seed = seeds[0]!;
+    const read = (kind: "read" | "reread" = "read", sectionHint?: string) =>
+      enqueueBrowserCommand(ctx.db, runId, {
+        kind,
+        url,
+        sectionHint,
+        generation: seed.generation,
+        commandId: crypto.randomUUID(),
+        piTaskId: crypto.randomUUID(),
+      });
+    expect(await read()).toMatchObject({
+      status: "already_completed",
+      commandId: seed.id,
+    });
+    const fresh = await read("reread");
+    if (fresh.status !== "queued")
+      throw new Error("Expected an explicit new observation");
+    const complete = (patch: Partial<typeof observation>) =>
+      db
+        .update(browserAgentCommand)
+        .set({
+          status: "completed",
+          completedAt: new Date(),
+          observation: { ...observation, ...patch },
+        })
+        .where(eq(browserAgentCommand.id, fresh.commandId));
+    await complete({ text: "Updated" });
+    expect(await read()).toMatchObject({
+      status: "already_completed",
+      commandId: fresh.commandId,
+      observation: { text: "Updated" },
+    });
+    expect(await commands()).toHaveLength(2);
+    for (const patch of [
+      { observedAt: "2020-01-01T00:00:00.000Z" },
+      { challenge: { detected: true } },
+      { truncated: true },
+      { finalUrl: url + "/different" },
+    ]) {
+      await complete(patch);
+      const retry = await read();
+      if (retry.status !== "queued") throw new Error("Expected a new visit");
+      await db
+        .delete(browserAgentCommand)
+        .where(eq(browserAgentCommand.id, retry.commandId));
+    }
+    await complete({});
+    expect(await read("read", "Specifications")).toMatchObject({
+      status: "queued",
+    });
+    // A newer pending command blocks reuse of the earlier full-page read.
+    expect(await read()).toMatchObject({ status: "queued" });
+  });
   it("joins a repeated private repair without starting another coordinator", async () => {
     const { party, env } = await services();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
