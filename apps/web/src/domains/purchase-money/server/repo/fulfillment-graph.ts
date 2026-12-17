@@ -15,6 +15,7 @@ import {
   SHIPMENT_IDENTITY_PERIOD_DAYS,
   shipmentTrackingIdentityNumber,
 } from "@cubby/schemas/shipment-fields";
+import { shopOrderSource } from "@cubby/schemas/shop-fields";
 import { and, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
@@ -577,6 +578,7 @@ async function resolveCarrierOnlyPurchase(
     trackingNumber: string;
     carrierName: string | null;
     requiredEmailId?: EmailId;
+    checkoutId?: ShopOrderId;
     noticeOwner: LedgerPartyId | null;
   },
 ): Promise<ResolvedShipmentPurchase | null> {
@@ -639,6 +641,27 @@ async function resolveCarrierOnlyPurchase(
         WHERE held.active AND held."purchaseId" = p.id AND held.decision <> ${"linked"}
       )
     GROUP BY p.id
+    ${
+      input.checkoutId
+        ? sql`
+      UNION ALL
+      SELECT p.id, true
+      FROM "ShopOrder" so
+      JOIN "Purchase" p ON p.id = so."linkedPurchaseId" AND ${notDeleted("p")}
+      LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+      WHERE so.id = ${input.checkoutId}::uuid AND ${notDeleted("so")}
+        AND so.source = ${shopOrderSource.enum.shopify}
+        AND so."shopifyOrderId" IS NOT NULL
+        AND ${purchaseOwnerMatchesPartySql({
+          purchaserOverrideId: sql`p."purchaserOverrideId"`,
+          accountPartyId: sql`account."ledgerPartyId"`,
+          partyId: sql`so."ledgerPartyId"`,
+          mode: "requireKnownOwner",
+        })}
+        AND NOT EXISTS (SELECT 1 FROM candidates)
+    `
+        : sql.empty()
+    }
     LIMIT 2
   `);
   const [match, rival] = rows.rows;
@@ -656,6 +679,7 @@ export async function shipmentPurchaseSources(
 ) {
   const q = repositoryQueries(db);
   const shipmentId = shipmentRow.id;
+  // Retired sources still constrain ownership but cannot prove a carrier exception.
   const captures = await q.execute<{
     ownerId: LedgerPartyId | null;
     emailId: string | null;
@@ -678,19 +702,19 @@ export async function shipmentPurchaseSources(
     )
     SELECT ssc."emailId", ssc."shopOrderId", e.sender, e.subject, coalesce(e."ledgerPartyId", so."ledgerPartyId") AS "ownerId",
       ssc.source->>'kind' = ANY(${textArrayParam(["tracking_page", "carrier_api"] satisfies ShipmentEvidenceSource["kind"][])}) AS neutral,
-      CASE WHEN e.checksum = ssc.checksum
+      CASE WHEN ${notDeleted("e")} AND e.checksum = ssc.checksum
         AND ${isNotificationSenderSql(sql`e`)}
         AND (e."structuredSignals"->>'carrierFeed' IS NULL OR e."mailKeysChecksum" IS DISTINCT FROM e.checksum)
         THEN ssc."extractedEvidence" END AS retained, (
       ssc.source->>'kind' IN ('sms_export', 'sms_message')
-      OR (ssc.source->>'kind' = ${"shop_order" satisfies ShipmentEvidenceSource["kind"]} AND so.id IS NOT NULL AND ${shopTrackingOnlySql(sql`so`)}
+      OR (ssc.source->>'kind' = ${"shop_order" satisfies ShipmentEvidenceSource["kind"]} AND so.id IS NOT NULL AND ${notDeleted("so")} AND ${shopTrackingOnlySql(sql`so`)}
         AND shipment_tracking_key(ssc.source->>'trackingNumber') = shipment_tracking_key(${shipmentRow.trackingNumber}::text))
-      OR (e.checksum = ssc.checksum AND ${carrierNotificationSql(sql`e`, sql`${shipmentRow.trackingNumber}::text`)})
+      OR (${notDeleted("e")} AND e.checksum = ssc.checksum AND ${carrierNotificationSql(sql`e`, sql`${shipmentRow.trackingNumber}::text`)})
     ) IS TRUE AS "carrierOnly"
     FROM captures
     JOIN "ShipmentSourceCapture" ssc ON ssc.id = captures.id
-    LEFT JOIN "ShopOrder" so ON so.id = ssc."shopOrderId" AND ${notDeleted("so")}
-    LEFT JOIN "Email" e ON e.id = ssc."emailId" AND ${notDeleted("e")}
+    LEFT JOIN "ShopOrder" so ON so.id = ssc."shopOrderId"
+    LEFT JOIN "Email" e ON e.id = ssc."emailId"
   `);
   // Older carrier captures predate structured feeds. Re-read the retained
   // body with the same parser so a digest's Outbound section stays excluded.
@@ -732,7 +756,11 @@ export async function shipmentPurchaseSources(
 export async function resolveShipmentPurchaseFromSources(
   db: RepositoryQueryInput,
   shipmentId: ShipmentId,
-  options?: { extraOrderIds?: readonly string[]; carrierOnlyEmailId?: EmailId },
+  options?: {
+    extraOrderIds?: readonly string[];
+    carrierOnlyEmailId?: EmailId;
+    checkoutId?: ShopOrderId;
+  },
 ): Promise<ResolvedShipmentPurchase | null> {
   const q = repositoryQueries(db);
   const [shipmentRow] = await q
@@ -778,9 +806,11 @@ export async function resolveShipmentPurchaseFromSources(
       trackingNumber: shipmentRow.trackingNumber,
       carrierName: shipmentRow.carrierName,
       requiredEmailId: options?.carrierOnlyEmailId,
+      checkoutId: options?.checkoutId,
     });
   }
-  if (options?.carrierOnlyEmailId || onlyCarrierSources) return null;
+  if (options?.carrierOnlyEmailId || options?.checkoutId || onlyCarrierSources)
+    return null;
 
   const emailIds = [
     ...new Set(

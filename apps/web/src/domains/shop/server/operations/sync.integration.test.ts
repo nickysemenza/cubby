@@ -1,16 +1,28 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { testUserId } from "@cubby/schemas/testing";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, expect, it } from "vite-plus/test";
 
-import { memberImportWorld } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import {
+  memberImportWorld,
+  retainedMailFixture,
+} from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { readEmailMailKeys } from "~/domains/purchase-import/server/repo/mail-rule-evidence";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
-import { shopOrder, shipmentSourceCapture, run } from "~/server/db/schema";
+import {
+  user,
+  shipment,
+  shopOrder,
+  shipmentSourceCapture,
+  run,
+} from "~/server/db/schema";
 
 import { mapShopOrder } from "../policy/order";
+import { shopOrderFixture } from "../policy/order.fixtures";
 import { shopShipmentCaptures } from "../policy/shipments";
 import { intakeShopOrder } from "./order-intake";
 import { startShopSync } from "./sync";
@@ -88,4 +100,91 @@ it("requires retained Shop evidence even for a running sync owned by the member"
     /must match/,
   );
   expect(await q.select().from(shipmentSourceCapture)).toHaveLength(1);
+});
+
+async function trackedBeforeCheckout() {
+  const buyer = await memberImportWorld(ctx.db, ctx.actor);
+  const userId = testUserId("synthetic-observer");
+  const db = getDb(ctx.db);
+  await db.insert(user).values({
+    id: userId,
+    name: "Synthetic observer",
+    email: "observer@example.test",
+    emailVerified: true,
+  });
+  const observer = { ...ctx.actor, userId };
+  const { party } = await memberImportWorld(ctx.db, observer, {
+    vendor: { name: "Other merchant", website: "https://other.example" },
+  });
+  const fulfillment = {
+    events: [
+      {
+        ...syntheticEvent,
+        tracking_number: "1Z999AA10123456789",
+        carrier: "UPS",
+      },
+    ],
+  };
+  const trackingRun = await startShopSync(
+    ctx.db,
+    observer,
+    party.id,
+    "incremental",
+  );
+  await intakeShopOrder(
+    ctx.db,
+    observer,
+    party.id,
+    trackingRun,
+    await mapShopOrder({ id: "mirror", fulfillment }, true),
+  );
+  const orderRun = await startShopSync(
+    ctx.db,
+    ctx.actor,
+    buyer.party.id,
+    "incremental",
+  );
+  const order = await mapShopOrder({ ...shopOrderFixture(), fulfillment });
+  return {
+    party,
+    db,
+    checkout: () =>
+      intakeShopOrder(ctx.db, ctx.actor, buyer.party.id, orderRun, order),
+  };
+}
+
+it("keeps the native checkout buyer when another member tracked the parcel first", async () => {
+  const { db, checkout } = await trackedBeforeCheckout();
+  await checkout();
+  const orders = await db.select().from(shopOrder);
+  const purchaseId = orders.find(
+    (row) => row.source === "shopify",
+  )?.linkedPurchaseId;
+  expect(purchaseId).toEqual(expect.any(String));
+  expect(
+    orders.find((row) => row.source === "shipment")?.linkedPurchaseId,
+  ).toBeNull();
+  expect(
+    await db.select({ purchaseId: shipment.purchaseId }).from(shipment),
+  ).toEqual([{ purchaseId }]);
+});
+
+it("does not override a different member's direct merchant email with a checkout", async () => {
+  const { party, db, checkout } = await trackedBeforeCheckout();
+  await readEmailMailKeys(
+    ctx.db,
+    await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      messageId: "other-buyer",
+      sender: "orders@other.example",
+      subject: "Your order has shipped",
+      bodyText: "Tracking number: 1Z999AA10123456789",
+      checksum: "b".repeat(64),
+      receivedAt: new Date("2026-09-03T10:00:00Z"),
+    }),
+  );
+  await expect(checkout()).rejects.toThrow(/different members/);
+  expect(
+    await db.select({ purchaseId: shipment.purchaseId }).from(shipment),
+  ).toEqual([{ purchaseId: null }]);
 });

@@ -2174,13 +2174,14 @@ async function admitAndWriteShipment(
     const exactMerchantMatch =
       exactCandidate &&
       incoming &&
-      capture.emailId &&
+      (capture.emailId || capture.shopOrderId) &&
       !carrierNotice &&
       !row.purchaseId &&
       !row.purchaseAssociationReviewed &&
       (
         await resolveShipmentPurchaseFromSources(tdb, row.id, {
-          carrierOnlyEmailId: capture.emailId,
+          carrierOnlyEmailId: capture.emailId ?? undefined,
+          checkoutId: capture.shopOrderId ?? undefined,
         })
       )?.purchaseId === purchaseId;
     if (!exactMerchantMatch)
