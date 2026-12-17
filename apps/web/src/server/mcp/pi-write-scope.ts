@@ -14,6 +14,7 @@ import { proposePhotoGroupsInput } from "@cubby/schemas/photo-import-run";
 import {
   extractedPurchaseLine,
   type ExtractedPurchaseLine,
+  type ExtractedOrderCandidate,
   preparePurchaseImportInput,
   commitPurchaseImportInput,
 } from "@cubby/schemas/purchase-import";
@@ -26,6 +27,7 @@ import { and, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { escapeRegExp } from "es-toolkit";
 import { z } from "zod";
 
+import { orderCitationError } from "~/lib/evidence-text";
 import type { Database } from "~/server/db/database";
 import { getDb } from "~/server/db/helpers/core";
 import { PiEvidenceHold } from "~/server/db/pi-write-context";
@@ -151,8 +153,11 @@ export function verifyKeyedLineProduct(input: {
   );
 }
 
-const claimRead = mailReadOut.pick({ checksum: true, content: true });
+const claimRead = mailReadOut
+  .pick({ checksum: true, content: true, subject: true })
+  .partial({ subject: true });
 const mailClaim = z.object({
+  orderIdProof: z.literal("preheader_and_body").optional(),
   read: claimRead.nullish(),
   kind: z.literal("email"),
   email: z.object({
@@ -288,6 +293,7 @@ async function checkMailScope(
     normalizeOrderKey,
     readEmailPurchaseAssociations,
     resolveOrderShipmentTargets,
+    corroboratesOrderId,
   } = await loadPiWriteScopeMailHooks();
   const [source] = await q
     .select({
@@ -295,6 +301,7 @@ async function checkMailScope(
       shortcode: email.shortcode,
       provider: email.provider,
       keysChecksum: email.mailKeysChecksum,
+      orderKeys: email.orderKeys,
       tracking: email.trackingKeys,
     })
     .from(email)
@@ -477,8 +484,28 @@ async function checkMailScope(
       claimed,
       externalKey,
       known?.senderVendor,
-      known?.orderIds ?? [],
-      normalizeOrderKey,
+      (orderId, candidate) =>
+        (known?.orderIds ?? []).includes(normalizeOrderKey(orderId)) ||
+        (claim.orderIdProof === "preheader_and_body" &&
+          !!known?.senderVendor &&
+          known.orderIds?.length === 0 &&
+          !!candidate &&
+          !!printed &&
+          source.keysChecksum === claimed.checksum &&
+          source.orderKeys?.length === 0 &&
+          !!source.tracking &&
+          corroboratesOrderId(
+            orderId,
+            candidate.sourceReferences?.orderId,
+            printed,
+            source.tracking,
+          ) &&
+          !orderCitationError(
+            candidate,
+            [claim.read?.subject, printed.preheader, printed.bodyText]
+              .filter(Boolean)
+              .join("\n"),
+          )),
       checkPackages,
       verifyLine,
       permittedOrderTarget,
@@ -844,8 +871,10 @@ async function checkPreparedSource(
   claimed: z.output<typeof mailClaim>["email"],
   externalKey: string,
   vendor: { id: string; name: string } | null | undefined,
-  orderKeys: readonly string[],
-  normalizeOrderKey: (value: string) => string,
+  provesOrderId: (
+    id: string,
+    candidate: ExtractedOrderCandidate | null,
+  ) => boolean,
   checkPackages: (
     packets: readonly RetainedShipmentEvidence[],
     purchaseCode?: string | null,
@@ -881,8 +910,19 @@ async function checkPreparedSource(
     const candidate = order.extraction.candidate;
     if (candidate?.orderId)
       requireProof(
-        orderKeys.includes(normalizeOrderKey(candidate.orderId)),
-        `orderId ${candidate.orderId} is not among the claimed Email's retained order keys.`,
+        provesOrderId(
+          candidate.orderId,
+          input.orders.length === 1 &&
+            !order.targetPurchaseId &&
+            order.vendorId === vendor?.id &&
+            !candidate.orderAliases?.length &&
+            (order.extraction.status === "ready" ||
+              (order.extraction.status === "needs_review" &&
+                order.extraction.reason === "unpriced_itemization"))
+            ? candidate
+            : null,
+        ),
+        `orderId ${candidate.orderId} is not proven by this Email. Use an offered order key or, when orderIdProof is preheader_and_body, quote the exact ID from the body. Otherwise retain the original for review with mail_resolve. Do not drop the ID or repeat this extraction.`,
       );
     for (const line of candidate?.lines ?? []) verifyLine(line);
     await checkPackages(

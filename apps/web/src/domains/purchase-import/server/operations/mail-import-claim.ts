@@ -30,6 +30,7 @@ import {
   mailboxClassification,
   mailboxClassificationStage,
   mailboxDiscoveryInput,
+  completeMailClaim,
   mailReadAgentText,
   mailReadOut,
 } from "@cubby/schemas/mailbox-research";
@@ -1226,9 +1227,21 @@ export async function claimMailImportWork(db: Database, runId: string) {
       runId: id,
       source: { ...ref, checksum: email.checksum, evidenceVersion },
     });
+    const original = await claimedRead(db, ref, actor);
+    const known = ruled.known;
+    // Stored on this claim only. Replaying an older claim cannot gain proof.
+    const offerCitation =
+      known?.senderVendor &&
+      !known.pendingQuestion &&
+      known.orderIds.length === 0 &&
+      original.read?.checksum === email.checksum &&
+      original.read.content.preheader &&
+      !original.read.originalAttachment &&
+      completeMailClaim.safeParse(original).success;
     return {
       kind: "email" as const,
       evidenceVersion,
+      ...(offerCitation && { orderIdProof: "preheader_and_body" as const }),
       ...(recovery ? { recovery } : {}),
       runId: current.shortcode,
       remaining: pending.length - index,
@@ -1240,7 +1253,7 @@ export async function claimMailImportWork(db: Database, runId: string) {
         subject: email.subject,
         receivedAt: email.receivedAt?.toISOString() ?? null,
       },
-      ...(await claimedRead(db, ref, actor)),
+      ...original,
       known: ruled.known,
     };
   }

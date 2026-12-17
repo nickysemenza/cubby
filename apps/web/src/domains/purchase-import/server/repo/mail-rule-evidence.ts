@@ -60,13 +60,12 @@ import {
 } from "~/server/db/schema";
 import { htmlWasm } from "~/server/wasm-html";
 
+import { isMailIdentifier } from "../policy/mail-order-proof";
 import { mailReadContent } from "./gmail/read-content";
 import {
   extractStructuredSignals,
   selectTrackingLinks,
 } from "./gmail/structured-signals";
-
-const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_/-]{2,39}$/u;
 
 /** An Email's exact-linking keys: order numbers and carrier tracking, kept apart. */
 export type MailKeys = {
@@ -296,7 +295,7 @@ export function extractMailKeys(input: {
   const orderKeys = [
     ...new Set(
       cues
-        .filter((cue) => IDENTIFIER.test(cue.trim()) && /\d/u.test(cue))
+        .filter((cue) => isMailIdentifier(cue.trim()))
         .map(normalizeOrderKey)
         .filter(
           (key) =>

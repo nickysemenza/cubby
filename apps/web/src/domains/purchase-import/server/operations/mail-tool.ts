@@ -822,7 +822,7 @@ export async function readMail(
     boundToRun: admitted,
     ...(await associationsForMail(db, mail)),
   });
-  return fitMailRead(read);
+  return fitMailRead(read, admitted);
 }
 
 /** Retained evidence files become Purchase documents; printable labels stay with the Email. */

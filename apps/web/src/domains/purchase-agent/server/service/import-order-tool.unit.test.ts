@@ -363,32 +363,34 @@ describe("ordinary Email extraction", () => {
       kind: "incomplete",
     });
     expect(peer.effects).toEqual([]);
-    const inventedReference = await importExtractedOrderTool(
-      runId,
-      () => ordinaryMail,
-    ).execute(
-      {
-        ...extraction,
-        extraction: {
-          ...extraction.extraction,
-          candidate: {
-            ...extraction.extraction.candidate,
-            sourceReferences: {
-              ...extraction.extraction.candidate.sourceReferences,
-              printedGrandTotal: "Invented total $12.00",
+    for (const printedGrandTotal of ["Invented total $12.00", "  \n "]) {
+      const inventedReference = await importExtractedOrderTool(
+        runId,
+        () => ordinaryMail,
+      ).execute(
+        {
+          ...extraction,
+          extraction: {
+            ...extraction.extraction,
+            candidate: {
+              ...extraction.extraction.candidate,
+              sourceReferences: {
+                ...extraction.extraction.candidate.sourceReferences,
+                printedGrandTotal,
+              },
             },
           },
         },
-      },
-      peer.api,
-      BACKGROUND_CONTEXT,
-    );
-    expect(inventedReference.structuredOutput).toMatchObject({
-      kind: "incomplete",
-    });
-    expect(mailAttemptOutcome(EXTRACT_ORDER_TOOL, inventedReference)).toBe(
-      "refused",
-    );
+        peer.api,
+        BACKGROUND_CONTEXT,
+      );
+      expect(inventedReference.structuredOutput).toMatchObject({
+        kind: "incomplete",
+      });
+      expect(mailAttemptOutcome(EXTRACT_ORDER_TOOL, inventedReference)).toBe(
+        "refused",
+      );
+    }
     expect(peer.effects).toEqual([]);
   });
 });

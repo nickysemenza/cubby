@@ -1,5 +1,8 @@
 import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
-import { mailMessageRef } from "@cubby/schemas/mailbox-research";
+import {
+  completeMailClaim,
+  mailMessageRef,
+} from "@cubby/schemas/mailbox-research";
 import type { ToolCall } from "@earendil-works/pi-ai";
 import type { AgentState } from "@earendil-works/pi-durable";
 import { z } from "zod";
@@ -42,25 +45,6 @@ const currentEvidence = z.object({
 const heldClaim = z.object({
   known: z.object({ pendingQuestion: z.literal("purchase_link") }),
 });
-const completeClaim = z.object({
-  read: z.object({
-    subject: z.string().nullable().optional(),
-    boundToRun: z.literal(true),
-    attachments: z.array(z.unknown()).length(0),
-    content: z.object({
-      preheader: z.string().nullable().optional(),
-      bodyText: z.string().min(1),
-      truncated: z.literal(false),
-      nextByteOffset: z.null(),
-      bodyShortened: z.literal(false),
-      headersOmitted: z.literal(false),
-      linksOmitted: z.literal(0),
-      imagesOmitted: z.literal(0),
-      structuredDataOmitted: z.literal(0),
-    }),
-  }),
-});
-
 /**
  * Resolve pending link questions before extraction. Otherwise the complete
  * compact read selects the ordinary writer and partial evidence needs prepare.
@@ -68,7 +52,7 @@ const completeClaim = z.object({
 export function claimImportTool(claimed: unknown) {
   if (heldClaim.safeParse(claimed).success)
     return "purchase_import.mail_resolve";
-  return completeClaim.safeParse(claimed).success
+  return completeMailClaim.safeParse(claimed).success
     ? EXTRACT_ORDER_TOOL
     : "purchase_import.prepare";
 }
@@ -120,7 +104,7 @@ export function mailAttempts(store: EscalationStore) {
     observeClaim(result: unknown) {
       const parsed = claim.safeParse(result);
       const purchaseLinkPending = heldClaim.safeParse(result).success;
-      const complete = completeClaim.safeParse(result);
+      const complete = completeMailClaim.safeParse(result);
       // A none/stopped/unreadable claim must not reuse the previous original.
       store.write(
         CURRENT,

@@ -959,6 +959,26 @@ const mailHolder = z
   .nullable()
   .default(null);
 
+/** Shared eligibility for the ordinary Pi writer and its retained evidence. */
+export const completeMailClaim = z.object({
+  read: z.object({
+    subject: z.string().nullable().optional(),
+    boundToRun: z.literal(true),
+    attachments: z.array(z.unknown()).length(0),
+    content: z.object({
+      preheader: z.string().nullable().optional(),
+      bodyText: z.string().min(1),
+      truncated: z.literal(false),
+      nextByteOffset: z.null(),
+      bodyShortened: z.literal(false),
+      headersOmitted: z.literal(false),
+      linksOmitted: z.literal(0),
+      imagesOmitted: z.literal(0),
+      structuredDataOmitted: z.literal(0),
+    }),
+  }),
+});
+
 export const mailReadOut = mailMessageRef.extend({
   /** The Email's EML- code: what purchase_import.email_import and purchase_import.email_purchase_decide take. */
   id: emailShortcode,
