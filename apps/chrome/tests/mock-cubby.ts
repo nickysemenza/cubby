@@ -497,6 +497,9 @@ export async function startMockCubby(): Promise<MockCubby> {
         ...request,
         ...(pending && { pendingOnly: true }),
         ...(!legacyEvidence &&
+          "parcelLinks" in poll &&
+          poll.parcelLinks === true && { parcelLinks: true as const }),
+        ...(!legacyEvidence &&
           "histories" in poll && {
             histories: evidenceClaimRequest.shape.histories.parse(
               poll.histories,

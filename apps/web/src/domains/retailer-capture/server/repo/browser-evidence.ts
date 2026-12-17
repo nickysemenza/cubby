@@ -6,6 +6,7 @@ import {
   singleParcelExcerpt,
   browserReceiptCharges,
   browserEvidenceDestination,
+  browserCarrierOrigins,
   browserEvidenceOrderRetailer,
   historyOrderNumber,
   browserEvidenceRunInput,
@@ -32,6 +33,7 @@ import { missingOrderWaits } from "~/domains/purchase-import/server/repo/mail-im
 import {
   carrierCandidates,
   readBrowserCarrierTarget,
+  savedCarrierLink,
 } from "~/domains/shipment/server/repo/browser-carrier-target";
 import { prioritizeShippedOrders } from "~/domains/shipment/server/repo/recent-orders";
 import type { Database } from "~/server/db";
@@ -268,6 +270,7 @@ async function authorizedTarget(
   db: Database,
   grant: ActiveGrant,
   input: BrowserEvidenceRunInput,
+  parcelLinks = false,
 ) {
   const resolved = await resolveTarget(
     db,
@@ -280,9 +283,24 @@ async function authorizedTarget(
     return null;
   const destination = browserEvidenceDestination(resolved.target);
   const settings = await lockMemberSettings(db, grant.member, "share");
-  return destination && isAllowedBrowserHost(destination.hostname, settings)
-    ? resolved.target
-    : null;
+  if (!destination || !isAllowedBrowserHost(destination.hostname, settings))
+    return null;
+  const { target } = resolved;
+  if (
+    parcelLinks &&
+    target.kind === "carrier_tracking" &&
+    input.approval.kind === "carrier_tracking"
+  ) {
+    const sourceUrl = await savedCarrierLink(
+      db,
+      grant.member,
+      input.approval.shipment,
+      target.carrier,
+      target.trackingNumber,
+    );
+    if (sourceUrl) return { ...target, sourceUrl };
+  }
+  return target;
 }
 
 function validHistoryContinuation(
@@ -673,12 +691,33 @@ async function approveBrowserEvidence(
   };
 }
 
+// Give Chrome a random v4 lease. Persist a v8 UUID derived from the
+// lease and the exact saved link when one was used. The dispatch ID
+// cannot itself authorize a report.
+// Older Workers can still read the Run and retry after lease expiry.
+async function evidenceDispatchId(
+  lease: string,
+  target?: BrowserEvidenceTarget,
+) {
+  const source =
+    target?.kind === "carrier_tracking" ? target.sourceUrl : undefined;
+  const hash = await sha256Hex(JSON.stringify([lease, source ?? null]));
+  return [
+    hash.slice(0, 8),
+    hash.slice(8, 12),
+    "8" + hash.slice(13, 16),
+    "a" + hash.slice(17, 20),
+    hash.slice(20, 32),
+  ].join("-");
+}
+
 async function claimBrowserEvidence(
   tx: Database,
   grant: ActiveGrant,
   scope: SQL | undefined,
   now: Date,
   parcelReview: boolean,
+  parcelLinks = false,
 ): Promise<Extract<BrowserEvidenceResponse, { action: "claim" }>> {
   const action = "claim";
   const version = BROWSER_EVIDENCE_VERSION;
@@ -731,7 +770,12 @@ async function claimBrowserEvidence(
       parcelReview && parsed.data.approval.kind === "carrier_tracking"
         ? { ...parsed.data, parcelReview: true as const }
         : parsed.data;
-    const target = await authorizedTarget(tx, grant, input);
+    const target = await authorizedTarget(
+      tx,
+      grant,
+      input,
+      parcelLinks && input.attempts === 0,
+    );
     if (!target || input.attempts >= ATTEMPT_LIMIT) {
       await endAttempt(tx, row, input, now, {
         kind: "refused",
@@ -750,7 +794,7 @@ async function claimBrowserEvidence(
           leaseUntil: expiresAt,
           retryAfter: null,
         },
-        dispatchEventId: lease,
+        dispatchEventId: await evidenceDispatchId(lease, target),
         updatedAt: now,
       })
       .where(eq(run.id, row.id));
@@ -978,6 +1022,7 @@ async function discoverEvidence(
       and(owner, grantScope, eq(run.shortcode, resumed.run)),
       now,
       true,
+      request.parcelLinks,
     );
   }
   // Explicit wakes may continue an approved case overnight. Never discover
@@ -994,6 +1039,7 @@ async function discoverEvidence(
       ),
       now,
       parcelReview,
+      request.parcelLinks,
     );
   const carriers = request.carriers ?? [];
   const scope = and(
@@ -1019,16 +1065,24 @@ async function discoverEvidence(
     scope,
     now,
     parcelReview,
+    request.parcelLinks,
   );
   if (pending.claim || request.pendingOnly) return pending;
   for (const discovery of await orderDiscoveries(tx, grant.member, request))
     if (await discoverOrders(discovery, tx, grant, now))
-      return claimBrowserEvidence(tx, grant, scope, now, parcelReview);
+      return claimBrowserEvidence(
+        tx,
+        grant,
+        scope,
+        now,
+        parcelReview,
+        request.parcelLinks,
+      );
   if (!carriers.length) return pending;
   const settings = await lockMemberSettings(tx, grant.member, "share");
   const enabled = carriers.filter((carrier) =>
     isAllowedBrowserHost(
-      carrier === "usps" ? "tools.usps.com" : "www." + carrier + ".com",
+      new URL(browserCarrierOrigins[carrier]).hostname,
       settings,
     ),
   );
@@ -1054,7 +1108,14 @@ async function discoverEvidence(
       parcelReview,
     );
     if (approved.state === "waiting")
-      return claimBrowserEvidence(tx, grant, scope, now, parcelReview);
+      return claimBrowserEvidence(
+        tx,
+        grant,
+        scope,
+        now,
+        parcelReview,
+        request.parcelLinks,
+      );
   }
   return pending;
 }
@@ -1250,12 +1311,30 @@ async function transition(
     if (
       (quiet && input.automatic) ||
       row.status !== "paused_offline" ||
-      row.dispatchEventId !== request.lease ||
+      !row.dispatchEventId ||
+      request.lease[14] !== "4" ||
       !eligibleState(input, now) ||
       elapsed(input.leaseUntil, now)
     )
       return { action, version, accepted: false };
-    const target = await authorizedTarget(tx, grant, input);
+    // Only a pre-upgrade claim stores the v4 lease directly. New claims
+    // without saved links can validate without any Shop lookup.
+    const legacy = row.dispatchEventId[14] === "4";
+    if (legacy && row.dispatchEventId !== request.lease)
+      return { action, version, accepted: false };
+    const sourceLease =
+      !legacy &&
+      (await evidenceDispatchId(request.lease)) !== row.dispatchEventId;
+    if (sourceLease && input.approval.kind !== "carrier_tracking")
+      return { action, version, accepted: false };
+    const target = await authorizedTarget(tx, grant, input, sourceLease);
+    if (
+      sourceLease &&
+      (!target ||
+        (await evidenceDispatchId(request.lease, target)) !==
+          row.dispatchEventId)
+    )
+      return { action, version, accepted: false };
     if (!target) {
       await endAttempt(tx, row, input, now, {
         kind: "refused",
@@ -1268,10 +1347,17 @@ async function transition(
     const saveReport = async (): Promise<BrowserEvidenceResponse> => {
       const result = request.result;
       if (result.kind === "refused") {
-        // A temporarily empty history can recover on a later load. Keep
-        // the same approval, profile, binding, page and finite retry budget.
+        // Try a different saved link only on the first attempt. An empty
+        // tracking page can then recover on the carrier's usual route.
+        // Keep the same approval, profile, scope and finite retry budget.
         const transient =
           result.reason === "timeout" ||
+          ((result.reason === "unavailable" || result.reason === "redirect") &&
+            target.kind === "carrier_tracking" &&
+            target.sourceUrl !== undefined &&
+            target.sourceUrl !==
+              browserEvidenceDestination({ ...target, sourceUrl: undefined })
+                ?.href) ||
           (input.automatic &&
             target.kind === "missing_order" &&
             result.reason === "unavailable");
@@ -1306,7 +1392,10 @@ async function transition(
           return { action, version, accepted: false };
         await q
           .update(run)
-          .set({ dispatchEventId: internal.lease, updatedAt: now })
+          .set({
+            dispatchEventId: await evidenceDispatchId(internal.lease, target),
+            updatedAt: now,
+          })
           .where(eq(run.id, row.id));
         internal.reserved.id = row.id;
         return { action, version, accepted: true };

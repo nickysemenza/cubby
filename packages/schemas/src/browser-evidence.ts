@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { verifiedPageUrl } from "./values/safe-page-url";
+import { verifiedPageUrl, unsafeLinkWord } from "./values/safe-page-url";
 
 import {
   runShortcode,
@@ -93,6 +93,7 @@ const browserEvidenceTarget = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("carrier_tracking"),
     carrier: browserEvidenceCarrier,
+    sourceUrl: z.string().max(512).optional(),
     trackingNumber,
   }),
 ]);
@@ -269,6 +270,7 @@ export const evidenceClaimRequest = z.strictObject({
   version: protocol,
   /** Lease previously approved work only. Discovery has its own cadence. */
   pendingOnly: z.literal(true).optional(),
+  parcelLinks: z.literal(true).optional(),
   histories: z.array(historyEnrollment).max(20).optional(),
   amazonProfile: identityDigest.optional(),
   ebayProfile: identityDigest.optional(),
@@ -407,6 +409,44 @@ export const browserCarrierOrigins = {
   fedex: "https://www.fedex.com",
 } as const;
 
+// A source may select a tracking page within a grant, never grant its own
+// host. Accept only a tracking route and one literal parcel identifier.
+// Do not strip unknown parameters from a signed or wrapped reference.
+export function parcelSourceDestination(
+  carrier: BrowserEvidenceCarrier,
+  number: string,
+  raw: string,
+): URL | null {
+  const canonical = canonicalParcelDestination(carrier, number);
+  if (!canonical || raw === canonical.href) return canonical;
+  const url = URL.parse(raw);
+  if (
+    !url ||
+    url.protocol !== "https:" ||
+    url.origin !== canonical.origin ||
+    raw !== url.href ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    raw.includes("#") ||
+    !trackingNumber.safeParse(number).success ||
+    (!/^\/(?:track|tracking)\/?$/iu.test(url.pathname) &&
+      url.pathname.toLowerCase().replace(/\/$/u, "") !==
+        "/" + carrier + "track") ||
+    unsafeLinkWord(url.pathname) ||
+    unsafeLinkWord(number)
+  )
+    return null;
+  const key = url.search.slice(1).split("=")[0];
+  if (
+    !key ||
+    !/^(?:track(?:ing)?|trk)?_?(?:id|num|number|nbr|code)$/iu.test(key) ||
+    url.search !== "?" + key + "=" + number
+  )
+    return null;
+  return url;
+}
+
 export function browserEvidenceDestination(
   target: BrowserEvidenceTarget,
 ): URL | null {
@@ -439,9 +479,18 @@ export function browserEvidenceDestination(
     return url;
   }
 
-  const base = browserCarrierOrigins[target.carrier];
-  const number = target.trackingNumber;
-  switch (target.carrier) {
+  const { carrier, trackingNumber: number, sourceUrl } = target;
+  return sourceUrl === undefined
+    ? canonicalParcelDestination(carrier, number)
+    : parcelSourceDestination(carrier, number, sourceUrl);
+}
+
+function canonicalParcelDestination(
+  carrier: BrowserEvidenceCarrier,
+  number: string,
+) {
+  const base = browserCarrierOrigins[carrier];
+  switch (carrier) {
     case "ups":
       return /^1Z[A-Z0-9]{16}$/u.test(number)
         ? new URL(`${base}/track?tracknum=${number}`)

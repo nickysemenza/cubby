@@ -1,5 +1,6 @@
 import {
   browserEvidenceDestination,
+  parcelSourceDestination,
   browserEvidenceRefusal,
   type BrowserEvidenceCarrier,
 } from "@cubby/schemas/browser-repair";
@@ -96,6 +97,32 @@ export async function readBrowserCarrierTarget(
   )
     return null;
   return { row, target, covered: state?.lifecycle === "closed" };
+}
+
+/** Only the exact, same-member Shop fulfillment on the active order.
+ * Read the distinct candidate paths, never the full order payload. */
+export async function savedCarrierLink(
+  db: Database,
+  member: CaptureMember,
+  code: string,
+  carrier: BrowserEvidenceCarrier,
+  number: string,
+) {
+  const rows = await repositoryQueries(db).execute<{ url: string }>(sql`
+    SELECT DISTINCT ev->>'tracking_url' AS url
+    FROM "Shipment" s JOIN "Purchase" ON "Purchase".id=s."purchaseId"
+    JOIN "ShopOrder" so ON so."linkedPurchaseId"="Purchase".id
+    CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(so."rawPayload"#>'{fulfillment,events}')='array'
+      THEN coalesce(nullif(so."rawPayload"#>'{fulfillment,events}', '[]'::jsonb),jsonb_build_array(so."rawPayload")) ELSE jsonb_build_array(so."rawPayload") END) ev
+    WHERE s.shortcode=${code} AND ${notDeleted("s")} AND ${notDeleted(purchase)} AND ${memberOwnsPurchase(member)}
+      AND ${notDeleted("so")} AND so."ledgerPartyId"=${member.ledgerPartyId}
+      AND coalesce(ev->>'tracking_number',ev#>>'{tracking,number}')=${number}
+      AND coalesce(ev#>>'{tracking,number}',ev->>'tracking_number')=${number}
+      AND length(ev->>'tracking_url') BETWEEN 1 AND 512
+    LIMIT 2`);
+  const [one] = rows.rows;
+  if (rows.rows.length !== 1 || !one) return;
+  return parcelSourceDestination(carrier, number, one.url)?.href;
 }
 
 /** Find recent open parcels. Continuing reviews check the current binding and cooldown at approval. */

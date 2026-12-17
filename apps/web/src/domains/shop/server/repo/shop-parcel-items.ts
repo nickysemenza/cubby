@@ -39,13 +39,28 @@ export function attachShopParcelItems(
   db: Database,
   input: ShopParcelItemsInput,
 ) {
-  return withMoneyLock(db, (tx) => attachShopParcelItemsLocked(tx, input));
+  return withMoneyLock(db, async (tx) => {
+    const rows = await planShopParcelItems(tx, input);
+    if (typeof rows === "string") return 0;
+    const inserted = await getDb(tx)
+      .insert(shipmentItem)
+      .values(rows)
+      .returning({ id: shipmentItem.id });
+    return inserted.length;
+  });
 }
 
-async function attachShopParcelItemsLocked(
+/** Preview one parcel against current evidence. Commit always plans again
+ * under the money lock because siblings share an Expense quantity. */
+export async function previewShopParcelItems(
   db: Database,
   input: ShopParcelItemsInput,
 ) {
+  const plan = await planShopParcelItems(db, input);
+  return typeof plan === "string" ? plan : "eligible";
+}
+
+async function planShopParcelItems(db: Database, input: ShopParcelItemsInput) {
   const q = getDb(db);
   const [target] = await q
     .select({ id: shipment.id })
@@ -79,7 +94,7 @@ async function attachShopParcelItemsLocked(
       ),
     )
     .limit(1);
-  if (!target) return 0;
+  if (!target) return "protected" as const;
   const lines = input.purchaseId
     ? await q
         .select({
@@ -134,11 +149,11 @@ async function attachShopParcelItemsLocked(
   for (const item of input.items) {
     const match = matchShopParcelItem(item, lines, variants);
     // A partial seed would exclude this parcel from every later retry.
-    if (!match) return 0;
+    if (typeof match === "string") return match;
     const { productId, line } = match;
     // A repeated product can be a replayed observation or a second line.
     // Neither summing nor keeping the first proves the quantity.
-    if (rows.has(productId)) return 0;
+    if (rows.has(productId)) return "repeatedProduct" as const;
     rows.set(productId, {
       shipmentId: target.id,
       productId: parseEntityId("product", productId),
@@ -146,12 +161,7 @@ async function attachShopParcelItemsLocked(
       quantity: item.quantity,
     });
   }
-  if (!rows.size) return 0;
-  const inserted = await q
-    .insert(shipmentItem)
-    .values([...rows.values()])
-    .returning({ id: shipmentItem.id });
-  return inserted.length;
+  return rows.size ? [...rows.values()] : ("unresolved" as const);
 }
 
 // Variant identity can disambiguate a title. Never combine the Product
@@ -173,7 +183,7 @@ function matchShopParcelItem(
       .filter((v) => v.variantId === item.variantId)
       .map((v) => v.productId),
   );
-  if (ids.size > 1) return null;
+  if (ids.size > 1) return "ambiguous" as const;
   const [variant] = ids;
   const same = (a: string | null, b: string | null) =>
     !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -193,22 +203,22 @@ function matchShopParcelItem(
     namedLines.length &&
     !namedLines.some((row) => row.productId === variant)
   )
-    return null;
-  if (candidates.length > 1) return null;
+    return "ambiguous" as const;
+  if (candidates.length > 1) return "ambiguous" as const;
   const [line] = candidates;
   const productId = variant ?? line?.productId;
-  if (!productId) return null;
+  if (!productId) return "unresolved" as const;
   if (line) {
     if (
       line.assigned === null ||
       (line.assigned > 0 && (line.quantity === null || item.quantity === null))
     )
-      return null;
+      return "quantityConflict" as const;
     if (
       line.quantity !== null &&
       line.assigned + (item.quantity ?? 1) > line.quantity
     )
-      return null;
+      return "quantityConflict" as const;
   }
   return { productId, line };
 }

@@ -45,10 +45,12 @@ async function setup(
     target,
   };
   const origin = browserEvidenceDestination(target)!;
+  const visited: string[] = [];
   let visits = 0;
   await harness.context.route(
     (url) => url.origin === origin.origin,
     (route) => {
+      visited.push(route.request().url());
       visits += 1;
       if (!browserEvidenceUrlMatches(target, route.request().url()))
         return route.fulfill({ status: 404 });
@@ -86,6 +88,7 @@ async function setup(
   );
   return {
     harness,
+    visited,
     visits: () => visits,
     results,
     requests,
@@ -475,6 +478,55 @@ test("refuses an account switch even when the exact order appears", async () => 
   }
 });
 
+test("negotiates the exact saved tracking destination and binds checks and reports", async () => {
+  const trackingNumber = "1Z0000000000000000";
+  const sourceUrl = "https://www.ups.com/tracking?number=" + trackingNumber;
+  const target = {
+    kind: "carrier_tracking",
+    carrier: "ups",
+    trackingNumber,
+    sourceUrl,
+  } as const;
+  for (const invalid of [
+    sourceUrl + "&session=secret",
+    sourceUrl + "1",
+    sourceUrl + "#",
+    sourceUrl.replace("www.", "other."),
+    sourceUrl.replace("www.", "user@www."),
+    sourceUrl.replace("/tracking", "/cancel"),
+    sourceUrl.replace("number=", "redirect="),
+  ])
+    expect(
+      browserEvidenceDestination({ ...target, sourceUrl: invalid }),
+    ).toBeNull();
+  const fixture = await setup(
+    target,
+    '<main><div data-testid="tracking-number">' +
+      trackingNumber +
+      '</div><div data-testid="tracking-status">Delivered</div></main>',
+  );
+  try {
+    await fixture.start();
+    await expect.poll(() => fixture.results.length).toBe(1);
+    expect(fixture.results[0]).toMatchObject({
+      kind: "parcel_page",
+      finalUrl: new URL(sourceUrl).origin,
+    });
+    expect(fixture.visited[0]).toBe(sourceUrl);
+    expect(fixture.requests[0]).toMatchObject({
+      action: "claim",
+      parcelLinks: true,
+    });
+
+    for (const action of ["check", "report"])
+      expect(fixture.requests.find((r) => r.action === action)).toMatchObject({
+        lease: "00000000-0000-4000-8000-000000000024",
+      });
+  } finally {
+    await fixture.harness.cleanup();
+  }
+});
+
 for (const [carrier, trackingNumber] of [
   ["ups", "1Z0000000000000000"],
   ["usps", "9400000000000000000000"],
@@ -486,6 +538,10 @@ for (const [carrier, trackingNumber] of [
       carrier,
       trackingNumber,
     } as const;
+    const canonical = browserEvidenceDestination(target)!;
+    expect(
+      browserEvidenceDestination({ ...target, sourceUrl: canonical.href }),
+    ).toEqual(canonical);
     const fixture = await setup(
       target,
       `<title>Tracking</title><main>
@@ -959,7 +1015,9 @@ test("Check now uses the saved carriers once inside the discovery interval", asy
     );
     expect(
       requests.filter((r) => r.action === "claim" && r.carriers?.length),
-    ).toEqual([{ action: "claim", version: 1, carriers: ["usps"] }]);
+    ).toEqual([
+      { action: "claim", version: 1, parcelLinks: true, carriers: ["usps"] },
+    ]);
   } finally {
     await harness.cleanup();
   }
@@ -1025,6 +1083,7 @@ for (const activity of [
           {
             action: "claim",
             version: 1,
+            parcelLinks: true,
             carriers: ["ups"],
             resumeParcel: "RUN-AAAA",
           },

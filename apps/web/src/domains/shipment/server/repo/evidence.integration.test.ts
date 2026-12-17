@@ -35,7 +35,10 @@ import { registerDiscoveredTrackingLinks } from "~/domains/shipment/server/servi
 import { intakeShopOrder } from "~/domains/shop/server/operations/order-intake";
 import { startShopSync } from "~/domains/shop/server/operations/sync";
 import { mapShopOrder } from "~/domains/shop/server/policy/order";
-import { attachShopParcelItems } from "~/domains/shop/server/repo/shop-parcel-items";
+import {
+  attachShopParcelItems,
+  previewShopParcelItems,
+} from "~/domains/shop/server/repo/shop-parcel-items";
 import { mergeVendors } from "~/domains/vendor/server/repo/vendor";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
@@ -2387,7 +2390,8 @@ describe("Shipment retained evidence", () => {
       remaining: 1,
       nextAfterShipment: expect.stringMatching(/^SHIP-/),
     });
-    expect(await page(false)).toEqual(first);
+    expect(first).toMatchObject({ preview: { eligible: 0, unresolved: 1 } });
+    expect(first).toMatchObject(await page(false));
     expect(await page(false, first.nextAfterShipment!)).toEqual({
       matched: 1,
       applied: 0,
@@ -2452,6 +2456,15 @@ describe("Shipment retained evidence", () => {
         purchaseId: saved!.purchaseId,
         items: [{ title, variantId: variant, quantity }],
       });
+    const preview = (variant: string | null, quantity = 1) =>
+      previewShopParcelItems(ctx.db, {
+        shipmentCode: parcel.shipmentIds[0]!,
+        purchaseId: saved!.purchaseId,
+        items: [{ title, variantId: variant, quantity }],
+      });
+    expect(await preview(variantId)).toBe("ambiguous");
+    expect(await preview(null, 6)).toBe("quantityConflict");
+    expect(await preview(null)).toBe("eligible");
     expect(await attach(variantId)).toBe(0);
     expect(await attach(null, 6)).toBe(0);
     const cupLine = await addLine(cup.id);
