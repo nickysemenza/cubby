@@ -1,7 +1,6 @@
 # Entity connections
 
-The graph and related-records tables share declared relationships. Connections
-shows their evidence paths and scoped Suggestions.
+The graph and tables share relationships. Connections shows evidence and scoped Suggestions.
 
 ## Email and Purchase links
 
@@ -25,6 +24,6 @@ source or Vendor aliases. Standing purchasers belong to their Vendor Account
 or household cash Account. Follow-ups use stored Answers without sending new
 Asks. Accepted history stands.
 
-For split deliveries, require parcel-specific item evidence. With member
-approval, use `shipments.associate` with `parcelItem` naming the quantity-one
-Expense and Product. An order number alone cannot identify the box.
+With member approval and parcel-specific proof, use `shipments.associate`
+on an empty parcel. Give `parcelItem` the Expense, Product and full quantity
+(default one). Undo with the same values and action `remove`.
