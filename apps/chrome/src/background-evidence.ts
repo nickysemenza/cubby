@@ -438,9 +438,12 @@ export async function readEvidenceDocument(
     );
     if (
       !main ||
-      ![...main.querySelectorAll("h1,h2")].some(
+      ![...main.querySelectorAll('h1,h2,[role="heading"]')].some(
         (heading) =>
           show(heading) &&
+          !heading.closest(
+            '[hidden],[inert],[aria-hidden="true"],[contenteditable]',
+          ) &&
           /^(?:(?:my|your) )?(?:purchase history|order history|orders|purchases)$/iu.test(
             heading.textContent?.trim() ?? "",
           ),
@@ -470,6 +473,23 @@ export async function readEvidenceDocument(
       if (!legacyReference && url.origin !== expected.origin) return;
       const visible = link.innerText.trim();
       const label = (link.getAttribute("aria-label") || visible).trim();
+      // Some histories put the key in a path instead of a query. Require
+      // the same printed number and one unambiguous, local reference.
+      const pathKey =
+        /^\/(?:account\/)?(orders|purchases)\/([a-z0-9][a-z0-9_.-]{0,63})\/?$/iu.exec(
+          url.pathname,
+        );
+      if (pathKey && /[0-9]/u.test(pathKey[2] ?? "")) {
+        if (url.search || url.origin !== expected.origin || visible !== label)
+          return;
+        const printed =
+          /^(order|purchase)\s+#?([a-z0-9][a-z0-9_.-]{0,63})$/iu.exec(visible);
+        return printed &&
+          printed[1]?.toLowerCase() + "s" === pathKey[1]?.toLowerCase() &&
+          printed[2] === pathKey[2]
+          ? printed[2]
+          : undefined;
+      }
       if (
         /\b(?:buy|pay|cart|cancel|return|refund|submit|send|message|edit|delete|checkout)\b/iu.test(
           visible,
@@ -510,8 +530,6 @@ export async function readEvidenceDocument(
         matches.every((link) => link.href === match.href),
       );
 
-    // A partial history view without continuation cannot prove absence.
-    if (amazon) return { kind: "refused", reason: "unavailable" };
     const nextLinks = [
       ...main.querySelectorAll<HTMLAnchorElement>("a[href]"),
     ].filter(
@@ -526,6 +544,10 @@ export async function readEvidenceDocument(
           )),
     );
     const next = nextLinks[0];
+    // A partial legacy view has no continuation contract. Enrolled indexes
+    // may continue only through the observed link checked by the runner.
+    if (amazon && !(target.history && next))
+      return { kind: "refused", reason: "unavailable" };
     if (
       nextLinks.some(
         (link) =>

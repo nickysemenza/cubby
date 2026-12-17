@@ -37,6 +37,7 @@ async function read(
     label?: string;
     repeated?: boolean;
     checkpoint?: boolean;
+    enrolledNext?: boolean;
   } = {},
 ) {
   const amazon = options.retailer === "amazon";
@@ -58,6 +59,7 @@ async function read(
     <main><h1>${amazon ? "Your Orders" : "Purchase history"}</h1>
       <a href="${options.href ?? detail}${options.linkQuery ?? ""}">${options.label ?? "Order details"}</a>
       ${options.repeated ? `<a href="${detail}">Details again</a>` : ""}
+      ${options.enrolledNext ? '<a rel="next" href="?page=2">Next</a>' : ""}
       <p>Fixture private notes</p>
     </main>`;
   await page.route("**/*", (route) =>
@@ -71,6 +73,10 @@ async function read(
       {
         kind: "missing_order",
         accountIdentityDigest: identity,
+        ...(options.enrolledNext && {
+          history: { origin, key: await sha256Hex(url) },
+          vendorAccount: "VACCT-2ABC",
+        }),
         orderNumber: number,
         page: 1,
       },
@@ -278,4 +284,76 @@ test("an order outside the visible Amazon history does not disprove identity", a
     linkQuery: "0",
   });
   expect(result).toEqual({ kind: "refused", reason: "unavailable" });
+});
+
+test("an enrolled index can continue through a visible next link on a known host", async ({
+  page,
+}) => {
+  const { result } = await read(page, order, {
+    retailer: "amazon",
+    linkQuery: "0",
+    enrolledNext: true,
+  });
+  expect(result).toMatchObject({
+    kind: "order",
+    orderFound: false,
+    nextPageUrl: "https://www.amazon.com/your-orders/orders?page=2",
+  });
+});
+
+test("a detail route still accepts its single explicit query key", async ({
+  page,
+}) => {
+  const { result, found } = await read(page, order, {
+    href: "/orders/details?orderId=" + orderNumber,
+  });
+  expect(result).toEqual(found);
+});
+
+test("reads an order path only with an independently printed matching number", async ({
+  page,
+}) => {
+  const origin = "https://shop.example";
+  const url = origin + "/account/purchases";
+  const identity = await sha256Hex(
+    JSON.stringify([origin, "/people/buyer-82"]),
+  );
+  const target = {
+    kind: "missing_order",
+    accountIdentityDigest: identity,
+    orderNumber: "PO-8321",
+    page: 1,
+    history: { origin, key: await sha256Hex(url) },
+    vendorAccount: "VACCT-2ABC",
+  };
+  await page.route("**/*", (route) =>
+    route.request().url() === url
+      ? route.fulfill({
+          contentType: "text/html",
+          body: '<nav aria-label="My account" data-account-id="buyer-82"><a rel="me" href="/people/buyer-82">Profile</a></nav><main><div role="heading" aria-level="1">My orders</div><section></section></main>',
+        })
+      : route.abort(),
+  );
+  await page.goto(url);
+  const observe = async (html: string) => {
+    await page.locator("main section").evaluate((section, value) => {
+      section.innerHTML = value;
+    }, html);
+    return page.evaluate(
+      `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},${JSON.stringify(target)})`,
+    );
+  };
+  for (const invalid of [
+    '<a href="/orders/PO-8321">Order #PO-83210</a>',
+    '<a href="/orders/PO-8321?orderId=PO-8321">Order #PO-8321</a>',
+    '<a href="/orders/PO-8321?orderId=PO-8321">Order details</a>',
+    '<a href="/orders/PO-8321" aria-label="Cancel order">Order #PO-8321</a>',
+    '<a href="/orders/PO-8321">Details</a>',
+    '<a href="/account/remove/orders/PO-8321">Order #PO-8321</a>',
+    '<a href="https://other.example/orders/PO-8321">Order #PO-8321</a>',
+  ])
+    expect(await observe(invalid), invalid).toMatchObject({ kind: "refused" });
+  expect(
+    await observe('<a href="/account/orders/PO-8321">Order #PO-8321</a>'),
+  ).toEqual({ kind: "order", identity, orderFound: true, nextPageUrl: null });
 });
