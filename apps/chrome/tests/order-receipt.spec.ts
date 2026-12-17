@@ -464,7 +464,24 @@ test("reads an order path only with an independently printed matching number", a
       `<main>${region}<div aria-busy="true">Updating</div></main>`,
     ),
   ).toMatchObject({ kind: "refused", reason: "unavailable" });
+  expect(
+    await readRegion("<main><h1>Orders</h1><p>No orders found.</p></main>"),
+  ).toMatchObject({ kind: "order", orderFound: false, nextPageUrl: null });
+  for (const empty of [
+    "<p inert>No orders found</p>",
+    '<p style="opacity:0">No orders found</p>',
+    "<p>No orders found. Try again later.</p>",
+    "<p>No orders found<span hidden>.</span></p>",
+  ])
+    expect(
+      await readRegion(`<main><h1>Orders</h1>${empty}</main>`),
+      empty,
+    ).toMatchObject({ kind: "refused", reason: "unavailable" });
   for (const filter of [
+    '<input role="searchbox" aria-label="Order search" value="kettle">',
+    '<button aria-pressed="true">Shipped</button>',
+    '<button aria-haspopup="listbox" aria-label="Past 30 days">Period</button>',
+    '<div role="status">Showing 1 – 10 of 1,200 orders</div>',
     '<select aria-label="Order period"><option selected>Past 90 days</option></select>',
     '<div role="tab" aria-selected="true">Open orders</div>',
     '<p role="status">Showing 1–10 of 35 orders</p>',
@@ -489,6 +506,7 @@ test("reads an order path only with an independently printed matching number", a
     '<select aria-label="Order period"><option>Past 90 days</option><option selected>All time</option></select>',
     '<div role="tab" aria-selected="false">Open orders</div>',
     '<p role="status">Showing 1–10 of 10 orders</p>',
+    '<p role="status">Showing 1–1,200 of 1,200 orders</p>',
     "<p inert>Orders placed in the last 3 months</p>",
     '<input type="search" aria-label="Search orders">',
   ]) {

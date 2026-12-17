@@ -100,6 +100,9 @@ up to 14 days. If the fingerprint is missing or competing links disagree,
 Capture leaves the check unresolved.
 If the list is still loading or needs a button click to show more orders,
 Capture leaves the check unresolved. It never clicks that button.
+A filtered list can still confirm a matching order or provide a next page.
+If Capture detects an active search, a date or status filter, or a partial
+result count, it leaves an unmatched order unresolved at the end of the list.
 It never sends the sought order number as a search query.
 
 When the order number is part of a detail link’s path, Capture checks
