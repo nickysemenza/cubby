@@ -9,6 +9,7 @@ import {
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import { emailStatus } from "@cubby/schemas/mailbox-research";
+import type { ExtractedCaptureEvidence } from "@cubby/schemas/shipment-evidence";
 import { SHIPMENT_IDENTITY_PERIOD_DAYS } from "@cubby/schemas/shipment-fields";
 import { and, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
@@ -17,6 +18,7 @@ import {
   emailAutomaticBindingsSql,
   emailLinkDecisionsForEmailSql,
 } from "~/domains/email/server/repo/email-decision-sql";
+import { parseCarrierEmail } from "~/domains/purchase-import/server/repo/gmail/carrier-email-parsers";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { acceptedOrdersForEmailSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import {
@@ -24,7 +26,10 @@ import {
   type PurchaseOwnerMatchMode,
 } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import { matchingOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
-import { carrierNotificationSql } from "~/domains/shipment/server/policy/carrier-notification";
+import {
+  carrierNotificationSql,
+  isNotificationSenderSql,
+} from "~/domains/shipment/server/policy/carrier-notification";
 import { carrierFamilyName } from "~/domains/shipment/server/repo/carrier-recognition";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -591,6 +596,7 @@ async function resolveCarrierOnlyPurchase(
       WHERE ${notDeleted("Email")}
         AND "Email"."mailKeysChecksum" = "Email".checksum
         AND "Email"."structuredSignals"->>'carrierFeed' IS NULL
+        AND NOT ${isNotificationSenderSql(sql`"Email"`)}
         AND "Email"."trackingKeys" @> jsonb_build_array(jsonb_build_object('number', ${number}::text))
     )
     SELECT p.id AS "purchaseId",
@@ -683,6 +689,9 @@ export async function resolveShipmentPurchaseFromSources(
     emailId: string | null;
     shopOrderId: string | null;
     carrierOnly: boolean;
+    sender: string | null;
+    subject: string | null;
+    retained: ExtractedCaptureEvidence | null;
   }>(sql`
     WITH captures AS (
       SELECT soc."captureId" AS id
@@ -694,7 +703,11 @@ export async function resolveShipmentPurchaseFromSources(
       FROM "ShipmentObservation" ob
       WHERE ob."shipmentId" = ${shipmentId}::uuid
     )
-    SELECT ssc."emailId", ssc."shopOrderId", (
+    SELECT ssc."emailId", ssc."shopOrderId", e.sender, e.subject,
+      CASE WHEN e.checksum = ssc.checksum
+        AND ${isNotificationSenderSql(sql`e`)}
+        AND e."structuredSignals"->>'carrierFeed' IS NULL
+        THEN ssc."extractedEvidence" END AS retained, (
       ssc.source->>'kind' IN ('sms_export', 'sms_message')
       OR (e.checksum = ssc.checksum AND ${carrierNotificationSql(sql`e`, sql`${shipmentRow.trackingNumber}::text`)})
     ) IS TRUE AS "carrierOnly"
@@ -702,6 +715,23 @@ export async function resolveShipmentPurchaseFromSources(
     JOIN "ShipmentSourceCapture" ssc ON ssc.id = captures.id
     LEFT JOIN "Email" e ON e.id = ssc."emailId" AND ${notDeleted("e")}
   `);
+  // Older carrier captures predate structured feeds. Re-read the retained
+  // body with the same parser so a digest's Outbound section stays excluded.
+  for (const row of captures.rows) {
+    if (row.carrierOnly || !row.retained || !shipmentRow.trackingNumber)
+      continue;
+    const feed = parseCarrierEmail({
+      sender: row.sender,
+      subject: row.subject,
+      text: row.retained.texts.join("\n"),
+      links: row.retained.links.map(({ href }) => href),
+      receivedDay: null,
+    });
+    row.carrierOnly =
+      feed?.packages.some(
+        (parcel) => parcel.trackingNumber === shipmentRow.trackingNumber,
+      ) ?? false;
+  }
   const incoming =
     shipmentRow.purpose === "incoming" || shipmentRow.purpose === "unknown";
   const onlyCarrierSources =

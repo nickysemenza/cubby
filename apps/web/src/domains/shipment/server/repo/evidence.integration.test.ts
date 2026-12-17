@@ -748,6 +748,7 @@ describe("Shipment retained evidence", () => {
 
   it.each([
     "carrier first",
+    "legacy carrier notice",
     "without retained original",
     "merchant first",
     "late merchant capture",
@@ -946,6 +947,11 @@ describe("Shipment retained evidence", () => {
           eq(shipment.shortcode, later.shipmentIds[0]!),
         );
       }
+      if (scenario === "legacy carrier notice")
+        await getDb(ctx.db)
+          .update(email)
+          .set({ structuredSignals: null, mailKeysChecksum: null })
+          .where(eq(email.id, noticeEmail!.id));
       const merchant = await bindMerchant("ONE");
       if (scenario === "two purchases") await bindMerchant("TWO");
       const merchantCapture =
@@ -967,6 +973,7 @@ describe("Shipment retained evidence", () => {
         .where(eq(shipment.shortcode, noticeCapture.shipmentIds[0]!));
       const match = [
         "carrier first",
+        "legacy carrier notice",
         "without retained original",
         "merchant first",
         "late merchant capture",

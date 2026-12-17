@@ -6,10 +6,10 @@ import { sql, type SQL } from "drizzle-orm";
 const feedSenders = [
   [
     "usps_informed_delivery",
-    "^(uspsinformeddelivery@email\\.informeddelivery\\.usps\\.com|auto-reply@tracking\\.usps\\.com)$",
+    "^(uspsinformeddelivery@usps\\.gov|uspsinformeddelivery@email\\.informeddelivery\\.usps\\.com|auto-reply@tracking\\.usps\\.com)$",
   ],
   ["usps_expected_delivery", "^auto-reply@usps\\.com$"],
-  ["ups_my_choice", "^(mcinfo|pkginfo)@ups\\.com$"],
+  ["ups_my_choice", "^(mcinfo|pkginfo|auto-notify)@ups\\.com$"],
   ["fedex_delivery_manager", "^trackingupdates@fedex\\.com$"],
   ["dhl_on_demand", "^noreply@od\\.dhl\\.com$"],
 ] as const;
@@ -21,8 +21,16 @@ export function exactShipmentTrackingSql(number: SQL) {
 const carrierParcelSource =
   emailStructuredSignals.shape.parcels.element.shape.source.enum.carrier_email;
 
+function notificationAddress(message: SQL) {
+  return sql`lower(btrim(coalesce(substring(${message}.sender from '<([^<>]+)>[[:space:]]*$'), ${message}.sender, '')))`;
+}
+
+export function isNotificationSenderSql(message: SQL) {
+  return sql`${notificationAddress(message)} ~ ${feedSenders.map(([, pattern]) => pattern).join("|")}`;
+}
+
 export function carrierNotificationSql(message: SQL, tracking: SQL) {
-  const address = sql`lower(btrim(coalesce(substring(${message}.sender from '<([^<>]+)>[[:space:]]*$'), ${message}.sender, '')))`;
+  const address = notificationAddress(message);
   const feed = sql`${message}."structuredSignals"->>'carrierFeed'`;
   const senderMatches = sql.join(
     feedSenders.map(
@@ -30,7 +38,12 @@ export function carrierNotificationSql(message: SQL, tracking: SQL) {
     ),
     sql` OR `,
   );
-  return sql`coalesce(
+  // Postal forecasts outside the structured feeds print their barcode at
+  // the end of the subject. Require the complete number, never a suffix.
+  return sql`coalesce((
+    ${address} = 'auto-reply@usps.com'
+    AND substring(${message}.subject from '^USPS® Expected Delivery (?:on|by) .+ ([0-9]{20,38})$') = ${tracking}
+  ) OR (
     ${message}."mailKeysChecksum" = ${message}.checksum
     AND (${senderMatches})
     AND EXISTS (
@@ -40,5 +53,5 @@ export function carrierNotificationSql(message: SQL, tracking: SQL) {
       ) parcel
       WHERE parcel->>'source' = ${carrierParcelSource}
         AND ${exactShipmentTrackingSql(sql`parcel->>'trackingNumber'`)} = ${exactShipmentTrackingSql(tracking)}
-    ), false)`;
+    )), false)`;
 }
