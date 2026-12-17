@@ -3003,6 +3003,7 @@ export async function runAgentCommands(
                   ? {}
                   : {
                       canonicalTracking: true,
+                      parcelLinks: true,
                       parcelReview: true,
                       receiptCharges: true,
                       // Older Workers ignore this outer field without losing Pi commands.

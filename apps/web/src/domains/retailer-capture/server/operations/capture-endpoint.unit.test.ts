@@ -841,12 +841,17 @@ describe("capture browser evidence protocol", () => {
       },
     ];
     const next = await call(
-      { pendingEvidence: pending, histories, receiptCharges: true },
+      {
+        pendingEvidence: pending,
+        histories,
+        receiptCharges: true,
+        parcelLinks: true,
+      },
       { [BROWSER_GRANT_HEADER]: GRANT_ID },
     );
     expect(browserEvidence).toHaveBeenLastCalledWith(
       expect.objectContaining({ grantId: GRANT_ID }),
-      { ...pending, pendingOnly: true, histories },
+      { ...pending, pendingOnly: true, histories, parcelLinks: true },
       undefined,
       undefined,
     );

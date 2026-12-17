@@ -109,6 +109,11 @@ must reconcile to the total. An order match can be reported without a
 receipt preview.
 
 Enable UPS, USPS or FedEx separately under **Check incoming packages**.
+When your Shop order includes a direct tracking link for that exact package,
+Capture can use it on the approved carrier site. The link must carry only
+the tracking number. Cubby checks the link again before accepting evidence.
+If no link qualifies, Capture uses the existing carrier tracking page.
+
 A carrier check can submit the matching tracking number and parcel excerpt
 for Pi to interpret using the connected subscription. The dedicated carrier
 reader can open a recognized tracking-details disclosure. Cubby verifies the

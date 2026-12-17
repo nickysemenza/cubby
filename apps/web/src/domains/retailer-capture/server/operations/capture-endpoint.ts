@@ -800,6 +800,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     z
       .object({
         histories: evidenceClaimRequest.shape.histories,
+        parcelLinks: z.literal(true).optional(),
         evidence: evidenceClaimRequest.optional(),
         pendingEvidence: evidenceClaimRequest
           .omit({ pendingOnly: true, resumeParcel: true })
@@ -845,9 +846,11 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         );
       const response = await deps.browserEvidence(
         grant,
-        input?.histories
-          ? { ...evidence, histories: input.histories }
-          : evidence,
+        {
+          ...evidence,
+          ...(input?.histories && { histories: input.histories }),
+          ...(input?.parcelLinks && { parcelLinks: true as const }),
+        },
         input?.canonicalTracking,
         input?.parcelReview,
       );
