@@ -163,13 +163,13 @@ export function installMockStrippedListToolsHandler(
   server.server.setRequestHandler("tools/list", async () => {
     if (!packedToolList || options?.usePackedCatalog === false)
       return compileToolList(server);
-    const bytes = Uint8Array.from(atob(packedToolList), (c) => c.charCodeAt(0));
+    // Decode directly. Iterating the binary string creates a large temporary
+    // array alongside the uncompressed catalog in a busy isolate.
+    const bytes = Buffer.from(packedToolList, "base64");
     const stream = new Response(bytes).body!.pipeThrough(
       new DecompressionStream("gzip"),
     );
-    const result: ListToolsResult = JSON.parse(
-      await new Response(stream).text(),
-    );
+    const result: ListToolsResult = await new Response(stream).json();
     if (!options?.onlyRegistered) return result;
     const registered = getRegisteredTools(server);
     return {
