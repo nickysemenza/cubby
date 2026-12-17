@@ -11,7 +11,7 @@ struct HealthSyncPresentationTests {
     private func status() throws -> HealthStatus {
         let json = """
             {"member":"LPY-2222","owner":true,"members":[],"connected":true,
-             "generation":"5b8f9c1e-0000-4000-8000-000000000001","types":\(Self.types),"grants":[],
+             "generation":"5b8f9c1e-0000-4000-8000-000000000001","types":\(Self.types),
              "checks":[],"run":null,"reportedAt":null,"coverage":[]}
             """
         return try JSONDecoder.cubby().decode(HealthStatus.self, from: Data(json.utf8))

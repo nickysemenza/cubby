@@ -61,8 +61,8 @@ function isAuthRefusal(error: unknown): boolean {
 
 /**
  * Check whether the caller has Health read access without throwing on denied
- * callers (e.g., an MCP client without a HealthClientGrant still sees Finance,
- * Shipments, Kitchen, Household, Garden, and System metrics in `plot.catalog`).
+ * callers (e.g., delegated background runs still see Finance, Shipments,
+ * Kitchen, Household, Garden, and System metrics in `plot.catalog`).
  */
 async function checkHealthAuthorized(
   context: AuthenticatedOperationContext,

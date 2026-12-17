@@ -134,7 +134,7 @@ struct HealthArchiveView: View {
                         .sunroomRowOnPhone()
                 } footer: {
                     Text(
-                        "Disconnecting stops updates and revokes client access. Saved history remains shared until you erase it."
+                        "Disconnecting stops updates. Saved history remains shared until you erase it."
                     )
                 }
                 .disabled(busy)

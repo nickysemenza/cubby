@@ -40,13 +40,13 @@ const COACHING_INVALIDATES = ["meal"] as const;
 
 /**
  * Adaptive nutrition coaching, per-member goals, day completeness reviews,
- * weekly check-in proposals/decisions, and gated historical nutrition MCP
- * batch operations.
+ * weekly check-in proposals/decisions, and historical nutrition MCP batch
+ * operations.
  *
  * All queries run with `readPolicy: "strong"` on the authoritative database.
  * UI operations stay `exposure: "view"` (web + native Swift typed methods) and
- * `piRisk: "never"`. MCP capabilities are strictly limited to authorized
- * read-only coaching/history queries and owner-only historical batch replay.
+ * `piRisk: "never"`. MCP capabilities expose read-only coaching/history
+ * queries and owner-only historical batch replay.
  */
 export const coachingContract = defineContract(
   "coaching",
@@ -157,12 +157,12 @@ export const coachingContract = defineContract(
       invalidates: COACHING_INVALIDATES,
     }),
 
-    // Gated MCP capabilities: strictly require owner-granted health access (`read` or `history`).
+    // MCP capabilities: member-accessible coaching reads and owner-only history batches.
     readSummary: query({
       exposure: "capability",
       piRisk: "never",
       description:
-        "Authorized read-only coaching summary for one member: active program, accepted targets, causal trend weight and adaptive expenditure with uncertainty and hold status, separate imported benchmarks, and recent check-ins. Requires an owner-granted health read authorization for the calling client.",
+        "Read-only coaching summary for one member: active program, accepted targets, causal trend weight and adaptive expenditure with uncertainty and hold status, separate imported benchmarks, and recent check-ins.",
       input: readCoachingSummaryInputSchema,
       output: readCoachingSummaryOutSchema,
       cache: COACHING_QUERY_CACHE,
@@ -171,7 +171,7 @@ export const coachingContract = defineContract(
       exposure: "capability",
       piRisk: "never",
       description:
-        "Authorized read-only listing of historical nutrition intake, food entries, body measurements, target snapshots, and imported trend or expenditure benchmarks for one member, keyed by natural (recordKind, source, externalKey) provenance. Requires an owner-granted health read authorization.",
+        "Read-only listing of historical nutrition intake, food entries, body measurements, target snapshots, and imported trend or expenditure benchmarks for one member, keyed by natural (recordKind, source, externalKey) provenance.",
       input: readCoachingHistoryInputSchema,
       output: readCoachingHistoryOutSchema,
       cache: COACHING_QUERY_CACHE,
@@ -180,7 +180,7 @@ export const coachingContract = defineContract(
       exposure: "capability",
       piRisk: "never",
       description:
-        "Authorized owner-only idempotent batch upsert for historical daily intake, granular food entries, body measurements, target snapshots, and imported trend/expenditure benchmarks. Supports dryRun previews, exact batchKey replay, in-place corrections by (recordKind, source, externalKey), tombstone protection against stale resends, exclusion of Health dietary mirrors, and deterministic recomputation without modifying accepted check-in targets. Returns opaque counts only.",
+        "Owner-only idempotent batch upsert for historical daily intake, granular food entries, body measurements, target snapshots, and imported trend/expenditure benchmarks. Supports dryRun previews, exact batchKey replay, in-place corrections by (recordKind, source, externalKey), tombstone protection against stale resends, exclusion of Health dietary mirrors, and deterministic recomputation without modifying accepted check-in targets. Returns opaque counts only.",
       input: upsertCoachingHistoryBatchInputSchema,
       output: coachingHistoryBatchReceiptOutSchema,
       invalidates: COACHING_INVALIDATES,
@@ -190,7 +190,7 @@ export const coachingContract = defineContract(
       piRisk: "never",
       destructive: true,
       description:
-        "Authorized owner-only idempotent batch tombstone deletion for historical coaching records by explicit (recordKind, externalKey) list or (source, date range). Preserves deletion identities so stale resends cannot resurrect deleted rows, and recomputes affected coaching days without changing accepted targets. Supports dryRun previews and returns opaque counts only.",
+        "Owner-only idempotent batch tombstone deletion for historical coaching records by explicit (recordKind, externalKey) list or (source, date range). Preserves deletion identities so stale resends cannot resurrect deleted rows, and recomputes affected coaching days without changing accepted targets. Supports dryRun previews and returns opaque counts only.",
       input: deleteCoachingHistoryBatchInputSchema,
       output: coachingHistoryBatchReceiptOutSchema,
       invalidates: COACHING_INVALIDATES,

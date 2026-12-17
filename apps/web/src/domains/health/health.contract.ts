@@ -23,7 +23,7 @@ export const healthContract = defineContract(
       input: h.healthBrowse,
       output: h.healthPage,
       description:
-        "Read a page of shared health measurements for health and fitness analysis with owner authorization.",
+        "Read a page of shared health measurements from the household Health archive.",
     }),
     detail: query({
       native: { method: "healthDetail" },
@@ -31,7 +31,7 @@ export const healthContract = defineContract(
       input: h.healthDetail,
       output: h.healthDetailOut,
       description:
-        "Read one authorized health sample detail part for health and fitness analysis.",
+        "Read one health sample detail part from the household Health archive.",
     }),
     connect: mutation({
       native: { method: "connectHealth" },
@@ -44,12 +44,6 @@ export const healthContract = defineContract(
       input: h.healthDisconnect,
       output: h.healthAck,
       note: "Disconnect all of this member's installations and optionally erase the archive.",
-    }),
-    grant: mutation({
-      native: { method: "setHealthGrant" },
-      input: h.healthGrant,
-      output: h.healthAck,
-      note: "Set this member's permission for an identified health client.",
     }),
     progress: mutation({
       native: { method: "reportHealthProgress" },

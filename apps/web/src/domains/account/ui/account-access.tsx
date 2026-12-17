@@ -12,7 +12,6 @@ import {
   API_KEY_CONFIG_ID,
   unwrapAuth,
 } from "~/domains/account/ui/account-queries";
-import { AppHealthAccess } from "~/domains/account/ui/app-health-access";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { oauth } from "~/integrations/tanstack-query/generated/domains/oauth.gen";
 import { authClient } from "~/lib/auth-client";
@@ -246,7 +245,6 @@ function ConnectedAppsList() {
   );
   useSectionCount(apps.length);
   const [pending, setPending] = useState<ConnectedApp | null>(null);
-  const [editing, setEditing] = useState<ConnectedApp | null>(null);
   const revoke = useActionMutation({
     mutationFn: oauth.revokeConnectedApp.mutationOptions,
     success: "Access revoked",
@@ -315,43 +313,17 @@ function ConnectedAppsList() {
               },
             ]}
             actions={
-              <Row gap="xs" wrap>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  aria-label={`Health access for ${app.name ?? app.clientId}`}
-                  onClick={() => setEditing(app)}
-                >
-                  Health
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setPending(app)}
-                >
-                  Revoke
-                </Button>
-              </Row>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setPending(app)}
+              >
+                Revoke
+              </Button>
             }
           />
         ))}
       </RecordList>
-      {editing && (
-        <Overlay
-          open
-          onOpenChange={(open) => {
-            if (!open) setEditing(null);
-          }}
-          title="Health access"
-          description={editing.name ?? editing.clientId}
-        >
-          <AppHealthAccess
-            client={editing.clientId}
-            name={editing.name ?? editing.clientId}
-            onSaved={() => setEditing(null)}
-          />
-        </Overlay>
-      )}
       <ConfirmDialog
         irreversible
         title={`Revoke ${pending?.name ?? pending?.clientId ?? "app"}?`}

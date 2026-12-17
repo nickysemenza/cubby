@@ -10,7 +10,6 @@ import {
   oauthRefreshToken,
 } from "~/server/db/auth.schema";
 import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
-import { healthClientGrant, ledgerParty } from "~/server/db/schema";
 
 /**
  * OAuth clients the user has granted access to — the MCP connectors
@@ -100,16 +99,6 @@ export async function revokeConnectedApp(
     if (!consent) return { revoked: false };
 
     const { clientId } = consent;
-
-    // Reconnecting a remembered OAuth client must not silently restore its Health grant.
-    await tx
-      .delete(healthClientGrant)
-      .where(
-        and(
-          eq(healthClientGrant.client, clientId),
-          sql`${healthClientGrant.memberId} in (select ${ledgerParty.id} from ${ledgerParty} where ${ledgerParty.userId} = ${userId})`,
-        ),
-      );
 
     // Delete the credentials outright rather than stamping `revoked`. Both stop
     // the client dead (a token that isn't in the table fails lookup), but a

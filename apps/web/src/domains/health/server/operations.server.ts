@@ -3,7 +3,6 @@ import { implementOperationDomain } from "~/server/operation-runtime/operation-d
 
 import {
   archiveMember,
-  authorizeClient,
   browseHealth,
   connectHealth,
   disconnectHealth,
@@ -40,7 +39,6 @@ export const healthHandlers = implementOperationDomain(healthContract, {
   connect: (context, input) => acknowledge(connectHealth(context, input)),
   disconnect: (context, input) =>
     acknowledge(disconnectHealth(context, input.erase)),
-  grant: (context, input) => acknowledge(authorizeClient(context, input)),
   progress: (context, input) => acknowledge(uploadHealth(context, input)),
   ingest: (context, input) => acknowledge(uploadHealth(context, input)),
   stage: (context, input) => acknowledge(uploadHealth(context, input)),
