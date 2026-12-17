@@ -1434,6 +1434,7 @@ type AgentCommandClaimResponse = {
   evidence?: unknown;
   receiptPreview?: boolean;
   receiptCharges?: boolean;
+  profilePause?: boolean;
   parcelReview?: boolean;
 };
 
@@ -2308,11 +2309,12 @@ async function executeEvidenceClaim(
   connection: Connection,
   grantId: string,
   claim: BrowserEvidenceClaim,
-  allowReceipt: boolean,
-  allowReceiptCharges: boolean,
-  parcelReview: boolean,
+  capabilities: AgentCommandClaimResponse,
   slot: EvidenceSlot,
 ) {
+  const allowReceipt = capabilities.receiptPreview === true;
+  const allowReceiptCharges = capabilities.receiptCharges === true;
+  const parcelReview = capabilities.parcelReview === true;
   const destination = browserEvidenceDestination(claim.target);
   if (!destination) return;
   const reportUrl = destination.href;
@@ -2384,10 +2386,12 @@ async function executeEvidenceClaim(
     claim.target.kind === "missing_order"
       ? claim.target.accountIdentityDigest
       : new URL(url).origin;
-  const localGrant = async () => {
+  const localGrant = async (pausedHere = false) => {
     const state = await readState();
     return (
-      (!claim.automatic || !(await evidencePaused(grantId, scope))) &&
+      (!claim.automatic ||
+        pausedHere ||
+        !(await evidencePaused(grantId, scope))) &&
       ((!claim.automatic && !order?.history) ||
         (order && (await enrolled())) ||
         (claim.target.kind === "carrier_tracking" &&
@@ -2429,14 +2433,30 @@ async function executeEvidenceClaim(
     explanation?: string,
   ) => {
     if (!(await localGrant()) || (!handedOff && !stillOwnsTab())) return;
+    const paused =
+      !!claim.automatic &&
+      result.kind === "refused" &&
+      (result.reason === "permission" ||
+        result.reason === "challenge" ||
+        (!!order && result.reason === "identity"));
+    // Stop the profile even when the network loses the refusal or its acknowledgment.
+    if (paused) {
+      await chrome.storage.local.set({
+        [evidencePauseKey(grantId, scope)]: true,
+      });
+      if (!(await localGrant(true))) return;
+    }
     const ack = await exchangeEvidence(connection, grantId, {
       ...lease,
       action: "report",
+      ...(paused &&
+        order &&
+        capabilities.profilePause === true && { profilePaused: true as const }),
       result,
     });
     if (ack?.action !== "report" || !ack.accepted) return;
     outcome.acknowledged = true;
-    if (!(await localGrant())) return;
+    if (!(await localGrant(paused))) return;
     const receipt =
       result.kind === "missing_order" ? result.receipt : undefined;
     // The server acknowledges the last page but retains a scan_limit refusal.
@@ -2450,14 +2470,6 @@ async function executeEvidenceClaim(
       !scanLimit &&
       result.kind !== "refused" &&
       (result.kind !== "parcel_page" || !!ack.verifiedStatus);
-    const paused =
-      result.kind === "refused" &&
-      (result.reason === "permission" || result.reason === "challenge") &&
-      claim.automatic;
-    if (paused)
-      await chrome.storage.local.set({
-        [evidencePauseKey(grantId, scope)]: true,
-      });
     const detail =
       result.kind === "refused" && result.reason === "permission"
         ? "Check site access in Capture settings."
@@ -2934,9 +2946,7 @@ function dispatchEvidence(
   connection: Connection,
   grantId: string,
   claim: BrowserEvidenceClaim,
-  allowReceipt: boolean,
-  allowReceiptCharges: boolean,
-  parcelReview: boolean,
+  capabilities: AgentCommandClaimResponse,
 ) {
   const origin = browserEvidenceDestination(claim.target)?.origin;
   if (!origin) return Promise.resolve(undefined);
@@ -2951,15 +2961,7 @@ function dispatchEvidence(
   const signal = AbortSignal.timeout(wait);
   return navigator.locks
     .request(`cubby-evidence:${origin}:${profile}`, { signal }, () =>
-      executeEvidenceClaim(
-        connection,
-        grantId,
-        claim,
-        allowReceipt,
-        allowReceiptCharges,
-        parcelReview,
-        slot,
-      ),
+      executeEvidenceClaim(connection, grantId, claim, capabilities, slot),
     )
     .catch((error: unknown) => {
       if (error !== signal.reason) throw error;
@@ -3056,6 +3058,7 @@ export async function runAgentCommands(
                       parcelLinks: true,
                       parcelReview: true,
                       receiptCharges: true,
+                      profilePause: true,
                       // Older Workers ignore this outer field without losing Pi commands.
                       ...(!resumeParcel &&
                         scope?.histories.length && {
@@ -3096,9 +3099,7 @@ export async function runAgentCommands(
             connection,
             grantId,
             claim,
-            res.body.receiptPreview === true,
-            res.body.receiptCharges === true,
-            res.body.parcelReview === true,
+            res.body,
           ).finally(() => busyEvidenceSlots.delete(slot));
           return { kind: "evidence" as const, done, discover };
         } finally {

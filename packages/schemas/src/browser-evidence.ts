@@ -290,6 +290,7 @@ export const browserEvidenceRequest = z.discriminatedUnion("action", [
     version: protocol,
     run: runShortcode,
     lease: z.uuid(),
+    profilePaused: z.literal(true).optional(),
     result: browserEvidenceResult,
   }),
   z.strictObject({

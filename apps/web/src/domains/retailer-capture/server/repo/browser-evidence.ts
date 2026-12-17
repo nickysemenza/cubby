@@ -1360,7 +1360,14 @@ async function transition(
                 ?.href) ||
           (input.automatic &&
             target.kind === "missing_order" &&
-            result.reason === "unavailable");
+            (result.reason === "unavailable" ||
+              // The client persisted a pause before reporting. Its polls omit
+              // this exact profile until the member verifies it again. Keep
+              // the current page and spend the existing retry budget.
+              (request.profilePaused &&
+                ["challenge", "permission", "identity"].includes(
+                  result.reason,
+                ))));
         if (transient && input.attempts < ATTEMPT_LIMIT) {
           await q
             .update(run)

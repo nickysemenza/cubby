@@ -806,6 +806,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
           .omit({ pendingOnly: true, resumeParcel: true })
           .optional(),
         receiptCharges: z.literal(true).optional(),
+        profilePause: z.literal(true).optional(),
         canonicalTracking: z.literal(true).optional(),
         parcelReview: z.literal(true).optional(),
       })
@@ -814,6 +815,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
       evidence: browserEvidenceResponse.optional(),
       receiptPreview: z.literal(true).optional(),
       receiptCharges: z.literal(true).optional(),
+      profilePause: z.literal(true).optional(),
       parcelReview: z.literal(true).optional(),
     }),
     async (grant, input, request, headers) => {
@@ -868,6 +870,8 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
           ? {
               receiptPreview: true as const,
               ...(input?.receiptCharges && { receiptCharges: true as const }),
+              ...(input?.profilePause &&
+                response.claim.automatic && { profilePause: true as const }),
             }
           : {}),
       };

@@ -140,6 +140,12 @@ sign-in or a challenge, then resume the affected account or carrier in
 **Capture settings**. Restore Chrome site access if permission was removed.
 Automatic checks respect quiet hours.
 
+An account mismatch pauses automatic order checks for that profile. Open
+the original account and choose **Verify this account**. If the Run is
+still eligible, Capture can resume on the same history page after the retry
+delay. The first delay is five minutes and the second is ten. Verification
+does not reset the three attempts per page or extend the approval.
+
 ## Diagnostics and recovery
 
 - Use **Page diagnostics → Refresh** to inspect classification, order
