@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
+import { quietHoursEnd } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
@@ -253,10 +254,14 @@ function RecipeCoverage({
   revision: string | null;
   quietHours: boolean;
 }) {
+  const clientQuiet = quietHours || Boolean(quietHoursEnd(new Date()));
   const read = useQuery({
     queryKey: [...observability.recipeCoverage.queryKey({}), revision],
-    enabled: !quietHours,
+    enabled: !clientQuiet,
     queryFn: async ({ signal }) => {
+      if (quietHoursEnd(new Date())) {
+        return { skippedQuietHours: true as const, counts: null };
+      }
       const result = await observability.recipeCoverage.call({});
       if (result.skippedQuietHours) {
         return { skippedQuietHours: true as const, counts: null };
@@ -265,6 +270,9 @@ function RecipeCoverage({
       let after = result.nextAfter;
       while (after) {
         signal.throwIfAborted();
+        if (quietHoursEnd(new Date())) {
+          return { skippedQuietHours: true as const, counts: null };
+        }
         const page = await observability.recipeCoverage.call({ after });
         if (page.skippedQuietHours) {
           return { skippedQuietHours: true as const, counts: null };
@@ -278,7 +286,7 @@ function RecipeCoverage({
     },
     retry: false,
   });
-  if (quietHours || read.data?.skippedQuietHours) {
+  if (clientQuiet || read.data?.skippedQuietHours) {
     return (
       <p className="text-xs text-muted-foreground">
         Live recipe coverage scan paused during quiet hours to keep Neon asleep.

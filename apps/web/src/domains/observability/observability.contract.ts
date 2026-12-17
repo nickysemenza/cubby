@@ -81,7 +81,7 @@ export const observabilityContract = defineContract(
       input: recipeCoverageInput,
       output: recipeCoveragePage,
       description:
-        "Count recipe lines and retained nutrition, unit and price evidence on one page. Sum counts and pass nextAfter as after until null.",
+        "Count recipe lines and retained nutrition, unit and price evidence on one page. Sum counts and pass nextAfter as after until null. During quiet hours, returns skippedQuietHours: true with zero counts and nextAfter: null; treat any skipped page as an aborted/incomplete scan rather than zero coverage.",
       cache: {
         tags: [["recipe"], ["product"], ["ingredient"]],
         profile: "live-status",

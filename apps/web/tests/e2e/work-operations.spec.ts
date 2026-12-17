@@ -146,12 +146,29 @@ test("navigate A · Impact Ledger, accessible SystemMap list, Infra Database, an
   await expect(ledgerRow).toBeVisible();
   await ledgerRow.click();
   await expect(page.getByRole("dialog")).toBeVisible();
-  const sheetOverflow = await page.evaluate(
-    () =>
-      document.documentElement.scrollWidth >
-      document.documentElement.clientWidth,
-  );
-  expect(sheetOverflow).toBe(false);
+  const sheetLayout = await page.evaluate(() => {
+    const dialog = document.querySelector("[role='dialog']");
+    const scrollBody = dialog?.querySelector(
+      "[data-side-panel] > .overflow-y-auto",
+    );
+    const dialogRect = dialog?.getBoundingClientRect();
+    const scrollRect = scrollBody?.getBoundingClientRect();
+    return {
+      horizontalOverflow:
+        document.documentElement.scrollWidth >
+        document.documentElement.clientWidth,
+      hasScrollBody: Boolean(scrollBody),
+      fitsWithinDialog:
+        Boolean(dialogRect && scrollRect) &&
+        scrollRect!.height > 0 &&
+        scrollRect!.height <= dialogRect!.height + 1,
+    };
+  });
+  expect(sheetLayout).toEqual({
+    horizontalOverflow: false,
+    hasScrollBody: true,
+    fitsWithinDialog: true,
+  });
   await page.getByRole("button", { name: "Close panel" }).click();
 
   await gotoAuthenticatedPage(page, "/system/pipelines?view=map");

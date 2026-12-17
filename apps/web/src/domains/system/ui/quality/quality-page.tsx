@@ -6,6 +6,7 @@ import { EntityIntegrityTab } from "~/entity/platform/entity-integrity-tab";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
+import { quietHoursEnd } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import { Facts } from "~/ui/domain/facts";
 import { StateBadge } from "~/ui/domain/state-badge";
@@ -217,10 +218,14 @@ export function QualityPage({
       ),
   });
   const overview = read.data;
+  const clientQuietHours = Boolean(quietHoursEnd(new Date()));
+  const quietHours = Boolean(
+    overview?.meta.nightMode ||
+    overview?.meta.quietHoursActive ||
+    clientQuietHours,
+  );
   const staleAt =
-    overview?.meta.stale && !overview.meta.quietHoursActive
-      ? overview.meta.computedAt
-      : null;
+    overview?.meta.stale && !quietHours ? overview.meta.computedAt : null;
   const attempted = useRef<string | null>(null);
   const { mutate, isPending } = refresh;
   useEffect(() => {
@@ -273,11 +278,7 @@ export function QualityPage({
             onRefresh={() => refresh.mutate()}
           />
           {view === "lineage" ? (
-            <ProjectionFreshnessStrip
-              enabled={
-                !overview.meta.nightMode && !overview.meta.quietHoursActive
-              }
-            />
+            <ProjectionFreshnessStrip enabled={!quietHours} />
           ) : null}
           {staleAt ? (
             <output className="text-sm text-warning-ink">
@@ -294,9 +295,7 @@ export function QualityPage({
               view={view}
               data={overview.data}
               revision={overview.meta.computedAt}
-              quietHours={Boolean(
-                overview.meta.nightMode || overview.meta.quietHoursActive,
-              )}
+              quietHours={quietHours}
             />
           ) : (
             <EmptyState

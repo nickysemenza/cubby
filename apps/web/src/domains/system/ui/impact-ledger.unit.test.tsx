@@ -328,7 +328,13 @@ describe("A · Impact Ledger operator UI", () => {
     expect(runLink).toBeVisible();
     expect(runLink.getAttribute("href")).toContain("RUN-SYNTH1");
     expect(screen.getByText("Outcome unknown")).toBeVisible();
-    // Focus moved inside the inspector container (desktop card or phone sheet) on open.
+    // Focus moved inside the inspector container (desktop card or phone sheet) on open,
+    // and the focus wrapper preserves flex height constraints for vertical scrolling.
+    const focusWrapper = document.querySelector(
+      "[data-impact-inspector-focus]",
+    );
+    expect(focusWrapper?.className).toContain("min-h-0");
+    expect(focusWrapper?.className).toContain("flex-1");
     expect(
       document.activeElement?.closest(
         "[data-impact-inspector-focus], [role='dialog']",
@@ -537,98 +543,104 @@ describe("A · Impact Ledger operator UI", () => {
     const onViewChange = vi.fn();
 
     // 1. Daytime Lineage: shows Queued + explicit Observed timestamp via narrow projectionFreshness read.
-    harness = createBrowserTestHarness();
-    restore = overrideOperationDispatch(async (operation) => {
-      if (operation === "observability.qualityOverview") {
-        return {
-          ok: true,
-          data: {
-            meta: {
-              computedAt: NOW_ISO,
-              fromCache: false,
-              nightMode: false,
-              quietHoursActive: false,
-              quietHoursUntil: null,
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(NOW_ISO));
+    try {
+      harness = createBrowserTestHarness();
+      restore = overrideOperationDispatch(async (operation) => {
+        if (operation === "observability.qualityOverview") {
+          return {
+            ok: true,
+            data: {
+              meta: {
+                computedAt: NOW_ISO,
+                fromCache: false,
+                nightMode: false,
+                quietHoursActive: false,
+                quietHoursUntil: null,
+              },
+              data: baseData,
+            } as OperationWireValue,
+          };
+        }
+        if (operation === "observability.recipeCoverage") {
+          return {
+            ok: true,
+            data: {
+              counts: {
+                totalLines: 0,
+                linkedIngredient: 0,
+                linkedProduct: 0,
+                hasNutrition: 0,
+                hasUnitConversion: 0,
+                hasUsablePrice: 0,
+              },
+              nextAfter: null,
             },
-            data: baseData,
-          } as OperationWireValue,
-        };
-      }
-      if (operation === "observability.recipeCoverage") {
-        return {
-          ok: true,
-          data: {
-            counts: {
-              totalLines: 0,
-              linkedIngredient: 0,
-              linkedProduct: 0,
-              hasNutrition: 0,
-              hasUnitConversion: 0,
-              hasUsablePrice: 0,
-            },
-            nextAfter: null,
-          },
-        };
-      }
-      if (operation === "observability.projectionFreshness") {
-        return { ok: true, data: freshnessDay as OperationWireValue };
-      }
-      throw new Error(`Unexpected operation ${operation}`);
-    });
+          };
+        }
+        if (operation === "observability.projectionFreshness") {
+          return { ok: true, data: freshnessDay as OperationWireValue };
+        }
+        throw new Error(`Unexpected operation ${operation}`);
+      });
 
-    const dayView = render(
-      <QualityPage view="lineage" onViewChange={onViewChange} />,
-      { wrapper: harness.wrapper },
-    );
+      const dayView = render(
+        <QualityPage view="lineage" onViewChange={onViewChange} />,
+        { wrapper: harness.wrapper },
+      );
 
-    expect(await screen.findByText("Queued")).toBeVisible();
-    expect(screen.queryByText("Current")).toBeNull();
-    expect(
-      screen.getByText(
-        /Read-only observation · never triggers repair on navigation/,
-      ),
-    ).toBeVisible();
-    dayView.unmount();
-    restore();
-    harness.dispose();
+      expect(await screen.findByText("Queued")).toBeVisible();
+      expect(screen.queryByText("Current")).toBeNull();
+      expect(
+        screen.getByText(
+          /Read-only observation · never triggers repair on navigation/,
+        ),
+      ).toBeVisible();
+      dayView.unmount();
+      restore();
+      harness.dispose();
 
-    // 2. Quiet-hours Lineage: issues ZERO projectionFreshness or recipeCoverage calls.
-    const called: string[] = [];
-    harness = createBrowserTestHarness();
-    restore = overrideOperationDispatch(async (operation) => {
-      called.push(operation);
-      if (operation === "observability.qualityOverview") {
-        return {
-          ok: true,
-          data: {
-            meta: {
-              computedAt: NOW_ISO,
-              fromCache: true,
-              nightMode: true,
-              quietHoursActive: true,
-              quietHoursUntil: "2026-12-17T15:00:00.000Z",
-            },
-            data: baseData,
-          } as OperationWireValue,
-        };
-      }
-      throw new Error(`Quiet hours must not call ${operation}`);
-    });
+      // 2. Quiet-hours Lineage: issues ZERO projectionFreshness or recipeCoverage calls.
+      const called: string[] = [];
+      harness = createBrowserTestHarness();
+      restore = overrideOperationDispatch(async (operation) => {
+        called.push(operation);
+        if (operation === "observability.qualityOverview") {
+          return {
+            ok: true,
+            data: {
+              meta: {
+                computedAt: NOW_ISO,
+                fromCache: true,
+                nightMode: true,
+                quietHoursActive: true,
+                quietHoursUntil: "2026-12-17T15:00:00.000Z",
+              },
+              data: baseData,
+            } as OperationWireValue,
+          };
+        }
+        throw new Error(`Quiet hours must not call ${operation}`);
+      });
 
-    render(<QualityPage view="lineage" onViewChange={onViewChange} />, {
-      wrapper: harness.wrapper,
-    });
+      render(<QualityPage view="lineage" onViewChange={onViewChange} />, {
+        wrapper: harness.wrapper,
+      });
 
-    expect(
-      await screen.findByText(
-        /Derived projection check skipped during quiet hours to keep Neon asleep/,
-      ),
-    ).toBeVisible();
-    expect(
-      screen.getByText(
-        /Live recipe coverage scan paused during quiet hours to keep Neon asleep/,
-      ),
-    ).toBeVisible();
-    expect(called).toEqual(["observability.qualityOverview"]);
+      expect(
+        await screen.findByText(
+          /Derived projection check skipped during quiet hours to keep Neon asleep/,
+        ),
+      ).toBeVisible();
+      expect(
+        screen.getByText(
+          /Live recipe coverage scan paused during quiet hours to keep Neon asleep/,
+        ),
+      ).toBeVisible();
+      expect(called).toEqual(["observability.qualityOverview"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

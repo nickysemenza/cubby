@@ -651,7 +651,7 @@ export function ImpactLedger({
     <div
       ref={panelFocusRef}
       tabIndex={-1}
-      className="outline-none"
+      className="flex h-full min-h-0 w-full max-w-full min-w-0 flex-1 flex-col outline-none"
       data-impact-inspector-focus=""
     >
       <ImpactDetailPanel
