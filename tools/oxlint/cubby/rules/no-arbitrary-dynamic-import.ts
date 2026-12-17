@@ -69,7 +69,15 @@ const SANCTIONED_TARGETS: Record<string, ReadonlySet<string>> = {
   "apps/web/src/domains/purchase-import/server/operations/browser-repair-loader.ts":
     new Set(["~/domains/retailer-capture/server/operations/browser-repair"]),
   "apps/web/src/domains/purchase-import/server/operations/agent-services.ts":
-    new Set(["~/server/mcp/auth", "~/server/mcp/http-handler"]),
+    new Set([
+      "~/server/mcp/auth",
+      "~/server/mcp/http-handler",
+      "~/server/http/authenticate",
+      "~/server/http/request-context",
+      "~/domains/photo-import/server/repo/run/photo-run",
+      "./mail-import-claim",
+      "./run-review",
+    ]),
   "apps/web/src/server/workflows/runs/hosted-coordinator.ts": new Set([
     "~/domains/purchase-agent/server/service/dispatch",
     "~/domains/purchase-import/server/operations/agent-services",

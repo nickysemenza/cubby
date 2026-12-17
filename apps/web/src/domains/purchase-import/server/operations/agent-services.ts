@@ -34,7 +34,6 @@ import { sha256Uuid } from "@cubby/schemas/values/sha256";
 import { DrizzleQueryError, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { claimPhotoInventoryWork } from "~/domains/photo-import/server/repo/run/photo-run";
 import {
   publicProductResearchHost,
   publicResearchProductId,
@@ -46,7 +45,7 @@ import type {
   PurchaseDispatchEnvironment,
   RunServices,
 } from "~/domains/purchase-agent/server/service/environment";
-import { readRunEmailId } from "~/domains/purchase-import/server/repo/gmail/persistence";
+import { readRunEmailId } from "~/domains/purchase-import/server/repo/gmail/run-email";
 import { assertCoordinatorPaidSend } from "~/domains/purchase-import/server/service/execution-transport";
 import {
   findActivePurchaseAgentGrant,
@@ -67,15 +66,7 @@ import {
   isTransientConnectionError,
 } from "~/server/errors/db-errors";
 import { WorkSupersededError } from "~/server/errors/work-errors";
-import {
-  delegatedMcpPrincipal,
-  delegatedRunHolds,
-} from "~/server/http/authenticate";
 import { assertNotInMaintenance } from "~/server/http/maintenance";
-import {
-  createRequestContext,
-  requireActor,
-} from "~/server/http/request-context";
 import { memoizeInRequest, withRequestMemo } from "~/server/http/request-memo";
 import { withExternalOAuthMember } from "~/server/lib/external-oauth-member";
 import { purchaseAgentToolCatalog } from "~/server/mcp/agent-tool-catalog";
@@ -93,8 +84,6 @@ import {
 } from "../repo/run-retirement";
 import { runAgentTurn } from "./agent-turn-ask";
 import { loadBrowserRepair } from "./browser-repair-loader";
-import { claimMailImportWork } from "./mail-import-claim";
-import { stopRunForReview, reconcileSettledRun } from "./run-review";
 
 /** The MCP endpoint the delegation bearer's audience names. */
 const MCP_URL = "https://cubby.internal/api/mcp";
@@ -583,6 +572,8 @@ export function runServicesFor(
         if (scope && body && !singleMcpMessage(body))
           return (await loadMcpIngress()).unauthorizedResponse();
         const generation = stampedGeneration(body, auth.dispatchEventId);
+        const { delegatedMcpPrincipal, delegatedRunHolds } =
+          await import("~/server/http/authenticate");
         const ownsRun = scope
           ? service.ownsPrivatePurchaseRepair(auth, auth.actorUserId)
           : delegatedRunHolds(
@@ -619,6 +610,8 @@ export function runServicesFor(
         const grantId = auth.grantId;
         const { handleMcpHttpRequest, serveMcpWithPrincipal } =
           await loadMcpIngress();
+        const { createRequestContext, requireActor } =
+          await import("~/server/http/request-context");
         return withRequestMemo(async () => {
           await memoizeInRequest(
             `currentParty:strong:${auth.actorUserId}`,
@@ -675,11 +668,18 @@ export function runServicesFor(
           },
           async () => {
             const purpose = agentImportRunPurpose.parse(scope.public.purpose);
+            // Load the claim implementation only for the Run that uses it.
             switch (purpose) {
-              case "mail_import":
+              case "mail_import": {
+                const { claimMailImportWork } =
+                  await import("./mail-import-claim");
                 return claimMailImportWork(db, runId);
-              case "photo_inventory":
+              }
+              case "photo_inventory": {
+                const { claimPhotoInventoryWork } =
+                  await import("~/domains/photo-import/server/repo/run/photo-run");
                 return claimPhotoInventoryWork(db, runId);
+              }
               case "purchase_repair":
                 return null;
             }
@@ -741,8 +741,9 @@ export function runServicesFor(
         operation.executeLeasedOperation(
           db,
           { ...payload, kind: "stop_for_review", payload },
-          () =>
-            stopRunForReview(db, {
+          async () => {
+            const { stopRunForReview } = await import("./run-review");
+            return stopRunForReview(db, {
               runId,
               operationId: payload.operationId,
               kind:
@@ -750,7 +751,8 @@ export function runServicesFor(
                   ? "expected_order_not_found"
                   : "other",
               summary: payload.detail ?? payload.reason.replaceAll("_", " "),
-            }),
+            });
+          },
         ),
       );
     },
@@ -773,7 +775,10 @@ export function runServicesFor(
         runId,
         receivedEventIds: new Set(parsed.receivedEventIds),
       };
-      return withDatabase(async (db) => reconcileSettledRun(db, payload));
+      return withDatabase(async (db) => {
+        const { reconcileSettledRun } = await import("./run-review");
+        return reconcileSettledRun(db, payload);
+      });
     },
 
     enqueueBrowserCommand: (input) => {
