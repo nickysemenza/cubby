@@ -60,10 +60,8 @@ import {
   purchaseOwnerFor,
 } from "~/domains/purchase-money/server/repo/order-identity";
 import { foreignExpenseOriginSql } from "~/domains/purchase-money/server/repo/writer-policy";
-import {
-  foldChargeInto,
-  renameChargeOrderId,
-} from "~/domains/purchase/server/repo/purchase";
+import { renameChargeOrderId } from "~/domains/purchase/server/repo/purchase";
+import { foldChargeInto } from "~/domains/purchase/server/repo/purchase-fold";
 import {
   assertClassificationPolicies,
   classificationFieldsToClear,

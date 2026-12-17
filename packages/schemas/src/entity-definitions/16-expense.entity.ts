@@ -59,6 +59,24 @@ export const { definition, readSchemas } = defineEntityModel({
   key: "expense",
   edges: [
     fkEdge({
+      column: "Expense.offsetsExpenseId",
+      order: 5,
+      from: "expense",
+      to: "expense",
+      toEnd: {
+        role: "history",
+        label: "cancellation offsets",
+        description:
+          "Signed reversals retain the identity of the original line.",
+      },
+      onDelete: {
+        code: "block-live-offsets",
+        effect: "block",
+        description:
+          "A live cancellation offset requires its original Expense.",
+      },
+    }),
+    fkEdge({
       column: "ImportSourceProduct.expenseId",
       from: "row:ImportSourceProduct",
       to: "expense",
@@ -183,6 +201,16 @@ export const { definition, readSchemas } = defineEntityModel({
   presentation: expensePresentation,
   model: {
     fields: [
+      hiddenField(
+        "offsetsExpenseId",
+        "identifier",
+        expenseShortcode.nullable().default(null),
+        {
+          column: true,
+          nullable: true,
+          reference: { entity: "expense" },
+        },
+      ),
       hiddenField(
         "bookingTransactionCode",
         "text",
@@ -1231,9 +1259,18 @@ Rules:
       // Transaction coverage reads a transaction's booked lines by code many
       // times per row; unindexed, a financial transaction list page took ~600 ms.
       { on: ["bookingTransactionCode"] },
+      {
+        on: ["offsetsExpenseId"],
+        unique: true,
+        where: "{deletedAt} IS NULL AND {offsetsExpenseId} IS NOT NULL",
+      },
       { trigram: "name" },
     ],
     checks: [
+      {
+        name: "Expense_offset_original_check",
+        sql: "{offsetsExpenseId} IS NULL OR ({offsetsExpenseId} <> {id} AND {purchaseId} IS NOT NULL AND {economicRole} = 'vendor')",
+      },
       {
         name: "Expense_date_cost_check",
         sql: "{date} IS NOT NULL OR {cost} IS NULL OR {cost} = 0",

@@ -11,6 +11,7 @@ import {
   updateSeedBankTransaction,
 } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
 import { readPurchaseById } from "~/domains/purchase/server/repo/purchase";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
@@ -19,8 +20,12 @@ import { getDb } from "~/server/db/helpers/core";
 import {
   decision,
   financialTransaction,
+  financialTransactionAllocation,
+  purchase,
+  purchasePaymentEvidence,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { needsYouQuestion } from "~/server/db/tables/needs-you";
 
 import { applyFinancialSettlementAllocation } from "./financial-settlement-allocation";
 import { reconcilePurchaseOrder } from "./reconcile-purchase-order";
@@ -199,8 +204,327 @@ describe("shipment settlement", () => {
         { kind: "order", observationId: id },
         { actor: ctx.actor },
       );
-    return { book, invoice, statement, reconcile, intake, account };
+    return { book, invoice, statement, reconcile, intake, account, vendor };
   }
+
+  async function settlementReviewFixture() {
+    const { book, account, vendor, reconcile } = await fixture();
+    const firstOrder = await book();
+    const other = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      orderId: "SYNTHETIC-61002",
+      date,
+      statedTotal: 6000n,
+    });
+    await createPurchaseEventRecord(ctx.db, "expense", {
+      purchaseId: other.id,
+      name: "Other order",
+      cost: 6000n,
+      date,
+      costType: "materials",
+      trade: "other",
+      lineBasis: "item_line",
+      lineKind: "principal",
+      economicRole: "vendor",
+    });
+    const postCharge = () =>
+      seedBankTransaction(ctx.db, {
+        accountId: account.id,
+        amount: 6000n,
+        kind: "purchase",
+        status: "posted",
+        transactionDate: date,
+        postedDate: date,
+        merchant,
+        rawDescription: merchant,
+      });
+    const db = getDb(ctx.db);
+    return {
+      firstOrder,
+      other,
+      postCharge,
+      reconcile,
+      db,
+      allocations: () => db.select().from(financialTransactionAllocation),
+      cards: () => db.select().from(needsYouQuestion),
+    };
+  }
+
+  it.each([false, true])(
+    "requires unique card evidence across competing postings (%s)",
+    async (competing) => {
+      const { firstOrder, postCharge, reconcile, db } =
+        await settlementReviewFixture();
+      const [obs] = await db.select().from(sourceOrderObservation);
+      await db.insert(purchasePaymentEvidence).values({
+        orderObservationId: obs!.id,
+        amountMinor: 6000n,
+        chargedAt: new Date(date + "T12:00:00Z"),
+        tender: "card",
+        cardLastFour: "1234",
+        evidenceIndex: 0,
+      });
+      const first = await postCharge();
+      if (competing) await postCharge();
+      expect(await reconcile(first.id)).toMatchObject(
+        competing
+          ? { kind: "ambiguous" }
+          : { kind: "allocated_existing", purchaseId: firstOrder.id },
+      );
+    },
+  );
+
+  it.each(["dead", "conflicting"])(
+    "keeps a %s settlement decision actionable",
+    async (mode) => {
+      const {
+        firstOrder,
+        other,
+        postCharge,
+        reconcile,
+        db,
+        cards,
+        allocations,
+      } = await settlementReviewFixture();
+      const charge = await postCharge();
+      for (const id of mode === "dead"
+        ? [crypto.randomUUID()]
+        : [firstOrder.id, other.id]) {
+        const target = "purchase:" + id;
+        await db.insert(decision).values({
+          channel: "identity",
+          subject: "financialTransaction:" + charge.id,
+          other: target,
+          slot: target,
+          kind: "same",
+          actorKind: "member",
+          actorId: ctx.actor.userId,
+        });
+      }
+      expect(await reconcile(charge.id)).toMatchObject({ kind: "ambiguous" });
+      const [card] = await cards();
+      await answerNeedsYouQuestion(ctx.db, ctx.actor, {
+        questionId: card!.id,
+        actionId: card!.actions.find((a) => a.payload.secondaryId === other.id)!
+          .id,
+      });
+      expect(await allocations()).toMatchObject([
+        { purchaseId: other.id, transactionId: charge.id },
+      ]);
+    },
+  );
+  it("holds one review for equally supported orders and links only the chosen one", async () => {
+    const { firstOrder, other, postCharge, reconcile, allocations, cards } =
+      await settlementReviewFixture();
+    const charge = await postCharge();
+    for (let pass = 0; pass < 2; pass++)
+      expect(await reconcile(charge.id)).toMatchObject({
+        kind: "ambiguous",
+        candidatePurchaseIds: expect.arrayContaining([firstOrder.id, other.id]),
+      });
+    expect(await allocations()).toHaveLength(0);
+    const open = await cards();
+    expect(open).toHaveLength(1);
+    const card = open[0]!;
+    const action = card.actions.find((a) => a.label.includes(other.shortcode))!;
+    await updateSeedBankTransaction(ctx.db, charge.id, { status: "void" });
+    await expect(
+      answerNeedsYouQuestion(ctx.db, ctx.actor, {
+        questionId: card.id,
+        actionId: action.id,
+      }),
+    ).rejects.toThrow("settlement choices changed");
+    expect(await allocations()).toHaveLength(0);
+    expect(await cards()).toMatchObject([{ id: card.id, status: "open" }]);
+    await updateSeedBankTransaction(ctx.db, charge.id, { status: "posted" });
+    await answerNeedsYouQuestion(ctx.db, ctx.actor, {
+      questionId: card.id,
+      actionId: action.id,
+    });
+    expect(await allocations()).toMatchObject([
+      { purchaseId: other.id, transactionId: charge.id, amountMinor: 6000n },
+    ]);
+    await applyFinancialSettlementAllocation(
+      ctx.db,
+      {
+        transactionId: parseShortcodeFor(
+          "financialTransaction",
+          charge.shortcode,
+        ),
+        priorAllocations: [
+          { purchaseId: other.shortcode, amount: 60, confirmsMerchant: true },
+        ],
+        allocations: [],
+      },
+      ctx.actor,
+    );
+    expect(await reconcile(charge.id)).toMatchObject({
+      kind: "noop",
+      reason: "settlement_removed",
+    });
+    expect((await allocations()).filter((a) => !a.deletedAt)).toHaveLength(0);
+  });
+
+  it("settles the remaining charge and closes its review after a sibling answer", async () => {
+    const { firstOrder, other, postCharge, reconcile, allocations, cards, db } =
+      await settlementReviewFixture();
+    const first = await postCharge();
+    const second = await postCharge();
+    const changed = await postCharge();
+    for (const charge of [first, second, changed])
+      expect(await reconcile(charge.id)).toMatchObject({
+        kind: "ambiguous",
+        candidatePurchaseIds: expect.arrayContaining([firstOrder.id, other.id]),
+      });
+    const open = await cards();
+    expect(open).toHaveLength(3);
+    expect(await allocations()).toHaveLength(0);
+    const card = open.find(
+      ({ primaryEntityId }) => primaryEntityId === first.id,
+    )!;
+    const action = card.actions.find(
+      ({ payload }) => payload.secondaryId === firstOrder.id,
+    )!;
+    const changedCard = open.find(
+      ({ primaryEntityId }) => primaryEntityId === changed.id,
+    )!;
+    const changedAction = changedCard.actions.find(
+      ({ payload }) => payload.secondaryId === other.id,
+    )!;
+    await updateSeedBankTransaction(ctx.db, changed.id, { amount: 6500n });
+
+    await answerNeedsYouQuestion(ctx.db, ctx.actor, {
+      questionId: card.id,
+      actionId: action.id,
+    });
+    await expect(
+      answerNeedsYouQuestion(ctx.db, ctx.actor, {
+        questionId: changedCard.id,
+        actionId: changedAction.id,
+      }),
+    ).rejects.toThrow("settlement choices changed");
+
+    const settled = await allocations();
+    expect(settled).toHaveLength(2);
+    expect(
+      settled.find(({ transactionId }) => transactionId === first.id),
+    ).toMatchObject({ purchaseId: firstOrder.id, amountMinor: 6000n });
+    expect(
+      settled.find(({ transactionId }) => transactionId === second.id),
+    ).toMatchObject({ purchaseId: other.id, amountMinor: 6000n });
+    expect(await db.select().from(purchase)).toHaveLength(2);
+    expect(await cards()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: card.id,
+          status: "answered",
+          answeredActionId: action.id,
+        }),
+        expect.objectContaining({
+          primaryEntityId: second.id,
+          status: "dismissed",
+          answeredActionId: null,
+        }),
+        expect.objectContaining({ id: changedCard.id, status: "open" }),
+      ]),
+    );
+  });
+
+  it("holds the remaining purchase when two sibling charges can settle it", async () => {
+    const { firstOrder, other, postCharge, reconcile, allocations, cards } =
+      await settlementReviewFixture();
+    const first = await postCharge();
+    const second = await postCharge();
+    const third = await postCharge();
+    for (const charge of [first, second, third])
+      expect((await reconcile(charge.id)).kind).toBe("ambiguous");
+    const open = await cards();
+    const firstCard = open.find(
+      ({ primaryEntityId }) => primaryEntityId === first.id,
+    )!;
+    const secondCard = open.find(
+      ({ primaryEntityId }) => primaryEntityId === second.id,
+    )!;
+    await answerNeedsYouQuestion(ctx.db, ctx.actor, {
+      questionId: firstCard.id,
+      actionId: firstCard.actions.find(
+        ({ payload }) => payload.secondaryId === firstOrder.id,
+      )!.id,
+    });
+    await expect(
+      answerNeedsYouQuestion(ctx.db, ctx.actor, {
+        questionId: secondCard.id,
+        actionId: secondCard.actions.find(
+          ({ payload }) => payload.secondaryId === other.id,
+        )!.id,
+      }),
+    ).rejects.toThrow("Selected action is no longer offered");
+    expect(await allocations()).toMatchObject([
+      { purchaseId: firstOrder.id, transactionId: first.id },
+    ]);
+    expect(await reconcile(third.id)).toMatchObject({
+      kind: "ambiguous",
+      candidatePurchaseIds: [other.id],
+    });
+    const refreshed = (await cards()).find((c) => c.id === secondCard.id)!;
+    expect(refreshed.actions.map((a) => a.kind)).toEqual([
+      "merge_same",
+      "keep_distinct",
+    ]);
+    await answerNeedsYouQuestion(ctx.db, ctx.actor, {
+      questionId: refreshed.id,
+      actionId: refreshed.actions.find(
+        (a) => a.payload.secondaryId === other.id,
+      )!.id,
+    });
+    expect(await allocations()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          purchaseId: other.id,
+          transactionId: second.id,
+        }),
+      ]),
+    );
+    expect(
+      (await cards()).find((c) => c.primaryEntityId === third.id)?.status,
+    ).toBe("dismissed");
+    expect(await allocations()).toHaveLength(2);
+  });
+
+  it("refreshes ambiguous choices and refuses the stale action", async () => {
+    const { other, postCharge, reconcile, allocations, cards } =
+      await settlementReviewFixture();
+    const charge = await postCharge();
+    expect((await reconcile(charge.id)).kind).toBe("ambiguous");
+    const [card] = await cards();
+    const oldAction = card!.actions.find(
+      ({ payload }) => payload.secondaryId === other.id,
+    )!;
+    await updateSeedBankTransaction(ctx.db, charge.id, {
+      transactionDate: "2026-09-02",
+    });
+
+    await expect(
+      answerNeedsYouQuestion(ctx.db, ctx.actor, {
+        questionId: card!.id,
+        actionId: oldAction.id,
+      }),
+    ).rejects.toThrow("settlement choices changed");
+    expect(await allocations()).toHaveLength(0);
+    const [refreshed] = await cards();
+    expect(refreshed).toMatchObject({ id: card!.id, status: "open" });
+    const newAction = refreshed!.actions.find(
+      ({ payload }) => payload.secondaryId === other.id,
+    )!;
+    expect(newAction.id).not.toBe(oldAction.id);
+    await answerNeedsYouQuestion(ctx.db, ctx.actor, {
+      questionId: refreshed!.id,
+      actionId: newAction.id,
+    });
+    expect(await allocations()).toMatchObject([
+      { purchaseId: other.id, transactionId: charge.id, amountMinor: 6000n },
+    ]);
+  });
 
   it("projects, allocates each posted leg once, and recomputes after undo", async () => {
     const { book, invoice, statement, reconcile, intake } = await fixture();

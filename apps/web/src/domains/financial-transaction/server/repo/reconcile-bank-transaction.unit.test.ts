@@ -1,6 +1,17 @@
 import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vite-plus/test";
 
+import {
+  computeObservationAliasKey,
+  evaluateBankDedup,
+  evaluateBankRecordCurrentGuard,
+  resolveDeterministicBankAccount,
+  validateTwinTransactionMerge,
+  type BankAccountCandidate,
+  type BankDedupCandidate,
+  type BankDedupInput,
+  type BankDedupPeer,
+} from "~/domains/financial-transaction/server/policy/bank-identity";
 import type { Database } from "~/server/db/database";
 
 import {
@@ -11,27 +22,18 @@ import {
   buildBankReconcilePageCache,
   closestFungibleCandidate,
   collectBankReconcileAiPrompts,
-  computeObservationAliasKey,
   decideBankCreateKind,
   dismissOpenNeedsYou,
-  evaluateBankDedup,
-  evaluateBankRecordCurrentGuard,
   merchantHistoryKind,
   p2pRowHasCounterpartyAndMemo,
   pageCacheAcceptingOwners,
   pageCacheCandidates,
   pageCacheNearby,
-  resolveDeterministicBankAccount,
   settleAmbiguousDuplicate,
   settleFungibleDuplicate,
   syncPageCacheAttached,
   syncPageCacheCreated,
   syncPageCacheRecord,
-  validateTwinTransactionMerge,
-  type BankAccountCandidate,
-  type BankDedupCandidate,
-  type BankDedupInput,
-  type BankDedupPeer,
   type FungibleDuplicateRow,
 } from "./reconcile-bank-transaction";
 

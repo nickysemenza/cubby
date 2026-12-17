@@ -12,16 +12,18 @@ import { and, eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { insertSettlementTransaction } from "tooling/test/settlement-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { createExpense } from "~/domains/expense/server/repo/crud";
 import { readExpense } from "~/domains/expense/server/repo/crud";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import * as settlement from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import {
   linkExpensesToPurchaseWorkflow,
   splitExpenseWorkflow,
 } from "~/domains/purchase/server/operations/purchase.server";
+import { foldChargeInto } from "~/domains/purchase/server/repo/purchase-fold";
 import {
   findOrCreateVendor,
   readVendorById,
@@ -34,12 +36,16 @@ import { insertAndReturn } from "~/server/db/helpers/crud";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
   auditLog,
+  sourceOrderObservation,
+  shopOrder,
   entityAttachment,
   expense,
   image,
   purchase,
 } from "~/server/db/schema";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { listAuditLog } from "~/server/generic/audit-log/operations/audit-log.server";
+import { purchaseChecks } from "~/server/generic/data-quality/repo/checks/purchase";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";
@@ -52,7 +58,6 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 
 import {
   deletePurchases,
-  foldChargeInto,
   readPurchaseById,
   readPurchase,
   getPurchaseExpenses,
@@ -62,6 +67,7 @@ import {
   updatePurchase,
 } from "./purchase";
 import { purchaseProductsRelationAdapter } from "./purchase-products";
+import { purchaseOperatorReport } from "./report-purchase-operator";
 
 // Full-filter totals must include unloaded purchases and credits, without summing stated totals.
 describe("purchase list totals", () => {
@@ -117,13 +123,44 @@ describe("purchase list totals", () => {
         { statedTotal: 0, lifecycleDisposition: "cancelled" },
         ctx.actor,
       );
-    await add("Fare", 25);
+    const original = await add("Fare", 25);
     await expect(cancel()).rejects.toThrow(/matching signed offsets/);
-    await add("Fare — cancelled", -25);
-    expect((await cancel()).output).toMatchObject({
+    const offset = await add("Fare — cancelled", -25);
+    await expect(cancel()).rejects.toThrow(/matching signed offsets/);
+    const pair = (originalId: ExpenseShortcode, reversalId: ExpenseShortcode) =>
+      updatePurchase(
+        ctx.db,
+        row.id,
+        {
+          statedTotal: 0,
+          lifecycleDisposition: "cancelled",
+          cancellationOffsets: [{ originalId, reversalId }],
+        },
+        ctx.actor,
+      );
+    await expect(pair(original.output.id, original.output.id)).rejects.toThrow(
+      /distinct unpaired/,
+    );
+    expect(
+      (await pair(original.output.id, offset.output.id)).output,
+    ).toMatchObject({
       lifecycleDisposition: "cancelled",
       statedTotal: 0,
     });
+    const id = await purchaseUuid(ctx.db, row.id);
+    const integrity = async () =>
+      (await purchaseChecks.evaluate(ctx.db, [id]))[0]!.checks
+        .cancellation_integrity;
+    expect(await integrity()).toBe("pass");
+    // Simulate a damaged historical link. Signed spending still nets to zero.
+    await getDb(ctx.db)
+      .update(expense)
+      .set({ offsetsExpenseId: null })
+      .where(eq(expense.id, await expenseUuid(ctx.db, offset.output.id)));
+    expect(await integrity()).toBe("gap");
+    const report = await purchaseOperatorReport(ctx.db, row.id);
+    expect(report.operator?.health).toBe("warning");
+    expect(report.operator?.summary).toContain("Cancellation reversals");
   });
 
   it("sums live ledger rows across pages and respects the purchase filter", async () => {
@@ -162,6 +199,164 @@ describe("purchase list totals", () => {
       expenseTotal: 60,
       expenseCount: 2,
     });
+  });
+});
+
+describe("manual cancellation undo", () => {
+  const ctx = withTestDb();
+
+  async function fixture(statedTotal: number | null) {
+    const vendorId = await vendorShortcodeByName(ctx.db, "Fare fixture");
+    const { output: row } = await createRepoEntity(ctx, "purchase", {
+      vendorId,
+      date: "2026-01-15",
+      statedTotal,
+    });
+    const id = await purchaseUuid(ctx.db, row.id);
+    const add = async (name: string, cost: number) => {
+      const { output } = await createRepoEntity(
+        ctx,
+        "expense",
+        makeExpenseInput({ purchaseId: row.id, name, cost }),
+      );
+      return output.id;
+    };
+    const originalId = await add("Fare", 25);
+    const reversalId = await add("Fare credit", -25);
+    const cancel = async () => {
+      await updatePurchase(
+        ctx.db,
+        row.id,
+        {
+          statedTotal: 0,
+          lifecycleDisposition: "cancelled",
+          cancellationOffsets: [{ originalId, reversalId }],
+        },
+        ctx.actor,
+      );
+      const { entries } = await listAuditLog(ctx.db, {
+        entityKind: "purchase",
+        entityId: row.id,
+        limit: 20,
+      });
+      const entry = entries.find((item) => item.changes?.manualCancellation);
+      if (!entry) throw new Error("Expected a manual cancellation receipt");
+      return entry.entryKey;
+    };
+    const lines = () =>
+      getDb(ctx.db)
+        .select({
+          id: expense.id,
+          name: expense.name,
+          cost: expense.cost,
+          offsetsExpenseId: expense.offsetsExpenseId,
+          deletedAt: expense.deletedAt,
+        })
+        .from(expense)
+        .where(eq(expense.purchaseId, id))
+        .orderBy(expense.id);
+    return { row, id, add, cancel, lines, reversalId };
+  }
+
+  it("restores the stated total and keeps every line and pre-existing pair", async () => {
+    const { row, add, cancel, lines } = await fixture(30);
+    const feeId = await expenseUuid(ctx.db, await add("Fee", 5));
+    const feeCreditId = await expenseUuid(ctx.db, await add("Fee credit", -5));
+    await getDb(ctx.db)
+      .update(expense)
+      .set({ offsetsExpenseId: feeId })
+      .where(eq(expense.id, feeCreditId));
+    const originalLines = await lines();
+    const entryKey = await cancel();
+    const context = requireActor(
+      createTestRequestContext(ctx.db, {
+        auth: { userId: ctx.actor.userId },
+      }),
+    );
+    const undo = () =>
+      executeEntity(context, {
+        entity: "purchase",
+        action: "update",
+        id: row.id,
+        data: { undoCancellation: entryKey },
+      });
+    await expect(undo()).resolves.toMatchObject({
+      appliedFields: ["undoCancellation"],
+    });
+    expect(await readPurchase(ctx.db, row.id)).toMatchObject({
+      lifecycleDisposition: "active",
+      statedTotal: 30,
+    });
+    expect(await lines()).toEqual(originalLines);
+    await expect(undo()).rejects.toThrow(/no longer current/);
+  });
+
+  it("restores a missing stated total exactly", async () => {
+    const { row, cancel } = await fixture(null);
+    const undoCancellation = await cancel();
+    const undone = await updatePurchase(
+      ctx.db,
+      row.id,
+      { undoCancellation },
+      ctx.actor,
+    );
+    expect(undone.output).toMatchObject({
+      lifecycleDisposition: "active",
+      statedTotal: null,
+    });
+  });
+
+  it("holds the entire undo when a reversal changes", async () => {
+    const { row, cancel, lines, reversalId } = await fixture(25);
+    const undoCancellation = await cancel();
+    // A changed printed name retains a complete signed pair but changes its evidence.
+    await getDb(ctx.db)
+      .update(expense)
+      .set({ name: "Reviewed fare credit" })
+      .where(eq(expense.id, await expenseUuid(ctx.db, reversalId)));
+    const changed = await lines();
+    await expect(
+      updatePurchase(ctx.db, row.id, { undoCancellation }, ctx.actor),
+    ).rejects.toThrow(/no longer current/);
+    expect(await readPurchase(ctx.db, row.id)).toMatchObject({
+      lifecycleDisposition: "cancelled",
+      statedTotal: 0,
+    });
+    expect(await lines()).toEqual(changed);
+  });
+
+  it("holds the entire undo when a settlement was allocated", async () => {
+    const { row, id, cancel, lines } = await fixture(25);
+    const undoCancellation = await cancel();
+    const account = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Fare fixture card",
+      identity: { kind: "credit_card", network: "visa" },
+      cardNumbers: [],
+      sourceAliases: [],
+      notes: null,
+    });
+    await insertSettlementTransaction(ctx.db, {
+      accountId: account.id,
+      purchaseId: id,
+      kind: "purchase",
+      status: "posted",
+      amount: 25,
+      transactionDate: "2026-01-15",
+      postedDate: "2026-01-16",
+      merchant: "Fare fixture",
+      rawDescription: null,
+      sourceCategory: null,
+      notes: null,
+    });
+    const unchanged = await lines();
+    await expect(
+      updatePurchase(ctx.db, row.id, { undoCancellation }, ctx.actor),
+    ).rejects.toThrow(/no longer current/);
+    expect(await readPurchase(ctx.db, row.id)).toMatchObject({
+      lifecycleDisposition: "cancelled",
+      statedTotal: 0,
+    });
+    expect(await lines()).toEqual(unchanged);
   });
 });
 
@@ -509,6 +704,115 @@ describe("purchase repository — splitExpense", () => {
 describe("purchase repository — mergePurchases", () => {
   const ctx = withTestDb();
 
+  it("rechecks both original orders and rolls the fold back on a decision conflict", async () => {
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic pair merchant",
+    });
+    const party = await createRepoEntity(ctx, "ledgerParty", {
+      name: "Synthetic pair buyer",
+      kind: "member",
+    });
+    const keeper = await createRepoEntity(ctx, "purchase", {
+      vendorId: vendor.shortcode,
+      notes: "kept",
+    });
+    const donor = await createRepoEntity(ctx, "purchase", {
+      vendorId: vendor.shortcode,
+      notes: "absorbed",
+    });
+    const db = getDb(ctx.db);
+    const originals: { id: string; purchaseId: PurchaseId | null }[] = [];
+    for (const [index, row] of [keeper, donor].entries()) {
+      const [order] = await db
+        .insert(sourceOrderObservation)
+        .values({
+          orderKey: vendor.id + "/synthetic/" + index,
+          purchaseId: row.entityId,
+          vendorId: vendor.id,
+          ledgerPartyId: party.entityId,
+          sourceKind: "vendor_export",
+          sourceExternalKey: "pair-" + index,
+          checksum: String(index).repeat(64),
+          contentFingerprint: String(index + 2).repeat(64),
+          extraction: {
+            status: "ready",
+            candidate: {
+              orderId: null,
+              currency: "USD",
+              merchant: "Synthetic pair merchant",
+              orderedAt: "2026-09-01",
+              printedGrandTotal: 10,
+              lines: [
+                {
+                  title: "Synthetic item",
+                  amount: 10,
+                  costType: "services",
+                  lineKind: "principal",
+                },
+              ],
+              payments: [],
+            },
+          },
+          productBindings: [],
+        })
+        .returning({
+          id: sourceOrderObservation.id,
+          purchaseId: sourceOrderObservation.purchaseId,
+        });
+      originals.push(order!);
+    }
+    const seen: string[] = [];
+    const spy = vi
+      .spyOn(settlement, "settleOrderEvidence")
+      .mockImplementation(async (_, orders) => {
+        seen.push(...orders.map((x) => x.id));
+        return [
+          {
+            scope: { kind: "purchaseEvent", key: "synthetic" },
+            observationId: originals[1]!.id,
+            purchaseId: keeper.entityId,
+            status: "waiting",
+            gaps: [],
+            result: {
+              kind: "conflict",
+              observationId: originals[1]!.id,
+              reason: "synthetic conflict",
+            },
+          },
+        ];
+      });
+    try {
+      await expect(
+        mergePurchases(
+          ctx.db,
+          {
+            keepId: keeper.output.id,
+            mergeIds: [donor.output.id],
+            sameOrder: true,
+          },
+          ctx.actor,
+        ),
+      ).rejects.toThrow(/did not reconcile/);
+      expect(seen.sort()).toEqual(originals.map((x) => x.id).sort());
+      expect((await readPurchaseById(ctx.db, keeper.entityId)).notes).toBe(
+        "kept",
+      );
+      expect((await readPurchaseById(ctx.db, donor.entityId)).notes).toBe(
+        "absorbed",
+      );
+      expect(
+        await db
+          .select({
+            id: sourceOrderObservation.id,
+            purchaseId: sourceOrderObservation.purchaseId,
+          })
+          .from(sourceOrderObservation),
+      ).toEqual(expect.arrayContaining(originals));
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("preserves research committed while an implicit Purchase fold waits", async () => {
     const vendorId = await vendorShortcodeByName(
       ctx.db,
@@ -628,6 +932,50 @@ describe("purchase repository — mergePurchases", () => {
     );
   });
 
+  it("preserves a vendor account across folds and refuses a conflicting Shop owner", async () => {
+    const vendorId = await vendorShortcodeByName(ctx.db, "Synthetic retailer");
+    const a = await createRepoEntity(ctx, "ledgerParty", {
+      name: "First buyer",
+      kind: "member",
+    });
+    const b = await createRepoEntity(ctx, "ledgerParty", {
+      name: "Second buyer",
+      kind: "member",
+    });
+    const account = await createRepoEntity(ctx, "vendorAccount", {
+      vendorId,
+      ledgerPartyId: a.output.id,
+    });
+    const keeper = await createRepoEntity(ctx, "purchase", {
+      vendorId,
+      date: "2026-02-01",
+    });
+    const donor = await createRepoEntity(ctx, "purchase", {
+      vendorId,
+      date: "2026-02-01",
+      vendorAccountId: account.output.id,
+    });
+    const fold = () =>
+      mergePurchases(
+        ctx.db,
+        { keepId: keeper.output.id, mergeIds: [donor.output.id] },
+        ctx.actor,
+      );
+    const mirror = await insertWithShortcode(ctx.db, "shopOrder", {
+      ledgerPartyId: b.entityId,
+      shopOrderId: "synthetic-shop-owner",
+      source: "email",
+      displayName: "Synthetic",
+      rawPayload: {},
+      linkedPurchaseId: donor.entityId,
+    });
+    await expect(fold()).rejects.toThrow(/Shop owner/);
+    await getDb(ctx.db)
+      .update(shopOrder)
+      .set({ ledgerPartyId: a.entityId })
+      .where(eq(shopOrder.id, mirror.id));
+    expect((await fold()).purchase.vendorAccountId).toBe(account.output.id);
+  });
   it("re-points expenses, moves documents, and soft-deletes the loser", async () => {
     const vendorId = await vendorShortcodeByName(ctx.db, "Merge Vendor");
     const { output: keeper } = await createRepoEntity(ctx, "purchase", {
@@ -657,6 +1005,19 @@ describe("purchase repository — mergePurchases", () => {
         purchaseId: loser.id,
       }),
     );
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic buyer",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const mirror = await insertWithShortcode(ctx.db, "shopOrder", {
+      ledgerPartyId: party.id,
+      shopOrderId: "synthetic-fold",
+      source: "email",
+      displayName: "Synthetic fold",
+      rawPayload: { retained: "source" },
+      linkedPurchaseId: await purchaseUuid(ctx.db, loser.id),
+    });
     const loserDoc = await attachDocumentRow(loser.id, "loser-invoice");
 
     const merged = await mergePurchases(
@@ -668,6 +1029,14 @@ describe("purchase repository — mergePurchases", () => {
     expect(merged.purchase.id).toBe(keeper.id);
     const keeperUuid = await purchaseUuid(ctx.db, keeper.id);
 
+    const [savedMirror] = await getDb(ctx.db)
+      .select()
+      .from(shopOrder)
+      .where(eq(shopOrder.id, mirror.id));
+    expect(savedMirror).toMatchObject({
+      linkedPurchaseId: keeperUuid,
+      rawPayload: mirror.rawPayload,
+    });
     const lines = await getPurchaseExpenses(ctx.db, keeperUuid);
     expect(lines.map((l) => l.id).sort()).toEqual(
       [keeperLine.id, loserLine.id].sort(),

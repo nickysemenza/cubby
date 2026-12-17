@@ -16,6 +16,7 @@ import {
   cachedEmailLinkedSql,
 } from "~/domains/email/server/repo/email-purchase-links";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
+import { upsertNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import {
   mergePurchases,
@@ -23,6 +24,7 @@ import {
 } from "~/domains/purchase/server/repo/purchase";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
+import { needsYouQuestion } from "~/server/db/schema";
 import {
   email,
   emailPurchaseLink,
@@ -77,6 +79,35 @@ describe("Email Purchase link decisions", () => {
     if (!event || !mail) throw new Error("Missing synthetic Email evidence");
     return { party, vendor, purchase, event, mail, checksum, original };
   }
+  it("preserves an independent receipt choice while resolving the email purchaser", async () => {
+    const { mail, party } = await fixture();
+    const key = "order:purchase:synthetic";
+    await upsertNeedsYouQuestion(ctx.db, {
+      dedupeKey: key,
+      clusterKey: key,
+      kind: "duplicate_or_conflict",
+      primaryEntity: "email",
+      primaryEntityId: mail.id,
+      primaryShortcode: mail.shortcode,
+      memberPartyId: party.id,
+      prompt: "Which purchase?",
+      metadata: { orderChoiceKey: key },
+      actions: [
+        {
+          id: "distinct",
+          label: "Neither",
+          kind: "keep_distinct",
+          payload: {},
+        },
+      ],
+    });
+    await reconcileEmail(ctx.db, mail.id);
+    const [row] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.dedupeKey, key));
+    expect(row?.status).toBe("open");
+  });
   async function facts(id: typeof email.$inferSelect.id) {
     await reconcileEmail(ctx.db, id);
     const [row] = await getDb(ctx.db)

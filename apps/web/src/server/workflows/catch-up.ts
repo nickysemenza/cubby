@@ -285,6 +285,7 @@ const discoveryPhase = z.enum([
 const discoveryCursor = z.object({
   phase: discoveryPhase.catch("pending_emails"),
   after: z.uuid().nullable().default(null),
+  financeAfter: z.string().max(256).nullable().default(null),
   pending: pendingAdmissionCursor.nullable().default(null),
   emailAfter: z.uuid().nullable().default(null),
   retained: retainedAdmissionCursor.nullable().default(null),
@@ -307,6 +308,7 @@ const startPhase = (
 ): DiscoveryCursor => ({
   phase,
   after: null,
+  financeAfter: null,
   pending: null,
   emailAfter: null,
   retained: null,
@@ -355,7 +357,11 @@ async function runWatermarkedPhase(
     refunds: "browser_evidence",
   };
   const nextPhase = nextPhaseMap[phase];
-  if (cursor.after === null && cursor.watermarkAt !== null) {
+  if (
+    cursor.after === null &&
+    cursor.financeAfter === null &&
+    cursor.watermarkAt !== null
+  ) {
     const since = new Date(
       Date.parse(cursor.watermarkAt) - WATERMARK_OVERLAP_MS,
     );
@@ -463,26 +469,18 @@ async function runWatermarkedPhase(
       ) {
         return {
           kind: "return",
-          next: startPhase(phase, cursor.deferredMail, sweep),
+          next: cursor,
         };
       }
-      const hasMore =
+      const options = { claim, after: cursor.financeAfter };
+      const { next } =
         phase === "finance_duplicates"
-          ? await convergeFinanceDuplicatesPage(db, { claim }).then(
-              (r) => r.merged > 0 && r.remaining > 0,
-            )
+          ? await convergeFinanceDuplicatesPage(db, options)
           : phase === "p2p_reimbursements"
-            ? await convergeP2pReimbursementsPage(db, { claim }).then(
-                (r) => r.booked > 0 && r.remaining > 0,
-              )
-            : await convergeRefundsPage(db, { claim }).then(
-                (r) => r.booked > 0 && r.remaining > 0,
-              );
-      return hasMore
-        ? {
-            kind: "return",
-            next: startPhase(phase, cursor.deferredMail, sweep),
-          }
+            ? await convergeP2pReimbursementsPage(db, options)
+            : await convergeRefundsPage(db, options);
+      return next
+        ? { kind: "return", next: { ...cursor, financeAfter: next } }
         : {
             kind: "continue",
             next: startPhase(nextPhase, cursor.deferredMail, sweep),
@@ -560,6 +558,7 @@ export async function discoverPurchases(
         const mailCursor: DiscoveryCursor = {
           phase: mail.pending.done ? "unsettled_emails" : "pending_emails",
           after: null,
+          financeAfter: null,
           pending: mail.pending,
           emailAfter: mail.after,
           retained: mail.resume,

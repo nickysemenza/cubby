@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, like, ne, or, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -243,4 +243,24 @@ export async function markNeedsYouAnswered(
     )
     .returning();
   return row ?? null;
+}
+
+export function purchaseSettlementReviews(tx: Database, purchaseId: string) {
+  const candidate = JSON.stringify({
+    candidates: [{ entity: "purchase", id: purchaseId }],
+  });
+  return repositoryQueries(tx)
+    .select({
+      transactionId: needsYouQuestion.primaryEntityId,
+      metadata: needsYouQuestion.metadata,
+    })
+    .from(needsYouQuestion)
+    .where(
+      and(
+        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+        eq(needsYouQuestion.primaryEntity, "financialTransaction"),
+        like(needsYouQuestion.dedupeKey, "settlement:purchase:%"),
+        sql`${needsYouQuestion.metadata} @> ${candidate}::jsonb`,
+      ),
+    );
 }

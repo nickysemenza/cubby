@@ -280,7 +280,6 @@ async function syncDelivery(
     (await isDeletedParcelRegistration(db, {
       description: delivery.description,
       ledgerPartyId: connected.ledgerPartyId,
-      generation: connected.generation,
       carrierCode: delivery.carrierCode,
       trackingNumber: delivery.providerTrackingNumber,
     }))

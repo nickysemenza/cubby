@@ -28,7 +28,7 @@ import {
   strongestLinkState,
 } from "~/domains/email/server/repo/email-purchase-links";
 import {
-  dismissNeedsYouForRecord,
+  dismissNeedsYouByDedupeKey,
   upsertNeedsYouQuestion,
 } from "~/domains/needs-you/server/repo/needs-you";
 import {
@@ -641,7 +641,7 @@ async function syncEmailNeedsYou(
   plan: EmailNeedsYouPlan,
 ): Promise<void> {
   if (plan.kind === "none") {
-    await dismissNeedsYouForRecord(db, "email", row.id);
+    await dismissNeedsYouByDedupeKey(db, `purchaser:email:${row.id}`);
     return;
   }
   const members = await repositoryQueries(db)

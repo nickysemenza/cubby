@@ -4,11 +4,14 @@ import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq } from "drizzle-orm";
 import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
+import { insertSettlementTransaction } from "tooling/test/settlement-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
+import { brokenCancellationIds } from "~/domains/purchase-money/server/repo/cancellation-integrity";
 import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import {
@@ -25,6 +28,7 @@ import {
   sourceOrderObservation,
   orderMailEvent,
 } from "~/server/db/schema";
+import { needsYouQuestion } from "~/server/db/tables/needs-you";
 
 import {
   memberImport,
@@ -197,7 +201,7 @@ describe("order source retraction and revision", () => {
           { actor: ctx.actor },
         );
     };
-    return { mail, state, charge, converge, party, vendor };
+    return { mail, state, charge, converge, party, vendor, card };
   }
   // Ids differ between worlds; the booked money must not.
   const booked = (
@@ -261,6 +265,230 @@ describe("order source retraction and revision", () => {
     ...confirmation,
     sourceEvent: "cancelled",
   };
+
+  it.each(["absent", "unique", "shared"] as const)(
+    "resolves an ambiguous receipt only with unique card proof or a member choice (%s)",
+    async (proof) => {
+      const w = await world(null);
+      const account = await insertWithShortcode(ctx.db, "financialAccount", {
+        name: "Synthetic second account",
+        identity: { kind: "credit_card", network: "visa" },
+        ledgerPartyId: w.party.id,
+        cardNumbers: [
+          {
+            last4: "4321",
+            kind: "primary",
+            note: null,
+            validFrom: null,
+            validTo: null,
+          },
+        ],
+      });
+      const orders: (typeof purchase.$inferSelect)[] = [];
+      for (const day of ["01", "02"]) {
+        const order = await insertWithShortcode(ctx.db, "purchase", {
+          vendorId: w.vendor.id,
+          purchaserOverrideId: w.party.id,
+          date: "2026-09-" + day,
+          statedTotal: 4000n,
+        });
+        orders.push(order);
+        await insertSettlementTransaction(ctx.db, {
+          purchaseId: order.id,
+          accountId:
+            day === "02" || proof === "shared" ? account.id : w.card.id,
+          kind: "purchase",
+          status: "posted",
+          amount: 40,
+          transactionDate: order.date,
+          postedDate: order.date,
+          merchant: "SYNTHETIC WORKSHOP",
+        });
+        await insertWithShortcode(ctx.db, "expense", {
+          purchaseId: order.id,
+          name: "Synthetic unitemized debit",
+          lineKind: "principal",
+          lineBasis: "allocation",
+          economicRole: "vendor",
+          cost: 4000n,
+          date: order.date,
+          costType: "services",
+        });
+      }
+      await getDb(ctx.db)
+        .insert(sourceOrderObservation)
+        .values({
+          ledgerPartyId: w.party.id,
+          vendorId: w.vendor.id,
+          sourceKind: "vendor_export",
+          sourceExternalKey: "synthetic:ambiguous",
+          orderKey: "synthetic:ambiguous",
+          checksum: "c".repeat(64),
+          contentFingerprint: "c".repeat(64),
+          productBindings: [],
+          extraction: {
+            status: "ready",
+            candidate:
+              proof === "absent"
+                ? confirmation
+                : {
+                    ...confirmation,
+                    payments: [
+                      {
+                        ...confirmation.payments[0]!,
+                        cardLastFour: "4321",
+                        tender: "card",
+                      },
+                    ],
+                  },
+          },
+        });
+      await w.converge();
+      const db = getDb(ctx.db);
+      const cards = await db.select().from(needsYouQuestion);
+      const selected = orders[1]!;
+      expect(cards).toHaveLength(proof === "unique" ? 0 : 1);
+      if (proof !== "unique") {
+        const card = cards[0]!;
+        const action = card.actions.find((a) =>
+          a.label.includes(selected.shortcode),
+        )!;
+        await answerNeedsYouQuestion(ctx.db, ctx.actor, {
+          questionId: card.id,
+          actionId: action.id,
+        });
+      }
+      await w.converge();
+      expect(
+        (await db.select().from(sourceOrderObservation)).map(
+          (o) => o.purchaseId,
+        ),
+      ).toEqual([selected.id]);
+      const after = await w.state();
+      expect(after.purchases).toHaveLength(2);
+      expect(
+        after.expenses.filter((e) => e.purchaseId === selected.id),
+      ).toHaveLength(2);
+      expect(
+        after.expenses.filter((e) => e.purchaseId === orders[0]!.id),
+      ).toHaveLength(1);
+    },
+  );
+  it("accepts an empty cancellation with no lines to reverse", async () => {
+    const w = await world(null);
+    const row = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: w.vendor.id,
+      statedTotal: 0n,
+      lifecycleDisposition: "cancelled",
+      date: "2026-09-01",
+    });
+    expect(await brokenCancellationIds(ctx.db, [row.id])).toEqual(new Set());
+  });
+  it("books a posted charge separately when a vendor assignment lacks restoration merchant proof", async () => {
+    const w = await world(null);
+    await w.mail("confirm", confirmation);
+    await w.mail("cancel", cancellation);
+    const posting = await seedBankTransaction(ctx.db, {
+      accountId: w.card.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 4000n,
+      transactionDate: "2026-09-02",
+      postedDate: "2026-09-02",
+      merchant: "ABC",
+    });
+    await appendDecisionFixtures(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: "financialTransaction:" + posting.id,
+        field: "vendorId",
+        value: w.vendor.id,
+      },
+    ]);
+    await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "transaction", transactionId: posting.id },
+      { actor: ctx.actor },
+    );
+    const after = await w.state();
+    expect(after.purchases).toHaveLength(2);
+    expect(after.allocations).toHaveLength(1);
+    expect(
+      after.purchases.filter((p) => p.lifecycleDisposition === "cancelled"),
+    ).toHaveLength(1);
+  });
+  it("waits for posting before restoring a cancelled purchase without creating a competing lump", async () => {
+    const w = await world(null);
+    await w.mail("confirm", confirmation);
+    await w.mail("cancel", cancellation);
+    const before = await w.state();
+    expect(before.purchases[0]?.lifecycleDisposition).toBe("cancelled");
+    const tx = await seedBankTransaction(ctx.db, {
+      accountId: w.card.id,
+      kind: "purchase",
+      status: "pending",
+      transactionDate: "2026-09-02",
+      amount: moneyToMinor(40),
+      merchant: "SYNTHETIC WORKSHOP",
+    });
+    const reconcile = () =>
+      reconcilePurchaseOrder(
+        ctx.db,
+        { kind: "transaction", transactionId: tx.id },
+        { actor: ctx.actor },
+      );
+    await reconcile();
+    expect(await w.state()).toEqual(before);
+    await getDb(ctx.db)
+      .update(financialTransaction)
+      .set({ status: "posted", postedDate: "2026-09-03" })
+      .where(eq(financialTransaction.id, tx.id));
+    await reconcile();
+    const after = await w.state();
+    expect(after.purchases).toHaveLength(1);
+    expect(after.purchases[0]?.lifecycleDisposition).toBe("active");
+    expect(after.allocations).toHaveLength(1);
+  });
+  it("keeps competing cancelled orders untouched until a charge is identified", async () => {
+    const w = await world(null);
+    for (const orderId of ["ORDER-A", "ORDER-B"]) {
+      await w.mail(orderId, { ...confirmation, orderId });
+      await w.mail("cancel-" + orderId, { ...cancellation, orderId });
+    }
+    const before = await w.state();
+    expect(before.purchases.map((row) => row.lifecycleDisposition)).toEqual([
+      "cancelled",
+      "cancelled",
+    ]);
+    await w.charge(40);
+    expect(await w.state()).toEqual(before);
+  });
+  it("replays and restores a cancellation after truncation and a renamed offset", async () => {
+    const w = await world(null);
+    const lines = [
+      { title: "A".repeat(200), amount: 40, lineKind: "principal" as const },
+    ];
+    await w.mail("confirm", { ...confirmation, lines });
+    const original = (await w.state()).expenses[0]!;
+    expect(original.name).toHaveLength(200);
+    await w.mail("cancel", { ...cancellation, lines });
+    const reversed = await w.state();
+    expect(reversed.expenses).toHaveLength(2);
+    const offset = reversed.expenses.find((e) => e.id !== original.id)!;
+    await getDb(ctx.db)
+      .update(expense)
+      .set({ name: "Reviewed reversal" })
+      .where(eq(expense.id, offset.id));
+    await w.mail("second-cancellation", { ...cancellation, lines });
+    await w.converge();
+    expect((await w.state()).expenses).toHaveLength(2);
+    await w.charge(40);
+    const restored = await w.state();
+    expect(restored.expenses).toEqual([original]);
+    expect(restored.purchases[0]?.lifecycleDisposition).toBe("active");
+    expect(restored.allocations).toHaveLength(1);
+  });
 
   it("retains an unsettled cancelled order with product-linked offsets and cancelled disposition on replay", async () => {
     const forward = await world(null);
@@ -392,9 +620,10 @@ describe("order source retraction and revision", () => {
         scenario === "extra offset"
           ? [...before.expenses, before.expenses[0]!]
           : before.expenses;
-      for (const line of lines) {
+      for (const [index, line] of lines.entries()) {
         const offset = await insertWithShortcode(ctx.db, "expense", {
           name: line.name + " — cancelled",
+          offsetsExpenseId: index < before.expenses.length ? line.id : null,
           costType: "materials",
           purchaseId: order.id,
           date: "2026-09-01",

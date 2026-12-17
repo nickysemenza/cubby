@@ -25,13 +25,11 @@ import {
   dismissNeedsYouByDedupeKey,
   dismissNeedsYouForRecord,
   markNeedsYouAnswered,
+  purchaseSettlementReviews,
 } from "~/domains/needs-you/server/repo/needs-you";
 import { mergeProducts } from "~/domains/product/server/repo/merge";
-import {
-  preparePurchasePairMerge,
-  reconcilePurchaseOrder,
-} from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
-import { mergePurchases } from "~/domains/purchase/server/repo/purchase";
+import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
+import { foldPurchasePair } from "~/domains/purchase/server/repo/purchase";
 import { normalizeRuleText } from "~/domains/standing-rules/server/policy/match-standing-rule";
 import {
   approveStandingRule,
@@ -49,7 +47,6 @@ import {
   financialAccount,
   financialTransaction,
   purchase,
-  sourceOrderObservation,
   sourceTransactionRecord,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
@@ -149,6 +146,8 @@ export type AnswerNeedsYouResult = {
   kind: NeedsYouQuestionAction["kind"];
   notice?: string;
 };
+
+type AnswerTransactionResult = AnswerNeedsYouResult | { error: Error };
 
 async function recordMemberDecision(
   tx: Database,
@@ -585,6 +584,60 @@ export function mergesProductsDirectly(
   );
 }
 
+/** The caller holds the money lock and has already allocated the chosen purchase. */
+async function reconcileSiblingSettlementReviews(
+  tx: Database,
+  actor: ActorContext,
+  settledPurchaseId: string,
+): Promise<void> {
+  const siblings = await purchaseSettlementReviews(tx, settledPurchaseId);
+  for (const sibling of siblings) {
+    const offered = needsYouCandidates(sibling.metadata)
+      .filter((c) => c.entity === "purchase" && c.id !== settledPurchaseId)
+      .map((c) => c.id);
+    const result = await reconcilePurchaseOrder(
+      tx,
+      { kind: "transaction", transactionId: sibling.transactionId },
+      { actor, settlementReview: { allocateCandidateIds: offered } },
+    );
+    // Every offered target is now taken. Never book a new lump from this refresh.
+    if (
+      !offered.length &&
+      result.kind === "noop" &&
+      result.reason === "settlement_no_match"
+    )
+      await dismissNeedsYouByDedupeKey(
+        tx,
+        `settlement:purchase:${sibling.transactionId}`,
+      );
+  }
+}
+
+async function supersedeConflictingLinks(
+  tx: Database,
+  actor: ActorContext,
+  question: NeedsYouQuestionRow,
+  selectedId: string,
+) {
+  const primarySubject = "financialTransaction:" + question.primaryEntityId;
+  if (
+    question.metadata?.settlementReviewKey &&
+    question.metadata.conflicting === true
+  ) {
+    for (const prior of needsYouCandidates(question.metadata)) {
+      if (prior.entity !== "purchase" || prior.id === selectedId) continue;
+      const rejected = "purchase:" + prior.id;
+      await recordMemberDecision(tx, actor, {
+        channel: "identity",
+        subject: primarySubject,
+        slot: rejected,
+        field: rejected,
+        kind: "distinct",
+        other: rejected,
+      });
+    }
+  }
+}
 async function applyPairAction(
   tx: Database,
   actor: ActorContext,
@@ -593,6 +646,56 @@ async function applyPairAction(
 ): Promise<string | undefined> {
   const parsed = pairPayloadSchema.parse(action.payload);
   const q = repositoryQueries(tx);
+
+  if (
+    question.metadata?.orderChoiceKey &&
+    parsed.observationId &&
+    parsed.secondaryId
+  ) {
+    const order = {
+      kind: "order",
+      observationId: parsed.observationId,
+    } as const;
+    const current = await reconcilePurchaseOrder(tx, order, { actor });
+    if (
+      current.kind !== "ambiguous" ||
+      !current.orderChoice ||
+      current.orderChoice.key !== question.metadata.orderChoiceKey ||
+      !current.candidatePurchaseIds.includes(parsed.secondaryId)
+    )
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "The order evidence changed. Refresh this choice.",
+      );
+    // Record the comparison on this immutable observation alone. An explicit
+    // receipt attachment has a different contract and forbids lump replacement.
+    for (const id of current.candidatePurchaseIds) {
+      const [subject, other] = [
+        `orderObservation:${parsed.observationId}`,
+        `purchase:${id}`,
+      ].sort();
+      await recordMemberDecision(tx, actor, {
+        channel: "identity",
+        subject: subject!,
+        slot: other!,
+        field: other!,
+        kind: id === parsed.secondaryId ? "same" : "distinct",
+        other: other!,
+      });
+    }
+    const result = await reconcilePurchaseOrder(tx, order, { actor });
+    if (
+      result.kind === "ambiguous" ||
+      result.kind === "conflict" ||
+      result.kind === "conservation_mismatch" ||
+      result.purchaseId !== parsed.secondaryId
+    )
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "The selected purchase could not accept this order.",
+      );
+    return `Linked the order to ${parsed.secondaryShortcode}.`;
+  }
 
   if (action.kind === "keep_distinct") {
     const targets = keepDistinctTargets(question, parsed);
@@ -621,6 +724,7 @@ async function applyPairAction(
   const secondarySubject = `${target.entity}:${target.id}`;
   const [subject, other] = [primarySubject, secondarySubject].sort();
 
+  await supersedeConflictingLinks(tx, actor, question, target.id);
   // `merge_same`
   await recordMemberDecision(tx, actor, {
     channel: "identity",
@@ -766,36 +870,11 @@ async function applyPairAction(
         "Both purchase records must be live to merge.",
       );
     }
-    const { keeper, loser } = await preparePurchasePairMerge(tx, {
-      primary,
-      secondary,
-      actor,
-    });
-
-    await mergePurchases(
+    const { keeper, loser } = await foldPurchasePair(
       tx,
-      {
-        keepId: parseShortcodeFor("purchase", keeper.shortcode),
-        mergeIds: [parseShortcodeFor("purchase", loser.shortcode)],
-        sameOrder: true,
-      },
-      actor,
+      { primary, secondary, actor },
+      parsed.observationId,
     );
-
-    const observations = await q
-      .select({ id: sourceOrderObservation.id })
-      .from(sourceOrderObservation)
-      .where(eq(sourceOrderObservation.purchaseId, keeper.id));
-    const obsIds = new Set(observations.map((obs) => obs.id));
-    if (parsed.observationId) obsIds.add(parsed.observationId);
-    for (const obsId of obsIds) {
-      await reconcilePurchaseOrder(
-        tx,
-        { kind: "order", observationId: obsId },
-        { actor },
-      );
-    }
-
     return `Merged ${loser.shortcode} into ${keeper.shortcode}.`;
   }
 
@@ -809,11 +888,22 @@ async function applyPairAction(
     row.primaryEntity === "financialTransaction" &&
     row.secondaryEntity === "purchase"
   ) {
-    await reconcilePurchaseOrder(
+    const result = await reconcilePurchaseOrder(
       tx,
       { kind: "transaction", transactionId: row.primaryEntityId },
       { actor },
     );
+    if (question.metadata?.settlementReviewKey) {
+      if (
+        result.kind !== "allocated_existing" ||
+        result.purchaseId !== target.id
+      )
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "The selected Purchase could not accept this settlement.",
+        );
+      await reconcileSiblingSettlementReviews(tx, actor, target.id);
+    }
   } else if (
     row.primaryEntity === "sourceOrderObservation" &&
     row.secondaryEntity === "purchase"
@@ -1020,92 +1110,122 @@ export async function answerNeedsYouQuestion(
     actionId: string;
   },
 ): Promise<AnswerNeedsYouResult> {
-  return withMoneyLock(db, async (tx) => {
-    const q = repositoryQueries(tx);
-    const [row] = await q
-      .select()
-      .from(needsYouQuestion)
-      .where(
-        and(
-          eq(needsYouQuestion.id, input.questionId),
-          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-        ),
-      )
-      .limit(1);
+  const result = await withMoneyLock<AnswerTransactionResult>(
+    db,
+    async (tx) => {
+      const q = repositoryQueries(tx);
+      const [row] = await q
+        .select()
+        .from(needsYouQuestion)
+        .where(
+          and(
+            eq(needsYouQuestion.id, input.questionId),
+            eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+          ),
+        )
+        .limit(1);
 
-    if (!row) {
-      throw createAppError(
-        "JOB_NOT_FOUND",
-        "This question has already been answered or dismissed.",
+      if (!row) {
+        throw createAppError(
+          "JOB_NOT_FOUND",
+          "This question has already been answered or dismissed.",
+        );
+      }
+
+      const action = row.actions.find(
+        (candidate) => candidate.id === input.actionId,
       );
-    }
+      if (!action) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "Selected action is no longer offered on this question.",
+        );
+      }
 
-    const action = row.actions.find(
-      (candidate) => candidate.id === input.actionId,
-    );
-    if (!action) {
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "Selected action is no longer offered on this question.",
-      );
-    }
+      if (action.kind === "dismiss") {
+        await dismissNeedsYouByDedupeKey(tx, row.dedupeKey);
+        return {
+          questionId: row.id,
+          actionId: action.id,
+          kind: action.kind,
+          notice: "Dismissed.",
+        };
+      }
 
-    if (action.kind === "dismiss") {
-      await dismissNeedsYouByDedupeKey(tx, row.dedupeKey);
+      if (
+        (action.kind === "merge_same" || action.kind === "keep_distinct") &&
+        row.primaryEntity === "financialTransaction" &&
+        row.metadata?.settlementReviewKey
+      ) {
+        const current = await reconcilePurchaseOrder(
+          tx,
+          { kind: "transaction", transactionId: row.primaryEntityId },
+          { actor, settlementReview: { allocateCandidateIds: [] } },
+        );
+        if (
+          current.kind !== "ambiguous" ||
+          current.settlementReviewKey !== row.metadata.settlementReviewKey
+        ) {
+          const error = createAppError(
+            "CONSTRAINT_VIOLATION",
+            "The settlement choices changed. Refresh the transaction before linking it.",
+          );
+          // Commit refreshed actions while refusing the submitted answer.
+          if (current.kind === "ambiguous" && current.settlementReviewKey)
+            return { error };
+          throw error;
+        }
+      }
+
+      // Mark answered inside the transaction before follow-up reconcilers can
+      // call dismissNeedsYouForRecord so answeredByUserId/answeredAt are preserved.
+      await markNeedsYouAnswered(tx, {
+        id: row.id,
+        actionId: action.id,
+        userId: actor.userId,
+      });
+
+      let notice: string | undefined;
+      switch (action.kind) {
+        case "map_account":
+          notice = await applyMapAccountAction(tx, actor, row, action);
+          break;
+        case "set_purchaser":
+          notice = await applySetPurchaserAction(tx, actor, row, action);
+          break;
+        case "merge_same":
+        case "keep_distinct":
+          notice = await applyPairAction(tx, actor, row, action);
+          break;
+        case "classify_kind":
+          notice = await applyClassifyKindAction(tx, actor, row, action);
+          break;
+        case "approve_rule":
+          notice = await applyApproveRuleAction(tx, actor, row, action);
+          break;
+        case "acknowledge_alert":
+          // The answered row records who acknowledged the alert and when.
+          notice = "Acknowledged.";
+          break;
+        case "upload_evidence":
+          notice = await applyUploadEvidenceAction(tx, actor, row);
+          break;
+        default: {
+          const unreachable: never = action.kind;
+          throw new Error(`Unhandled action kind: ${String(unreachable)}`);
+        }
+      }
+
       return {
         questionId: row.id,
         actionId: action.id,
         kind: action.kind,
-        notice: "Dismissed.",
+        notice,
       };
-    }
-
-    // Mark answered inside the transaction before follow-up reconcilers can
-    // call dismissNeedsYouForRecord so answeredByUserId/answeredAt are preserved.
-    await markNeedsYouAnswered(tx, {
-      id: row.id,
-      actionId: action.id,
-      userId: actor.userId,
-    });
-
-    let notice: string | undefined;
-    switch (action.kind) {
-      case "map_account":
-        notice = await applyMapAccountAction(tx, actor, row, action);
-        break;
-      case "set_purchaser":
-        notice = await applySetPurchaserAction(tx, actor, row, action);
-        break;
-      case "merge_same":
-      case "keep_distinct":
-        notice = await applyPairAction(tx, actor, row, action);
-        break;
-      case "classify_kind":
-        notice = await applyClassifyKindAction(tx, actor, row, action);
-        break;
-      case "approve_rule":
-        notice = await applyApproveRuleAction(tx, actor, row, action);
-        break;
-      case "acknowledge_alert":
-        // The answered row records who acknowledged the alert and when.
-        notice = "Acknowledged.";
-        break;
-      case "upload_evidence":
-        notice = await applyUploadEvidenceAction(tx, actor, row);
-        break;
-      default: {
-        const unreachable: never = action.kind;
-        throw new Error(`Unhandled action kind: ${String(unreachable)}`);
-      }
-    }
-
-    return {
-      questionId: row.id,
-      actionId: action.id,
-      kind: action.kind,
-      notice,
-    };
-  });
+    },
+  );
+  if ("error" in result) throw result.error;
+  return result;
 }
 
 /**

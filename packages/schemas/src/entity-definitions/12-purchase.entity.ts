@@ -2259,6 +2259,17 @@ export const { definition, readSchemas } = defineEntityModel({
             "No posted qualifying FinancialTransaction with external or cash-account evidence is linked.",
         },
         {
+          id: "cancellation_integrity",
+          exceptions: "forbidden",
+          satisfiedLabel: "Cancellation verified",
+          placement: { section: "financial-settlement" },
+          facet: "settlement",
+          kind: "defect",
+          label: "Incomplete cancellation",
+          message:
+            "Check the original lines and their linked reversals. A zero balance alone cannot verify a cancellation.",
+        },
+        {
           id: "settlement_mismatch",
           satisfiedLabel: "Settlement consistent",
           placement: { section: "financial-settlement" },

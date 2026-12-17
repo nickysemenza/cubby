@@ -35,6 +35,7 @@ import { loadAccountPurchaserProofs } from "~/domains/financial-account/server/r
 import { allocationSetViolation } from "~/domains/financial-transaction/server/policy/allocation-set";
 import { bookingAction as decideBookingAction } from "~/domains/financial-transaction/server/policy/booking-action";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
+import { reimbursementDescriptor } from "~/domains/financial-transaction/server/policy/p2p-stored-value";
 import { isRefundPairedLine } from "~/domains/financial-transaction/server/policy/refund-paired";
 import { allocationDollars } from "~/domains/financial-transaction/server/repo/allocation-money";
 import { readSettlementBooking } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
@@ -821,6 +822,12 @@ async function prepareBookingPreviews(
     projections,
     known?.transactions,
   );
+  const names = rows.map((row, index) => {
+    const fallback = row.merchant || row.rawDescription || "Reviewed spending";
+    return inputs[index]!.economicRole === "reimbursement"
+      ? (reimbursementDescriptor(row)?.name ?? fallback)
+      : fallback;
+  });
   const merchantHistories = [];
   for (const [index, input] of inputs.entries())
     merchantHistories.push(
@@ -957,12 +964,11 @@ async function prepareBookingPreviews(
   const resolvedCategories = await resolveAggregateExpenseCategories(
     db,
     aggregates.map((index) => {
-      const row = rows[index]!;
       return {
         purchaseId: purchaseIds[index]!,
         vendorId: vendorIds[index]!,
         spendingCategoryId: overrideIds[index]!,
-        name: row.merchant || row.rawDescription || "Reviewed spending",
+        name: names[index]!,
       };
     }),
   );
@@ -1072,7 +1078,7 @@ async function prepareBookingPreviews(
         ...capacity,
         amount: row.amount,
         date: row.transactionDate ?? row.postedDate,
-        name: row.merchant || row.rawDescription || "Reviewed spending",
+        name: names[index]!,
       }),
     );
   }
@@ -1322,7 +1328,7 @@ export async function commitFinancialBooking(
       ...review,
       spendingCategoryId: review.categoryOverride,
     });
-    if (fresh.snapshot !== review.snapshot)
+    if (fresh.snapshot !== review.snapshot || fresh.name !== review.name)
       return constraintViolation(
         "Booking changed after review; preview it again",
       );

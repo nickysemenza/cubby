@@ -429,6 +429,29 @@ export type P2pReimbursementPurchaseCandidate = {
   vendorTotalMinor: bigint;
 };
 
+export function reimbursementDescriptor(reimbursement: {
+  merchant: string | null;
+  rawDescription: string | null;
+  notes: string | null;
+}) {
+  const parsed = parseP2pDescriptor(
+    reimbursement.merchant,
+    reimbursement.rawDescription,
+  );
+  let counterparty = parsed?.counterparty ?? null;
+  let memo = parsed?.memo ?? null;
+  if ((!counterparty || !memo) && reimbursement.notes) {
+    const dash = /^(.+?)\s+[—–-]\s+(.+)$/u.exec(reimbursement.notes.trim());
+    if (dash) {
+      counterparty ??= dash[1]?.trim() ?? null;
+      memo ??= dash[2]?.trim() ?? null;
+    }
+  }
+  if (!counterparty || !memo) return null;
+
+  return { memo, name: personLine(counterparty, memo).slice(0, 200) };
+}
+
 /**
  * Matches one unallocated P2P `income` transaction to a unique paid Purchase
  * whose vendor/label is explicitly named by the payment memo within the
@@ -455,21 +478,9 @@ export function matchP2pReimbursementToPurchase(
   const absAmount = -reimbursement.amountMinor;
   if (absAmount < 100n) return null;
 
-  const parsed = parseP2pDescriptor(
-    reimbursement.merchant,
-    reimbursement.rawDescription,
-  );
-  let counterparty = parsed?.counterparty ?? null;
-  let memo = parsed?.memo ?? null;
-  if ((!counterparty || !memo) && reimbursement.notes) {
-    const dash = /^(.+?)\s+[—–-]\s+(.+)$/u.exec(reimbursement.notes.trim());
-    if (dash) {
-      counterparty ??= dash[1]?.trim() ?? null;
-      memo ??= dash[2]?.trim() ?? null;
-    }
-  }
-  if (!counterparty || !memo) return null;
-
+  const descriptor = reimbursementDescriptor(reimbursement);
+  if (!descriptor) return null;
+  const { memo } = descriptor;
   const normalizedMemo = normalizeMatchText(memo);
   const memoTokens = normalizedMemo
     .split(" ")
@@ -513,6 +524,6 @@ export function matchP2pReimbursementToPurchase(
   return {
     purchaseId: winner.id,
     purchaseShortcode: winner.shortcode,
-    expenseName: personLine(counterparty, memo),
+    expenseName: descriptor.name,
   };
 }
