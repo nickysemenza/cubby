@@ -224,12 +224,11 @@ async function withMoneyHold<T>(
       lockedAt = performance.now();
       return fn(tx);
     });
-    // An exclusive lock taken under a released savepoint belongs to the
-    // parent until its transaction ends, so later calls there join it. Shared
-    // scopes stay with the savepoint: a later sibling scope on the parent is
-    // a separate write, and Postgres breaks any cycle it forms (`40P01`).
-    if (!held && hold.mode === "exclusive")
-      repositoryNoteMoneyLockHold(db, hold);
+    // Advisory transaction locks acquired inside a released savepoint stay
+    // held by Postgres on the parent transaction until it ends. Mirror both
+    // exclusive and shared holds onto the parent so later calls cannot
+    // silently upgrade a shared hold or take new scopes out of order.
+    if (!held) repositoryNoteMoneyLockHold(db, hold);
     return result;
   } finally {
     if (onMetrics && requestedAt !== undefined)

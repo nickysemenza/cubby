@@ -162,7 +162,21 @@ async function ownerWrite<T>(
       owner.id,
       lock === "share" ? "shared" : "exclusive",
     );
-    return run(db, owner.id);
+    // Re-check liveness under the advisory lock so an erase, disconnect, or
+    // soft-delete that committed while we waited refuses this write.
+    const [verified] = await getDb(db)
+      .select({ id: ledgerParty.id })
+      .from(ledgerParty)
+      .where(
+        and(
+          eq(ledgerParty.id, owner.id),
+          eq(ledgerParty.userId, actor.userId),
+          eq(ledgerParty.kind, "member"),
+          notDeleted(ledgerParty),
+        ),
+      );
+    if (!verified) denied();
+    return run(db, verified.id);
   });
 }
 async function checkInstall(

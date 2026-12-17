@@ -123,16 +123,23 @@ describe("withMoneyScope", () => {
     expect(locks()).toEqual([{ sql: EXCLUSIVE, params: ["cubby:money"] }]);
   });
 
-  it("leaves shared scopes with their savepoint, so a sibling locks its own", async () => {
+  it("hands shared scopes from a released savepoint to its parent, blocking upgrades and sibling scopes", async () => {
     const { db, locks } = recordingDatabase();
     await withTransaction(db, async (tx) => {
       const handle = databaseForTransaction(tx);
       await withMoneyScope(handle, ["product:p1"], () => Promise.resolve());
-      await withMoneyScope(handle, ["product:p2"], () => Promise.resolve());
+      // Subset joins without re-locking.
+      await withMoneyScope(handle, ["product:p1"], () => Promise.resolve());
+      // Disjoint sibling scope or exclusive upgrade refuses instead of risking deadlock.
+      await expect(
+        withMoneyScope(handle, ["product:p2"], () => Promise.resolve()),
+      ).rejects.toBeInstanceOf(MoneyLockUpgradeError);
+      await expect(
+        withMoneyLock(handle, () => Promise.resolve()),
+      ).rejects.toBeInstanceOf(MoneyLockUpgradeError);
     });
     expect(locks().map((lock) => lock.params)).toEqual([
       ["cubby:money", "product:p1"],
-      ["cubby:money", "product:p2"],
     ]);
   });
 });

@@ -7,6 +7,8 @@ import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("observability-snapshot");
 const refreshing = new Set<string>();
+const failedUntil = new Map<string, number>();
+const REFRESH_FAILURE_BACKOFF_MS = 60_000;
 
 export async function readWithNightSnapshot<T>(
   key: string,
@@ -43,25 +45,29 @@ export async function readWithNightSnapshot<T>(
     quietHoursUntil: until?.toISOString() ?? null,
   };
   if (serveNightSnapshot || cached !== null) {
+    const backoffUntil = failedUntil.get(key) ?? 0;
     if (
       preferSnapshot &&
       !nightMode &&
       stale &&
       cached !== null &&
       port &&
-      !refreshing.has(key)
+      !refreshing.has(key) &&
+      now.getTime() >= backoffUntil
     ) {
       refreshing.add(key);
       await afterResponse(async () => {
         try {
           const data = schema.parse(await compute());
+          failedUntil.delete(key);
           await port.writeObservabilitySnapshot(
             key,
             version,
             JSON.stringify(data),
-            now.toISOString(),
+            new Date().toISOString(),
           );
         } catch (error) {
+          failedUntil.set(key, Date.now() + REFRESH_FAILURE_BACKOFF_MS);
           log.warn("Observability snapshot refresh failed", { key, error });
         } finally {
           refreshing.delete(key);
@@ -80,7 +86,8 @@ export async function readWithNightSnapshot<T>(
   }
   // Parse strips fields outside the snapshot schema before they are stored.
   const data = schema.parse(await compute());
-  const computedAt = now.toISOString();
+  failedUntil.delete(key);
+  const computedAt = new Date().toISOString();
   // The response does not wait on the snapshot write.
   if (port)
     await afterResponse(async () => {

@@ -642,34 +642,41 @@ const writesCapturedTable = (statement: string) => {
 const DERIVED_WAKE_DELAY_SECONDS = 2;
 const drainWakes = new WeakMap<
   NonNullable<ReturnType<typeof getBackgroundQueue>>,
-  { until: number; sent: Promise<boolean> }
+  { until: number }
 >();
+
+/**
+ * Clear any pending wake-coalescing window for the active queue once a drain
+ * begins, so commits that arrive after a drain starts always schedule a fresh
+ * follow-up wake.
+ */
+export function clearDerivedDrainWake(): void {
+  const queue = getBackgroundQueue();
+  if (queue) drainWakes.delete(queue);
+}
 
 async function enqueueDerivedDrainWake() {
   const queue = getBackgroundQueue();
   if (!queue) return;
   const now = Date.now();
   const pending = drainWakes.get(queue);
-  if (pending && now < pending.until && (await pending.sent)) return;
+  if (pending && now < pending.until) return;
 
-  // The message cannot start draining until the window ends. A commit at
-  // or after the deadline gets another delayed message, even if the first
-  // one is still draining.
-  const wake = {
-    until: now + DERIVED_WAKE_DELAY_SECONDS * 1_000,
-    sent: enqueueBackgroundJob(
+  // Store only a plain deadline (never an in-flight Promise) so concurrent
+  // Cloudflare Worker requests never await each other's I/O contexts.
+  const wake = { until: now + DERIVED_WAKE_DELAY_SECONDS * 1_000 };
+  drainWakes.set(queue, wake);
+  try {
+    await enqueueBackgroundJob(
       { version: BACKGROUND_JOB_MESSAGE_VERSION, kind: "derived_drain" },
       { delaySeconds: DERIVED_WAKE_DELAY_SECONDS },
-    ).catch((error: unknown) => {
-      if (drainWakes.get(queue) === wake) drainWakes.delete(queue);
-      log.warn("Derived drain wake failed", {
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return false;
-    }),
-  };
-  drainWakes.set(queue, wake);
-  await wake.sent;
+    );
+  } catch (error: unknown) {
+    if (drainWakes.get(queue) === wake) drainWakes.delete(queue);
+    log.warn("Derived drain wake failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 /**

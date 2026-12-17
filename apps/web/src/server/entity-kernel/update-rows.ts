@@ -141,11 +141,14 @@ export async function runUpdatePlan<Row, T, Db>(plan: {
   if (!plan.rows.length) return [];
   if (plan.route !== "rows") {
     try {
-      const values = await plan.setScope((db) => plan.writeSet(db, plan.rows));
-      if (values.length !== plan.rows.length)
-        throw new Error(
-          `A set-based update returned ${values.length} results for ${plan.rows.length} records`,
-        );
+      const values = await plan.setScope(async (db) => {
+        const result = await plan.writeSet(db, plan.rows);
+        if (result.length !== plan.rows.length)
+          throw new Error(
+            `A set-based update returned ${result.length} results for ${plan.rows.length} records`,
+          );
+        return result;
+      });
       return values.map((value) => ({ ok: true, value }));
     } catch (error) {
       if (!plan.replay(error)) throw error;

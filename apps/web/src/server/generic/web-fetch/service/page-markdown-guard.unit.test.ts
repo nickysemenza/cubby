@@ -157,12 +157,16 @@ describe("bounded page-markdown fetch", () => {
     const skipped = await fetcher("https://c.example.com/kettle");
 
     // The first candidate runs on the gateway's own shared budget.
-    expect(seen[0]).toEqual({ useBrowserFallback: true });
+    expect(seen[0]).toEqual({
+      useBrowserFallback: true,
+      signal: expect.any(AbortSignal),
+    });
     // 5.3s left: direct keeps the browser's 3s minimum, the browser gets the rest.
     expect(seen[1]).toEqual({
       useBrowserFallback: true,
       directTimeoutMs: 2_300,
       browserTimeoutMs: 3_000,
+      signal: expect.any(AbortSignal),
     });
     expect(fetchMarkdown).toHaveBeenCalledTimes(2);
     expect(skipped).toMatchObject({

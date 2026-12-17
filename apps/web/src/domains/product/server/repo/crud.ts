@@ -2058,6 +2058,14 @@ export async function updateProduct<TOutput>(
         productData.brandId === undefined
           ? undefined
           : await resolveProductBrand(tx, productData.brandId);
+      // If a concurrent Vendor merge redirected the Brand between the pre-lock
+      // lookup and lock acquisition, refuse with a retryable lock-busy error
+      // rather than proceeding without holding `vendor:${resolvedBrandId}`.
+      if (resolvedBrandId && resolvedBrandId !== requestedBrandId)
+        throw createAppError(
+          "DATABASE_WRITE_BUSY",
+          "Brand changed concurrently during product update; retry the write.",
+        );
       await lockProductIdentifierParents(tx, [
         { entityId: id, entityKind: "product" },
       ]);

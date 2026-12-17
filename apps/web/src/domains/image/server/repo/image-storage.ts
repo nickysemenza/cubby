@@ -78,6 +78,7 @@ import {
 import type { Database } from "~/server/db";
 import { boundTransaction } from "~/server/db/helpers/core";
 import { createAppError } from "~/server/errors/app-error";
+import { translateDatabaseWriteFailure } from "~/server/errors/db-errors";
 import {
   ExternalFetchError,
   fetchExternalResponse,
@@ -1715,40 +1716,49 @@ const attachFilesWithPorts = async <TDatabase>(
         };
       }
     } catch (error) {
-      const cleanupFailed = (cleanupError: unknown) =>
-        attachFailure(
-          createAppError(
-            "IMAGE_ATTACH_FAILED",
-            "File attachment failed and its uploaded object could not be cleaned up",
-            { attachmentError: error, cleanupError },
-          ),
+      // If the transaction outcome is uncertain (timeout, dropped connection,
+      // serialization/lock contention), rows may already have committed: keep
+      // the uploaded objects intact and report failure without replaying.
+      if (translateDatabaseWriteFailure(error) !== null) {
+        for (const item of uploaded)
+          outcomes[item.index] = attachFailure(error);
+        uploaded.length = 0;
+      } else {
+        const cleanupFailed = (cleanupError: unknown) =>
+          attachFailure(
+            createAppError(
+              "IMAGE_ATTACH_FAILED",
+              "File attachment failed and its uploaded object could not be cleaned up",
+              { attachmentError: error, cleanupError },
+            ),
+          );
+        const removed = await mapConcurrently(
+          uploaded,
+          ATTACHMENT_IO_CONCURRENCY,
+          async (item) => {
+            try {
+              await ports.objectStorage.deleteObject(item.record.key);
+              return item;
+            } catch (cleanupError) {
+              outcomes[item.index] = cleanupFailed(cleanupError);
+              return null;
+            }
+          },
         );
-      const removed = await mapConcurrently(
-        uploaded,
-        ATTACHMENT_IO_CONCURRENCY,
-        async (item) => {
-          try {
-            await ports.objectStorage.deleteObject(item.record.key);
-            return item;
-          } catch (cleanupError) {
+        const orphans = removed.filter((item) => item !== null);
+        try {
+          await ports.repository.discardStagedUploads(
+            db,
+            orphans.map((item) => item.record.pendingImageId),
+          );
+          for (const item of orphans)
+            outcomes[item.index] = { ok: false, error, unpublished: true };
+        } catch (cleanupError) {
+          for (const item of orphans)
             outcomes[item.index] = cleanupFailed(cleanupError);
-            return null;
-          }
-        },
-      );
-      const orphans = removed.filter((item) => item !== null);
-      try {
-        await ports.repository.discardStagedUploads(
-          db,
-          orphans.map((item) => item.record.pendingImageId),
-        );
-        for (const item of orphans)
-          outcomes[item.index] = { ok: false, error, unpublished: true };
-      } catch (cleanupError) {
-        for (const item of orphans)
-          outcomes[item.index] = cleanupFailed(cleanupError);
+        }
+        uploaded.length = 0;
       }
-      uploaded.length = 0;
     }
   }
 

@@ -231,7 +231,7 @@ interface ListRequest<Filters extends object> {
   filters: Filters;
   sorts: SortParams[];
   pagination: PaginationParams;
-  /** Request an exact total. Ordinary pages use one lookahead row. */
+  /** Existing callers retain exact counts; browser rosters may select one extra row. */
   includeCount?: boolean;
   /** Internal narrow readers can omit list-level contributor summaries. */
   includeMetrics?: boolean;
@@ -2469,7 +2469,7 @@ export function listScaffold<
         // SILENT: the page awaits this same promise and surfaces its failure.
       });
       const includeCount =
-        request.includeCount === true || readIntent === "count";
+        request.includeCount !== false || readIntent === "count";
       // Sections lead the total order, so a page never splits a section the
       // summary query counts whole.
       const group =

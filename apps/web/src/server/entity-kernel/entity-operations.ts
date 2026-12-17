@@ -31,7 +31,11 @@ import {
   runAfterCommit,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
-import { isMoneyEntity, withEntityWrite } from "~/server/db/money-lock";
+import {
+  isMoneyEntity,
+  withEntityWrite,
+  withMoneyLock,
+} from "~/server/db/money-lock";
 import { runWithStagedUploads } from "~/server/entity-kernel/plugins";
 import {
   canUpdateColumns,
@@ -542,17 +546,27 @@ const boundContext = (
   },
 });
 
+/** Money writers confirmed to wrap their own update in a savepoint (`withTransaction`). */
+const OWN_ROW_SAVEPOINT_ENTITIES = new Set([
+  "purchase",
+  "financialTransaction",
+  "expense",
+  "shipment",
+]);
+
 /**
  * Savepoints inside one update-many transaction. A set attempt always owns
- * one, so a refusal rolls the whole set back before it replays. A record of a
- * money entity runs in its writer's own savepoint under the lock the outer
- * write already holds; any other record owns one here.
+ * one, so a refusal rolls the whole set back before it replays. Writers that
+ * already open their own savepoint skip a duplicate savepoint; every other
+ * record owns one here so a refusal never leaves partial writes committed.
  */
 const updateScopes = (entity: string, db: EntityKernelContext["db"]) => ({
   setScope: <R>(run: (db: EntityKernelContext["db"]) => Promise<R>) =>
     withTransactionDatabase(db, run),
   rowScope: <R>(run: (db: EntityKernelContext["db"]) => Promise<R>) =>
-    isMoneyEntity(entity) ? run(db) : withTransactionDatabase(db, run),
+    OWN_ROW_SAVEPOINT_ENTITIES.has(entity)
+      ? run(db)
+      : withTransactionDatabase(db, run),
 });
 
 /** A record a set-based update wrote, as a single update's receipt names it. */
@@ -1067,7 +1081,13 @@ const buildEntityOperations = <
             });
           return { updatedReferences, skipped, detachedImageKeys };
         };
-        updated = await withEntityWrite(context.db, binding.entity, runBulk);
+        // Row-by-row bulk updates on Product acquire per-product money scopes
+        // inside savepoints; hold exclusive cubby:money up front so rows join
+        // it cleanly instead of acquiring scopes in arbitrary order.
+        updated =
+          binding.entity === "product" && route === "rows"
+            ? await withMoneyLock(context.db, runBulk)
+            : await withEntityWrite(context.db, binding.entity, runBulk);
       } catch (error) {
         const pg = findPgError(error);
         const message = `Bulk ${binding.entity} update failed${offending ? ` at row ${offending}` : ""}; ${input.ids.length} selected rows. ${pg ? `SQLSTATE ${pg.code}: ${pg.message ?? ""} ${pg.detail ?? ""}. ` : ""}${getErrorMessage(error)}`;
@@ -1241,9 +1261,13 @@ const buildEntityOperations = <
                   throw new Error("The record emoji stays with update");
                 return writeOne(rowContext, prepared);
               },
-              replay: (error) => !isUnsettledWriteFailure(error),
-              // A money writer owns its savepoint, so only its refusal is
-              // isolated here; anything else replays each update on its own.
+              // Product row writers take per-product shared money scopes inside
+              // savepoints; if a product set write refuses, return null from
+              // updateMany so each item replays in its own transaction.
+              replay: (error) =>
+                !isUnsettledWriteFailure(error) && binding.entity !== "product",
+              // Every row owns its savepoint; money refusals isolate here while
+              // unexpected money failures fall back to per-item transactions.
               isolate: (error) =>
                 money
                   ? policyRefusalOf(error) !== null

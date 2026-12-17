@@ -1,5 +1,6 @@
 import type { ProductFetchPageMarkdownOut } from "@cubby/schemas/product";
 
+import { getExecutionCtx } from "~/server/cf-env";
 import {
   ExternalFetchError,
   sanitizeExternalUrl,
@@ -34,6 +35,7 @@ type PageMarkdownOptions = {
   directTimeoutMs?: number;
   browserTimeoutMs?: number;
   maxChars?: number;
+  signal?: AbortSignal;
 };
 
 type PageMarkdownFetch<Options> = (
@@ -51,6 +53,7 @@ export const createPageMarkdownCache = (now?: () => number) =>
     maxEntries: PAGE_MARKDOWN_CACHE_ENTRIES,
     cacheable: cacheablePage,
     now,
+    flightScope: getExecutionCtx,
   });
 
 const sharedPageMarkdownCache = createPageMarkdownCache();
@@ -129,10 +132,13 @@ export function boundedPageMarkdownFetch<Options extends PageMarkdownOptions>(
     try {
       return await cache.run(
         key,
-        async () =>
+        async (flightSignal) =>
           left < MIN_ATTEMPT_MS
             ? timedOut(pageUrl, wallMs)
-            : fetchMarkdown(url, budgeted(options, left)),
+            : fetchMarkdown(url, {
+                ...budgeted(options, left),
+                signal: flightSignal,
+              }),
         { signal: controller.signal, cache: isUntokenizedUrl(pageUrl) },
       );
     } catch (error) {

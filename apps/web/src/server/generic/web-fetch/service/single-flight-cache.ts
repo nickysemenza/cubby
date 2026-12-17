@@ -36,9 +36,28 @@ export function createSingleFlightCache<T>(options: {
   maxEntries: number;
   cacheable: (value: T) => boolean;
   now?: () => number;
+  /**
+   * Optional per-request scope token (e.g. Cloudflare Worker execution context).
+   * When present, in-flight promises are deduplicated only within the same
+   * scope so one cancelled request never strands another request's wait or
+   * shares I/O objects across request contexts; plain cached values remain
+   * shared across scopes in the isolate.
+   */
+  flightScope?: () => object | undefined;
 }): SingleFlightCache<T> {
   const now = options.now ?? Date.now;
-  const flights = new Map<string, Flight<T>>();
+  const fallbackFlights = new Map<string, Flight<T>>();
+  const scopedFlights = new WeakMap<object, Map<string, Flight<T>>>();
+  const flightsForCurrentScope = (): Map<string, Flight<T>> => {
+    const scope = options.flightScope?.();
+    if (!scope) return fallbackFlights;
+    let map = scopedFlights.get(scope);
+    if (!map) {
+      map = new Map<string, Flight<T>>();
+      scopedFlights.set(scope, map);
+    }
+    return map;
+  };
   // Map order is insertion order: re-inserting on a hit keeps it an LRU.
   const entries = new Map<string, { value: T; expiresAt: number }>();
 
@@ -61,6 +80,7 @@ export function createSingleFlightCache<T>(options: {
   };
 
   const start = (
+    flights: Map<string, Flight<T>>,
     key: string,
     load: (signal: AbortSignal) => Promise<T>,
     cache: boolean,
@@ -96,7 +116,8 @@ export function createSingleFlightCache<T>(options: {
       const hit = cache ? cached(key) : null;
       if (hit) return Promise.resolve(hit.value);
       if (signal?.aborted) return Promise.reject(abortReason(signal));
-      const flight = flights.get(key) ?? start(key, load, cache);
+      const flights = flightsForCurrentScope();
+      const flight = flights.get(key) ?? start(flights, key, load, cache);
       flight.waiters += 1;
       if (!signal)
         return flight.promise.finally(() => {
@@ -132,7 +153,7 @@ export function createSingleFlightCache<T>(options: {
     },
     clear() {
       entries.clear();
-      flights.clear();
+      fallbackFlights.clear();
     },
   };
 }
