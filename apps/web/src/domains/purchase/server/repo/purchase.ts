@@ -193,7 +193,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { lockAndValidateForDelete } from "~/server/db/helpers/query";
 import { outer, related } from "~/server/db/helpers/related";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
-import { acquireMoneyLock } from "~/server/db/money-lock";
+import { acquireMoneyLock, acquireMoneyScope } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   entityAttachment,
@@ -1101,6 +1101,20 @@ const reviewedPurchaseCategoryOrigin = (
 ): "manual" | "source" | undefined =>
   value === undefined ? undefined : (sourceOrigin ?? "manual");
 
+/**
+ * The money scopes a Purchase update holds, or `undefined` when it needs
+ * exclusive `cubby:money`. A Vendor or printed order ID edit re-links order
+ * Emails across Purchases, so it restructures the graph; every other edit
+ * touches only this Purchase.
+ */
+const purchaseUpdateMoneyScopes = (
+  id: PurchaseId,
+  data: Pick<PurchaseUpdateData, "vendorId" | "orderId">,
+): string[] | undefined =>
+  data.vendorId === undefined && data.orderId === undefined
+    ? [`purchase:${id}`]
+    : undefined;
+
 export const updatePurchase = defineMutationWriter({
   entity: "purchase",
   read: async (
@@ -1125,9 +1139,11 @@ export const updatePurchase = defineMutationWriter({
   ) => {
     const id = await resolveOrThrow(db, "purchase", shortcode);
     let detachedImageKeys: string[] = [];
+    const scopes = purchaseUpdateMoneyScopes(id, data);
 
     await withTransaction(db, async (tx) => {
-      await acquireMoneyLock(tx);
+      if (scopes) await acquireMoneyScope(tx, scopes);
+      else await acquireMoneyLock(tx);
       const [before] = await tx
         .select()
         .from(purchase)
@@ -1238,6 +1254,7 @@ export const updatePurchase = defineMutationWriter({
         }),
         eq(purchase.id, id),
         actor,
+        { scopes },
       );
       if (!after)
         throw createAppError(

@@ -841,6 +841,30 @@ export const relatedExistsSql = (
   return sql`EXISTS (SELECT 1 FROM ${from} WHERE ${root}."id" = ${outerId} AND ${condition})`;
 };
 
+/**
+ * A resolved Vendor selection can test Purchase.vendorId directly. Preserve
+ * the earlier path joins (including their live-row predicates) for Expense
+ * and any other list that reaches Vendor through this edge.
+ */
+export const relatedVendorReferenceSql = (
+  entity: Entity,
+  field: ViaField,
+  outerId: AnyColumn,
+  match: (column: SQL) => SQL,
+): SQL | undefined => {
+  const last = field.steps.at(-1);
+  if (last?.edge !== "Purchase.vendorId" || last.direction !== "outgoing")
+    return undefined;
+  const path = compileTraversal(entity, field.steps.slice(0, -1), "lf", {
+    to: "purchase",
+  });
+  if (path.hops.length === 0)
+    return match(sql`${sql.identifier(path.rootTable)}."vendorId"`);
+  return sql`EXISTS (SELECT 1 FROM ${sql.identifier(path.rootTable)} ${sql.raw(path.rootAlias)}
+    ${path.joins} WHERE ${sql.raw(path.rootAlias)}."id" = ${outerId}
+    AND ${match(sql`${sql.raw(path.leafAlias)}."vendorId"`)})`;
+};
+
 type RowsField = Extract<DerivedField, { shape: "rows" }>;
 
 /**
@@ -922,16 +946,23 @@ export const rowSetSql = (
     const relation = () => {
       return repositoryRowSetSql(entity, key, rows, context);
     };
-    // Uncorrelated, so the relation is computed once for the whole list.
+    // Keep the owner reduction independent of the outer row so PostgreSQL
+    // can join against it once for the list.
     return {
       select: (projection) =>
         sql`SELECT ${projection} FROM (${relation()}) row_set WHERE row_set."owner" = ${outer}."id"`,
       matches: (condition) =>
-        sql`${outer}."id" IN (SELECT row_set."owner" FROM (${relation()}) row_set WHERE ${condition ?? sql`true`})`,
+        sql`EXISTS (SELECT 1 FROM (${relation()}) row_set
+          WHERE row_set."owner" = ${outer}."id" AND (${condition ?? sql`true`}))`,
       // One pass: drop exactly the owners with rows of which none matches.
       matchesOrEmpty: (condition) =>
-        sql`${outer}."id" NOT IN (SELECT row_set."owner" FROM (${relation()}) row_set
-          GROUP BY row_set."owner" HAVING NOT bool_or(COALESCE(${condition ?? sql`true`}, false)))`,
+        sql`NOT EXISTS (
+          SELECT 1 FROM (
+            SELECT row_set."owner" FROM (${relation()}) row_set
+            GROUP BY row_set."owner"
+            HAVING NOT bool_or(COALESCE(${condition ?? sql`true`}, false))
+          ) nonmatching WHERE nonmatching."owner" = ${outer}."id"
+        )`,
       column: (field) =>
         sql`row_set.${sql.identifier(
           field.terminal.kind === "column"

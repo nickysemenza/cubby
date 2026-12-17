@@ -1,5 +1,6 @@
 import pg from "pg";
 
+import { getBackgroundQueue } from "~/server/cf-env";
 import { databaseStatementForTrace } from "~/server/db/db-query-telemetry";
 import { derivedCaptureTables } from "~/server/db/derived-capture";
 import { interactiveStatementTimeoutMs } from "~/server/db/interactive-read-budget";
@@ -638,6 +639,46 @@ const writesCapturedTable = (statement: string) => {
   return false;
 };
 
+const DERIVED_WAKE_DELAY_SECONDS = 2;
+const drainWakes = new WeakMap<
+  NonNullable<ReturnType<typeof getBackgroundQueue>>,
+  { until: number }
+>();
+
+/**
+ * Clear any pending wake-coalescing window for the active queue once a drain
+ * begins, so commits that arrive after a drain starts always schedule a fresh
+ * follow-up wake.
+ */
+export function clearDerivedDrainWake(): void {
+  const queue = getBackgroundQueue();
+  if (queue) drainWakes.delete(queue);
+}
+
+async function enqueueDerivedDrainWake() {
+  const queue = getBackgroundQueue();
+  if (!queue) return;
+  const now = Date.now();
+  const pending = drainWakes.get(queue);
+  if (pending && now < pending.until) return;
+
+  // Store only a plain deadline (never an in-flight Promise) so concurrent
+  // Cloudflare Worker requests never await each other's I/O contexts.
+  const wake = { until: now + DERIVED_WAKE_DELAY_SECONDS * 1_000 };
+  drainWakes.set(queue, wake);
+  try {
+    await enqueueBackgroundJob(
+      { version: BACKGROUND_JOB_MESSAGE_VERSION, kind: "derived_drain" },
+      { delaySeconds: DERIVED_WAKE_DELAY_SECONDS },
+    );
+  } catch (error: unknown) {
+    if (drainWakes.get(queue) === wake) drainWakes.delete(queue);
+    log.warn("Derived drain wake failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 /**
  * Wake the derived drain once a connection commits a write the capture
  * trigger recorded: the trigger's notice marks the client, and a write naming
@@ -685,14 +726,7 @@ const wakeDerivedDrainAfterCommit = (
       if (status() === "I") state.suppressed = false;
       if (state.owed && status() === "I") {
         state.owed = false;
-        await enqueueBackgroundJob({
-          version: BACKGROUND_JOB_MESSAGE_VERSION,
-          kind: "derived_drain",
-        }).catch((error: unknown) =>
-          log.warn("Derived drain wake failed", {
-            error: error instanceof Error ? error.message : String(error),
-          }),
-        );
+        await enqueueDerivedDrainWake();
       }
       return result;
     });

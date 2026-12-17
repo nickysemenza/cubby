@@ -51,7 +51,7 @@ const subtreeRollupRowSchema = z.object({
   totalItemCount: z.coerce.number().int().nonnegative(),
 });
 
-const subtreeNodeRowSchema = subtreeRollupRowSchema.extend({
+export const subtreeNodeRowSchema = subtreeRollupRowSchema.extend({
   id: locationIdSchema,
   parentId: locationIdSchema.nullable(),
   shortcode: z.string(),
@@ -166,14 +166,28 @@ export const loadLocationSubtreeRollups = async (
 export const loadLocationSubtreeWithRollups = async (
   db: Database | DrizzleTransaction,
   rootId?: LocationId,
-): Promise<LocationSubtreeNode[]> => {
+): Promise<LocationSubtreeNode[]> =>
+  z
+    .array(subtreeNodeRowSchema)
+    .parse(await loadLocationSubtreeRows(db, rootId));
+
+/**
+ * {@link loadLocationSubtreeWithRollups}'s rows, unparsed, with `columns`
+ * (expressions over the visited node's own row, aliased `loc`) selected in the
+ * same pass, so a caller that also wants node columns needs no second
+ * round trip keyed by the ids this pass found.
+ */
+export const loadLocationSubtreeRows = async (
+  db: Database | DrizzleTransaction,
+  rootId?: LocationId,
+  columns?: SQL,
+): Promise<unknown[]> => {
   const baseCondition = rootId
     ? sql`l."id" = ${rootId}`
     : sql`l."parentId" IS NULL`;
 
-  return z.array(subtreeNodeRowSchema).parse(
-    await unwrapDb(db).execute(
-      sql`
+  return unwrapDb(db).execute(
+    sql`
         WITH RECURSIVE
           ${liveLocationSubtreeCte(baseCondition)},
           ${directStockCte()},
@@ -201,12 +215,13 @@ export const loadLocationSubtreeWithRollups = async (
           COALESCE(nr."descendantCount", 0)::int AS "descendantCount",
           COALESCE(ds."directItemCount", 0)::int AS "directItemCount",
           COALESCE(nr."totalItemCount", 0)::int AS "totalItemCount"
+          ${columns ? sql`, ${columns}` : sql``}
         FROM location_subtree s
+        ${columns ? sql`INNER JOIN ${location} loc ON loc."id" = s."nodeId"` : sql``}
         LEFT JOIN direct_stock ds ON ds."locationId" = s."nodeId"
         LEFT JOIN node_rollups nr ON nr."locationId" = s."nodeId"
         ORDER BY s.depth, s."name"
       `,
-      "objects",
-    ),
+    "objects",
   );
 };

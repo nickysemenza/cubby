@@ -4,7 +4,6 @@ import {
   parseShortcodeFor,
   productId as productIdSchema,
   vendorId as vendorIdSchema,
-  type ProductId,
   type VendorId,
   type VendorShortcode,
 } from "@cubby/schemas/identifiers";
@@ -22,12 +21,7 @@ import { convergeOpenPhotoProposalsForProducts } from "~/domains/photo-import/se
 import { convergePhotoPurchaseDuplicatesPage } from "~/domains/product/server/operations/converge-duplicates";
 import { updateProduct } from "~/domains/product/server/repo/crud";
 import {
-  compareNormalizedSize,
-  extractOrderLineStructuredIdentity,
-  normalizeExactColor,
-  normalizeProvenModel,
-  normalizeSizeValue,
-  type OrderLineStructuredIdentity,
+  extractOrderLineStructuredFields,
   type SellerVendorRef,
 } from "~/domains/product/server/repo/proven-identity";
 import { reconsiderAllUnboundOrderLines } from "~/domains/purchase-import/server/repo/retained-product-reconsideration";
@@ -43,147 +37,29 @@ import { AppError } from "~/server/errors/app-error";
 import { isUniqueViolation } from "~/server/errors/db-errors";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-/** Product fields the backfill may fill from retained order lines. */
-const BACKFILL_FIELDS = ["brandId", "model", "color", "size"] as const;
-const BACKFILL_HELD_FIELDS = [...BACKFILL_FIELDS, "sizeSystem"] as const;
-type BackfillField = (typeof BACKFILL_FIELDS)[number];
+import {
+  agreedStructuredIdentity,
+  applyBackfillPage,
+  BACKFILL_HELD_FIELDS,
+  backfillCandidates,
+  backfillProductRow,
+  explicitBrandIsSeller,
+  lineBrandId,
+  loadBackfillGuards,
+  planStructuredBackfill,
+  resolveExplicitBrands,
+  selectPageBackfills,
+  SetBackfillUnsupported,
+  type AgreedStructuredIdentity,
+  type BackfillProductRow,
+  type PageSelection,
+} from "./structured-backfill";
 
-export type AgreedStructuredIdentity = {
-  brandId: VendorId | null;
-  model: string | null;
-  color: string | null;
-  size: string | null;
-  sizeSystem: string | null;
-};
-
-/**
- * The structured identity every linked order line agrees on. A field is kept
- * only when the lines that state it name one value (compared by canonical
- * key); lines silent on a field never veto it, two different values do.
- */
-export function agreedStructuredIdentity(
-  identities: readonly Pick<
-    OrderLineStructuredIdentity,
-    "brandId" | "model" | "color" | "size" | "sizeSystem"
-  >[],
-): AgreedStructuredIdentity {
-  const agree = <T>(
-    values: readonly (T | null | undefined)[],
-    key: (value: T) => string | null,
-  ): T | null => {
-    let chosen: T | null = null;
-    let chosenKey: string | null = null;
-    for (const value of values) {
-      if (value === null || value === undefined) continue;
-      const valueKey = key(value);
-      if (valueKey === null) continue;
-      if (chosenKey === null) {
-        chosen = value;
-        chosenKey = valueKey;
-      } else if (chosenKey !== valueKey) return null;
-    }
-    return chosen;
-  };
-  let chosenSize: { size: string; system: string | null } | null = null;
-  for (const identity of identities) {
-    const rawSize = identity.size?.trim();
-    if (!rawSize) continue;
-    if (!normalizeSizeValue(rawSize, identity.sizeSystem).size) continue;
-    const rawSystem = identity.sizeSystem?.trim() || null;
-    if (!chosenSize) {
-      chosenSize = { size: rawSize, system: rawSystem };
-      continue;
-    }
-    if (
-      compareNormalizedSize(
-        { size: chosenSize.size, sizeSystem: chosenSize.system },
-        { size: rawSize, sizeSystem: rawSystem },
-      ) !== "same"
-    ) {
-      chosenSize = null;
-      break;
-    }
-    if (!chosenSize.system && rawSystem)
-      chosenSize = { size: rawSize, system: rawSystem };
-  }
-  return {
-    brandId: agree(
-      identities.map((identity) => identity.brandId),
-      (value) => value,
-    ),
-    model: agree(
-      identities.map((identity) => identity.model?.trim()),
-      normalizeProvenModel,
-    ),
-    color: agree(
-      identities.map((identity) => identity.color?.trim()),
-      normalizeExactColor,
-    ),
-    size: chosenSize?.size ?? null,
-    sizeSystem: chosenSize?.system ?? null,
-  };
-}
-
-export type BackfillPlan = {
-  patch: Partial<{
-    brandId: VendorId;
-    model: string;
-    color: string;
-    size: string;
-    sizeSystem: string;
-  }>;
-  /** Fields a person holds (cleared or chose), never refilled. */
-  held: BackfillField[];
-};
-
-/**
- * Fill only the Product's empty fields, skipping any a person holds. The size
- * system rides with a filled size when the Product has none.
- */
-export function planStructuredBackfill(
-  current: {
-    brandId: string | null;
-    model: string | null;
-    color: string | null;
-    size: string | null;
-    sizeSystem: string | null;
-  },
-  agreed: AgreedStructuredIdentity,
-  heldFields: ReadonlySet<string>,
-): BackfillPlan {
-  const plan: BackfillPlan = { patch: {}, held: [] };
-  const fillable = (field: BackfillField) => {
-    if (current[field] !== null || agreed[field] === null) return false;
-    if (!heldFields.has(field)) return true;
-    plan.held.push(field);
-    return false;
-  };
-  if (fillable("brandId") && agreed.brandId)
-    plan.patch.brandId = agreed.brandId;
-  if (fillable("model") && agreed.model) plan.patch.model = agreed.model;
-  if (fillable("color") && agreed.color) plan.patch.color = agreed.color;
-  if (fillable("size") && agreed.size) {
-    plan.patch.size = agreed.size;
-    if (
-      current.sizeSystem === null &&
-      agreed.sizeSystem &&
-      !heldFields.has("sizeSystem")
-    )
-      plan.patch.sizeSystem = agreed.sizeSystem;
-  }
-  return plan;
-}
-
-const productRow = z.object({
-  id: productIdSchema,
-  shortcode: z.string(),
-  name: z.string(),
-  brandId: z.string().nullable(),
-  model: z.string().nullable(),
-  color: z.string().nullable(),
-  size: z.string().nullable(),
-  sizeSystem: z.string().nullable(),
-});
+export {
+  agreedStructuredIdentity,
+  planStructuredBackfill,
+  type AgreedStructuredIdentity,
+} from "./structured-backfill";
 
 const linkedLine = z.object({
   productId: productIdSchema,
@@ -211,7 +87,7 @@ const backfillCandidatesSql = sql`
   WHERE ${notDeleted("p")}
     AND (p."brandId" IS NULL OR p.model IS NULL OR p.color IS NULL OR p.size IS NULL)`;
 
-async function loadLinkedLines(db: Database, ids: readonly ProductId[]) {
+async function loadLinkedLines(db: Database, ids: readonly string[]) {
   const { rows } = await repositoryQueries(db).execute<
     Record<string, unknown>
   >(sql`
@@ -254,10 +130,77 @@ async function loadSellers(
   );
 }
 
+/**
+ * The structured identity each Product's accepted order lines agree on, for
+ * one page in a fixed number of statements: linked lines, their sellers, and
+ * one lookup for every explicit brand that is not the seller's own name.
+ */
+async function loadAgreedIdentities(
+  db: Database,
+  rows: readonly BackfillProductRow[],
+): Promise<Map<string, AgreedStructuredIdentity>> {
+  const lines = await loadLinkedLines(
+    db,
+    rows.map((row) => row.id),
+  );
+  const sellers = await loadSellers(db, [
+    ...new Set(lines.map((line) => line.vendorId)),
+  ]);
+  const parsed = lines.flatMap((line) => {
+    const retained = extractedPurchaseLine.safeParse(line.retainedLine);
+    if (!retained.success) return [];
+    const seller = sellers.get(line.vendorId) ?? null;
+    return [
+      {
+        productId: line.productId,
+        line: retained.data,
+        seller,
+        fields: extractOrderLineStructuredFields(retained.data, seller),
+      },
+    ];
+  });
+  const explicitBrands = await resolveExplicitBrands(
+    db,
+    parsed.flatMap(({ fields, seller }) =>
+      fields.explicitBrand &&
+      !explicitBrandIsSeller(fields.explicitBrand, seller)
+        ? [fields.explicitBrand]
+        : [],
+    ),
+  );
+  const identities = new Map<string, AgreedStructuredIdentity[]>();
+  for (const { productId, line, seller, fields } of parsed) {
+    const brandId = lineBrandId(
+      fields,
+      seller,
+      (name) => explicitBrands.get(name) ?? null,
+    );
+    const writable = orderLineProductFields(line, { brandId });
+    identities.set(productId, [
+      ...(identities.get(productId) ?? []),
+      {
+        brandId: writable.brandId
+          ? parseEntityId("vendor", writable.brandId)
+          : null,
+        model: writable.model ?? null,
+        color: writable.color ?? null,
+        size: writable.size ?? null,
+        sizeSystem: writable.sizeSystem ?? null,
+      },
+    ]);
+  }
+  return new Map(
+    [...identities].map(([productId, stated]) => [
+      productId,
+      agreedStructuredIdentity(stated),
+    ]),
+  );
+}
+
 async function loadFreshProduct(
   db: Database,
-  id: ProductId,
-): Promise<z.infer<typeof productRow> | null> {
+  id: string,
+): Promise<BackfillProductRow | null> {
   const { rows } = await repositoryQueries(db).execute<
     Record<string, unknown>
   >(sql`
@@ -265,14 +208,14 @@ async function loadFreshProduct(
     FROM "Product" p
     WHERE p.id = ${id}::uuid AND ${notDeleted("p")}
     LIMIT 1`);
-  const [row] = z.array(productRow).parse(rows);
+  const [row] = z.array(backfillProductRow).parse(rows);
   return row ?? null;
 }
 
 /** Another live Product already has this name and Brand (`Product_name_brandId_key`). */
 async function brandPeerExists(
   db: Database,
-  row: z.infer<typeof productRow>,
+  row: BackfillProductRow,
   brandId: string,
 ): Promise<boolean> {
   const { rows } = await repositoryQueries(db).execute<
@@ -298,7 +241,144 @@ const isBrandNameCollision = (error: unknown) =>
   (error instanceof AppError && error.reason === "PRODUCT_ALREADY_EXISTS") ||
   isUniqueViolation(error, "Product_name_brandId_key");
 
-const BACKFILL_PAGE_SIZE = 200;
+/** A page the set write refuses is replayed one Product at a time. */
+const needsPerProductReplay = (error: unknown) =>
+  error instanceof SetBackfillUnsupported ||
+  isBrandNameCollision(error) ||
+  isUniqueViolation(error);
+
+type PageOutcome = Omit<PageSelection, "planned"> & { updated: number };
+
+/**
+ * The per-Product path: each Product re-reads its live columns and held
+ * fields and writes through `updateProduct`. Kept as the fallback for a page
+ * the set write cannot take, so one conflicting row never blocks the rest.
+ */
+async function backfillRowsIndividually(
+  db: Database,
+  actor: ActorContext,
+  rows: readonly BackfillProductRow[],
+  agreedById: ReadonlyMap<string, AgreedStructuredIdentity>,
+  limit: number,
+): Promise<PageOutcome> {
+  const outcome: PageOutcome = {
+    scanned: 0,
+    updated: 0,
+    skippedCollisions: 0,
+    skippedMemberCleared: 0,
+    last: null,
+    reachedLimit: false,
+  };
+  const vendorCodes = new Map<VendorId, VendorShortcode | null>();
+  const resolveVendorCode = async (id: VendorId) => {
+    if (!vendorCodes.has(id))
+      vendorCodes.set(id, await vendorShortcode(db, id));
+    return vendorCodes.get(id) ?? null;
+  };
+  for (const row of rows) {
+    if (outcome.updated >= limit) break;
+    outcome.scanned += 1;
+    outcome.last = row;
+    const agreed = agreedById.get(row.id);
+    if (!agreed) continue;
+    const preliminary = planStructuredBackfill(row, agreed, new Set());
+    if (Object.keys(preliminary.patch).length === 0) continue;
+    const current = await loadFreshProduct(db, row.id);
+    if (!current) continue;
+    const heldFields = new Set(
+      (
+        await assignmentsInForce(
+          db,
+          "product",
+          current.id,
+          BACKFILL_HELD_FIELDS,
+        )
+      ).keys(),
+    );
+    const plan = planStructuredBackfill(current, agreed, heldFields);
+    outcome.skippedMemberCleared += plan.held.length;
+    const { patch } = plan;
+    if (patch.brandId && (await brandPeerExists(db, current, patch.brandId))) {
+      delete patch.brandId;
+      outcome.skippedCollisions += 1;
+    }
+    if (Object.keys(patch).length === 0) continue;
+    const { brandId, ...fields } = patch;
+    const brand = brandId ? await resolveVendorCode(brandId) : null;
+    if (brandId && !brand) continue;
+    try {
+      await updateProduct(
+        db,
+        parseEntityId("product", current.id),
+        { ...fields, ...(brand && { brandId: brand }) },
+        actor,
+        (_tx, updated) => Promise.resolve(updated),
+        { deferConvergence: true },
+      );
+    } catch (error) {
+      if (!isBrandNameCollision(error)) throw error;
+      outcome.skippedCollisions += 1;
+      continue;
+    }
+    outcome.updated += 1;
+  }
+  outcome.reachedLimit = outcome.updated >= limit;
+  return outcome;
+}
+
+/** Products per page: one page is a fixed number of statements. */
+const BACKFILL_PAGE_SIZE = 100;
+
+/**
+ * Write one page: every planned Product in one set-based transaction, or,
+ * when the set write refuses the page, each Product through the per-Product
+ * path. `apply` is the set writer (injectable for the fallback test).
+ */
+export async function writeBackfillPage(
+  db: Database,
+  actor: ActorContext,
+  rows: readonly BackfillProductRow[],
+  agreed: ReadonlyMap<string, AgreedStructuredIdentity>,
+  limit: number,
+  apply: typeof applyBackfillPage = applyBackfillPage,
+): Promise<PageOutcome> {
+  try {
+    const {
+      planned: _planned,
+      written,
+      ...selection
+    } = await apply(db, actor, rows, agreed, limit);
+    return { ...selection, updated: written.length };
+  } catch (error) {
+    if (!needsPerProductReplay(error)) throw error;
+    return backfillRowsIndividually(db, actor, rows, agreed, limit);
+  }
+}
+
+/** One backfill page: plan against batch-loaded guards, then write (or count). */
+async function backfillPage(
+  db: Database,
+  actor: ActorContext,
+  rows: readonly BackfillProductRow[],
+  dryRun: boolean,
+  limit: number,
+): Promise<PageOutcome> {
+  const agreed = await loadAgreedIdentities(db, rows);
+  if (!dryRun) return writeBackfillPage(db, actor, rows, agreed, limit);
+  const guards = await loadBackfillGuards(
+    db,
+    backfillCandidates(rows, agreed),
+    agreed,
+    { lock: false },
+  );
+  const { planned, ...selection } = selectPageBackfills(
+    rows,
+    agreed,
+    guards,
+    limit,
+  );
+  return { ...selection, updated: planned.length };
+}
 
 async function backfillStructuredIdentity(
   db: Database,
@@ -307,13 +387,6 @@ async function backfillStructuredIdentity(
 ): Promise<ConvergeProductIdentityOut["backfillStructuredIdentity"]> {
   const queries = repositoryQueries(db);
   const maxScan = Math.max(input.batchSize * 10, 1000);
-  const vendorCodes = new Map<VendorId, VendorShortcode | null>();
-  const resolveVendorCode = async (id: VendorId) => {
-    if (vendorCodes.has(id)) return vendorCodes.get(id) ?? null;
-    const code = await vendorShortcode(db, id);
-    vendorCodes.set(id, code);
-    return code;
-  };
   let cursorId: string | null = input.afterProductId
     ? await resolveOrThrow(db, "product", input.afterProductId)
     : null;
@@ -332,7 +405,7 @@ async function backfillStructuredIdentity(
   while (counts.scanned < maxScan && counts.updated < input.batchSize) {
     const pageLimit = Math.min(BACKFILL_PAGE_SIZE, maxScan - counts.scanned);
     const rows = z
-      .array(productRow)
+      .array(backfillProductRow)
       .parse(
         (
           await queries.execute<Record<string, unknown>>(
@@ -344,96 +417,26 @@ async function backfillStructuredIdentity(
       );
     if (rows.length === 0) break;
 
-    const ids = rows.map((row) => row.id);
-    const lines = await loadLinkedLines(db, ids);
-    const sellers = await loadSellers(db, [
-      ...new Set(lines.map((line) => line.vendorId)),
-    ]);
-    const identities = new Map<string, AgreedStructuredIdentity[]>();
-    for (const line of lines) {
-      const parsed = extractedPurchaseLine.safeParse(line.retainedLine);
-      if (!parsed.success) continue;
-      const identity = await extractOrderLineStructuredIdentity(
-        db,
-        parsed.data,
-        sellers.get(line.vendorId) ?? null,
-      );
-      const writable = orderLineProductFields(parsed.data, identity);
-      identities.set(line.productId, [
-        ...(identities.get(line.productId) ?? []),
-        {
-          brandId: writable.brandId
-            ? parseEntityId("vendor", writable.brandId)
-            : null,
-          model: writable.model ?? null,
-          color: writable.color ?? null,
-          size: writable.size ?? null,
-          sizeSystem: writable.sizeSystem ?? null,
-        },
-      ]);
+    const page = await backfillPage(
+      db,
+      actor,
+      rows,
+      input.dryRun,
+      input.batchSize - counts.updated,
+    );
+    counts.scanned += page.scanned;
+    counts.updated += page.updated;
+    counts.skippedCollisions += page.skippedCollisions;
+    counts.skippedMemberCleared += page.skippedMemberCleared;
+    if (page.last) {
+      cursorId = page.last.id;
+      lastShortcode = page.last.shortcode;
     }
 
-    for (const row of rows) {
-      counts.scanned += 1;
-      cursorId = row.id;
-      lastShortcode = row.shortcode;
-
-      const agreed = agreedStructuredIdentity(identities.get(row.id) ?? []);
-      const preliminary = planStructuredBackfill(row, agreed, new Set());
-      if (Object.keys(preliminary.patch).length === 0) continue;
-
-      // Re-check canonical assignmentsInForce (and live columns right before
-      // writing) so a concurrent member edit or clear is never overwritten.
-      const current = input.dryRun ? row : await loadFreshProduct(db, row.id);
-      if (!current) continue;
-      const heldFields = new Set(
-        (
-          await assignmentsInForce(
-            db,
-            "product",
-            current.id,
-            BACKFILL_HELD_FIELDS,
-          )
-        ).keys(),
-      );
-      const plan = planStructuredBackfill(current, agreed, heldFields);
-      counts.skippedMemberCleared += plan.held.length;
-      const { patch } = plan;
-      if (
-        patch.brandId &&
-        (await brandPeerExists(db, current, patch.brandId))
-      ) {
-        delete patch.brandId;
-        counts.skippedCollisions += 1;
-      }
-      if (Object.keys(patch).length === 0) continue;
-      if (!input.dryRun) {
-        const { brandId, ...fields } = patch;
-        const brand = brandId ? await resolveVendorCode(brandId) : null;
-        if (brandId && !brand) continue;
-        try {
-          await updateProduct(
-            db,
-            current.id,
-            { ...fields, ...(brand && { brandId: brand }) },
-            actor,
-            (_tx, updated) => Promise.resolve(updated),
-            { deferConvergence: true },
-          );
-        } catch (error) {
-          if (!isBrandNameCollision(error)) throw error;
-          counts.skippedCollisions += 1;
-          continue;
-        }
-      }
-      counts.updated += 1;
-      if (counts.updated >= input.batchSize) {
-        stoppedEarly = true;
-        break;
-      }
+    if (page.reachedLimit) {
+      stoppedEarly = true;
+      break;
     }
-
-    if (stoppedEarly) break;
     if (rows.length < pageLimit) break;
     if (counts.scanned >= maxScan) {
       stoppedEarly = true;

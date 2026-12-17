@@ -2,14 +2,23 @@ import { DrizzleQueryError } from "drizzle-orm";
 import { DatabaseError } from "pg";
 import { describe, expect, it } from "vite-plus/test";
 
+import { WorkRetryableError } from "~/server/errors/work-errors";
+import { isTransientWorkFailure } from "~/server/errors/work-failure";
+
 import {
+  canRetryGateRefusal,
+  databaseFailureClass,
+  databaseWriteFailure,
   isIntegrityViolation,
+  isLockContention,
   isTransactionTimeout,
   isTransientConnectionError,
   isUniqueViolation,
   runWithConflictRecovery,
   translateDatabaseError,
   translateDatabaseWriteFailure,
+  withDatabaseWriteOutcome,
+  observeDatabaseWriteStatement,
 } from "./db-errors";
 
 // Shape of the error drizzle surfaces: the raw pg error (code 23505 +
@@ -273,5 +282,42 @@ describe("COMMIT-time order identity violation", () => {
     expect(isTransientConnectionError(error)).toBe(false);
     expect(translateDatabaseWriteFailure(error)).toBeNull();
     expect(isIntegrityViolation(failedQuery(new Error("boom")))).toBe(false);
+  });
+});
+
+describe("lock contention", () => {
+  const pgFailure = (code: string, message: string) =>
+    failedQuery(Object.assign(new Error(message), { code }));
+  const lockTimeout = pgFailure(
+    "55P03",
+    "canceling statement due to lock timeout",
+  );
+  const deadlock = pgFailure("40P01", "deadlock detected");
+
+  it("treats a broken lock cycle like a lock wait that expired", () => {
+    for (const error of [lockTimeout, deadlock]) {
+      expect(isLockContention(error)).toBe(true);
+      expect(isTransientWorkFailure(error)).toBe(true);
+      expect(translateDatabaseWriteFailure(error)).toMatchObject({
+        reason: "DATABASE_WRITE_OUTCOME_UNCERTAIN",
+      });
+    }
+    expect(databaseWriteFailure(deadlock)).toMatchObject({
+      failureClass: "40P01",
+    });
+    expect(databaseFailureClass(deadlock)).toBe("deadlock");
+    expect(databaseFailureClass(lockTimeout)).toBe("lock_timeout");
+    expect(isLockContention(pgFailure("23505", "duplicate key"))).toBe(false);
+    expect(isTransientWorkFailure(new WorkRetryableError("busy"))).toBe(true);
+  });
+
+  it("lets a read-only operation retry a deadlock as busy", async () => {
+    await withDatabaseWriteOutcome(async () => {
+      observeDatabaseWriteStatement("SELECT 1");
+      expect(canRetryGateRefusal(deadlock)).toBe(true);
+      expect(translateDatabaseWriteFailure(deadlock)).toMatchObject({
+        reason: "DATABASE_WRITE_BUSY",
+      });
+    });
   });
 });

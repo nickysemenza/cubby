@@ -29,7 +29,7 @@ import {
   unwrapDb,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { withMoneyLock } from "~/server/db/money-lock";
+import { withMoneyLock, withMoneyScope } from "~/server/db/money-lock";
 import {
   repositoryQueries,
   repositoryTransaction,
@@ -276,6 +276,21 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
   });
 }
 
+type PurchaseEventWriteOptions = {
+  skipConservationCheck?: boolean;
+  /**
+   * Money scope keys naming every record the write touches. Without them the
+   * write takes exclusive `cubby:money`.
+   */
+  scopes?: readonly string[];
+};
+
+const withPurchaseEventLock = <T>(
+  db: Database,
+  { scopes }: PurchaseEventWriteOptions,
+  fn: (tx: Database) => Promise<T>,
+) => (scopes?.length ? withMoneyScope(db, scopes, fn) : withMoneyLock(db, fn));
+
 /**
  * Directly updates `Purchase`, `Expense`, `FinancialTransactionAllocation`, or
  * `ExpenseAttribution` rows under `withMoneyLock`, recording `Decision`
@@ -289,10 +304,10 @@ export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
     values: Partial<InferInsertModel<Table<K>>>;
   }[],
   actor: ActorContext,
-  options: { skipConservationCheck?: boolean } = {},
+  options: PurchaseEventWriteOptions = {},
 ): Promise<void> {
   if (!changes.length) return;
-  return withMoneyLock(db, async (tx) => {
+  return withPurchaseEventLock(db, options, async (tx) => {
     const q = repositoryQueries(tx);
     const { table, target } = purchaseEventTablesImported[entity];
     const columns = getTableColumns(table);
@@ -441,7 +456,10 @@ export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
   });
 }
 
-/** Directly evaluates predicate updates on money tables under `withMoneyLock`. */
+/**
+ * Directly evaluates predicate updates on money tables under `withMoneyLock`,
+ * or under `options.scopes` when the predicate names only those records.
+ */
 export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
   db: Database | DrizzleTransaction,
   entity: K,
@@ -452,10 +470,10 @@ export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
   }>,
   where: SQL | undefined,
   actor: ActorContext = systemActor(),
-  options: { skipConservationCheck?: boolean } = {},
+  options: PurchaseEventWriteOptions = {},
 ): Promise<InferSelectModel<Table<K>>[]> {
   const source = isTransaction(db) ? databaseForTransaction(db) : db;
-  return withMoneyLock(source, async (tx) => {
+  return withPurchaseEventLock(source, options, async (tx) => {
     const { table, target } = purchaseEventTablesImported[entity];
     const columns = getTableColumns(table);
     const columnFor = (field: string) => {

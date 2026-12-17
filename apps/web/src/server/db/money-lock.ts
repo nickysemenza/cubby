@@ -2,26 +2,108 @@ import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import {
+  MONEY_LOCK_KEY,
+  MoneyLockUpgradeError,
+  repositoryAcquireExclusiveMoneyLock,
+  repositoryMoneyLockHold,
+  repositoryNoteMoneyLockHold,
   repositoryParentDatabase,
   repositoryQueries,
   repositoryTransactionDatabase,
+  type MoneyLockHold,
   type RepositoryQueryTransaction,
 } from "~/server/db/repository-access.boundary";
 
-const MONEY_LOCK_KEY = "cubby:money";
+export { MoneyLockUpgradeError };
+
+/*
+ * Two-tier money lock (ADR 0036). Every money writer takes `cubby:money`
+ * first: exclusive for graph restructuring (merges, splits, transfer pairing,
+ * unmatched bank evidence, deletes), shared for writes confined to known
+ * records. A shared holder then takes each record's scope key exclusively, in
+ * one statement and sorted order, so two scoped writers wait on each other
+ * only when they share a record and never in a cycle. Exclusive excludes every
+ * shared holder, so a restructuring write and a scoped write never interleave.
+ * Beneath held scopes a transaction never upgrades to exclusive and never adds
+ * scope keys; both refuse with `MoneyLockUpgradeError`.
+ */
 
 /**
- * Acquires the single transaction-scoped Postgres advisory lock for money
- * reconciliation (`Purchase`, `Expense`, `FinancialTransaction`,
- * `LedgerTransfer`, `Shipment`). Replaces ADR 0029's 3-lane speculative
- * `seq`-fenced batch retry loops (ADR 0036).
+ * Acquires exclusive `cubby:money` for a graph-restructuring write
+ * (`Purchase`, `Expense`, `FinancialTransaction`, `LedgerTransfer`,
+ * `Shipment`). Replaces ADR 0029's 3-lane speculative `seq`-fenced batch retry
+ * loops (ADR 0036). Joins a transaction that already holds it exclusively.
  */
 export async function acquireMoneyLock(
   tx: Pick<RepositoryQueryTransaction, "execute">,
 ): Promise<void> {
-  await tx.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtext(${MONEY_LOCK_KEY}))`,
-  );
+  await repositoryAcquireExclusiveMoneyLock(tx);
+}
+
+const SCOPE_KEY = /^[a-z][a-zA-Z]*:.+$/su;
+
+/**
+ * Money scope keys name one record by kind and id (`product:<id>`,
+ * `vendor:<id>`, `purchase:<id>`, `account:<id>`, `expense:<id>`,
+ * `email:<id>`). Deduplicated and sorted by JavaScript code-unit order, the
+ * one order every scoped writer locks in.
+ */
+export function moneyScopeKeys(scopes: Iterable<string>): string[] {
+  const keys = [...new Set(scopes)].sort();
+  for (const key of keys)
+    if (!SCOPE_KEY.test(key))
+      throw new Error(`Money scope key ${JSON.stringify(key)} is not kind:id`);
+  return keys;
+}
+
+/**
+ * One statement: shared `cubby:money`, then every scope key exclusively. The
+ * volatile lock calls run above the ordinality sort, which keeps the lock
+ * order in Postgres (as `advisoryXactLocks` relies on).
+ */
+const moneyScopeLockSql = (keys: readonly string[]) =>
+  keys.length
+    ? sql`SELECT CASE WHEN locks.ord = 1
+        THEN pg_advisory_xact_lock_shared(hashtext(locks.key))
+        ELSE pg_advisory_xact_lock(hashtextextended(locks.key, 0)) END
+      FROM (SELECT key, ord FROM unnest(ARRAY[${sql.join(
+        [MONEY_LOCK_KEY, ...keys].map((key) => sql`${key}`),
+        sql`, `,
+      )}]::text[]) WITH ORDINALITY AS keys(key, ord) ORDER BY ord) locks`
+    : sql`SELECT pg_advisory_xact_lock_shared(hashtext(${MONEY_LOCK_KEY}))`;
+
+/**
+ * Whether a transaction already holding `hold` covers `keys` without locking
+ * again. Exclusive covers everything; shared covers a subset of its scopes. A
+ * shared holder asking for more throws rather than risk a lock-order cycle.
+ */
+function joinsMoneyScope(
+  hold: MoneyLockHold | undefined,
+  keys: readonly string[],
+): boolean {
+  if (!hold) return false;
+  if (hold.mode === "exclusive") return true;
+  const missing = keys.filter((key) => !hold.scopes.has(key));
+  if (missing.length)
+    throw new MoneyLockUpgradeError(
+      `this transaction holds money scopes ${[...hold.scopes].join(", ") || "(none)"} and cannot add ${missing.join(", ")}`,
+    );
+  return true;
+}
+
+/**
+ * Takes shared `cubby:money` plus the sorted exclusive scope keys on this
+ * transaction. Joins when the transaction already holds exclusive
+ * `cubby:money` or a superset of `scopes`.
+ */
+export async function acquireMoneyScope(
+  tx: Pick<RepositoryQueryTransaction, "execute">,
+  scopes: Iterable<string>,
+): Promise<void> {
+  const keys = moneyScopeKeys(scopes);
+  if (joinsMoneyScope(repositoryMoneyLockHold(tx), keys)) return;
+  await tx.execute(moneyScopeLockSql(keys));
+  repositoryNoteMoneyLockHold(tx, { mode: "shared", scopes: new Set(keys) });
 }
 
 const QUEUED_WRITE_MODE = "queued";
@@ -48,23 +130,6 @@ const queuedWriteLimits = sql`SELECT ${sql.join(
 )}, set_config('cubby.write_limits', ${QUEUED_WRITE_MODE}, true)`;
 
 /**
- * Native transaction clients whose (sub)transaction took the money lock in
- * {@link withMoneyLock}. The lock lives until that subtransaction ends, so its
- * descendants hold it too.
- */
-const moneyLockedClients = new WeakSet<object>();
-
-const holdsMoneyLock = (db: Database): boolean => {
-  for (
-    let handle: Database | undefined = db;
-    handle;
-    handle = repositoryParentDatabase(handle)
-  )
-    if (moneyLockedClients.has(repositoryQueries(handle))) return true;
-  return false;
-};
-
-/**
  * How long one money-lock holder waited for the lock and then held it. `hold`
  * runs from acquisition until the transaction settles (commit or rollback),
  * which is when Postgres releases a transaction-scoped advisory lock. A call
@@ -87,19 +152,47 @@ const elapsedMs = (from: number) =>
   Math.max(0, Math.round((performance.now() - from) * 1000) / 1000);
 
 /**
- * Runs `fn` inside a database transaction serialized under the money lock.
- * On a handle that already holds the lock, `fn` joins the caller's
- * transaction: no savepoint and no second lock round-trip, so a thrown error
- * aborts the caller's transaction like any other write in it.
+ * Native transaction clients that {@link withMoneyLock} or
+ * {@link withMoneyScope} opened. A nested call joins one of these without a
+ * savepoint; a lock taken by a bare `acquireMoney*` statement still gets its
+ * savepoint and only skips the lock round-trip.
  */
-export async function withMoneyLock<T>(
+const moneyLockBoundaries = new WeakSet<object>();
+
+const insideMoneyLockBoundary = (db: Database): boolean => {
+  for (
+    let handle: Database | undefined = db;
+    handle;
+    handle = repositoryParentDatabase(handle)
+  )
+    if (moneyLockBoundaries.has(repositoryQueries(handle))) return true;
+  return false;
+};
+
+type MoneyLockRequest =
+  | { mode: "exclusive" }
+  | { mode: "shared"; keys: readonly string[] };
+
+const joinsMoneyLockRequest = (db: Database, request: MoneyLockRequest) => {
+  const hold = repositoryMoneyLockHold(db);
+  if (request.mode === "shared") return joinsMoneyScope(hold, request.keys);
+  if (hold?.mode === "shared")
+    throw new MoneyLockUpgradeError(
+      `this transaction holds shared money scopes ${[...hold.scopes].join(", ") || "(none)"}`,
+    );
+  return hold?.mode === "exclusive";
+};
+
+async function withMoneyHold<T>(
   db: Database,
+  request: MoneyLockRequest,
   fn: (tx: Database) => Promise<T>,
-  options: MoneyLockOptions = {},
+  options: MoneyLockOptions,
 ): Promise<T> {
   const { onMetrics } = options;
+  const held = joinsMoneyLockRequest(db, request);
   // Queued limits are SET LOCAL on a fresh boundary; keep that path whole.
-  if (options.limits !== "queued" && holdsMoneyLock(db)) {
+  if (options.limits !== "queued" && held && insideMoneyLockBoundary(db)) {
     if (!onMetrics) return fn(db);
     const joinedAt = performance.now();
     try {
@@ -110,18 +203,33 @@ export async function withMoneyLock<T>(
   }
   let requestedAt: number | undefined;
   let lockedAt: number | undefined;
+  const hold: MoneyLockHold =
+    request.mode === "exclusive"
+      ? request
+      : { mode: "shared", scopes: new Set(request.keys) };
   try {
-    return await repositoryTransactionDatabase(db, async (tx) => {
+    const result = await repositoryTransactionDatabase(db, async (tx) => {
       const q = repositoryQueries(tx);
       if (options.limits === "queued") await q.execute(queuedWriteLimits);
       requestedAt = performance.now();
-      await q.execute(
-        sql`SELECT pg_advisory_xact_lock(hashtext(${MONEY_LOCK_KEY}))`,
-      );
+      if (!held) {
+        await q.execute(
+          request.mode === "exclusive"
+            ? sql`SELECT pg_advisory_xact_lock(hashtext(${MONEY_LOCK_KEY}))`
+            : moneyScopeLockSql(request.keys),
+        );
+        repositoryNoteMoneyLockHold(q, hold);
+      }
+      moneyLockBoundaries.add(q);
       lockedAt = performance.now();
-      moneyLockedClients.add(q);
       return fn(tx);
     });
+    // Advisory transaction locks acquired inside a released savepoint stay
+    // held by Postgres on the parent transaction until it ends. Mirror both
+    // exclusive and shared holds onto the parent so later calls cannot
+    // silently upgrade a shared hold or take new scopes out of order.
+    if (!held) repositoryNoteMoneyLockHold(db, hold);
+    return result;
   } finally {
     if (onMetrics && requestedAt !== undefined)
       onMetrics({
@@ -133,6 +241,44 @@ export async function withMoneyLock<T>(
         joined: false,
       });
   }
+}
+
+/**
+ * Runs `fn` inside a database transaction holding exclusive `cubby:money`,
+ * for graph-restructuring writes. On a handle that already holds it, `fn`
+ * joins the caller's transaction: no savepoint and no second lock round-trip,
+ * so a thrown error aborts the caller's transaction like any other write in
+ * it. A handle holding only shared money scopes refuses with
+ * {@link MoneyLockUpgradeError}.
+ */
+export function withMoneyLock<T>(
+  db: Database,
+  fn: (tx: Database) => Promise<T>,
+  options: MoneyLockOptions = {},
+): Promise<T> {
+  return withMoneyHold(db, { mode: "exclusive" }, fn, options);
+}
+
+/**
+ * Runs `fn` inside a database transaction holding shared `cubby:money` and
+ * the sorted exclusive `scopes`, for writes confined to those records. Joins
+ * a handle that holds exclusive `cubby:money` or a superset of `scopes`;
+ * refuses (with {@link MoneyLockUpgradeError}) a handle holding other scopes.
+ * Everything `fn` calls must stay on scoped writes: an exclusive money lock
+ * inside refuses the same way.
+ */
+export function withMoneyScope<T>(
+  db: Database,
+  scopes: Iterable<string>,
+  fn: (tx: Database) => Promise<T>,
+  options: MoneyLockOptions = {},
+): Promise<T> {
+  return withMoneyHold(
+    db,
+    { mode: "shared", keys: moneyScopeKeys(scopes) },
+    fn,
+    options,
+  );
 }
 
 const MONEY_ENTITIES: ReadonlySet<string> = new Set([
@@ -150,14 +296,18 @@ export const isMoneyEntity = (entity: string): boolean =>
 
 /**
  * Runs `fn` in one transaction: money entities serialize under the money
- * lock, everything else opens an ordinary transaction.
+ * lock, everything else opens an ordinary transaction. A money write that
+ * names its `scopes` takes shared `cubby:money` plus those keys; without
+ * them it takes the exclusive lock.
  */
 export function withEntityWrite<T>(
   db: Database,
   entity: string,
   fn: (tx: Database) => Promise<T>,
+  scopes?: readonly string[],
 ): Promise<T> {
-  return isMoneyEntity(entity)
-    ? withMoneyLock(db, fn)
-    : repositoryTransactionDatabase(db, fn);
+  if (!isMoneyEntity(entity)) return repositoryTransactionDatabase(db, fn);
+  return scopes?.length
+    ? withMoneyScope(db, scopes, fn)
+    : withMoneyLock(db, fn);
 }

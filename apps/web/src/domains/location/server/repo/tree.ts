@@ -30,7 +30,6 @@ import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { categorySummarySql } from "~/server/db/computed/product-category-sql";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { uuidArrayParam } from "~/server/db/helpers/query";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { relations } from "~/server/db/helpers/relations";
 import { getRelationalDb } from "~/server/db/relational";
@@ -41,12 +40,14 @@ import {
   product,
 } from "~/server/db/schema";
 import { resolveEntityDisplayImageLists } from "~/server/entity-kernel/repo/entity-display-image";
-import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
+import { loadPageDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 
 import { buildLocationWithChildren } from "./helpers";
 import {
   type LocationSubtreeRollup,
+  loadLocationSubtreeRows,
   loadLocationSubtreeWithRollups,
+  subtreeNodeRowSchema,
 } from "./rollup";
 import { loadStockItemsByLocation } from "./stock-items";
 import { loadStoredLocationValuations } from "./valuation";
@@ -78,6 +79,14 @@ const ancestorRowSchema = z.object({
 });
 
 /**
+ * A UTC `timestamp` column as an explicit ISO instant: raw SQL rows carry the
+ * bare wall-clock text, which the codec would otherwise read in the process's
+ * local zone (the query builder's columns decode it as UTC).
+ */
+const utcInstant = (column: string) =>
+  sql`to_char(loc.${sql.identifier(column)}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS ${sql.identifier(column)}`;
+
+/**
  * Build the location hierarchy as `RawLocationDetail` roots.
  *
  * With no `rootId` this is the whole forest (every parentless location).
@@ -86,33 +95,27 @@ const ancestorRowSchema = z.object({
  * anchor itself — which is what a subtree table on a detail page wants to render.
  */
 export const buildLocationTree = async (db: Database, rootId?: LocationId) => {
-  const subtreeNodes = await loadLocationSubtreeWithRollups(db, rootId);
-  if (subtreeNodes.length === 0) return [];
+  // The walk, its rollups and every visited node's own columns (with its
+  // description) in one pass: a separate scalar read keyed by the walk's ids
+  // cost a dependent round trip before any other loader could start.
+  const rows = await loadLocationSubtreeRows(
+    db,
+    rootId,
+    sql`loc."aliases", loc."tags", ${utcInstant("createdAt")},
+      ${utcInstant("updatedAt")}, ${utcInstant("deletedAt")},
+      ${utcInstant("lastBulkInventory")}, loc."productId", loc."type",
+      loc."notes", ${locationAiDescriptionSql(sql`loc."id"`)} AS "aiDescription"`,
+  );
+  if (rows.length === 0) return [];
+  const subtreeNodes = z.array(subtreeNodeRowSchema).parse(rows);
+  // Canonical (depth, name) order from the walk.
+  const locationRows = z.array(locationScalarRowSchema).parse(rows);
 
   const locationIds = subtreeNodes.map((node) => node.id);
   const depthById = new Map(subtreeNodes.map((node) => [node.id, node.depth]));
   const subtreeRollups = new Map<LocationId, LocationSubtreeRollup>(
     subtreeNodes.map((node) => [node.id, node]),
   );
-
-  // Hydrate full location scalar columns + aiDescription for the visited nodes.
-  const rawScalars = z.array(locationScalarRowSchema).parse(
-    await getDb(db).execute(
-      sql`
-        SELECT l.*, ${locationAiDescriptionSql(sql`l."id"`)} AS "aiDescription"
-        FROM ${location} l
-        WHERE l."id" = ANY(${uuidArrayParam(locationIds)})
-          AND ${notDeleted("l")}
-      `,
-      "objects",
-    ),
-  );
-  const scalarById = new Map(rawScalars.map((row) => [row.id, row]));
-  // Preserve canonical (depth, name) order from `loadLocationSubtreeWithRollups`.
-  const locationRows = subtreeNodes.flatMap((node) => {
-    const scalar = scalarById.get(node.id);
-    return scalar ? [scalar] : [];
-  });
 
   // Every tree row may be a physical instance of a Product. Hydrate those
   // identity products (and their displayable cover) as one batch rather than
@@ -180,7 +183,10 @@ export const buildLocationTree = async (db: Database, rootId?: LocationId) => {
     loadStockItemsByLocation(db, locationIds),
     // An anchored subtree still needs the whole-tree valuation rollup.
     loadStoredLocationValuations(db, locationIds),
-    loadDataQualities(db, "location", locationIds),
+    // Published quality, as every multi-row read shows it: live evaluation
+    // re-resolved each node's whole display-media graph in SQL, the same
+    // graph `resolveEntityDisplayImageLists` reads beside it.
+    loadPageDataQualities(db, "location", locationIds),
     resolveEntityDisplayImageLists(
       db,
       locationIds.map((entityId) => ({ entityKind: "location", entityId })),

@@ -23,6 +23,7 @@ export type HostedRunStepPurpose = z.infer<typeof hostedRunStepPurposeSchema>;
 
 const scheduledJobKeySchema = z.enum([
   "mailbox-discovery",
+  "tracking-link-poll",
   "parcel-sync",
   "calendar-sync",
   "shop-sync",

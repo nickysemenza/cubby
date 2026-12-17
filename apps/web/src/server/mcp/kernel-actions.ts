@@ -50,6 +50,7 @@ import { getEntityFields } from "~/server/entity-kernel/detail-read";
 import {
   executeEntity,
   executeEntityMutationRead,
+  executeEntityUpdates,
 } from "~/server/entity-kernel/execute";
 import { listOperations } from "~/server/entity-kernel/list-operations";
 import { loadMcpKernelActionHooks } from "~/server/entity-kernel/plugins";
@@ -77,6 +78,8 @@ import type { Principal } from "~/server/http/authenticate";
 import { selectOperationContext } from "~/server/http/request-context";
 
 import {
+  type BatchManyContext,
+  type BatchManyOutcome,
   batchInputSchema,
   batchOutputSchema,
   type McpBatchConfig,
@@ -178,6 +181,29 @@ export type McpEntityExecutor = (
   detail?: ResultDetail | "reference",
   selection?: ReadSelection | null,
 ) => Promise<z.output<z.ZodType>>;
+
+/**
+ * The set-based executor for independent `update` commands on one entity:
+ * one outcome per command in order, or `null` when they cannot run as one
+ * unit. Injectable beside {@link McpEntityExecutor}; a synthetic executor
+ * without one runs every command on its own.
+ */
+export type McpEntityUpdatesExecutor = (
+  context: EntityKernelContext,
+  commands: readonly McpEntityCommand[],
+  detail: "reference" | "full",
+) => Promise<ReadonlyArray<
+  { ok: true; result: z.output<z.ZodType> } | { ok: false; error: unknown }
+> | null>;
+
+const updatesOutcomes = z
+  .array(
+    z.union([
+      z.object({ ok: z.literal(true), result: z.unknown() }),
+      z.object({ ok: z.literal(false), error: z.unknown() }),
+    ]),
+  )
+  .nullable();
 
 type ResultDetail = NonNullable<
   z.output<typeof commandWithDetail>["resultDetail"]
@@ -322,9 +348,70 @@ const batchCommandReference = z
     item: z.object({ id: z.string() }),
   })
   .passthrough();
+type BatchCommand = z.output<typeof batchCommandItemInput>;
+
+/**
+ * Independent updates of one entity run as one set-based unit (one runner
+ * operation, transaction and set of locks) and publish exactly the per-item
+ * results their single commands would. Anything else (a create, mixed
+ * entities, a repeated target, or a durable per-item receipt requested by an
+ * Idempotency-Key) runs command by command.
+ */
+const runCommandsAsSet =
+  (executeUpdates: McpEntityUpdatesExecutor, runUnit: KernelUnitRunner) =>
+  async (
+    items: readonly BatchCommand[],
+    context: BatchManyContext,
+  ): Promise<BatchManyOutcome[] | null> => {
+    const { principal } = context;
+    if (
+      principal.delegation ||
+      principal.context.headers.has("idempotency-key")
+    )
+      return null;
+    const updates = items.filter(
+      (item): item is Extract<BatchCommand, { action: "update" }> =>
+        item.action === "update",
+    );
+    const entity = updates[0]?.entity;
+    if (
+      updates.length !== items.length ||
+      updates.some((item) => item.entity !== entity) ||
+      new Set(updates.map((item) => item.id)).size !== updates.length
+    )
+      return null;
+    let outcomes: z.output<typeof updatesOutcomes>;
+    try {
+      outcomes = updatesOutcomes.parse(
+        await runUnit(
+          "entity.update",
+          { action: "update", entity, commands: updates },
+          principal,
+          (unit) =>
+            executeUpdates(
+              unit.context,
+              updates,
+              context.resultDetail === "summary" ? "reference" : "full",
+            ),
+        ),
+      );
+    } catch (error) {
+      // The unit reported no per-command outcome; each command shares its failure.
+      return items.map(() => ({ ok: false, error }));
+    }
+    return outcomes
+      ? outcomes.map((outcome) =>
+          outcome.ok
+            ? { ok: true, produced: outcome.result }
+            : { ok: false, error: outcome.error },
+        )
+      : null;
+  };
+
 const commandsBatch = (
   execute: McpEntityExecutor,
   runUnit: KernelUnitRunner,
+  executeUpdates: McpEntityUpdatesExecutor | undefined,
 ): BatchSpec<typeof batchCommandItemInput, typeof batchCommandItemOutput> => ({
   key: "commands",
   itemInput: batchCommandItemInput,
@@ -338,6 +425,9 @@ const commandsBatch = (
   telemetryEntity: (items: Array<{ entity: string }>) => items[0]?.entity,
   // Each command runs as the single-command mutation it names.
   operation: (item) => `entity.${item.action}`,
+  ...(executeUpdates && {
+    runMany: runCommandsAsSet(executeUpdates, runUnit),
+  }),
   run: (item, principal, resultDetail) => {
     // A later full replay must return the original durable mutation receipt.
     const storesReceipt =
@@ -447,6 +537,10 @@ const ingredientResolveWithProductsOut = z.array(
 /** Build the kernel verbs over one executor (production: `executeMcpEntity`). */
 export const createKernelMcpActions = (
   execute: McpEntityExecutor = executeMcpEntity,
+  executeUpdates: McpEntityUpdatesExecutor | undefined = execute ===
+  executeMcpEntity
+    ? executeEntityUpdates
+    : undefined,
 ) =>
   ({
     get: commandAction(
@@ -529,7 +623,7 @@ export const createKernelMcpActions = (
           })
           .parse(raw);
         return runMcpBatch(
-          { ...commandsBatch(execute, runUnit), name },
+          { ...commandsBatch(execute, runUnit, executeUpdates), name },
           {
             items: input.commands,
             resultDetail: input.resultDetail,

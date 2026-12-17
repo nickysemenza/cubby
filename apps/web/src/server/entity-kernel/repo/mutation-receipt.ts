@@ -19,6 +19,7 @@ import { z } from "zod";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { canonicalUuids, uuidArrayParam } from "~/server/db/helpers/query";
 import { storedScalarSql } from "~/server/db/helpers/transform";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import type { EntityListScaffold } from "~/server/generic/list/repo/list";
@@ -28,28 +29,26 @@ const rowSchema = z.object({
   id: z.string(),
   values: valuesSchema,
 });
+const manyRowSchema = rowSchema.extend({ entityId: z.string() });
 const tables = new Map(Object.entries(SHORTCODE_TABLE));
 
+type ReceiptItem = z.infer<typeof entityMutationItem>;
+type ReceiptOptions = {
+  includeStoredCollections?: boolean;
+  scaffold?: EntityListScaffold;
+  saved?: { id: string; columns?: Readonly<Record<string, unknown>> };
+};
+
 /**
- * Only submitted scalars and point-reference identities cross the write
- * boundary. A key with no stored column reads the SQL its entity's scaffold
- * declares for list reads, so the row keeps its table name here.
+ * The SQL each requested key reads, and the RETURNING values a write may
+ * carry instead of reading them again.
  */
-export async function readMutationReceiptFields(
-  db: Database,
+function receiptSelection(
   entity: ShortcodeEntity,
-  entityId: string,
-  requested: readonly string[],
-  options: {
-    includeStoredCollections?: boolean;
-    scaffold?: EntityListScaffold;
-    saved?: { id: string; columns?: Readonly<Record<string, unknown>> };
-  } = {},
+  requested: Iterable<string>,
+  options: ReceiptOptions,
 ) {
   const table = SHORTCODE_TABLE[entity];
-  const name = getTableName(table);
-  const savedColumn = (column: string) =>
-    sql`${sql.identifier(name)}.${sql.identifier(column)}`;
   const columns: Readonly<Record<string, AnyColumn | undefined>> =
     getTableColumns(table);
   const model: EntityFieldModel = entityFieldModels[entity];
@@ -102,12 +101,34 @@ export async function readMutationReceiptFields(
       : own;
     selected.push({ key, value });
   }
-  if (options.saved && !selected.length)
-    return { item: { ...carried, id: options.saved.id } };
   const entries = selected.flatMap(({ key, value }) => [
     sql`${key}::text`,
     value,
   ]);
+  return { table, name: getTableName(table), carried, selected, entries };
+}
+
+/**
+ * Only submitted scalars and point-reference identities cross the write
+ * boundary. A key with no stored column reads the SQL its entity's scaffold
+ * declares for list reads, so the row keeps its table name here.
+ */
+export async function readMutationReceiptFields(
+  db: Database,
+  entity: ShortcodeEntity,
+  entityId: string,
+  requested: readonly string[],
+  options: ReceiptOptions = {},
+) {
+  const { table, name, carried, selected, entries } = receiptSelection(
+    entity,
+    requested,
+    options,
+  );
+  const savedColumn = (column: string) =>
+    sql`${sql.identifier(name)}.${sql.identifier(column)}`;
+  if (options.saved && !selected.length)
+    return { item: { ...carried, id: options.saved.id } };
   const result = await getDb(db).execute(
     sql`SELECT ${savedColumn("shortcode")} AS id,
     jsonb_build_object(${sql.join(entries, sql`, `)}) AS values
@@ -116,10 +137,57 @@ export async function readMutationReceiptFields(
   );
   const [row] = z.array(rowSchema).parse(result);
   if (!row) throw new Error(`Saved ${entity} is no longer live: ${entityId}`);
-  const item: z.infer<typeof entityMutationItem> = {
+  const item: ReceiptItem = {
     ...carried,
     ...row.values,
     id: row.id,
   };
   return { item };
+}
+
+/**
+ * {@link readMutationReceiptFields} for many live records in one statement:
+ * each record reads only its own requested keys, keyed by entity id. A record
+ * that is no longer live is absent from the result.
+ */
+export async function readMutationReceiptFieldsMany(
+  db: Database,
+  entity: ShortcodeEntity,
+  requests: readonly { entityId: string; fields: readonly string[] }[],
+  options: Pick<ReceiptOptions, "scaffold"> = {},
+): Promise<Map<string, ReceiptItem>> {
+  const ids = canonicalUuids(requests.map((request) => request.entityId));
+  if (!ids.length) return new Map();
+  const { table, name, selected, entries } = receiptSelection(
+    entity,
+    requests.flatMap((request) => request.fields),
+    options,
+  );
+  const savedColumn = (column: string) =>
+    sql`${sql.identifier(name)}.${sql.identifier(column)}`;
+  const result = await getDb(db).execute(
+    sql`SELECT ${savedColumn("id")}::text AS "entityId", ${savedColumn("shortcode")} AS id,
+    ${selected.length ? sql`jsonb_build_object(${sql.join(entries, sql`, `)})` : sql`'{}'::jsonb`} AS values
+    FROM ${table} WHERE ${savedColumn("id")} = ANY(${uuidArrayParam(ids)}) AND ${notDeleted(name)}`,
+    "objects",
+  );
+  const rows = new Map(
+    z
+      .array(manyRowSchema)
+      .parse(result)
+      .map((row) => [row.entityId, row]),
+  );
+  const items = new Map<string, ReceiptItem>();
+  for (const { entityId, fields } of requests) {
+    const row = rows.get(entityId);
+    if (!row) continue;
+    const wanted = new Set(fields);
+    items.set(entityId, {
+      ...Object.fromEntries(
+        Object.entries(row.values).filter(([key]) => wanted.has(key)),
+      ),
+      id: row.id,
+    });
+  }
+  return items;
 }

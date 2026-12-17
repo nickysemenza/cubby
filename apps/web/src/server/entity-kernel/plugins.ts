@@ -490,6 +490,13 @@ export async function loadMcpPiControlHooks() {
   return { assertPiControl };
 }
 
+/** Set-based `runMany` for the `image.attach_file` batch tool. */
+export async function loadMcpAttachFileBatch() {
+  const { runAttachFileBatch } =
+    await import("~/domains/image/server/repo/attach-file-batch");
+  return runAttachFileBatch;
+}
+
 export async function loadMcpKernelActionHooks() {
   const [
     { previewFinancialTransactionMerge },

@@ -19,7 +19,6 @@ import {
 } from "~/domains/shipment/server/repo/carrier-recognition";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { CARRIER_FIELD } from "~/domains/shipment/server/repo/packet-gaps";
-import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
 import { shopShipmentLineItems } from "~/domains/shop/server/policy/shipments";
 import { attachShopParcelItems } from "~/domains/shop/server/repo/shop-parcel-items";
 import { householdLocalDate } from "~/lib/household-date";
@@ -34,9 +33,13 @@ import { requestDerivedRefresh } from "~/server/generic/derived/repo/write-captu
 import { mailReadContent } from "./gmail/read-content";
 import { releaseNonPendingMailAttempts } from "./mail-attempts";
 import { readEmailStructuredSignals } from "./mail-rule-evidence";
+import { applyRecognizedCarriers } from "./recognized-carriers";
 
 const QUOTE_PROOF_EXCEPTION =
   "Isolated classification exception: A quote could not be verified against this Email.";
+
+/** The whole matching backlog beside a `LIMIT`ed page, in the page's statement. */
+const backlogTotal = sql<number>`(count(*) OVER ())::int`;
 
 /** Settle-or-skip pages are re-read each call, so `remaining` is the backlog after it. */
 export const step = (matched: number, applied: number, total: number) => ({
@@ -60,17 +63,16 @@ export async function drainUnrelatedPending(
     eq(email.status, "pending"),
     isNull(email.runId),
   );
-  const [{ total } = { total: 0 }] = await getDb(db)
-    .select({ total: sql<number>`count(*)::int` })
-    .from(email)
-    .where(stuck);
   const rows = await getDb(db)
-    .select({ id: email.id })
+    .select({ id: email.id, total: backlogTotal })
     .from(email)
     .where(stuck)
     .orderBy(email.id)
     .limit(input.batchSize);
+  const total = rows[0]?.total ?? 0;
   if (input.dryRun) return step(rows.length, 0, total);
+  // Reconciliation owns each Email's transition (ADR 0036), so this stays one
+  // `reconcileEmail` per Email; everything around it is one statement.
   let applied = 0;
   for (const row of rows) {
     const result = await reconcileEmail(db, row.id);
@@ -166,17 +168,9 @@ export async function recognizeShipmentCarriers(
     recognized.push({ id: row.id, carrierId: carrier.id });
   }
   const page = recognized.slice(0, input.batchSize);
-  let applied = 0;
-  if (!input.dryRun)
-    for (const row of page) {
-      const updated = await updateShipmentWhere(
-        db,
-        { carrierId: row.carrierId },
-        and(eq(shipment.id, row.id), isNull(shipment.carrierId)),
-      );
-      if (updated.some((entry) => entry.carrierId === row.carrierId))
-        applied += 1;
-    }
+  // One money-locked set write for the page (`updateShipmentWhere`'s system
+  // path per Shipment cost ~9 statements each).
+  const applied = input.dryRun ? 0 : await applyRecognizedCarriers(db, page);
   return {
     ...step(page.length, applied, recognized.length),
     missingVendors: [...missingVendors].sort(),
@@ -202,16 +196,13 @@ export async function requeueRecentUnsettled(
       AND holder.status IN (${"running"}, ${"paused"}, ${"paused_auth"}, ${"paused_offline"})
       AND ${notDeleted("holder")})`,
   );
-  const [{ total } = { total: 0 }] = await getDb(db)
-    .select({ total: sql<number>`count(*)::int` })
-    .from(email)
-    .where(recent);
   const rows = await getDb(db)
-    .select({ id: email.id })
+    .select({ id: email.id, total: backlogTotal })
     .from(email)
     .where(recent)
     .orderBy(email.id)
     .limit(input.batchSize);
+  const total = rows[0]?.total ?? 0;
   if (input.dryRun || !rows.length) return step(rows.length, 0, total);
   const released = await getDb(db)
     .update(email)

@@ -9,9 +9,12 @@ import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
 import {
   entityKernelFacts,
+  entityManifest,
   type ShortcodeEntity,
 } from "@cubby/schemas/entity-manifest";
+import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import { presenceFilter, type PresenceFilter } from "@cubby/schemas/pagination";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import {
   type AnyColumn,
   and,
@@ -29,9 +32,12 @@ import {
   inheritedFieldOfColumn,
 } from "~/server/db/computed/effective-field";
 import { storedDerived } from "~/server/db/derived-declarations";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   flagCondition,
   formatSearchTerm,
+  shortcodeSetCondition,
   householdDayRangeConditions,
   columnArrayParam,
 } from "~/server/db/helpers/query";
@@ -54,7 +60,9 @@ import {
   optionalTextList,
   rangeBound,
   rangeOrPresence,
-  requestedIdsSql,
+  requestedReferenceMatch,
+  referenceIdsMatch,
+  type ResolvedReferenceIds,
   shortcodeIdsSql,
   textPredicate,
 } from "./declared-filters";
@@ -71,6 +79,8 @@ import {
   type ListFilterValues,
   ListContext,
   relatedExistsSql,
+  relatedVendorReferenceSql,
+  listPrepare,
   type AnyRowsSql,
   rowSetSql,
 } from "./field-compiler";
@@ -113,6 +123,95 @@ export const storedColumn = (
     kind: stored.kind,
     nullable: stored.nullable,
     reference: stored.reference,
+  };
+};
+
+const referenceTarget = (target: string | null | undefined) =>
+  Object.keys(SHORTCODE_TABLE).find(
+    (entity): entity is ShortcodeEntity => entity === target,
+  );
+
+const canonicalCode = (code: string) => parseShortcode(code)?.shortcode ?? code;
+
+/** Prepare all selected and excluded references for one scaffold in one query. */
+export const prepareReferenceFilters = (entity: Entity) => {
+  const fields = derivedFieldsOf(entity);
+  const descriptors = descriptorsFor(entity).flatMap((descriptor) => {
+    if (descriptor.kind !== "idMulti") return [];
+    const key = descriptor.field ?? descriptor.columnId;
+    const field =
+      descriptor.derived === null ? undefined : fields[descriptor.derived];
+    const target = referenceTarget(
+      field?.shape === "via"
+        ? field.target
+        : field?.shape === "rows" && field.terminal.kind === "record"
+          ? field.terminal.target
+          : descriptor.stored === null
+            ? undefined
+            : fieldModelFor(entity)?.storage.find(
+                ({ key }) => key === descriptor.stored?.columns[0],
+              )?.reference,
+    );
+    return target === undefined
+      ? []
+      : [
+          {
+            target,
+            key: descriptor.wire.kind === "param" ? descriptor.wire.name : key,
+            exclude: descriptor.exclude?.field,
+          },
+        ];
+  });
+  const collect = (filters: ListFilterValues) => {
+    const requested = new Map<ShortcodeEntity, Map<string, string | null>>();
+    for (const { target, key, exclude } of descriptors) {
+      const codes = [
+        ...(optionalTextList.parse(filters[key]) ?? []),
+        ...(exclude === undefined
+          ? []
+          : (optionalTextList.parse(filters[exclude]) ?? [])),
+      ].filter((code) => code !== FILTER_NONE);
+      if (codes.length === 0) continue;
+      const byCode = requested.get(target) ?? new Map<string, string | null>();
+      for (const code of codes) byCode.set(canonicalCode(code), null);
+      requested.set(target, byCode);
+    }
+    return requested;
+  };
+  const prepare = listPrepare(
+    async (db, filters): Promise<ResolvedReferenceIds> => {
+      const requested = collect(filters);
+      if (requested.size) {
+        const { rows } = await unwrapDb(db).execute<{
+          target: ShortcodeEntity;
+          code: string;
+          id: string;
+        }>(
+          sql.join(
+            [...requested].map(([target, codes]) => {
+              const table = SHORTCODE_TABLE[target];
+              return sql`SELECT ${target}::text AS target, ${table.shortcode} AS code, ${table.id} AS id
+            FROM ${table} WHERE ${shortcodeSetCondition(sql`${table.shortcode}`, [...codes.keys()])}
+            ${entityManifest[target].softDelete ? sql`AND ${notDeleted(table)}` : sql``}`;
+            }),
+            sql` UNION ALL `,
+          ),
+        );
+        for (const { target, code, id } of rows)
+          requested.get(target)?.set(code, id);
+      }
+      return (target, codes) => {
+        const byCode = requested.get(target);
+        const ids = codes.map((code) => byCode?.get(canonicalCode(code)));
+        return ids.includes(undefined)
+          ? undefined
+          : ids.flatMap((id) => (id == null ? [] : [id]));
+      };
+    },
+  );
+  return {
+    prepare,
+    reads: (filters: ListFilterValues) => collect(filters).size > 0,
   };
 };
 
@@ -270,6 +369,7 @@ const predicateValue = (
 /** Derived SQL and prepared request data a scaffold passes to its filters. */
 interface DerivedFilterInput {
   readonly project?: (value: SQL) => SQL;
+  readonly resolveReferenceIds?: ResolvedReferenceIds;
   readonly derived: AnyDerivedSql;
   /** Repository row sets' relations. */
   readonly rows?: AnyRowsSql;
@@ -542,25 +642,26 @@ const derivedFilterPredicates = (
    * Any-of is one `EXISTS` over the picked values; Match all is one per
    * value. Either is ORed with the generated Any value / No value.
    */
-  const anyOrAll = (
+  const matchRelated = (
     picked: readonly string[] | undefined,
-    matches: (leaf: SQL, column: SQL, items: readonly string[]) => SQL,
-  ): SQL | undefined =>
+    matches: (items: readonly string[]) => SQL | undefined,
+  ) =>
     or(
       picked === undefined || picked.length === 0
         ? undefined
         : all
-          ? and(
-              ...picked.map((item) =>
-                relatedExistsSql(entity, field, table.id, (leaf, column) =>
-                  matches(leaf, column, [item]),
-                ),
-              ),
-            )
-          : relatedExistsSql(entity, field, table.id, (leaf, column) =>
-              matches(leaf, column, picked),
-            ),
+          ? and(...picked.map((item) => matches([item])))
+          : matches(picked),
       relatedPresence(presence),
+    );
+  const anyOrAll = (
+    picked: readonly string[] | undefined,
+    matches: (leaf: SQL, column: SQL, items: readonly string[]) => SQL,
+  ) =>
+    matchRelated(picked, (items) =>
+      relatedExistsSql(entity, field, table.id, (leaf, column) =>
+        matches(leaf, column, items),
+      ),
     );
   switch (descriptor.kind) {
     case "idMulti": {
@@ -574,11 +675,27 @@ const derivedFilterPredicates = (
         );
       const toggle = subtreeToggle(entity, key, values);
       return [
-        anyOrAll(
-          codes,
-          (leaf, _column, items) =>
-            sql`${leaf}."id" IN ${requestedIdsSql(target, items, toggle)}`,
-        ),
+        matchRelated(codes, (items) => {
+          const resolve = input?.resolveReferenceIds;
+          const ids = resolve?.(target, items);
+          if (ids?.length === 0) return sql`false`;
+          return (
+            (target === "vendor" && ids !== undefined
+              ? relatedVendorReferenceSql(entity, field, table.id, (column) =>
+                  referenceIdsMatch(column, ids),
+                )
+              : undefined) ??
+            relatedExistsSql(entity, field, table.id, (leaf) =>
+              requestedReferenceMatch(
+                sql`${leaf}."id"`,
+                target,
+                items,
+                toggle,
+                resolve,
+              ),
+            )
+          );
+        }),
       ];
     }
     case "presence":
@@ -750,11 +867,13 @@ const rowSetPredicates = (
         const matches = (items: readonly string[]) =>
           target === undefined
             ? sql`${column} = ANY(${columnArrayParam(items)})`
-            : sql`${column} IN ${requestedIdsSql(
+            : requestedReferenceMatch(
+                column,
                 target,
                 items,
                 subtreeToggle(entity, key, values),
-              )}`;
+                input?.resolveReferenceIds,
+              );
         const all =
           descriptor.match !== null &&
           matchAll.parse(values[descriptor.match.field]);
@@ -936,6 +1055,7 @@ export function declaredFilterPredicates<Filters extends object>(
           : column;
       },
       subtree: entitySubtreeToggle(entity),
+      resolveReferenceIds: derivedInput?.resolveReferenceIds,
       extra: (values, excluding, mode) => {
         const input =
           excluding && derivedInput

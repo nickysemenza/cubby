@@ -54,6 +54,7 @@ export interface PageMarkdownFetchOptions extends WebFetchAttribution {
   directTimeoutMs?: number;
   browserTimeoutMs?: number;
   maxChars?: number;
+  signal?: AbortSignal;
 }
 
 const isChefStepsHost = (url: URL): boolean =>
@@ -267,6 +268,7 @@ export const fetchPageMarkdownWithBrowserFallback = async (
       useBrowser: allowBrowserFallback,
       directTimeoutMs: options?.directTimeoutMs,
       browserTimeoutMs: options?.browserTimeoutMs,
+      signal: options?.signal,
     },
     { fetchResponse: options?.fetchResponse, browser: options?.browser },
   );

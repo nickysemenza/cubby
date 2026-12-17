@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
+import { clearDerivedDrainWake } from "~/server/db/db-pg-tracing";
 import {
   derivedWriteOpSchema,
   sweepMarker,
@@ -258,7 +259,9 @@ export async function acquireDrainLease(
     ON CONFLICT (id) DO UPDATE SET holder = EXCLUDED.holder, "leasedUntil" = EXCLUDED."leasedUntil"
     WHERE "DerivedDrain"."leasedUntil" IS NULL OR "DerivedDrain"."leasedUntil" < now()
     RETURNING holder::text`);
-  return rows[0]?.holder === holder;
+  const acquired = rows[0]?.holder === holder;
+  if (acquired) clearDerivedDrainWake();
+  return acquired;
 }
 
 export async function releaseDrainLease(

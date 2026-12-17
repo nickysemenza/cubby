@@ -154,6 +154,16 @@ export function isTransactionTimeout(error: UnparsedDatabaseError): boolean {
   );
 }
 
+/**
+ * Lock contention: a bounded lock wait expired (`55P03`) or Postgres broke a
+ * lock cycle (`40P01`). Either way the write rolled back whole and an
+ * unchanged retry can succeed once the other writer finishes.
+ */
+export function isLockContention(error: UnparsedDatabaseError): boolean {
+  const code = findPgError(error)?.code;
+  return code === "55P03" || code === "40P01";
+}
+
 type WriteTiming = { lane: string; waitedMs?: number };
 const writeTimings = new WeakMap<object, WriteTiming>();
 export const transactionGateAdmissions = new WeakMap<
@@ -183,6 +193,7 @@ export function databaseWriteFailure(error: UnparsedDatabaseError) {
   const gateError = findErrorCause(error, isGateRefusal);
   const failureClass =
     sqlstate === "55P03" ||
+    sqlstate === "40P01" ||
     sqlstate === "25P04" ||
     sqlstate === "25P03" ||
     (sqlstate === "57014" && pg?.message?.includes("statement timeout"))
@@ -262,7 +273,7 @@ export function canRetryGateRefusal(error: UnparsedDatabaseError): boolean {
   return (
     !!outcome?.observed &&
     !outcome.writePossible &&
-    (isHouseholdGateRefusal(error) || findPgError(error)?.code === "55P03")
+    (isHouseholdGateRefusal(error) || isLockContention(error))
   );
 }
 
@@ -310,7 +321,7 @@ export function translateDatabaseWriteFailure(
     );
   if (
     gateRefusal ||
-    findPgError(error)?.code === "55P03" ||
+    isLockContention(error) ||
     isTransientConnectionError(error)
   )
     return createAppError(
@@ -370,6 +381,7 @@ export function databaseFailureClass(
 ): string | null {
   const pg = findPgError(error);
   if (pg?.code === "55P03") return "lock_timeout";
+  if (pg?.code === "40P01") return "deadlock";
   if (pg?.code === "57014")
     return /statement timeout/iu.test(pg.message ?? "")
       ? "statement_timeout"
