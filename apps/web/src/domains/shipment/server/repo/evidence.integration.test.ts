@@ -1,5 +1,6 @@
 import type { ShipmentUpdateData } from "@cubby/schemas/entities/shipment";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { recoverMailTrackingInputSchema } from "@cubby/schemas/maintenance";
 import type {
   RecordShipmentEvidenceInput,
   ShipmentEvidence,
@@ -25,6 +26,7 @@ import {
   readEmailMailKeys,
   refreshStaleMailKeysPage,
 } from "~/domains/purchase-import/server/repo/mail-rule-evidence";
+import { backfillShopParcelItems } from "~/domains/purchase-import/server/repo/mail-tracking-recovery";
 import { readKeyedOrderTargets } from "~/domains/purchase-money/server/repo/order-purchase-review";
 import { shipmentScaffold } from "~/domains/shipment/server/repo/entity-repository";
 import { shipmentTrackingReport } from "~/domains/shipment/server/repo/report-shipment";
@@ -33,15 +35,20 @@ import { registerDiscoveredTrackingLinks } from "~/domains/shipment/server/servi
 import { intakeShopOrder } from "~/domains/shop/server/operations/order-intake";
 import { startShopSync } from "~/domains/shop/server/operations/sync";
 import { mapShopOrder } from "~/domains/shop/server/policy/order";
-import { attachShopParcelItems } from "~/domains/shop/server/repo/shop-parcel-items";
+import {
+  attachShopParcelItems,
+  previewShopParcelItems,
+} from "~/domains/shop/server/repo/shop-parcel-items";
 import { mergeVendors } from "~/domains/vendor/server/repo/vendor";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   auditLog,
+  entityExternalId,
   shopOrder,
   shipment,
+  qualitySnapshot,
   shipmentItem,
   shipmentObservation,
   shipmentPackageObservation,
@@ -59,12 +66,16 @@ import {
   user,
 } from "~/server/db/schema";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { liveFailingChecks } from "~/server/generic/data-quality/repo/stored";
+import { refreshDerivedForWrite } from "~/server/generic/derived/service/refresh";
 import { getEntityGraph } from "~/server/generic/entity-graph/repo/entity-graph";
 import { getConnectedRecords } from "~/server/generic/entity-links/repo/connected-records";
+import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import {
   createProductIdentityFixture,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
+import { derivedComputes } from "~/server/workflows/derived-computes";
 
 import {
   carrierCaptureEvidence,
@@ -85,6 +96,7 @@ import {
   prepareShipmentEvidenceCapture,
 } from "./evidence";
 import { clearPreparedSourceCaptures } from "./evidence-intake";
+import { shipmentOperatorReport } from "./report-shipment-operator";
 import { readShipmentTimeline } from "./timeline";
 
 const packet = (number = "EXAMPLE-123"): ShipmentEvidence => ({
@@ -2331,6 +2343,297 @@ describe("Shipment retained evidence", () => {
       purchaseId: null,
       purchaseAssociationReviewed: true,
     });
+  });
+
+  it("pages past held Shop parcel evidence without replaying the same first batch", async () => {
+    const world = await memberImportWorld(ctx.db, ctx.actor);
+    const sync = await startShopSync(
+      ctx.db,
+      ctx.actor,
+      world.party.id,
+      "incremental",
+    );
+    for (const [i, number] of [
+      "1Z999AA10123456784",
+      "1Z999AA10123456785",
+    ].entries()) {
+      const mapped = await mapShopOrder(
+        {
+          id: "synthetic-shop-held-" + i,
+          fulfillment: {
+            events: [
+              {
+                type: "in_transit",
+                tracking_number: number,
+                carrier: "UPS",
+                occurred_at: "2026-06-03T12:00:00Z",
+                line_items: [
+                  { title: "Unidentified parcel line", quantity: 1 },
+                ],
+              },
+            ],
+          },
+        },
+        true,
+      );
+      await intakeShopOrder(ctx.db, ctx.actor, world.party.id, sync, mapped);
+    }
+    const page = (dryRun: boolean, afterShopShipment?: string) =>
+      backfillShopParcelItems(
+        ctx.db,
+        recoverMailTrackingInputSchema.parse({
+          batchSize: 1,
+          dryRun,
+          afterShopShipment,
+          backfillShopItems: true,
+        }),
+      );
+    const first = await page(true);
+    expect(first).toMatchObject({
+      matched: 1,
+      applied: 0,
+      remaining: 1,
+      nextAfterShipment: expect.stringMatching(/^SHIP-/),
+    });
+    expect(first).toMatchObject({ preview: { eligible: 0, unresolved: 1 } });
+    expect(first).toMatchObject(await page(false));
+    expect(await page(false, first.nextAfterShipment!)).toEqual({
+      matched: 1,
+      applied: 0,
+      remaining: 0,
+      nextAfterShipment: null,
+    });
+  });
+
+  it("keeps Shop parcel identity, quantity and expense evidence consistent", async () => {
+    const db = getDb(ctx.db);
+    const seller = await createRepoIdentity(ctx, "vendor", {
+      name: "Synthetic parcel shop",
+    });
+    const order = await createRepoIdentity(ctx, "purchase", {
+      vendorId: seller.output.id,
+    });
+    const makeItem = (name: string) =>
+      createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name }),
+        ctx.actor,
+      );
+    const mug = await makeItem("Synthetic mug"),
+      cup = await makeItem("Synthetic cup");
+    const title = "Synthetic drinkware";
+    const addLine = (productId: typeof mug.id) =>
+      createRepoIdentity(ctx, "expense", {
+        name: title,
+        purchaseId: order.output.id,
+        productId,
+        productQuantity: 1,
+        cost: 12,
+        trade: "other",
+        lineBasis: "item_line",
+      });
+    const line = await addLine(mug.id);
+    const [saved] = await db
+      .select()
+      .from(expense)
+      .where(eq(expense.shortcode, line.output.id));
+    const variantId = "gid://shopify/ProductVariant/777001";
+    await ensureExternalSources(ctx.db, ["synthetic-shop"]);
+    await db.insert(entityExternalId).values({
+      entityId: cup.entityId,
+      entityKind: "product",
+      source: "synthetic-shop",
+      kind: "item_number",
+      externalId: variantId,
+      isPrimary: true,
+    });
+    const parcel = await recordShipmentEvidence(
+      ctx.db,
+      {
+        ...capture("shop-line-proof", [packet("EXAMPLE-615")]),
+        purchaseId: order.output.id,
+      },
+      ctx.actor,
+    );
+    const attach = (variant: string | null, quantity = 1) =>
+      attachShopParcelItems(ctx.db, {
+        shipmentCode: parcel.shipmentIds[0]!,
+        purchaseId: saved!.purchaseId,
+        items: [{ title, variantId: variant, quantity }],
+      });
+    const preview = (variant: string | null, quantity = 1) =>
+      previewShopParcelItems(ctx.db, {
+        shipmentCode: parcel.shipmentIds[0]!,
+        purchaseId: saved!.purchaseId,
+        items: [{ title, variantId: variant, quantity }],
+      });
+    expect(await preview(variantId)).toBe("ambiguous");
+    expect(await preview(null, 6)).toBe("quantityConflict");
+    expect(await preview(null)).toBe("eligible");
+    expect(await attach(variantId)).toBe(0);
+    expect(await attach(null, 6)).toBe(0);
+    const cupLine = await addLine(cup.id);
+    expect(await attach(null)).toBe(0);
+    const sameItem = { title, variantId, quantity: 1 };
+    expect(
+      await attachShopParcelItems(ctx.db, {
+        shipmentCode: parcel.shipmentIds[0]!,
+        purchaseId: saved!.purchaseId,
+        items: [sameItem, sameItem],
+      }),
+    ).toBe(0);
+    expect(
+      await attachShopParcelItems(ctx.db, {
+        shipmentCode: parcel.shipmentIds[0]!,
+        purchaseId: saved!.purchaseId,
+        items: [sameItem, { title: "No match", variantId: null, quantity: 1 }],
+      }),
+    ).toBe(0);
+    expect(await attach(variantId)).toBe(1);
+    expect(await attach(variantId)).toBe(0);
+    const second = await recordShipmentEvidence(
+      ctx.db,
+      {
+        ...capture("shop-line-sibling", [packet("EXAMPLE-616")]),
+        purchaseId: order.output.id,
+      },
+      ctx.actor,
+    );
+    const sibling = (
+      purchaseId: Parameters<typeof attachShopParcelItems>[1]["purchaseId"],
+    ) =>
+      attachShopParcelItems(ctx.db, {
+        shipmentCode: second.shipmentIds[0]!,
+        purchaseId,
+        items: [sameItem],
+      });
+    expect(await sibling(null)).toBe(0);
+    expect(await sibling(saved!.purchaseId)).toBe(0);
+    const [linked] = await db
+      .select()
+      .from(expense)
+      .where(eq(expense.shortcode, cupLine.output.id));
+    expect(await db.select().from(shipmentItem)).toMatchObject([
+      { productId: cup.entityId, expenseId: linked!.id, quantity: 1 },
+    ]);
+    const code = parcel.shipmentIds[0]!;
+    const broken = async () =>
+      (
+        await liveFailingChecks(ctx.db, [
+          { entity: "shipment", shortcode: code },
+        ])
+      )
+        .get(code)
+        ?.has("shipment_item_integrity");
+    expect(await broken()).toBe(false);
+    await db
+      .update(shipmentItem)
+      .set({ quantity: 6 })
+      .where(eq(shipmentItem.expenseId, linked!.id));
+    expect(await broken()).toBe(true);
+    expect(
+      JSON.stringify(await shipmentOperatorReport(ctx.db, code)),
+    ).toContain("Parcel quantities exceed the linked purchase line");
+    await db
+      .update(shipmentItem)
+      .set({ quantity: 1 })
+      .where(eq(shipmentItem.expenseId, linked!.id));
+    expect(await broken()).toBe(false);
+    await db
+      .update(shipmentItem)
+      .set({ expenseId: saved!.id })
+      .where(eq(shipmentItem.expenseId, linked!.id));
+    expect(await broken()).toBe(true);
+    expect(
+      JSON.stringify(await shipmentOperatorReport(ctx.db, code)),
+    ).not.toContain(line.output.id);
+    await db
+      .update(shipmentItem)
+      .set({ expenseId: linked!.id })
+      .where(eq(shipmentItem.expenseId, saved!.id));
+    const [other] = await db
+      .select({ id: shipment.id })
+      .from(shipment)
+      .where(eq(shipment.shortcode, second.shipmentIds[0]!));
+    const [extra] = await db
+      .insert(shipmentItem)
+      .values({
+        shipmentId: other!.id,
+        expenseId: linked!.id,
+        productId: cup.entityId,
+        quantity: 1,
+      })
+      .returning();
+    const refresh = async (removed: boolean) => {
+      const result = await refreshDerivedForWrite(ctx.db, derivedComputes, [
+        {
+          table: "ShipmentItem",
+          ids: [extra!.id],
+          columns: ["shipmentId", "expenseId", "quantity"],
+          created: !removed,
+          ...(removed
+            ? { previous: { expenseId: [linked!.id], shipmentId: [other!.id] } }
+            : {}),
+        },
+      ]);
+      expect(result.broad).not.toContain("shipment.dataQuality");
+      const snapshots = await db
+        .select({ checks: qualitySnapshot.checks })
+        .from(qualitySnapshot)
+        .where(eq(qualitySnapshot.kind, "shipment"));
+      return snapshots.map((row) => row.checks.shipment_item_integrity);
+    };
+    expect(await refresh(false)).toEqual(["gap", "gap"]);
+    await db
+      .update(shipmentItem)
+      .set({ quantity: null })
+      .where(eq(shipmentItem.id, extra!.id));
+    expect(await broken()).toBe(true);
+    await db
+      .update(shipmentItem)
+      .set({ quantity: 1 })
+      .where(eq(shipmentItem.id, extra!.id));
+    await db
+      .update(shipment)
+      .set({ purpose: "return" })
+      .where(eq(shipment.id, other!.id));
+    expect(await broken()).toBe(false);
+    const returnCode = second.shipmentIds[0]!;
+    const returnBroken = async () =>
+      (
+        await liveFailingChecks(ctx.db, [
+          { entity: "shipment", shortcode: returnCode },
+        ])
+      )
+        .get(returnCode)
+        ?.has("shipment_item_integrity");
+    await db
+      .update(expense)
+      .set({ productQuantity: -1, cost: -1200n })
+      .where(eq(expense.id, linked!.id));
+    expect(await returnBroken()).toBe(false);
+    await db
+      .update(shipmentItem)
+      .set({ quantity: 2 })
+      .where(eq(shipmentItem.id, extra!.id));
+    expect(await returnBroken()).toBe(true);
+    await db
+      .update(expense)
+      .set({ productQuantity: 1, cost: linked!.cost })
+      .where(eq(expense.id, linked!.id));
+    await db
+      .update(shipment)
+      .set({ purpose: "incoming" })
+      .where(eq(shipment.id, other!.id));
+    expect(await broken()).toBe(true);
+    await db.delete(shipmentItem).where(eq(shipmentItem.id, extra!.id));
+    expect(await refresh(true)).toEqual(["pass", "pass"]);
+    expect(await broken()).toBe(false);
+    await db
+      .update(shipmentItem)
+      .set({ expenseId: null })
+      .where(eq(shipmentItem.expenseId, linked!.id));
+    expect(await sibling(saved!.purchaseId)).toBe(0);
   });
 
   it("assigns and removes a single evidenced Purchase line on one parcel", async () => {

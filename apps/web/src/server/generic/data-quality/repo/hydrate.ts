@@ -13,6 +13,7 @@ import {
   scoredEntities,
   type QualityTerm,
   qualityStatusOf,
+  qualityCheckStateLabel,
   qualityCompleteness,
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
@@ -84,16 +85,19 @@ export const buildQualityBreakdown = (
   activeExceptions: readonly DataCheck[],
   recorded: readonly DataQualityException[] = [],
 ): z.infer<typeof qualityBreakdown> => {
-  const waiting = new Set(
+  const reasons = new Map(
     recorded
-      .filter((e) => e.state === "active" && isWaitingQualityReason(e.reason))
-      .map((e) => e.check),
+      .filter((e) => e.state === "active")
+      .map((e) => [e.check, e.reason]),
   );
   const terms = qualityTerms(
     expectedChecks,
     [
       ...unresolvedChecks,
-      ...activeExceptions.filter((check) => waiting.has(check)),
+      ...activeExceptions.filter((check) => {
+        const reason = reasons.get(check);
+        return reason && isWaitingQualityReason(reason, check);
+      }),
     ],
     activeExceptions,
   );
@@ -117,20 +121,11 @@ export const buildQualityBreakdown = (
       weight: dataCheckAssessed[check] ? 1 : 0,
       scoreCap: 100,
       state,
-      stateLabel:
-        state === "gap" && waiting.has(check)
-          ? "Waiting for evidence"
-          : state === "gap"
-            ? dataCheckKind[check] === "defect"
-              ? "Defect"
-              : "Missing data"
-            : state === "excepted"
-              ? "Accepted exception"
-              : "Satisfied",
+      stateLabel: qualityCheckStateLabel(check, state, reasons.get(check)),
       weightLabel: dataCheckAssessed[check] ? "Check" : "Diagnostic",
       description: dataCheckMessage[check],
       exceptionReasons: exceptionReasonsFor(check)
-        .filter((reason) => !isWaitingQualityReason(reason))
+        .filter((reason) => !isWaitingQualityReason(reason, check))
         .map((reason) => ({
           reason,
           label: dataExceptionReasonLabel[reason],

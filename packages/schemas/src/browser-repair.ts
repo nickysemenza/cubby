@@ -6,6 +6,7 @@ import {
   purchaseShortcode,
   runShortcode,
   vendorAccountShortcode,
+  vendorShortcode,
 } from "./identifier-fields";
 
 /**
@@ -450,10 +451,27 @@ export type BrowserRepairApplySummary = z.infer<
 export const purchaseRepairMode = z.enum(["investigate", "repair"]);
 export type PurchaseRepairMode = z.infer<typeof purchaseRepairMode>;
 
+export const reconciliationRequest = z.strictObject({
+  mode: z.enum(["fill_gaps", "refresh_all"]),
+});
+export const accountReconciliationRequest = reconciliationRequest
+  .extend({
+    from: z.iso.date().optional(),
+    to: z.iso.date().optional(),
+  })
+  .refine(
+    ({ from, to }) => !from || !to || from <= to,
+    "End date must be on or after the start date.",
+  );
+export type AccountReconciliationRequest = z.infer<
+  typeof accountReconciliationRequest
+>;
+
 export const purchaseRepairRunInput = z.union([
   z.object({
     kind: z.literal("purchase_repair"),
     targetKind: z.literal("purchase").optional(),
+    reconciliation: reconciliationRequest.optional(),
     mode: purchaseRepairMode,
     purchaseId: z.uuid(),
     purchaseShortcode: purchaseShortcode,
@@ -464,6 +482,7 @@ export const purchaseRepairRunInput = z.union([
   z.object({
     kind: z.literal("purchase_repair"),
     targetKind: z.literal("vendor_account"),
+    reconciliation: accountReconciliationRequest.optional(),
     mode: purchaseRepairMode,
     vendorAccountId: z.uuid(),
     vendorAccountShortcode: vendorAccountShortcode,
@@ -600,33 +619,30 @@ export type BrowserLiveState = z.infer<typeof browserLiveStateSchema>;
 // ---- Member HTTP actions -------------------------------------------------
 
 export const startPurchaseRepairInput = z.union([
-  z
-    .strictObject({
-      productShortcode,
-      mode: z.literal("public_product_research"),
-      includedOnly: z.literal(true).optional(),
-    })
-    .transform(({ productShortcode, includedOnly }) => ({
-      productShortcode,
-      ...(includedOnly && { includedOnly }),
-      mode: "investigate" as const,
-      publicResearch: true as const,
-      url: undefined,
-    })),
-  z.object({
+  z.strictObject({
+    vendorShortcode,
+    mode: purchaseRepairMode.default("repair"),
+    reconciliation: accountReconciliationRequest,
+  }),
+  z.strictObject({
     purchaseShortcode: purchaseShortcode,
+    reconciliation: reconciliationRequest.optional(),
     mode: purchaseRepairMode.default("repair"),
     url: z.string().url().max(2_048).optional(),
   }),
-  z.object({
+  z.strictObject({
     vendorAccountShortcode: vendorAccountShortcode,
+    reconciliation: accountReconciliationRequest.optional(),
     mode: purchaseRepairMode.default("repair"),
     url: z.string().url().max(2_048).optional(),
-    focusOrderIds: z.array(z.string().trim().min(1).max(64)).max(30).optional(),
+    focusOrderNumbers: z
+      .array(z.string().trim().min(1).max(64))
+      .max(30)
+      .optional(),
     focusPurchaseShortcodes: z.array(purchaseShortcode).max(20).optional(),
   }),
   z
-    .object({
+    .strictObject({
       productShortcode: productShortcode,
       mode: purchaseRepairMode.default("repair"),
       url: z.string().url().max(2_048).optional(),

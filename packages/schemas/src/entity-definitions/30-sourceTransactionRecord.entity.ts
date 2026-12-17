@@ -1431,6 +1431,41 @@ export const { definition, readSchemas } = defineEntityModel({
   search: "lexical",
   capabilities: {
     images: { storage: false },
+    dataQuality: {
+      displayImage: false,
+      inputs: [
+        {
+          table: "TransactionImport",
+          match: { id: "batchId" },
+          columns: ["deletedAt", "source"],
+        },
+        { table: "TransactionImportRecord", match: { statementRowId: "id" } },
+        {
+          table: "SourceTransactionRecord",
+          match: { id: "eventId" },
+          columns: ["deletedAt", "eventId"],
+        },
+      ],
+      checks: [
+        {
+          id: "source_record_import",
+          facet: "provenance",
+          label: "Original import",
+          placement: { field: "batchId" },
+          satisfiedLabel: "Retained in the original import",
+          message:
+            "The record is missing its original import membership or has a different source.",
+        },
+        {
+          id: "source_record_event",
+          facet: "linkage",
+          label: "Original event",
+          placement: { field: "eventId" },
+          satisfiedLabel: "Source event retained",
+          message: "The record no longer points to its original source event.",
+        },
+      ],
+    },
     delete: { mode: "soft", bulk: true },
     merge: false,
     timeline: "default",

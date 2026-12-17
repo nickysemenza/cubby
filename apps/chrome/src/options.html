@@ -284,27 +284,15 @@
       <details id="settings" hidden>
         <summary>Capture settings</summary>
         <ul id="permission-settings">
-          <li id="amazon-profile" hidden>
-            <strong>Amazon orders</strong>
+          <li id="order-history-profiles" hidden>
+            <strong>Order history</strong>
             <p class="muted">
-              Check Amazon history in inactive tabs. Cubby can save a receipt
-              preview with items and totals for the matching order.
+              Open Capture on your signed-in order history to start or resume.
+              Cubby checks orders in an inactive tab and can save a matching
+              receipt preview.
             </p>
-            <button id="amazon-toggle" type="button" class="secondary">
-              Use this account
-            </button>
-            <span id="amazon-message" role="status"></span>
-          </li>
-          <li id="ebay-profile" hidden>
-            <strong>eBay orders</strong>
-            <p class="muted">
-              Check eBay history in inactive tabs. Cubby can save a receipt
-              preview with items and totals for the matching order.
-            </p>
-            <button id="ebay-toggle" type="button" class="secondary">
-              Use this account
-            </button>
-            <span id="ebay-message" role="status"></span>
+            <div id="order-history-controls"></div>
+            <p id="order-history-message" class="muted" role="status"></p>
           </li>
           <li id="tracking-sites" hidden>
             <strong>Check incoming packages</strong>

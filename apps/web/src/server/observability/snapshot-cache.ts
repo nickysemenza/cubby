@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, lte } from "drizzle-orm";
 import type { z } from "zod";
 
 import { quietHoursEnd } from "~/lib/household-date";
@@ -68,6 +68,7 @@ async function writePostgresSnapshot(
       })
       .onConflictDoUpdate({
         target: observabilitySnapshot.key,
+        setWhere: lte(observabilitySnapshot.computedAt, computedAt),
         set: {
           version,
           payload,
@@ -174,7 +175,7 @@ export async function readWithNightSnapshot<T>(
         try {
           const data = schema.parse(await compute());
           failedUntil.delete(key);
-          await persistSnapshot(data, new Date());
+          await persistSnapshot(data, now);
         } catch (error) {
           failedUntil.set(key, Date.now() + REFRESH_FAILURE_BACKOFF_MS);
           log.warn("Observability snapshot refresh failed", { key, error });
@@ -187,7 +188,7 @@ export async function readWithNightSnapshot<T>(
       data: cached,
       meta: {
         ...flags,
-        ...(preferSnapshot && cached !== null && stale ? { stale: true } : {}),
+        ...(cached !== null && stale ? { stale: true } : {}),
         computedAt: cached === null ? null : snapshot!.computedAt,
         fromCache: true,
       },
@@ -196,7 +197,8 @@ export async function readWithNightSnapshot<T>(
   // Parse strips fields outside the snapshot schema before they are stored.
   const data = schema.parse(await compute());
   failedUntil.delete(key);
-  const computedDate = new Date();
+  // An older, slower scan cannot supersede a more recent result.
+  const computedDate = now;
   const computedAt = computedDate.toISOString();
   // The response does not wait on the snapshot write.
   if (db || port)

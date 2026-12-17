@@ -1,3 +1,9 @@
+import {
+  browserHistoryProfile,
+  previousProfileSites,
+  BROWSER_EVIDENCE_APPROVAL_MS,
+  type BrowserHistoryProfile,
+} from "@cubby/schemas/browser-repair";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 /**
  * What the extension keeps on this Chrome profile, and nothing more.
@@ -473,8 +479,18 @@ export function appendActivity(
   });
 }
 
+/** Revalidate after MV3 suspension without storing page content or URLs. */
+export type IdleObservation = {
+  run: string;
+  documentId: string;
+  locationHash: string;
+  reportedHash: string;
+  linkHashes: string[];
+};
+
 /** The one background tab the runner may have open. */
-type RunnerTab = {
+export type RunnerTab = {
+  observation?: IdleObservation;
   tabId: number;
   taskId: string;
   claimToken?: string;
@@ -489,6 +505,7 @@ export type ActiveRun = {
   targetLabel: string;
   targetKind?: "purchase" | "vendor_account" | "product";
   targetShortcode?: string;
+  seedScope?: string;
   /** Optional HTTPS thumbnail from the page the Run started on. */
   imageUrl?: string | null;
   startedAt: number;
@@ -700,12 +717,174 @@ export async function enabledCarriers(grantId: string) {
   );
 }
 
-export async function orderProfile(grantId: string, site: "amazon" | "ebay") {
+export async function orderProfile(
+  grantId: string,
+  site: (typeof previousProfileSites)[number],
+) {
   const key = site + ":" + grantId;
   const value: unknown = (await chrome.storage.local.get(key))[key];
   return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value)
     ? value
     : undefined;
+}
+
+// Older grants contain only a digest. Never infer a history address or
+// Vendor Account for them, and never write a new entry in this format.
+type PreviousProfile = {
+  site: Parameters<typeof orderProfile>[1];
+  origin: string;
+  accountIdentityDigest: string;
+};
+export type OrderEnrollment = BrowserHistoryProfile | PreviousProfile;
+async function previousProfiles(grantId: string) {
+  const profiles: PreviousProfile[] = [];
+  for (const site of previousProfileSites) {
+    const digest = await orderProfile(grantId, site);
+    if (digest)
+      profiles.push({
+        site,
+        origin: "https://www." + site + ".com",
+        accountIdentityDigest: digest,
+      });
+  }
+  return profiles;
+}
+export async function orderEnrollments(
+  grantId: string,
+): Promise<OrderEnrollment[]> {
+  return [
+    ...(await orderHistoryProfiles(grantId)),
+    ...(await previousProfiles(grantId)),
+  ];
+}
+const MAX_ORDER_HISTORY_PROFILES = 20;
+// Only opaque, scoped fingerprints of visible page links survive a restart.
+// Never persist the link, its query, or the sought order in this cache.
+export async function observedHistoryPages(): Promise<Record<string, number>> {
+  const { observedPages } = await chrome.storage.local.get("observedPages");
+  const now = Date.now();
+  return Object.fromEntries(
+    Object.entries(observedPages ?? {}).filter(
+      (entry): entry is [string, number] =>
+        typeof entry[1] === "number" &&
+        entry[1] > now &&
+        entry[1] <= now + BROWSER_EVIDENCE_APPROVAL_MS,
+    ),
+  );
+}
+
+export function rememberHistoryPage(
+  fingerprint: string,
+  alternatives: readonly string[],
+  grantId: string,
+) {
+  return writeInOrder(async () => {
+    if (!isActiveGrant(await readState(), null, grantId)) return false;
+    const pages = await observedHistoryPages();
+    // A retry after a dropped report may observe a different page selector.
+    for (const previous of alternatives) delete pages[previous];
+    pages[fingerprint] = Date.now() + BROWSER_EVIDENCE_APPROVAL_MS;
+    await chrome.storage.local.set({
+      observedPages: Object.fromEntries(
+        Object.entries(pages)
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 512),
+      ),
+    });
+    return true;
+  });
+}
+
+const orderHistoryKey = (grantId: string) => "orderHistoryProfiles:" + grantId;
+
+export async function orderHistoryProfiles(
+  grantId: string,
+): Promise<BrowserHistoryProfile[]> {
+  const key = orderHistoryKey(grantId);
+  const stored: unknown = (await chrome.storage.local.get(key))[key];
+  const profiles: BrowserHistoryProfile[] = [];
+  if (!Array.isArray(stored)) return profiles;
+  for (const entry of stored) {
+    const parsed = browserHistoryProfile.safeParse(entry);
+    if (
+      parsed.success &&
+      !profiles.some(
+        (profile) =>
+          profile.vendorAccount === parsed.data.vendorAccount ||
+          profile.accountIdentityDigest === parsed.data.accountIdentityDigest,
+      )
+    ) {
+      profiles.push(parsed.data);
+      if (profiles.length === MAX_ORDER_HISTORY_PROFILES) break;
+    }
+  }
+  return profiles;
+}
+
+export function updateOrderHistoryProfile(
+  grantId: string,
+  profile: OrderEnrollment,
+  action: "enroll" | "pause" | "resume" | "revoke",
+  validate?: (state: ExtensionState) => Promise<boolean>,
+) {
+  return writeInOrder(async () => {
+    const stored = await orderHistoryProfiles(grantId);
+    const digest = profile.accountIdentityDigest;
+    const pauseKey = evidencePauseKey(grantId, digest);
+    const previous = "site" in profile;
+    const existing = previous
+      ? undefined
+      : stored.find((entry) => entry.vendorAccount === profile.vendorAccount);
+    if (previous) {
+      if (
+        action === "enroll" ||
+        (await orderProfile(grantId, profile.site)) !== digest
+      )
+        return "changed";
+    } else if (action === "enroll") {
+      if (!browserHistoryProfile.safeParse(profile).success) return "changed";
+      const legacy = await previousProfiles(grantId);
+      if (
+        existing ||
+        [...stored, ...legacy].some(
+          (entry) => entry.accountIdentityDigest === digest,
+        )
+      )
+        return "enrolled";
+      if (stored.length >= MAX_ORDER_HISTORY_PROFILES) return "limit";
+    } else if (
+      !existing ||
+      existing.historyUrl !== profile.historyUrl ||
+      existing.accountIdentityDigest !== digest
+    )
+      return "changed";
+    const state = await readState();
+    if (!isActiveGrant(state, null, grantId)) return "changed";
+    if (
+      (action === "enroll" || action === "resume") &&
+      (state.paused || !validate || !(await validate(state)))
+    )
+      return "changed";
+    const key = orderHistoryKey(grantId);
+    if (action === "enroll") {
+      await chrome.storage.local.set({
+        [key]: [...stored, profile],
+        [pauseKey]: false,
+      });
+    } else if (action === "revoke") {
+      if (previous) {
+        await chrome.storage.local.remove(profile.site + ":" + grantId);
+      } else {
+        await chrome.storage.local.set({
+          [key]: stored.filter((entry) => entry !== existing),
+        });
+      }
+      await chrome.storage.local.remove(pauseKey);
+    } else {
+      await chrome.storage.local.set({ [pauseKey]: action === "pause" });
+    }
+    return "updated";
+  });
 }
 
 type VerificationTab = {
@@ -755,6 +934,27 @@ export function rememberVerificationTab(
           expires: Date.now() + 30 * 60_000,
         },
       ],
+    });
+  });
+}
+
+/** A login challenge suspends a single enrollment without revoking the member's choice. */
+export function evidencePauseKey(grantId: string, scope: string) {
+  return "evidencePause:" + grantId + ":" + scope;
+}
+export async function evidencePaused(grantId: string, scope: string) {
+  const key = evidencePauseKey(grantId, scope);
+  return (await chrome.storage.local.get(key))[key] === true;
+}
+
+export function consumeVerificationTab(target: VerificationTab) {
+  return writeInOrder(async () => {
+    if (!isActiveGrant(await readState(), null, target.grantId)) return;
+    const live = await verificationTabs(target.grantId);
+    await chrome.storage.session.set({
+      evidenceHandoff: live.filter(
+        (t) => t.tabId !== target.tabId || t.page !== target.page,
+      ),
     });
   });
 }

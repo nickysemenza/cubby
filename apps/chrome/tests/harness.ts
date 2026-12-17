@@ -85,11 +85,11 @@ export const passiveClips = (harness: Harness) =>
  */
 export async function launch(
   variant: "restricted" | "consented",
-  options: { activeTab?: boolean } = {},
+  options: { activeTab?: boolean; updater?: boolean } = {},
 ): Promise<Harness> {
   const scratch = await mkdtemp(join(tmpdir(), "cubby-capture-test-"));
   let extensionDir = dist;
-  if (variant === "restricted" || options.activeTab) {
+  if (variant === "restricted" || options.activeTab || options.updater) {
     extensionDir = join(scratch, "extension");
     await cp(dist, extensionDir, { recursive: true });
     const manifestPath = join(extensionDir, "manifest.json");
@@ -103,6 +103,20 @@ export async function launch(
       delete manifest["host_permissions"];
     } else if (options.activeTab) {
       manifest["host_permissions"] = [...hosts, "<all_urls>"];
+    }
+    if (options.updater) {
+      // Exercise activation guards without giving the test access to a native host.
+      manifest["permissions"] = (manifest["permissions"] as string[]).filter(
+        (permission) => permission !== "nativeMessaging",
+      );
+      const originsPath = join(extensionDir, "capture-origins.js");
+      await writeFile(
+        originsPath,
+        (await readFile(originsPath, "utf8")).replace(
+          "UPDATER_ENABLED = false",
+          "UPDATER_ENABLED = true",
+        ),
+      );
     }
     await writeFile(manifestPath, JSON.stringify(manifest));
   }

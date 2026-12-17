@@ -19,6 +19,7 @@ export const readMemberWorkCauses = async (
     memberPartyId,
     memberOnly: true,
     recordsOnly: true,
+    pageSummary: true,
   });
 
 /** One record's rows of the same sources and routing, evaluated live. */

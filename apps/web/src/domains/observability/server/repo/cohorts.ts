@@ -18,7 +18,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
-import { waitingQualityReasons } from "~/server/generic/data-quality/repo/exception-reasons";
+import { waitingQualitySql } from "~/server/generic/data-quality/repo/exception-reasons";
 import { heldHistoryChecks } from "~/server/generic/data-quality/repo/stored-sql";
 
 import { reportRows } from "./query";
@@ -56,7 +56,7 @@ export async function readCohorts(db: Database) {
  waits AS MATERIALIZED (
  SELECT wait."entityId", array_agg(wait."check") AS keys
  FROM "DataException" wait
- WHERE wait.reason = ANY(${textArrayParam([...waitingQualityReasons])})
+ WHERE ${waitingQualitySql(sql`wait`)}
  GROUP BY wait."entityId"),
  patterns AS MATERIALIZED (
  SELECT q.kind, w.keys AS waits, CASE WHEN mail.id IS NOT NULL
@@ -73,7 +73,8 @@ export async function readCohorts(db: Database) {
    sum(q.copies*f.excepted)::int AS excepted, sum(q.copies*f.waiting)::int AS waiting,
    sum(q.copies*f.assessed_checks)::int AS assessed_checks,
    sum(q.copies*f.research_gaps)::int AS research_gaps,
-   sum(q.copies) FILTER (WHERE f.satisfied>0 AND f.open=0 AND f.diagnostics=0)::int AS complete
+   sum(q.copies*f.diagnostics)::int AS diagnostics,
+   sum(q.copies) FILTER (WHERE f.assessed_checks>0 AND f.open=0 AND f.diagnostics=0)::int AS complete
  FROM patterns q JOIN specs s ON s.kind=q.kind
  CROSS JOIN LATERAL (
    SELECT count(*) FILTER (WHERE c.val = ${state.pass} AND c.key=ANY(s.keys)) AS satisfied,
@@ -81,7 +82,7 @@ export async function readCohorts(db: Database) {
      count(*) FILTER (WHERE c.val = ${state.waived} AND (q.waits IS NULL OR NOT c.key=ANY(q.waits)) AND c.key=ANY(s.keys)) AS excepted,
      count(*) FILTER (WHERE c.val = ${state.waived} AND c.key=ANY(q.waits) AND c.key=ANY(s.keys)) AS waiting,
      count(*) FILTER (WHERE c.val <> ${state.not_applicable} AND c.key=ANY(s.keys)) AS assessed_checks,
-     count(*) FILTER (WHERE c.val = ${state.gap} AND NOT c.key=ANY(s.keys)) AS diagnostics,
+     count(*) FILTER (WHERE (c.val = ${state.gap} OR (c.val = ${state.waived} AND c.key=ANY(q.waits))) AND NOT c.key=ANY(s.keys)) AS diagnostics,
      count(*) FILTER (WHERE c.val = ${state.gap} AND c.key=ANY(s.keys) AND c.key = ANY(${textArrayParam(researchCheckKeys)})) AS research_gaps
    FROM jsonb_each_text(q.checks) AS c(key, val)
  ) f
@@ -98,6 +99,7 @@ export async function readCohorts(db: Database) {
      'researchGaps', coalesce(a.research_gaps, 0),
      'needsYou', coalesce(work.member, 0),
      'waitingEvidence', coalesce(a.waiting, 0),
+     'diagnosticGaps', coalesce(a.diagnostics, 0),
      'terminalExempt', coalesce(a.excepted, 0)
    ) AS blockers
  FROM specs s

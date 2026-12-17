@@ -1,4 +1,4 @@
-import { normalizeBrowserDomain } from "@cubby/schemas/browser-companion";
+import { normalizeBrowserDomain } from "./browser-domains";
 
 /**
  * The only query parameters a stored or reopened page may carry: read-only
@@ -7,6 +7,7 @@ import { normalizeBrowserDomain } from "@cubby/schemas/browser-companion";
  * `action=cancel`) refuses the URL.
  */
 const READ_ONLY_PARAMS: ReadonlySet<string> = new Set([
+  "page",
   "id",
   "orderid",
   "order_id",
@@ -18,14 +19,15 @@ const READ_ONLY_PARAMS: ReadonlySet<string> = new Set([
   "region_country",
 ]);
 const REDIRECT_PATH = /\/(?:redirect|redir|track|click|r|l|out|go)(?:\/|$)/iu;
-/**
- * A path segment that performs an action or signs in rather than showing a
- * page.
- */
-const ACTION_PATH =
-  /\/(?:cancel|refund|delete|remove|logout|log-out|signout|sign-out|login|log-in|signin|sign-in|oauth|sso|auth|unsubscribe|return-items?|start-return|reorder|checkout)(?:[/_.-]|$)/iu;
-const ACTION_VALUE =
-  /(?:^|[^a-z])(?:cancel|refund|delete|remove|logout|log-out|signout|sign-out|login|log-in|signin|sign-in|oauth|sso|auth|unsubscribe|return-items?|start-return|reorder|checkout)(?:[^a-z]|$)/iu;
+// Share forbidden operations between decoded path segments and query values.
+// Match route boundaries so that e.g. payment history remains readable.
+const UNSAFE_LINK_WORD =
+  /(?:^|[^a-z])(?:cancel|refund|delete|remove|log[-_]?out|sign[-_]?out|log[-_]?in|sign[-_]?in|oauth|sso|auth|unsubscribe|return|start[-_]?return|reorder|checkout|approve|confirm|submit|reset|subscribe|purchase[-_]?now|place[-_]?order|buy|cart|add[-_]?to[-_]?cart|send|pay|message|edit|update|write|save|change|verify|token|magic)(?:s|ed|ing)?(?:[^a-z]|$)/iu;
+
+export function unsafeLinkWord(decoded: string): boolean {
+  return UNSAFE_LINK_WORD.test(decoded);
+}
+
 /** Any `@` character (email or userinfo) anywhere in a decoded path or query. */
 const HAS_AT = /@/u;
 /** Whether a decoded value carries a C0 control character or DEL. */
@@ -45,7 +47,7 @@ const MAX_DECODE_ROUNDS = 2;
  * (`%2563ancel` → `%63ancel` → `cancel`), or null when it is malformed,
  * carries a control character or is still encoded after the last round.
  */
-function decodedForms(value: string): string[] | null {
+export function decodedForms(value: string): string[] | null {
   const forms = [value];
   let current = value;
   for (let round = 0; round < MAX_DECODE_ROUNDS; round++) {
@@ -58,7 +60,9 @@ function decodedForms(value: string): string[] | null {
     forms.push(current);
   }
   if (STILL_ENCODED.test(current)) return null;
-  return forms.some(hasControl) ? null : forms;
+  return forms.some((form) => hasControl(form) || form.includes("\\"))
+    ? null
+    : forms;
 }
 
 /**
@@ -84,7 +88,7 @@ export function verifiedPageUrl(value: string): string | null {
     !paths ||
     paths.some(
       (path) =>
-        REDIRECT_PATH.test(path) || ACTION_PATH.test(path) || HAS_AT.test(path),
+        REDIRECT_PATH.test(path) || unsafeLinkWord(path) || HAS_AT.test(path),
     )
   )
     return null;
@@ -92,6 +96,7 @@ export function verifiedPageUrl(value: string): string | null {
   // with U+FFFD, so invalid escapes are always refused.
   const rawQuery = url.search.startsWith("?") ? url.search.slice(1) : "";
   if (rawQuery) {
+    const seen = new Set<string>();
     for (const pair of rawQuery.split("&")) {
       const eq = pair.indexOf("=");
       const rawName = (eq === -1 ? pair : pair.slice(0, eq)).replace(
@@ -104,6 +109,13 @@ export function verifiedPageUrl(value: string): string | null {
       );
       const names = decodedForms(rawName);
       const values = decodedForms(rawParam);
+      const key = rawName.toLowerCase();
+      if (
+        seen.has(key) ||
+        (key === "page" && !/^[1-9][0-9]{0,5}$/u.test(rawParam))
+      )
+        return null;
+      seen.add(key);
       if (
         !names ||
         !values ||
@@ -112,9 +124,8 @@ export function verifiedPageUrl(value: string): string | null {
           (form) =>
             HAS_AT.test(form) ||
             form.includes("://") ||
-            ACTION_VALUE.test(form) ||
-            (form.includes("/") &&
-              (REDIRECT_PATH.test(form) || ACTION_PATH.test(`/${form}`))),
+            unsafeLinkWord(form) ||
+            (form.includes("/") && REDIRECT_PATH.test(form)),
         )
       )
         return null;

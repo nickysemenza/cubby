@@ -3,6 +3,7 @@ import {
   dataCheckMessage,
   dataChecksByEntity,
   type DataCheck,
+  type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import {
@@ -29,6 +30,7 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { qualitySnapshot } from "~/server/db/retained-tables";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
+import { isWaitingQualityReason } from "~/server/generic/data-quality/repo/exception-reasons";
 import {
   liveQualityGap,
   relatedGapCondition,
@@ -63,12 +65,28 @@ export const gapDeclaration = (
   link: { kind: "record" as const },
   carriesGaps: true,
   inputLabel: `${entitySummary[entity].singular} quality checks`,
+  assessmentChecks: workQueueGapChecks(gapView(entity)),
   reasons: workQueueGapChecks(gapView(entity)).map((check) => ({
     key: check,
     label: dataCheckMessage[check],
     check,
   })),
 });
+
+/** A parked search stays incomplete but cannot be claimed again. */
+export function waitingRecordChecks(scope: WorkScope) {
+  const quality = scope.record?.quality;
+  return new Set(
+    quality?.exceptions
+      .filter(
+        (e) =>
+          e.state === "active" &&
+          isWaitingQualityReason(e.reason, e.check) &&
+          quality.gaps.some((gap) => gap.check === e.check),
+      )
+      .map((e) => e.check),
+  );
+}
 
 /** Narrow admission to requested checks, while retaining every row membership
  * for overlapping negative reason filters. Record reads use fresh verdicts. */
@@ -88,8 +106,9 @@ const gapFilters = (scope: WorkScope, entity: GapEntity) => {
   if (!checks.size) return null;
   if (scope.record?.quality) {
     const quality = scope.record.quality;
-    return [...quality.gaps, ...quality.relatedGaps].some((gap) =>
-      checks.has(gap.check),
+    const waiting = waitingRecordChecks(scope);
+    return [...quality.gaps, ...quality.relatedGaps].some(
+      (gap) => checks.has(gap.check) && !waiting.has(gap.check),
     )
       ? { ...filters, dataGap: undefined }
       : null;
@@ -99,12 +118,14 @@ const gapFilters = (scope: WorkScope, entity: GapEntity) => {
 
 const gapColumns = (
   scope: WorkScope,
-  entity: GapEntity,
+  entity: ScoredEntity,
+  checks: readonly DataCheck[],
   ownGap: (check: DataCheck) => SQL,
 ) => {
-  const checks = workQueueGapChecks(gapView(entity));
   const own = new Set<DataCheck>(dataChecksByEntity[entity].options);
+  const waiting = waitingRecordChecks(scope);
   const failed = (check: DataCheck): SQL => {
+    if (waiting.has(check)) return sql`false`;
     if (scope.record?.quality)
       return sql`${[...scope.record.quality.gaps, ...scope.record.quality.relatedGaps].some((gap) => gap.check === check)}`;
     return own.has(check) ? ownGap(check) : relatedGapCondition(entity, check);
@@ -147,10 +168,28 @@ export const gapPublicationRead = ({
   const filters = gapFilters(scope, entity);
   if (!filters) return null;
   const { dataGap, ...otherFilters } = filters;
+  const admittedChecks = (oneOrManyValues(dataGap) ?? []).map((check) =>
+    dataCheck.parse(check),
+  );
+  return {
+    filters: otherFilters,
+    ...qualityPublicationRead(
+      scope,
+      entity,
+      workQueueGapChecks(gapView(entity)),
+      admittedChecks,
+    ),
+  };
+};
+
+export function qualityPublicationRead(
+  scope: WorkScope,
+  entity: ScoredEntity,
+  checks: readonly DataCheck[],
+  admittedChecks: readonly DataCheck[] = checks,
+) {
   const publication = alias(qualitySnapshot, `work_${entity}_quality`);
-  const own = new Set<DataCheck>(dataChecksByEntity[entity].options);
   const table = storedEntryFor(entity).table;
-  const checks = workQueueGapChecks(gapView(entity));
   const computed = scope.record
     ? []
     : checks.flatMap((check) => {
@@ -172,15 +211,15 @@ export const gapPublicationRead = ({
       ? sql`live_checks.${sql.identifier(check)}`
       : (liveQualityGap(entity, check, table) ??
         sql`coalesce(${publication.checks}->>${check} = ${entityQualityCheckState.enum.gap}, false)`);
-  const admittedChecks = (oneOrManyValues(dataGap) ?? []).map((check) =>
-    dataCheck.parse(check),
-  );
-  const { failed, ...columns } = gapColumns(scope, entity, ownGap);
+  const { failed, ...columns } = gapColumns(scope, entity, checks, ownGap);
   return {
-    filters: otherFilters,
     publication,
     live,
-    match: eq(publication.entityId, table.id),
+    match: and(
+      eq(publication.entityId, table.id),
+      eq(publication.kind, entity),
+      eq(publication.rulesVersion, storedEntryFor(entity).rulesVersion),
+    ),
     columns,
     /** Whether the row fails one check, for per-row executor routing. */
     failed,
@@ -195,15 +234,12 @@ export const gapPublicationRead = ({
       reason: checks.map((check) => dataCheckMessage[check]).join(" "),
       reasonKeys: checks,
     },
+    // Record detail has live evidence even while the publication is behind.
     admission: admittedChecks.length
-      ? or(
-          ...admittedChecks.map((check) =>
-            own.has(check) ? ownGap(check) : relatedGapCondition(entity, check),
-          ),
-        )
+      ? or(...admittedChecks.map(failed))
       : undefined,
   };
-};
+}
 
 /** Share the publication join while allowing one record to meet both conditions. */
 export const selectWorkGapCandidates = (
@@ -218,7 +254,7 @@ export const selectWorkGapCandidates = (
     reason,
   }: {
     table: PgTable;
-    readGap: NonNullable<ReturnType<typeof gapPublicationRead>>;
+    readGap: ReturnType<typeof qualityPublicationRead>;
     where: SQL | undefined;
     columns: Omit<WorkCandidateColumns, "reason" | "reasonKeys">;
     ctes?: WorkCandidates["ctes"];
@@ -289,6 +325,7 @@ export const selectPublishedQualityWork = (
 ): WorkCandidates => {
   const name = sql.identifier(getTableName(table));
   const checks = workQueueGapChecks(gapView(entity));
+  const version = storedEntryFor(entity).rulesVersion;
   const messages = JSON.stringify(
     Object.fromEntries(checks.map((check) => [check, dataCheckMessage[check]])),
   );
@@ -320,6 +357,7 @@ export const selectPublishedQualityWork = (
       FROM unnest(${textArrayParam(checks)}) WITH ORDINALITY c(key, ord)
       WHERE q.checks ->> c.key = ${entityQualityCheckState.enum.gap}
     ) published`).where(sql`q.kind = ${entity}
+      AND q."rulesVersion"=${version}
       AND jsonb_path_exists(q.checks, '$.* ? (@ == "gap")')
       AND (${anyGap})
       AND (${options.eligible ?? sql`true`})
@@ -335,7 +373,7 @@ export const selectPublishedQualityWork = (
       and(
         notDeleted(getTableName(table)),
         options.eligible,
-        sql`NOT EXISTS (SELECT 1 FROM "QualitySnapshot" q WHERE q."entityId" = ${name}.id AND q.kind = ${entity})`,
+        sql`NOT EXISTS (SELECT 1 FROM "QualitySnapshot" q WHERE q."entityId" = ${name}.id AND q.kind = ${entity} AND q."rulesVersion"=${version})`,
       ),
     );
   return { query: projection, missingInputs };

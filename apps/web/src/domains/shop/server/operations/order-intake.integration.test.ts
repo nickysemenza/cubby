@@ -1,3 +1,4 @@
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { statementDecisionInput } from "@cubby/schemas/statement-decision";
 import { and, eq } from "drizzle-orm";
@@ -37,13 +38,19 @@ import {
 } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { createMcpServer } from "~/server/mcp/server";
 import { callMcpTool } from "~/server/testing/mcp-test-utils";
+import {
+  createProductIdentityFixture,
+  makeProductInput,
+} from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { mapShopOrder } from "../policy/order";
 import { shopOrderFixture } from "../policy/order.fixtures";
+import { readShopOrderRawPayload } from "../repo/shop-order-read";
 import { intakeShopOrder, reintakeUnlinkedShopifyOrders } from "./order-intake";
 
 const ctx = withTestDb();
@@ -632,4 +639,158 @@ it("heals unlinked Shopify variant lines on re-sync when financialChecksum is un
     );
   expect(healedLines).toHaveLength(1);
   expect(healedLines[0]?.productId).toBeTruthy();
+  expect(healedLines[0]?.productQuantity).toBe(
+    raw.line_items[0]!.quantity.total,
+  );
+  expect(healedLines[0]?.cost).toBe(1200n);
 });
+
+it("withholds conflicting variant owners from both Shop projections", async () => {
+  const { party } = await memberImportWorld(ctx.db, ctx.actor);
+  const run = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const raw = shopOrderFixture();
+  await intakeShopOrder(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    run,
+    await mapShopOrder({
+      ...raw,
+      source: "email",
+      totals: [],
+      permalink_url: null,
+    }),
+  );
+  const q = getDb(ctx.db);
+  const [record] = await q.select().from(shopOrder);
+  const code = parseShortcodeFor("shopOrder", record!.shortcode);
+  const context = entityKernelContextSchema.parse(
+    createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+  );
+  const read = async () => [
+    await executeEntity(context, {
+      action: "get",
+      entity: "shopOrder",
+      id: code,
+      missing: "error",
+    }),
+    await readShopOrderRawPayload(ctx.db, code),
+  ];
+  const variant = raw.line_items[0]!.item.id;
+  await ensureExternalSources(ctx.db, ["synthetic-first", "synthetic-second"]);
+  const register = async (source: string) => {
+    const item = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: source }),
+      ctx.actor,
+    );
+    await q.insert(entityExternalId).values({
+      entityId: item.entityId,
+      entityKind: "product",
+      source,
+      kind: "item_number",
+      externalId: variant,
+      isPrimary: true,
+    });
+    return item;
+  };
+  const item = await register("synthetic-first");
+  expect(await read()).toMatchObject([
+    { item: { products: [{ id: item.id }] } },
+    { variantProducts: [{ variantId: variant, productId: item.id }] },
+  ]);
+  await register("synthetic-second");
+  expect(await read()).toMatchObject([
+    { item: { products: [] } },
+    { variantProducts: [], conflictingVariantIds: [variant] },
+  ]);
+});
+
+it.each(["duplicate", "conflict"])(
+  "holds a %s on unchanged Shop replay",
+  async (mode) => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const blocker = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic notebook" }),
+      ctx.actor,
+    );
+    const raw = shopOrderFixture(mode === "duplicate" ? 2400 : 1200);
+    const line = raw.line_items[0]!;
+    const mapped = await mapShopOrder(
+      mode === "duplicate"
+        ? {
+            ...raw,
+            line_items: [
+              line,
+              { ...line, item: { ...line.item, id: "unkeyed" } },
+            ],
+          }
+        : raw,
+    );
+    const sync = async () =>
+      intakeShopOrder(
+        ctx.db,
+        ctx.actor,
+        party.id,
+        await startShopSync(ctx.db, ctx.actor, party.id, "incremental"),
+        mapped,
+      );
+    const first = await sync();
+    const q = getDb(ctx.db);
+    const read = () =>
+      q
+        .select({
+          id: expense.id,
+          productId: expense.productId,
+          quantity: expense.productQuantity,
+        })
+        .from(expense)
+        .where(
+          and(
+            eq(expense.purchaseId, first.purchaseId!),
+            eq(expense.lineKind, "principal"),
+            notDeleted(expense),
+          ),
+        )
+        .orderBy(expense.id);
+    const rows = await read();
+    expect(rows).toHaveLength(mode === "duplicate" ? 2 : 1);
+    expect(rows.every((row) => row.productId === null)).toBe(true);
+    if (mode === "duplicate") {
+      const linked = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name: "Existing item" }),
+        ctx.actor,
+      );
+      await q
+        .update(expense)
+        .set({ productId: linked.entityId })
+        .where(eq(expense.id, rows[0]!.id));
+    } else {
+      await ensureExternalSources(ctx.db, [
+        "synthetic-first",
+        "synthetic-second",
+      ]);
+      for (const source of ["synthetic-first", "synthetic-second"]) {
+        const owner = await createProductIdentityFixture(
+          ctx.db,
+          makeProductInput({ name: source }),
+          ctx.actor,
+        );
+        await q.insert(entityExternalId).values({
+          entityId: owner.entityId,
+          entityKind: "product",
+          source,
+          kind: "item_number",
+          externalId: line.item.id,
+          isPrimary: true,
+        });
+      }
+    }
+    await deleteProducts(ctx.db, [blocker.entityId], ctx.actor);
+    const before = await read();
+    expect((await sync()).purchaseId).toBe(first.purchaseId);
+    expect(await read()).toEqual(before);
+  },
+);

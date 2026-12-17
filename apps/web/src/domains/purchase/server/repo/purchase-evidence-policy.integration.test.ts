@@ -326,8 +326,8 @@ describe("purchase evidence policy", () => {
     });
   });
 
-  // New linked goods do not revoke a retained member waiver.
-  it("retains an itemization waiver when a Product is linked", async () => {
+  // Keep the original finding for history when a new lead arrives.
+  it("reopens itemization when a Product is linked", async () => {
     const { purchase } = await fixture();
     await updatePurchaseEventRecords(
       ctx.db,
@@ -362,13 +362,13 @@ describe("purchase evidence policy", () => {
     const retained = (
       await loadDataQualities(ctx.db, "purchase", [purchase.id])
     ).get(purchase.id);
-    expect(retained?.gaps.map((gap) => gap.check)).not.toContain(
+    expect(retained?.gaps.map((gap) => gap.check)).toContain(
       "purchase_itemization",
     );
     expect(retained?.exceptions).toContainEqual(
       expect.objectContaining({
         check: "purchase_itemization",
-        state: "active",
+        state: "stale",
       }),
     );
   });
@@ -673,7 +673,7 @@ describe("purchase evidence policy", () => {
   });
 
   it.each(["unavailable", "history_expired"] as const)(
-    "retains %s itemization history when new receipt evidence arrives",
+    "reopens %s itemization when a new receipt arrives",
     async (reason) => {
       const { purchase } = await fixture();
       await updatePurchaseEventRecords(
@@ -702,7 +702,7 @@ describe("purchase evidence policy", () => {
         },
         ctx.actor,
       );
-      expect(accepted.gaps.map((gap) => gap.check)).not.toContain(
+      expect(accepted.gaps.map((gap) => gap.check)).toContain(
         "purchase_itemization",
       );
       expect(accepted.exceptions).toContainEqual(
@@ -721,13 +721,13 @@ describe("purchase evidence policy", () => {
       const retained = (
         await loadDataQualities(ctx.db, "purchase", [purchase.id])
       ).get(purchase.id);
-      expect(retained?.gaps.map((gap) => gap.check)).not.toContain(
+      expect(retained?.gaps.map((gap) => gap.check)).toContain(
         "purchase_itemization",
       );
       expect(retained?.exceptions).toContainEqual(
         expect.objectContaining({
           check: "purchase_itemization",
-          state: "active",
+          state: "stale",
         }),
       );
     },

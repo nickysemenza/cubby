@@ -16,6 +16,9 @@ import {
   productResearchFocus,
   productResearchResult,
   type purchaseRepairContextMcpResult,
+  REPAIR_EVIDENCE_GUIDANCE,
+  repairContextSelection,
+  REPAIR_CONTEXT_MAX_BYTES,
 } from "@cubby/schemas/purchase-agent-services";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -90,6 +93,7 @@ export const MemberApprovalSignal = defineSignal({
 // ---- Durable Conversation Document ---------------------------------------
 
 type StoredPageRecord = {
+  commandId?: string;
   pageRef: string;
   url: string;
   origin: string;
@@ -270,9 +274,14 @@ async function recordObservationPage(
   api: ToolExecutionApi,
   context: Context,
   observation: BrowserCommandObservation,
+  commandId: string,
 ): Promise<string> {
   return api.commit(async (tx) => {
     const doc = await tx.doc(BrowserInvestigationDoc, api.conversationId);
+    const existing = doc.pageOrder.find(
+      (ref) => doc.pages[ref]?.commandId === commandId,
+    );
+    if (existing) return existing;
     const pageRef = `p${doc.pageOrder.length + 1}`;
     const links: Record<string, BrowserCommandLink> = {};
     for (const link of observation.links) {
@@ -283,6 +292,7 @@ async function recordObservationPage(
       images[img.ref] = img;
     }
     doc.pages[pageRef] = {
+      commandId,
       pageRef,
       url: observation.finalUrl,
       origin: observation.origin,
@@ -442,6 +452,7 @@ async function executeParkedBrowserCommand(args: {
         api,
         context,
         result.observation,
+        checkpoint.commandId,
       );
       await api.details(
         {
@@ -477,6 +488,31 @@ async function executeParkedBrowserCommand(args: {
   );
   const commandId = memo.commandId;
 
+  // A cache hit uses the source command's ID. Persist that receipt before
+  // recording its page so a replay after expiry cannot queue a second visit.
+  const receipt = await api.memo<string>("browser-page-receipt", context);
+  if (receipt) {
+    const saved = await args
+      .services()
+      .readBrowserCommand({ commandId: receipt });
+    if (saved.status !== "completed" || !saved.observation) {
+      return jsonResult(
+        {
+          ok: false,
+          refused: "The saved browser observation is no longer available.",
+        },
+        { isError: true },
+      );
+    }
+    const ref = await recordObservationPage(
+      api,
+      context,
+      saved.observation,
+      receipt,
+    );
+    return jsonResult(summarizeObservationForModel(ref, saved.observation));
+  }
+
   const enqueued = await args.services().enqueueBrowserCommand({
     commandId,
     generation,
@@ -493,10 +529,12 @@ async function executeParkedBrowserCommand(args: {
     );
   }
   if (enqueued.status === "already_completed") {
+    await api.memo("browser-page-receipt", enqueued.commandId, context);
     const pageRef = await recordObservationPage(
       api,
       context,
       enqueued.observation,
+      enqueued.commandId,
     );
     return jsonResult(
       summarizeObservationForModel(pageRef, enqueued.observation),
@@ -613,26 +651,28 @@ const rereadSchema = z.toJSONSchema(
   }),
 );
 
-const askMemberSchema = z.toJSONSchema(
-  z.object({
-    kind: browserInterventionKind.describe(
-      "Why you need the member: sign_in, captcha, missing_url, or clarification.",
+const askMemberInput = z.strictObject({
+  kind: browserInterventionKind.describe(
+    "Why you need the member: sign_in, captcha, missing_url, or clarification.",
+  ),
+  prompt: z
+    .string()
+    .trim()
+    .min(1)
+    .max(600)
+    .describe("Clear one-sentence instruction telling the member what to do."),
+  openUrl: z
+    .string()
+    .url()
+    .optional()
+    .describe("Optional HTTPS URL for a 1-click 'Open in Chrome' button."),
+  sourcePage: repairContextSelection
+    .optional()
+    .describe(
+      "When openUrl comes from a later saved page, supply the same afterPurchase and evidenceCursor used to read it.",
     ),
-    prompt: z
-      .string()
-      .trim()
-      .min(1)
-      .max(600)
-      .describe(
-        "Clear one-sentence instruction telling the member what to do.",
-      ),
-    openUrl: z
-      .string()
-      .url()
-      .optional()
-      .describe("Optional HTTPS URL for a 1-click 'Open in Chrome' button."),
-  }),
-);
+});
+const askMemberSchema = z.toJSONSchema(askMemberInput);
 
 const verifyStagedImageSchema = z.toJSONSchema(
   z.object({
@@ -721,6 +761,7 @@ export function browserRepairExtension(input: {
   loadContext: (
     api: ToolExecutionApi,
     context: Context,
+    selection?: z.input<typeof repairContextSelection>,
   ) => Promise<z.output<typeof purchaseRepairContextMcpResult>>;
   generationFor: (
     api: ToolExecutionApi,
@@ -735,15 +776,17 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "inspect_target_purchase",
         description:
-          "Load the target Purchase, VendorAccount, or Product context in Cubby (including expenses, linked products, gaps, known order/listing URLs, allowed origins, and catalog candidates). Call this first.",
-        parameters: {
-          type: "object",
-          properties: {},
-          additionalProperties: false,
-        },
+          "Load the target Purchase, Vendor Account or Product with saved evidence, gaps, allowed origins and catalog candidates. Call first with {}. " +
+          REPAIR_EVIDENCE_GUIDANCE,
+        parameters: z.toJSONSchema(repairContextSelection),
+        outputLimits: { maxBytes: REPAIR_CONTEXT_MAX_BYTES },
         replay: "safe",
-        execute: async (_args, api, context) => {
-          const data = await loadContext(api, context);
+        execute: async (args, api, context) => {
+          const data = await loadContext(
+            api,
+            context,
+            repairContextSelection.parse(args),
+          );
           const label =
             data.targetKind === "vendor_account" && data.vendorAccount
               ? `${data.vendorAccount.shortcode} (${data.vendorAccount.vendorName})`
@@ -928,13 +971,7 @@ export function browserRepairExtension(input: {
         parameters: askMemberSchema,
         replay: "safe",
         execute: async (rawArgs, api, context) => {
-          const parsed = z
-            .object({
-              kind: browserInterventionKind,
-              prompt: z.string().trim().min(1).max(600),
-              openUrl: z.string().url().optional(),
-            })
-            .parse(rawArgs);
+          const parsed = askMemberInput.parse(rawArgs);
 
           if (api.wake && api.checkpoint) {
             const checkpoint = z
@@ -1005,7 +1042,7 @@ export function browserRepairExtension(input: {
                 api.conversationId,
                 context,
               ),
-              loadContext(api, context),
+              loadContext(api, context, parsed.sourcePage),
             ]);
             const allowedUrls = new Set<string>();
             const addUrl = (raw: string | null | undefined) => {

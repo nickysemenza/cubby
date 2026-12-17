@@ -130,6 +130,10 @@ declare namespace chrome {
       tabId: number,
       options: { url: string } | { active: true },
     ): Promise<Tab>;
+    function reload(
+      tabId: number,
+      options: { bypassCache: boolean },
+    ): Promise<void>;
     function remove(tabId: number): Promise<void>;
     const captureVisibleTab:
       | ((

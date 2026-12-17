@@ -263,7 +263,7 @@ export class GrantFenceError extends Error {
  * revocation waits for (or fences) an in-flight write, and the member party
  * `FOR SHARE`, so the login cannot lose the party mid-write.
  */
-async function lockLiveGrant(
+export async function lockLiveGrant(
   db: Database,
   member: CaptureMember,
   grantId: string,

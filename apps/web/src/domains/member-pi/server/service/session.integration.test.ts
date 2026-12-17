@@ -12,6 +12,7 @@ import { withMcpRequestDatabase } from "tooling/test/mcp-request-database";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { completeMemberSessionAssignment } from "~/domains/run/server/repo/member-session";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { requireActor } from "~/server/http/request-context";
 import { withCubbyTools } from "~/server/mcp/member-pi-client";
@@ -116,6 +117,127 @@ describe("member Pi sessions", () => {
     return (answer.value.item as { name: string }).name;
   }
 
+  async function memberRename(id: string) {
+    const { port } = ports([]);
+    // A newer member edit through the ordinary writer.
+    const edit = await port.tools(
+      {
+        channel: "mcp",
+        credential: "system",
+        context: context(),
+        client: null,
+        delegation: null,
+        budget: null,
+        session: null,
+        responseHeaders: new Headers(),
+      },
+      "",
+      (call) => {
+        const { action, input } = rename(id, "Member synthetic name");
+        return call("entity", { action, input });
+      },
+    );
+    expect(edit.ok).toBe(true);
+  }
+
+  it("refuses a stale text approval and stages a new decision after a member edit", async () => {
+    const leased = await chore();
+    const other = await chore("Initial task");
+    const { run } = await startPiSession(ctx.db, ctx.actor, [leased]);
+    const proposal = step([rename(other, "Proposed text")]);
+    const { port } = ports([proposal, proposal]);
+    const first = await sendPiMessage(context(), run, "Propose", port);
+    await memberRename(other);
+    const stale = await decidePiChange(
+      context(),
+      { run, change: first.changes[0]!.id, decision: "approve" },
+      port,
+    );
+    expect(stale.status).toBe("failed");
+    expect(stale.error).toContain("changed");
+    expect(stale.undo).toBeNull();
+    expect(await taskName(other)).toBe("Member synthetic name");
+    const again = await sendPiMessage(context(), run, "Review again", port);
+    expect(again.changes).toHaveLength(2);
+    expect(again.changes.filter((c) => c.status === "pending")).toHaveLength(1);
+  });
+
+  it("withdraws a completed assignment even mid-turn while a sibling stays open", async () => {
+    const id = await chore("Finished private task");
+    const sibling = await chore("Still open");
+    const { run } = await startPiSession(ctx.db, ctx.actor, [id, sibling]);
+    const { port } = ports([]);
+    port.model = async () => {
+      await completeMemberSessionAssignment(
+        ctx.db,
+        ctx.actor,
+        run,
+        id,
+        async () => false,
+      );
+      return step(
+        [
+          {
+            tool: "entity_read",
+            action: "get",
+            input: { entity: "task", id, fields: ["name"] },
+          },
+          rename(id, "Stale automatic rename"),
+          rename(sibling, "Current automatic rename"),
+        ],
+        { extract: { record: id, question: "What is the title?" } },
+      );
+    };
+    const session = await sendPiMessage(context(), run, "Finish both", port);
+    expect(session.records).toEqual([sibling]);
+    expect(JSON.stringify(session.messages)).not.toContain(
+      "Finished private task",
+    );
+    expect(port.extract).not.toHaveBeenCalled();
+    expect(session.tainted).toBe(false);
+    expect(await taskName(id)).toBe("Finished private task");
+    expect(await taskName(sibling)).toBe("Current automatic rename");
+    expect(session.changes).toHaveLength(1);
+  });
+
+  it("keeps one pending decision for repeat calls and separates distinct edits", async () => {
+    const id = await chore();
+    const other = await chore("Other task");
+    const { run } = await startPiSession(ctx.db, ctx.actor, [id]);
+    const edit = rename(other, "Proposed title");
+    const { port } = ports([
+      step([edit, edit]),
+      step([edit, rename(other, "A different title")]),
+    ]);
+    const first = await sendPiMessage(context(), run, "Propose", port);
+    const again = await sendPiMessage(context(), run, "Check", port);
+    expect(first.changes).toHaveLength(1);
+    expect(again.changes).toHaveLength(2);
+    expect(again.changes[0]?.id).toBe(first.changes[0]?.id);
+    expect(await taskName(other)).toBe("Other task");
+  });
+
+  it("limits direct text reads to the same selected roots as Code Mode", async () => {
+    const id = await chore("Selected chore");
+    const other = await chore("Unselected chore");
+    const { run } = await startPiSession(ctx.db, ctx.actor, [id]);
+    const get = (root: string) => ({
+      tool: "entity_read",
+      action: "get",
+      input: { entity: "task", id: root, fields: ["name"] },
+    });
+    const { port } = ports([step([get(id), get(other)])]);
+    const result = await sendPiMessage(context(), run, "Read the chore", port);
+    const replies = result.messages
+      .filter((message) => message.role === "tool")
+      .map((message) => message.text);
+    expect(replies).toEqual([
+      expect.stringContaining("Selected chore"),
+      expect.stringContaining("refused"),
+    ]);
+    expect(JSON.stringify(result.messages)).not.toContain("Unselected chore");
+  });
+
   it("traces only leased roots without returning record text", async () => {
     const id = await chore("Private text");
     const other = await chore("Another private task");
@@ -218,26 +340,7 @@ describe("member Pi sessions", () => {
     const session = await sendPiMessage(context(), run, "Rename it", port);
     const change = session.changes[0]!;
 
-    // A newer member edit through the ordinary writer.
-    const edit = await port.tools(
-      {
-        channel: "mcp",
-        credential: "system",
-        context: context(),
-        client: null,
-        delegation: null,
-        budget: null,
-        session: null,
-        responseHeaders: new Headers(),
-      },
-      "",
-      (call) => {
-        const { action, input } = rename(id, "Member synthetic name");
-        return call("entity", { action, input });
-      },
-    );
-    expect(edit.ok).toBe(true);
-
+    await memberRename(id);
     const refused = await undoPiChange(
       context(),
       { run, change: change.id },

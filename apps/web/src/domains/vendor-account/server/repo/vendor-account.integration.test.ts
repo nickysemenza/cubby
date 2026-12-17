@@ -10,6 +10,10 @@ import {
   vendorAccountScaffold,
   foldVendorAccountsInto,
 } from "~/domains/vendor-account/server/repo/vendor-account";
+import {
+  readMemberWorkCauses,
+  readRecordWorkQueue,
+} from "~/domains/work/server/service/work-queue-read";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
@@ -28,6 +32,8 @@ import {
   lookupEntityReferences,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
+import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 
 /**
  * `VendorAccount.lastRunAt` / `lastSuccessAt` are read from Run — the latest
@@ -36,6 +42,69 @@ import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/short
  */
 describe("vendor account run activity", () => {
   const ctx = withTestDb();
+
+  it("rechecks the vendor and member when a parent changes and fences account Work", async () => {
+    const owner = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic owner",
+      userId: ctx.actor.userId,
+    });
+    const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Another member",
+    });
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic store",
+    });
+    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: owner.id,
+    });
+    const current = async () =>
+      (
+        await readRecordWorkQueue(ctx.db, {
+          id: account.shortcode,
+          memberOnly: false,
+          memberPartyId: null,
+        })
+      ).items.find((item) => item.key.startsWith("quality:vendorAccount:"));
+    const vendorGap = async (member: typeof owner) =>
+      (
+        await readMemberWorkCauses(ctx.db, member.id, {
+          reason: "vendor_account_vendor",
+        })
+      ).causes;
+    await publishQualityFixtures(ctx.db, "vendorAccount");
+    expect((await current())?.reasonKeys).toEqual([
+      "vendoraccount_display_image",
+    ]);
+    await getDb(ctx.db)
+      .update(vendorTable)
+      .set({ deletedAt: new Date() })
+      .where(eq(vendorTable.id, vendor.id));
+    await drainFixtureDerivedWrites(ctx.db);
+    expect(await current()).toMatchObject({
+      name: "Synthetic store · Synthetic owner",
+      reasonKeys: expect.arrayContaining(["vendor_account_vendor"]),
+    });
+    expect(await vendorGap(owner)).toMatchObject([{ count: 1 }]);
+    expect(await vendorGap(other)).toEqual([]);
+    await getDb(ctx.db)
+      .update(vendorTable)
+      .set({ deletedAt: null })
+      .where(eq(vendorTable.id, vendor.id));
+    await getDb(ctx.db)
+      .update(ledgerParty)
+      .set({ deletedAt: new Date() })
+      .where(eq(ledgerParty.id, owner.id));
+    await drainFixtureDerivedWrites(ctx.db);
+    expect((await current())?.reasonKeys).toEqual(
+      expect.arrayContaining(["vendor_account_member"]),
+    );
+    expect((await current())?.reasonKeys).not.toContain(
+      "vendor_account_vendor",
+    );
+  });
 
   // The preflight must match the index, including manually paused Runs, and
   // refuse before repointing either account's import history.

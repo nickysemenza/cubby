@@ -86,7 +86,7 @@ async function loadExceptions(
     );
 }
 
-/** Member waivers stay in force. Research outcomes apply until new evidence on the record. */
+/** Apply each receipt only while its evidence still holds. */
 export async function evaluateLiveQuality(
   db: ReaderDb,
   entry: StoredEntityChecks<ScoredEntity, ScoredTable>,
@@ -221,7 +221,9 @@ export async function publishQualitySnapshots(
     kind,
     ids,
     rows,
+    outdatedOnly = false,
   }: {
+    outdatedOnly?: boolean;
     kind: ScoredEntity;
     ids: readonly string[];
     rows: readonly QualityPublication[];
@@ -242,6 +244,7 @@ export async function publishQualitySnapshots(
         ).rows.map(({ id }) => id)
       : [],
   );
+  const { table } = storedEntryFor(kind);
   const covered = ids.filter((id) => !superseded.has(id));
   if (!covered.length) return [];
   // A batch can prepare before a session writes its research outcome.
@@ -290,19 +293,24 @@ export async function publishQualitySnapshots(
       SELECT * FROM jsonb_to_recordset(${JSON.stringify(settled)}::jsonb)
         AS r("entityId" uuid, kind text, "rulesVersion" integer, checks jsonb, "observedAt" timestamp)
     ), removed AS (
-      DELETE FROM "QualitySnapshot" q WHERE q.kind = ${kind} AND q."entityId" = ANY(${uuidArrayParam(covered)})
-        AND (NOT EXISTS (SELECT 1 FROM input i WHERE i."entityId" = q."entityId")
+      DELETE FROM "QualitySnapshot" q WHERE ${!outdatedOnly} AND q.kind = ${kind} AND q."entityId" = ANY(${uuidArrayParam(covered)})
+        -- A missing preparation row may predate a restore and a newer
+          -- publication. Only remove a snapshot if the record is still gone.
+        AND (NOT EXISTS (SELECT 1 FROM ${table} WHERE ${table.id}=q."entityId" AND ${liveQualityRow(table)})
           OR NOT EXISTS (SELECT 1 FROM "Entity" live WHERE live.id = q."entityId" AND ${notDeleted("live")}))
       RETURNING q."entityId"
     ), written AS (
       INSERT INTO "QualitySnapshot" ("entityId", kind, "rulesVersion", checks, "computedAt")
       SELECT r."entityId", r.kind, r."rulesVersion", r.checks, coalesce(r."observedAt", clock_timestamp() AT TIME ZONE 'UTC')
       FROM input r JOIN "Entity" live ON live.id = r."entityId" AND live.kind = r.kind
-        AND ${notDeleted("live")}
+        AND ${notDeleted("live")} AND (NOT ${outdatedOnly} OR live."mergedIntoId" IS NULL)
       ON CONFLICT ("entityId") DO UPDATE SET
         kind = EXCLUDED.kind, "rulesVersion" = EXCLUDED."rulesVersion",
         checks = EXCLUDED.checks, "computedAt" = EXCLUDED."computedAt"
-      WHERE ("QualitySnapshot".kind, "QualitySnapshot"."rulesVersion", "QualitySnapshot".checks)
+      WHERE "QualitySnapshot"."rulesVersion" <= EXCLUDED."rulesVersion"
+        AND (NOT ${outdatedOnly} OR "QualitySnapshot"."rulesVersion" < EXCLUDED."rulesVersion")
+        AND "QualitySnapshot"."computedAt" <= EXCLUDED."computedAt"
+        AND ("QualitySnapshot".kind, "QualitySnapshot"."rulesVersion", "QualitySnapshot".checks)
         IS DISTINCT FROM (EXCLUDED.kind, EXCLUDED."rulesVersion", EXCLUDED.checks)
       RETURNING "entityId"
     ) SELECT "entityId" FROM written UNION ALL SELECT "entityId" FROM removed`,

@@ -229,9 +229,16 @@ export const diagnosticAdapters = {
   },
   "duplicate-settled-money": listed((db) => findDuplicateSettledMoney(db)),
   "duplicate-issuer-order-ids": listed((db) => findDuplicateIssuerOrderIds(db)),
-  "shipment-fulfillment-anomalies": listed((db) =>
-    findShipmentFulfillmentAnomalies(db),
-  ),
+  "shipment-fulfillment-anomalies": {
+    sample: async (db, _options, limit) => ({
+      ...(await findShipmentFulfillmentAnomalies(db, limit)),
+      status: healthy,
+    }),
+    count: async (db) => ({
+      count: (await findShipmentFulfillmentAnomalies(db, 0)).count,
+      status: healthy,
+    }),
+  },
   "cancellation-conservation-violations": listed((db) =>
     findCancellationConservationViolations(db),
   ),

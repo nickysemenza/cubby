@@ -284,18 +284,18 @@ const isActiveWithinYear = (t: Product) => sql<boolean>`coalesce(
 const productResearchApplies = (t: Product) =>
   sql<boolean>`coalesce(${isStockedOrTracked(t)} OR ${isRecurringProduct(t)} OR ${isDurableProduct(t)} OR (${isActiveWithinYear(t)} AND NOT ${isConsumableProduct(t)}), false)`;
 
-const liveChecks = (t: Product) => ({
+const catalogChecks = (t: Product, applies: SQL) => ({
   product_brand: sql<
     Exclude<EntityQualityCheckState, "waived">
-  >`CASE WHEN ${catalogResearchDoesNotApply(t)} OR NOT ${productResearchApplies(t)} THEN ${entityQualityCheckState.enum.not_applicable}::text
+  >`CASE WHEN ${catalogResearchDoesNotApply(t)} OR NOT ${applies} THEN ${entityQualityCheckState.enum.not_applicable}::text
     WHEN ${t.brandId} IS NOT NULL THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
   product_external_id: sql<
     Exclude<EntityQualityCheckState, "waived">
-  >`CASE WHEN ${catalogResearchDoesNotApply(t)} OR NOT ${productResearchApplies(t)} THEN ${entityQualityCheckState.enum.not_applicable}::text
+  >`CASE WHEN ${catalogResearchDoesNotApply(t)} OR NOT ${applies} THEN ${entityQualityCheckState.enum.not_applicable}::text
     WHEN ${hasTextSql(sql`${t.model}`)} OR ${hasExternalId(t)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
   product_category: sql<
     Exclude<EntityQualityCheckState, "waived">
-  >`CASE WHEN NOT ${productResearchApplies(t)} THEN ${entityQualityCheckState.enum.not_applicable}::text
+  >`CASE WHEN NOT ${applies} THEN ${entityQualityCheckState.enum.not_applicable}::text
     WHEN ${hasLiveCategory(t)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
   product_image: sql<
     Exclude<EntityQualityCheckState, "waived">
@@ -303,7 +303,19 @@ const liveChecks = (t: Product) => ({
     WHEN ${hasDisplayableImage(t)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
 });
 
-const PRODUCT_QUALITY_RULES_VERSION = 7;
+const liveChecks = (t: Product) => catalogChecks(t, productResearchApplies(t));
+
+// An explicitly requested Product is relevant to this order. The household
+// evaluator also uses other orders, pricing and acquisition history. Those
+// checks and their waiver revisions must stay outside a member repair Run.
+export const orderCatalogChecks = () => ({
+  ...catalogChecks(product, sql`true`),
+  product_nutrition: sql<Exclude<EntityQualityCheckState, "waived">>`CASE
+    WHEN ${catalogResearchDoesNotApply(product)} OR NOT ${hasLiveIngredient(product)} THEN ${entityQualityCheckState.enum.not_applicable}::text
+    WHEN ${hasNutrition(product)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
+});
+
+const PRODUCT_QUALITY_RULES_VERSION = 8;
 
 type ProductQualityRecord = Awaited<
   ReturnType<typeof loadProductQualityRecords>

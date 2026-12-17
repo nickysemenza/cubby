@@ -14,6 +14,7 @@ import { readFinanceAnomalies } from "~/domains/observability/server/repo/financ
 import { readHouseholdPulse } from "~/domains/observability/server/repo/household-pulse";
 import { readQualityOverview } from "~/domains/observability/server/repo/quality";
 import { readQualityComparison } from "~/domains/observability/server/repo/quality-comparison";
+import { readRecipeWaterfall } from "~/domains/observability/server/repo/recipe";
 import { readRecordTrace } from "~/domains/observability/server/repo/record-trace";
 import {
   readSourcesOverview,
@@ -108,13 +109,16 @@ export const observabilityHandlers = implementOperationDomain(
         ctx.db,
       ),
     qualityComparison: (ctx, input) => readQualityComparison(ctx.db, input),
+    recipeCoverage: (ctx, input) => readRecipeWaterfall(ctx.db, input.after),
     qualityOverview: (ctx, input) =>
       readWithNightSnapshot(
         "quality",
         qualityOverviewData,
         () => readQualityOverview(ctx.db),
         input?.forceRefresh,
-        true,
+        // Only explicit snapshot consumers accept stale daytime data.
+        // A manual refresh still overrides quiet hours.
+        input?.preferSnapshot || input?.forceRefresh,
         ctx.db,
       ),
   },

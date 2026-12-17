@@ -1,4 +1,8 @@
-import { browserCarrierOrigins } from "@cubby/schemas/browser-repair";
+import {
+  browserCarrierOrigins,
+  browserHistoryProfile,
+  type BrowserHistoryProfile,
+} from "@cubby/schemas/browser-repair";
 /** The toolbar popup, persistent side panel, and options page. */
 import {
   readEvidenceDocument,
@@ -32,6 +36,7 @@ import {
 import {
   BROAD_ORIGINS,
   hasBroadAccess,
+  hasHostPermission,
   isConfigFresh,
   isDenied,
   isKnownUrlOffline,
@@ -51,7 +56,12 @@ import {
   type ExtensionState,
   type SessionState,
   verificationTabs,
-  orderProfile,
+  evidencePaused,
+  evidencePauseKey,
+  consumeVerificationTab,
+  orderEnrollments,
+  type OrderEnrollment,
+  updateOrderHistoryProfile,
   carrierSites,
   enabledCarriers,
 } from "./state.ts";
@@ -373,6 +383,13 @@ function contextRequest(detected: Detected): ContextRequest {
     .map((id) => id.trim())
     .filter((id) => id && id.length <= 64)
     .slice(0, 60);
+  // Account resolution needs only the host. History paths and canonical
+  // links may carry access credentials, even when there is no query string.
+  if (detected.kind === "order_list")
+    return {
+      url: new URL("/", detected.pageUrl).href,
+      ...(visibleOrderIds.length ? { visibleOrderIds } : {}),
+    };
   return {
     url: detected.pageUrl,
     ...(detected.canonicalUrl && isHttpsUrl(detected.canonicalUrl)
@@ -877,7 +894,9 @@ async function renderHandoff(grantId: string | null, signal: AbortSignal) {
             const tab = await chrome.tabs
               .update(live.tabId, { active: true })
               .catch(() => null);
-            if (tab?.windowId !== undefined)
+            if (!tab) return;
+            await consumeVerificationTab(live);
+            if (tab.windowId !== undefined)
               await chrome.windows
                 .update(tab.windowId, { focused: true })
                 .catch(() => null);
@@ -895,6 +914,280 @@ async function renderHandoff(grantId: string | null, signal: AbortSignal) {
 let evidenceControls = new AbortController();
 let discoveryCheck: { grantId: string; pending: boolean } | null = null;
 
+const orderHistoryPage = browserHistoryProfile.omit({
+  accountIdentityDigest: true,
+});
+
+function detectedOrderHistory(detected: Detected | null, url: string) {
+  return (
+    detected?.kind === "order_list" &&
+    detected.pageUrl === url &&
+    !detected.challenge &&
+    !detected.multiRecord
+  );
+}
+
+async function proveOrderHistory(
+  info: PageInfo,
+  grantId: string,
+  target:
+    | Pick<BrowserHistoryProfile, "vendorAccount" | "historyUrl">
+    | { historyUrl: string; origin: string },
+  existing?: OrderEnrollment,
+) {
+  const rev = pageRevision;
+  const tabId = info.tab.id;
+  const message = byId("order-history-message");
+  const unchanged = async (state: ExtensionState) => {
+    if (
+      state.paused ||
+      configSyncFailed ||
+      state.config?.config.grant.id !== grantId ||
+      connectionKeyOf(state.connection, grantId) !== info.connKey ||
+      isDenied(target.historyUrl, state) ||
+      !(await hasHostPermission(target.historyUrl))
+    )
+      return false;
+    const tab = await currentTab();
+    return (
+      page === info &&
+      pageRevision === rev &&
+      ("origin" in target
+        ? URL.parse(info.url)?.origin === target.origin
+        : info.context?.vendorAccount?.shortcode === target.vendorAccount) &&
+      tab?.id === tabId &&
+      tab?.url === target.historyUrl &&
+      !tab.pendingUrl
+    );
+  };
+  const state = await readState();
+  const changed =
+    "Open the signed-in order history and check its access in Chrome.";
+  if (tabId === undefined || !state.connection || !(await unchanged(state))) {
+    message.textContent = changed;
+    return;
+  }
+  const [proof] = await chrome.scripting
+    .executeScript({
+      target: { tabId },
+      func: readEvidenceDocument,
+      args: [target.historyUrl, { kind: "enroll_order" }],
+    })
+    .catch(() => []);
+  if (proof?.result?.kind !== "profile") {
+    message.textContent = "Couldn’t verify the signed-in account.";
+    return;
+  }
+  const accountIdentityDigest = proof.result.identity;
+  if (existing && existing.accountIdentityDigest !== accountIdentityDigest) {
+    message.textContent = "Sign in to the original store account to resume.";
+    return;
+  }
+  const profile =
+    existing ??
+    browserHistoryProfile.safeParse({ ...target, accountIdentityDigest }).data;
+  if (!profile) {
+    message.textContent = changed;
+    return;
+  }
+  if (!(await unchanged(await readState()))) {
+    message.textContent = changed;
+    return;
+  }
+  if ("vendorAccount" in target) {
+    const detected = await sendToWorker<Detected | null>({
+      type: "detect",
+      tabId,
+    });
+    if (!detected || !detectedOrderHistory(detected, target.historyUrl)) {
+      message.textContent = changed;
+      return;
+    }
+    const context = await cubby<PageContext>(state.connection, "context", {
+      body: contextRequest(detected),
+      expectedGrantId: grantId,
+    });
+    if (
+      !context.ok ||
+      context.body.vendorAccount?.shortcode !== target.vendorAccount
+    ) {
+      message.textContent =
+        "The Cubby account for this store could not be verified.";
+      return;
+    }
+  }
+  const outcome = await updateOrderHistoryProfile(
+    grantId,
+    profile,
+    existing ? "resume" : "enroll",
+    async (current) => {
+      if (!proof?.documentId || !(await unchanged(current))) return false;
+      // Hydration can switch accounts without changing the active tab or URL.
+      const [latest] = await chrome.scripting
+        .executeScript({
+          target: { tabId, documentIds: [proof.documentId] },
+          func: readEvidenceDocument,
+          args: [target.historyUrl, { kind: "enroll_order" }],
+        })
+        .catch(() => []);
+      return (
+        latest?.result?.kind === "profile" &&
+        latest.result.identity === accountIdentityDigest &&
+        (await unchanged(await readState()))
+      );
+    },
+  );
+  message.textContent = {
+    updated: existing
+      ? "Account verified for eligible checks."
+      : "Order checks enabled.",
+    enrolled: "This account is already enrolled.",
+    limit: "You can enable checks for up to 20 accounts.",
+    changed,
+  }[outcome];
+  await render();
+}
+
+async function renderOrderHistoryControls(
+  state: ExtensionState,
+  grantId: string | null,
+  ready: boolean,
+  signal: AbortSignal,
+) {
+  const section = byId("order-history-profiles");
+  section.hidden = !grantId;
+  if (!grantId) {
+    byId("order-history-message").textContent = "";
+    return;
+  }
+  const profiles = await orderEnrollments(grantId);
+  const paused = await Promise.all(
+    profiles.map((profile) =>
+      evidencePaused(grantId, profile.accountIdentityDigest),
+    ),
+  );
+  if (signal.aborted) return;
+  const list = byId("order-history-controls");
+  list.replaceChildren();
+  const info = page;
+  const candidate =
+    ready &&
+    info &&
+    info.grantId === grantId &&
+    info.connKey === connectionKeyOf(state.connection, grantId) &&
+    !isDenied(info.url, state) &&
+    (info.contextState === "matched" || info.contextState === "unmatched") &&
+    info.context?.vendorAccount &&
+    detectedOrderHistory(info.detected, info.url)
+      ? orderHistoryPage.safeParse({
+          vendorAccount: info.context.vendorAccount.shortcode,
+          historyUrl: info.url,
+        })
+      : null;
+  const target = candidate?.success ? candidate.data : null;
+  const button = (label: string, action: () => Promise<void>) => {
+    const control = element("button", { className: "secondary", text: label });
+    control.type = "button";
+    control.addEventListener(
+      "click",
+      () => {
+        control.disabled = true;
+        void action()
+          .catch(() => {
+            byId("order-history-message").textContent =
+              "Couldn’t update order checks. Try again.";
+          })
+          .finally(() => {
+            control.disabled = false;
+          });
+      },
+      { signal },
+    );
+    return control;
+  };
+  for (const [index, profile] of profiles.entries()) {
+    const row = element("div", { className: "actions" });
+    const change = async (action: "pause" | "revoke") => {
+      const result = await updateOrderHistoryProfile(grantId, profile, action);
+      byId("order-history-message").textContent =
+        result !== "updated"
+          ? "This enrollment changed. Check its current status."
+          : action === "pause"
+            ? "Order checks paused."
+            : "Order checks stopped.";
+      await render();
+    };
+    const previous = "origin" in profile;
+    row.append(
+      previous
+        ? element("span", {
+            text: displayDomain(profile.origin) + " order checks",
+          })
+        : link(
+            profile.historyUrl,
+            displayDomain(profile.historyUrl) + " order history",
+          ),
+    );
+    if (paused[index]) {
+      row.append(element("span", { text: "Paused" }));
+      if (previous) {
+        row.append(
+          button("Verify this account", async () => {
+            if (!info || URL.parse(info.url)?.origin !== profile.origin) {
+              byId("order-history-message").textContent =
+                "Open the original signed-in store account to resume.";
+              return;
+            }
+            await proveOrderHistory(
+              info,
+              grantId,
+              { historyUrl: info.url, origin: profile.origin },
+              profile,
+            );
+          }),
+        );
+      } else if (
+        info &&
+        target?.historyUrl === profile.historyUrl &&
+        target.vendorAccount === profile.vendorAccount
+      ) {
+        row.append(
+          button("Verify this account", () =>
+            proveOrderHistory(info, grantId, target, profile),
+          ),
+        );
+      }
+    } else {
+      row.append(button("Pause checks", () => change("pause")));
+    }
+    row.append(button("Stop checking", () => change("revoke")));
+    list.append(row);
+  }
+  if (
+    info &&
+    target &&
+    !profiles.some(
+      (entry) =>
+        "vendorAccount" in entry &&
+        entry.vendorAccount === target.vendorAccount,
+    )
+  ) {
+    const sameStore = profiles.some(
+      (entry) =>
+        ("origin" in entry
+          ? entry.origin
+          : new URL(entry.historyUrl).origin) ===
+        new URL(target.historyUrl).origin,
+    );
+    list.append(
+      button(
+        sameStore ? "Add another account" : "Enable checks for this account",
+        () => proveOrderHistory(info, grantId, target),
+      ),
+    );
+  }
+}
+
 async function renderEvidenceControls(
   state: ExtensionState,
   currentGrantId: string | null,
@@ -904,66 +1197,8 @@ async function renderEvidenceControls(
 ) {
   if (!supportsBrowserEvidence) return;
   void renderHandoff(currentGrantId, signal);
-  for (const site of ["amazon", "ebay"] as const) {
-    const section = byId(site + "-profile");
-    section.hidden = !currentGrantId;
-    if (currentGrantId) {
-      const enrolled = await orderProfile(currentGrantId, site);
-      if (version !== revision) return;
-      const toggle = byId<HTMLButtonElement>(site + "-toggle");
-      toggle.disabled = !enrolled && !liveReady;
-      toggle.textContent = enrolled
-        ? "Stop checking " + (site === "amazon" ? "Amazon" : "eBay")
-        : "Use this account";
-      toggle.addEventListener(
-        "click",
-        () => {
-          void (async () => {
-            const message = byId(site + "-message");
-            message.textContent = "";
-            const key = site + ":" + currentGrantId;
-            if (enrolled) {
-              await chrome.storage.local.remove(key);
-              await render();
-              return;
-            }
-            const [tab] = await chrome.tabs.query({
-              active: true,
-              currentWindow: true,
-            });
-            if (
-              !tab?.id ||
-              !tab.url ||
-              URL.parse(tab.url)?.origin !== `https://www.${site}.com` ||
-              isDenied(tab.url, state)
-            ) {
-              message.textContent =
-                "Open the signed-in store account in this tab first.";
-              return;
-            }
-            const [read] = await chrome.scripting
-              .executeScript({
-                target: { tabId: tab.id },
-                func: readEvidenceDocument,
-                args: [tab.url, { kind: "enroll_order" }],
-              })
-              .catch(() => []);
-            if (read?.result?.kind !== "profile") {
-              message.textContent =
-                "Couldn’t verify the signed-in profile. No checks enabled.";
-              return;
-            }
-            await chrome.storage.local.set({ [key]: read.result.identity });
-            await render();
-          })().catch(() => {
-            byId(site + "-message").textContent =
-              "Couldn’t update this account. Try again.";
-          });
-        },
-        { signal },
-      );
-    }
-  }
+  await renderOrderHistoryControls(state, currentGrantId, liveReady, signal);
+  if (signal.aborted) return;
   const status = byId("check-now-status");
   if (discoveryCheck?.grantId !== currentGrantId) {
     discoveryCheck = null;
@@ -1007,16 +1242,63 @@ async function renderEvidenceControls(
     const enabled = await enabledCarriers(currentGrantId);
     if (version !== revision) return;
     const boxes = Array.from(tracking.querySelectorAll("input"));
+    for (const button of tracking.querySelectorAll("[data-resume]"))
+      button.remove();
+    for (const site of enabled) {
+      const origin = browserCarrierOrigins[site];
+      const paused = await evidencePaused(currentGrantId, origin);
+      const denied = isDenied(origin, state);
+      const permitted = await hasHostPermission(origin);
+      if (signal.aborted || version !== revision) return;
+      if (!paused && permitted && !denied) continue;
+      const host = displayDomain(origin);
+      const resume = element("button", {
+        className: "secondary",
+        text: denied
+          ? host + " blocked"
+          : permitted
+            ? "Resume " + host
+            : "Allow " + host,
+      });
+      resume.type = "button";
+      resume.dataset.resume = "true";
+      resume.disabled = denied;
+      resume.addEventListener(
+        "click",
+        () => {
+          void (async () => {
+            if (
+              !permitted &&
+              !(await chrome.permissions.request({ origins: [origin + "/*"] }))
+            )
+              return;
+            if (
+              isDenied(origin, await readState()) ||
+              !(await hasHostPermission(origin))
+            )
+              return;
+            await chrome.storage.local.remove(
+              evidencePauseKey(currentGrantId, origin),
+            );
+            await render();
+          })();
+        },
+        { signal },
+      );
+      tracking.append(resume);
+    }
     for (const box of boxes) {
       box.checked = enabled.some((site) => site === box.value);
       box.addEventListener(
         "change",
         () => {
-          void chrome.storage.local.set({
-            ["parcelReview:" + currentGrantId]: boxes
-              .filter((item) => item.checked)
-              .map((item) => item.value),
-          });
+          void chrome.storage.local
+            .set({
+              ["parcelReview:" + currentGrantId]: boxes
+                .filter((item) => item.checked)
+                .map((item) => item.value),
+            })
+            .then(() => render());
         },
         { signal },
       );
@@ -2704,7 +2986,11 @@ function isTargetRunActive(
 
 let attachmentChoice: { page: PageInfo; attach: boolean } | null = null;
 
-function piActions(button: HTMLButtonElement, info: PageInfo): HTMLElement {
+function piActions(
+  button: HTMLButtonElement,
+  info: PageInfo,
+  target: "purchase" | "vendor_account" | "product",
+): HTMLElement {
   const group = element("fieldset", { className: "pi-actions" });
   group.append(element("legend", { text: "Ask Pi" }));
   if (
@@ -2731,6 +3017,48 @@ function piActions(button: HTMLButtonElement, info: PageInfo): HTMLElement {
     );
     group.append(label);
   }
+  if (target !== "product") {
+    const label = element("label", {
+      className: "pi-scope",
+      text: "Reconcile now",
+    });
+    const mode = element("select");
+    mode.className = "pi-mode";
+    mode.add(new Option("Fill gaps", "fill_gaps"));
+    mode.add(new Option("Refresh all", "refresh_all"));
+    label.append(mode);
+    group.append(label);
+    if (target === "vendor_account") {
+      const dates = element("details", { className: "pi-dates" });
+      dates.append(element("summary", { text: "Limit order dates" }));
+      const field = (name: string) => {
+        const label = element("label", { text: name, className: "pi-scope" });
+        const date = element("input");
+        date.type = "date";
+        date.name = name.toLowerCase();
+        label.append(date);
+        dates.append(label);
+        return date;
+      };
+      const from = field("From"),
+        to = field("To");
+      dates.append(
+        element("p", {
+          text: "Includes both dates. A date limit excludes undated orders and detaches this page.",
+        }),
+      );
+      dates.addEventListener("input", () => {
+        to.min = from.value;
+        from.max = to.value;
+        const box = group.querySelector<HTMLInputElement>(".pi-attach-page");
+        if (box) {
+          box.disabled = !!(from.value || to.value);
+          if (box.disabled) box.checked = false;
+        }
+      });
+      group.append(dates);
+    }
+  }
   group.append(button);
   return group;
 }
@@ -2748,10 +3076,15 @@ async function launchInvestigate(options: {
 }) {
   const actionKey = `investigate:${options.targetKind}:${options.shortcode}`;
   if (busyActionKey === actionKey || page !== options.info) return;
+  const group = options.button.closest("fieldset");
+  const from = group?.querySelector<HTMLInputElement>('[name="from"]');
+  const to = group?.querySelector<HTMLInputElement>('[name="to"]');
+  if ((from && !from.reportValidity()) || (to && !to.reportValidity())) return;
+  const mode = group?.querySelector<HTMLSelectElement>(".pi-mode")?.value;
   const attach =
-    options.button
-      .closest("fieldset")
-      ?.querySelector<HTMLInputElement>(".pi-attach-page")?.checked === true;
+    !from?.value &&
+    !to?.value &&
+    group?.querySelector<HTMLInputElement>(".pi-attach-page")?.checked === true;
   // Open Chrome's Side Panel synchronously inside the user gesture so the
   // member watches Pi's live steps and approvals without switching tabs.
   openSidePanel(options.info.tab.windowId);
@@ -2792,6 +3125,13 @@ async function launchInvestigate(options: {
     { ok: true; run: InvestigateResponse } | { ok: false; message: string }
   >({
     type: "investigate",
+    ...(options.targetKind !== "product" && {
+      reconciliation: {
+        mode: mode === "refresh_all" ? "refresh_all" : "fill_gaps",
+        ...(from?.value && { from: from.value }),
+        ...(to?.value && { to: to.value }),
+      },
+    }),
     targetKind: options.targetKind,
     shortcode: options.shortcode,
     ...(attach && options.url ? { url: options.url } : {}),
@@ -3169,7 +3509,7 @@ function buildPurchaseActions(
       info,
     });
   });
-  actions.append(piActions(investigate, info));
+  actions.append(piActions(investigate, info, "purchase"));
   return { actions, linksPurchaseDirectly };
 }
 
@@ -3404,7 +3744,7 @@ function renderOrderListMemory(
         info,
       });
     });
-    actions.append(piActions(investigate, info));
+    actions.append(piActions(investigate, info, "vendor_account"));
     if (diff.heldCount > 0) {
       actions.append(
         link(
@@ -3567,7 +3907,7 @@ function renderProductMemory(
       info,
     });
   });
-  actions.append(piActions(investigate, info));
+  actions.append(piActions(investigate, info, "product"));
   if (!product.hasCover && info.detected?.image && info.tab.id !== undefined) {
     const addCover = element("button", {
       className: "secondary",
@@ -4169,7 +4509,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
 
   if (vendorAcct) {
     investigateBtn.hidden = false;
-    clipPi.replaceChildren(piActions(investigateBtn, info));
+    clipPi.replaceChildren(piActions(investigateBtn, info, "vendor_account"));
     investigateBtn.textContent =
       detected.kind === "order_list" ? "Review order history" : "Check with Pi";
     investigateBtn.disabled = false;
@@ -5495,8 +5835,11 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
   if (
     (area === "local" &&
-      ["connection", "config", "paused", "activity"].some((key) =>
-        Object.hasOwn(changes, key),
+      Object.keys(changes).some(
+        (key) =>
+          ["connection", "config", "paused", "activity"].includes(key) ||
+          key.startsWith("orderHistoryProfiles:") ||
+          key.startsWith("evidencePause:"),
       )) ||
     (area === "session" &&
       (Object.hasOwn(changes, "activeRun") ||

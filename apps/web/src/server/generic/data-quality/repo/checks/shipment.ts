@@ -14,7 +14,7 @@ import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const SHIPMENT_QUALITY_RULES_VERSION = 3;
+const SHIPMENT_QUALITY_RULES_VERSION = 4;
 
 type ShipmentQualityRecord = Awaited<
   ReturnType<typeof loadShipmentQualityRecords>
@@ -47,6 +47,7 @@ export const shipmentChecks = defineStoredEntityChecks({
         r.events.some((event) => movement(event) && dated(event)) &&
         r.events.some((event) => event.kind === "delivered" && dated(event)),
     ),
+    shipment_item_integrity: observed((r) => !r.itemConflict),
     shipment_chronology: observed((r) => r.milestones.conflicts.length === 0),
   },
 });
@@ -69,10 +70,12 @@ async function loadShipmentQualityRecords(
 ) {
   if (!ids.length) return [];
   const {
+    parcelItemProblems,
     reconcileShipmentTimeline,
     shipmentEventSummary,
     shipmentMilestones,
   } = await loadShipmentQualityCheckHooks();
+  const problems = await parcelItemProblems(db, ids);
   // One source query for the whole page, including parcels with no observations.
   const rows = await unwrapDb(db)
     .select({
@@ -125,6 +128,7 @@ async function loadShipmentQualityRecords(
       .filter((event) => event.timeBasis !== "estimate");
     return {
       id: row.id,
+      itemConflict: problems.has(row.id),
       shortcode: row.shortcode,
       purpose: row.purpose,
       purchaseId: row.purchaseId,

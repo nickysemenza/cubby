@@ -1,0 +1,215 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import { repairContextPage } from "./repair-context-page";
+
+describe("repair evidence continuation", () => {
+  it("pages product listings and identifiers without dropping or repeating evidence", async () => {
+    const listingUrls = Array.from(
+      { length: 600 },
+      (_, i) => "https://shop.example/item/" + i + "/" + "a".repeat(330),
+    );
+    const externalIds = listingUrls.map((url, i) => ({
+      url,
+      provider: "synthetic",
+      externalId: String(i),
+    }));
+    const input = {
+      targetKind: "product" as const,
+      mode: "investigate" as const,
+      purchase: null,
+      vendorAccount: null,
+      product: {
+        shortcode: "PRD-1234",
+        name: "Synthetic kettle",
+        notes: null,
+        brand: null,
+        hasImage: false,
+        listingUrls,
+        externalIds,
+      },
+      allowedOrigins: [],
+      initialUrl: null,
+      hasConnectedBrowser: false,
+    };
+    // A single large field cannot be split. Keep it intact when it fits
+    // the hard ceiling, including when the page has no collection rows.
+    const atomic = {
+      ...input,
+      product: {
+        ...input.product,
+        listingUrls: [],
+        externalIds: [],
+        notes: "茶".repeat(21000),
+      },
+    };
+    expect(await repairContextPage(atomic)).toEqual(atomic);
+    const batch = listingUrls.slice(0, 50);
+    const largeFixed = await repairContextPage({
+      ...atomic,
+      product: { ...atomic.product, listingUrls: batch },
+    });
+    expect(largeFixed.product?.listingUrls).toEqual(batch);
+    expect(largeFixed.nextEvidence).toBeUndefined();
+    await expect(
+      repairContextPage({
+        ...atomic,
+        product: { ...atomic.product, notes: "茶".repeat(70000) },
+      }),
+    ).rejects.toThrow(/exceeds/);
+    const urls: string[] = [];
+    const keys: { provider: string; externalId: string; url: string | null }[] =
+      [];
+    let page = await repairContextPage(input);
+    expect(page.nextEvidence).toBeDefined();
+    for (let i = 0; i < 24; i++) {
+      expect(
+        new TextEncoder().encode(JSON.stringify(page)).byteLength,
+      ).toBeLessThanOrEqual(48 * 1024);
+      urls.push(...page.product!.listingUrls);
+      keys.push(...page.product!.externalIds);
+      if (!page.nextEvidence) break;
+      page = await repairContextPage(input, page.nextEvidence);
+    }
+    expect(urls).toEqual(listingUrls);
+    expect(keys).toEqual(externalIds);
+  });
+
+  it("keeps the account cursor and all evidence across byte-limited reads and rejects stale continuations", async () => {
+    const emails = Array.from({ length: 1300 }, (_, i) => ({
+      shortcode: "EML-" + i,
+      subject: "茶".repeat(120),
+    }));
+    const order = {
+      id: crypto.randomUUID(),
+      shortcode: "PUR-1234",
+      vendorShortcode: null,
+      vendorAccountShortcode: null,
+      vendorName: "Synthetic",
+      vendorWebsite: null,
+      orderId: "SYN-1234",
+      orderUrl: null,
+      purchaseDate: null,
+      statedTotal: null,
+      currency: null,
+      notes: null,
+      locatorDetailUrl: null,
+      expenses: [],
+      products: [
+        {
+          shortcode: "PRD-2222",
+          name: "Synthetic",
+          brand: null,
+          model: null,
+          hasImage: false,
+          explicitLink: false,
+          acquisitionConfirmed: false,
+          gaps: [],
+          identifiers: Array.from({ length: 900 }, (_, i) => ({
+            source: "synthetic",
+            kind: "manufacturer_part" as const,
+            externalId: "SKU-" + i,
+          })),
+        },
+      ],
+      linkedTransactions: [],
+      emails,
+      shipments: [
+        {
+          shortcode: "SHM-2345",
+          purpose: "incoming",
+          carrier: null,
+          trackingNumber: null,
+          otherTrackingNumbers: [],
+          events: Array.from({ length: 90 }, (_, i) => ({
+            kind:
+              i % 2 ? ("carrier_possession" as const) : ("delivered" as const),
+            basis: "stated_event" as const,
+            time: { kind: "date" as const, value: "2026-10-01" },
+          })),
+          items: Array.from({ length: 850 }, (_, i) => ({
+            productShortcode: "PRD-" + i,
+            quantity: i + 1,
+            expenseShortcode: null,
+          })),
+        },
+      ],
+      shopOrders: [{ shortcode: "SHP-1234", source: "shopify", name: "Order" }],
+    };
+    const input = {
+      targetKind: "vendor_account" as const,
+      mode: "repair" as const,
+      purchase: null,
+      product: null,
+      vendorAccount: {
+        shortcode: "ACC-1234",
+        vendorName: "Synthetic",
+        vendorWebsite: null,
+        savedOrderUrls: [],
+        knownOrderIds: ["SYN-1234"],
+        nextAfterPurchase: order.shortcode,
+        purchases: [order],
+        catalogCandidates: [],
+      },
+      allowedOrigins: [],
+      initialUrl: null,
+      hasConnectedBrowser: false,
+    };
+    const many = Array.from({ length: 25 }, (_, index) => ({
+      ...order,
+      shortcode: "PUR-" + (2000 + index),
+      orderId: "ORD-" + index,
+      notes: "x".repeat(8192),
+      emails: [],
+      shipments: [],
+      products: [],
+    }));
+    const large = await repairContextPage({
+      ...input,
+      vendorAccount: {
+        ...input.vendorAccount,
+        purchases: many,
+        remainingPurchases: 3,
+        knownOrderIds: many.map((row) => row.orderId),
+      },
+    });
+    const index = large.vendorAccount!;
+    expect(index.purchases.length).toBeGreaterThan(0);
+    expect(index.purchases.length).toBeLessThan(many.length);
+    expect(index.remainingPurchases).toBe(28 - index.purchases.length);
+    expect(index.nextAfterPurchase).toBe(index.purchases.at(-1)?.shortcode);
+    expect(index.knownOrderIds).toEqual(
+      index.purchases.map((row) => row.orderId),
+    );
+    const first = await repairContextPage(input);
+    expect(first.nextEvidence).toBeDefined();
+    const rows = [];
+    let page = first;
+    for (let i = 0; i < 24; i++) {
+      const text = JSON.stringify(page);
+      expect(text).not.toContain(order.id);
+      expect(new TextEncoder().encode(text).length).toBeLessThan(256 * 1024);
+      expect(page.vendorAccount?.nextAfterPurchase).toBe(order.shortcode);
+      rows.push(...(page.vendorAccount?.purchases ?? []));
+      if (!page.nextEvidence) break;
+      page = await repairContextPage(input, page.nextEvidence);
+    }
+    expect(page.nextEvidence).toBeUndefined();
+    expect(rows.flatMap((row) => row.emails)).toEqual(emails);
+    expect(rows.flatMap((row) => row.shopOrders)).toEqual(order.shopOrders);
+    expect(
+      rows.flatMap((row) => row.shipments.flatMap((parcel) => parcel.items)),
+    ).toEqual(order.shipments[0]!.items);
+    expect(
+      rows.flatMap((row) =>
+        row.products.flatMap((product) => product.identifiers),
+      ),
+    ).toEqual(order.products[0]!.identifiers);
+    expect(
+      rows.flatMap((row) => row.shipments.flatMap((parcel) => parcel.events)),
+    ).toEqual(order.shipments[0]!.events);
+    emails.pop();
+    await expect(repairContextPage(input, first.nextEvidence)).rejects.toThrow(
+      "evidence changed",
+    );
+  });
+});

@@ -7,7 +7,6 @@ import {
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
-import { researchChecks } from "@cubby/schemas/work-queue-policy";
 import { getTableName, sql, type SQL } from "drizzle-orm";
 
 import { historyHeldEmailSql } from "~/domains/email/server/repo/email-sql";
@@ -16,7 +15,7 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import type { ScoredTable } from "~/server/generic/data-quality/repo/registry";
 
 import { storedEntryFor } from "./entry";
-import { waitingQualityReasons } from "./exception-reasons";
+import { canWaitForEvidence, waitingQualitySql } from "./exception-reasons";
 
 export const heldHistoryChecks = [
   "email_relevance_undecided",
@@ -53,14 +52,14 @@ export const storedCheckStateSql = (
 export function checklistStatesSql(kind: ScoredEntity, t: ScoredTable) {
   const checks = visibleQualityChecksSql(kind, t, sql`dq.checks`);
   if (
-    !dataChecksByEntity[kind].options.some((check) => researchChecks.has(check))
+    !dataChecksByEntity[kind].options.some((check) => canWaitForEvidence(check))
   )
     return checks;
   return sql`(${checks} || coalesce((
     SELECT jsonb_object_agg(w."check", ${sqlEnumConstant(entityQualityCheckState, "gap")}::text)
     FROM "DataException" w
     WHERE w."entityId" = dq."entityId"
-      AND w.reason = ANY(${textArrayParam([...waitingQualityReasons])})
+      AND ${waitingQualitySql(sql`w`)}
       AND dq.checks->>w."check" = ${sqlEnumConstant(entityQualityCheckState, "waived")}
   ), '{}'::jsonb))`;
 }

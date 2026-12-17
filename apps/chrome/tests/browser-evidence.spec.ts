@@ -4,8 +4,10 @@ import {
   dividedParcelDetails,
 } from "./parcel-layout.ts";
 import {
+  BROWSER_EVIDENCE_MAX_PAGE,
   browserEvidenceDestination,
   browserEvidenceUrlMatches,
+  verifiedParcelStatus,
   type BrowserEvidenceClaim,
   type BrowserEvidenceRequest,
   type BrowserEvidenceResult,
@@ -14,7 +16,8 @@ import {
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { expect, test } from "@playwright/test";
 
-import { connect, launch } from "./harness.ts";
+import { isDeniedUrl, verificationDestination } from "../src/deny-list.ts";
+import { connect, fireAlarm, launch } from "./harness.ts";
 
 const orderNumber = "12-34567-89012";
 
@@ -24,6 +27,8 @@ async function setup(
   options: {
     receiptPreview?: boolean;
     parcelReview?: boolean;
+    legacy?: boolean;
+    loseReport?: boolean;
     automatic?: boolean;
     revokedBeforeNavigation?: boolean;
     restricted?: boolean;
@@ -41,10 +46,12 @@ async function setup(
     target,
   };
   const origin = browserEvidenceDestination(target)!;
+  const visited: string[] = [];
   let visits = 0;
   await harness.context.route(
     (url) => url.origin === origin.origin,
     (route) => {
+      visited.push(route.request().url());
       visits += 1;
       if (!browserEvidenceUrlMatches(target, route.request().url()))
         return route.fulfill({ status: 404 });
@@ -71,6 +78,7 @@ async function setup(
           };
         case "report":
           results.push(request.result);
+          if (options.loseReport) return null;
           return { action: "report", version: 1, accepted: true };
         default:
           throw new Error(`Unexpected evidence action: ${request.action}`);
@@ -78,9 +86,11 @@ async function setup(
     },
     options.receiptPreview,
     options.parcelReview,
+    options.legacy,
   );
   return {
     harness,
+    visited,
     visits: () => visits,
     results,
     requests,
@@ -90,6 +100,64 @@ async function setup(
     },
   };
 }
+
+test("a same-address reload invalidates a background order observation", async () => {
+  const target = {
+    kind: "missing_order",
+    accountIdentityDigest: await sha256Hex("ebay:fixture-buyer"),
+    orderNumber,
+    page: 1,
+  } as const;
+  const fixture = await setup(
+    target,
+    `<nav id="gh-ug"><a href="/usr/fixture-buyer">Profile</a></nav>
+    <main><h1>Purchase history</h1>
+    <a href="/details?orderId=${orderNumber}">View order details</a></main>`,
+  );
+  try {
+    // Reload the disposable tab after extraction but before Chrome delivers
+    // the result. Identical URLs alone cannot establish document identity.
+    await fixture.harness.worker.evaluate(() => {
+      const execute = chrome.scripting.executeScript.bind(chrome.scripting);
+      Object.defineProperty(chrome.scripting, "executeScript", {
+        configurable: true,
+        value: async (
+          injection: Parameters<typeof chrome.scripting.executeScript>[0],
+        ) => {
+          const frames = await execute(injection);
+          const first = frames[0]?.result;
+          if (
+            first &&
+            typeof first === "object" &&
+            "kind" in first &&
+            first.kind === "order"
+          ) {
+            const { tabId } = injection.target;
+            const loaded = new Promise<void>((resolve) => {
+              const listener = (id: number, change: { status?: string }) => {
+                if (id === tabId && change.status === "complete") {
+                  chrome.tabs.onUpdated.removeListener(listener);
+                  resolve();
+                }
+              };
+              chrome.tabs.onUpdated.addListener(listener);
+            });
+            await chrome.tabs.reload(tabId, { bypassCache: true });
+            await loaded;
+          }
+          return frames;
+        },
+      });
+    });
+    await fixture.start();
+    await expect.poll(fixture.visits).toBeGreaterThan(1);
+    await expect
+      .poll(() => fixture.results)
+      .toEqual([{ kind: "refused", reason: "unavailable" }]);
+  } finally {
+    await fixture.harness.cleanup();
+  }
+});
 
 test("bound retailer evidence observes only the exact requested order", async () => {
   const target = {
@@ -128,12 +196,264 @@ test("bound retailer evidence observes only the exact requested order", async ()
         .map((request) => request.action)
         .filter((action) => action !== "claim"),
     ).toEqual(["check", "check", "report"]);
+    await expect
+      .poll(() => fixture.requests.filter((r) => r.action === "claim").length)
+      .toBeGreaterThan(1);
+    expect(
+      fixture.requests.filter((r) => r.action === "claim")[1],
+    ).toMatchObject({ pendingOnly: true });
     expect(fixture.harness.mock.clips).toEqual([]);
     expect(fixture.harness.mock.uploads.size).toBe(0);
   } finally {
     await fixture.harness.cleanup();
   }
 });
+
+test("history scan limit leaves the missing order unresolved", async () => {
+  const fixture = await setup(
+    {
+      kind: "missing_order",
+      accountIdentityDigest: await sha256Hex("ebay:fixture-buyer"),
+      orderNumber,
+      page: BROWSER_EVIDENCE_MAX_PAGE,
+    },
+    `<nav id="gh-ug"><a href="/usr/fixture-buyer">Profile</a></nav>
+     <main><h1>Purchase history</h1>
+       <a href="/details?orderId=12-34567-89013">View order details</a>
+       <a rel="next" href="/older">Next</a>
+     </main>`,
+  );
+  try {
+    await fixture.start();
+    await expect
+      .poll(() => fixture.results)
+      .toMatchObject([
+        { kind: "missing_order", orderFound: false, hasNextPage: true },
+      ]);
+    await expect
+      .poll(() =>
+        fixture.harness.worker.evaluate(async () => {
+          const { activity } = await chrome.storage.local.get("activity");
+          return Array.isArray(activity) ? activity[0] : undefined;
+        }),
+      )
+      .toMatchObject({
+        outcome: "needs_human",
+        detail: "History scan limit reached. Order still unresolved.",
+      });
+  } finally {
+    await fixture.harness.cleanup();
+  }
+});
+
+test("defers updater activation during an evidence poll and observation", async () => {
+  const harness = await launch("consented", { updater: true });
+  let releasePoll!: () => void;
+  let releaseObservation!: () => void;
+  const poll = new Promise<void>((resolve) => {
+    releasePoll = resolve;
+  });
+  const observation = new Promise<void>((resolve) => {
+    releaseObservation = resolve;
+  });
+  const target = {
+    kind: "carrier_tracking",
+    carrier: "usps",
+    trackingNumber: "9400000000000000000000",
+  } as const;
+  let polling = false;
+  let observing = false;
+  try {
+    harness.mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    await harness.context.route(
+      browserEvidenceDestination(target)!.href,
+      async (route) => {
+        observing = true;
+        await observation;
+        await route.fulfill({
+          contentType: "text/html",
+          body: `<main><p data-testid="tracking-number">${target.trackingNumber}</p><p data-testid="tracking-status">Delivered</p></main>`,
+        });
+      },
+    );
+    harness.mock.setEvidence(async (request) => {
+      if (request.action === "check")
+        return { action: "check", version: 1, accepted: true };
+      if (request.action === "report")
+        return { action: "report", version: 1, accepted: true };
+      if (request.action !== "claim")
+        throw new Error(`Unexpected evidence action: ${request.action}`);
+      if (polling) return { action: "claim", version: 1, claim: null };
+      polling = true;
+      await poll;
+      return {
+        action: "claim",
+        version: 1,
+        claim: {
+          run: "RUN-AAAA" as BrowserEvidenceClaim["run"],
+          lease: crypto.randomUUID(),
+          expiresAt: new Date(Date.now() + 90_000).toISOString(),
+          target,
+        },
+      };
+    });
+    const page = await connect(harness);
+    const activate = () =>
+      page.evaluate(() =>
+        chrome.runtime.sendMessage({ type: "updater-activate" }),
+      );
+    await expect.poll(() => polling).toBe(true);
+    expect(await activate()).toMatchObject({
+      deferred: true,
+      message: "Waiting for background task to finish.",
+    });
+
+    releasePoll();
+    await expect.poll(() => observing).toBe(true);
+    expect(await activate()).toMatchObject({
+      deferred: true,
+      message: "Waiting for active work to finish.",
+    });
+
+    releaseObservation();
+    await expect.poll(activate).toEqual({
+      ok: false,
+      message: "Could not activate update.",
+    });
+  } finally {
+    releasePoll();
+    releaseObservation();
+    await harness.cleanup();
+  }
+});
+
+for (const sameOrigin of [false, true]) {
+  test(`Pi completes during slow evidence · ${sameOrigin ? "same" : "independent"} evidence origin`, async () => {
+    const harness = await launch("consented");
+    const { context, mock } = harness;
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      mock.setConfig((config) => {
+        config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+      });
+      const firstTarget = {
+        kind: "carrier_tracking",
+        carrier: "usps",
+        trackingNumber: "9400000000000000000000",
+      } as const;
+      const secondTarget = sameOrigin
+        ? { ...firstTarget, trackingNumber: "9400000000000000000001" }
+        : {
+            kind: "carrier_tracking" as const,
+            carrier: "ups" as const,
+            trackingNumber: "1Z0000000000000000",
+          };
+      const targets = [firstTarget, secondTarget];
+      const claims: BrowserEvidenceClaim[] = targets.map((target, index) => ({
+        target,
+        run: (index === 0
+          ? "RUN-AAAA"
+          : "RUN-BBBB") as BrowserEvidenceClaim["run"],
+        lease: crypto.randomUUID(),
+        expiresAt: new Date(Date.now() + 90_000).toISOString(),
+      }));
+      const reports: string[] = [];
+      let firstVisit = false;
+      let secondVisit = false;
+      for (const [index, target] of targets.entries()) {
+        const url = browserEvidenceDestination(target)!.href;
+        await context.route(
+          (candidate) => candidate.href === url,
+          async (route) => {
+            if (index === 0) {
+              firstVisit = true;
+              await hold;
+            } else {
+              secondVisit = true;
+            }
+            await route.fulfill({
+              contentType: "text/html",
+              body: `<main><p data-testid="tracking-number">${target.trackingNumber}</p><p data-testid="tracking-status">Delivered</p></main>`,
+            });
+          },
+        );
+      }
+      mock.setEvidence((request) => {
+        switch (request.action) {
+          case "claim":
+            return {
+              action: "claim",
+              version: 1,
+              claim: claims.shift() ?? null,
+            };
+          case "check":
+            return { action: "check", version: 1, accepted: true };
+          case "report":
+            if (request.result.kind === "parcel_page")
+              reports.push(request.run);
+            return { action: "report", version: 1, accepted: true };
+          default:
+            throw new Error(`Unexpected evidence action: ${request.action}`);
+        }
+      });
+
+      await connect(harness);
+      await expect.poll(() => firstVisit).toBe(true);
+      await fireAlarm(harness, "cubby-tasks");
+      await expect.poll(() => claims.length).toBe(0);
+      if (!sameOrigin) await expect.poll(() => reports).toEqual(["RUN-BBBB"]);
+
+      const url = "https://shop.example.com/records";
+      await harness.serve(
+        url,
+        `<main><h1>Records</h1><p>${"Order line ".repeat(40)}</p></main>`,
+      );
+      mock.commands.push({
+        id: crypto.randomUUID(),
+        claimToken: crypto.randomUUID(),
+        runShortcode:
+          "RUN-CCCC" as (typeof mock.commands)[number]["runShortcode"],
+        kind: "read",
+        url,
+        expectedHost: "shop.example.com",
+        sectionHint: null,
+        claimExpiresAt: new Date(Date.now() + 90_000).toISOString(),
+      });
+      await fireAlarm(harness, "cubby-tasks");
+      await expect
+        .poll(() => mock.results)
+        .toMatchObject([{ outcome: "completed" }]);
+      expect(reports).not.toContain("RUN-AAAA");
+      expect(secondVisit).toBe(!sameOrigin);
+
+      release();
+      await expect
+        .poll(() => [...reports].toSorted())
+        .toEqual(["RUN-AAAA", "RUN-BBBB"]);
+      await expect
+        .poll(() =>
+          harness.worker.evaluate(async () => {
+            const session = await chrome.storage.session.get([
+              "evidenceRunner:0",
+              "evidenceRunner:1",
+            ]);
+            return Object.keys(session).filter((key) =>
+              key.startsWith("evidenceRunner:"),
+            );
+          }),
+        )
+        .toEqual([]);
+    } finally {
+      release();
+      await harness.cleanup();
+    }
+  });
+}
 
 test("refuses an account switch even when the exact order appears", async () => {
   const fixture = await setup(
@@ -160,6 +480,55 @@ test("refuses an account switch even when the exact order appears", async () => 
   }
 });
 
+test("negotiates the exact saved tracking destination and binds checks and reports", async () => {
+  const trackingNumber = "1Z0000000000000000";
+  const sourceUrl = "https://www.ups.com/tracking?number=" + trackingNumber;
+  const target = {
+    kind: "carrier_tracking",
+    carrier: "ups",
+    trackingNumber,
+    sourceUrl,
+  } as const;
+  for (const invalid of [
+    sourceUrl + "&session=secret",
+    sourceUrl + "1",
+    sourceUrl + "#",
+    sourceUrl.replace("www.", "other."),
+    sourceUrl.replace("www.", "user@www."),
+    sourceUrl.replace("/tracking", "/cancel"),
+    sourceUrl.replace("number=", "redirect="),
+  ])
+    expect(
+      browserEvidenceDestination({ ...target, sourceUrl: invalid }),
+    ).toBeNull();
+  const fixture = await setup(
+    target,
+    '<main><div data-testid="tracking-number">' +
+      trackingNumber +
+      '</div><div data-testid="tracking-status">Delivered</div></main>',
+  );
+  try {
+    await fixture.start();
+    await expect.poll(() => fixture.results.length).toBe(1);
+    expect(fixture.results[0]).toMatchObject({
+      kind: "parcel_page",
+      finalUrl: new URL(sourceUrl).origin,
+    });
+    expect(fixture.visited[0]).toBe(sourceUrl);
+    expect(fixture.requests[0]).toMatchObject({
+      action: "claim",
+      parcelLinks: true,
+    });
+
+    for (const action of ["check", "report"])
+      expect(fixture.requests.find((r) => r.action === action)).toMatchObject({
+        lease: "00000000-0000-4000-8000-000000000024",
+      });
+  } finally {
+    await fixture.harness.cleanup();
+  }
+});
+
 for (const [carrier, trackingNumber] of [
   ["ups", "1Z0000000000000000"],
   ["usps", "9400000000000000000000"],
@@ -171,6 +540,10 @@ for (const [carrier, trackingNumber] of [
       carrier,
       trackingNumber,
     } as const;
+    const canonical = browserEvidenceDestination(target)!;
+    expect(
+      browserEvidenceDestination({ ...target, sourceUrl: canonical.href }),
+    ).toEqual(canonical);
     const fixture = await setup(
       target,
       `<title>Tracking</title><main>
@@ -185,12 +558,22 @@ for (const [carrier, trackingNumber] of [
         .poll(() => fixture.results)
         .toEqual([
           {
-            kind: "carrier_tracking",
+            kind: "parcel_page",
             trackingNumber,
-            status: "delivered",
-            finalUrl: browserEvidenceDestination(target)!.href,
+            excerpt: trackingNumber + "\nDelivered",
+            finalUrl: browserEvidenceDestination(target)!.origin,
           },
         ]);
+      const [result] = fixture.results;
+      if (result?.kind !== "parcel_page")
+        throw new Error("Missing parcel excerpt");
+      expect(
+        verifiedParcelStatus(result, {
+          numberQuote: trackingNumber,
+          statusQuote: "Delivered",
+          status: "delivered",
+        }),
+      ).toBe("delivered");
       expect(fixture.harness.mock.clips).toEqual([]);
     } finally {
       await fixture.harness.cleanup();
@@ -214,16 +597,26 @@ test("keeps the parcel binding through a canonical redirect and ignores future m
       .poll(() => fixture.results)
       .toEqual([
         {
-          kind: "carrier_tracking",
+          kind: "parcel_page",
           trackingNumber,
-          status: "in_transit",
+          excerpt: trackingNumber + "\nOn the way",
           finalUrl: browserEvidenceDestination({
             kind: "carrier_tracking",
             carrier: "usps",
             trackingNumber,
-          })!.href,
+          })!.origin,
         },
       ]);
+    const [result] = fixture.results;
+    if (result?.kind !== "parcel_page")
+      throw new Error("Missing parcel excerpt");
+    expect(
+      verifiedParcelStatus(result, {
+        numberQuote: trackingNumber,
+        statusQuote: "On the way",
+        status: "in_transit",
+      }),
+    ).toBe("in_transit");
     expect(fixture.harness.mock.clips).toEqual([]);
   } finally {
     await fixture.harness.cleanup();
@@ -248,6 +641,27 @@ test("a separate progress list cannot resolve an unknown parcel status", async (
   }
 });
 
+test("a server without parcel review cannot trigger a tracking visit", async () => {
+  const fixture = await setup(
+    {
+      kind: "carrier_tracking",
+      carrier: "usps",
+      trackingNumber: "9400000000000000000000",
+    },
+    "<main>Delivered</main>",
+    { parcelReview: false },
+  );
+  try {
+    await fixture.start();
+    await expect
+      .poll(() => fixture.results)
+      .toEqual([{ kind: "refused", reason: "unavailable" }]);
+    expect(fixture.visits()).toBe(0);
+  } finally {
+    await fixture.harness.cleanup();
+  }
+});
+
 test("revocation after claim blocks the first external request", async () => {
   const fixture = await setup(
     {
@@ -259,12 +673,28 @@ test("revocation after claim blocks the first external request", async () => {
     { revokedBeforeNavigation: true },
   );
   try {
+    const page = await fixture.harness.context.newPage();
+    await page.goto(
+      `chrome-extension://${fixture.harness.extensionId}/options.html`,
+    );
+    await page.evaluate(async () =>
+      chrome.storage.local.set({
+        "parcelReview:00000000-0000-4000-8000-000000000001": ["ups"],
+      }),
+    );
     await fixture.start();
     await expect
       .poll(() =>
         fixture.requests.some((request) => request.action === "check"),
       )
       .toBe(true);
+    expect(
+      await page.evaluate(async () =>
+        chrome.storage.local.get(
+          "lastTracking:00000000-0000-4000-8000-000000000001",
+        ),
+      ),
+    ).toEqual({});
     expect(fixture.visits()).toBe(0);
     expect(fixture.results).toEqual([]);
   } finally {
@@ -324,92 +754,247 @@ test("checks a single Amazon order with an exact signed-in profile", async () =>
   }
 });
 
-for (const receiptPreview of [false, true])
-  test(
-    receiptPreview
-      ? "displays the accepted receipt preview in companion activity"
-      : "omits receipt fields for a legacy Worker",
-    async () => {
-      const target = {
-        kind: "missing_order",
-        accountIdentityDigest: await sha256Hex("ebay:fixture-buyer"),
-        orderNumber,
-        page: 1,
-      } as const;
-      const order = {
-        "@context": "https://schema.org",
-        "@type": "Order",
-        orderNumber,
-        orderStatus: "OrderDelivered",
-        price: "24.70",
-        priceCurrency: "USD",
-        orderedItem: [
-          {
-            "@type": "OrderItem",
-            orderQuantity: 2,
-            orderedItem: { "@type": "Product", name: "Fixture Kettle" },
-            priceSpecification: {
-              "@type": "UnitPriceSpecification",
-              price: "12.35",
-              priceCurrency: "USD",
-            },
+for (const variant of [
+  "legacy",
+  "plain",
+  "rollback",
+  "balanced",
+  "mismatch",
+  "currency",
+  "refund",
+  "fractional",
+  "duplicate",
+] as const) {
+  const receiptPreview = variant !== "legacy";
+  const adjusted = !["legacy", "plain"].includes(variant);
+  const valid = variant === "balanced" || variant === "plain";
+  test("structured charge receipt · " + variant, async () => {
+    const target = {
+      kind: "missing_order",
+      accountIdentityDigest: await sha256Hex("ebay:fixture-buyer"),
+      orderNumber,
+      page: 1,
+    } as const;
+    const order = {
+      "@context": "https://schema.org",
+      "@type": "Order",
+      orderNumber,
+      orderStatus: "OrderDelivered",
+      price: adjusted ? (variant === "mismatch" ? "26.71" : "26.70") : "24.70",
+      ...(adjusted && {
+        tax: variant === "fractional" ? "1.005" : "1.00",
+        shipping: {
+          "@type": "PriceSpecification",
+          price: "2.50",
+          priceCurrency: variant === "currency" ? "EUR" : "USD",
+        },
+        fee: 0.5,
+        discount: "2.00",
+        ...(variant === "refund" && { refund: "1.00" }),
+        ...(variant === "duplicate" && { shippingCost: "2.50" }),
+      }),
+      priceCurrency: "USD",
+      orderedItem: [
+        {
+          "@type": "OrderItem",
+          orderQuantity: 2,
+          orderedItem: { "@type": "Product", name: "Fixture Kettle" },
+          priceSpecification: {
+            "@type": "UnitPriceSpecification",
+            price: "12.35",
+            priceCurrency: "USD",
           },
-        ],
-      };
-      const fixture = await setup(
-        target,
-        `
+        },
+      ],
+    };
+    const fixture = await setup(
+      target,
+      `
     <title>Purchase history</title><script type="application/ld+json">${JSON.stringify(order)}</script>
     <nav id="gh-ug"><a href="https://www.ebay.com/usr/fixture-buyer">Profile</a></nav>
     <main><h1>Purchase history</h1>
       <a href="https://vod.ebay.com/vod/FetchOrderDetails?orderId=${orderNumber}">View order details</a>
       <p>Private note</p>
     </main>`,
-        { receiptPreview },
-      );
-      try {
-        await fixture.start();
-        if (!receiptPreview) {
-          await expect
-            .poll(() => fixture.results)
-            .toMatchObject([{ kind: "missing_order", orderFound: true }]);
-          expect(fixture.results[0]).not.toHaveProperty("receipt");
-          return;
-        }
+      { receiptPreview, legacy: variant === "rollback" },
+    );
+    try {
+      await fixture.start();
+      if (!valid) {
         await expect
           .poll(() => fixture.results)
-          .toMatchObject([
-            {
-              kind: "missing_order",
-              receipt: {
-                currency: "USD",
-                orderNumber,
-                totalMinor: 2470,
-                lines: [
-                  { title: "Fixture Kettle", quantity: 2, unitMinor: 1235 },
-                ],
-              },
-            },
-          ]);
-        const panel = await fixture.harness.context.newPage();
-        await panel.goto(
-          "chrome-extension://" +
-            fixture.harness.extensionId +
-            "/options.html?surface=sidepanel",
-        );
-        await expect(
-          panel.getByText("2 × Fixture Kettle · $24.70"),
-        ).toBeVisible();
-        await expect(
-          panel.getByText("Preview only", { exact: true }),
-        ).toBeVisible();
-        expect(JSON.stringify(fixture.requests)).not.toContain("Private note");
-        expect(fixture.harness.mock.clips).toEqual([]);
-      } finally {
-        await fixture.harness.cleanup();
+          .toMatchObject([{ kind: "missing_order", orderFound: true }]);
+        expect(fixture.results[0]).not.toHaveProperty("receipt");
+        return;
       }
-    },
-  );
+      await expect
+        .poll(() => fixture.results)
+        .toMatchObject([
+          {
+            kind: "missing_order",
+            receipt: {
+              currency: "USD",
+              orderNumber,
+              totalMinor: adjusted ? 2670 : 2470,
+              ...(adjusted && {
+                chargesMinor: {
+                  tax: 100,
+                  shipping: 250,
+                  fee: 50,
+                  discount: 200,
+                },
+              }),
+              lines: [
+                { title: "Fixture Kettle", quantity: 2, unitMinor: 1235 },
+              ],
+            },
+          },
+        ]);
+      const panel = await fixture.harness.context.newPage();
+      await panel.goto(
+        "chrome-extension://" +
+          fixture.harness.extensionId +
+          "/options.html?surface=sidepanel",
+      );
+      await expect(
+        panel.getByText("2 × Fixture Kettle · $24.70"),
+      ).toBeVisible();
+      await expect(
+        panel.getByText("Preview only", { exact: true }),
+      ).toBeVisible();
+      if (adjusted)
+        await expect(
+          panel.getByText("Discount · −$2.00", { exact: true }),
+        ).toBeVisible();
+      expect(JSON.stringify(fixture.requests)).not.toContain("Private note");
+      expect(fixture.harness.mock.clips).toEqual([]);
+    } finally {
+      await fixture.harness.cleanup();
+    }
+  });
+}
+test("a pending-only poll still reaches Pi on Worker rollback", async () => {
+  const harness = await launch("consented");
+  try {
+    const { mock } = harness;
+    mock.setEvidence(
+      () => ({ action: "claim", version: 1, claim: null }),
+      false,
+      false,
+      true,
+    );
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    const page = await connect(harness);
+    await expect
+      .poll(() => mock.callsTo("commands/next").length)
+      .toBeGreaterThan(0);
+    await page.getByRole("checkbox", { name: "USPS" }).check();
+    await page.evaluate(() =>
+      chrome.storage.local.set({
+        "lastTracking:00000000-0000-4000-8000-000000000001": Date.now(),
+      }),
+    );
+    const id = crypto.randomUUID();
+    mock.commands.push({
+      id,
+      claimToken: crypto.randomUUID(),
+      claimExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+      runShortcode:
+        "RUN-AAAA" as (typeof mock.commands)[number]["runShortcode"],
+      kind: "read",
+      url: "https://example.test/",
+      expectedHost: "different.example.test",
+      sectionHint: null,
+    });
+    const polls = mock.callsTo("commands/next").length;
+    await fireAlarm(harness, "cubby-tasks");
+    await expect
+      .poll(() => mock.callsTo(`commands/${id}/result`).length)
+      .toBe(1);
+    const poll = mock.callsTo("commands/next")[polls]?.body;
+    expect(poll).toMatchObject({
+      pendingEvidence: { action: "claim", version: 1, carriers: ["usps"] },
+    });
+    expect(poll).not.toHaveProperty("evidence");
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+for (const accepted of [false, true]) {
+  test(`parcel retry counts an acknowledgement even without verification · ${accepted}`, async () => {
+    const target = {
+      kind: "carrier_tracking",
+      carrier: "ups",
+      trackingNumber: "1Z0000000000000000",
+    } as const;
+    const harness = await launch("consented");
+    try {
+      harness.mock.setConfig((config) => {
+        config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+      });
+      await harness.context.route(
+        browserEvidenceDestination(target)!.href,
+        (route) =>
+          route.fulfill({
+            contentType: "text/html",
+            body: `<title>Tracking</title><main><div>Tracking number: ${target.trackingNumber}</div><div>Delivered</div></main>`,
+          }),
+      );
+      const { mock } = harness;
+      let reported = false;
+      mock.setEvidence(
+        (request) => {
+          if (request.action === "claim")
+            return {
+              action: "claim",
+              version: 1,
+              claim: request.resumeParcel
+                ? {
+                    run: request.resumeParcel,
+                    lease: crypto.randomUUID(),
+                    expiresAt: new Date(Date.now() + 90_000).toISOString(),
+                    target,
+                  }
+                : null,
+            };
+          if (request.action === "check")
+            return { action: "check", version: 1, accepted: true };
+          expect(request).toMatchObject({
+            action: "report",
+            result: { kind: "parcel_page" },
+          });
+          reported = true;
+          return accepted
+            ? {
+                action: "report",
+                version: 1,
+                accepted: true,
+                verifiedStatus: null,
+              }
+            : null;
+        },
+        false,
+        true,
+      );
+      const page = await connect(harness);
+      await page.getByRole("checkbox", { name: "UPS", exact: true }).check();
+      const retry = await page.evaluate(() =>
+        chrome.runtime.sendMessage({
+          type: "check-now",
+          grantId: "00000000-0000-4000-8000-000000000001",
+          resumeParcel: "RUN-AAAA",
+        }),
+      );
+      expect(reported).toBe(true);
+      expect(retry).toBe(accepted ? 1 : 0);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+}
 
 test("Check now uses the saved carriers once inside the discovery interval", async () => {
   const harness = await launch("consented");
@@ -432,7 +1017,9 @@ test("Check now uses the saved carriers once inside the discovery interval", asy
     );
     expect(
       requests.filter((r) => r.action === "claim" && r.carriers?.length),
-    ).toEqual([{ action: "claim", version: 1, carriers: ["usps"] }]);
+    ).toEqual([
+      { action: "claim", version: 1, parcelLinks: true, carriers: ["usps"] },
+    ]);
   } finally {
     await harness.cleanup();
   }
@@ -498,6 +1085,7 @@ for (const activity of [
           {
             action: "claim",
             version: 1,
+            parcelLinks: true,
             carriers: ["ups"],
             resumeParcel: "RUN-AAAA",
           },
@@ -557,6 +1145,31 @@ for (const [route, reason] of [
   });
 }
 
+for (const [label, markup] of [
+  ["visible sign-in", '<form action="/session"><input type="password"></form>'],
+  [
+    "account checkpoint",
+    '<form action="/checkpoint/continue"><input autocomplete="one-time-code"></form>',
+  ],
+] as const) {
+  test(`${label} stops evidence even beside an exact parcel`, async () => {
+    const trackingNumber = "1Z0000000000000000";
+    const fixture = await setup(
+      { kind: "carrier_tracking", carrier: "ups", trackingNumber },
+      `<main><p>Tracking number: ${trackingNumber}</p><p>Delivered</p>${markup}</main>`,
+      { parcelReview: true },
+    );
+    try {
+      await fixture.start();
+      await expect
+        .poll(() => fixture.results)
+        .toEqual([{ kind: "refused", reason: "challenge" }]);
+    } finally {
+      await fixture.harness.cleanup();
+    }
+  });
+}
+
 for (const interactive of [false, true]) {
   test(
     interactive
@@ -603,6 +1216,21 @@ for (const interactive of [false, true]) {
             }),
           )
           .toBe(interactive ? "ups" : null);
+        const key = "parcelReview:00000000-0000-4000-8000-000000000001";
+        expect(
+          await page.evaluate(
+            async (k) => (await chrome.storage.local.get(k))[k],
+            key,
+          ),
+        ).toEqual(["ups"]);
+        await page.reload();
+        await page.locator("#settings > summary").click();
+        await expect(
+          page.getByRole("checkbox", { name: "UPS", exact: true }),
+        ).toBeChecked();
+        await expect(
+          page.getByRole("button", { name: "Resume ups.com" }),
+        ).toHaveCount(interactive ? 1 : 0);
       } finally {
         await fixture.harness.cleanup();
       }
@@ -743,6 +1371,53 @@ test("uses the signed-in order history without another visit or closing the memb
   }
 });
 
+for (const legacy of [false, true]) {
+  test(`an order account mismatch stays paused after report loss · legacy ${legacy}`, async () => {
+    const digest = await sha256Hex("ebay:fixture-buyer");
+    const fixture = await setup(
+      {
+        kind: "missing_order",
+        accountIdentityDigest: digest,
+        orderNumber,
+        page: 1,
+      },
+      '<nav id="gh-ug"><a href="/usr/another-buyer">Profile</a></nav><main><h1>Purchase history</h1></main>',
+      { automatic: true, legacy, loseReport: true },
+    );
+    try {
+      const grant = fixture.harness.mock.config.grant.id;
+      const key = "ebay:" + grant;
+      const pause = "evidencePause:" + grant + ":" + digest;
+      await fixture.harness.worker.evaluate(
+        async (values) => chrome.storage.local.set(values),
+        { [key]: digest },
+      );
+      await fixture.start();
+      await expect
+        .poll(() => fixture.results, { timeout: 15000 })
+        .toEqual([{ kind: "refused", reason: "identity" }]);
+      const report = fixture.requests.find((r) => r.action === "report");
+      expect(report?.profilePaused).toBe(legacy ? undefined : true);
+      await expect
+        .poll(() =>
+          fixture.harness.worker.evaluate(async () => {
+            const { activity } = await chrome.storage.local.get("activity");
+            return Array.isArray(activity) ? activity[0]?.detail : undefined;
+          }),
+        )
+        .toContain("could not confirm this report");
+      expect(
+        await fixture.harness.worker.evaluate(
+          async (keys) => chrome.storage.local.get(keys),
+          [key, pause],
+        ),
+      ).toEqual({ [key]: digest, [pause]: true });
+    } finally {
+      await fixture.harness.cleanup();
+    }
+  });
+}
+
 test("an automatic history challenge stops further checks on that profile", async () => {
   const digest = await sha256Hex("amazon:amzn1.account.SYNTHETIC1234");
   const fixture = await setup(
@@ -769,6 +1444,9 @@ test("an automatic history challenge stops further checks on that profile", asyn
     await expect
       .poll(() => fixture.results)
       .toEqual([{ kind: "refused", reason: "challenge" }]);
+    expect(fixture.requests.find((r) => r.action === "report")).toMatchObject({
+      profilePaused: true,
+    });
     await expect
       .poll(() =>
         page.evaluate(
@@ -776,18 +1454,33 @@ test("an automatic history challenge stops further checks on that profile", asyn
           key,
         ),
       )
-      .toBeUndefined();
+      .toBe(digest);
     await page.reload();
+    await expect(
+      page.locator("#order-history-controls button").first(),
+    ).toHaveText("Verify this account");
     const handoff = page.locator("#open-handoff button");
     await expect(handoff).toHaveText("Open amazon.com");
     const challenge = fixture.harness.context
       .pages()
       .find((p) => p.url().startsWith("https://www.amazon.com/"));
     expect(challenge).toBeDefined();
-    await handoff.evaluate((b) => (b as HTMLButtonElement).click());
+    await page.locator("#settings > summary").click();
+    await handoff.click();
     await expect
       .poll(() => challenge?.evaluate(() => document.visibilityState))
       .toBe("visible");
+    await expect
+      .poll(() =>
+        page.evaluate(
+          async () =>
+            (await chrome.storage.session.get("evidenceHandoff"))
+              .evidenceHandoff,
+        ),
+      )
+      .toEqual([]);
+    await page.reload();
+    await expect(page.locator("#open-handoff button")).toHaveCount(0);
     expect(fixture.visits()).toBe(1);
   } finally {
     await fixture.harness.cleanup();
@@ -889,3 +1582,76 @@ for (const layout of [desktopParcelDetails, dividedParcelDetails])
       }
     },
   );
+
+test("a sibling sign-in redirect stays available for member verification only", async () => {
+  const target = {
+    kind: "carrier_tracking",
+    carrier: "ups",
+    trackingNumber: "1Z0000000000000000",
+  } as const;
+  const auth = "https://login.ups.com/login?session=synthetic-session";
+  const fixture = await setup(
+    target,
+    `<script>location.replace(${JSON.stringify(auth)})</script>`,
+  );
+  const { harness } = fixture;
+  try {
+    await harness.serve(auth, "<main>Private challenge text</main>");
+    const page = await connect(harness);
+    await expect
+      .poll(() => fixture.results)
+      .toEqual([{ kind: "refused", reason: "challenge" }]);
+    await page.reload();
+    const handoff = page.locator("#open-handoff button");
+    await expect(handoff).toHaveText("Open login.ups.com");
+    const saved = await page.evaluate(() =>
+      chrome.storage.session.get("evidenceHandoff"),
+    );
+    expect(JSON.stringify([saved, harness.mock.calls])).not.toMatch(
+      /synthetic-session|Private challenge text/,
+    );
+    const tab = () =>
+      page.evaluate(async () => {
+        const tabs = await chrome.tabs.query({
+          url: "https://login.ups.com/*",
+        });
+        return tabs.map(({ active, url }) => ({ active, url }));
+      });
+    await expect.poll(tab).toEqual([{ active: false, url: auth }]);
+    await page.locator("#settings > summary").click();
+    await handoff.click();
+    await expect.poll(tab).toEqual([{ active: true, url: auth }]);
+    await expect
+      .poll(() =>
+        page.evaluate(
+          async () =>
+            (await chrome.storage.session.get("evidenceHandoff"))
+              .evidenceHandoff,
+        ),
+      )
+      .toEqual([]);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("human verification never grants Capture access or follows lookalikes", () => {
+  const source = "https://www.store.example/purchases";
+  const signin = "https://signin.store.example/login";
+  expect(verificationDestination(source, signin, [])).toBe(true);
+  expect(isDeniedUrl(signin)).toBe(true);
+  expect(isDeniedUrl("https://www.store.example/checkpoint/continue")).toBe(
+    true,
+  );
+  expect(
+    verificationDestination(source, signin, ["signin.store.example"]),
+  ).toBe(false);
+  for (const url of [
+    "https://signin.store.example.invalid/",
+    "https://user@signin.store.example/",
+    "http://signin.store.example/",
+    "https://signin.store.example:444/",
+    "https://other.store.example/signin",
+  ])
+    expect(verificationDestination(source, url, [])).toBe(false);
+});

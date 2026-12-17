@@ -135,14 +135,6 @@ const DATA: NonNullable<QualityOverview["data"]> = {
   standingAnswerImpact: [
     { label: "Synthetic pantry rule", affectedCount: 17, shortcode: "ZZZ-1" },
   ],
-  recipeWaterfall: {
-    totalLines: 200,
-    linkedIngredient: 180,
-    linkedProduct: 120,
-    hasNutrition: 100,
-    hasUnitConversion: 90,
-    hasUsablePrice: 60,
-  },
   leverageRanking: [
     {
       entityType: "product",
@@ -161,12 +153,30 @@ let answer: QualityOverview;
 
 beforeEach(() => {
   harness = createBrowserTestHarness();
-  restoreDispatch = overrideOperationDispatch(async (operation) =>
-    operation === "observability.qualityOverview"
-      ? { ok: true, data: answer }
-      : operation === "observability.qualityComparison"
-        ? { ok: true, data: { rows: [], hasMore: false } }
-        : Promise.reject(new Error(`unexpected ${operation}`)),
+  restoreDispatch = overrideOperationDispatch(async (operation, input) =>
+    operation === "observability.recipeCoverage"
+      ? {
+          ok: true,
+          data: {
+            counts: {
+              totalLines: 100,
+              linkedIngredient: 90,
+              linkedProduct: 60,
+              hasNutrition: 50,
+              hasUnitConversion: 45,
+              hasUsablePrice: 30,
+            },
+            nextAfter:
+              input && typeof input === "object" && "after" in input
+                ? null
+                : "RCP-ABCD",
+          },
+        }
+      : operation === "observability.qualityOverview"
+        ? { ok: true, data: answer }
+        : operation === "observability.qualityComparison"
+          ? { ok: true, data: { rows: [], hasMore: false } }
+          : Promise.reject(new Error(`unexpected ${operation}`)),
   );
 });
 
@@ -224,6 +234,32 @@ describe("/system/quality console", () => {
     }
   });
 
+  it("keeps diagnostic-only gaps visible even when all scored checks pass", async () => {
+    const recipe = DATA.entityScorecard[1]!;
+    answer = {
+      meta: META,
+      data: {
+        ...DATA,
+        entityScorecard: [
+          {
+            ...recipe,
+            completeRecords: 29,
+            blockers: { ...recipe.blockers, diagnosticGaps: 3 },
+          },
+        ],
+      },
+    };
+    renderView("scorecard");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "With open checks" }),
+    );
+    const row = screen
+      .getByRole("button", { name: "Recipe" })
+      .closest("tr") as HTMLElement;
+    expect(within(row).getByText("100%")).toBeVisible();
+    expect(within(row).getByText("3")).toBeVisible();
+  });
+
   it("keeps the open-only filter across comparison and return", async () => {
     answer = { meta: META, data: DATA };
     renderView("scorecard");
@@ -259,7 +295,7 @@ describe("/system/quality console", () => {
     renderView("lineage");
 
     expect(await screen.findByText("Provenance mix")).toBeVisible();
-    expect(screen.getByText("Recipe resolution coverage")).toBeVisible();
+    expect(await screen.findByText("Recipe resolution coverage")).toBeVisible();
     expect(screen.getByText("Synthetic pantry rule")).toBeVisible();
     const row = screen
       .getByText("Has usable price")

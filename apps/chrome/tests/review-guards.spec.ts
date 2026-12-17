@@ -115,6 +115,9 @@ test("order-list detail links that act, sign in, carry secrets or leave the stor
     `${ACCOUNT}/orders/AB203?Session=SYNTHETIC`,
     `${ACCOUNT}/orders/AB204/%E0%A4%A`,
     `${ACCOUNT}/orders/AB205/returns`,
+    `${ACCOUNT}/orders/AB205/place_order`,
+    `${ACCOUNT}/orders/AB205?mode=%2565dit`,
+    `${ACCOUNT}/orders/AB205/pay`,
     `https://other-store.example/orders/AB206`,
     `https://blocked.shop.example/orders/AB207`,
     `http://account.shop.example/orders/AB208`,
@@ -179,6 +182,29 @@ test("order line thumbnails stage public CDNs and never fetch denied hosts", asy
       ["Synthetic Mug", false],
       ["Synthetic Tea Tin", true],
     ]);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a history with detail buttons cannot be saved as a single receipt", async () => {
+  const harness = await launch("consented");
+  try {
+    const page = `${ACCOUNT}/member/archive`;
+    await harness.serve(
+      page,
+      `<!doctype html><title>Purchases | Synthetic Store</title>
+       <main>
+         <article><p>Order #SYN-1001</p><button>View order details</button></article>
+         <article><p>Order #SYN-1002</p><button>View order details</button></article>
+       </main>`,
+    );
+    const options = await connect(harness);
+    const tab = await visit(harness, page);
+    await popupFor(options, tab);
+    await expect(options.locator("#clip-kind")).toHaveText("Orders");
+    await expect(options.locator("#clip-save")).toBeHidden();
+    expect(passiveClips(harness)).toHaveLength(0);
   } finally {
     await harness.cleanup();
   }

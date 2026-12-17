@@ -2,7 +2,6 @@ import type {
   BrowserEvidenceResult,
   BrowserReceiptPreview as Receipt,
   BrowserEvidenceTarget,
-  BrowserTrackingStatus,
 } from "@cubby/schemas/browser-repair";
 import { BROWSER_TARGET } from "./capture-origins.ts";
 
@@ -22,7 +21,6 @@ type DomRead =
     }
   | { kind: "expanded" }
   | { kind: "parcel_page"; trackingNumber: string; excerpt: string }
-  | { kind: "tracking"; trackingNumber: string; status: BrowserTrackingStatus }
   | (Extract<BrowserEvidenceResult, { kind: "refused" }> & {
       accessIssue?: string;
       disclosureIssue?: string;
@@ -38,7 +36,6 @@ export async function readEvidenceDocument(
     | { kind: "enroll_order" }
     | { kind: "inspect_access" },
   allowReceipt = false,
-  parcelReview = false,
   allowDisclosure = false,
 ): Promise<DomRead> {
   const documentUrl = location.href;
@@ -49,7 +46,6 @@ export async function readEvidenceDocument(
   if (actual.href !== expected.href)
     return { kind: "refused", reason: "redirect" };
 
-  const amazon = expected.origin === "https://www.amazon.com";
   const show = (element: Element) =>
     element.getClientRects().length > 0 &&
     getComputedStyle(element).visibility === "visible";
@@ -62,7 +58,7 @@ export async function readEvidenceDocument(
     )
       return "The page title indicates a sign-in or challenge";
     for (const el of document.querySelectorAll(
-      "form[action*='signin'] input[type='password'], iframe[src*='captcha']",
+      "input[type='password'], input[autocomplete~='one-time-code' i], iframe[src*='captcha' i]",
     )) {
       if (
         !show(el) ||
@@ -91,10 +87,11 @@ export async function readEvidenceDocument(
         ? "Verification frame visible"
         : "Sign-in form visible";
     }
+    // Checkpoints can be hosted on any approved origin. Account proof
+    // and apparently complete history rows never override a challenge.
     if (
-      amazon &&
       document.querySelector(
-        "form[action^='/checkpoint/'], form[action^='https://www.amazon.com/checkpoint/'], a[href^='/checkpoint/continue'], a[href^='https://www.amazon.com/checkpoint/continue'], form[action*='/errors/validateCaptcha'], #captchacharacters, #auth-captcha-image, #auth-mfa-otpcode, #ap_password",
+        "form[action*='/checkpoint/' i], a[href*='/checkpoint/continue' i], form[action*='captcha' i], input[id*='captcha' i], img[id*='captcha' i], input[id*='otpcode' i]",
       )
     )
       return "Account checkpoint";
@@ -106,9 +103,85 @@ export async function readEvidenceDocument(
 
   if (target.kind === "inspect_access") return { kind: "access", badge };
   if (target.kind === "missing_order" || target.kind === "enroll_order") {
+    const amazon = expected.origin === "https://www.amazon.com";
+    // Preserve the digest namespace of existing opt-ins. New markers
+    // bind the full HTTPS origin and an explicit, self-identified profile.
+    const previousNamespace = amazon
+      ? "amazon"
+      : expected.origin === "https://www.ebay.com"
+        ? "ebay"
+        : null;
+    // A referenced heading takes precedence over aria-label. Accept one
+    // visible label owned by this navigation, never an order or seller card.
+    const accountMenu = (nav: Element) => {
+      const reference = nav.getAttribute("aria-labelledby")?.trim();
+      if (!reference) return nav.getAttribute("aria-label")?.trim();
+      if (!/^[a-z0-9_:-]{1,100}$/iu.test(reference)) return;
+      const labels = document.querySelectorAll<HTMLElement>(
+        "#" + CSS.escape(reference),
+      );
+      const label = labels[0];
+      if (
+        labels.length !== 1 ||
+        !(label instanceof HTMLElement) ||
+        label.closest("nav,[role=navigation]") !== nav ||
+        label.closest(
+          "main,article,aside,footer,[role=main],[role=article],[contenteditable],[hidden],[inert],[aria-hidden=true]",
+        ) ||
+        !show(label)
+      )
+        return;
+      return label.innerText.trim();
+    };
+    const accountMarkers = () => {
+      const paths = new Set<string>();
+      if (
+        expected.protocol !== "https:" ||
+        expected.username ||
+        expected.password
+      )
+        return paths;
+      for (const link of document.querySelectorAll<HTMLAnchorElement>(
+        'nav a[rel~="me"][href],[role=navigation] a[rel~="me"][href]',
+      )) {
+        const nav = link.closest("nav,[role=navigation]");
+        if (
+          !nav ||
+          nav.closest(
+            "main,article,aside,footer,[role=main],[role=article],[contenteditable]",
+          ) ||
+          !show(link) ||
+          link.closest("[hidden],[inert],[aria-hidden=true]")
+        )
+          continue;
+        const accountLabel = /^(?:my|your) account$/iu;
+        if (!accountLabel.test(accountMenu(nav) ?? "")) {
+          if (accountLabel.test(nav.getAttribute("aria-label")?.trim() ?? ""))
+            return new Set<string>();
+          continue;
+        }
+        const url = URL.parse(link.href);
+        const id = nav.getAttribute("data-account-id");
+        if (
+          !url ||
+          url.origin !== expected.origin ||
+          url.username ||
+          url.password ||
+          url.search ||
+          url.hash ||
+          !id ||
+          !/^[a-zA-Z0-9_-]{4,100}$/u.test(id) ||
+          !/^\/[a-zA-Z0-9_/-]+$/u.test(url.pathname) ||
+          url.pathname.split("/").at(-1) !== id
+        )
+          return new Set<string>();
+        paths.add(url.pathname);
+      }
+      return paths;
+    };
     // The signed-in account menu owns the stable profile link. Names and
     // customer links elsewhere in the document never establish identity.
-    const readAccountIds = () => {
+    const previousAccountIds = () => {
       // On current Your Orders pages the signed-in navigation publishes
       // customerId in its own configuration instead of a public profile link.
       const profiles = new Set(
@@ -146,13 +219,24 @@ export async function readEvidenceDocument(
       }
       return ids;
     };
-    const accounts = readAccountIds();
-    const [account] = accounts;
-    if (!account || accounts.size !== 1)
-      return { kind: "refused", reason: "identity" };
+    // Match existing grants without changing their digest. A known host
+    // with no previous marker uses the same proof as any other origin.
+    // Ambiguous identities never fall through to a different proof.
+    const accountProof = () => {
+      if (previousNamespace) {
+        const ids = previousAccountIds();
+        if (ids.size > 1) return;
+        const [id] = ids;
+        if (id) return previousNamespace + ":" + id;
+      }
+      const paths = accountMarkers();
+      if (paths.size === 1) return JSON.stringify([expected.origin, ...paths]);
+    };
+    const proof = accountProof();
+    if (!proof) return { kind: "refused", reason: "identity" };
     const digest = await crypto.subtle.digest(
       "SHA-256",
-      new TextEncoder().encode(`${amazon ? "amazon" : "ebay"}:${account}`),
+      new TextEncoder().encode(proof),
     );
     const identity = [...new Uint8Array(digest)]
       .map((byte) => byte.toString(16).padStart(2, "0"))
@@ -160,19 +244,14 @@ export async function readEvidenceDocument(
     if (location.href !== documentUrl)
       return { kind: "refused", reason: "redirect" };
     if (accessIssue()) return { kind: "refused", reason: "challenge" };
-    const current = readAccountIds();
     if (
       (target.kind === "missing_order" &&
         identity !== target.accountIdentityDigest) ||
-      current.size !== 1 ||
-      !current.has(account)
+      accountProof() !== proof
     )
       return { kind: "refused", reason: "identity" };
 
-    if (target.kind === "enroll_order")
-      return amazon || expected.origin === "https://www.ebay.com"
-        ? { kind: "profile", identity }
-        : { kind: "refused", reason: "identity" };
+    if (target.kind === "enroll_order") return { kind: "profile", identity };
     const orderNumber = target.orderNumber;
     const readReceipt = (history: Element): Receipt | undefined => {
       const record = (value: unknown) =>
@@ -183,19 +262,27 @@ export async function readEvidenceDocument(
         value === "https://schema.org" || value === "https://schema.org/";
       const isType = (value: unknown, type: string) =>
         value === type || value === `https://schema.org/${type}`;
-      const minor = (value: unknown) => {
+      const minor = (value: unknown, allowZero = false) => {
         if (typeof value !== "string" && typeof value !== "number") return;
         const match = /^(\d{1,6})(?:\.(\d{1,2}))?$/u.exec(String(value));
         if (!match) return;
         const cents =
           Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
-        return cents >= 1 && cents <= 99_999_999 ? cents : undefined;
+        return cents >= (allowZero ? 0 : 1) && cents <= 99_999_999
+          ? cents
+          : undefined;
       };
-      const hasAdjustment = (value: Record<string, unknown>) =>
-        Object.keys(value).some((key) =>
-          /discount|coupon|refund|return|cancel|credit|adjust|replac|substitut|chargeback|tax|gift|shipping|surcharge/iu.test(
-            key,
-          ),
+      const kinds = ["tax", "shipping", "fee", "tip", "discount"] as const;
+      const hasAdjustment = (
+        value: Record<string, unknown>,
+        allowCharges = false,
+      ) =>
+        Object.keys(value).some(
+          (key) =>
+            !(allowCharges && kinds.some((kind) => kind === key)) &&
+            /discount|coupon|refund|return|cancel|credit|adjust|replac|substitut|chargeback|tax|gift|shipping|surcharge|fee|^tip|gratuity|rebate|deliveryCharge|priceComponent/iu.test(
+              key,
+            ),
         );
 
       const orders: Record<string, unknown>[] = [];
@@ -241,7 +328,7 @@ export async function readEvidenceDocument(
         orders.length !== 1 ||
         !order ||
         !isType(order.orderStatus, "OrderDelivered") ||
-        hasAdjustment(order) ||
+        hasAdjustment(order, true) ||
         order.acceptedOffer !== undefined ||
         order.partOfInvoice !== undefined
       )
@@ -263,6 +350,27 @@ export async function readEvidenceDocument(
         (Object.hasOwn(order, "priceCurrency") && order.priceCurrency !== "USD")
       )
         return;
+
+      // Interpret only explicit order-level magnitudes. A currency-less
+      // scalar inherits the order currency. Nested prices must state it.
+      const chargesMinor: NonNullable<Receipt["chargesMinor"]> = {};
+      for (const kind of kinds) {
+        if (!Object.hasOwn(order, kind)) continue;
+        const raw = order[kind];
+        const specification = record(raw);
+        if (
+          specification &&
+          (!isType(specification["@type"], "PriceSpecification") ||
+            specification.priceCurrency !== "USD" ||
+            Object.keys(specification).some(
+              (key) => !["@type", "price", "priceCurrency"].includes(key),
+            ))
+        )
+          return;
+        const value = minor(specification ? specification.price : raw, true);
+        if (value === undefined) return;
+        if (value) chargesMinor[kind] = value;
+      }
 
       const items: unknown[] = Array.isArray(order.orderedItem)
         ? order.orderedItem
@@ -325,12 +433,23 @@ export async function readEvidenceDocument(
         titles.add(key);
         lines.push(parsed);
       }
-      if (
-        lines.reduce((sum, line) => sum + line.quantity * line.unitMinor, 0) !==
-        totalMinor
-      )
-        return;
-      return { orderNumber, currency: "USD", totalMinor, lines };
+      const itemTotal = lines.reduce(
+        (sum, line) => sum + line.quantity * line.unitMinor,
+        0,
+      );
+      const chargeTotal = kinds.reduce(
+        (sum, kind) =>
+          sum + (kind === "discount" ? -1 : 1) * (chargesMinor[kind] ?? 0),
+        0,
+      );
+      if (itemTotal + chargeTotal !== totalMinor) return;
+      return {
+        orderNumber,
+        currency: "USD",
+        totalMinor,
+        lines,
+        ...(Object.keys(chargesMinor).length ? { chargesMinor } : {}),
+      };
     };
     const foundOrder = (history: Element, exactLink: boolean): DomRead => {
       const receipt =
@@ -343,120 +462,372 @@ export async function readEvidenceDocument(
         ...(receipt ? { receipt } : {}),
       };
     };
-    if (amazon) {
-      const history = document.querySelector(
-        "main, [role='main'], #ordersContainer, section.your-orders-content-container",
-      );
-      if (
-        !history ||
-        ![...history.querySelectorAll("h1,h2")].some(
-          (heading) =>
-            show(heading) &&
-            /^your orders$/iu.test(heading.textContent?.trim() ?? ""),
+    const detailLabel =
+      /^(?:(?:view|see|show|open)\s+)?(?:(?:order|purchase)\s+)?(?:details?|summary|receipt|invoice)(?:\s+again)?$/iu;
+    const printedNumber =
+      /^(order|purchase)\s+(?:(?:number|id)\s*:?\s+)?#?([a-z0-9][a-z0-9_.-]{0,63})$/iu;
+    const cardSelector =
+      'article,li,tr,[role="row"],[role="article"],[role="listitem"]';
+    const hidden = '[hidden],[inert],[aria-hidden="true"],[contenteditable]';
+    const mentionsTarget = (value: string) =>
+      value.split(/[^a-z0-9_.-]+/iu).includes(orderNumber);
+    const printedTextVisible = (node: HTMLElement) => {
+      const visible = (el: Element) =>
+        el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+      if (!visible(node)) return false;
+      const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+      for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+        const parent = text.parentElement;
+        if (
+          parent &&
+          parent !== node &&
+          text.textContent?.trim() &&
+          (parent.closest(hidden) || !visible(parent))
         )
+          return false;
+      }
+      return true;
+    };
+    // Scope the read to one visible history landmark. A matching link
+    // elsewhere on the account page cannot corroborate this history.
+    const regions = new Set<Element>();
+    for (const heading of document.querySelectorAll(
+      'h1,h2,h3,[role="heading"]',
+    )) {
+      if (
+        !(heading instanceof HTMLElement) ||
+        !show(heading) ||
+        heading.closest(hidden) ||
+        heading.closest(
+          'aside,footer,nav,form,dialog,[role="dialog"],[role="navigation"],[role="complementary"]',
+        ) ||
+        !/^(?:(?:my|your) )?(?:purchase history|order history|orders|purchases)$/iu.test(
+          heading.innerText.trim(),
+        ) ||
+        !printedTextVisible(heading)
       )
-        return { kind: "refused", reason: "unavailable" };
-      // Match inside the isolated world. Never navigate to a guessed order.
-      const matches = [
-        ...history.querySelectorAll<HTMLAnchorElement>("a[href]"),
-      ].filter((link) => {
-        const detail = URL.parse(link.href);
-        return (
-          show(link) &&
-          detail?.origin === expected.origin &&
-          detail.pathname === "/your-orders/order-details" &&
-          detail.searchParams.getAll("orderID").length === 1 &&
-          detail.searchParams.get("orderID") === target.orderNumber
-        );
-      });
-      const [match] = matches;
-      // The verified profile may have more orders than this page shows.
-      // A missing link proves neither an account mismatch nor a missing order.
-      if (!match) return { kind: "refused", reason: "unavailable" };
-      const detail = new URL(match.href);
-      const exact =
-        matches.every((link) => {
-          const u = new URL(link.href);
-          return (
-            !u.username &&
-            !u.password &&
-            !u.hash &&
-            [...u.searchParams.keys()].every(
-              (k) => k === "orderID" || k === "ref",
-            )
-          );
-        }) &&
-        !detail.username &&
-        !detail.password &&
-        !detail.hash;
-      return foundOrder(history, exact);
+        continue;
+      const region =
+        heading.closest('main,[role="main"],section,[role="region"]') ??
+        heading.closest("div");
+      if (region) regions.add(region);
     }
-
-    const main = document.querySelector("main, [role='main']");
+    const [main] = regions;
+    if (!main || regions.size !== 1)
+      return { kind: "refused", reason: "unavailable" };
+    // A pager or loading indicator may be a sibling of the history list.
+    // Only the list itself can supply order links or receipt evidence.
+    const container = main.closest('main,[role="main"]') ?? main;
+    const activeMarker = (node: Element) => !node.closest(hidden) && show(node);
     if (
-      !main ||
-      ![...main.querySelectorAll("h1, h2")].some(
-        (heading) =>
-          show(heading) &&
-          /^(?:purchase history|orders|purchases)$/iu.test(
-            heading.textContent?.trim() ?? "",
-          ),
-      )
+      container.closest('[aria-busy="true"]') ||
+      [...container.querySelectorAll('[aria-busy="true"]')].some(activeMarker)
     )
       return { kind: "refused", reason: "unavailable" };
-    const orderLinks = [
-      ...main.querySelectorAll<HTMLAnchorElement>("a[href]"),
-    ].filter((link) => {
-      const url = URL.parse(link.href);
-      return (
-        show(link) &&
-        url?.protocol === "https:" &&
-        ((url.hostname === "vod.ebay.com" &&
-          url.pathname === "/vod/FetchOrderDetails") ||
-          (url.hostname === "www.ebay.com" &&
-            url.pathname === "/mye/myebay/orderdetails")) &&
-        /^\d{2}-\d{5}-\d{5}$/u.test(url.searchParams.get("orderId") ?? "")
+
+    const excludedLink =
+      'form,[download],[aria-disabled="true"],[role="button"]';
+    // A printed row heading can corroborate a local path. Never pair a
+    // heading with links in a sibling or nested card.
+    const indexHistory = (history: Element) => {
+      const headings = new Map<Element, RegExpExecArray | null>();
+      let unresolvedTarget = false;
+      for (const heading of history.querySelectorAll<HTMLElement>(
+        'h1,h2,h3,h4,h5,h6,[role="heading"],th[scope="row"],[role="rowheader"]',
+      )) {
+        if (
+          !(heading instanceof HTMLElement) ||
+          !show(heading) ||
+          heading.closest(hidden)
+        )
+          continue;
+        const text = heading.innerText.trim();
+        if (mentionsTarget(text)) unresolvedTarget = true;
+        const printed = printedNumber.exec(text);
+        if (
+          !printed ||
+          (!text.includes("#") && !/[0-9]/u.test(printed[2] ?? "")) ||
+          !printedTextVisible(heading)
+        )
+          continue;
+        const card = heading.closest(cardSelector);
+        if (!card || !history.contains(card)) continue;
+        headings.set(card, headings.has(card) ? null : printed);
+      }
+      const links: HTMLAnchorElement[] = [];
+      // Index each card once. Several copies of the same link agree, while
+      // competing detail destinations make the heading ambiguous.
+      const destinations = new Map<Element, string>();
+      for (const link of history.querySelectorAll("a[href]")) {
+        if (
+          !(link instanceof HTMLAnchorElement) ||
+          !show(link) ||
+          link.closest(hidden)
+        )
+          continue;
+        if (link.closest(excludedLink) || !printedTextVisible(link)) continue;
+        const visible = link.innerText.trim();
+        const label = link.getAttribute("aria-label")?.trim() ?? "";
+        // Excluded and action links are neither order proof nor a reason to
+        // stop before the next verified history page.
+        if (
+          /\b(?:buy|pay|cart|cancel|return|refund|submit|send|message|edit|delete|checkout)\b/iu.test(
+            [visible, label, link.title].join(" "),
+          )
+        )
+          continue;
+        if (
+          mentionsTarget(link.href) ||
+          mentionsTarget(visible) ||
+          mentionsTarget(label)
+        )
+          unresolvedTarget = true;
+        links.push(link);
+        const card = link.closest(cardSelector);
+        if (!card || !headings.has(card)) continue;
+        if (
+          !detailLabel.test(visible) &&
+          !detailLabel.test(label) &&
+          !detailLabel.test(link.title.trim()) &&
+          !printedNumber.test(visible)
+        )
+          continue;
+        const previous = destinations.get(card);
+        if (previous && previous !== link.href) headings.set(card, null);
+        destinations.set(card, link.href);
+      }
+      return { headings, links, unresolvedTarget };
+    };
+    const nextLabel =
+      /^(?:(?:go to )?next(?: page)?|older (?:orders|purchases)|(?:load|show|view) more(?: orders| purchases)?|[›»→❯>])$/iu;
+    const pageNumber = (text: string) => {
+      const number = /^(?:(?:go to )?page )?([1-9]\d*)$/iu.exec(text);
+      return number ? Number(number[1]) : undefined;
+    };
+    // A numbered pager can have no Next label. Never jump a gap or
+    // navigate a button. The runner still verifies the exact destination.
+    const pagers = new Map<Element, boolean>();
+    for (const nav of container.querySelectorAll('nav,[role="navigation"]')) {
+      if (nav.closest(hidden)) continue;
+      const current = [...nav.querySelectorAll('[aria-current="page"]')].filter(
+        activeMarker,
       );
+      if (
+        current.length ||
+        /\b(?:pages|pagination)\b/iu.test(nav.getAttribute("aria-label") ?? "")
+      ) {
+        const active = pageNumber(current[0]?.textContent?.trim() ?? "");
+        if (
+          current.length > 1 ||
+          (active !== undefined && active !== target.page)
+        )
+          return { kind: "refused", reason: "unavailable" };
+        pagers.set(nav, active === target.page);
+      }
+    }
+    const { headings, links, unresolvedTarget } = indexHistory(main);
+    // Local proof only. Never visit a link or transmit its parameters.
+    // Match a single explicit order key. An action, duplicate alias or
+    // redirect parameter cannot establish the order even on a known route.
+    const detailReference = (link: HTMLAnchorElement) => {
+      const url = URL.parse(link.href);
+      if (!url || url.username || url.password || url.hash || url.port) return;
+      // Previously enrolled histories can display a detail reference on
+      // a separate origin. This exception conveys no navigation authority.
+      const legacyReference =
+        expected.origin === "https://www.ebay.com" &&
+        url.origin === "https://vod.ebay.com" &&
+        url.pathname === "/vod/FetchOrderDetails";
+      if (!legacyReference && url.origin !== expected.origin) return;
+      const visible = link.innerText.trim();
+      const label = (link.getAttribute("aria-label") || visible).trim();
+      if (
+        /(?:return|reorder|cancel|delete|refund|remove|checkout|redirect|paynow|buy|cart|login|signout)/iu.test(
+          url.pathname,
+        )
+      )
+        return;
+      const card = link.closest(cardSelector);
+      const heading = card ? headings.get(card) : undefined;
+      if (heading === null) return;
+      // A path key needs independent, visible confirmation. A bare detail
+      // label counts only within the same uniquely labelled order card.
+      const pathKey =
+        /^\/(?:account\/)?(orders|purchases)\/([a-z0-9][a-z0-9_.-]{0,63})\/?$/iu.exec(
+          url.pathname,
+        );
+      if (pathKey && /[0-9]/u.test(pathKey[2] ?? "")) {
+        if (url.search || url.origin !== expected.origin || visible !== label)
+          return;
+        const printed = printedNumber.exec(visible);
+        const proof =
+          printed ?? (detailLabel.test(label) ? heading : undefined);
+        if (
+          !proof ||
+          proof[1]?.toLowerCase() + "s" !== pathKey[1]?.toLowerCase() ||
+          proof[2] !== pathKey[2]
+        )
+          return;
+        if (
+          heading &&
+          (heading[2] !== proof[2] ||
+            heading[1]?.toLowerCase() !== proof[1]?.toLowerCase())
+        )
+          return;
+        return proof[2];
+      }
+      if (!detailLabel.test(label) || !/^\/[a-z0-9/_-]+$/iu.test(url.pathname))
+        return;
+      let reference: string | undefined;
+      for (const [key, value] of url.searchParams) {
+        if (key === "ref" && /^[a-z0-9_-]{1,64}$/iu.test(value)) continue;
+        if (
+          reference !== undefined ||
+          !/^order_?(?:id|number)$/iu.test(key) ||
+          !/^[a-z0-9_.-]{1,100}$/iu.test(value)
+        )
+          return;
+        reference = value;
+      }
+      return heading && heading[2] !== reference ? undefined : reference;
+    };
+    const orderLinks = links.flatMap((link) => {
+      const reference = detailReference(link);
+      return reference ? [{ reference, href: link.href }] : [];
     });
-    const matches = orderLinks.filter(
-      (link) =>
-        new URL(link.href).searchParams.get("orderId") === target.orderNumber,
-    );
+    const matches = orderLinks.filter((link) => link.reference === orderNumber);
     const [match] = matches;
-    if (match) {
-      const detail = new URL(match.href);
+    if (match)
       return foundOrder(
         main,
-        expected.origin === "https://www.ebay.com" &&
-          matches.every((link) => link.href === match.href) &&
-          !detail.username &&
-          !detail.password &&
-          !detail.port &&
-          detail.searchParams.getAll("orderId").length === 1,
+        matches.every((link) => link.href === match.href),
       );
-    }
 
-    const next = main.querySelector<HTMLAnchorElement>(
-      "a[rel='next'], a.pagination__next",
-    );
-    const explicitEmpty = [...main.querySelectorAll("p, h2, h3")].some(
-      (element) =>
-        show(element) &&
-        /^(?:no orders found|you have no orders)(?:\.|$)/iu.test(
-          element.textContent?.trim() ?? "",
-        ),
-    );
-    if (!orderLinks.length && !explicitEmpty)
-      return { kind: "refused", reason: "unavailable" };
-    return {
-      kind: "order",
-      identity,
-      orderFound: false,
-      nextPageUrl:
-        next && show(next) && next.getAttribute("aria-disabled") !== "true"
-          ? next.href
-          : null,
+    // A filtered list can prove a hit or lead to the next page, but it
+    // cannot establish a terminal miss. Do not retain search terms.
+    const partialHistory = () => {
+      const restricted =
+        /^(?:orders? (?:placed )?(?:in (?:the )?)?)?(?:(?:past|last|previous|this) (?:\d+ )?(?:days?|weeks?|months?|years?)|(?:19|20)\d\d|(?:open|pending|shipped|delivered|cancelled|canceled|archived|returned)(?: orders?)?)$/iu;
+      for (const marker of container.querySelectorAll(
+        'select,input[type="search"],[aria-selected="true"],[role="status"],[role="combobox"],p,button',
+      )) {
+        if (!(marker instanceof HTMLElement) || !activeMarker(marker)) continue;
+        if (marker instanceof HTMLInputElement) {
+          if (marker.value.trim()) return true;
+          continue;
+        }
+        if (marker instanceof HTMLSelectElement) {
+          if (
+            [...marker.selectedOptions].some((option) =>
+              restricted.test(option.label.trim()),
+            )
+          )
+            return true;
+          continue;
+        }
+        const label = marker.innerText.trim();
+        if (
+          restricted.test(label) &&
+          (marker.matches(
+            '[aria-selected="true"],[role="combobox"],button[aria-haspopup]',
+          ) ||
+            /\b(?:orders?|past|last|previous|this)\b/iu.test(label))
+        )
+          return true;
+        const range =
+          /^(?:showing )?(?:orders? )?(\d+)\s*[-–—]\s*(\d+) of (\d+)(?: orders?)?$/iu.exec(
+            label,
+          );
+        if (
+          range &&
+          (Number(range[2]) !== Number(range[3]) ||
+            (target.page === 1 && Number(range[1]) > 1))
+        )
+          return true;
+      }
+      return false;
     };
+
+    const readOrderMiss = (): DomRead => {
+      // A live cursor or an unfinished render cannot establish the end of
+      // history. Only pass a link to the runner, which checks the exact route.
+      let laterPage = false;
+      let nextPageUrl: string | null = null;
+      for (const control of container.querySelectorAll(
+        'a,button,[role="button"],[role="link"],input[type="button"],input[type="submit"]',
+      )) {
+        if (
+          !activeMarker(control) ||
+          control.closest('[aria-disabled="true"],:disabled')
+        )
+          continue;
+        const visible = (
+          control instanceof HTMLInputElement
+            ? control.value
+            : control instanceof HTMLElement
+              ? control.innerText
+              : (control.textContent ?? "")
+        ).trim();
+        const label = control.getAttribute("aria-label")?.trim() ?? "";
+        const title = control.getAttribute("title")?.trim() ?? "";
+        const link = control instanceof HTMLAnchorElement ? control : null;
+        const pager = control.closest('nav,[role="navigation"]');
+        let numberedNext = false;
+        if (pager && pagers.has(pager)) {
+          const numbers = new Set(
+            [visible, label, title]
+              .map(pageNumber)
+              .filter((n) => n !== undefined),
+          );
+          if (numbers.size > 1)
+            return { kind: "refused", reason: "unavailable" };
+          const [number] = numbers;
+          if (number !== undefined && number > target.page) {
+            laterPage = true;
+            numberedNext =
+              pagers.get(pager) === true && number === target.page + 1;
+          }
+        }
+        if (
+          !numberedNext &&
+          !nextLabel.test(title) &&
+          !link?.relList.contains("next") &&
+          !nextLabel.test(visible) &&
+          !nextLabel.test(label)
+        )
+          continue;
+        if (
+          !link?.hasAttribute("href") ||
+          link.closest('form,[download],[role="button"],[contenteditable]') ||
+          (nextPageUrl && nextPageUrl !== link.href) ||
+          /\b(?:buy|cart|pay|cancel|return|refund|submit|send|message|edit|change|delete|checkout)\b/iu.test(
+            label + " " + visible + " " + title,
+          )
+        )
+          return { kind: "refused", reason: "unavailable" };
+        nextPageUrl = link.href;
+      }
+      if (!nextPageUrl && (laterPage || partialHistory()))
+        return { kind: "refused", reason: "unavailable" };
+      if (unresolvedTarget || (amazon && !(target.history && nextPageUrl)))
+        return { kind: "refused", reason: "unavailable" };
+      const explicitEmpty = [...main.querySelectorAll("p, h2, h3")].some(
+        (element) =>
+          show(element) &&
+          /^(?:no orders found|you have no orders)(?:\.|$)/iu.test(
+            element.textContent?.trim() ?? "",
+          ),
+      );
+      if (!orderLinks.length && !explicitEmpty)
+        return { kind: "refused", reason: "unavailable" };
+      return {
+        kind: "order",
+        identity,
+        orderFound: false,
+        nextPageUrl,
+      };
+    };
+    return readOrderMiss();
   }
 
   const readParcel = (): DomRead => {
@@ -467,6 +838,34 @@ export async function readEvidenceDocument(
       "(?<![A-Z0-9])" + id.split("").join("[\\s-]*") + "(?![A-Z0-9])",
       "iu",
     );
+    // A progress widget prints future milestones as if they were facts.
+    // Only its one visible current step is a usable observation.
+    const progressSteps = (root: HTMLElement) => {
+      const skipped: Element[] = [];
+      const selector = 'ol,ul,[role="list"]';
+      const lists = [...root.querySelectorAll<HTMLElement>(selector)];
+      if (root.matches(selector)) lists.unshift(root);
+      for (const list of lists) {
+        const items = [
+          ...list.querySelectorAll<HTMLElement>(
+            ':scope > li,:scope > [role="listitem"]',
+          ),
+        ].filter(show);
+        const current = items.filter((item) =>
+          item.matches('[aria-current="step"],[aria-current="true"]'),
+        );
+        if (
+          !current.length &&
+          !items.some((item) =>
+            /^delivered[.!]?$/iu.test(item.innerText.trim()),
+          )
+        )
+          continue;
+        if (current.length !== 1 || items.length < 2) return null;
+        for (const item of items) if (item !== current[0]) skipped.push(item);
+      }
+      return skipped;
+    };
     // Some detail views put the identity in the title and repeat it in
     // a facts table. Keep the adjacent event section, not the entire page.
     const readSeparateHistory = (): DomRead | undefined => {
@@ -571,6 +970,9 @@ export async function readEvidenceDocument(
       if (!bound(before)) return missing("Check the tracking ID above history");
       if (!bound(after))
         return missing("Check the tracking number in shipment facts");
+      const skipped = progressSteps(events);
+      if (!skipped || skipped.length)
+        return missing("History includes a progress list");
       const excerpt =
         (flat ? history.innerText.trim() + "\n" : "") + events.innerText.trim();
       if (
@@ -615,6 +1017,8 @@ export async function readEvidenceDocument(
           break;
         // Copy and subscription controls next to the identifier aren't
         // evidence. Look for the first enclosing result with body text.
+        const skipped = progressSteps(candidate);
+        if (!skipped) return { kind: "refused", reason: "unavailable" };
         const content = document.createTreeWalker(
           candidate,
           NodeFilter.SHOW_TEXT,
@@ -626,6 +1030,17 @@ export async function readEvidenceDocument(
           const parent = part.parentElement;
           const value = part.textContent?.trim();
           if (!value || !parent || !show(parent)) continue;
+          if (skipped.some((item) => item.contains(parent))) continue;
+          const control = parent.closest<HTMLElement>(
+            'a,button,[role="button"]',
+          );
+          if (
+            control &&
+            /^(?:copy|share|back|add to|subscribe|remove|change delivery)\b/iu.test(
+              control.innerText.trim(),
+            )
+          )
+            continue;
           // Inline controls can touch the identifier in innerText. Preserve
           // text-node boundaries so a Copy button cannot change the number.
           // Keep inline fragments together so a clipped quote cannot turn
@@ -641,16 +1056,6 @@ export async function readEvidenceDocument(
           if (lastBlock === line) visible[visible.length - 1] += " " + fragment;
           else visible.push(fragment);
           lastBlock = line;
-          const control = parent.closest<HTMLElement>(
-            'a,button,[role="button"]',
-          );
-          if (
-            control &&
-            /^(?:copy|share|back|add to|subscribe|remove)\b/iu.test(
-              control.innerText.trim(),
-            )
-          )
-            continue;
           body += " " + value;
         }
         if (
@@ -795,101 +1200,16 @@ export async function readEvidenceDocument(
       };
     return { kind: "parcel_page", trackingNumber: id, excerpt };
   };
-  const readLegacyTracking = (): DomRead => {
-    // Compatibility for a Worker deployed before parcel review.
-    const selectors = {
-      ups: {
-        number: "#stApp_trackingNumber, [data-testid='tracking-number']",
-        status: "#stApp_ShpmtProgress, [data-testid='tracking-status']",
-      },
-      usps: {
-        number: ".tracking-number, [data-testid='tracking-number']",
-        status:
-          ".delivery_status .status, .status_feed .status, [data-testid='tracking-status']",
-      },
-      fedex: {
-        number:
-          "[data-testid='tracking-number'], .tracking-number, .tracking-id",
-        status:
-          "[data-testid='tracking-status'], .shipment-status, .status-text",
-      },
-    }[target.carrier];
-    const markers = [...document.querySelectorAll(selectors.number)].filter(
-      show,
-    );
-    const numbers = new Set(
-      markers.map((element) =>
-        (element.textContent ?? "")
-          .replace(/^tracking (?:number|id)\s*:?\s*/iu, "")
-          .replace(/[\s-]/gu, "")
-          .toUpperCase(),
-      ),
-    );
-    numbers.delete("");
-    if (numbers.size !== 1 || !numbers.has(target.trackingNumber))
-      return {
-        kind: "refused",
-        reason: "unavailable",
-        parcelIssue: !numbers.size
-          ? "missing"
-          : numbers.size > 1
-            ? "multiple"
-            : "different",
-      };
-
-    // A search summary and a result for another parcel can coexist. Never
-    // combine independent document-wide hits into one shipment.
-    const result = markers[0]?.parentElement;
-    if (
-      !result ||
-      result === document.body ||
-      markers.some((m) => m.parentElement !== result)
-    )
-      return { kind: "refused", reason: "unavailable" };
-    const labels: Record<string, BrowserTrackingStatus> = {
-      "label created": "label_created",
-      "shipping label created": "label_created",
-      "pre-shipment": "label_created",
-      "in transit": "in_transit",
-      "on the way": "in_transit",
-      "moving through network": "in_transit",
-      "out for delivery": "out_for_delivery",
-      delivered: "delivered",
-      "delivery exception": "exception",
-      exception: "exception",
-      alert: "exception",
-    };
-    // Progress lists also print future milestones. Only use a current step
-    // inside the parcel status itself. Unknown or conflicting labels abstain.
-    const statuses = new Set<BrowserTrackingStatus>();
-    for (const marker of document.querySelectorAll(selectors.status)) {
-      if (!show(marker)) continue;
-      if (marker.parentElement !== result)
-        return { kind: "refused", reason: "unavailable" };
-      const steps = [
-        ...marker.querySelectorAll("[aria-current='step']"),
-      ].filter(show);
-      const label = (steps.length === 1 ? steps[0] : marker)?.textContent
-        ?.trim()
-        .toLowerCase();
-      if (steps.length > 1 || !label || !Object.hasOwn(labels, label))
-        return { kind: "refused", reason: "unavailable" };
-      statuses.add(labels[label]!);
-    }
-    const [status] = statuses;
-    return statuses.size === 1 && status
-      ? { kind: "tracking", trackingNumber: target.trackingNumber, status }
-      : { kind: "refused", reason: "unavailable" };
-  };
-  return parcelReview ? readParcel() : readLegacyTracking();
+  return readParcel();
 }
 
 /** Diagnostic for the page already authorized for inspection. Never report
  * frame URLs, account digests or form contents. */
-export async function inspectEvidenceAccess(tabId: number, url: string) {
-  const store = ["https://www.amazon.com", "https://www.ebay.com"].includes(
-    new URL(url).origin,
-  );
+export async function inspectEvidenceAccess(
+  tabId: number,
+  url: string,
+  store: boolean,
+) {
   const [read] = await chrome.scripting
     .executeScript({
       target: { tabId },

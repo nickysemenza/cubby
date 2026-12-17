@@ -1,15 +1,26 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import {
+  dataCheckLabel,
+  dataCheckPresentation,
+  dataCheckKind,
+  dataExceptionReasonLabel,
+} from "@cubby/schemas/data-quality";
+import type { WorkCauseQueueOutput } from "@cubby/schemas/work-queue";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { groupBy } from "es-toolkit";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { z } from "zod";
 
+import { ReconcileWorkRecord } from "~/domains/browser-companion/ui/chrome-actions";
+import { useChromeBridgeStatus } from "~/domains/browser-companion/ui/chrome-bridge";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { formatCount } from "~/lib/number-format";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Disclosure } from "~/ui/surfaces/disclosure";
+
+type CheckGroup = WorkCauseQueueOutput["causes"][number];
 
 /** Keep the cross-domain summary off the path to the first decision. */
 export function WorkChecks() {
@@ -27,7 +38,7 @@ export function WorkChecks() {
       >
         Record checks{" "}
         <span className="text-xs text-link">
-          {open ? "Hide" : "Show missing evidence"}
+          {open ? "Hide" : "Show open checks"}
         </span>
       </button>
       {open && <CheckGroups />}
@@ -35,10 +46,34 @@ export function WorkChecks() {
   );
 }
 
+function useCheckSummary(reason?: string[]) {
+  const summary = useInfiniteQuery(
+    workQueue.causes.infiniteQueryOptions(reason ? { reason } : {}, {
+      pageParamSchema: z.string().nullable(),
+      initialPageParam: null,
+      page: (input, cursor) => ({ ...input, cursor: cursor ?? undefined }),
+      getNextPageParam: (last) => last.nextCursor ?? undefined,
+    }),
+  );
+  const { hasNextPage, isFetching, isError, fetchNextPage } = summary;
+  useEffect(() => {
+    if (hasNextPage && !isFetching && !isError) void fetchNextPage();
+  }, [
+    hasNextPage,
+    isFetching,
+    isError,
+    fetchNextPage,
+    summary.data?.pages.length,
+  ]);
+  return summary;
+}
+
 function CheckGroups() {
-  const summary = useQuery(workQueue.causes.queryOptions({}));
+  const { status } = useChromeBridgeStatus();
+  const summary = useCheckSummary();
+  const { hasNextPage, isError } = summary;
   const [selected, setSelected] = useState<string>();
-  if (summary.isError)
+  if (summary.isError && !summary.data)
     return (
       <ErrorDisplay
         error={summary.error}
@@ -47,10 +82,13 @@ function CheckGroups() {
       />
     );
   if (!summary.data) return <output>Checking records…</output>;
-  const groups = summary.data.causes.filter((cause) => cause.count !== 0);
+  const groups = summary.data.pages
+    .flatMap((page) => page.causes)
+    .filter((cause) => cause.count !== 0);
   return (
     <>
-      {summary.data.partialReason ? (
+      {hasNextPage && !isError && <output>Checking more records…</output>}
+      {isError || summary.data.pages.some((page) => page.partialReason) ? (
         <output className="text-sm text-muted-foreground">
           Some checks are unavailable.{" "}
           <button
@@ -62,8 +100,11 @@ function CheckGroups() {
           </button>
         </output>
       ) : (
+        !hasNextPage &&
         groups.length === 0 && (
-          <p className="text-sm text-muted-foreground">No open checks.</p>
+          <p className="text-sm text-muted-foreground">
+            No open checks reported.
+          </p>
         )
       )}
       {groups.map((group) => (
@@ -76,14 +117,19 @@ function CheckGroups() {
               setSelected(selected === group.key ? undefined : group.key)
             }
           >
-            {group.label}
+            {group.label}{" "}
             <span className="text-muted-foreground tabular-nums">
               {group.count === null
-                ? "Check records"
+                ? "Count unavailable"
                 : formatCount(group.count)}
             </span>
           </button>
-          {selected === group.key && <CheckRecords cause={group.key} />}
+          {selected === group.key && (
+            <CheckRecords
+              group={group}
+              browserAvailable={!!status?.connected && !status.paused}
+            />
+          )}
         </div>
       ))}
     </>
@@ -91,11 +137,10 @@ function CheckGroups() {
 }
 
 export function RecentShipmentChecks() {
-  const summary = useQuery(
-    workQueue.causes.queryOptions({
-      reason: ["shipment-order-gap", "shipment-product-photo"],
-    }),
-  );
+  const summary = useCheckSummary([
+    "shipment-order-gap",
+    "shipment-product-photo",
+  ]);
   if (summary.isError)
     return (
       <ErrorDisplay
@@ -104,7 +149,9 @@ export function RecentShipmentChecks() {
         onRetry={() => void summary.refetch()}
       />
     );
-  const groups = summary.data?.causes.filter((group) => group.count !== 0);
+  const groups = summary.data?.pages
+    .flatMap((page) => page.causes)
+    .filter((group) => group.count !== 0);
   if (!groups?.length) return null;
   return (
     <section
@@ -114,25 +161,81 @@ export function RecentShipmentChecks() {
       {groups.map((group) => (
         <div key={group.key}>
           <h3 className="text-sm font-medium text-foreground-strong">
-            {group.label}
+            {group.label}{" "}
           </h3>
-          <CheckRecords cause={group.key} recent />
+          <CheckRecords group={group} recent />
         </div>
       ))}
     </section>
   );
 }
 
+type Assessment = NonNullable<
+  WorkCauseQueueOutput["items"][number]["assessments"]
+>[number];
+function assessmentLabel({ state, check }: Assessment) {
+  if (state === "passed")
+    return dataCheckKind[check] === "defect" ? "Passed" : "Found";
+  return {
+    confirmed_absent: "Confirmed absent",
+    waiting: "Waiting",
+    unresolved: "Unresolved",
+    not_applicable: "Not applicable",
+    excepted: "Accepted exception",
+    unknown: "Unknown",
+  }[state];
+}
+
+function CheckDetails({ checks }: { checks: Assessment[] }) {
+  return (
+    <div className="basis-full">
+      <Disclosure summary="Check details">
+        <dl className="grid gap-1 py-1 text-xs">
+          {checks.map((result) => (
+            <div
+              key={result.check}
+              className="flex flex-wrap justify-between gap-x-4"
+            >
+              <dt>
+                {result.state === "passed"
+                  ? dataCheckPresentation[result.check].satisfiedLabel
+                  : dataCheckLabel[result.check]}
+              </dt>
+              <dd className="flex flex-wrap gap-x-2">
+                <span>{assessmentLabel(result)}</span>
+                {result.reason &&
+                  dataExceptionReasonLabel[result.reason] !==
+                    assessmentLabel(result) && (
+                    <span className="text-muted-foreground">
+                      {dataExceptionReasonLabel[result.reason]}
+                    </span>
+                  )}
+                {result.recordedAt && (
+                  <time dateTime={result.recordedAt}>
+                    {result.recordedAt.slice(0, 10)}
+                  </time>
+                )}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </Disclosure>
+    </div>
+  );
+}
+
 function CheckRecords({
-  cause,
+  group,
   recent = false,
+  browserAvailable = false,
 }: {
-  cause: string;
+  group: CheckGroup;
   recent?: boolean;
+  browserAvailable?: boolean;
 }) {
   const read = useInfiniteQuery(
     workQueue.causes.infiniteQueryOptions(
-      { cause, limit: 15, order: recent ? "newest" : "valuable" },
+      { cause: group.key, limit: 15, order: recent ? "newest" : "valuable" },
       {
         pageParamSchema: z.string().nullable(),
         initialPageParam: null,
@@ -148,6 +251,9 @@ function CheckRecords({
   );
   const [expanded, setExpanded] = useState(!recent);
   type Row = NonNullable<typeof read.data>["pages"][number]["items"][number];
+  const partial =
+    group.partialReason !== undefined ||
+    read.data?.pages.some((page) => page.partialReason !== undefined);
   const groups = Object.values(
     groupBy([...rows.values()], (row) =>
       recent && row.key.startsWith("shipment-order-gap:")
@@ -163,10 +269,20 @@ function CheckRecords({
       {row.id && row.entity && (
         <EntityRefLink entity={row.entity} id={row.id} name={row.name} />
       )}
+      <span className="text-xs text-muted-foreground">
+        {group.workClass === "evidence_wait" ? "Waiting" : "Unresolved"}
+      </span>
       {!recent && (
         <span className="min-w-0 flex-1 basis-48 text-muted-foreground">
           {row.reason}
         </span>
+      )}
+      {!recent && row.entity && row.id && (
+        <ReconcileWorkRecord
+          entity={row.entity}
+          id={row.id}
+          browserAvailable={browserAvailable}
+        />
       )}
       {row.id && (
         <Link
@@ -177,11 +293,19 @@ function CheckRecords({
           Ask Pi
         </Link>
       )}
+      {!recent && !!row.assessments?.length && (
+        <CheckDetails checks={row.assessments} />
+      )}
     </div>
   );
   return (
     <div className="grid gap-2 pb-3 text-sm">
       {read.isPending && <output>Loading records…</output>}
+      {read.isSuccess && partial && (
+        <output className="text-muted-foreground">
+          Some records could not be checked.
+        </output>
+      )}
       {recent && rows.size > 0 && (
         <p className="text-xs text-muted-foreground">
           {rows.values().next().value?.reason}
@@ -231,7 +355,8 @@ function CheckRecords({
         </Button>
       ) : (
         read.isSuccess &&
-        !rows.size && <p>No remaining records in this group.</p>
+        !partial &&
+        !rows.size && <p>No open records returned for this check.</p>
       )}
     </div>
   );

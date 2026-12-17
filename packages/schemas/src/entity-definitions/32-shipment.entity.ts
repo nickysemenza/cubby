@@ -934,6 +934,31 @@ const { definition, readSchemas } = defineEntityModel({
           columns: ["deletedAt"],
         },
         { table: "ShipmentObservation", match: { shipmentId: "id" } },
+        { table: "ShipmentItem", match: { shipmentId: "id" } },
+        {
+          table: "ShipmentItem",
+          match: { expenseId: "id" },
+          path: [
+            { table: "ShipmentItem", from: "expenseId", to: "shipmentId" },
+          ],
+        },
+        {
+          table: "Expense",
+          match: { id: "id" },
+          columns: ["productQuantity", "purchaseId", "productId", "deletedAt"],
+          path: [
+            { table: "ShipmentItem", from: "expenseId", to: "shipmentId" },
+          ],
+        },
+        {
+          table: "Shipment",
+          match: { id: "id" },
+          columns: ["purchaseId", "purpose", "deletedAt"],
+          path: [
+            { table: "ShipmentItem", from: "shipmentId", to: "expenseId" },
+            { table: "ShipmentItem", from: "expenseId", to: "shipmentId" },
+          ],
+        },
       ],
       displayImage: false,
       checks: [
@@ -1000,6 +1025,17 @@ const { definition, readSchemas } = defineEntityModel({
           satisfiedLabel: "Milestone dates recorded",
           message:
             "Shipment and delivery evidence need known dates or exact timestamps.",
+          placement: { section: "tracking" },
+        },
+        {
+          id: "shipment_item_integrity",
+          facet: "integrity",
+          kind: "defect",
+          exceptions: "forbidden",
+          label: "Conflicting parcel items",
+          satisfiedLabel: "No parcel item conflicts",
+          message:
+            "Check the linked expense, product and total units across parcels against the purchase. A return is counted separately.",
           placement: { section: "tracking" },
         },
         {

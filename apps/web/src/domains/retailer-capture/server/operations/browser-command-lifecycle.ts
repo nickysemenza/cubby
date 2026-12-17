@@ -25,6 +25,7 @@ import {
   isDeniedBrowserHost,
   normalizeBrowserDomain,
 } from "@cubby/schemas/values/browser-domains";
+import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import {
   and,
   asc,
@@ -41,34 +42,39 @@ import {
 import type { z } from "zod";
 
 import { scheduleCoordinatorExecution } from "~/domains/run/server/repo/run-control";
-import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
 import { getPurchaseImportRunAgentNamespace } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import {
   browserAgentCommand,
   browserCompanionGrant,
   browserOrderLocator,
-  browserProductEvidence,
 } from "~/server/db/browser-companion-schema";
 import {
   databaseForTransaction,
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { outer } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
-  entityExternalId,
   purchase,
   run as runTable,
   vendor,
+  vendorAccount,
+  product,
 } from "~/server/db/schema";
 
 import {
   effectiveDeniedDomains,
   isAllowedBrowserHost,
 } from "../policy/browser-policy";
-import { type CaptureMember, withGrantFence } from "../repo/grants";
-import { memberOwnsPurchase } from "../repo/purchase-scope";
+import {
+  type CaptureMember,
+  lockLiveGrant,
+  withGrantFence,
+} from "../repo/grants";
+import { repairProductSources } from "../repo/product-evidence";
+import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
 import { readMemberSettings } from "../repo/settings";
 import type { ActiveGrant } from "./capture-endpoint";
 
@@ -120,78 +126,158 @@ export function isOriginAllowedForRun(
   );
 }
 
+type BrowserTarget = {
+  input: z.output<typeof purchaseRepairRunInput>;
+  member: CaptureMember;
+};
+
+// A detail URL seen on a history page can name an order outside the
+// requested dates. Revisit and redirect paths must honor that binding too.
+// A new link still needs its own origin and observation checks.
+async function orderBinding(
+  db: Database,
+  { input, member }: BrowserTarget,
+  url: string,
+) {
+  if (input.targetKind !== "vendor_account") return null;
+  const [binding] = await repositoryQueries(db)
+    .select({
+      allowed: sql<boolean | null>`bool_and(coalesce(${and(
+        eq(
+          browserOrderLocator.vendorId,
+          parseEntityId("vendor", input.vendorId),
+        ),
+        eq(
+          purchase.vendorAccountId,
+          parseEntityId("vendorAccount", input.vendorAccountId),
+        ),
+        eq(purchase.vendorId, parseEntityId("vendor", input.vendorId)),
+        purchaseWindow(input.reconciliation),
+        memberOwnsPurchase(member),
+        notDeleted(purchase),
+      )},false))`,
+    })
+    .from(browserOrderLocator)
+    .leftJoin(purchase, eq(purchase.id, browserOrderLocator.purchaseId))
+    .where(
+      and(
+        eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
+        isNotNull(browserOrderLocator.purchaseId),
+        eq(browserOrderLocator.detailUrl, url),
+      ),
+    );
+  return binding?.allowed ?? null;
+}
+
+// A bookmark can shorten a visit to an already approved storefront. It
+// cannot authorize a new origin, an order query or a different account.
+export const accountSiteColumns = {
+  website: vendor.website,
+  history: sql<string | null>`${vendor.agentHints}->>'ordersListUrl'`,
+};
+
+function historyBookmark(
+  site: { website: string | null; history: string | null } | undefined,
+) {
+  const home = parseVerifiedBrowserUrl(site?.website);
+  const bookmark = site?.history;
+  if (!home || !bookmark || bookmark.length > 2048 || /[?#]/u.test(bookmark))
+    return null;
+  const page = parseVerifiedBrowserUrl(bookmark);
+  return page && page.origin === home.origin ? page.href : null;
+}
+
+export async function accountHistoryPage(
+  db: Database,
+  target: BrowserTarget,
+  site: Parameters<typeof historyBookmark>[0],
+) {
+  const url = historyBookmark(site);
+  // Even an eligible individual order is not the account's history index.
+  return url && (await orderBinding(db, target, url)) === null ? url : null;
+}
+
+// Apply the same decision on enqueue, lease and report. Stored URLs and
+// links were normalized before publication. Query the exact evidence without
+// transferring earlier page text, tables or images to the Worker.
+async function commandStillAllowed(
+  db: Database,
+  target: BrowserTarget,
+  command: Pick<
+    typeof browserAgentCommand.$inferSelect,
+    "runId" | "generation" | "kind" | "url"
+  >,
+) {
+  const { runId, generation, kind, url } = command;
+  const bound = await orderBinding(db, target, url);
+  if (bound === false) return false;
+  if (kind !== "follow") {
+    if (bound || (await collectAuthorizedStartUrls(db, target, url)).has(url))
+      return true;
+    if (kind === "read") return false;
+  }
+  const observation = browserAgentCommand.observation;
+  const [proof] = await repositoryQueries(db)
+    .select({ id: browserAgentCommand.id })
+    .from(browserAgentCommand)
+    .where(
+      and(
+        eq(browserAgentCommand.runId, runId),
+        eq(browserAgentCommand.generation, generation),
+        eq(browserAgentCommand.status, "completed"),
+        isNotNull(observation),
+        kind === "follow"
+          ? sql`${observation}->'links' @> ${JSON.stringify([{ href: url }])}::jsonb`
+          : or(
+              eq(browserAgentCommand.url, url),
+              sql`${observation}->>'finalUrl' = ${url}`,
+            ),
+      ),
+    )
+    .limit(1);
+  return !!proof;
+}
+
 async function collectAuthorizedStartUrls(
   db: Database,
-  loaded: NonNullable<Awaited<ReturnType<typeof loadActivePurchaseRepairRun>>>,
+  loaded: BrowserTarget,
+  requestedUrl: string,
 ): Promise<Set<string>> {
   const urls = new Set<string>();
   const add = (raw: string | null | undefined) => {
     const parsed = parseVerifiedBrowserUrl(raw);
     if (parsed) urls.add(parsed.toString());
   };
-  add(loaded.input.initialUrl);
+  if (
+    loaded.input.targetKind !== "vendor_account" ||
+    !(loaded.input.reconciliation?.from || loaded.input.reconciliation?.to)
+  )
+    add(loaded.input.initialUrl);
 
   const q = repositoryQueries(db);
   if (loaded.input.targetKind === "vendor_account") {
     const vendorId = parseEntityId("vendor", loaded.input.vendorId);
-    const vendorAccountId = parseEntityId(
-      "vendorAccount",
-      loaded.input.vendorAccountId,
-    );
     const [vendorRow] = await q
-      .select({ website: vendor.website })
+      .select(accountSiteColumns)
       .from(vendor)
       .where(and(eq(vendor.id, vendorId), notDeleted(vendor)))
       .limit(1);
     add(vendorRow?.website);
+    add(historyBookmark(vendorRow));
 
-    const locators = await q
-      .select({ detailUrl: browserOrderLocator.detailUrl })
-      .from(browserOrderLocator)
-      .innerJoin(purchase, eq(purchase.id, browserOrderLocator.purchaseId))
-      .where(
-        and(
-          eq(browserOrderLocator.ledgerPartyId, loaded.member.ledgerPartyId),
-          eq(browserOrderLocator.vendorId, vendorId),
-          eq(purchase.vendorAccountId, vendorAccountId),
-          eq(purchase.vendorId, vendorId),
-          memberOwnsPurchase(loaded.member),
-          notDeleted(purchase),
-        ),
-      )
-      .orderBy(desc(browserOrderLocator.updatedAt))
-      .limit(20);
-    for (const loc of locators) add(loc.detailUrl);
     return urls;
   }
 
   if (loaded.input.targetKind === "product") {
     const productId = parseEntityId("product", loaded.input.productId);
-    const extRows = await q
-      .select({ url: entityExternalId.url })
-      .from(entityExternalId)
-      .where(
-        and(
-          eq(entityExternalId.entityId, productId),
-          eq(entityExternalId.entityKind, "product"),
-          notDeleted(entityExternalId),
-        ),
-      )
-      .limit(15);
-    for (const ext of extRows) add(ext.url);
-
-    const evRows = await q
-      .select({ url: browserProductEvidence.url })
-      .from(browserProductEvidence)
-      .where(
-        and(
-          eq(browserProductEvidence.ledgerPartyId, loaded.member.ledgerPartyId),
-          eq(browserProductEvidence.productId, productId),
-        ),
-      )
-      .orderBy(desc(browserProductEvidence.observedAt))
-      .limit(15);
-    for (const ev of evRows) add(ev.url);
+    const [external, observed] = await repairProductSources(
+      db,
+      loaded.member.ledgerPartyId,
+      productId,
+      requestedUrl,
+    );
+    for (const row of external) add(row.url);
+    for (const row of observed) add(row.url);
     return urls;
   }
 
@@ -203,9 +289,10 @@ async function collectAuthorizedStartUrls(
       and(
         eq(browserOrderLocator.ledgerPartyId, loaded.member.ledgerPartyId),
         eq(browserOrderLocator.purchaseId, purchaseId),
+        eq(browserOrderLocator.detailUrl, requestedUrl),
       ),
     )
-    .limit(10);
+    .limit(1);
   for (const loc of locators) add(loc.detailUrl);
 
   const [purchaseRow] = await q
@@ -317,6 +404,29 @@ export async function hasConnectedBrowserGrant(
   return Boolean(grant);
 }
 
+// Run inputs describe the requested target. They cannot carry ownership
+// forward after an account transfer, record retirement or purchaser change.
+function currentRepairTarget() {
+  const input = outer(runTable.input);
+  const ledgerPartyId = outer(runTable.ledgerPartyId);
+  return sql<boolean>`CASE ${input}->>'targetKind'
+   WHEN ${"vendor_account"} THEN EXISTS (
+     SELECT FROM ${vendorAccount} JOIN ${vendor} ON ${vendor.id}=${vendorAccount.vendorId}
+     WHERE ${vendorAccount.shortcode}=${input}->>'vendorAccountShortcode'
+       AND ${vendorAccount.id}::text=${input}->>'vendorAccountId'
+       AND ${vendor.id}::text=${input}->>'vendorId'
+       AND ${vendorAccount.ledgerPartyId}=${ledgerPartyId}
+       AND ${notDeleted("VendorAccount")} AND ${notDeleted("Vendor")})
+   WHEN ${"product"} THEN EXISTS (
+     SELECT FROM ${product} WHERE ${product.shortcode}=${input}->>'productShortcode'
+       AND ${product.id}::text=${input}->>'productId' AND ${notDeleted("Product")})
+   ELSE EXISTS (
+     SELECT FROM ${purchase} WHERE ${purchase.shortcode}=${input}->>'purchaseShortcode'
+       AND ${purchase.id}::text=${input}->>'purchaseId' AND ${notDeleted("Purchase")}
+       AND ${memberOwnsPurchase({ ledgerPartyId })})
+ END`;
+}
+
 export async function loadActivePurchaseRepairRun(db: Database, runId: RunId) {
   const [row] = await repositoryQueries(db)
     .select()
@@ -325,6 +435,7 @@ export async function loadActivePurchaseRepairRun(db: Database, runId: RunId) {
       and(
         eq(runTable.id, runId),
         eq(runTable.purpose, runPurpose.enum.purchase_repair),
+        currentRepairTarget(),
         isNull(runTable.deletedAt),
         isNull(runTable.retiredAt),
       ),
@@ -334,17 +445,43 @@ export async function loadActivePurchaseRepairRun(db: Database, runId: RunId) {
   const parsedInput = purchaseRepairRunInput.safeParse(row.input);
   if (!parsedInput.success) return null;
   if (!row.actorUserId || !row.ledgerPartyId) return null;
-  return {
-    run: row,
-    input: parsedInput.data,
-    member: {
-      userId: row.actorUserId,
-      ledgerPartyId: row.ledgerPartyId,
-    } satisfies CaptureMember,
-  };
+  const member = {
+    userId: row.actorUserId,
+    ledgerPartyId: row.ledgerPartyId,
+  } satisfies CaptureMember;
+
+  return { run: row, input: parsedInput.data, member };
 }
 
 // ---- Pi -> Server browser command queue ----------------------------------
+
+function reusableObservation(
+  command: typeof browserAgentCommand.$inferSelect | undefined,
+  url: string,
+  sectionHint?: string,
+) {
+  const page = command?.observation;
+  if (command?.status !== "completed" || !command.completedAt || !page) return;
+  if (
+    page.incomplete ||
+    (page.truncated && command.piTaskId !== "seed") ||
+    page.challenge.detected
+  )
+    return;
+  if (command.sectionHint !== (sectionHint ?? null) || page.finalUrl !== url)
+    return;
+  const cutoff = Date.now() - BROWSER_COMMAND_TTL_MS;
+  if (!(
+    command.completedAt.getTime() > cutoff &&
+    Date.parse(page.observedAt) > cutoff
+  ))
+    return;
+  return {
+    status: "already_completed" as const,
+    commandId: command.id,
+    observation: page,
+  };
+}
 
 export async function enqueueBrowserCommand(
   db: Database,
@@ -383,74 +520,38 @@ export async function enqueueBrowserCommand(
       reason: `Host ${parsedUrl.hostname} is outside this Purchase's approved origins or is denied.`,
     };
   }
-  const normalizedTarget = parsedUrl.toString();
-  if (input.kind === "read") {
-    const startUrls = await collectAuthorizedStartUrls(db, loaded);
-    if (!startUrls.has(normalizedTarget)) {
-      return {
-        status: "refused" as const,
-        reason:
-          "browser_read may only open authorized starting URLs for this Purchase. Use browser_follow for discovered page links or ask_member(kind='missing_url') for a new URL.",
-      };
-    }
-  } else if (input.kind === "follow") {
-    const observedRows = await repositoryQueries(db)
-      .select({ observation: browserAgentCommand.observation })
-      .from(browserAgentCommand)
-      .where(
-        and(
-          eq(browserAgentCommand.runId, runId),
-          eq(browserAgentCommand.generation, input.generation),
-          eq(browserAgentCommand.status, "completed"),
-        ),
-      );
-    const observedLink = observedRows.some((row) =>
-      (row.observation?.links ?? []).some(
-        (link) =>
-          parseVerifiedBrowserUrl(link.href)?.toString() === normalizedTarget,
-      ),
-    );
-    if (!observedLink) {
-      return {
-        status: "refused" as const,
-        reason:
-          "browser_follow may only navigate to a verified link observed on an earlier page in this Run.",
-      };
-    }
-  } else {
-    const [startUrls, priorRows] = await Promise.all([
-      collectAuthorizedStartUrls(db, loaded),
-      repositoryQueries(db)
-        .select({
-          url: browserAgentCommand.url,
-          observation: browserAgentCommand.observation,
-        })
-        .from(browserAgentCommand)
-        .where(
-          and(
-            eq(browserAgentCommand.runId, runId),
-            eq(browserAgentCommand.generation, input.generation),
-          ),
-        ),
-    ]);
-    const seenBefore =
-      startUrls.has(normalizedTarget) ||
-      priorRows.some(
-        (row) =>
-          parseVerifiedBrowserUrl(row.url)?.toString() === normalizedTarget ||
-          parseVerifiedBrowserUrl(row.observation?.finalUrl)?.toString() ===
-            normalizedTarget,
-      );
-    if (!seenBefore) {
-      return {
-        status: "refused" as const,
-        reason:
-          "browser_reread may only re-read an authorized starting URL or a page already visited in this Run.",
-      };
-    }
+  if (
+    !(await commandStillAllowed(db, loaded, {
+      runId,
+      generation: input.generation,
+      kind: input.kind,
+      url: parsedUrl.href,
+    }))
+  ) {
+    const reasons = {
+      read: "browser_read requires an authorized starting URL in the current selection. Use browser_follow for observed links.",
+      follow:
+        "browser_follow requires a verified link observed in this Run and within the current selection.",
+      reread:
+        "browser_reread requires an authorized starting URL or a previously visited page within the current selection.",
+    };
+    return { status: "refused" as const, reason: reasons[input.kind] };
   }
 
   return withTransaction(db, async (tx) => {
+    if (
+      loaded.input.targetGrantId &&
+      (await lockLiveGrant(
+        databaseForTransaction(tx),
+        loaded.member,
+        loaded.input.targetGrantId,
+      ))
+    ) {
+      return {
+        status: "refused" as const,
+        reason: "This browser is no longer connected to this member.",
+      };
+    }
     await lockMemberCommands(
       databaseForTransaction(tx),
       loaded.member.ledgerPartyId,
@@ -467,6 +568,17 @@ export async function enqueueBrowserCommand(
       .limit(1);
 
     if (existing) {
+      if (
+        existing.generation !== input.generation ||
+        existing.piTaskId !== input.piTaskId ||
+        existing.url !== parsedUrl.href ||
+        existing.kind !== input.kind ||
+        existing.sectionHint !== (input.sectionHint ?? null)
+      )
+        return {
+          status: "refused" as const,
+          reason: "Command identity has changed.",
+        };
       if (existing.status === "completed" && existing.observation) {
         return {
           status: "already_completed" as const,
@@ -474,7 +586,11 @@ export async function enqueueBrowserCommand(
           observation: existing.observation,
         };
       }
-      if (existing.status === "failed" || existing.status === "expired") {
+      if (
+        existing.status === "failed" ||
+        existing.status === "expired" ||
+        existing.status === "cancelled"
+      ) {
         return {
           status: "already_failed" as const,
           commandId: existing.id,
@@ -496,29 +612,39 @@ export async function enqueueBrowserCommand(
       };
     }
 
-    // Instant Pi: if Chrome seeded a fresh, verified observation of this exact
-    // URL when launching the Run, return it immediately without parking.
-    if (input.kind === "read") {
-      const [seeded] = await tx
+    // Recheck authority above even for cache hits. Never reach past a newer
+    // failure, challenge or pending reread to return an older successful page.
+    if (input.kind !== "reread") {
+      const [latest] = await tx
         .select()
         .from(browserAgentCommand)
         .where(
           and(
             eq(browserAgentCommand.runId, runId),
             eq(browserAgentCommand.generation, input.generation),
-            eq(browserAgentCommand.piTaskId, "seed"),
-            eq(browserAgentCommand.status, "completed"),
-            eq(browserAgentCommand.url, normalizedTarget),
+            or(
+              eq(browserAgentCommand.url, parsedUrl.href),
+              sql`${browserAgentCommand.observation}->>'finalUrl' = ${parsedUrl.href}`,
+            ),
           ),
         )
+        .orderBy(
+          desc(browserAgentCommand.createdAt),
+          desc(browserAgentCommand.id),
+        )
         .limit(1);
-      if (seeded?.observation) {
-        return {
-          status: "already_completed" as const,
-          commandId: seeded.id,
-          observation: seeded.observation,
-        };
-      }
+      const hit = reusableObservation(
+        latest,
+        parsedUrl.href,
+        input.sectionHint,
+      );
+      if (
+        hit &&
+        latest &&
+        (latest.url === parsedUrl.href ||
+          (await canDeliverObservation(databaseForTransaction(tx), latest)))
+      )
+        return hit;
     }
 
     const [countRow] = await tx
@@ -565,13 +691,57 @@ export async function enqueueBrowserCommand(
   });
 }
 
+// A parked command can wake after its account, generation or permissions
+// changed. Apply the same checks to a durable replay and a fresh delivery.
+async function canDeliverObservation(
+  db: Database,
+  row: typeof browserAgentCommand.$inferSelect,
+) {
+  const loaded = await loadActivePurchaseRepairRun(db, row.runId);
+  if (
+    !loaded ||
+    loaded.run.status !== "running" ||
+    loaded.run.dispatchEventId !== row.generation ||
+    loaded.member.userId !== row.userId ||
+    loaded.member.ledgerPartyId !== row.ledgerPartyId
+  )
+    return false;
+  const grantId = loaded.input.targetGrantId;
+  if (
+    grantId &&
+    (await withTransaction(db, (tx) =>
+      lockLiveGrant(databaseForTransaction(tx), loaded.member, grantId),
+    ))
+  )
+    return false;
+  const settings = await readMemberSettings(db, loaded.member);
+  for (const raw of new Set([row.url, row.observation?.finalUrl])) {
+    const parsed = parseVerifiedBrowserUrl(raw);
+    if (
+      !parsed ||
+      !isOriginAllowedForRun(
+        parsed.hostname,
+        loaded.input.allowedOrigins,
+        settings,
+      )
+    )
+      return false;
+    if (
+      raw !== row.url &&
+      (await orderBinding(db, loaded, parsed.href)) === false
+    )
+      return false;
+  }
+  return commandStillAllowed(db, loaded, row);
+}
+
 export async function readBrowserCommand(
   db: Database,
   runId: RunId,
   rawInput: z.input<typeof readBrowserCommandInput>,
 ) {
   const input = readBrowserCommandInput.parse(rawInput);
-  const [row] = await repositoryQueries(db)
+  let [row] = await repositoryQueries(db)
     .select()
     .from(browserAgentCommand)
     .where(
@@ -638,16 +808,17 @@ export async function readBrowserCommand(
         ),
       )
       .limit(1);
-    if (latest) {
-      return {
-        commandId: latest.id,
-        status: latest.status,
-        url: latest.url,
-        observation: latest.observation ?? null,
-        errorCode: latest.errorCode ?? null,
-        errorMessage: latest.errorMessage ?? null,
-      };
-    }
+    if (latest) row = latest;
+  }
+  if (row.status === "completed" && !(await canDeliverObservation(db, row))) {
+    return {
+      commandId: row.id,
+      status: "cancelled" as const,
+      url: null,
+      observation: null,
+      errorCode: "scope_changed",
+      errorMessage: "This page is no longer in the active browser scope.",
+    };
   }
   return {
     commandId: row.id,
@@ -718,6 +889,7 @@ export async function claimNextBrowserCommand(
         runStatus: runTable.status,
         runGeneration: runTable.dispatchEventId,
         runInput: runTable.input,
+        currentTarget: currentRepairTarget(),
       })
       .from(browserAgentCommand)
       .innerJoin(runTable, eq(runTable.id, browserAgentCommand.runId))
@@ -731,6 +903,9 @@ export async function claimNextBrowserCommand(
             isNull(browserAgentCommand.targetGrantId),
             eq(browserAgentCommand.targetGrantId, grant.grantId),
           ),
+          eq(runTable.purpose, runPurpose.enum.purchase_repair),
+          eq(runTable.actorUserId, grant.member.userId),
+          eq(runTable.ledgerPartyId, grant.member.ledgerPartyId),
           isNull(runTable.deletedAt),
           isNull(runTable.retiredAt),
         ),
@@ -744,6 +919,7 @@ export async function claimNextBrowserCommand(
       const parsedRunInput = purchaseRepairRunInput.safeParse(item.runInput);
       const parsedUrl = parseVerifiedBrowserUrl(item.command.url);
       const ok =
+        item.currentTarget &&
         item.runStatus === "running" &&
         item.runGeneration === item.command.generation &&
         parsedRunInput.success &&
@@ -753,7 +929,15 @@ export async function claimNextBrowserCommand(
           parsedRunInput.data.allowedOrigins,
           settings,
         );
-      if (ok) valid.push(item);
+      if (
+        ok &&
+        (await commandStillAllowed(
+          tx,
+          { input: parsedRunInput.data, member: grant.member },
+          item.command,
+        ))
+      )
+        valid.push(item);
       else staleIds.push(item.command.id);
     }
     if (staleIds.length > 0) {
@@ -873,7 +1057,8 @@ export async function reportBrowserCommandResult(
     if (
       !loaded ||
       loaded.run.status !== "running" ||
-      loaded.run.dispatchEventId !== row.generation
+      loaded.run.dispatchEventId !== row.generation ||
+      !(await commandStillAllowed(tx, loaded, row))
     ) {
       await q
         .update(browserAgentCommand)
@@ -893,6 +1078,8 @@ export async function reportBrowserCommandResult(
       const finalParsed = parseVerifiedBrowserUrl(input.observation.finalUrl);
       if (
         !finalParsed ||
+        (finalParsed.href !== row.url &&
+          (await orderBinding(tx, loaded, finalParsed.href)) === false) ||
         !isOriginAllowedForRun(
           finalParsed.hostname,
           loaded.input.allowedOrigins,

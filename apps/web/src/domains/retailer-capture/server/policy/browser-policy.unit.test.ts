@@ -3,9 +3,9 @@ import {
   updateMemberBrowserCompanionSettingsInput,
 } from "@cubby/schemas/browser-companion";
 import { originCoversDomain } from "@cubby/schemas/values/browser-domains";
+import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { describe, expect, it } from "vite-plus/test";
 
-import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 
 import { purchaseStateOf } from "../repo/purchase-state";

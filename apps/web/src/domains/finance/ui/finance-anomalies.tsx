@@ -69,33 +69,7 @@ function Group<T>({
   );
 }
 
-type RecurringBill = Anomalies["missingRecurringBills"][number];
-
-/** Bills run weekly or slower; a tighter rhythm is a trip or an event. */
-const MIN_BILL_CADENCE_DAYS = 7;
-/** Past this many missed cycles the relationship ended; no bill is due. */
-const MAX_MISSED_CYCLES = 3;
-
-/**
- * Whether a regular purchase rhythm reads as a bill that is still due. The
- * cadence check accepts any three evenly spaced purchases, so a vacation's
- * daily café runs or a festival weekend look "recurring" and then sit
- * overdue forever. Keep weekly-or-slower rhythms that lapsed recently.
- */
-function isActiveRecurringBill(bill: RecurringBill): boolean {
-  return (
-    bill.cadenceDays >= MIN_BILL_CADENCE_DAYS &&
-    bill.daysSinceLast <= bill.cadenceDays * MAX_MISSED_CYCLES
-  );
-}
-
-function AnomalyGroups({ data: raw }: { data: Anomalies }) {
-  const data = {
-    ...raw,
-    missingRecurringBills: raw.missingRecurringBills.filter(
-      isActiveRecurringBill,
-    ),
-  };
+function AnomalyGroups({ data }: { data: Anomalies }) {
   const total =
     data.missingRecurringBills.length +
     data.categorySpikes.length +

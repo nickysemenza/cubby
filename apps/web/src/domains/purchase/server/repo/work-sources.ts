@@ -3,6 +3,7 @@ import { and, sql } from "drizzle-orm";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { purchase, vendor } from "~/server/db/schema";
+import { liveWaiver } from "~/server/generic/data-quality/repo/sql";
 import { recordWorkSource } from "~/server/generic/work-queue/repo/record-source";
 import { recordScope } from "~/server/generic/work-queue/repo/work-declarations";
 
@@ -25,6 +26,7 @@ export const purchaseMissingItemsWorkSource = recordWorkSource({
   read: (scope) => {
     const eligible = and(
       notDeleted(purchase),
+      sql`NOT ${liveWaiver("purchase", "purchase_itemization", purchase)}`,
       recordScope(scope, sql`${purchase.shortcode}`),
       sql`${purchase.lifecycleDisposition} IS DISTINCT FROM ${"cancelled"}`,
       sql`${purchaseItemizationExpectationSql("Purchase")} = ${itemizationExpectation.enum.required}`,

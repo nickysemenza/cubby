@@ -1,4 +1,5 @@
 import {
+  dataCheck,
   dataCheckExemptible,
   type DataCheck,
   type DataQualityStatus,
@@ -16,6 +17,7 @@ import {
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
+import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
 import { getTableName, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -28,7 +30,7 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   researchDuplicateReason,
   researchDistinctReason,
-  researchWaitReasons,
+  waitingQualitySql,
 } from "~/server/generic/data-quality/repo/exception-reasons";
 import type { ScoredTable } from "~/server/generic/data-quality/repo/registry";
 
@@ -126,6 +128,44 @@ export const currentQualityException = () => {
       WHERE own."entityId" = ${entityId} AND own."createdAt" = ${sql.identifier(row)}."createdAt"
         AND own.changes ?| ${textArrayParam(fields)}
         AND ${ownWrite(sql`own."createdAt"`, sql`own."runId"`)})`;
+  // A "never issued" answer belongs to one identity. Keep the receipt for
+  // history if a later correction removes the identifier that disproved it.
+  const absenceStillCurrent = sql`NOT EXISTS (
+    SELECT FROM "AuditLog" change
+    WHERE change."entityId" = ${entityId}
+      AND change."entityKind" = ${outer(dataExceptionRecord.entityKind)}
+      AND change."createdAt" > ${updatedAt}
+      AND ${changedAuditFields(sql`CASE ${dataExceptionRecord.check}
+        WHEN ${dataCheck.enum.product_external_id} THEN ${textArrayParam(["brandId", "model", "externalIds"])}
+        WHEN ${dataCheck.enum.product_unpurchased} THEN ${textArrayParam(["acquisitionOrigin", "brandId", "model"])}
+        WHEN ${dataCheck.enum.order_id} THEN ${textArrayParam(["vendorId", "vendorAccountId", "orderId"])}
+        WHEN ${dataCheck.enum.stated_total} THEN ${textArrayParam(["vendorId", "vendorAccountId", "orderId", "statedTotal"])}
+        WHEN ${dataCheck.enum.ledger_transfer_transaction} THEN ${textArrayParam(["amount", "fromPartyId", "toPartyId", "date", "evidenceTransactionIds"])}
+        ELSE ARRAY[]::text[] END`)}
+  )
+  -- includes-deleted: an identifier withdrawn later still disproves never issued
+  AND NOT EXISTS (
+    SELECT FROM "EntityExternalId" evidence
+    WHERE ${dataExceptionRecord.check} = ${dataCheck.enum.product_external_id}
+      AND evidence."entityId" = ${entityId} AND evidence."createdAt" > ${updatedAt}
+  )
+  -- includes-deleted: a removed acquisition calls for fresh confirmation
+  AND NOT EXISTS (
+    SELECT FROM "Expense" line WHERE ${dataExceptionRecord.check}=${dataCheck.enum.product_unpurchased}
+      AND line."productId"=${entityId} AND line."createdAt" > ${updatedAt}
+  )
+  -- includes-deleted: an unlinked purchase supersedes the original absence assertion
+  AND NOT EXISTS (
+    SELECT FROM "EntityLink" link WHERE ${dataExceptionRecord.check}=${dataCheck.enum.product_unpurchased}
+      AND link.kind=${"purchaseProduct"} AND ${entityId} IN (link."fromEntityId",link."toEntityId")
+      AND link."createdAt" > ${updatedAt}
+  )
+  -- includes-deleted: a withdrawn bank record requires fresh transfer review
+  AND NOT EXISTS (
+    SELECT FROM "FinancialTransaction" charge WHERE ${dataExceptionRecord.check}=${dataCheck.enum.ledger_transfer_transaction}
+      AND charge."ledgerTransferId"=${entityId} AND charge."createdAt" > ${updatedAt}
+      AND charge.status <> ${financialTransactionStatus.enum.void}
+  )`;
   // This predicate only interpolates code-owned constants and SQL identifiers.
   return sql<boolean>`CASE WHEN ${dataExceptionRecord.reason} = ${researchDistinctReason} THEN EXISTS (
       SELECT FROM "Decision" answer JOIN "Product" peer ON
@@ -142,8 +182,8 @@ export const currentQualityException = () => {
             AND ${changedAuditFields(textArrayParam(["name", "brandId", "model", "externalIds"]))})
     ) WHEN ${dataExceptionRecord.reason} = ${researchDuplicateReason}
         THEN ${openResearchDuplicateSql(outer(dataExceptionRecord.entityKind), outer(dataExceptionRecord.entityId))}
-        WHEN ${dataExceptionRecord.reason} IN
-        (${researchWaitReasons[0]}, ${researchWaitReasons[1]}) THEN NOT (
+        WHEN ${dataExceptionRecord.reason} = ${"not_issued"} THEN ${absenceStillCurrent}
+        WHEN ${waitingQualitySql(sql`"DataException"`)} THEN NOT (
           EXISTS (SELECT FROM "AuditLog" change
             WHERE change."entityKind" = ${outer(dataExceptionRecord.entityKind)}
               AND change."entityId" = ${outer(dataExceptionRecord.entityId)}
@@ -200,7 +240,11 @@ export function liveQualityGap(
   );
 }
 
-function liveWaiver(entity: ScoredEntity, check: DataCheck, t: ScoredTable) {
+export function liveWaiver(
+  entity: ScoredEntity,
+  check: DataCheck,
+  t: ScoredTable,
+) {
   if (!dataCheckExemptible[check]) return sql`false`;
   return sql`EXISTS (
     SELECT FROM ${dataExceptionRecord}

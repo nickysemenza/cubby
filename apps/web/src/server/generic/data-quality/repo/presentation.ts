@@ -78,7 +78,7 @@ export const evaluateRow = (
   // A research hold suppresses reclaims without supplying missing evidence.
   const waiting = new Set(
     row.exceptions
-      .filter((e) => isWaitingQualityReason(e.reason))
+      .filter((e) => isWaitingQualityReason(e.reason, e.check))
       .map((e) => e.check),
   );
   const gaps: Array<Omit<DataQualityGap, "check"> & { check: DataCheck }> = [];
@@ -98,19 +98,24 @@ export const evaluateRow = (
       message: dataCheckMessage[check],
     });
   });
-  const exceptions: DataQualityException[] = row.exceptions.map(
-    (exception) => ({
+  const exceptions: DataQualityException[] = row.exceptions.map((exception) => {
+    const { check, reason } = exception;
+    const state = row.checks[check];
+    const bound =
+      isResearchOutcome(reason) ||
+      isWaitingQualityReason(reason, check) ||
+      reason === "not_issued";
+    const current =
+      !bound ||
+      state === "waived" ||
+      (reason === "not_issued" && state === "not_applicable");
+    return {
       ...exception,
       targetType: entity,
       targetId,
-      state:
-        dataCheckExemptible[exception.check] &&
-        (!isResearchOutcome(exception.reason) ||
-          row.checks[exception.check] === "waived")
-          ? "active"
-          : "stale",
-    }),
-  );
+      state: dataCheckExemptible[check] && current ? "active" : "stale",
+    };
+  });
   // Stored outcomes remain authoritative until publication, including a waiver
   // added or withdrawn since the last pass. Live evaluation carries the same states.
   const activeChecks = new Set(

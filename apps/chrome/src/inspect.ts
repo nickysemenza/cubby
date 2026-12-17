@@ -21,6 +21,7 @@
  * and loaded by `wasm.ts`), the same code the Cubby server runs; only the
  * live DOM reading in `compact-bundle.ts` stays in page-world JavaScript.
  */
+import { browserOrderKey } from "@cubby/schemas/values/browser-order";
 import type { LineEvidence, ProductIdentifier } from "./api.ts";
 import type { BundleOrderRow, PageBundle } from "./compact-bundle.ts";
 import { captureWasm } from "./wasm.ts";
@@ -87,8 +88,7 @@ export type PageInspection = {
  * stay different orders. Kept synchronous for map keys; it is the same rule
  * as `cubby-capture`'s `normalize_order_key`.
  */
-export const orderKey = (value: string) =>
-  value.trim().replace(/^#\s*/u, "").toUpperCase();
+export const orderKey = browserOrderKey;
 
 /**
  * Ranks a page bundle's evidence into one generic inspection, in

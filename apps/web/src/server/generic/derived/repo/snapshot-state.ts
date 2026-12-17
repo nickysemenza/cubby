@@ -1,3 +1,4 @@
+import { scoredEntities } from "@cubby/schemas/data-quality";
 import {
   snapshotProgress,
   type SnapshotProgress,
@@ -71,6 +72,18 @@ const dirtySearchRefSchema = z.object({
   entityId: z.uuid(),
 });
 export type DirtySearchRef = z.infer<typeof dirtySearchRefSchema>;
+
+// Older continuations include unrelated search fields. Keep only the quality position.
+const qualityCursorSchema = z.object({
+  phase: z.literal("quality").default("quality"),
+  qualityKind: z.enum(scoredEntities).optional(),
+  afterQualityId: z.uuid().optional(),
+  processed: z.int().nonnegative().default(0),
+});
+
+export function qualityCursor(raw: PageJson | null) {
+  return qualityCursorSchema.parse(raw ?? {});
+}
 
 const catchUpCursorSchema = z.object({
   phase: z

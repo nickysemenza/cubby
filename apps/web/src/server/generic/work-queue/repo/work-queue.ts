@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 
 import {
   dataCheck,
+  isWaitingQualityReason,
+  type DataCheck,
   type DataQuality,
   scoredEntities,
   type ScoredEntity,
@@ -19,7 +21,6 @@ import {
   workCauseQueueInput,
   workCauseQueueOutput,
   workExecutor,
-  workQueueGapViews,
   workQueueInput,
   workQueueList,
   workQueueOutSchema,
@@ -31,7 +32,6 @@ import {
   type WorkQueueOut,
   type WorkQueueRow,
 } from "@cubby/schemas/work-queue";
-import { workQueueGapChecks } from "@cubby/schemas/work-queue-policy";
 import { and, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { z } from "zod";
 
@@ -40,10 +40,15 @@ import { getDb } from "~/server/db/helpers/core";
 import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { resolvePublicEntityDisplayImageLists } from "~/server/entity-kernel/repo/entity-display-image";
+import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import {
   loadDataQualities,
   loadPageDataQualities,
 } from "~/server/generic/data-quality/repo/hydrate";
+import {
+  evaluateLiveQuality,
+  type StoredEvaluation,
+} from "~/server/generic/data-quality/repo/stored";
 import {
   compileDeclaredFilters,
   type DeclaredFilterSet,
@@ -104,16 +109,15 @@ type RecordRead = {
 };
 
 const workQueueRowFields = workQueueOutSchema.shape.items.element.shape;
-type WorkQualityRow = Pick<WorkQueueRow, "entity" | "id" | "family" | "reason">;
+type WorkQualityRow = Pick<
+  WorkQueueRow,
+  "entity" | "id" | "reason" | "reasonKeys" | "executor"
+>;
 type SetRowQuality<Row> = (
   row: Row,
   quality: DataQuality,
   gaps: WorkQueueGap[] | undefined,
 ) => void;
-const rowGapView = (row: WorkQualityRow) =>
-  workQueueGapViews.find(
-    (view) => view.entity === row.entity && view.family === row.family,
-  );
 
 const column = (name: string): SQL => sql`${sql.identifier(name)}`;
 
@@ -337,7 +341,12 @@ async function queryRecordWork(
     const declared = byId.get(source);
     return workQueueOutSchema.shape.items.element.parse({
       ...values,
-      gaps: [],
+      gaps:
+        declared?.reasons.flatMap((reason) =>
+          reason.check && values.reasonKeys.includes(reason.key)
+            ? [{ check: reason.check, message: reason.label }]
+            : [],
+        ) ?? [],
       dataQuality: null,
       displayImages: [],
       link: declared?.link ?? { kind: "record" },
@@ -356,14 +365,17 @@ async function queryRecordWork(
     items.filter((item) => !preserved.has(item)),
     record,
     (item, quality, gaps) => {
-      item.dataQuality = {
-        status: quality.status,
-        score: quality.score,
-        passed: quality.passed,
-        missing: quality.missing,
-        exempt: quality.exempt,
-        gaps: quality.gaps,
-      };
+      // The aggregate includes checks other sources may route to a different
+      // member. Even the total alone can disclose a change in settlement.
+      if (!read.memberOnly)
+        item.dataQuality = {
+          status: quality.status,
+          score: quality.score,
+          passed: quality.passed,
+          missing: quality.missing,
+          exempt: quality.exempt,
+          gaps: quality.gaps,
+        };
       if (gaps) {
         item.gaps = gaps;
         item.reasonKeys = gaps.map((gap) => gap.check);
@@ -403,7 +415,7 @@ async function queryRecordWork(
 /** Each row carries its record's quality score, and a gap row states its own
  * gaps (an Email's missing original) as check ids with messages. */
 async function stateRowQuality<
-  E extends ScoredEntity & ShortcodeEntity,
+  E extends ScoredEntity,
   Row extends WorkQualityRow,
 >(
   db: Database,
@@ -433,12 +445,15 @@ async function stateRowQuality<
     const id = item.id ? ids.get(item.id) : undefined;
     const quality = id ? qualities.get(id) : undefined;
     if (!quality) continue;
-    const gapView = rowGapView(item);
-    if (!gapView) {
+    // Keep each source's own memberships. A specialist row and a quality
+    // row on the same record need not represent the same checks.
+    const relevantChecks = new Set(
+      item.reasonKeys.filter((key) => dataCheck.safeParse(key).success),
+    );
+    if (!relevantChecks.size) {
       setQuality(item, quality, undefined);
       continue;
     }
-    const relevantChecks = new Set(workQueueGapChecks(gapView));
     const gaps = new Map<string, WorkQueueGap>();
     for (const gap of [...quality.gaps, ...quality.relatedGaps]) {
       const check = dataCheck.safeParse(gap.check).data;
@@ -446,7 +461,8 @@ async function stateRowQuality<
         gaps.set(check, { check, message: gap.message });
     }
     const rowGaps = [...gaps.values()];
-    if (rowGaps.length) {
+    // External sources explain why the record has to wait.
+    if (rowGaps.length && item.executor !== workExecutor.enum.external) {
       // Messages are sentences, so the plain-text reason reads as prose.
       item.reason = [...new Set(rowGaps.map((gap) => gap.message))].join(" ");
     }
@@ -519,6 +535,7 @@ export async function readRecordWorkQueueWith(
 type CauseRead = WorkQueueRead & {
   input: WorkCauseQueueInput;
   recordsOnly?: boolean;
+  pageSummary?: boolean;
   excludeUnlinkedAgentWork?: boolean;
 };
 type CauseInput = z.output<typeof workCauseQueueInput>;
@@ -970,6 +987,53 @@ const readFingerprint = (input: CauseInput, read: CauseRead) => {
     .digest("base64url");
 };
 
+const summaryCursor = jsonCursor(
+  z.object({ scope: z.string(), index: z.int().positive() }),
+  {
+    prefix: "sources.",
+    invalid: "Invalid Work summary cursor.",
+  },
+);
+
+// Each set-based batch costs one statement. Other sources can run separate
+// diagnostics or savepoints. Resume between batches, even on empty pages.
+function summaryBatches(
+  sources: WorkSource[],
+  input: CauseInput,
+  read: CauseRead,
+) {
+  const ordered = [...sources].sort(
+    (a, b) => summaryOrder(a) - summaryOrder(b) || a.id.localeCompare(b.id),
+  );
+  const setBased = ordered.filter((s) => s.setBased);
+  const batches: WorkSource[][] = [];
+  for (let i = 0; i < setBased.length; i += 8)
+    batches.push(setBased.slice(i, i + 8));
+  for (const source of ordered) if (!source.setBased) batches.push([source]);
+  if (!read.pageSummary) return { batches, nextCursor: null };
+  const scope = createHash("sha256")
+    .update(
+      JSON.stringify([
+        readFingerprint(input, read),
+        batches.map((batch) => batch.map((s) => s.id)),
+      ]),
+    )
+    .digest("base64url");
+  const after = input.cursor ? summaryCursor.decode(input.cursor) : null;
+  if (after && (after.scope !== scope || after.index >= batches.length))
+    throw new Error(
+      "This cursor belongs to another Work summary. Restart the checks.",
+    );
+  const start = after?.index ?? 0;
+  // Finish one group of declarative sources or at most three standalone reads.
+  const end = start + (batches[start]?.[0]?.setBased ? 1 : 3);
+  return {
+    batches: batches.slice(start, end),
+    nextCursor:
+      end < batches.length ? summaryCursor.encode({ scope, index: end }) : null,
+  };
+}
+
 async function readCauseSummary(
   db: Database,
   composition: WorkQueueComposition,
@@ -978,9 +1042,7 @@ async function readCauseSummary(
   input: CauseInput,
   read: CauseRead,
 ): Promise<SummaryPage> {
-  const ordered = [...sources].sort(
-    (a, b) => summaryOrder(a) - summaryOrder(b) || a.id.localeCompare(b.id),
-  );
+  const { batches, nextCursor } = summaryBatches(sources, input, read);
   const causes: CountedCause[] = [];
   const incompleteSources: NonNullable<WorkCoverage["incompleteSources"]> = [];
   const readBatch = async (batch: readonly WorkSource[]) => {
@@ -1016,16 +1078,7 @@ async function readCauseSummary(
       );
     }
   };
-  // Legacy preparation may use a savepoint on a transaction-bound caller.
-  // The declarative sources plan one bounded statement instead of one per domain.
-  const setBased = ordered.filter((source) => source.setBased);
-  const batchSize = 8;
-  for (let start = 0; start < setBased.length; start += batchSize) {
-    await readBatch(setBased.slice(start, start + batchSize));
-  }
-  for (const source of ordered) {
-    if (!source.setBased) await readBatch([source]);
-  }
+  for (const batch of batches) await readBatch(batch);
   const incompleteProjectIds = await composition
     .incompleteProjectIds?.()
     .catch((error: unknown) => {
@@ -1046,9 +1099,9 @@ async function readCauseSummary(
       incompleteProjectIds,
       incompleteDiagnosticSources,
     },
-    nextCursor: null,
+    nextCursor,
     ...(partial ? { partialReason: "incomplete_sources" as const } : {}),
-    ...(!partial
+    ...(!partial && !nextCursor && !input.cursor
       ? {
           totalCount: causes.reduce(
             (sum, cause) => sum + (cause.count ?? 0),
@@ -1073,7 +1126,7 @@ function causePosition(input: CauseInput, read: CauseRead) {
     scope,
     position,
     seek: after
-      ? sql`AND ${position(sql`amount`, sql`date`, sql`key`)} >
+      ? sql`AND ${position(sql`amount`, sql`date`, sql`page_key`)} >
           ${position(sql`${after.amount}`, sql`${after.date}`, sql`${after.key}`)}`
       : sql``,
   };
@@ -1103,17 +1156,25 @@ async function selectCausePage(
   read: CauseRead,
 ) {
   const { scope, position, seek } = causePosition(input, read);
-  const order = position(sql`amount`, sql`date`, sql`key`);
+  const order = position(sql`amount`, sql`date`, sql`page_key`);
+  // Some sources use internal UUIDs as tie-breakers. Use the same public key
+  // for the row and cursor so decoding the cursor cannot expose the UUID.
+  const pageKey = read.memberOnly
+    ? sql`CASE WHEN key ~* ${"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"}
+        THEN 'work:' || md5(key) ELSE key END`
+    : sql`key`;
   const result = await getDb(db).execute(
     sql`
-    WITH ${membersCte}, records AS NOT MATERIALIZED (${causeRelation(prepared, filters)}),
+    WITH ${membersCte}, records AS NOT MATERIALIZED (
+      SELECT *, ${pageKey} AS page_key FROM (${causeRelation(prepared, filters)}) candidates
+    ),
     page AS MATERIALIZED (
       SELECT * FROM records
       WHERE NOT input_incomplete ${input.cause ? sql`AND cause_key = ${input.cause}` : sql``} ${seek}
       ORDER BY ${order} LIMIT ${input.limit + 1}
     )
     SELECT
-      key, entity, id, name, family, executor, reason, reason_keys AS "reasonKeys", shared, amount, date::text, cause,
+      page_key AS key, entity, id, name, family, executor, reason, reason_keys AS "reasonKeys", shared, amount, date::text, cause,
       coalesce((SELECT jsonb_agg(jsonb_build_object('id', member.shortcode, 'name', member.name)
         ORDER BY member.name, member.shortcode)
         FROM members member WHERE member.shortcode = ANY(page.owner_codes)), '[]'::jsonb) AS owners
@@ -1135,6 +1196,66 @@ async function selectCausePage(
           })
         : null,
   };
+}
+
+type WorkAssessment = NonNullable<WorkQueueRow["assessments"]>[number];
+
+function explainAssessment(
+  row: StoredEvaluation | undefined,
+  check: DataCheck,
+): WorkAssessment {
+  const state = row?.checks[check];
+  if (state === "pass") return { check, state: "passed" };
+  if (state === "not_applicable") return { check, state };
+  if (state === "gap") return { check, state: "unresolved" };
+  const receipt =
+    state === "waived" && row?.exceptions.find((item) => item.check === check);
+  if (!receipt) return { check, state: "unknown" };
+  const { reason, recordedAt } = receipt;
+  return {
+    check,
+    reason,
+    recordedAt,
+    state: isWaitingQualityReason(reason, check)
+      ? "waiting"
+      : reason === "not_issued"
+        ? "confirmed_absent"
+        : reason === "not_applicable"
+          ? "not_applicable"
+          : "excepted",
+  };
+}
+
+/** One bounded evaluator batch for an opened cause. The summary and unrelated
+ * sources do not read records, and the client cannot supply check names. */
+async function attachAssessments(
+  db: Database,
+  source: WorkSource,
+  items: WorkQueueRow[],
+) {
+  const checks = source.assessmentChecks;
+  const entity = scoredEntities.find((kind) => kind === source.entity);
+  if (!entity || !checks?.length || !items.length) return;
+  const ids = await resolveLiveShortcodes(
+    db,
+    items.flatMap((item) =>
+      item.entity === entity && item.id ? [item.id] : [],
+    ),
+    entity,
+  );
+  const rows = await evaluateLiveQuality(db, storedEntryFor(entity), [
+    ...ids.values(),
+  ]);
+  const byCode = new Map(rows.map((row) => [row.shortcode, row]));
+  for (const item of items) {
+    if (item.entity !== entity || !item.id) continue;
+    const row = byCode.get(item.id);
+    const visible = new Set(checks);
+    for (const gap of item.gaps) visible.add(gap.check);
+    item.assessments = [...visible].map((check) =>
+      explainAssessment(row, check),
+    );
+  }
 }
 
 async function hydrateCausePage(
@@ -1159,6 +1280,7 @@ async function hydrateCausePage(
       ),
     }),
   );
+  await attachAssessments(db, source, items);
   if (!memberOnly) await attachDisplayImages(db, items);
   return items;
 }
@@ -1166,7 +1288,6 @@ async function hydrateCausePage(
 const emptyCauseRead = (): WorkCauseQueueOutput => ({
   causes: [],
   items: [],
-  reasons: [],
   nextCursor: null,
   coverage: {},
 });
@@ -1179,25 +1300,24 @@ export async function readWorkCausesWith(
   const input = workCauseQueueInput.parse(read.input);
   const scope = causeScope(input, read);
   const filters = causeFilters(composition, read, input);
-  const matching = composition.sources.filter((source) =>
-    admitCause(source, input, scope),
+  // A reason-only diagnostic cannot produce a record. Running it here
+  // can report an unrelated timeout as missing coverage for record checks.
+  // Keep the SQL fence too: mixed sources can still emit non-record rows.
+  const matching = composition.sources.filter(
+    (source) =>
+      (!read.recordsOnly ||
+        source.entity !== null ||
+        source.mixedRecordSource) &&
+      admitCause(source, input, scope),
   );
-  const reasons = [
-    ...new Map(
-      composition.sources
-        .flatMap((source) => source.reasons)
-        .map(({ key, label }) => [key, { value: key, label }] as const),
-    ).values(),
-  ];
   if (input.cause) {
     const [matched] = matching;
-    if (!matched) return { ...emptyCauseRead(), reasons };
+    if (!matched) return emptyCauseRead();
     const source = await prepareCause(db, matched, scope);
-    if (!source) return { ...emptyCauseRead(), reasons };
+    if (!source) return emptyCauseRead();
     const page = await selectCausePage(db, source, filters, input, read);
     return {
       ...emptyCauseRead(),
-      reasons,
       items: await hydrateCausePage(
         db,
         source.source,
@@ -1209,7 +1329,6 @@ export async function readWorkCausesWith(
   }
   return {
     ...emptyCauseRead(),
-    reasons,
     ...(await readCauseSummary(
       db,
       composition,

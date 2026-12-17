@@ -68,8 +68,8 @@ export const plugin = defineEntityWebPlugin("vendor")({
   },
   headerAction: headerAction<"vendor">(() =>
     named(
-      import("~/domains/email/ui/import-mail-history"),
-      "VendorMailHistory",
+      import("~/domains/browser-companion/ui/chrome-actions"),
+      "VendorHeaderActions",
     ),
   ),
   entityActions: [

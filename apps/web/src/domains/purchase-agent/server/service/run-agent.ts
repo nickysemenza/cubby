@@ -1168,12 +1168,13 @@ export class PurchaseImportRunAgent
       this.registry.install(
         browserRepairExtension({
           ...options,
-          loadContext: (api, context) =>
+          loadContext: (api, context, selection) =>
             loadPurchaseRepairMcpContext(
               invoke,
               runId,
               () => this.toolGeneration(api, context),
               context.abortSignal,
+              selection,
             ),
         }),
       );

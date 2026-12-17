@@ -782,7 +782,7 @@ describe("capture browser evidence protocol", () => {
       undefined,
       true,
     );
-    browserEvidence.mockResolvedValueOnce({
+    const orderClaim = {
       action: "claim",
       version: 1,
       claim: {
@@ -796,7 +796,8 @@ describe("capture browser evidence protocol", () => {
           accountIdentityDigest: "1".repeat(64),
         },
       },
-    });
+    } as const;
+    browserEvidence.mockResolvedValueOnce(orderClaim);
     const order = await call(
       { canonicalTracking: true, evidence: { action: "claim", version: 1 } },
       { [BROWSER_GRANT_HEADER]: GRANT_ID },
@@ -823,6 +824,46 @@ describe("capture browser evidence protocol", () => {
         action: "claim",
         claim: { target: { kind: "missing_order" } },
       },
+    });
+    expect(order.body).not.toHaveProperty("receiptCharges");
+    expect(order.body).not.toHaveProperty("profilePause");
+
+    browserEvidence.mockResolvedValueOnce({
+      ...orderClaim,
+      claim: { ...orderClaim.claim, automatic: true },
+    });
+    const pending = {
+      action: "claim",
+      version: 1,
+      ebayProfile: "1".repeat(64),
+    };
+    const histories = [
+      {
+        vendorAccount: "VACCT-SHP22",
+        history: { origin: "https://studio.example", key: "3".repeat(64) },
+        accountIdentityDigest: "2".repeat(64),
+      },
+    ];
+    const next = await call(
+      {
+        pendingEvidence: pending,
+        histories,
+        profilePause: true,
+        receiptCharges: true,
+        parcelLinks: true,
+      },
+      { [BROWSER_GRANT_HEADER]: GRANT_ID },
+    );
+    expect(browserEvidence).toHaveBeenLastCalledWith(
+      expect.objectContaining({ grantId: GRANT_ID }),
+      { ...pending, pendingOnly: true, histories, parcelLinks: true },
+      undefined,
+      undefined,
+    );
+    expect(next.body).toMatchObject({
+      receiptPreview: true,
+      profilePause: true,
+      receiptCharges: true,
     });
   });
 });

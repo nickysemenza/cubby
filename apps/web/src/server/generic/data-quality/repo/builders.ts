@@ -1,5 +1,8 @@
+import {
+  dataChecksByEntity,
+  type ScoredEntity,
+} from "@cubby/schemas/data-quality";
 import type { EntityQualityCheckState } from "@cubby/schemas/data-quality-shape";
-import type { Entity } from "@cubby/schemas/entity";
 import { and, sql } from "drizzle-orm";
 import type { PgTable, SelectedFields, AnyPgColumn } from "drizzle-orm/pg-core";
 
@@ -55,7 +58,7 @@ const records =
     },
     C extends SelectedFields,
   >(
-    entity: Entity,
+    entity: ScoredEntity,
     table: T,
     columns: C | (() => Promise<C>),
   ) =>
@@ -69,7 +72,13 @@ const records =
         ...resolvedColumns,
         id: table.id,
         shortcode: table.shortcode,
-        hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql(entity, sql`${table.id}`)}`,
+        // Retained evidence without a media check should never traverse the
+        // transaction, purchase and product image graph on every refresh.
+        hasDisplayImage: dataChecksByEntity[entity].options.some((check) =>
+          check.endsWith("_display_image"),
+        )
+          ? sql<boolean>`${await entityDisplayImagePresenceSql(entity, sql`${table.id}`)}`
+          : sql<boolean>`false`,
       })
       .from(source)
       .where(

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { verifiedPageUrl, unsafeLinkWord } from "./values/safe-page-url";
 
 import {
   runShortcode,
@@ -23,9 +24,37 @@ export function browserEvidenceOrderRetailer(
   return null;
 }
 
-const orderNumber = z
+// Never put a sought order number into a request to the store. A profile
+// identifies a history index the member opened and selected in this browser.
+const historyUrl = z
+  .url()
+  .max(512)
+  .refine((value) => !/[?#]/u.test(value) && verifiedPageUrl(value) === value);
+export const browserHistoryProfile = z.strictObject({
+  vendorAccount: vendorAccountShortcode,
+  historyUrl,
+  accountIdentityDigest: identityDigest,
+});
+export type BrowserHistoryProfile = z.infer<typeof browserHistoryProfile>;
+// The history path can contain private capabilities. Only Chrome knows it.
+const historyBinding = z.strictObject({
+  origin: z
+    .url()
+    .refine(
+      (value) =>
+        URL.parse(value)?.origin === value &&
+        verifiedPageUrl(value + "/") === value + "/",
+    ),
+  key: identityDigest,
+});
+export type HistoryBinding = z.infer<typeof historyBinding>;
+const historyEnrollment = browserHistoryProfile
+  .omit({ historyUrl: true })
+  .extend({ history: historyBinding });
+export const historyOrderNumber = z
   .string()
-  .refine((value) => browserEvidenceOrderRetailer(value) !== null);
+  .regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u);
+
 const page = z.int().min(1).max(BROWSER_EVIDENCE_MAX_PAGE);
 const trackingNumber = z
   .string()
@@ -35,12 +64,14 @@ const trackingNumber = z
 const browserEvidenceCarrier = z.enum(["ups", "usps", "fedex"]);
 export type BrowserEvidenceCarrier = z.infer<typeof browserEvidenceCarrier>;
 
+export const orderEvidenceKind = z.literal("missing_order");
 const browserEvidenceApproval = z.discriminatedUnion("kind", [
   z.strictObject({
-    kind: z.literal("missing_order"),
+    kind: orderEvidenceKind,
     vendorAccount: vendorAccountShortcode,
+    history: historyBinding.optional(),
     accountIdentityDigest: identityDigest,
-    orderNumber,
+    orderNumber: historyOrderNumber,
   }),
   z.strictObject({
     kind: z.literal("carrier_tracking"),
@@ -52,14 +83,17 @@ export type BrowserEvidenceApproval = z.infer<typeof browserEvidenceApproval>;
 
 const browserEvidenceTarget = z.discriminatedUnion("kind", [
   z.strictObject({
-    kind: z.literal("missing_order"),
+    kind: orderEvidenceKind,
     accountIdentityDigest: identityDigest,
-    orderNumber,
+    orderNumber: historyOrderNumber,
     page,
+    vendorAccount: vendorAccountShortcode.optional(),
+    history: historyBinding.optional(),
   }),
   z.strictObject({
     kind: z.literal("carrier_tracking"),
     carrier: browserEvidenceCarrier,
+    sourceUrl: z.string().max(512).optional(),
     trackingNumber,
   }),
 ]);
@@ -87,9 +121,19 @@ export type BrowserTrackingStatus = z.infer<typeof browserTrackingStatus>;
 // details, account names, URLs or another order on the same history page.
 const receiptMinor = z.int().min(1).max(99_999_999);
 const receiptPreview = z.strictObject({
-  orderNumber,
+  orderNumber: historyOrderNumber,
   currency: z.literal("USD"),
   totalMinor: receiptMinor,
+  // Printed magnitudes only. Sign is derived from the charge kind.
+  chargesMinor: z
+    .strictObject({
+      tax: receiptMinor.optional(),
+      shipping: receiptMinor.optional(),
+      fee: receiptMinor.optional(),
+      discount: receiptMinor.optional(),
+      tip: receiptMinor.optional(),
+    })
+    .optional(),
   lines: z
     .array(
       z.strictObject({
@@ -107,6 +151,19 @@ const receiptPreview = z.strictObject({
     .max(20),
 });
 export type BrowserReceiptPreview = z.infer<typeof receiptPreview>;
+
+export function browserReceiptCharges(receipt: BrowserReceiptPreview) {
+  return (["tax", "shipping", "fee", "tip", "discount"] as const).flatMap(
+    (kind) => {
+      const magnitude = receipt.chargesMinor?.[kind];
+      if (!magnitude) return [];
+      const amount = (kind === "discount" ? -magnitude : magnitude) / 100;
+      return [
+        { kind, label: kind.charAt(0).toUpperCase() + kind.slice(1), amount },
+      ];
+    },
+  );
+}
 
 export const browserEvidenceRefusal = z.enum([
   "permission",
@@ -158,6 +215,11 @@ export function verifiedParcelStatus(
   // innerText separates table cells with tabs. Only accept the entire
   // delivery cell, never a clipped prediction within it.
   const text = result.excerpt.replace(/\t/gu, "\n");
+  // Older clients can include a whole progress indicator. A bare future
+  // step beside other milestones cannot establish delivery.
+  const otherStep =
+    /^(?:on the way|in transit|out for delivery|label created|shipped|not|not yet)[.!]?$/iu;
+  if (text.split("\n").some((part) => otherStep.test(part.trim()))) return null;
   const end = text.indexOf("\n", start);
   const line = text
     .slice(text.lastIndexOf("\n", start) + 1, end < 0 ? undefined : end)
@@ -181,11 +243,12 @@ const browserEvidenceResult = z.discriminatedUnion("kind", [
     excerpt: z.string().trim().min(1).max(6000),
   }),
   z.strictObject({
-    kind: z.literal("missing_order"),
+    kind: orderEvidenceKind,
     finalUrl: z.url().max(512),
     accountIdentityDigest: identityDigest,
     orderFound: z.boolean(),
     hasNextPage: z.boolean(),
+    nextPage: page.optional(),
     receipt: receiptPreview.optional(),
   }),
   z.strictObject({
@@ -202,11 +265,26 @@ const browserEvidenceResult = z.discriminatedUnion("kind", [
 export type BrowserEvidenceResult = z.infer<typeof browserEvidenceResult>;
 
 const protocol = z.literal(BROWSER_EVIDENCE_VERSION);
+// The previous protocol named each digest field after its local storage key.
+// Only these historical fields can read an old grant.
+const previousProfileFields = {
+  amazonProfile: identityDigest.optional(),
+  ebayProfile: identityDigest.optional(),
+};
+export const previousProfileSites = Object.keys(previousProfileFields).map(
+  (field) =>
+    field.slice(0, -"Profile".length) as NonNullable<
+      ReturnType<typeof browserEvidenceOrderRetailer>
+    >,
+);
 export const evidenceClaimRequest = z.strictObject({
   action: z.literal("claim"),
   version: protocol,
-  amazonProfile: identityDigest.optional(),
-  ebayProfile: identityDigest.optional(),
+  /** Lease previously approved work only. Discovery has its own cadence. */
+  pendingOnly: z.literal(true).optional(),
+  parcelLinks: z.literal(true).optional(),
+  histories: z.array(historyEnrollment).max(20).optional(),
+  ...previousProfileFields,
   carriers: z.array(browserEvidenceCarrier).max(3).optional(),
   resumeParcel: runShortcode.optional(),
 });
@@ -223,6 +301,7 @@ export const browserEvidenceRequest = z.discriminatedUnion("action", [
     version: protocol,
     run: runShortcode,
     lease: z.uuid(),
+    profilePaused: z.literal(true).optional(),
     result: browserEvidenceResult,
   }),
   z.strictObject({
@@ -251,7 +330,7 @@ export type BrowserEvidenceRequest = z.infer<typeof browserEvidenceRequest>;
 
 const retainedResult = z.discriminatedUnion("kind", [
   z.strictObject({
-    kind: z.literal("missing_order"),
+    kind: orderEvidenceKind,
     orderFound: z.boolean(),
     pagesRead: page,
     receipt: receiptPreview.optional(),
@@ -279,6 +358,7 @@ export const browserEvidenceResponse = z.discriminatedUnion("action", [
     version: protocol,
     accepted: z.boolean(),
     verifiedStatus: browserTrackingStatus.nullable().optional(),
+    retryAfter: z.iso.datetime().optional(),
   }),
   z.strictObject({
     action: z.literal("approve"),
@@ -342,11 +422,57 @@ export const browserCarrierOrigins = {
   fedex: "https://www.fedex.com",
 } as const;
 
+// A source may select a tracking page within a grant, never grant its own
+// host. Accept only a tracking route and one literal parcel identifier.
+// Do not strip unknown parameters from a signed or wrapped reference.
+export function parcelSourceDestination(
+  carrier: BrowserEvidenceCarrier,
+  number: string,
+  raw: string,
+): URL | null {
+  const canonical = canonicalParcelDestination(carrier, number);
+  if (!canonical || raw === canonical.href) return canonical;
+  const url = URL.parse(raw);
+  if (
+    !url ||
+    url.protocol !== "https:" ||
+    url.origin !== canonical.origin ||
+    raw !== url.href ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    raw.includes("#") ||
+    !trackingNumber.safeParse(number).success ||
+    (!/^\/(?:track|tracking)\/?$/iu.test(url.pathname) &&
+      url.pathname.toLowerCase().replace(/\/$/u, "") !==
+        "/" + carrier + "track") ||
+    unsafeLinkWord(url.pathname) ||
+    unsafeLinkWord(number)
+  )
+    return null;
+  const key = url.search.slice(1).split("=")[0];
+  if (
+    !key ||
+    !/^(?:track(?:ing)?|trk)?_?(?:id|num|number|nbr|code)$/iu.test(key) ||
+    url.search !== "?" + key + "=" + number
+  )
+    return null;
+  return url;
+}
+
 export function browserEvidenceDestination(
   target: BrowserEvidenceTarget,
 ): URL | null {
   if (target.kind === "missing_order") {
     if (!page.safeParse(target.page).success) return null;
+    // For enrolled history the server checks only the origin. Chrome
+    // matches the local binding and exact observed route before navigation.
+    if (target.history)
+      return target.vendorAccount &&
+        historyBinding.safeParse(target.history).success
+        ? new URL(target.history.origin)
+        : null;
+    if (target.vendorAccount) return null;
     const retailer = browserEvidenceOrderRetailer(target.orderNumber);
     if (retailer === "amazon") {
       if (target.page !== 1) return null;
@@ -366,9 +492,18 @@ export function browserEvidenceDestination(
     return url;
   }
 
-  const base = browserCarrierOrigins[target.carrier];
-  const number = target.trackingNumber;
-  switch (target.carrier) {
+  const { carrier, trackingNumber: number, sourceUrl } = target;
+  return sourceUrl === undefined
+    ? canonicalParcelDestination(carrier, number)
+    : parcelSourceDestination(carrier, number, sourceUrl);
+}
+
+function canonicalParcelDestination(
+  carrier: BrowserEvidenceCarrier,
+  number: string,
+) {
+  const base = browserCarrierOrigins[carrier];
+  switch (carrier) {
     case "ups":
       return /^1Z[A-Z0-9]{16}$/u.test(number)
         ? new URL(`${base}/track?tracknum=${number}`)
@@ -404,6 +539,7 @@ export function browserEvidenceUrlMatches(
     return false;
   if (target.kind === "carrier_tracking") return true;
   if (landed.hash) return false;
+  if (target.history) return landed.href === expected.href;
   // The signed-in navigation link opens the same first page with a menu
   // attribution parameter. Never accept a search, filter or another page.
   if (

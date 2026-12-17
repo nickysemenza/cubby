@@ -4,14 +4,20 @@ import {
   BROWSER_EVIDENCE_MAX_PAGE,
   BROWSER_EVIDENCE_VERSION,
   singleParcelExcerpt,
+  browserReceiptCharges,
   browserEvidenceDestination,
+  browserCarrierOrigins,
   browserEvidenceOrderRetailer,
+  previousProfileSites,
+  historyOrderNumber,
   browserEvidenceRunInput,
   browserEvidenceRefusal,
   browserEvidenceUrlMatches,
   type BrowserEvidenceApproval,
   type BrowserEvidenceRequest,
   type BrowserEvidenceResult,
+  orderEvidenceKind,
+  type HistoryBinding,
   type ParcelReviewAnswer,
   verifiedParcelStatus,
   type BrowserEvidenceResponse,
@@ -22,11 +28,13 @@ import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { browserHostMatchesDomain } from "@cubby/schemas/values/browser-domains";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, asc, desc, eq, isNull, sql, type SQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import { missingOrderWaits } from "~/domains/purchase-import/server/repo/mail-import-run";
 import {
   carrierCandidates,
   readBrowserCarrierTarget,
+  savedCarrierLink,
 } from "~/domains/shipment/server/repo/browser-carrier-target";
 import { prioritizeShippedOrders } from "~/domains/shipment/server/repo/recent-orders";
 import type { Database } from "~/server/db";
@@ -41,7 +49,12 @@ import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
 import type { ActiveGrant } from "../operations/capture-endpoint";
 import { conservationRefusal } from "../policy/ai-receipt-extraction";
 import { isAllowedBrowserHost } from "../policy/browser-policy";
-import { memberAccounts, withGrantFence, type CaptureMember } from "./grants";
+import {
+  memberAccounts,
+  withGrantFence,
+  type AccountRow,
+  type CaptureMember,
+} from "./grants";
 import { findMemberPurchasesByOrder, observedOrderKeys } from "./order-memory";
 import { memberOwnsPurchase } from "./purchase-scope";
 import { orderStatusOf, readPurchaseStates } from "./purchase-state";
@@ -62,12 +75,11 @@ const evidenceRuns = and(
   isNull(run.retiredAt),
 );
 
-async function discoveryAccount(
-  db: Database,
-  member: CaptureMember,
+function legacyAccount(
+  rows: readonly AccountRow[],
   retailer: "amazon" | "ebay",
 ) {
-  const accounts = (await memberAccounts(db, member)).filter((account) =>
+  const accounts = rows.filter((account) =>
     [
       ...account.browserDomains,
       URL.parse(account.website ?? "")?.hostname,
@@ -76,6 +88,16 @@ async function discoveryAccount(
     ),
   );
   return accounts.length === 1 ? accounts[0] : undefined;
+}
+
+function accountCoversHistory(account: AccountRow, historyUrl: string) {
+  const page = new URL(historyUrl);
+  return (
+    URL.parse(account.website ?? "")?.origin === page.origin ||
+    account.browserDomains.some(
+      (domain) => page.hostname === domain || page.hostname === "www." + domain,
+    )
+  );
 }
 
 async function resolveTarget(
@@ -109,32 +131,39 @@ async function resolveTarget(
     shortcodes: [approval.vendorAccount],
   });
   if (!account) return null;
-  const retailer = browserEvidenceOrderRetailer(approval.orderNumber);
-  if (!retailer || (retailer === "amazon" && nextPage !== 1)) return null;
-  if (
-    automatic &&
-    (await discoveryAccount(db, member, retailer))?.vendorAccountId !==
-      account.vendorAccountId
-  )
-    return null;
-  const domain = `${retailer}.com`;
-  const hosts = [
-    ...account.browserDomains,
-    URL.parse(account.website ?? "")?.hostname.replace(/^www\./u, ""),
-  ];
-  if (
-    !hosts.some(
-      (host) =>
-        host &&
-        browserHostMatchesDomain(`www.${domain}`, host) &&
-        browserHostMatchesDomain(host, domain),
+  const retailer = approval.history
+    ? null
+    : browserEvidenceOrderRetailer(approval.orderNumber);
+  if (approval.history) {
+    if (!automatic || !accountCoversHistory(account, approval.history.origin))
+      return null;
+  } else {
+    if (!retailer || (retailer === "amazon" && nextPage !== 1)) return null;
+    if (
+      automatic &&
+      legacyAccount(await memberAccounts(db, member), retailer)
+        ?.vendorAccountId !== account.vendorAccountId
     )
-  )
-    return null;
+      return null;
+    const domain = `${retailer}.com`;
+    const hosts = [
+      ...account.browserDomains,
+      URL.parse(account.website ?? "")?.hostname.replace(/^www\./u, ""),
+    ];
+    if (
+      !hosts.some(
+        (host) =>
+          host &&
+          browserHostMatchesDomain(`www.${domain}`, host) &&
+          browserHostMatchesDomain(host, domain),
+      )
+    )
+      return null;
+  }
   const vendorId = parseEntityId("vendor", account.vendorId);
   const [purchases, observations] = await Promise.all([
     findMemberPurchasesByOrder(db, member, [vendorId], [approval.orderNumber]),
-    retailer === "ebay"
+    retailer === "ebay" || approval.history
       ? observedOrderKeys(db, member, [vendorId], [approval.orderNumber])
       : null,
   ]);
@@ -211,12 +240,19 @@ async function resolveTarget(
       accountIdentityDigest: approval.accountIdentityDigest,
       orderNumber: approval.orderNumber,
       page: nextPage,
+      ...(approval.history && {
+        history: approval.history,
+        vendorAccount: approval.vendorAccount,
+      }),
     },
     binding: await sha256Hex(
       JSON.stringify([
         account.vendorAccountId,
         account.vendorId,
         approval.accountIdentityDigest,
+        ...(approval.history
+          ? [approval.history.origin, approval.history.key]
+          : []),
         ...source,
       ]),
     ),
@@ -235,6 +271,7 @@ async function authorizedTarget(
   db: Database,
   grant: ActiveGrant,
   input: BrowserEvidenceRunInput,
+  parcelLinks = false,
 ) {
   const resolved = await resolveTarget(
     db,
@@ -247,9 +284,43 @@ async function authorizedTarget(
     return null;
   const destination = browserEvidenceDestination(resolved.target);
   const settings = await lockMemberSettings(db, grant.member, "share");
-  return destination && isAllowedBrowserHost(destination.hostname, settings)
-    ? resolved.target
-    : null;
+  if (!destination || !isAllowedBrowserHost(destination.hostname, settings))
+    return null;
+  const { target } = resolved;
+  if (
+    parcelLinks &&
+    target.kind === "carrier_tracking" &&
+    input.approval.kind === "carrier_tracking"
+  ) {
+    const sourceUrl = await savedCarrierLink(
+      db,
+      grant.member,
+      input.approval.shipment,
+      target.carrier,
+      target.trackingNumber,
+    );
+    if (sourceUrl) return { ...target, sourceUrl };
+  }
+  return target;
+}
+
+function validHistoryContinuation(
+  target: Extract<BrowserEvidenceTarget, { kind: "missing_order" }>,
+  result: Extract<BrowserEvidenceResult, { kind: "missing_order" }>,
+) {
+  if (result.hasNextPage && result.orderFound) return false;
+  if (!target.history)
+    return (
+      result.nextPage === undefined &&
+      (!result.hasNextPage ||
+        browserEvidenceOrderRetailer(target.orderNumber) === "ebay")
+    );
+  return (
+    result.nextPage ===
+    (result.hasNextPage && target.page < BROWSER_EVIDENCE_MAX_PAGE
+      ? target.page + 1
+      : undefined)
+  );
 }
 
 function invalidReceipt(
@@ -266,7 +337,7 @@ function invalidReceipt(
         currency: receipt.currency,
         total: receipt.totalMinor / 100,
         subtotal: null,
-        charges: [],
+        charges: browserReceiptCharges(receipt),
         payments: [],
         lines: receipt.lines.map(({ quantity, unitMinor }) => ({
           quantity,
@@ -381,17 +452,76 @@ async function parcelReviewDue(
   return finished + hours * HOUR_MS <= now.getTime();
 }
 
-function sameOrderProfile(
+function manualOrderFollowup(
   approval: BrowserEvidenceApproval,
   input: BrowserEvidenceRunInput,
   grant: ActiveGrant,
+  status: RunRow["status"],
+  active: boolean,
 ) {
-  return (
-    approval.kind === "missing_order" &&
-    input.approval.kind === "missing_order" &&
-    input.approval.accountIdentityDigest === approval.accountIdentityDigest &&
-    input.grantId === grant.grantId
-  );
+  if (
+    approval.kind !== "missing_order" ||
+    input.approval.kind !== "missing_order" ||
+    input.approval.accountIdentityDigest !== approval.accountIdentityDigest ||
+    input.grantId !== grant.grantId
+  )
+    return null;
+  // Manual checks do not advertise stopped profiles. Fence the old lease
+  // before returning a successor the browser can actually claim.
+  if (active && input.automatic && input.approval.history) return "replace";
+  if (
+    status === "completed" &&
+    input.result?.kind === "missing_order" &&
+    !input.result.receipt
+  )
+    return "retry";
+  return "join";
+}
+
+// A newly retained original or purchase can supersede an exhausted load.
+// Profile switches, manual decisions and safety refusals never reset retries.
+async function freshOrderSource(
+  tx: Database,
+  prior: RunRow,
+  input: BrowserEvidenceRunInput,
+  grant: ActiveGrant,
+  approval: BrowserEvidenceApproval,
+  binding: string,
+) {
+  const before = input.approval;
+  if (
+    approval.kind !== "missing_order" ||
+    before.kind !== "missing_order" ||
+    !input.automatic ||
+    prior.status !== "failed" ||
+    input.result?.kind !== "refused" ||
+    !["timeout", "unavailable"].includes(input.result.reason) ||
+    input.binding === binding ||
+    input.grantId !== grant.grantId ||
+    before.vendorAccount !== approval.vendorAccount ||
+    before.orderNumber !== approval.orderNumber ||
+    before.accountIdentityDigest !== approval.accountIdentityDigest ||
+    before.history?.origin !== approval.history?.origin ||
+    before.history?.key !== approval.history?.key
+  )
+    return false;
+  // A source can become current again after a later source disappears.
+  // Its original budget remains spent, including across predecessor Runs.
+  const [seen] = await repositoryQueries(tx)
+    .select({ id: run.id })
+    .from(run)
+    .where(
+      and(
+        eq(run.actorUserId, grant.member.userId),
+        eq(run.ledgerPartyId, grant.member.ledgerPartyId),
+        sql`${run.input}->>'kind'=${KIND}`,
+        sql`${run.input}->'approval'->>'vendorAccount'=${approval.vendorAccount}`,
+        sql`${run.input}->'approval'->>'orderNumber'=${approval.orderNumber}`,
+        sql`${run.input}->>'binding'=${binding}`,
+      ),
+    )
+    .limit(1);
+  return !seen;
 }
 
 async function approveBrowserEvidence(
@@ -445,19 +575,28 @@ async function approveBrowserEvidence(
   let predecessorRunId = null;
   if (prior) {
     const input = browserEvidenceRunInput.safeParse(prior.input);
-    const shouldRevisit = async () =>
-      automatic &&
-      input.success &&
-      input.data.binding === target.binding &&
-      ((reviewingParcel &&
-        (await parcelReviewDue(tx, prior, input.data, grant, now))) ||
+    const shouldRevisit = async () => {
+      if (!automatic || !input.success) return false;
+      if (approval.kind === "missing_order")
+        return freshOrderSource(
+          tx,
+          prior,
+          input.data,
+          grant,
+          approval,
+          target.binding,
+        );
+      if (input.data.binding !== target.binding) return false;
+      return (
+        (reviewingParcel &&
+          (await parcelReviewDue(tx, prior, input.data, grant, now))) ||
         (canonicalTracking &&
-          approval.kind === "carrier_tracking" &&
-          recoverableRedirect(prior, input.data, grant, target.binding)));
+          recoverableRedirect(prior, input.data, grant, target.binding))
+      );
+    };
     const repeatReview = !!resumeParcel || (await shouldRevisit());
     if (repeatReview) predecessorRunId = prior.id;
-    // One automatic order search across all profiles, including after a
-    // refusal or cancellation. Only a member may start another attempt.
+    // Changing profiles alone cannot reopen an automatic order search.
     if (
       automatic &&
       !predecessorRunId &&
@@ -465,18 +604,16 @@ async function approveBrowserEvidence(
         (input.success && input.data.binding === target.binding))
     )
       return { action, version, run: null, state: "already_covered" };
-    const manualFollowup =
-      !automatic &&
-      input.success &&
-      sameOrderProfile(approval, input.data, grant);
-    const retryWithoutReceipt =
-      manualFollowup &&
-      prior.status === "completed" &&
-      input.data.result?.kind === "missing_order" &&
-      !input.data.result.receipt;
     const active = ["running", "paused", "paused_offline"].includes(
       prior.status,
     );
+    const manual =
+      !automatic && input.success
+        ? manualOrderFollowup(approval, input.data, grant, prior.status, active)
+        : null;
+    const replaceEnrollment = manual === "replace";
+    const restart = repeatReview || replaceEnrollment || manual === "retry";
+    if (replaceEnrollment) predecessorRunId = prior.id;
     const expired =
       input.success &&
       prior.status === "paused_offline" &&
@@ -484,10 +621,9 @@ async function approveBrowserEvidence(
     if (
       input.success &&
       input.data.grantId === grant.grantId &&
-      !repeatReview &&
-      !retryWithoutReceipt &&
+      !restart &&
       (input.data.binding === target.binding ||
-        (manualFollowup && input.data.automatic)) &&
+        (manual && input.data.automatic)) &&
       ((active && !expired) || prior.status === "completed")
     ) {
       return {
@@ -497,18 +633,20 @@ async function approveBrowserEvidence(
         state: prior.status === "completed" ? "already_covered" : "waiting",
       };
     }
-    if (
-      !repeatReview &&
-      !retryWithoutReceipt &&
-      !expired &&
-      !["cancelled", "failed"].includes(prior.status)
-    )
+    if (!restart && !expired && !["cancelled", "failed"].includes(prior.status))
       return { action, version, run: null, state: "unavailable" };
     await q
       .update(run)
       .set({
         clientKey: null,
-        ...(expired
+        ...(replaceEnrollment
+          ? {
+              status: "cancelled" as const,
+              dispatchEventId: null,
+              endedAt: now,
+            }
+          : {}),
+        ...(expired && !replaceEnrollment
           ? { status: "failed" as const, dispatchEventId: null, endedAt: now }
           : {}),
       })
@@ -554,16 +692,61 @@ async function approveBrowserEvidence(
   };
 }
 
+// Give Chrome a random v4 lease. Persist a v8 UUID derived from the
+// lease and the exact saved link when one was used. The dispatch ID
+// cannot itself authorize a report.
+// Older Workers can still read the Run and retry after lease expiry.
+async function evidenceDispatchId(
+  lease: string,
+  target?: BrowserEvidenceTarget,
+) {
+  const source =
+    target?.kind === "carrier_tracking" ? target.sourceUrl : undefined;
+  const hash = await sha256Hex(JSON.stringify([lease, source ?? null]));
+  return [
+    hash.slice(0, 8),
+    hash.slice(8, 12),
+    "8" + hash.slice(13, 16),
+    "a" + hash.slice(17, 20),
+    hash.slice(20, 32),
+  ].join("-");
+}
+
 async function claimBrowserEvidence(
   tx: Database,
   grant: ActiveGrant,
   scope: SQL | undefined,
   now: Date,
   parcelReview: boolean,
+  parcelLinks = false,
 ): Promise<Extract<BrowserEvidenceResponse, { action: "claim" }>> {
   const action = "claim";
   const version = BROWSER_EVIDENCE_VERSION;
   const q = repositoryQueries(tx);
+  const active = alias(run, "active_evidence");
+  const activeApproval = sql`${active.input}->'approval'`;
+  const approval = sql`${run.input}->'approval'`;
+  // The grant is locked for this transaction. A concurrent poll sees its
+  // predecessor's lease before it can take another job for that scope.
+  // The account identity digest already includes the store namespace.
+  const activeScope = q
+    .select({ id: active.id })
+    .from(active)
+    .where(
+      and(
+        eq(active.purpose, "background"),
+        eq(active.status, "paused_offline"),
+        notDeleted(active),
+        isNull(active.retiredAt),
+        sql`${active.input}->>'kind' = ${KIND}`,
+        sql`${active.input}->>'grantId' = ${grant.grantId}`,
+        sql`${active.input}->>'leaseUntil' > ${now.toISOString()}`,
+        sql`(
+          ${activeApproval}->>'carrier' = ${approval}->>'carrier'
+          or ${activeApproval}->>'accountIdentityDigest' = ${approval}->>'accountIdentityDigest'
+        )`,
+      ),
+    );
   const rows = await q
     .select()
     .from(run)
@@ -575,6 +758,7 @@ async function claimBrowserEvidence(
         sql`coalesce(${run.input}->>'leaseUntil', '') <= ${now.toISOString()}`,
         sql`coalesce(${run.input}->>'retryAfter', '') <= ${now.toISOString()}`,
         sql`${run.input}->>'approvedUntil' > ${now.toISOString()}`,
+        sql`not exists (${activeScope})`,
       ),
     )
     .orderBy(asc(run.updatedAt), asc(run.id))
@@ -587,7 +771,12 @@ async function claimBrowserEvidence(
       parcelReview && parsed.data.approval.kind === "carrier_tracking"
         ? { ...parsed.data, parcelReview: true as const }
         : parsed.data;
-    const target = await authorizedTarget(tx, grant, input);
+    const target = await authorizedTarget(
+      tx,
+      grant,
+      input,
+      parcelLinks && input.attempts === 0,
+    );
     if (!target || input.attempts >= ATTEMPT_LIMIT) {
       await endAttempt(tx, row, input, now, {
         kind: "refused",
@@ -606,7 +795,7 @@ async function claimBrowserEvidence(
           leaseUntil: expiresAt,
           retryAfter: null,
         },
-        dispatchEventId: lease,
+        dispatchEventId: await evidenceDispatchId(lease, target),
         updatedAt: now,
       })
       .where(eq(run.id, row.id));
@@ -625,15 +814,60 @@ async function claimBrowserEvidence(
   return { action, version, claim: null };
 }
 
+type OrderDiscovery = {
+  account: AccountRow;
+  digest: string;
+} & (
+  | { history: HistoryBinding; retailer?: never }
+  | { retailer: "amazon" | "ebay"; history?: never }
+);
+
+async function orderDiscoveries(
+  tx: Database,
+  member: CaptureMember,
+  request: Extract<BrowserEvidenceRequest, { action: "claim" }>,
+): Promise<OrderDiscovery[]> {
+  const histories = request.histories ?? [];
+  const legacy = previousProfileSites.some((site) => request[`${site}Profile`]);
+  if (!legacy && !histories.length) return [];
+  const rows = await memberAccounts(
+    tx,
+    member,
+    legacy
+      ? undefined
+      : { shortcodes: histories.map((profile) => profile.vendorAccount) },
+  );
+  const result: OrderDiscovery[] = [];
+  const seen = new Set<string>();
+  for (const { vendorAccount, history, accountIdentityDigest } of histories) {
+    const account = rows.find(
+      (row) => row.vendorAccountShortcode === vendorAccount,
+    );
+    if (
+      !account ||
+      seen.has(vendorAccount) ||
+      !accountCoversHistory(account, history.origin)
+    )
+      continue;
+    seen.add(vendorAccount);
+    result.push({ account, history, digest: accountIdentityDigest });
+  }
+  for (const retailer of previousProfileSites) {
+    const digest = request[`${retailer}Profile`];
+    if (!digest) continue;
+    const account = legacyAccount(rows, retailer);
+    if (account && !seen.has(account.vendorAccountShortcode))
+      result.push({ account, digest, retailer });
+  }
+  return result;
+}
+
 async function discoverOrders(
-  retailer: "amazon" | "ebay",
+  { account, digest, history, retailer }: OrderDiscovery,
   tx: Database,
   grant: ActiveGrant,
-  digest: string,
   now: Date,
 ) {
-  const account = await discoveryAccount(tx, grant.member, retailer);
-  if (!account) return false;
   const vendorAccount = parseShortcodeFor(
     "vendorAccount",
     account.vendorAccountShortcode,
@@ -650,14 +884,19 @@ async function discoverOrders(
           parseEntityId("vendorAccount", account.vendorAccountId),
         ),
         sql`${purchase.date} >= current_date - 30`,
-        retailer === "amazon"
-          ? sql`${purchase.orderId} ~ '^[0-9]{3}-[0-9]{7}-[0-9]{7}$'`
-          : sql`${purchase.orderId} ~ '^[0-9]{2}-[0-9]{5}-[0-9]{5}$'`,
+        history
+          ? sql`${purchase.orderId} is not null`
+          : retailer === "amazon"
+            ? sql`${purchase.orderId} ~ '^[0-9]{3}-[0-9]{7}-[0-9]{7}$'`
+            : sql`${purchase.orderId} ~ '^[0-9]{2}-[0-9]{5}-[0-9]{5}$'`,
         sql`not exists (select 1 from ${run} where ${run.actorUserId}=${grant.member.userId}
         and ${run.ledgerPartyId}=${grant.member.ledgerPartyId}
         and ${run.input}->>'kind'='browser_evidence'
         and ${run.input}->'approval'->>'vendorAccount'=${account.vendorAccountShortcode}
-        and ${run.input}->'approval'->>'orderNumber'=${purchase.orderId})`,
+        and ${run.input}->'approval'->>'orderNumber'=${purchase.orderId}
+        and not coalesce((${eq(run.status, "failed")}
+          and ${run.input}->>'automatic'='true'
+          and ${run.input}->'result'->>'reason' in (${browserEvidenceRefusal.enum.timeout},${browserEvidenceRefusal.enum.unavailable})),false))`,
       ),
     )
     .orderBy(sql`${purchase.date} desc`, asc(purchase.id));
@@ -667,7 +906,10 @@ async function discoverOrders(
   );
   const incomplete = candidates.flatMap(({ id, orderNumber }) => {
     const state = states.get(id);
-    return orderNumber && state && orderStatusOf(state) === "unitemized"
+    return orderNumber &&
+      historyOrderNumber.safeParse(orderNumber).success &&
+      state &&
+      orderStatusOf(state) === "unitemized"
       ? [orderNumber]
       : [];
   });
@@ -675,7 +917,11 @@ async function discoverOrders(
   const orders = await prioritizeShippedOrders(tx, [
     ...incomplete,
     ...waits.flatMap(({ orderNumber }) =>
-      browserEvidenceOrderRetailer(orderNumber) === retailer
+      (
+        history
+          ? historyOrderNumber.safeParse(orderNumber).success
+          : browserEvidenceOrderRetailer(orderNumber) === retailer
+      )
         ? [orderNumber]
         : [],
     ),
@@ -691,6 +937,7 @@ async function discoverOrders(
         kind: "missing_order",
         orderNumber,
         accountIdentityDigest: digest,
+        ...(history && { history }),
         vendorAccount,
       },
       now,
@@ -711,6 +958,8 @@ async function discoverEvidence(
   canonicalTracking: boolean,
   parcelReview: boolean,
 ): Promise<BrowserEvidenceResponse> {
+  if (request.pendingOnly && request.resumeParcel)
+    return { action: request.action, version: request.version, claim: null };
   if (request.resumeParcel) {
     const none = {
       action: request.action,
@@ -774,6 +1023,7 @@ async function discoverEvidence(
       and(owner, grantScope, eq(run.shortcode, resumed.run)),
       now,
       true,
+      request.parcelLinks,
     );
   }
   // Explicit wakes may continue an approved case overnight. Never discover
@@ -790,17 +1040,25 @@ async function discoverEvidence(
       ),
       now,
       parcelReview,
+      request.parcelLinks,
     );
   const carriers = request.carriers ?? [];
   const scope = and(
     owner,
     grantScope,
-    // Recovery Runs require the matching companion capability.
+    // Only parcel recovery requires the tracking capability. A manual
+    // order Run can also have a predecessor after replacing enrollment.
     canonicalTracking
       ? undefined
-      : sql`(${run.predecessorRunId} is null or ${run.input}->>'parcelReview' = 'true')`,
+      : sql`(${run.predecessorRunId} is null
+          or ${run.input}->'approval'->>'kind' = ${orderEvidenceKind.value}
+          or ${run.input}->>'parcelReview' = 'true')`,
     parcelReview ? undefined : sql`${run.input}->>'parcelReview' is null`,
-    sql`(${run.input}->>'automatic' is null or ${run.input}->'approval'->>'accountIdentityDigest' in (${request.amazonProfile ?? ""},${request.ebayProfile ?? ""}) or ${run.input}->'approval'->>'carrier' in (select jsonb_array_elements_text(${JSON.stringify(carriers)}::jsonb)))`,
+    sql`(${run.input}->>'automatic' is null
+      or (case when ${run.input}->'approval'->>'history' is not null then
+        exists (select 1 from jsonb_array_elements(${JSON.stringify(request.histories ?? [])}::jsonb) h where ${run.input}->'approval' @> h)
+      else ${run.input}->'approval'->>'accountIdentityDigest' in (${request.amazonProfile ?? ""},${request.ebayProfile ?? ""}) end)
+      or ${run.input}->'approval'->>'carrier' in (select jsonb_array_elements_text(${JSON.stringify(carriers)}::jsonb)))`,
   );
   const pending = await claimBrowserEvidence(
     tx,
@@ -808,26 +1066,24 @@ async function discoverEvidence(
     scope,
     now,
     parcelReview,
+    request.parcelLinks,
   );
-  if (pending.claim) return pending;
-  if (
-    (request.amazonProfile &&
-      (await discoverOrders(
-        "amazon",
+  if (pending.claim || request.pendingOnly) return pending;
+  for (const discovery of await orderDiscoveries(tx, grant.member, request))
+    if (await discoverOrders(discovery, tx, grant, now))
+      return claimBrowserEvidence(
         tx,
         grant,
-        request.amazonProfile,
+        scope,
         now,
-      ))) ||
-    (request.ebayProfile &&
-      (await discoverOrders("ebay", tx, grant, request.ebayProfile, now)))
-  )
-    return claimBrowserEvidence(tx, grant, scope, now, parcelReview);
+        parcelReview,
+        request.parcelLinks,
+      );
   if (!carriers.length) return pending;
   const settings = await lockMemberSettings(tx, grant.member, "share");
   const enabled = carriers.filter((carrier) =>
     isAllowedBrowserHost(
-      carrier === "usps" ? "tools.usps.com" : "www." + carrier + ".com",
+      new URL(browserCarrierOrigins[carrier]).hostname,
       settings,
     ),
   );
@@ -853,7 +1109,14 @@ async function discoverEvidence(
       parcelReview,
     );
     if (approved.state === "waiting")
-      return claimBrowserEvidence(tx, grant, scope, now, parcelReview);
+      return claimBrowserEvidence(
+        tx,
+        grant,
+        scope,
+        now,
+        parcelReview,
+        request.parcelLinks,
+      );
   }
   return pending;
 }
@@ -1049,12 +1312,30 @@ async function transition(
     if (
       (quiet && input.automatic) ||
       row.status !== "paused_offline" ||
-      row.dispatchEventId !== request.lease ||
+      !row.dispatchEventId ||
+      request.lease[14] !== "4" ||
       !eligibleState(input, now) ||
       elapsed(input.leaseUntil, now)
     )
       return { action, version, accepted: false };
-    const target = await authorizedTarget(tx, grant, input);
+    // Only a pre-upgrade claim stores the v4 lease directly. New claims
+    // without saved links can validate without any Shop lookup.
+    const legacy = row.dispatchEventId[14] === "4";
+    if (legacy && row.dispatchEventId !== request.lease)
+      return { action, version, accepted: false };
+    const sourceLease =
+      !legacy &&
+      (await evidenceDispatchId(request.lease)) !== row.dispatchEventId;
+    if (sourceLease && input.approval.kind !== "carrier_tracking")
+      return { action, version, accepted: false };
+    const target = await authorizedTarget(tx, grant, input, sourceLease);
+    if (
+      sourceLease &&
+      (!target ||
+        (await evidenceDispatchId(request.lease, target)) !==
+          row.dispatchEventId)
+    )
+      return { action, version, accepted: false };
     if (!target) {
       await endAttempt(tx, row, input, now, {
         kind: "refused",
@@ -1067,7 +1348,29 @@ async function transition(
     const saveReport = async (): Promise<BrowserEvidenceResponse> => {
       const result = request.result;
       if (result.kind === "refused") {
-        if (result.reason === "timeout" && input.attempts < ATTEMPT_LIMIT) {
+        // Try a different saved link only on the first attempt. An empty
+        // tracking page can then recover on the carrier's usual route.
+        // Keep the same approval, profile, scope and finite retry budget.
+        const transient =
+          result.reason === "timeout" ||
+          ((result.reason === "unavailable" || result.reason === "redirect") &&
+            target.kind === "carrier_tracking" &&
+            target.sourceUrl !== undefined &&
+            target.sourceUrl !==
+              browserEvidenceDestination({ ...target, sourceUrl: undefined })
+                ?.href) ||
+          (input.automatic &&
+            target.kind === "missing_order" &&
+            (result.reason === "unavailable" ||
+              // The client persisted a pause before reporting. Its polls omit
+              // this exact profile until the member verifies it again. Keep
+              // the current page and spend the existing retry budget.
+              (request.profilePaused &&
+                ["challenge", "permission", "identity"].includes(
+                  result.reason,
+                ))));
+        if (transient && input.attempts < ATTEMPT_LIMIT) {
+          const retryAfter = isoAfter(now, RETRY_MS * input.attempts);
           await q
             .update(run)
             .set({
@@ -1075,11 +1378,17 @@ async function transition(
               input: {
                 ...input,
                 leaseUntil: null,
-                retryAfter: isoAfter(now, RETRY_MS * input.attempts),
+                retryAfter,
               },
               updatedAt: now,
             })
             .where(eq(run.id, row.id));
+          if (
+            request.profilePaused &&
+            target.kind === "missing_order" &&
+            input.automatic
+          )
+            return { action, version, accepted: true, retryAfter };
         } else {
           await endAttempt(tx, row, input, now, result);
         }
@@ -1098,7 +1407,10 @@ async function transition(
           return { action, version, accepted: false };
         await q
           .update(run)
-          .set({ dispatchEventId: internal.lease, updatedAt: now })
+          .set({
+            dispatchEventId: await evidenceDispatchId(internal.lease, target),
+            updatedAt: now,
+          })
           .where(eq(run.id, row.id));
         internal.reserved.id = row.id;
         return { action, version, accepted: true };
@@ -1123,10 +1435,10 @@ async function transition(
       if (
         result.kind === "missing_order" &&
         target.kind === "missing_order" &&
-        (!result.hasNextPage ||
-          browserEvidenceOrderRetailer(target.orderNumber) === "ebay") &&
         result.accountIdentityDigest === target.accountIdentityDigest
       ) {
+        if (!validHistoryContinuation(target, result))
+          return { action, version, accepted: false };
         if (invalidReceipt(result, target.orderNumber))
           return { action, version, accepted: false };
         const { receipt } = result;

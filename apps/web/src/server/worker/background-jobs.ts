@@ -194,6 +194,11 @@ export const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
   derivedDrainJobSchema,
   derivedTargetSweepJobSchema,
   derivedCatchUpJobSchema,
+  z.strictObject({
+    version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
+    kind: z.literal("derived_quality"),
+    cursor: z.json().nullable().optional(),
+  }),
   embeddingSyncJobSchema,
   photoEmbeddingSyncJobSchema,
   imageMetadataJobSchema,

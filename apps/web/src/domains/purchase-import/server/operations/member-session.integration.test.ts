@@ -274,12 +274,19 @@ describe("Member sessions (lightweight batch provenance & direct MCP edits)", ()
       ),
     ).rejects.toThrow(/no remaining Agent work/);
 
-    // Settling the last research check completes even when QualitySnapshot and
-    // ProductConversionCoverage are absent.
+    // Catalog research alone leaves a stocked Product's acquisition and price open.
     await updateProduct(
       ctx.db,
       product.entityId,
       { categoryId: category.entityId },
+      ctx.actor,
+    );
+    expect(await stillOwed(ctx.db, product.id)).toBe(true);
+    // Recording a gift and valuation settles both without conversion snapshots.
+    await updateProduct(
+      ctx.db,
+      product.entityId,
+      { price: 12, acquisitionOrigin: "gift" },
       ctx.actor,
     );
     expect(

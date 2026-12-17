@@ -1601,6 +1601,12 @@ details[open] > summary::before {
   word-break: break-word;
 }
 
+#order-history-controls {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+
 #permission-settings {
   list-style: none;
   margin: 8px 0 0;
@@ -1747,6 +1753,8 @@ body[data-surface="sidepanel"] .page-shell {
 
 .pi-actions {
   flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
   min-inline-size: 0;
   margin: 6px 0 0;
   padding: 0;
@@ -1758,6 +1766,22 @@ body[data-surface="sidepanel"] .page-shell {
   font-weight: 650;
 }
 
+.pi-scope {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pi-dates summary {
+  cursor: pointer;
+  margin-bottom: 8px;
+}
+.pi-actions .pi-attachment,
+.pi-actions .pi-dates {
+  flex: 1 0 100%;
+}
 .pi-attachment {
   display: flex;
   align-items: center;

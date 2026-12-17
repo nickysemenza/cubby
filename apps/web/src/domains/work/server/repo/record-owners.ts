@@ -24,7 +24,7 @@ const accountOwners = (_id: SQL) =>
 const transactionTenderOwners = (_id: SQL) =>
   sql`ARRAY(SELECT account."ledgerPartyId" FROM "FinancialAccount" account WHERE account.id = "FinancialTransaction"."accountId" AND ${notDeleted(alias(financialAccount, "account"))})`;
 
-const owners = {
+export const workRecordOwners = {
   purchase: { source: workPurchaseSourceOwners, tender: workPurchaseOwners },
   expense: { source: workExpenseSourceOwners, tender: workExpenseOwners },
   financialTransaction: {
@@ -50,4 +50,4 @@ const owners = {
 export const workTenderOwners = (
   entity: "purchase" | "expense" | "financialAccount" | "financialTransaction",
   id: SQL,
-) => owners[entity].tender(id);
+) => workRecordOwners[entity].tender(id);

@@ -6,7 +6,7 @@ import { MAIL_READ_RESPONSE_MAX_BYTES } from "@cubby/schemas/mailbox-research";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   fitMailRead,
@@ -16,7 +16,9 @@ import { wrapAiGatewayError } from "~/server/ai/gateway-error";
 import { createAppError } from "~/server/errors/app-error";
 import { describeToolError } from "~/server/mcp/tools/tool-error";
 
+import { browserRepairExtension } from "./browser-tools";
 import {
+  loadPurchaseRepairMcpContext,
   cubbyMcpExtension,
   cubbyToolResult,
   mailAttemptOutcome,
@@ -548,4 +550,166 @@ describe("Email work-item memory", () => {
     });
     expect(JSON.stringify(result.output)).not.toContain("Synthetic next body");
   });
+});
+
+it("keeps the current Run and generation when inspecting the next evidence page", async () => {
+  const calls: unknown[] = [];
+  const selection = {
+    afterPurchase: "PUR-2ABC",
+    evidenceCursor: { revision: "a".repeat(64), offset: 12 },
+  };
+  const tool = browserRepairExtension({
+    services: () => {
+      throw Error("No browser needed");
+    },
+    generationFor: async () => "synthetic-generation",
+    loadContext: async (_api, _context, page) =>
+      loadPurchaseRepairMcpContext(
+        async (name, args) => {
+          calls.push({ name, args });
+          return {
+            content: [],
+            structuredContent: {
+              targetKind: "product",
+              mode: "investigate",
+              product: null,
+              purchase: null,
+              vendorAccount: null,
+              allowedOrigins: [],
+              initialUrl: null,
+              hasConnectedBrowser: false,
+            },
+          };
+        },
+        "synthetic-run",
+        async () => "synthetic-generation",
+        undefined,
+        page,
+      ),
+  }).tools?.find((tool) => tool.name === "inspect_target_purchase");
+  if (!tool) throw Error("Missing inspection tool");
+  const api = fromPartial<ToolExecutionApi>({
+    commit: vi.fn(),
+    details: vi.fn(),
+  });
+  expect(tool.outputLimits?.maxBytes).toBe(192 * 1024);
+  await expect(
+    tool.execute({ ...selection, runId: "foreign" }, api, BACKGROUND_CONTEXT),
+  ).rejects.toThrow(/runId/);
+  await tool.execute(selection, api, BACKGROUND_CONTEXT);
+  expect(calls).toMatchObject([
+    {
+      name: "run_read",
+      args: {
+        action: "repair_context",
+        input: selection,
+        _runExecution: {
+          generation: "synthetic-generation",
+          runId: "synthetic-run",
+        },
+      },
+    },
+  ]);
+});
+
+it("rechecks a later saved listing before offering a member handoff", async () => {
+  const sourcePage = {
+    evidenceCursor: { revision: "a".repeat(64), offset: 13 },
+  };
+  const openUrl = "https://shop.example/item/abc";
+  const tool = browserRepairExtension({
+    services: () => {
+      throw Error("No browser needed");
+    },
+    generationFor: async () => "synthetic-generation",
+    loadContext: async (_api, _context, page) => ({
+      targetKind: "product",
+      mode: "investigate",
+      purchase: null,
+      vendorAccount: null,
+      product: {
+        shortcode: "PRD-1234",
+        name: "Kettle",
+        notes: null,
+        brand: null,
+        hasImage: false,
+        listingUrls: page?.evidenceCursor?.offset === 13 ? [openUrl] : [],
+        externalIds: [],
+      },
+      allowedOrigins: [],
+      initialUrl: null,
+      hasConnectedBrowser: false,
+    }),
+  }).tools?.find((t) => t.name === "ask_member");
+  if (!tool) throw Error("Missing member tool");
+  const memo = vi.fn().mockRejectedValue(new Error("Reached verified handoff"));
+  const api = fromPartial<ToolExecutionApi>({ snapshot: vi.fn(), memo });
+  const args = { kind: "sign_in", prompt: "Sign in", openUrl };
+  await tool.execute(args, api, BACKGROUND_CONTEXT);
+  await tool.execute(
+    { ...args, sourcePage, openUrl: openUrl + "/other" },
+    api,
+    BACKGROUND_CONTEXT,
+  );
+  expect(memo).not.toHaveBeenCalled();
+  await expect(
+    tool.execute({ ...args, sourcePage }, api, BACKGROUND_CONTEXT),
+  ).rejects.toThrow("Reached verified handoff");
+});
+
+it("replays a cached browser read from its authorized receipt without a second visit", async () => {
+  const url = "https://shop.example/lamp";
+  const observation = {
+    url,
+    finalUrl: url,
+    origin: new URL(url).origin,
+    title: "Lamp",
+    kind: "product",
+    headings: [],
+    text: "Lamp",
+    images: [],
+    links: [],
+    tables: [],
+    identifiers: {},
+    challenge: { detected: false },
+    truncated: true,
+    observedAt: new Date().toISOString(),
+  };
+  const commandId = crypto.randomUUID();
+  const enqueueBrowserCommand = vi
+    .fn()
+    .mockResolvedValue({ status: "already_completed", commandId, observation });
+  const readBrowserCommand = vi
+    .fn()
+    .mockResolvedValue({ status: "completed", commandId, observation });
+  const tool = browserRepairExtension({
+    services: () => fromPartial({ enqueueBrowserCommand, readBrowserCommand }),
+    generationFor: async () => "synthetic-generation",
+    loadContext: vi.fn(),
+  }).tools?.find((t) => t.name === "browser_read");
+  if (!tool) throw Error("Missing browser tool");
+  const doc = { pageOrder: [], pages: {}, observationsUsed: 0 };
+  const values = new Map<string, unknown>();
+  const api = fromPartial<ToolExecutionApi>({
+    memo: vi.fn(async (name: string, ...args: unknown[]) => {
+      if (args.length === 2 && !values.has(name)) values.set(name, args[0]);
+      return values.get(name);
+    }),
+    commit: vi.fn(async (write: (tx: unknown) => Promise<unknown>) =>
+      write({ doc: async () => doc }),
+    ),
+    taskId: "read-lamp",
+  });
+  const execute = () =>
+    tool.execute({ url, reason: "Inspect lamp" }, api, BACKGROUND_CONTEXT);
+  const first = await execute();
+  expect(await execute()).toEqual(first);
+  expect(doc).toMatchObject({ pageOrder: ["p1"], observationsUsed: 1 });
+  expect(readBrowserCommand).toHaveBeenCalledWith({ commandId });
+  readBrowserCommand.mockResolvedValueOnce({
+    status: "cancelled",
+    observation: null,
+  });
+  expect(await execute()).toMatchObject({ isError: true });
+  expect(enqueueBrowserCommand).toHaveBeenCalledTimes(1);
 });

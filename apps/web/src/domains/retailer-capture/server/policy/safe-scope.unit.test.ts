@@ -2,9 +2,8 @@ import {
   browserClipInput,
   DEFAULT_BROWSER_COMPANION_SETTINGS,
 } from "@cubby/schemas/browser-companion";
+import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { describe, expect, it } from "vite-plus/test";
-
-import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
 
 import { isAllowedBrowserHost, resolveBrowserSettings } from "./browser-policy";
 
@@ -12,6 +11,18 @@ import { isAllowedBrowserHost, resolveBrowserSettings } from "./browser-policy";
 describe("safe page URL verifier", () => {
   it.each([
     "https://shop.example.test/orders/%2Fcancel",
+    "https://shop.example.test/orders/%2562uy",
+    "https://shop.example.test/cart",
+    "https://shop.example.test/orders/magic",
+    "https://shop.example.test/orders/returns",
+    "https://shop.example.test/orders/verify-token",
+    "https://shop.example.test/pay",
+    "https://shop.example.test/orders/place_order",
+    "https://shop.example.test/profile/edit-address",
+    "https://shop.example.test/orders/send_message",
+    "https://shop.example.test/orders/return",
+    "https://shop.example.test/orders/%5Ccancel",
+    "https://shop.example.test/orders/view?id=edit",
     "https://shop.example.test/orders/1%2Fcancel",
     "https://shop.example.test/orders/%63ancel",
     "https://shop.example.test/orders/%2563ancel",
@@ -25,6 +36,14 @@ describe("safe page URL verifier", () => {
     "https://shop.example.test/orders/view?%69d=1&token=x",
     "https://shop.example.test/orders/view?id=%2Fcancel%2F1",
     "https://shop.example.test/orders/view?id=https%3A%2F%2Fother.test",
+    "https://shop.example.test/history?page=2&Page=4",
+    "https://shop.example.test/history?page=next",
+    "https://shop.example.test/history?page=0",
+    "https://shop.example.test/history?page=2%26action%3Dcancel",
+    "https://shop.example.test/history?id=1&id=2",
+    "https://shop.example.test/history/approve",
+    "https://shop.example.test/history/%2563onfirm",
+    "https://shop.example.test/history?id=submit",
     "https://shop.example.test/signin",
     "https://shop.example.test/auth/callback?id=1",
   ])("refuses %s", (url) => {
@@ -36,6 +55,9 @@ describe("safe page URL verifier", () => {
     "https://shop.example.test/orders/view?id=5550001",
     "https://shop.example.test/products/blue%20widget?variant=9",
     "https://shop.example.test/authors/synthetic",
+    "https://shop.example.test/history/payments",
+    "https://shop.example.test/orders/edition",
+    "https://shop.example.test/history?page=22",
   ])("keeps %s", (url) => {
     expect(verifiedPageUrl(url)).toBe(url);
   });

@@ -1,4 +1,5 @@
 import { booleanOptions, presenceOptions } from "./filter-helpers";
+import { attachedImageInputs } from "./image-description-inputs";
 import { fkEdge } from "./edges";
 import {
   defaultVal,
@@ -438,6 +439,39 @@ const { definition, readSchemas } = defineEntityModel({
         {
           relationPath: ["vendor"],
           sourceClass: "brand-mark",
+        },
+      ],
+    },
+    dataQuality: {
+      inputs: [
+        { table: "Vendor", match: { id: "vendorId" }, columns: ["deletedAt"] },
+        {
+          table: "LedgerParty",
+          match: { id: "ledgerPartyId" },
+          columns: ["kind", "deletedAt"],
+        },
+        ...attachedImageInputs([
+          { table: "Vendor", from: "id", to: "id" },
+          { table: "VendorAccount", from: "vendorId", to: "id" },
+        ]),
+      ],
+      checks: [
+        {
+          id: "vendor_account_vendor",
+          facet: "linkage",
+          label: "Active vendor",
+          placement: { field: "vendorId" },
+          satisfiedLabel: "Active vendor linked",
+          message: "The account's vendor is no longer active.",
+        },
+        {
+          id: "vendor_account_member",
+          facet: "linkage",
+          label: "Household member",
+          placement: { field: "ledgerPartyId" },
+          satisfiedLabel: "Household member linked",
+          message:
+            "The account no longer belongs to an active household member.",
         },
       ],
     },

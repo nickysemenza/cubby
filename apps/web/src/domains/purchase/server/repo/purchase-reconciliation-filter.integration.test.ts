@@ -204,7 +204,7 @@ describe("financial Work sources", () => {
       memberOnly: false,
     });
 
-  it("excludes unactionable purchase research", async () => {
+  it("shows planned purchase gaps as waiting and keeps repairs unavailable", async () => {
     const vendor = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic Work facts vendor",
     });
@@ -231,7 +231,7 @@ describe("financial Work sources", () => {
       .update(expense)
       .set({ deletedAt: new Date() })
       .where(eq(expense.id, deleted.id));
-    await createPurchaseEventRecord(ctx.db, "purchase", {
+    const empty = await createPurchaseEventRecord(ctx.db, "purchase", {
       vendorId: vendor.id,
       date: "2026-09-01",
     });
@@ -242,17 +242,41 @@ describe("financial Work sources", () => {
     await publishAllQualityFixtures(ctx.db);
     await drainStoredDerived(ctx.db);
     const research = await read("purchase_vendor_account");
-    expect(research.items).toEqual([]);
-    expect(research.meta.totalCount).toBe(0);
+    expect(new Set(research.items.map((row) => row.id))).toEqual(
+      new Set([order.shortcode, empty.shortcode, planned.shortcode]),
+    );
+    expect(research.meta.totalCount).toBe(3);
     expect(
-      (
-        await readRecordWorkQueue(ctx.db, {
-          id: planned.shortcode,
-          memberPartyId: null,
-          memberOnly: false,
-        })
-      ).items,
-    ).toEqual([]);
+      new Set(
+        research.items
+          .filter((row) => row.executor === "agent")
+          .map((row) => row.id),
+      ),
+    ).toEqual(new Set([order.shortcode, empty.shortcode]));
+    expect(
+      research.items.find((row) => row.id === planned.shortcode),
+    ).toMatchObject({
+      executor: "external",
+      reason: expect.stringContaining("planned"),
+    });
+    for (const item of research.items) {
+      expect(item.actions).toEqual([]);
+      expect(item.reasonKeys).toContain("purchase_vendor_account");
+    }
+    expect(
+      research.items.find((row) => row.id === order.shortcode)?.amount,
+    ).toBe(23);
+    const record = await readRecordWorkQueue(ctx.db, {
+      id: planned.shortcode,
+      memberPartyId: null,
+      memberOnly: false,
+    });
+    expect(record.items.length).toBeGreaterThan(0);
+    for (const item of record.items) {
+      expect(item.executor).toBe("external");
+      expect(item.actions).toEqual([]);
+      expect(item.reason).toContain("planned");
+    }
   });
 
   it("routes transfer grace to external and declares the guided pairing action", async () => {

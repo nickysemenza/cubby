@@ -1,7 +1,11 @@
 import { sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
-import { previousKey, readColumns } from "~/server/db/derived-capture";
+import {
+  membershipKey,
+  previousKey,
+  readColumns,
+} from "~/server/db/derived-capture";
 import type {
   EntityStoredDerivedDeclaration,
   StoredInput,
@@ -131,7 +135,7 @@ function seedValues(
 ) {
   const filters = and(equalities("source", input.where));
   const source = column("source", sourceColumn);
-  const written = sql`source.id = ANY(${columnArrayParam(ids)})`;
+  const written = sql`${column("source", membershipKey(input.table) ?? "id")} = ANY(${columnArrayParam(ids)})`;
   const { json } = input;
   if (!json)
     return distinctValues(
@@ -282,7 +286,9 @@ export async function resolveInputTargets(
   if (!match) throw new BroadDerivedWrite(declaration.target);
   const [sourceColumn, targetColumn] = match;
   const direct =
-    sourceColumn === "id" && !input.where && !input.json
+    sourceColumn === (membershipKey(input.table) ?? "id") &&
+    !input.where &&
+    !input.json
       ? [...write.ids]
       : null;
   const seeds = [

@@ -12,10 +12,17 @@ import { readMemberWorkCauses } from "~/domains/work/server/service/work-queue-r
 import { readWorkStatus } from "~/domains/work/server/service/work-status";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { isDirectMember } from "~/server/http/member-actor";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 export const workQueueHandlers = implementOperationDomain(workQueueContract, {
   causes: async (context, input) => {
+    const actor = context.actorContext;
+    if (!isDirectMember(actor))
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "Open checks require the household member's own session.",
+      );
     const member = await context.currentParty();
     if (!member)
       throw createAppError(

@@ -40,6 +40,15 @@ describe("agent tool catalog", () => {
     const tools = purchaseAgentToolCatalog("purchase_repair");
     expect(tools.map(({ name }) => name)).toEqual(["run_read"]);
     expect(tools[0]?.description).toContain("- repair_context:");
+    for (const catalog of [tools, compiled.tools]) {
+      const description = catalog.find(
+        (tool) => tool.name === "run_read",
+      )?.description;
+      expect(description).toContain(
+        "linkedTransactions covers only accounts owned by this member",
+      );
+    }
+    expect(tools[0]?.description).not.toContain("purchaseShortcode");
     expect(tools[0]?.description).not.toContain("- work_snapshot:");
     expect(
       scriptActionDisposition(

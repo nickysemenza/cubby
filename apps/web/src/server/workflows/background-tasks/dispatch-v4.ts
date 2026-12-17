@@ -170,6 +170,10 @@ const latestSweepMarker = lazyJob(
   () => import("~/server/generic/derived/repo/write-capture"),
   "latestSweepMarker",
 );
+const catchUpQualityPage = lazyJob(
+  () => import("~/server/generic/derived/service/catch-up"),
+  "catchUpQualityPage",
+);
 const catchUpDerivedPage = lazyJob(
   () => import("~/server/generic/derived/service/catch-up"),
   "catchUpDerivedPage",
@@ -236,6 +240,7 @@ const RECIPE_TOTAL_TABLES = new Set([
 ]);
 
 type SingletonSweepPool =
+  | "derived_quality"
   | "derived_snapshot"
   | "derived_catch_up"
   | "embedding_sync"
@@ -249,6 +254,7 @@ type ActiveSweepPool =
 
 /** `PassTimings` names, matching the retired kernel Pass names. */
 const SWEEP_PASS_NAMES: Record<SingletonSweepPool, string> = {
+  derived_quality: "derived.quality",
   derived_snapshot: "derived.snapshot",
   derived_catch_up: "derived.catch-up",
   embedding_sync: "embedding.sync",
@@ -332,7 +338,17 @@ async function runSingletonSweepPage(
   const stub = getCronGateStub();
   if (cursor === null && !options.allowWhenActive && stub) {
     const active = await stub.activeSlotCount(pool).catch(() => 0);
-    if (active > 0) return;
+    if (active > 0) {
+      // An older sweep may already have passed a kind whose rules changed.
+      if (pool === "derived_quality") {
+        const sent = await enqueueBackgroundJob(options.next(null), {
+          delaySeconds: 60,
+        });
+        if (!sent)
+          throw new Error("Could not defer the overlapping quality refresh.");
+      }
+      return;
+    }
   }
   await acquireCronGateSlot(
     stub,
@@ -494,24 +510,30 @@ async function runScheduledJob(
         break;
       }
       case "daily-maintenance": {
+        // Let both launches finish even when one rejects.
         const householdDate = householdLocalDate(new Date());
-        await Sentry.withMonitor(
-          "daily-maintenance",
-          () => launchMaintenanceRun(db, systemActor(), { householdDate }),
-          {
-            schedule: { type: "interval", value: 1, unit: "day" },
-            checkinMargin: 25 * 60,
-            maxRuntime: 30,
-            failureIssueThreshold: 1,
-            recoveryThreshold: 1,
-          },
-        );
+        const [maintenance, quality] = await Promise.allSettled([
+          Sentry.withMonitor(
+            "daily-maintenance",
+            () => launchMaintenanceRun(db, systemActor(), { householdDate }),
+            {
+              schedule: { type: "interval", value: 1, unit: "day" },
+              checkinMargin: 25 * 60,
+              maxRuntime: 30,
+              failureIssueThreshold: 1,
+              recoveryThreshold: 1,
+            },
+          ),
+          enqueueBackgroundJob({ version: 4, kind: "derived_quality" }),
+        ]);
+        if (maintenance.status === "rejected") throw maintenance.reason;
         // Daily lightweight backstop for stale Recipe.totals, MealRecipe.decisionTotals,
-        // unindexed SearchDocuments, and lost commit-time derived wakes; the full-DB
+        // unindexed SearchDocuments and lost derived wakes; the full-DB
         // `derived-rebuild` snapshot sweep runs weekly.
         await enqueueBackgroundJob({
           version: 4,
           kind: "derived_catch_up",
+          cursor: { phase: "recipe_totals" },
         });
         await enqueueBackgroundJob({ version: 4, kind: "derived_drain" });
         const { USDAClient } = await import("~/server/clients/usda");
@@ -521,6 +543,7 @@ async function runScheduledJob(
           db,
           new USDAClient(requestUsdaRelease()),
         );
+        if (quality.status === "rejected") throw quality.reason;
         break;
       }
       case "retention": {
@@ -675,6 +698,16 @@ export async function executeBackgroundJobV4(
   return withWorkContext(() => runBackgroundJobV4(db, message));
 }
 
+async function runQualitySweep(db: Database, cursor: PageJson | null) {
+  return runSingletonSweepPage(
+    db,
+    "derived_quality",
+    cursor,
+    () => catchUpQualityPage(db, cursor),
+    singletonSweep("derived_quality"),
+  );
+}
+
 async function runBackgroundJobV4(
   db: Database,
   message: BackgroundJobMessage,
@@ -704,6 +737,8 @@ async function runBackgroundJobV4(
         recordId: message.recordId,
       });
       return;
+    case "derived_quality":
+      return runQualitySweep(db, message.cursor ?? null);
     case "derived_snapshot":
       await runSingletonSweepPage(
         db,
@@ -825,6 +860,10 @@ async function runBackgroundJobV4(
       return;
     }
     case "derived_catch_up": {
+      // Continuations queued by a pre-split Worker retain their exact position.
+      if (cursorProgress(message.cursor ?? null).phase === "quality") {
+        return runQualitySweep(db, message.cursor ?? null);
+      }
       const initialCursor =
         message.cursor ??
         (message.entity && message.recordId

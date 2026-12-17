@@ -6,6 +6,7 @@ import { z } from "zod";
 import { householdLocalDate } from "~/lib/household-date";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
+import { shopLineVariant } from "../../variant";
 import type { ShopRecord } from "./read";
 
 const text = z.string().trim().min(1);
@@ -125,23 +126,18 @@ const lineItemFields = z.object({
 
 type LineItemFields = z.infer<typeof lineItemFields>;
 
-const VARIANT_GID = "gid://shopify/ProductVariant/";
-
-const lineVariantId = (fields: LineItemFields): string | null => {
-  const id = fields.item?.id ?? fields.variant_id ?? fields.id ?? null;
-  return id?.startsWith(VARIANT_GID) ? id : null;
-};
-
 const lineTitle = (fields: LineItemFields): string | null =>
   fields.item?.title ?? fields.title ?? fields.name ?? null;
 
 /** The order's own line items by their line id, which a parcel line names. */
-function orderLinesById(raw: ShopRecord): Map<string, LineItemFields> {
+function orderLinesById(raw: ShopRecord): Map<string, LineItemFields | null> {
   const lines = z.array(z.unknown()).safeParse(raw.line_items).data ?? [];
-  const byId = new Map<string, LineItemFields>();
+  const byId = new Map<string, LineItemFields | null>();
+  const identity = lineItemFields.pick({ id: true });
   for (const line of lines) {
     const fields = lineItemFields.safeParse(line).data;
-    if (fields?.id) byId.set(fields.id, fields);
+    const id = fields?.id ?? identity.safeParse(line).data?.id;
+    if (id) byId.set(id, byId.has(id) ? null : (fields ?? null));
   }
   return byId;
 }
@@ -156,6 +152,8 @@ export function shopShipmentLineItems(raw: ShopRecord) {
     .object({ events: z.array(z.unknown()).nullish() })
     .safeParse(raw.fulfillment).data;
   const orderLines = orderLinesById(raw);
+  const seen = new Map<string, string>();
+  const conflicts = new Set<string>();
   const byTracking = new Map<
     string,
     {
@@ -173,20 +171,38 @@ export function shopShipmentLineItems(raw: ShopRecord) {
     const items = byTracking.get(trackingNumber) ?? [];
     for (const line of event.line_items) {
       const fields = lineItemFields.safeParse(line).data;
-      if (!fields) continue;
+      if (!fields) {
+        conflicts.add(trackingNumber);
+        continue;
+      }
       const order = fields.id ? orderLines.get(fields.id) : undefined;
-      items.push({
-        variantId:
-          lineVariantId(fields) ?? (order ? lineVariantId(order) : null),
+      const variantId = order === null ? false : shopLineVariant(fields, order);
+      if (variantId === false) {
+        conflicts.add(trackingNumber);
+        continue;
+      }
+      const item = {
+        variantId,
         title: lineTitle(fields) ?? (order ? lineTitle(order) : null),
         quantity:
           typeof fields.quantity === "number"
             ? fields.quantity
             : (fields.quantity?.total ?? null),
-      });
+      };
+      // Status updates may repeat an order line. A changed identity or
+      // quantity on the same line leaves the whole parcel unresolved.
+      if (fields.id) {
+        const key = JSON.stringify([trackingNumber, fields.id]);
+        const value = JSON.stringify(item);
+        if (seen.get(key) === value) continue;
+        if (seen.has(key)) conflicts.add(trackingNumber);
+        seen.set(key, value);
+      }
+      items.push(item);
     }
     byTracking.set(trackingNumber, items);
   }
+  for (const key of conflicts) byTracking.delete(key);
   return byTracking;
 }
 

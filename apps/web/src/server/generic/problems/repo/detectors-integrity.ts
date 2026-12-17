@@ -1204,7 +1204,7 @@ type DuplicateTrackingRow = {
 type UnlinkedShopOrderRow = {
   shopOrderCode: string;
   purchaseCode: string;
-  shipmentCode: string | null;
+  shipmentCodes: string[];
 };
 
 /**
@@ -1216,15 +1216,25 @@ type UnlinkedShopOrderRow = {
  */
 export async function findShipmentFulfillmentAnomalies(
   db: Database,
-): Promise<ProblemItem<"shipmentFulfillmentAnomalies">[]> {
+  limit: number,
+) {
   const { emailLinkDecisionsForPurchasesSql } =
     await loadIntegrityProblemHooks();
   const database = getDb(db);
   const event = shipmentEventKind.enum;
   const deliveredMailEvent = "delivered";
+  // Count the full relation before limiting the page prefix. Counts
+  // need neither the row payload nor an arbitrary diagnostic sample cap.
+  const page = (query: SQL, order: SQL) =>
+    limit === 0
+      ? sql`SELECT count(*)::int AS total FROM (${query}) findings`
+      : sql`SELECT findings.*, (count(*) OVER ())::int AS total
+        FROM (${query}) findings ORDER BY ${order} LIMIT ${limit}`;
   const [deliveredOpen, phantomUntracked, duplicateTracking, unlinkedShop] =
     await Promise.all([
-      database.execute<DeliveredEmailOpenShipmentRow>(sql`
+      database.execute<DeliveredEmailOpenShipmentRow & { total: number }>(
+        page(
+          sql`
         WITH open_shipments AS MATERIALIZED (
           SELECT s.id, s.shortcode, s."purchaseId"
           FROM "Shipment" s
@@ -1260,10 +1270,13 @@ export async function findShipmentFulfillmentAnomalies(
         JOIN "Purchase" p ON p.id = os."purchaseId" AND ${notDeleted("p")}
         JOIN delivered_mail dm ON dm."purchaseId" = p.id
         GROUP BY p.shortcode, dm."emailCode"
-        ORDER BY p.shortcode
-        LIMIT ${ROW_CAP}
-      `),
-      database.execute<PhantomUntrackedShipmentRow>(sql`
+      `,
+          sql`"purchaseCode"`,
+        ),
+      ),
+      database.execute<PhantomUntrackedShipmentRow & { total: number }>(
+        page(
+          sql`
         SELECT
           p.shortcode AS "purchaseCode",
           array_agg(s.shortcode ORDER BY s.shortcode) FILTER (WHERE s."trackingNumber" IS NULL) AS "untrackedCodes",
@@ -1274,10 +1287,13 @@ export async function findShipmentFulfillmentAnomalies(
         GROUP BY p.shortcode
         HAVING count(*) FILTER (WHERE s."trackingNumber" IS NULL) > 0
           AND count(*) FILTER (WHERE s."trackingNumber" IS NOT NULL) > 0
-        ORDER BY p.shortcode
-        LIMIT ${ROW_CAP}
-      `),
-      database.execute<DuplicateTrackingRow>(sql`
+      `,
+          sql`"purchaseCode"`,
+        ),
+      ),
+      database.execute<DuplicateTrackingRow & { total: number }>(
+        page(
+          sql`
         SELECT
           shipment_tracking_key(s."trackingNumber") AS "trackingKey",
           min(s."trackingNumber") AS "trackingNumber",
@@ -1288,10 +1304,13 @@ export async function findShipmentFulfillmentAnomalies(
           AND btrim(s."trackingNumber") <> ''
         GROUP BY shipment_tracking_key(s."trackingNumber"), coalesce(s."carrierId"::text, '')
         HAVING count(*) > 1
-        ORDER BY "trackingKey"
-        LIMIT ${ROW_CAP}
-      `),
-      database.execute<UnlinkedShopOrderRow>(sql`
+      `,
+          sql`"trackingKey", "shipmentCodes"`,
+        ),
+      ),
+      database.execute<UnlinkedShopOrderRow & { total: number }>(
+        page(
+          sql`
         WITH capture_observations AS (
           SELECT ssc."shopOrderId", o."shipmentId"
           FROM "ShipmentSourceCapture" ssc
@@ -1304,10 +1323,10 @@ export async function findShipmentFulfillmentAnomalies(
           JOIN "ShipmentObservation" o ON o."sourceCaptureId" = ssc.id AND o."supersededById" IS NULL
           WHERE ssc."shopOrderId" IS NOT NULL
         )
-        SELECT DISTINCT ON (so.shortcode)
+        SELECT
           so.shortcode AS "shopOrderCode",
           p.shortcode AS "purchaseCode",
-          s.shortcode AS "shipmentCode"
+          array_agg(DISTINCT s.shortcode ORDER BY s.shortcode) AS "shipmentCodes"
         FROM "ShopOrder" so
         JOIN capture_observations co ON co."shopOrderId" = so.id
         JOIN "Shipment" s ON s.id = co."shipmentId" AND ${notDeleted("s")}
@@ -1315,11 +1334,20 @@ export async function findShipmentFulfillmentAnomalies(
         WHERE ${notDeleted("so")}
           AND so."linkedPurchaseId" IS NULL
           AND so.source <> ${shopOrderSource.enum.shipment}
-        ORDER BY so.shortcode, p.shortcode
-        LIMIT ${ROW_CAP}
-      `),
+        GROUP BY so.shortcode, p.shortcode
+      `,
+          sql`"shopOrderCode", "purchaseCode"`,
+        ),
+      ),
     ]);
 
+  const count = [
+    deliveredOpen,
+    phantomUntracked,
+    duplicateTracking,
+    unlinkedShop,
+  ].reduce((n, r) => n + (r.rows[0]?.total ?? 0), 0);
+  if (limit === 0) return { items: [], count };
   const findings: ProblemItem<"shipmentFulfillmentAnomalies">[] = [];
   for (const row of deliveredOpen.rows) {
     const purchaseId = parseShortcodeFor("purchase", row.purchaseCode);
@@ -1375,9 +1403,9 @@ export async function findShipmentFulfillmentAnomalies(
   for (const row of unlinkedShop.rows) {
     const shopOrderId = parseShortcodeFor("shopOrder", row.shopOrderCode);
     const purchaseId = parseShortcodeFor("purchase", row.purchaseCode);
-    const shipmentIds = row.shipmentCode
-      ? [parseShortcodeFor("shipment", row.shipmentCode)]
-      : [];
+    const shipmentIds = row.shipmentCodes.map((code) =>
+      parseShortcodeFor("shipment", code),
+    );
     findings.push(
       problemDetectors.shipmentFulfillmentAnomalies.item.parse({
         kind: "unlinked_shop_order_match",
@@ -1390,5 +1418,8 @@ export async function findShipmentFulfillmentAnomalies(
       }),
     );
   }
-  return findings;
+  return {
+    items: findings.slice(0, limit),
+    count,
+  };
 }

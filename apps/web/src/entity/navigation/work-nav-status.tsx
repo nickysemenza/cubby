@@ -35,7 +35,7 @@ function useWorkNavStatus() {
   // The count is the last good publication; Home and Work say how old.
   if (!hydrated)
     return {
-      needsYou: undefined,
+      alerts: undefined,
       stuck: false,
       stuckCount: undefined,
       behind: false,
@@ -49,14 +49,14 @@ function useWorkNavStatus() {
         !status.data.sources.providersAvailable),
     );
   return {
-    needsYou: status.data?.needsYouCount,
+    alerts: status.data?.alertCount,
     stuck: Boolean(status.data?.stuckCount),
     stuckCount: status.data?.stuckCount,
     stuckUnavailable,
     behind:
       status.isError ||
       (status.data !== undefined &&
-        (statusBehind || status.data.needsYouCount === null)),
+        (statusBehind || status.data.alertCount === null)),
   };
 }
 
@@ -195,14 +195,14 @@ export function ShellWorkStatus({ variant }: { variant: "line" | "rail" }) {
 }
 
 /**
- * The Work row's trailing signal: the Needs-you count as a citron badge with
+ * The Work row's trailing signal: the Priority count as a citron badge with
  * its own ink. A count that may be out of date dims quietly instead of
  * growing a warning glyph; the row's tooltip says why.
  */
 export function WorkBadgeLink(link: BadgeLinkProps) {
-  const { needsYou, behind } = useWorkNavStatus();
+  const { alerts, behind } = useWorkNavStatus();
   const badge =
-    needsYou != null && needsYou > 0 ? (
+    alerts != null && alerts > 0 ? (
       <span
         className={cn(
           link.railLabel
@@ -211,7 +211,7 @@ export function WorkBadgeLink(link: BadgeLinkProps) {
           behind && "opacity-60",
         )}
       >
-        {/* Attention is citron: the live Needs-you count, never a domain hue. */}
+        {/* Attention is citron: the live Priority count, never a domain hue. */}
         <Badge
           variant="signal"
           size={link.railLabel ? "xs" : "sm"}
@@ -222,8 +222,8 @@ export function WorkBadgeLink(link: BadgeLinkProps) {
           )}
         >
           <BadgeCount
-            count={needsYou}
-            noun={needsYou === 1 ? "open question" : "open questions"}
+            count={alerts}
+            noun={alerts === 1 ? "priority alert" : "priority alerts"}
           />
         </Badge>
       </span>
@@ -248,10 +248,10 @@ export function SystemBadgeLink(link: BadgeLinkProps) {
   return <BadgeLink {...link} badge={badge} />;
 }
 
-/** The Needs-you tab's count from the single cached `workQueue.status` read. */
+/** The Work tab's Priority count from the single cached `workQueue.status` read. */
 export function WorkTabStatus() {
-  const { needsYou } = useWorkNavStatus();
-  if (!needsYou) return null;
+  const { alerts } = useWorkNavStatus();
+  if (!alerts) return null;
   return (
     <Badge
       variant="signal"
@@ -259,10 +259,10 @@ export function WorkTabStatus() {
       radius="full"
       className="font-mono tabular-nums"
     >
-      <span aria-hidden="true">{formatCount(needsYou)}</span>
+      <span aria-hidden="true">{formatCount(alerts)}</span>
       <span className="sr-only">
-        , {formatCount(needsYou)}{" "}
-        {needsYou === 1 ? "open question" : "open questions"}
+        , {formatCount(alerts)}{" "}
+        {alerts === 1 ? "priority alert" : "priority alerts"}
       </span>
     </Badge>
   );

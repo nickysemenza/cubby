@@ -4,9 +4,20 @@ import { shortcodeSchema } from "../identifier-fields";
 import { defineEntity, defineEntityModel } from "./definition";
 import { readField, recordBaseFields } from "./field-policy";
 import { presenceOptions } from "./filter-helpers";
+import { attachedImageInputs } from "./image-description-inputs";
 import { fkEdge } from "./edges";
 
 import { shopOrderSource as sources } from "../shop-fields";
+const byPurchase = {
+  table: "ShopOrder",
+  from: "linkedPurchaseId",
+  to: "id",
+} as const;
+const byProduct = {
+  table: "Expense",
+  from: "productId",
+  to: "purchaseId",
+} as const;
 const nullableText = <const K extends string>(
   key: K,
   display?: Record<string, unknown>,
@@ -404,6 +415,72 @@ const { definition, readSchemas } = defineEntityModel({
           sourceClass: "catalog-reference",
         },
         { relationPath: ["vendor"], sourceClass: "brand-mark" },
+      ],
+    },
+    dataQuality: {
+      inputs: [
+        {
+          table: "LedgerParty",
+          match: { id: "ledgerPartyId" },
+          columns: ["kind", "deletedAt"],
+        },
+        {
+          table: "Purchase",
+          match: { id: "linkedPurchaseId" },
+          columns: ["deletedAt"],
+        },
+        { table: "Vendor", match: { id: "vendorId" }, columns: ["deletedAt"] },
+        {
+          table: "Expense",
+          match: { purchaseId: "linkedPurchaseId" },
+          columns: ["purchaseId", "productId", "deletedAt"],
+        },
+        {
+          table: "Product",
+          match: { id: "id" },
+          columns: ["deletedAt"],
+          path: [byProduct, byPurchase],
+        },
+        ...attachedImageInputs([
+          { table: "Purchase", from: "id", to: "id" },
+          byPurchase,
+        ]),
+        ...attachedImageInputs([
+          { table: "Product", from: "id", to: "id" },
+          byProduct,
+          byPurchase,
+        ]),
+        ...attachedImageInputs([
+          { table: "Vendor", from: "id", to: "id" },
+          { table: "ShopOrder", from: "vendorId", to: "id" },
+        ]),
+      ],
+      checks: [
+        {
+          id: "shop_order_member",
+          facet: "linkage",
+          label: "Connected member",
+          placement: { field: "ledgerPartyId" },
+          satisfiedLabel: "Household member linked",
+          message:
+            "The Shop source no longer belongs to an active household member.",
+        },
+        {
+          id: "shop_order_purchase",
+          facet: "linkage",
+          label: "Linked purchase",
+          placement: { field: "linkedPurchaseId" },
+          satisfiedLabel: "Active purchase linked",
+          message: "The Shop order needs a link to an active purchase.",
+        },
+        {
+          id: "shop_order_vendor",
+          facet: "linkage",
+          label: "Seller",
+          placement: { field: "vendorId" },
+          satisfiedLabel: "Active vendor linked",
+          message: "The Shop order needs a link to an active vendor.",
+        },
       ],
     },
     delete: null,

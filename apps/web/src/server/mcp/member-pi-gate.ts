@@ -20,6 +20,7 @@ import {
 export interface MemberPiBinding {
   readonly run: string;
   readonly leased: ReadonlySet<string>;
+  stillLeased(id: string): Promise<boolean>;
   /** Re-read on every call: an extraction earlier in the turn taints it. */
   tainted(): Promise<boolean>;
   /** Stage the exact call on an approval card; nothing runs. */
@@ -90,6 +91,13 @@ export async function gateMemberPiCall(
     args: Readonly<Record<string, unknown>>;
   },
 ): Promise<MemberPiGateOutcome> {
+  const id = call.args.id;
+  if (
+    typeof id === "string" &&
+    binding.leased.has(id) &&
+    !(await binding.stillLeased(id))
+  )
+    throw refused("This record is no longer open in the session.");
   const facts: MemberPiCallFacts = call;
   const decision = classifyMemberPiCall(facts, {
     leased: binding.leased,

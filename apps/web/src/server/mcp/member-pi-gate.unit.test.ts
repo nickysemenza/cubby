@@ -95,6 +95,7 @@ function fakeBinding(overrides: Partial<MemberPiBinding> = {}) {
   const binding: MemberPiBinding = {
     run: "RUN-2ABC",
     leased: new Set(["TSK-2ABC"]),
+    stillLeased: async () => true,
     tainted: vi.fn(async () => false),
     stage: vi.fn(async ({ name }) => {
       events.push(`stage:${name}`);
@@ -151,7 +152,7 @@ describe("member Pi gate in the MCP adapter", () => {
 
   it("refuses untrusted reads and never-listed actions before any handler", async () => {
     const execute = vi.fn<McpEntityExecutor>();
-    const { binding } = fakeBinding();
+    const { binding } = fakeBinding({ leased: new Set(["EML-4GHJ"]) });
     const read = await call(
       server(execute),
       piPrincipal(binding),

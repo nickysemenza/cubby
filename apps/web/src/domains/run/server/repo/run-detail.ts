@@ -265,7 +265,10 @@ export async function loadRunDetail(
     database
       .select({
         id: runTable.id,
-        dispatchEventId: runTable.dispatchEventId,
+        // Older Capture clients have live lease credentials in this column.
+        dispatchEventId: sql<
+          string | null
+        >`CASE WHEN ${runTable.input}->>'kind'='browser_evidence' THEN NULL ELSE ${runTable.dispatchEventId} END`,
         retirementReason: runTable.retirementReason,
         purpose: runTable.purpose,
         progressHistory: runTable.progressHistory,

@@ -9,6 +9,7 @@ import {
 import { entityQualityCheckState, qualityCounts } from "./data-quality-shape";
 import {
   ledgerPartyShortcode,
+  recipeShortcode,
   runShortcode,
   vendorShortcode,
 } from "./identifier-fields";
@@ -224,6 +225,21 @@ export const qualityComparison = z.object({
   ),
   hasMore: z.boolean(),
 });
+export const recipeCoverageInput = z.strictObject({
+  after: recipeShortcode.optional(),
+});
+export const recipeCoveragePage = z.object({
+  counts: z.object({
+    totalLines: count,
+    linkedIngredient: count,
+    linkedProduct: count,
+    hasNutrition: count,
+    hasUnitConversion: count,
+    hasUsablePrice: count,
+  }),
+  nextAfter: recipeShortcode.nullable(),
+});
+export type RecipeCoveragePage = z.infer<typeof recipeCoveragePage>;
 export const qualityOverviewData = z.object({
   entityScorecard: z.array(
     z.object({
@@ -242,6 +258,7 @@ export const qualityOverviewData = z.object({
         needsYou: count,
         waitingEvidence: count,
         terminalExempt: count,
+        diagnosticGaps: count.optional(),
       }),
     }),
   ),
@@ -315,14 +332,6 @@ export const qualityOverviewData = z.object({
       shortcode: z.string(),
     }),
   ),
-  recipeWaterfall: z.object({
-    totalLines: count,
-    linkedIngredient: count,
-    linkedProduct: count,
-    hasNutrition: count,
-    hasUnitConversion: count,
-    hasUsablePrice: count,
-  }),
   leverageRanking: z.array(
     z.object({
       entityType: z.string(),

@@ -1,10 +1,16 @@
-import type { ProductId, VendorId } from "@cubby/schemas/identifiers";
-import { and, desc, eq, inArray, isNull, or } from "drizzle-orm";
+import type {
+  LedgerPartyId,
+  ProductId,
+  VendorId,
+} from "@cubby/schemas/identifiers";
+import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
+import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 
-import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
 import type { Database } from "~/server/db";
 import { browserProductEvidence } from "~/server/db/browser-companion-schema";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { entityExternalId } from "~/server/db/schema";
 import { product } from "~/server/generated/identity-storage-tables.gen";
 
 import type { CaptureMember } from "./grants";
@@ -128,4 +134,62 @@ export async function productsByEvidence(
     )
     .limit(3);
   return rows.map((row) => row.productId);
+}
+
+/** The same evidence drives the Run's origins, its MCP pages and each
+ * subsequent navigation check. Keep ties stable for continuation hashes. */
+export function repairProductSources(
+  db: Database,
+  memberId: LedgerPartyId,
+  productId: ProductId,
+  requestedUrl?: string,
+) {
+  const q = repositoryQueries(db);
+  const external = q
+    .select({
+      provider: entityExternalId.source,
+      externalId: entityExternalId.externalId,
+      url: entityExternalId.url,
+    })
+    .from(entityExternalId)
+    .where(
+      and(
+        eq(entityExternalId.entityId, productId),
+        eq(entityExternalId.entityKind, "product"),
+        notDeleted(entityExternalId),
+        requestedUrl
+          ? or(
+              eq(entityExternalId.url, requestedUrl),
+              sql`starts_with(${entityExternalId.url}, ${requestedUrl + "#"})`,
+              new URL(requestedUrl).pathname === "/" &&
+                requestedUrl.endsWith("/")
+                ? eq(entityExternalId.url, requestedUrl.slice(0, -1))
+                : undefined,
+            )
+          : undefined,
+      ),
+    )
+    .orderBy(asc(entityExternalId.id));
+  return Promise.all([
+    requestedUrl ? external.limit(1) : external,
+    q
+      .select({
+        url: browserProductEvidence.url,
+        vendorId: browserProductEvidence.vendorId,
+      })
+      .from(browserProductEvidence)
+      .where(
+        and(
+          eq(browserProductEvidence.ledgerPartyId, memberId),
+          eq(browserProductEvidence.productId, productId),
+          requestedUrl
+            ? eq(browserProductEvidence.url, requestedUrl)
+            : undefined,
+        ),
+      )
+      .orderBy(
+        desc(browserProductEvidence.observedAt),
+        asc(browserProductEvidence.id),
+      ),
+  ]);
 }

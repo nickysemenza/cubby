@@ -275,3 +275,10 @@ export const sourceObservationField = (
 
 /** Fact columns under the stored-table alias, without the global history fold. */
 export const sourceObservationFactsFrom = sql`${sourceObservationFacts} "SourceTransactionRecord"`;
+
+/** The occurrence alias o is shared by history selection and posted Work.
+ * A retained observation may belong to an already retired or replaced event. */
+export const unbookedStatementOwner = sql`o."acceptedTransactionId" IS NULL AND o.disposition = ${sourceTransactionRecordDisposition.enum.open}
+        AND o."reviewState" = ${sourceOccurrenceReviewState.enum.ready} AND o."withdrawnAt" IS NULL
+        AND o."supersededByEventId" IS NULL AND o."replacementObservationId" IS NULL`;
+export const statementRejected = sql`(SELECT d.kind FROM "Decision" d WHERE d.subject='bank:' || o.id AND d.channel=${"rejection"} ORDER BY d.at DESC,d.id DESC LIMIT 1)=${"reject"}`;

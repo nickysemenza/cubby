@@ -1,3 +1,4 @@
+import { scoredEntities } from "@cubby/schemas/data-quality";
 import {
   isEmbeddableEntity,
   searchableEntitySchema,
@@ -5,17 +6,24 @@ import {
 
 import type { Database } from "~/server/db/database";
 import { loadDerivedCatchUpDomainHooks } from "~/server/entity-kernel/plugins";
+import { QUALITY_BATCH_SIZE } from "~/server/generic/data-quality/repo/derived";
+import {
+  prepareQualityPublications,
+  publishQualitySnapshots,
+} from "~/server/generic/data-quality/repo/stored";
 import {
   isDerivedSink,
   type DerivedComputes,
 } from "~/server/generic/derived/repo/compute";
 import {
+  enumerateOutdatedQuality,
   enumerateStaleRecipeTotals,
   enumerateUnindexedSearchEntities,
   rebuildDeclarations,
 } from "~/server/generic/derived/repo/rebuild";
 import {
   catchUpCursor,
+  qualityCursor,
   type DerivedCatchUpCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
 import {
@@ -36,6 +44,46 @@ import {
 const RECIPE_TOTALS_BATCH_SIZE = 20;
 const MEAL_RECIPE_DECISION_TOTALS_BATCH_SIZE = 20;
 const SEARCH_CATCH_UP_BATCH_SIZE = 50;
+
+/** This sweep owns only the missing and outdated check publications. */
+export async function catchUpQualityPage(
+  db: Database,
+  raw: PageJson | null,
+): Promise<DirectPageResult> {
+  const cursor = qualityCursor(raw);
+  const kind = cursor.qualityKind ?? scoredEntities[0];
+  const limit = QUALITY_BATCH_SIZE;
+  const ids = await enumerateOutdatedQuality(
+    db,
+    kind,
+    cursor.afterQualityId,
+    limit,
+  );
+  const full = ids.length === limit;
+  const next = full ? kind : scoredEntities[scoredEntities.indexOf(kind) + 1];
+  const result: DirectPageResult = {
+    cursor: {
+      phase: "quality",
+      processed: cursor.processed + ids.length,
+      ...(next && { qualityKind: next }),
+      ...(full && { afterQualityId: ids[ids.length - 1]! }),
+    },
+    done: !next,
+  };
+  if (!ids.length) return result;
+  const rows = await prepareQualityPublications(db, kind, ids);
+  return {
+    ...result,
+    async publish(tx) {
+      await publishQualitySnapshots(tx, {
+        kind,
+        ids,
+        rows,
+        outdatedOnly: true,
+      });
+    },
+  };
+}
 
 /**
  * Immediate catalog-lane catch-up for stale `Recipe.totals`, then stale
@@ -61,6 +109,7 @@ export async function catchUpDerivedPage(
     );
     const hasImage = batch.some((ref) => ref.entityKind === "image");
     const nextCursor: DerivedCatchUpCursor = {
+      ...cursor,
       phase: "recipe_totals",
       afterRecipeId: null,
       afterMealRecipeId: null,
@@ -103,6 +152,7 @@ export async function catchUpDerivedPage(
       const prepared = await compute.prepare(db, ids);
       const moreRecipes = ids.length === RECIPE_TOTALS_BATCH_SIZE;
       const nextCursor: DerivedCatchUpCursor = {
+        ...cursor,
         phase: moreRecipes ? "recipe_totals" : "meal_recipe_decision_totals",
         afterRecipeId: moreRecipes ? (ids.at(-1) ?? null) : null,
         afterMealRecipeId: null,
@@ -148,6 +198,7 @@ export async function catchUpDerivedPage(
       const prepared = await compute.prepare(db, ids);
       const more = ids.length === MEAL_RECIPE_DECISION_TOTALS_BATCH_SIZE;
       const nextCursor: DerivedCatchUpCursor = {
+        ...cursor,
         phase: more ? "meal_recipe_decision_totals" : "search",
         afterRecipeId: null,
         afterMealRecipeId: more ? (ids.at(-1) ?? null) : null,
@@ -199,8 +250,9 @@ export async function catchUpDerivedPage(
     const moreInKind =
       ids.length === SEARCH_CATCH_UP_BATCH_SIZE && prepared.entries.length > 0;
     const nextKindIndex = moreInKind ? kindIndex : kindIndex + 1;
-    const done = nextKindIndex >= searchDeclarations.length;
+    const searchDone = nextKindIndex >= searchDeclarations.length;
     const nextCursor: DerivedCatchUpCursor = {
+      ...cursor,
       phase: "search",
       afterRecipeId: null,
       afterMealRecipeId: null,
@@ -212,7 +264,7 @@ export async function catchUpDerivedPage(
 
     return {
       cursor: nextCursor,
-      done,
+      done: searchDone,
       async publish(tx) {
         await publishPreparedSearchDocuments(tx, prepared);
         if (

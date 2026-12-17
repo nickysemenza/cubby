@@ -131,6 +131,33 @@ export async function startMemberSession(
   });
 }
 
+/** Recheck the selected record at dispatch. Other records can keep a Run
+ * alive after this assignment is complete. */
+export async function memberAssignmentOpen(
+  db: Database,
+  runId: RunId,
+  record: string,
+) {
+  const [open] = await getDb(db)
+    .select({ id: runOperation.id })
+    .from(runOperation)
+    .innerJoin(run, eq(run.id, runOperation.runId))
+    .where(
+      and(
+        eq(run.id, runId),
+        eq(run.purpose, "member_session"),
+        eq(run.status, "running"),
+        isNull(run.retiredAt),
+        notDeleted(run),
+        eq(runOperation.kind, KIND),
+        eq(runOperation.operationId, operationId(record)),
+        eq(runOperation.state, "started"),
+      ),
+    )
+    .limit(1);
+  return !!open;
+}
+
 /** Complete a grouped record once its gap has cleared. */
 export async function completeMemberSessionAssignment(
   db: Database,
@@ -180,6 +207,13 @@ export async function completeMemberSessionAssignment(
     );
   return withTransactionDatabase(db, async (tx) => {
     const q = getDb(tx);
+    // Serialize completion with Pi writes and other assignments finishing
+    // concurrently. Only the last open assignment should end the session.
+    await q
+      .select({ id: run.id })
+      .from(run)
+      .where(eq(run.id, current.runId))
+      .for("update");
     const assignment = await requireAssignment(tx);
     const research = workQueueGapViews.find(
       (view) => view.family === "research" && view.entity === target.entityKind,

@@ -1,4 +1,8 @@
 import { PURCHASE_REPAIR_CONTEXT_ACTION } from "@cubby/schemas/import-run-agent";
+import {
+  REPAIR_EVIDENCE_GUIDANCE,
+  repairContextSelection,
+} from "@cubby/schemas/purchase-agent-services";
 
 import type { McpToolBindings } from "./tools/tool-registration";
 
@@ -16,7 +20,18 @@ export function purchaseRepairReadBinding(
       !action.spec.destructive &&
       !action.spec.openWorld &&
       !action.spec.modelBacked
-        ? { [PURCHASE_REPAIR_CONTEXT_ACTION]: action }
+        ? {
+            [PURCHASE_REPAIR_CONTEXT_ACTION]: {
+              ...action,
+              spec: {
+                ...action.spec,
+                input: repairContextSelection,
+                description:
+                  "Read the current repair Run’s saved evidence. " +
+                  REPAIR_EVIDENCE_GUIDANCE,
+              },
+            },
+          }
         : {},
   };
 }

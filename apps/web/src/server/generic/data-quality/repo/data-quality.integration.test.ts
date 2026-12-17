@@ -702,8 +702,7 @@ describe("data quality: list filters, sort and hydration agree", () => {
     ]);
   });
 
-  // Retained identifier waivers survive both unrelated edits and changed identity.
-  it("product: identifier waivers survive unrelated edits and changed evidence", async () => {
+  it("product: new identity evidence supersedes an absence without discarding history", async () => {
     const row = await createProductIdentityFixture(
       ctx.db,
       makeProductInput({
@@ -742,7 +741,7 @@ describe("data quality: list filters, sort and hydration agree", () => {
     expect(changed.get(row.entityId)?.exceptions).toContainEqual(
       expect.objectContaining({
         check: "product_external_id",
-        state: "active",
+        state: "stale",
       }),
     );
     expect(

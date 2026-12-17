@@ -33,8 +33,11 @@ async function read(
     account?: string;
     retailer?: "amazon" | "ebay";
     linkQuery?: string;
+    href?: string;
+    label?: string;
     repeated?: boolean;
     checkpoint?: boolean;
+    enrolledNext?: boolean;
   } = {},
 ) {
   const amazon = options.retailer === "amazon";
@@ -54,8 +57,9 @@ async function read(
       <a href="${profile}${options.account ?? account}">Profile</a>
     </nav>
     <main><h1>${amazon ? "Your Orders" : "Purchase history"}</h1>
-      <a href="${detail}${options.linkQuery ?? ""}">Order details</a>
+      <a href="${options.href ?? detail}${options.linkQuery ?? ""}">${options.label ?? "Order details"}</a>
       ${options.repeated ? `<a href="${detail}">Details again</a>` : ""}
+      ${options.enrolledNext ? '<a rel="next" href="?page=2">Next</a>' : ""}
       <p>Fixture private notes</p>
     </main>`;
   await page.route("**/*", (route) =>
@@ -69,6 +73,10 @@ async function read(
       {
         kind: "missing_order",
         accountIdentityDigest: identity,
+        ...(options.enrolledNext && {
+          history: { origin, key: await sha256Hex(url) },
+          vendorAccount: "VACCT-2ABC",
+        }),
         orderNumber: number,
         page: 1,
       },
@@ -135,14 +143,58 @@ test("refuses an account mismatch", async ({ page }) => {
   expect(result).toEqual({ kind: "refused", reason: "identity" });
 });
 
-test("omits receipt for duplicated order ID query parameters", async ({
+for (const [label, href, found] of [
+  [
+    "a same-origin order summary",
+    "/account/order/summary?order_number=" + orderNumber,
+    true,
+  ],
+  [
+    "conflicting order keys",
+    "/mye/myebay/orderdetails?orderId=" + orderNumber + "&order_id=OTHER",
+    false,
+  ],
+  ["a return action", "/account/orders/return?orderId=" + orderNumber, false],
+  [
+    "a foreign link",
+    "https://store.example/orders/details?orderId=" + orderNumber,
+    false,
+  ],
+  [
+    "an action parameter",
+    "/mye/myebay/orderdetails?orderId=" + orderNumber + "&action=delete",
+    false,
+  ],
+] as const) {
+  test(
+    "order detail proof requires a unique read-only reference · " + label,
+    async ({ page }) => {
+      const response = await read(page, order, { href });
+      expect(response.result).toEqual(
+        found ? response.found : { kind: "refused", reason: "unavailable" },
+      );
+    },
+  );
+}
+
+test("refuses a misleading action label on an exact order link", async ({
   page,
 }) => {
-  const { result, found } = await read(page, order, {
+  const { result } = await read(page, order, {
+    label: "Buy again",
+    allowReceipt: true,
+  });
+  expect(result).toEqual({ kind: "refused", reason: "unavailable" });
+});
+
+test("refuses order proof for duplicated order ID query parameters", async ({
+  page,
+}) => {
+  const { result } = await read(page, order, {
     allowReceipt: true,
     linkQuery: "&orderId=00-00000-00000",
   });
-  expect(result).toEqual(found);
+  expect(result).toEqual({ kind: "refused", reason: "unavailable" });
 });
 
 const unsupported = {
@@ -232,4 +284,237 @@ test("an order outside the visible Amazon history does not disprove identity", a
     linkQuery: "0",
   });
   expect(result).toEqual({ kind: "refused", reason: "unavailable" });
+});
+
+test("an enrolled index can continue through a visible next link on a known host", async ({
+  page,
+}) => {
+  const { result } = await read(page, order, {
+    retailer: "amazon",
+    linkQuery: "0",
+    enrolledNext: true,
+  });
+  expect(result).toMatchObject({
+    kind: "order",
+    orderFound: false,
+    nextPageUrl: "https://www.amazon.com/your-orders/orders?page=2",
+  });
+});
+
+test("a detail route still accepts its single explicit query key", async ({
+  page,
+}) => {
+  const { result, found } = await read(page, order, {
+    href: "/orders/details?orderId=" + orderNumber,
+  });
+  expect(result).toEqual(found);
+});
+
+test("reads an order path only with an independently printed matching number", async ({
+  page,
+}) => {
+  const origin = "https://shop.example";
+  const url = origin + "/account/purchases";
+  const identity = await sha256Hex(
+    JSON.stringify([origin, "/people/buyer-82"]),
+  );
+  const target = {
+    kind: "missing_order",
+    accountIdentityDigest: identity,
+    orderNumber: "PO-8321",
+    page: 1,
+    history: { origin, key: await sha256Hex(url) },
+    vendorAccount: "VACCT-2ABC",
+  };
+  await page.route("**/*", (route) =>
+    route.request().url() === url
+      ? route.fulfill({
+          contentType: "text/html",
+          body: '<nav aria-label="My account" data-account-id="buyer-82"><a rel="me" href="/people/buyer-82">Profile</a></nav><main><div role="heading" aria-level="1">My orders</div><section></section></main>',
+        })
+      : route.abort(),
+  );
+  await page.goto(url);
+  const observe = async (html: string, orderNumber = target.orderNumber) => {
+    await page.locator("main section").evaluate((section, value) => {
+      section.innerHTML = value;
+    }, html);
+    return page.evaluate(
+      `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},${JSON.stringify({ ...target, orderNumber })})`,
+    );
+  };
+  expect(
+    await observe(
+      '<a href="/orders/cancel-123">Order #cancel-123</a>',
+      "cancel-123",
+    ),
+  ).toMatchObject({ kind: "refused" });
+  const other = '<a href="/orders/PO-4444">Order #PO-4444</a>';
+  expect(
+    await observe(
+      other + '<a class="pagination__next" href="?page=2">&rsaquo;</a>',
+    ),
+  ).toMatchObject({ nextPageUrl: url + "?page=2" });
+  const numbered = (controls: string) =>
+    other +
+    '<nav aria-label="Order pages"><span aria-current="page">1</span>' +
+    controls +
+    "</nav>";
+  expect(
+    await observe(numbered('<a href="?page=2">2</a><a href="?page=3">3</a>')),
+  ).toMatchObject({
+    kind: "order",
+    orderFound: false,
+    nextPageUrl: url + "?page=2",
+  });
+  for (const controls of [
+    "<button>2</button>",
+    '<a href="?page=3">3</a>',
+    '<a href="?page=2" aria-label="Cancel order">2</a>',
+    '<a href="?page=2">2</a><a href="?page=4">Next</a>',
+    '<a href="?page=2" aria-label="Page 3">2</a>',
+  ])
+    expect(await observe(numbered(controls)), controls).toMatchObject({
+      kind: "refused",
+      reason: "unavailable",
+    });
+  const exact = '<a href="/orders/PO-8321">Order #PO-8321</a>';
+  for (const incomplete of [
+    '<div aria-busy="true">Updating account</div>',
+    '<nav><span aria-current="page">2</span></nav>',
+    '<nav><span aria-current="page">1</span><span aria-current="page">2</span></nav>',
+  ]) {
+    expect(await observe(exact + incomplete), incomplete).toMatchObject({
+      kind: "refused",
+      reason: "unavailable",
+    });
+  }
+  for (const pending of [
+    '<button aria-label="Go to next page"></button>',
+    '<button title="Next page">…</button>',
+    '<nav aria-label="Pagination"><a href="?page=2">2</a></nav>',
+    '<nav><span aria-current="page">3</span></nav>',
+    '<nav><span aria-current="page">3</span><a href="?page=2">2</a></nav>',
+    "<button>Load more orders</button>",
+    '<div role="button" aria-label="Next page">›</div>',
+    '<button aria-label="Older purchases">More</button>',
+    '<a href="?page=2" aria-label="Buy now">Next</a>',
+    '<div aria-busy="true">Loading orders</div>',
+  ]) {
+    expect(await observe(other + pending), pending).toMatchObject({
+      kind: "refused",
+      reason: "unavailable",
+    });
+  }
+  expect(
+    await observe(other + "<button disabled>Next page</button>"),
+  ).toMatchObject({ kind: "order", orderFound: false, nextPageUrl: null });
+  expect(
+    await observe(other + '<a href="?page=2">Load more orders</a>'),
+  ).toMatchObject({
+    kind: "order",
+    orderFound: false,
+    nextPageUrl: url + "?page=2",
+  });
+  for (const invalid of [
+    '<a href="/orders/PO-8321">Order #PO-83210</a>',
+    '<a href="/orders/PO-8321?orderId=PO-8321">Order #PO-8321</a>',
+    '<a href="/orders/PO-8321?orderId=PO-8321">Order details</a>',
+    '<a href="/orders/PO-8321" aria-label="Cancel order">Order #PO-8321</a>',
+    '<a href="/orders/PO-8321">Details</a>',
+    '<a href="/account/remove/orders/PO-8321">Order #PO-8321</a>',
+    '<a href="https://other.example/orders/PO-8321">Order #PO-8321</a>',
+  ])
+    expect(await observe(invalid), invalid).toMatchObject({ kind: "refused" });
+  expect(
+    await observe('<a href="/account/orders/PO-8321">Order #PO-8321</a>'),
+  ).toEqual({ kind: "order", identity, orderFound: true, nextPageUrl: null });
+  const readRegion = async (html: string) => {
+    await page.locator("#mount").evaluate((el, content) => {
+      el.innerHTML = content;
+    }, html);
+    return page.evaluate(
+      `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},${JSON.stringify(target)})`,
+    );
+  };
+  await page.locator("main").evaluate((el) => {
+    el.outerHTML = '<div id="mount"></div>';
+  });
+  const region = `<section role="region"><h2>Order history</h2>${exact}</section>`;
+  const siblingPager =
+    '<nav aria-label="Pagination"><span aria-current="page">1</span><a href="?page=2">Next</a></nav>';
+  const partial = `<section><h2>Order history</h2>${other}</section>`;
+  expect(
+    await readRegion(`<main>${partial}${siblingPager}${exact}</main>`),
+  ).toMatchObject({
+    kind: "order",
+    orderFound: false,
+    nextPageUrl: url + "?page=2",
+  });
+  expect(
+    await readRegion(
+      `<main>${region}${siblingPager}<nav inert><span aria-current="page">2</span></nav></main>`,
+    ),
+  ).toMatchObject({
+    kind: "order",
+    orderFound: true,
+  });
+  expect(
+    await readRegion(
+      `<main>${region}<div aria-busy="true">Updating</div></main>`,
+    ),
+  ).toMatchObject({ kind: "refused", reason: "unavailable" });
+  for (const filter of [
+    '<select aria-label="Order period"><option selected>Past 90 days</option></select>',
+    '<div role="tab" aria-selected="true">Open orders</div>',
+    '<p role="status">Showing 1–10 of 35 orders</p>',
+    "<p>Orders placed in the last 3 months</p>",
+    '<input type="search" aria-label="Search orders" value="mug">',
+  ]) {
+    expect(
+      await readRegion(`<main>${filter}${partial}</main>`),
+      filter,
+    ).toMatchObject({ kind: "refused", reason: "unavailable" });
+    expect(
+      await readRegion(`<main>${filter}${region}</main>`),
+      filter,
+    ).toMatchObject({ kind: "order", orderFound: true });
+    expect(
+      await readRegion(`<main>${filter}${partial}${siblingPager}</main>`),
+      filter,
+    ).toMatchObject({ kind: "order", nextPageUrl: url + "?page=2" });
+  }
+  for (const complete of [
+    "<article><p>Delivered</p><p>2025</p><button>Open</button></article>",
+    '<select aria-label="Order period"><option>Past 90 days</option><option selected>All time</option></select>',
+    '<div role="tab" aria-selected="false">Open orders</div>',
+    '<p role="status">Showing 1–10 of 10 orders</p>',
+    "<p inert>Orders placed in the last 3 months</p>",
+    '<input type="search" aria-label="Search orders">',
+  ]) {
+    expect(
+      await readRegion(`<main>${complete}${partial}</main>`),
+      complete,
+    ).toMatchObject({ kind: "order", orderFound: false, nextPageUrl: null });
+  }
+  for (const wrapper of ["section", "div", "main"]) {
+    expect(
+      await readRegion(
+        `<${wrapper}><h1>My purchases</h1>${exact}</${wrapper}>`,
+      ),
+    ).toMatchObject({ kind: "order", orderFound: true });
+  }
+  expect(
+    await readRegion("<main hidden><h1>Orders</h1></main>" + region),
+  ).toMatchObject({ kind: "order", orderFound: true });
+  for (const ambiguous of [
+    region + `<main><h1>Orders</h1>${other}</main>`,
+    `<main><h1 style="opacity:0">Orders</h1>${exact}</main>`,
+    `<section><h2>Orders</h2></section><section>${exact}</section>`,
+    `<aside>${region}</aside>`,
+  ])
+    expect(await readRegion(ambiguous)).toMatchObject({
+      kind: "refused",
+      reason: "unavailable",
+    });
 });

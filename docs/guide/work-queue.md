@@ -4,9 +4,9 @@
 groups unresolved orders by verified retailer account. **Engineering**
 (`/work?tab=engineering`) shows extraction failures and stuck work.
 **Handled** (`/work/handled`) and **Rules** (`/work/standing-rules`) remain available.
-Operator machinery lives in **System** (`/system`). The Needs you badge reads
-`needsYouCount` and the System badge reads `stuckCount` from `workQueue.status`
-in one query. Today on web and Apple shows the first five groups from the same
+`workQueue.status` gives Work its Priority badge (`alertCount`, as on Apple)
+and System its stuck badge (`stuckCount`) and full question count (`needsYouCount`).
+Today on web and Apple shows the first five groups from the same
 Needs you digest. A group opens its records, evidence and current answer
 actions in place. Stuck work shows one calm line on Needs you and its
 diagnostics, retry and give-up actions in System → Pipelines.
@@ -113,15 +113,29 @@ than one cause. Pivot compares Cause × Type. Selecting either opens Records in
 the same scope, ordered Valuable or Oldest. The URL keeps the layout, cause
 and order. Partial coverage names the unavailable inputs and omits totals.
 
+Each quality check has one Work source. Domain sources keep their actions.
+Work groups the remaining checks by record for investigation. Seeing a gap
+grants no new permission to edit that record. For example, a missing vendor
+account can appear in Work while the evidence still leaves two accounts possible.
+
+When a search cannot establish a fact, the gap stays visible under Waiting.
+The list and record both exclude that check from repeat research until new
+evidence arrives. Other checks on the same record remain available.
+
+Work uses published assessments from the current rules. An older or missing
+assessment makes coverage partial. Opening a record evaluates its checks
+directly. Daily maintenance revisits missing and outdated assessments after
+search indexing. The weekly rebuild still checks the full collection.
+
 Owner represents current source authority. Member sessions can work shared
 and ownerless records within that authority. Private originals, account work and writes follow their
 source access. Apply that fence before counts or paging. **Me** includes shared
 work. **No value** selects unresolved owners. Reason uses stable source, gap
 and Problem keys. A record details view scopes the same work read to its record.
 
-Pending Suggestions open scoped review from their affected records. Financial
-Account proposals follow that account. Planned Purchases are deferred across
-families. A Purchase row's amount sums its live Expenses, including credits.
+Open Pending Suggestions on their records and account proposals on the account.
+Purchase gaps wait while the date is in the future or every line is planned.
+An undated Purchase with no lines stays actionable. Purchase amounts sum live Expenses, including credits.
 
 ## Package and nutrition proposals
 

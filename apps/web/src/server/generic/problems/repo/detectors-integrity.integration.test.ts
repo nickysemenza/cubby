@@ -24,6 +24,7 @@ import {
 } from "~/server/db/schema";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { linkValues } from "~/server/generic/entity-links/repo/entity-links";
+import { executeProblem } from "~/server/generic/problems/service/problem-execution.service";
 
 import {
   countDependencyCycles,
@@ -447,5 +448,77 @@ describe("findDependencyCycles", () => {
     expect(new Set(taskCycle?.path)).toEqual(
       new Set([taskA.shortcode, taskB.shortcode, taskC.shortcode]),
     );
+  });
+});
+
+describe("shipment evidence pages", () => {
+  const ctx = withTestDb();
+  it("counts the full population and keeps evidence beyond the first sample reachable", async () => {
+    const db = ctx.db;
+    const vendorId = await findOrCreateVendor(db, "Synthetic parcel store");
+    const codes = [];
+    for (let i = 0; i < 51; i++) {
+      const p = await insertWithShortcode(db, "purchase", {
+        vendorId,
+        date: "2026-06-01",
+      });
+      codes.push(p.shortcode);
+      for (const trackingNumber of [
+        null,
+        "PKG" + String(i).padStart(12, "0"),
+      ]) {
+        const ship = await insertWithShortcode(db, "shipment", {
+          name: "Synthetic parcel",
+          purpose: "incoming",
+          purchaseId: p.id,
+        });
+        if (!trackingNumber) continue;
+        const sourceKey = uniq("source");
+        await getDb(db).execute(sql`
+      WITH cap AS (
+        INSERT INTO "ShipmentSourceCapture" ("sourceKey", source, checksum, "actorUserId")
+        VALUES (
+          ${sourceKey},
+          '{"kind":"tracking_page","url":"https://example.com/track","capturedAt":"2026-07-11T12:00:00Z"}'::jsonb,
+          'syn-parity-chk',
+          ${ctx.actor.userId}
+        )
+        RETURNING id
+      ),
+      pkg AS (
+        INSERT INTO "ShipmentSourcePackage" ("sourceKey", "packageKey", "shipmentId")
+        VALUES (${sourceKey}, 'pkg-1', ${ship.id})
+        RETURNING id
+      ),
+      obs AS (
+        INSERT INTO "ShipmentObservation" (
+          "shipmentId", "sourceCaptureId", "sourceKey", "sourcePackageId", "occurrenceKey", fingerprint, event, "firstSeenAt", "lastSeenAt"
+        )
+        SELECT
+          ${ship.id},
+          cap.id,
+          ${sourceKey},
+          pkg.id,
+          'syn-occ-1',
+          'syn-fp-1',
+          '{"kind":"in_transit","time":{"kind":"date","value":"2026-07-11"},"timeBasis":"carrier_event"}'::jsonb,
+          now(),
+          now()
+        FROM cap, pkg
+      )
+      UPDATE "Shipment" SET "trackingNumber" = ${trackingNumber} WHERE id = ${ship.id}
+    `);
+      }
+    }
+    const key = "shipmentFulfillmentAnomalies";
+    expect((await executeProblem(db, key, { mode: "count" })).count).toBe(51);
+    const page = await executeProblem(db, key, {
+      pageIndex: 2,
+      sampleSize: 25,
+    });
+    expect(page.count).toBe(51);
+    expect(page.items).toMatchObject([
+      { kind: "phantom_untracked_shipment", purchaseId: codes.sort().at(-1) },
+    ]);
   });
 });

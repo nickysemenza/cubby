@@ -33,11 +33,47 @@ test("a Run can revisit a visible section beyond the text limit without widening
   expect(await read(".*")).toBe(original);
 });
 
+test("short order details are ready while sparse histories and busy pages wait", async ({
+  page,
+}) => {
+  await page.route("https://fixture.test/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main><h1>Records</h1><p>${"Item description ".repeat(8)}</p></main>`,
+    }),
+  );
+  const readiness = async (path: string) => {
+    await page.goto("https://fixture.test/" + path);
+    if (path.includes("busy"))
+      await page
+        .locator("p")
+        .evaluate((el) => el.setAttribute("aria-busy", "true"));
+    return (
+      await page.evaluate(compactPageBundle, {
+        text: 500,
+        recipeHtml: 0,
+        mode: "evidence" as const,
+        jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+      })
+    ).readiness;
+  };
+  expect(await readiness("order/details")).toMatchObject({ ready: true });
+  expect(await readiness("account/orders/")).toMatchObject({
+    ready: false,
+    reason: "order_history_hydrating",
+  });
+  expect(await readiness("orders/busy")).toMatchObject({
+    ready: false,
+    reason: "busy_indicator",
+  });
+});
+
 test("a Run rereads the loaded document and follows an observed link in its own tab", async () => {
   test.setTimeout(90_000);
   const harness = await launch("consented");
   const { mock, context } = harness;
   const url = "https://shop.example.com/history";
+  const earlier = "https://shop.example.com/history?page=22";
   const detail = "https://shop.example.com/order/details";
   const visits: string[] = [];
   try {
@@ -50,7 +86,11 @@ test("a Run rereads the loaded document and follows an observed link in its own 
       visits.push(path);
       return route.fulfill({
         contentType: "text/html",
-        body: `<title>Fixture</title><main><h1>Orders</h1><p>${"Order line ".repeat(40)}</p><a href="${detail}">View order details</a><script>document.write(sessionStorage.getItem("test") || "Fresh tab"); sessionStorage.setItem("test","Retained tab")</script></main>`,
+        body: `<title>Fixture</title><main><h1>Orders</h1><p>${"Order line ".repeat(40)}</p>${path === earlier ? '<a href="/order/details">View order details</a>' : '<a href="/history?page=22&amp;utm_source=test">Earlier purchases</a>'}
+        <a href="/history?page=23">Submit payment</a>
+        <a href="/history?page=24&amp;Page=25">More</a>
+        <a href="/history/approve">More purchases</a>
+        <a href="/history?page=next">Older</a><script>document.write(sessionStorage.getItem("test") || "Fresh tab"); sessionStorage.setItem("test","Retained tab")</script></main>`,
       });
     });
     const queue = (
@@ -87,6 +127,9 @@ test("a Run rereads the loaded document and follows an observed link in its own 
     queue("read", url + "#current", "RUN-AAAA");
     const page = await connect(harness);
     await expect.poll(() => mock.results.length).toBe(1);
+    const first = mock.results[0];
+    if (first?.outcome !== "completed") throw new Error("Missing history");
+    expect(first.observation.links.map((link) => link.href)).toEqual([earlier]);
     const runner = async () =>
       harness.worker.evaluate(
         async () =>
@@ -101,18 +144,25 @@ test("a Run rereads the loaded document and follows an observed link in its own 
       .poll(() => mock.callsTo("runs/RUN-AAAA").length, { timeout: 30000 })
       .toBeGreaterThan(0);
     queue("reread", url, "RUN-AAAA");
+    queue("follow", earlier, "RUN-AAAA");
     queue("follow", detail, "RUN-AAAA");
     queue("reread", detail, "RUN-BBBB");
     await fireAlarm(harness, "cubby-tasks");
-    await expect.poll(() => mock.results.length, { timeout: 25000 }).toBe(4);
+    await expect.poll(() => mock.results.length, { timeout: 25000 }).toBe(5);
     expect(
       mock.results.map((r) =>
         r.outcome === "completed"
           ? r.observation.text.match(/Fresh tab|Retained tab/u)?.[0]
           : [r.errorCode, r.errorMessage, visits],
       ),
-    ).toEqual(["Fresh tab", "Fresh tab", "Retained tab", "Fresh tab"]);
-    expect(visits).toEqual([url, detail, detail]);
+    ).toEqual([
+      "Fresh tab",
+      "Fresh tab",
+      "Retained tab",
+      "Retained tab",
+      "Fresh tab",
+    ]);
+    expect(visits).toEqual([url, earlier, detail, detail]);
     await expect
       .poll(async () => (await runner())?.taskId)
       .toBe("between-turns");
@@ -122,8 +172,8 @@ test("a Run rereads the loaded document and follows an observed link in its own 
     await page.bringToFront();
     queue("reread", detail, "RUN-BBBB");
     await fireAlarm(harness, "cubby-tasks");
-    await expect.poll(() => mock.results.length, { timeout: 12000 }).toBe(5);
-    expect(visits).toEqual([url, detail, detail, detail]);
+    await expect.poll(() => mock.results.length, { timeout: 12000 }).toBe(6);
+    expect(visits).toEqual([url, earlier, detail, detail, detail]);
     await expect
       .poll(async () => (await runner())?.taskId)
       .toBe("between-turns");
@@ -140,6 +190,157 @@ test("a Run rereads the loaded document and follows an observed link in its own 
     ]);
     expect(owned.isClosed()).toBe(false);
     await page.close();
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+for (const scenario of [
+  "unchanged",
+  "member takeover",
+  "same URL reload",
+] as const)
+  test("worker restart checks ownership · " + scenario, async () => {
+    const harness = await launch("consented");
+    const { context, mock } = harness;
+    const url = "https://shop.example.com/archive";
+    let visits = 0;
+    try {
+      mock.setConfig((config) => {
+        config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+      });
+      await context.route(url, (route) => {
+        visits++;
+        return route.fulfill({
+          contentType: "text/html",
+          body: `<title>Archive</title><main>${"Printed line ".repeat(20)}<a href="/orders/2">View order</a></main>`,
+        });
+      });
+      const queue = (kind: "read" | "reread") =>
+        mock.commands.push({
+          id: crypto.randomUUID(),
+          claimToken: crypto.randomUUID(),
+          runShortcode:
+            "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+          kind,
+          url,
+          expectedHost: "shop.example.com",
+          sectionHint: null,
+          claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
+        });
+      queue("read");
+      const page = await connect(harness);
+      const runner = () =>
+        page.evaluate(
+          async () =>
+            (await chrome.storage.session.get("runner")).runner as
+              | { taskId: string; tabId: number; grantId: string }
+              | undefined,
+        );
+      await expect
+        .poll(async () => (await runner())?.taskId)
+        .toBe("between-turns");
+      const saved = await runner();
+      expect(JSON.stringify(saved)).not.toMatch(
+        /shop\.example|Printed line|orders\/2/u,
+      );
+      const original = context.pages().find((p) => p.url() === url)!;
+      expect(original).toBeDefined();
+      const cdp = await context.newCDPSession(page);
+      let versionId: string | undefined;
+      let stopped = false;
+      cdp.on("ServiceWorker.workerVersionUpdated", ({ versions }) => {
+        for (const v of versions) {
+          if (v.scriptURL !== harness.worker.url()) continue;
+          if (v.runningStatus === "running") versionId = v.versionId;
+          if (v.runningStatus === "stopped") stopped = true;
+        }
+      });
+      await cdp.send("ServiceWorker.enable");
+      await expect.poll(() => versionId).toBeTruthy();
+      await cdp.send("ServiceWorker.stopWorker", { versionId: versionId! });
+      await expect.poll(() => stopped).toBe(true);
+      await cdp.detach();
+      if (scenario === "same URL reload") await original.reload();
+      if (scenario === "member takeover") {
+        await original.bringToFront();
+        await page.bringToFront();
+      }
+      queue("reread");
+      await page.evaluate(
+        (grantId) => chrome.runtime.sendMessage({ type: "check-now", grantId }),
+        saved!.grantId,
+      );
+      await expect.poll(() => mock.results.length).toBe(2);
+      expect(mock.results.map((r) => r.outcome)).toEqual([
+        "completed",
+        "completed",
+      ]);
+      expect(visits).toBe(
+        scenario === "unchanged" ? 1 : scenario === "same URL reload" ? 3 : 2,
+      );
+      expect(original.isClosed()).toBe(false);
+      const current = await runner();
+      expect(current?.taskId).toBe("between-turns");
+      expect(current?.tabId === saved!.tabId).toBe(scenario === "unchanged");
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+test("a crowded unfamiliar storefront keeps history and its next page reachable", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  const url = "https://books.example.com/shelf";
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    const offers = Array.from(
+      { length: 55 },
+      (_, i) => `<a href="/products/${i}">Book ${i}</a>`,
+    ).join(" ");
+    await harness.serve(
+      url,
+      `<main><h1>Reading room</h1>${offers}</main>
+    <nav aria-label="Account"><a href="/archive">Purchase history</a></nav>
+    <nav aria-label="Pages">
+      <a href="/shelf/older" rel="next" aria-label="Earlier entries">&rarr;</a>
+      <a href="/shelf/older" rel="next">Older purchases</a>
+      <a href="/shelf/side-effect" rel="next" aria-label="Submit payment">Next</a>
+      <a href="/shelf/inert" rel="next" aria-disabled="true">More</a>
+      <a href="/shelf/transfer" rel="next">Send message</a>
+      <a href="/shelf/hidden" rel="next" hidden>Next</a>
+      <a href="https://elsewhere.example.com/entries" rel="next">Next</a>
+      <a href="/shelf?token=secret" rel="next">Next</a>
+    </nav>`,
+    );
+    mock.commands.push({
+      id: crypto.randomUUID(),
+      claimToken: crypto.randomUUID(),
+      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+      kind: "read",
+      url,
+      expectedHost: "books.example.com",
+      sectionHint: null,
+      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
+    });
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    const result = mock.results[0];
+    if (result?.outcome !== "completed")
+      throw new Error("Missing storefront observation");
+    const links = result.observation.links;
+    expect(
+      links
+        .filter((link) => link.kind !== "product")
+        .map((link) => [link.href, link.label]),
+    ).toEqual([
+      ["https://books.example.com/archive", "Purchase history"],
+      ["https://books.example.com/shelf/older", "Earlier entries"],
+    ]);
+    expect(links.length).toBeLessThanOrEqual(40);
+    expect(links.some((link) => link.kind === "product")).toBe(true);
   } finally {
     await harness.cleanup();
   }
