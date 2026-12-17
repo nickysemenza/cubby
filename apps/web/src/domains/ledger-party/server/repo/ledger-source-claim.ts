@@ -7,13 +7,23 @@ import {
 } from "@cubby/schemas/ledger-transfer-fields";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, eq, inArray } from "drizzle-orm";
-import { isEqual } from "es-toolkit";
+import { and, eq, sql } from "drizzle-orm";
+import { groupBy, isEqual } from "es-toolkit";
 
+import {
+  moneyPatchSql,
+  rethrowMoneyRefusal,
+  type MoneyPatch,
+} from "~/domains/financial-transaction/server/repo/money-patches";
 import type { DrizzleTransaction } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerSourceClaim } from "~/server/db/schema";
-import { createAppError, createBlockedError } from "~/server/errors/app-error";
+import {
+  AppError,
+  createAppError,
+  createBlockedError,
+} from "~/server/errors/app-error";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -164,21 +174,9 @@ const ownerClaims = (owner: ClaimOwnerReference) =>
  * identity). A kept key keeps the stored row's `sourceKeyVersion`.
  */
 async function resolveClaimKeys(
-  tx: DrizzleTransaction,
-  owner: ClaimOwnerReference,
+  held: readonly ClaimRow[],
   claims: readonly LedgerSourceClaimInput[],
 ): Promise<ResolvedKey[]> {
-  const held = claims.some((claim) => claim.sourceKey !== undefined)
-    ? await tx
-        .select({
-          source: ledgerSourceClaim.source,
-          sourceKey: ledgerSourceClaim.sourceKey,
-          sourceKeyVersion: ledgerSourceClaim.sourceKeyVersion,
-          normalizedEvidence: ledgerSourceClaim.normalizedEvidence,
-        })
-        .from(ledgerSourceClaim)
-        .where(and(ownerClaims(owner), notDeleted(ledgerSourceClaim)))
-    : [];
   const resolved = await Promise.all(
     claims.map(async (claim): Promise<ResolvedKey> => {
       if (claim.sourceKey === undefined) return newClaimKey(claim);
@@ -225,79 +223,53 @@ export async function replaceLedgerSourceClaims(
   owner: ClaimOwner,
   claims: readonly LedgerSourceClaimInput[],
 ): Promise<void> {
-  const { targetAmount } = owner;
-  const keys = await resolveClaimKeys(tx, owner, claims);
-  assertClaimAmounts(targetAmount, claims);
-  const valuesFor = (
-    claim: LedgerSourceClaimInput,
-    { key, version }: ResolvedKey,
-  ) => ({
-    expenseId: isExpenseOwner(owner) ? owner.expenseId : null,
-    ledgerTransferId: isExpenseOwner(owner) ? null : owner.ledgerTransferId,
-    source: claim.source,
-    sourceKey: key,
-    sourceKeyVersion: version,
-    normalizedEvidence: claim.normalizedEvidence,
-    targetAmountMinor: exactClaimAmount(targetAmount),
-    reconciliationDecision: claim.reconciliation.decision,
-    reconciliationNote:
-      claim.reconciliation.decision === "accept_target_amount"
-        ? claim.reconciliation.note
-        : null,
-    deletedAt: null,
-  });
+  return replaceLedgerSourceClaimSets(tx, [{ owner, claims }]);
+}
 
-  // Reserve every canonical identity before reading its owner. A conflicting
-  // insert waits for an in-flight first claim, then SELECT FOR UPDATE locks the
-  // winner (or the shared tombstone) without touching updatedAt. Sorting
-  // prevents replacement sets with reversed input order from deadlocking.
-  // This makes both first claims and tombstone revival serialize without
-  // advisory importer locks while preserving exact-retry audit idempotency.
-  const reservations = claims
-    .map((claim, index) => valuesFor(claim, keys[index]!))
-    .sort((left, right) =>
-      `${left.source}\0${left.sourceKey}`.localeCompare(
-        `${right.source}\0${right.sourceKey}`,
-      ),
-    );
-  // Every `source` names a registered ExternalSource (FK).
-  await ensureExternalSources(
-    tx,
-    reservations.map((values) => values.source),
-  );
-  const existing: (typeof ledgerSourceClaim.$inferSelect)[] = [];
-  for (const values of reservations) {
-    await tx
-      .insert(ledgerSourceClaim)
-      .values(values)
-      .onConflictDoNothing({
-        target: [ledgerSourceClaim.source, ledgerSourceClaim.sourceKey],
-      });
-    const [reserved] = await tx
-      .select()
-      // includes-deleted: the unique source identity deliberately reserves its
-      // tombstone so one corrected owner can revive it without a steal race.
-      .from(ledgerSourceClaim)
-      .where(
-        and(
-          eq(ledgerSourceClaim.source, values.source),
-          eq(ledgerSourceClaim.sourceKey, values.sourceKey),
-        ),
-      )
-      .for("update")
-      .limit(1);
-    if (!reserved)
-      throw new Error("A reserved ledger source claim could not be read back.");
-    existing.push(reserved);
-  }
-  const own = (row: (typeof existing)[number]) =>
-    isExpenseOwner(owner)
-      ? row.expenseId === owner.expenseId && row.ledgerTransferId === null
-      : row.ledgerTransferId === owner.ledgerTransferId &&
-        row.expenseId === null;
-  const conflicting = existing.filter(
-    (row) => !own(row) && row.deletedAt === null,
-  );
+type ClaimRow = typeof ledgerSourceClaim.$inferSelect;
+type Replacement = {
+  owner: ClaimOwner;
+  claims: readonly LedgerSourceClaimInput[];
+  shortcode?: string;
+};
+const ownerKey = (row: ClaimOwner | ClaimRow) =>
+  row.expenseId
+    ? "expense:" + row.expenseId
+    : "transfer:" + row.ledgerTransferId;
+const identity = (row: { source: string; sourceKey: string }) =>
+  row.source + "\0" + row.sourceKey;
+
+async function resolveReplacement(
+  { owner, claims }: Replacement,
+  held: ClaimRow[],
+) {
+  const { targetAmount } = owner;
+  const keys = await resolveClaimKeys(held, claims);
+  assertClaimAmounts(targetAmount, claims);
+  return claims.map((claim, index) => {
+    const { key, version } = keys[index]!;
+    return {
+      expenseId: isExpenseOwner(owner) ? owner.expenseId : null,
+      ledgerTransferId: isExpenseOwner(owner) ? null : owner.ledgerTransferId,
+      source: claim.source,
+      sourceKey: key,
+      sourceKeyVersion: version,
+      normalizedEvidence: claim.normalizedEvidence,
+      targetAmountMinor: exactClaimAmount(targetAmount),
+      reconciliationDecision: claim.reconciliation.decision,
+      reconciliationNote:
+        claim.reconciliation.decision === "accept_target_amount"
+          ? claim.reconciliation.note
+          : null,
+      deletedAt: null,
+    };
+  });
+}
+
+async function refuseConflicts(
+  tx: DrizzleTransaction,
+  conflicting: ClaimRow[],
+) {
   if (conflicting.length > 0) {
     const owners = conflicting.map((row) =>
       row.expenseId
@@ -336,51 +308,141 @@ export async function replaceLedgerSourceClaims(
       [blocker],
     );
   }
-  const currentOwner = ownerClaims(owner);
-  const currentRows = await tx
-    .select({
-      id: ledgerSourceClaim.id,
-      source: ledgerSourceClaim.source,
-      sourceKey: ledgerSourceClaim.sourceKey,
-    })
-    .from(ledgerSourceClaim)
-    .where(and(currentOwner, notDeleted(ledgerSourceClaim)));
-  const wanted = new Set(
-    claims.map((claim, index) => `${claim.source}\0${keys[index]!.key}`),
-  );
-  const retired = currentRows
-    .filter((row) => !wanted.has(`${row.source}\0${row.sourceKey}`))
-    .map((row) => row.id);
-  if (retired.length)
-    await tx
-      .update(ledgerSourceClaim)
-      .set({ deletedAt: new Date() })
-      .where(inArray(ledgerSourceClaim.id, retired));
-  for (const [index, claim] of claims.entries()) {
-    const resolved = keys[index]!;
-    const key = resolved.key;
-    const row = existing.find(
-      (candidate) =>
-        candidate.source === claim.source && candidate.sourceKey === key,
-    );
-    // A released tombstone can be claimed by either owner kind. Set both
-    // sides, rather than spreading a partial owner, so the XOR check holds.
-    const values = valuesFor(claim, resolved);
-    const unchanged =
-      row !== undefined &&
-      own(row) &&
-      row.deletedAt === null &&
-      row.sourceKeyVersion === values.sourceKeyVersion &&
-      isEqual(row.normalizedEvidence, values.normalizedEvidence) &&
-      row.targetAmountMinor === values.targetAmountMinor &&
-      row.reconciliationDecision === values.reconciliationDecision &&
-      row.reconciliationNote === values.reconciliationNote;
-    if (unchanged) continue;
-    if (row)
-      await tx
-        .update(ledgerSourceClaim)
-        .set(values)
-        .where(eq(ledgerSourceClaim.id, row.id));
-    else await tx.insert(ledgerSourceClaim).values(values);
+}
+
+async function forOwner<T>(item: Replacement, run: () => Promise<T>) {
+  try {
+    return await run();
+  } catch (error) {
+    rethrowMoneyRefusal(item.shortcode, error);
   }
+}
+
+// Callers hold the money gate. Repeated owners need to re-read their own
+// previous replacement, including any re-keyed evidence.
+export async function replaceLedgerSourceClaimSets(
+  tx: DrizzleTransaction,
+  items: readonly Replacement[],
+): Promise<void> {
+  if (!items.length) return;
+  if (
+    new Set(items.map((item) => ownerKey(item.owner))).size !== items.length
+  ) {
+    for (const item of items) await replaceLedgerSourceClaimSets(tx, [item]);
+    return;
+  }
+  const expenses = items.flatMap(({ owner }) =>
+    owner.expenseId ? [owner.expenseId] : [],
+  );
+  const transfers = items.flatMap(({ owner }) =>
+    owner.ledgerTransferId ? [owner.ledgerTransferId] : [],
+  );
+  const current = await tx
+    .select()
+    .from(ledgerSourceClaim)
+    .where(
+      and(
+        notDeleted(ledgerSourceClaim),
+        sql`(${ledgerSourceClaim.expenseId} = ANY(${textArrayParam(expenses)}::uuid[]) OR ${ledgerSourceClaim.ledgerTransferId} = ANY(${textArrayParam(transfers)}::uuid[]))`,
+      ),
+    );
+  const held = groupBy(current, ownerKey);
+  const sets = [];
+  // A later invalid reconciliation must not mask an earlier ownership conflict.
+  let invalid: AppError | undefined;
+  for (const item of items) {
+    const rows = held[ownerKey(item.owner)] ?? [];
+    try {
+      const wanted = await forOwner(item, () => resolveReplacement(item, rows));
+      sets.push({ item, rows, wanted });
+    } catch (error) {
+      if (!(error instanceof AppError)) throw error;
+      invalid = error;
+      break;
+    }
+  }
+  // Reserve once per key, with the first claimant as the initial owner.
+  // Lock existing rows including tombstones in the same order as insertion.
+  const reservations = sets.flatMap((set) => set.wanted);
+  const locked = new Map<string, ClaimRow>();
+  if (reservations.length) {
+    await ensureExternalSources(
+      tx,
+      reservations.map((row) => row.source).sort(),
+    );
+    const json = JSON.stringify(
+      reservations.map((row) => ({
+        ...row,
+        targetAmountMinor: String(row.targetAmountMinor),
+      })),
+    );
+    await tx.execute(sql`
+      INSERT INTO "LedgerSourceClaim" (
+        "expenseId", "ledgerTransferId", source, "sourceKey", "sourceKeyVersion",
+        "normalizedEvidence", "targetAmountMinor", "reconciliationDecision", "reconciliationNote"
+      )
+      SELECT DISTINCT ON (source, "sourceKey")
+        "expenseId", "ledgerTransferId", source, "sourceKey", "sourceKeyVersion",
+        "normalizedEvidence", "targetAmountMinor", "reconciliationDecision", "reconciliationNote"
+      FROM jsonb_populate_recordset(NULL::"LedgerSourceClaim", ${json}::jsonb) WITH ORDINALITY
+      ORDER BY source, "sourceKey", ordinality
+      ON CONFLICT (source, "sourceKey") DO NOTHING`);
+    // includes-deleted: the unique key belongs to the tombstone until revival.
+    const rows = await tx
+      .select()
+      .from(ledgerSourceClaim)
+      .where(
+        sql`(${ledgerSourceClaim.source},${ledgerSourceClaim.sourceKey}) IN (SELECT source,"sourceKey" FROM jsonb_to_recordset(${json}::jsonb) AS keys(source text,"sourceKey" text))`,
+      )
+      .orderBy(ledgerSourceClaim.source, ledgerSourceClaim.sourceKey)
+      .for("update");
+    for (const row of rows) locked.set(identity(row), row);
+  }
+  const patches = new Map<string, MoneyPatch>();
+  for (const { item, rows, wanted } of sets) {
+    const existing = wanted.map((values) => {
+      const row = locked.get(identity(values));
+      if (!row)
+        throw new Error(
+          "A reserved ledger source claim could not be read back.",
+        );
+      return row;
+    });
+    const conflicting = existing.filter(
+      (row) => row.deletedAt === null && ownerKey(row) !== ownerKey(item.owner),
+    );
+    if (conflicting.length)
+      await forOwner(item, () => refuseConflicts(tx, conflicting));
+    const keep = new Set(wanted.map(identity));
+    for (const row of rows) {
+      if (keep.has(identity(row))) continue;
+      const deletedAt = new Date();
+      patches.set(row.id, {
+        id: row.id,
+        values: { deletedAt, updatedAt: deletedAt },
+      });
+      // A later owner may revive this key, never the reverse.
+      locked.set(identity(row), { ...row, deletedAt });
+    }
+    for (const [index, values] of wanted.entries()) {
+      const row = existing[index]!;
+      if (
+        row.deletedAt === null &&
+        row.sourceKeyVersion === values.sourceKeyVersion &&
+        isEqual(row.normalizedEvidence, values.normalizedEvidence) &&
+        row.targetAmountMinor === values.targetAmountMinor &&
+        row.reconciliationDecision === values.reconciliationDecision &&
+        row.reconciliationNote === values.reconciliationNote
+      )
+        continue;
+      patches.set(row.id, {
+        id: row.id,
+        values: { ...values, updatedAt: new Date() },
+      });
+      locked.set(identity(row), { ...row, ...values });
+    }
+  }
+  if (invalid) throw invalid;
+  if (patches.size)
+    await tx.execute(moneyPatchSql(ledgerSourceClaim, [...patches.values()]));
 }

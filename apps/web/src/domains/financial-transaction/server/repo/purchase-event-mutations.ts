@@ -7,13 +7,13 @@ import {
 import {
   and,
   getTableColumns,
-  inArray,
   isNull,
   sql,
   type InferInsertModel,
   type InferSelectModel,
   type SQL,
 } from "drizzle-orm";
+import { groupBy } from "es-toolkit";
 
 import { allocationSetViolation } from "~/domains/financial-transaction/server/policy/allocation-set";
 import type {
@@ -47,9 +47,18 @@ import { createAppError } from "~/server/errors/app-error";
 import {
   computeChanges,
   logAuditEntry,
+  logAuditEntries,
+  type AuditEntryInput,
 } from "~/server/generic/audit-log/repo/audit-log";
 import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
+
+import {
+  distinctRuns,
+  insertMoneyAssignments,
+  moneyPatchSql,
+  type MoneyPatch,
+} from "./money-patches";
 
 type Table<K extends PurchaseEventTable> =
   (typeof purchaseEventTables)[K]["table"];
@@ -113,7 +122,7 @@ async function assertAllocationConservation(
       .from(financialTransaction)
       .where(
         and(
-          inArray(financialTransaction.id, uniqueIds),
+          sql`${financialTransaction.id} = ANY(${textArrayParam(uniqueIds)}::uuid[])`,
           notDeleted(financialTransaction),
         ),
       ),
@@ -122,7 +131,7 @@ async function assertAllocationConservation(
       .from(financialTransactionAllocation)
       .where(
         and(
-          inArray(financialTransactionAllocation.transactionId, uniqueIds),
+          sql`${financialTransactionAllocation.transactionId} = ANY(${textArrayParam(uniqueIds)}::uuid[])`,
           isNull(financialTransactionAllocation.deletedAt),
         ),
       ),
@@ -397,61 +406,69 @@ export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
     const subjectEntity = target.entity ?? target.name;
     const hasUpdatedAt = "updatedAt" in columns;
 
-    const columnMap = new Map(Object.entries(columns));
-    for (const change of changes) {
-      const beforeRow = rowById.get(change.id)!;
-      const before = Object.fromEntries(Object.entries(beforeRow));
-      const definedEntries = Object.entries(change.values).filter(
-        ([, value]) => value !== undefined,
-      );
-      if (definedEntries.length === 0) continue;
+    for (const run of distinctRuns(changes)) {
+      const assignments: (typeof decision.$inferInsert)[] = [];
+      const patches: MoneyPatch[] = [];
+      const audits: AuditEntryInput[] = [];
 
-      for (const [field, value] of definedEntries) {
-        if (!target.columns.includes(field)) continue;
-        await q.insert(decision).values({
-          channel: "assignment",
-          subject: `${subjectEntity}:${change.id}`,
-          slot: field,
-          field,
-          kind: value === null ? "none" : "set",
-          value: jsonSnapshot.parse(serializeAuditValue(value)),
-          actorKind,
-          actorId: actor.userId,
-        });
+      for (const change of run) {
+        const beforeRow = rowById.get(change.id)!;
+        const before = Object.fromEntries(Object.entries(beforeRow));
+        const definedEntries = Object.entries(change.values).filter(
+          ([, value]) => value !== undefined,
+        );
+        if (definedEntries.length === 0) continue;
+
+        for (const [field, value] of definedEntries) {
+          if (!target.columns.includes(field)) continue;
+          assignments.push({
+            channel: "assignment",
+            subject: `${subjectEntity}:${change.id}`,
+            slot: field,
+            field,
+            kind: value === null ? "none" : "set",
+            value: jsonSnapshot.parse(serializeAuditValue(value)),
+            actorKind,
+            actorId: actor.userId,
+          });
+        }
+
+        const diff = buildAuditDiff(before, definedEntries);
+        if (!diff) continue;
+
+        const values = Object.fromEntries(definedEntries);
+        if (hasUpdatedAt && values.updatedAt === undefined)
+          values.updatedAt = now;
+        patches.push({ id: change.id, values });
+        if (entity === "purchase" || entity === "expense") {
+          audits.push({
+            entityKind: entity,
+            entityId: change.id,
+            action: "update",
+            changes: diff,
+          });
+        }
+
+        // SAFETY: `beforeRow` is `InferSelectModel<Table<K>>` and `definedEntries` are partial column updates on the same table.
+        rowById.set(change.id, {
+          ...beforeRow,
+          ...Object.fromEntries(definedEntries),
+        } as InferSelectModel<Table<K>>);
       }
-
-      const diff = buildAuditDiff(before, definedEntries);
-      if (!diff) continue;
-
-      const setFragments = definedEntries.map(([field, value]) => {
-        const col = columnMap.get(field);
-        if (!col) throw new Error(`Unknown ${target.name} column ${field}`);
-        return sql`${sql.identifier(col.name)} = ${value}`;
-      });
-      if (
-        hasUpdatedAt &&
-        !definedEntries.some(([field]) => field === "updatedAt")
-      ) {
-        setFragments.push(sql`"updatedAt" = ${now}`);
-      }
-      await unwrapDb(tx).execute(
-        sql`UPDATE ${table} SET ${sql.join(setFragments, sql`, `)} WHERE ${table.id} = ${change.id}::uuid`,
-      );
-
-      if (entity === "purchase" || entity === "expense") {
-        await logAuditEntry(tx, actor, {
-          entityKind: entity,
-          entityId: change.id,
-          action: "update",
-          changes: diff,
-        });
-      }
-
-      // SAFETY: `beforeRow` is `InferSelectModel<Table<K>>` and `definedEntries` are partial column updates on the same table.
-      rowById.set(change.id, {
-        ...beforeRow,
-        ...Object.fromEntries(definedEntries),
-      } as InferSelectModel<Table<K>>);
+      await insertMoneyAssignments(tx, assignments);
+      // The seller guard is an UPDATE OF vendorId trigger. Other patches
+      // must not cause it to run for a purchase that kept its seller.
+      const groups =
+        entity === "purchase"
+          ? Object.values(
+              groupBy(patches, (p) =>
+                "vendorId" in p.values ? "seller" : "other",
+              ),
+            )
+          : [patches];
+      for (const group of groups)
+        if (group?.length) await q.execute(moneyPatchSql(table, group));
+      await logAuditEntries(tx, actor, audits);
     }
   });
 }
