@@ -172,7 +172,10 @@ import {
 } from "../repo/order-memory";
 import { recordProductEvidence } from "../repo/product-evidence";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
-import { repairPurchaseEvidence } from "../repo/repair-purchase-evidence";
+import {
+  repairItems,
+  repairPurchaseEvidence,
+} from "../repo/repair-purchase-evidence";
 import { readMemberSettings } from "../repo/settings";
 import {
   parseVerifiedBrowserUrl,
@@ -1387,8 +1390,8 @@ async function loadAccountRepairContextBranch(
   ]);
   const purchaseRows = accountPage.rows;
   const purchaseIds = purchaseRows.map((p) => p.id);
-  const [locators, expenseRows, financialAggregates, evidenceFor] =
-    await Promise.all([
+  const [locators, items, financialAggregates, evidenceFor] = await Promise.all(
+    [
       purchaseIds.length
         ? q
             .select({
@@ -1415,30 +1418,11 @@ async function loadAccountRepairContextBranch(
             .limit(40)
         : Promise.resolve([]),
 
-      purchaseIds.length > 0
-        ? q
-            .select({
-              purchaseId: expense.purchaseId,
-              shortcode: expense.shortcode,
-              title: expense.name,
-              amountMinor: expense.cost,
-              future: expense.future,
-              quantity: expense.productQuantity,
-              kind: expense.lineKind,
-              productId: expense.productId,
-            })
-            .from(expense)
-            .where(
-              and(
-                inArray(expense.purchaseId, purchaseIds),
-                notDeleted(expense),
-              ),
-            )
-            .orderBy(asc(expense.createdAt))
-        : Promise.resolve([]),
+      repairItems(db, member, purchaseIds),
       loadPurchaseFinancialAggregates(db, purchaseIds),
       repairPurchaseEvidence(db, member, purchaseIds),
-    ]);
+    ],
+  );
 
   const locatorByPurchase = new Map<string, string>();
   const savedOrderUrls: string[] = [];
@@ -1455,59 +1439,14 @@ async function loadAccountRepairContextBranch(
     }
   }
 
-  const linkedProductIds = [
-    ...new Set(
-      expenseRows
-        .map((row) => row.productId)
-        .filter((id): id is NonNullable<typeof id> => Boolean(id)),
-    ),
-  ];
-  const productMap = new Map<
-    string,
-    { shortcode: string; name: string; hasImage: boolean }
-  >();
-  if (linkedProductIds.length > 0) {
-    const products = await q
-      .select({
-        id: product.id,
-        shortcode: product.shortcode,
-        name: product.name,
-        hasImage: productHasDisplayableImageSql(sql.raw('"Product"."id"')),
-      })
-      .from(product)
-      .where(and(inArray(product.id, linkedProductIds), notDeleted(product)));
-    for (const row of products) {
-      productMap.set(row.id, {
-        shortcode: row.shortcode,
-        name: row.name,
-        hasImage: Boolean(row.hasImage),
-      });
-    }
-  }
-
   const catalogCandidates = await loadRelevantCatalogCandidates(
     db,
-    expenseRows
-      .filter((e) => !e.productId && e.title)
-      .map((e) => e.title ?? ""),
+    items.unlinkedTitles,
   );
   const vendorWebsite =
     parseVerifiedBrowserUrl(vendorRow?.website)?.toString() ?? null;
   const purchases = purchaseRows.map((row) => {
-    const rawExpenses = expenseRows.filter((e) => e.purchaseId === row.id);
-    const pExpenses = rawExpenses.map((e) => {
-      const linked = e.productId ? productMap.get(e.productId) : undefined;
-      return {
-        shortcode: e.shortcode,
-        title: e.title ?? "",
-        amount: e.amountMinor !== null ? Number(e.amountMinor) / 100 : null,
-        quantity: e.quantity !== null ? Number(e.quantity) : null,
-        kind: e.kind,
-        productShortcode: linked?.shortcode ?? null,
-        productName: linked?.name ?? null,
-        productHasImage: linked?.hasImage ?? false,
-      };
-    });
+    const lines = items.forPurchase(row.id);
     const locatorUrl = locatorByPurchase.get(row.id) ?? null;
     const statedTotal =
       row.statedTotal !== null ? Number(row.statedTotal) / 100 : null;
@@ -1526,20 +1465,12 @@ async function loadAccountRepairContextBranch(
       gaps: computePurchaseGaps({
         orderId: row.orderId ?? null,
         orderUrl: locatorUrl,
-        expenses: rawExpenses.map((e) => {
-          const linked = e.productId ? productMap.get(e.productId) : undefined;
-          return {
-            kind: e.kind,
-            amountMinor: e.amountMinor,
-            future: Boolean(e.future),
-            productShortcode: linked?.shortcode ?? null,
-            productHasImage: linked?.hasImage ?? false,
-          };
-        }),
+        expenses: lines.forGaps,
         financialAggregate:
           financialAggregates.get(row.id) ?? emptyPurchaseFinancialAggregate(),
       }),
-      expenses: pExpenses,
+      expenses: lines.expenses,
+      products: lines.products,
       ...evidenceFor(row.id),
     };
   });
@@ -1672,61 +1603,15 @@ export async function loadPurchaseRepairContext(
     .orderBy(desc(browserOrderLocator.updatedAt))
     .limit(1);
 
-  const expenseRows = await q
-    .select({
-      id: expense.id,
-      shortcode: expense.shortcode,
-      title: expense.name,
-      amountMinor: expense.cost,
-      future: expense.future,
-      quantity: expense.productQuantity,
-      kind: expense.lineKind,
-      productId: expense.productId,
-    })
-    .from(expense)
-    .where(and(eq(expense.purchaseId, purchaseId), notDeleted(expense)))
-    .orderBy(asc(expense.createdAt));
-
-  const linkedProductIds = [
-    ...new Set(
-      expenseRows
-        .map((row) => row.productId)
-        .filter((id): id is NonNullable<typeof id> => Boolean(id)),
-    ),
-  ];
-
-  const productMap = new Map<
-    string,
-    { shortcode: string; name: string; hasImage: boolean }
-  >();
-  if (linkedProductIds.length > 0) {
-    const products = await q
-      .select({
-        id: product.id,
-        shortcode: product.shortcode,
-        name: product.name,
-        hasImage: productHasDisplayableImageSql(sql.raw('"Product"."id"')),
-      })
-      .from(product)
-      .where(and(inArray(product.id, linkedProductIds), notDeleted(product)));
-    for (const row of products) {
-      productMap.set(row.id, {
-        shortcode: row.shortcode,
-        name: row.name,
-        hasImage: Boolean(row.hasImage),
-      });
-    }
-  }
-
-  const [financialAggregates, evidenceFor] = await Promise.all([
+  const [items, financialAggregates, evidenceFor] = await Promise.all([
+    repairItems(db, member, [purchaseId]),
     loadPurchaseFinancialAggregates(db, [purchaseId]),
     repairPurchaseEvidence(db, member, [purchaseId]),
   ]);
+  const lines = items.forPurchase(purchaseId);
   const catalogCandidates = await loadRelevantCatalogCandidates(
     db,
-    expenseRows
-      .filter((e) => !e.productId && e.title)
-      .map((e) => e.title ?? ""),
+    items.unlinkedTitles,
   );
   const locatorDetailUrl =
     parseVerifiedBrowserUrl(locator?.detailUrl)?.toString() ?? null;
@@ -1735,20 +1620,6 @@ export async function loadPurchaseRepairContext(
     purchaseRow.statedTotal !== null
       ? Number(purchaseRow.statedTotal) / 100
       : null;
-  const mappedExpenses = expenseRows.map((row) => {
-    const linked = row.productId ? productMap.get(row.productId) : undefined;
-    return {
-      shortcode: row.shortcode,
-      title: row.title ?? "",
-      amount: row.amountMinor !== null ? Number(row.amountMinor) / 100 : null,
-      quantity: row.quantity !== null ? Number(row.quantity) : null,
-      kind: row.kind,
-      productShortcode: linked?.shortcode ?? null,
-      productName: linked?.name ?? null,
-      productHasImage: linked?.hasImage ?? false,
-    };
-  });
-
   return {
     targetKind: "purchase",
     mode: input.mode,
@@ -1768,23 +1639,13 @@ export async function loadPurchaseRepairContext(
       gaps: computePurchaseGaps({
         orderId: purchaseRow.orderId ?? null,
         orderUrl,
-        expenses: expenseRows.map((row) => {
-          const linked = row.productId
-            ? productMap.get(row.productId)
-            : undefined;
-          return {
-            kind: row.kind,
-            amountMinor: row.amountMinor,
-            future: Boolean(row.future),
-            productShortcode: linked?.shortcode ?? null,
-            productHasImage: linked?.hasImage ?? false,
-          };
-        }),
+        expenses: lines.forGaps,
         financialAggregate:
           financialAggregates.get(purchaseId) ??
           emptyPurchaseFinancialAggregate(),
       }),
-      expenses: mappedExpenses,
+      expenses: lines.expenses,
+      products: lines.products,
       ...evidenceFor(purchaseId),
       catalogCandidates,
     },

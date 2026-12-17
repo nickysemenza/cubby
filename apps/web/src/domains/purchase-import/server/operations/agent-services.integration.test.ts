@@ -42,8 +42,9 @@ import { oauthRefreshToken } from "~/server/db/auth.schema";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
-import { orderMailEvent } from "~/server/db/schema";
 import {
+  entityLink,
+  orderMailEvent,
   aiUsage,
   browserAgentCommand,
   browserRepairProposal,
@@ -54,6 +55,7 @@ import {
   runOperation,
   vendorAccount,
 } from "~/server/db/schema";
+import { linkValues } from "~/server/generic/entity-links/repo/entity-links";
 import { requireActor } from "~/server/http/request-context";
 import { handleMcpRequest } from "~/server/mcp/server";
 import { mcpTestPrincipal } from "~/server/testing/mcp-test-utils";
@@ -427,6 +429,12 @@ describe("non-agent host service authority", () => {
         }),
       );
     const target = purchases[0]!;
+    const linked = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic installment",
+    });
+    await getDb(ctx.db)
+      .insert(entityLink)
+      .values(linkValues("purchaseProduct", target.id, linked.id));
     const day = "2026-10-01";
     const trackingNumber = "TEST-TRACKING";
     await recordShipmentEvidence(
@@ -579,6 +587,13 @@ describe("non-agent host service authority", () => {
         purchases: z.array(
           z.object({
             shortcode: z.string(),
+            products: z.array(
+              z.object({
+                shortcode: z.string(),
+                explicitLink: z.boolean(),
+                gaps: z.array(z.string()),
+              }),
+            ),
             emails: z.array(z.object({ subject: z.string().nullable() })),
             shopOrders: z.array(z.object({ name: z.string() })),
             shipments: z.array(
@@ -613,6 +628,13 @@ describe("non-agent host service authority", () => {
     ).vendorAccount;
     expect(last.nextAfterPurchase).toBeNull();
     expect(last.purchases).toHaveLength(2);
+    expect(last.purchases.flatMap((row) => row.products)).toEqual([
+      {
+        shortcode: linked.shortcode,
+        explicitLink: true,
+        gaps: expect.arrayContaining(["product_brand"]),
+      },
+    ]);
     expect(last.purchases.flatMap((p) => p.emails)).toEqual([
       { subject: "visible" },
     ]);

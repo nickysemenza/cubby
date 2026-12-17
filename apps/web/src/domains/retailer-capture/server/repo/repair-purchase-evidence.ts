@@ -8,10 +8,14 @@ import {
 import { liveSettlementAllocationWhere } from "~/domains/purchase/server/repo/settlement-predicates";
 import { reconcileShipmentTimeline } from "~/domains/shipment/server/repo/timeline";
 import type { Database } from "~/server/db";
+import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  entityLink,
+  expense,
+  product,
   financialTransaction,
   financialTransactionAllocation,
   financialAccount,
@@ -21,6 +25,9 @@ import {
   vendor,
   shopOrder,
 } from "~/server/db/schema";
+import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
+import { liveFailingChecks } from "~/server/generic/data-quality/repo/stored";
+import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 
 import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase } from "./purchase-scope";
@@ -201,4 +208,132 @@ ORDER BY "Email"."receivedAt" DESC,"Email".shortcode`),
         };
       }),
   });
+}
+
+// Itemized and explicit links are independent. Keep the latter even on
+// installment purchases, where no expense line identifies the Product.
+export async function repairItems(
+  db: Database,
+  member: CaptureMember,
+  purchaseIds: PurchaseId[],
+) {
+  const q = repositoryQueries(db);
+  const scope = and(
+    inArray(purchase.id, purchaseIds),
+    memberOwnsPurchase(member),
+    notDeleted(purchase),
+  );
+  const [expenses, links] = purchaseIds.length
+    ? await Promise.all([
+        q
+          .select({
+            purchaseId: expense.purchaseId,
+            shortcode: expense.shortcode,
+            title: expense.name,
+            amountMinor: expense.cost,
+            future: expense.future,
+            quantity: expense.productQuantity,
+            kind: expense.lineKind,
+            productId: expense.productId,
+          })
+          .from(expense)
+          .innerJoin(purchase, eq(purchase.id, expense.purchaseId))
+          .where(and(scope, notDeleted(expense)))
+          .orderBy(asc(expense.createdAt), asc(expense.id)),
+        q
+          .select({
+            purchaseId: purchase.id,
+            productId: product.id,
+            acquired: entityLink.acquisitionConfirmed,
+          })
+          .from(entityLink)
+          .innerJoin(purchase, eq(purchase.id, entityLink.fromEntityId))
+          .innerJoin(
+            product,
+            and(eq(product.id, entityLink.toEntityId), notDeleted(product)),
+          )
+          .where(and(scope, liveLinks("purchaseProduct"))),
+      ])
+    : [[], []];
+  const ids = [
+    ...new Set(
+      [...expenses, ...links].flatMap((row) =>
+        row.productId ? [row.productId] : [],
+      ),
+    ),
+  ];
+  const products = ids.length
+    ? await q
+        .select({
+          id: product.id,
+          shortcode: product.shortcode,
+          name: product.name,
+          model: product.model,
+          brand: productBrandNameSql(product.brandId),
+          hasImage: productHasDisplayableImageSql(sql`${product.id}`),
+        })
+        .from(product)
+        .where(and(inArray(product.id, ids), notDeleted(product)))
+        .orderBy(asc(product.shortcode))
+    : [];
+  const gaps = await liveFailingChecks(
+    db,
+    products.map((row) => ({ entity: "product", shortcode: row.shortcode })),
+  );
+  const byId = new Map(products.map((row) => [row.id, row]));
+  return {
+    unlinkedTitles: expenses.flatMap((row) =>
+      !row.productId && row.title ? [row.title] : [],
+    ),
+    forPurchase(id: PurchaseId) {
+      const lines = expenses.filter((row) => row.purchaseId === id);
+      const direct = new Map(
+        links
+          .filter((row) => row.purchaseId === id)
+          .map((row) => [row.productId, row.acquired]),
+      );
+      const lineIds = new Set(lines.map((row) => row.productId));
+      const forGaps = lines.map((row) => {
+        const linked = row.productId ? byId.get(row.productId) : undefined;
+        return {
+          kind: row.kind,
+          amountMinor: row.amountMinor,
+          future: Boolean(row.future),
+          productShortcode: linked?.shortcode ?? null,
+          productHasImage: Boolean(linked?.hasImage),
+        };
+      });
+      return {
+        forGaps,
+        expenses: lines.map((row, index) => ({
+          shortcode: row.shortcode,
+          title: row.title ?? "",
+          amount:
+            row.amountMinor !== null ? Number(row.amountMinor) / 100 : null,
+          quantity: row.quantity !== null ? Number(row.quantity) : null,
+          kind: row.kind,
+          productShortcode: forGaps[index]!.productShortcode,
+          productName: row.productId
+            ? (byId.get(row.productId)?.name ?? null)
+            : null,
+          productHasImage: forGaps[index]!.productHasImage,
+        })),
+        products: products.flatMap(({ id: productId, ...product }) =>
+          direct.has(productId) || lineIds.has(productId)
+            ? [
+                {
+                  ...product,
+                  hasImage: Boolean(product.hasImage),
+                  explicitLink: direct.has(productId),
+                  acquisitionConfirmed: direct.get(productId) ?? false,
+                  gaps: gaps.has(product.shortcode)
+                    ? [...gaps.get(product.shortcode)!]
+                    : null,
+                },
+              ]
+            : [],
+        ),
+      };
+    },
+  };
 }

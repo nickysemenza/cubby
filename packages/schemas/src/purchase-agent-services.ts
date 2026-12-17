@@ -393,6 +393,18 @@ const repairPurchaseSnapshot = z.object({
   locatorDetailUrl: z.string().nullable(),
   gaps: z.array(z.string()).optional(),
   expenses: z.array(repairExpenseContext),
+  products: z.array(
+    z.object({
+      shortcode: z.string(),
+      name: z.string(),
+      brand: z.string().nullable(),
+      model: z.string().nullable(),
+      hasImage: z.boolean(),
+      explicitLink: z.boolean(),
+      acquisitionConfirmed: z.boolean(),
+      gaps: z.array(z.string()).nullable(),
+    }),
+  ),
   linkedTransactions: z.array(repairTransactionContext),
   emails: z.array(
     z.object({ shortcode: z.string(), subject: z.string().nullable() }),
