@@ -4,6 +4,7 @@ import { declaredReadPolicy, type OperationContract } from "~/contracts/define";
 import { entityDetailContract } from "~/contracts/entity-detail.contract";
 import { entityGraphContract } from "~/contracts/entity-graph.contract";
 import { entityReportContract } from "~/contracts/entity-report.contract";
+import { aiContract } from "~/domains/ai/ai.contract";
 import { dashboardContract } from "~/domains/dashboard/dashboard.contract";
 import { expenseContract } from "~/domains/expense/expense.contract";
 import { financialTransactionContract } from "~/domains/finance/finance.contract";
@@ -36,6 +37,7 @@ describe("shared read policy", () => {
 
   it("keeps money entry, settlement, receiving and Ask-writing search queries authoritative", () => {
     for (const [contract, member] of [
+      [aiContract, "suggestFields"],
       [financialTransactionContract, "previewBooking"],
       [purchaseContract, "settlementCandidates"],
       [purchaseContract, "checkSplit"],

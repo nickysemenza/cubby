@@ -711,7 +711,7 @@ describe("semantic search background tasks", () => {
     };
 
     const firstPass = await syncPhotoEmbeddings(ctx.db, null, undefined, port);
-    expect(firstPass.done).toBe(true);
+    expect(firstPass.done).toBe(false); // A full page schedules one continuation.
 
     const storedVectors = await vectorIndex.getByIds([
       photoVectorId(photo.id),

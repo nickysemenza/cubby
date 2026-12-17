@@ -249,6 +249,10 @@ describe("ephemeral attachment images", () => {
     expect(images(durable)).toEqual([]);
     // The request projection still trims older seen images as before.
     expect(images(currentWorkItemMessages(hydrated))).toEqual(["B", "C"]);
+    held.retain(hydrated.slice(-2));
+    expect(images(hydrateAttachmentImages(durable, held))).toEqual(["C"]);
+    held.retain([]);
+    expect(held.size).toBe(0);
     const plain = [call("x", "claim_next_import_work")];
     expect(hydrateAttachmentImages(plain, held)).toBe(plain);
     expect(attachmentImagePlaceholder("k", "image/png").text).toMatch(

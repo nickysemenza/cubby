@@ -221,7 +221,9 @@ export const declaredReadPolicy = (
   member: OperationContractMember,
 ): QueryReadPolicy | undefined =>
   member.kind === "query"
-    ? (member.readPolicy ?? contract.readPolicy)
+    ? member.modelBacked
+      ? "strong" // Model queries persist Answers and usage on cache misses.
+      : (member.readPolicy ?? contract.readPolicy)
     : undefined;
 
 export const query = <Input extends z.ZodTypeAny, Output extends z.ZodTypeAny>(

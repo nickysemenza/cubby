@@ -252,6 +252,11 @@ const SERVER_CLOSURE_BANS: readonly ClosureBan[] = [
     label: "operation contract barrel",
     test: /(?:^|\/)apps\/web\/src\/contracts\/index\.ts$/,
   },
+  {
+    scope: "coordinatorServices",
+    label: "browser repair executor or entity kernel runtime",
+    test: /(?:^|\/)apps\/web\/src\/(?:domains\/retailer-capture\/server\/operations\/browser-repair|server\/generated\/entity-kernel-runtime\.gen)\.ts$/,
+  },
   // Each job family loads with its message kind.
   {
     scope: "backgroundDispatch",

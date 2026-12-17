@@ -249,13 +249,17 @@ describe("fetchAnalysisRendition", () => {
     });
   });
 
-  it("falls back to the HTTP rendition path when env.IMAGES fails transiently on a non-PNG", async () => {
+  it.each([
+    ["IMAGES binding temporarily unavailable", 1],
+    ["The Images Binding is not available using legacy billing", 0],
+  ] as const)("uses the edge after %s", async (message, originalReads) => {
     const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0]);
+    const readStoredObject = vi.fn(async () => new Response(jpeg));
     const images = fromPartial<Env["IMAGES"]>({
       input: () => ({
         transform: () => ({
           output: async () => {
-            throw new Error("IMAGES binding temporarily unavailable");
+            throw new Error(message);
           },
         }),
       }),
@@ -276,10 +280,11 @@ describe("fetchAnalysisRendition", () => {
           size: jpeg.byteLength,
           body: new Response(jpeg).body!,
         }),
-      readStoredObject: async () => new Response(jpeg, { status: 200 }),
+      readStoredObject,
       fetcher: fetcher as typeof fetch,
     });
 
+    expect(readStoredObject).toHaveBeenCalledTimes(originalReads);
     expect(fetcher).toHaveBeenCalledOnce();
     expect(String(fetcher.mock.calls[0]?.[0])).toBe(RENDITION_URL);
     expect([...bytes]).toEqual([4, 5, 6]);

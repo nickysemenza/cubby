@@ -49,16 +49,6 @@ import type {
 import { readRunEmailId } from "~/domains/purchase-import/server/repo/gmail/persistence";
 import { assertCoordinatorPaidSend } from "~/domains/purchase-import/server/service/execution-transport";
 import {
-  applyBrowserRepairProposal,
-  enqueueBrowserCommand,
-  listSettledPurchaseRepairSignals,
-  readBrowserCommand,
-  readBrowserRepairProposal,
-  saveBrowserRepairProposal,
-  searchRepairProductCandidates,
-  verifyStagedImageForRun,
-} from "~/domains/retailer-capture/server/operations/browser-repair";
-import {
   findActivePurchaseAgentGrant,
   PURCHASE_AGENT_OAUTH_CLIENT_ID,
 } from "~/domains/run/server/repo/agent-auth";
@@ -102,6 +92,7 @@ import {
   assertRetirableRun,
 } from "../repo/run-retirement";
 import { runAgentTurn } from "./agent-turn-ask";
+import { loadBrowserRepair } from "./browser-repair-loader";
 import { claimMailImportWork } from "./mail-import-claim";
 import { stopRunForReview, reconcileSettledRun } from "./run-review";
 
@@ -456,11 +447,16 @@ export function runServicesFor(
       const scope = await requireAgentScope(db, service);
       return fn(db, service, operation, scope);
     });
-  const withBrowserDatabase = <T>(fn: (db: Database) => Promise<T>) =>
-    withAgentDatabase((db, _service, _operation, scope) => {
+  const withBrowserDatabase = <T>(
+    fn: (
+      db: Database,
+      repair: Awaited<ReturnType<typeof loadBrowserRepair>>,
+    ) => Promise<T>,
+  ) =>
+    withAgentDatabase(async (db, _service, _operation, scope) => {
       if (publicResearchProductId(scope.repairInput))
         throw new Error("This Run is scoped to public product research.");
-      return fn(db);
+      return fn(db, await loadBrowserRepair());
     });
   const productResearch = publicProductResearchService({
     async withTarget(generation, operation) {
@@ -782,48 +778,50 @@ export function runServicesFor(
 
     enqueueBrowserCommand: (input) => {
       const parsed = enqueueBrowserCommandInput.parse(input);
-      return withBrowserDatabase((db) =>
-        enqueueBrowserCommand(db, runId, parsed),
+      return withBrowserDatabase((db, repair) =>
+        repair.enqueueBrowserCommand(db, runId, parsed),
       );
     },
 
     readBrowserCommand: (input) => {
       const parsed = readBrowserCommandInput.parse(input);
-      return withBrowserDatabase((db) => readBrowserCommand(db, runId, parsed));
+      return withBrowserDatabase((db, repair) =>
+        repair.readBrowserCommand(db, runId, parsed),
+      );
     },
 
     saveBrowserRepairProposal: (input) => {
       const parsed = saveBrowserRepairProposalInput.parse(input);
-      return withBrowserDatabase((db) =>
-        saveBrowserRepairProposal(db, runId, parsed),
+      return withBrowserDatabase((db, repair) =>
+        repair.saveBrowserRepairProposal(db, runId, parsed),
       );
     },
 
     readBrowserRepairProposal: (input) => {
       const parsed = readBrowserRepairProposalInput.parse(input);
-      return withBrowserDatabase((db) =>
-        readBrowserRepairProposal(db, runId, parsed),
+      return withBrowserDatabase((db, repair) =>
+        repair.readBrowserRepairProposal(db, runId, parsed),
       );
     },
 
     applyBrowserRepairProposal: (input) => {
       const parsed = applyBrowserRepairProposalInput.parse(input);
-      return withBrowserDatabase((db) =>
-        applyBrowserRepairProposal(db, runId, parsed),
+      return withBrowserDatabase((db, repair) =>
+        repair.applyBrowserRepairProposal(db, runId, parsed),
       );
     },
 
     verifyStagedImage: (input) => {
       const parsed = verifyStagedImageInput.parse(input);
-      return withBrowserDatabase((db) =>
-        verifyStagedImageForRun(db, runId, parsed),
+      return withBrowserDatabase((db, repair) =>
+        repair.verifyStagedImageForRun(db, runId, parsed),
       );
     },
 
     searchRepairProductCandidates: (input) => {
       const parsed = searchRepairProductCandidatesInput.parse(input);
-      return withBrowserDatabase((db) =>
-        searchRepairProductCandidates(db, runId, parsed),
+      return withBrowserDatabase((db, repair) =>
+        repair.searchRepairProductCandidates(db, runId, parsed),
       );
     },
   };
@@ -835,8 +833,11 @@ export function listPendingPurchaseRepairSignalsForRun(
   runId: string,
 ) {
   return retryTransientHostRead(() =>
-    withHostDatabase(env, ctx, (db) =>
-      listSettledPurchaseRepairSignals(db, runEntityId.parse(runId)),
+    withHostDatabase(env, ctx, async (db) =>
+      (await loadBrowserRepair()).listSettledPurchaseRepairSignals(
+        db,
+        runEntityId.parse(runId),
+      ),
     ),
   );
 }

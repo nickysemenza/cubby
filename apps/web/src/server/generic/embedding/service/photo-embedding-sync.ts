@@ -5,7 +5,6 @@ import type {
   ProductId,
 } from "@cubby/schemas/identifiers";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
-import { chunk } from "es-toolkit";
 
 import { encodeBase64 } from "~/lib/base64";
 import { analysisImageUrl } from "~/lib/image-url";
@@ -46,8 +45,9 @@ import type {
 
 const log = createLogger("photo-embedding-sync");
 
-const PHOTO_PAGE_SIZE = 16;
-const PHOTO_PROVIDER_BATCH = 8;
+// One page holds base64 renditions, the provider payload and its serialized
+// copy at once. Four 1.5 MB JPEGs cap each of those buffers at 8 MB.
+const PHOTO_PAGE_SIZE = 4;
 const PHOTO_DELETE_BATCH = 100;
 const PHOTO_EMBED_MAX_EDGE = 512;
 const PHOTO_EMBED_MAX_BYTES = 1_500_000;
@@ -137,9 +137,9 @@ export async function syncPhotoEmbeddings(
       await recordPhotoEmbeddingFailures(db, failedIds);
     }
 
-    for (const batch of chunk(loaded, PHOTO_PROVIDER_BATCH)) {
+    if (loaded.length > 0) {
       const vectors = await port.embedImages(
-        batch.map((item) => item.media),
+        loaded.map((item) => item.media),
         {
           db,
           config,
@@ -148,7 +148,7 @@ export async function syncPhotoEmbeddings(
       );
       if (claim) await claim.renew();
       await port.vectorStore.upsert(
-        batch.map((item, index) => ({
+        loaded.map((item, index) => ({
           id: photoVectorId(item.row.id),
           entityKind: "photo",
           values: vectors[index]!,
@@ -156,14 +156,14 @@ export async function syncPhotoEmbeddings(
       );
       const markedCount = await markImagesPhotoEmbedded(
         db,
-        batch.map((item) => ({
+        loaded.map((item) => ({
           id: item.row.id,
           sha256: item.row.sha256,
           photoVectorHash: item.photoVectorHash,
         })),
       );
       if (markedCount > 0) embeddedAny = true;
-      if (markedCount < batch.length) casMissed = true;
+      if (markedCount < loaded.length) casMissed = true;
     }
   }
 
