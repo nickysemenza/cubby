@@ -26,6 +26,7 @@ import {
   normalizeBrowserDomain,
 } from "@cubby/schemas/values/browser-domains";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import {
   and,
   asc,
@@ -39,9 +40,10 @@ import {
   or,
   sql,
 } from "drizzle-orm";
-import type { z } from "zod";
+import { z } from "zod";
 
 import { scheduleCoordinatorExecution } from "~/domains/run/server/repo/run-control";
+import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { getPurchaseImportRunAgentNamespace } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import {
@@ -59,6 +61,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   purchase,
   run as runTable,
+  runOperation,
   vendor,
   vendorAccount,
   product,
@@ -497,6 +500,35 @@ export async function loadActivePurchaseRepairRun(db: Database, runId: RunId) {
 
 // ---- Pi -> Server browser command queue ----------------------------------
 
+// A member polls the returned page reference. Pi also needs a durable wake
+// address when it joins a visit initiated by another task or by a member.
+const visitJoin = "browser.join";
+const joinResult = z.object({ commandId: z.uuid(), taskId: z.string() });
+export async function browserWaiters(db: Database, runId: RunId) {
+  const rows = await repositoryQueries(db)
+    .select({ result: runOperation.result })
+    .from(runOperation)
+    .where(
+      and(
+        eq(runOperation.runId, runId),
+        eq(runOperation.kind, visitJoin),
+        eq(runOperation.state, "completed"),
+      ),
+    );
+  const waiters = new Map<string, Set<string>>();
+  for (const row of rows) {
+    const { commandId, taskId } = joinResult.parse(row.result);
+    const tasks = waiters.get(commandId) ?? new Set<string>();
+    tasks.add(taskId);
+    waiters.set(commandId, tasks);
+  }
+  return (id: string, owner: string) => {
+    const tasks = new Set(waiters.get(id));
+    if (!owner.startsWith("member:")) tasks.add(owner);
+    return [...tasks];
+  };
+}
+
 function reusableObservation(
   command: typeof browserAgentCommand.$inferSelect | undefined,
   url: string,
@@ -580,7 +612,27 @@ export async function enqueueBrowserCommand(
     return { status: "refused" as const, reason: reasons[input.kind] };
   }
 
+  const memberRequest = input.piTaskId.startsWith("member:");
+  const operationId = "browser-join:" + input.commandId;
   return withTransaction(db, async (tx) => {
+    // Match the member path's lock order before a possible ledger insert.
+    const [active] = await tx
+      .select({ id: runTable.id })
+      .from(runTable)
+      .where(
+        and(
+          eq(runTable.id, runId),
+          eq(runTable.status, "running"),
+          eq(runTable.dispatchEventId, input.generation),
+          isNull(runTable.retiredAt),
+        ),
+      )
+      .for("no key update");
+    if (!active)
+      return {
+        status: "refused" as const,
+        reason: "Run generation is no longer active.",
+      };
     if (
       loaded.input.targetGrantId &&
       (await lockLiveGrant(
@@ -610,21 +662,40 @@ export async function enqueueBrowserCommand(
       )
       .limit(1);
     const targetGrantId = loaded.input.targetGrantId ?? bound?.grantId ?? null;
+    const [receipt] = memberRequest
+      ? []
+      : await tx
+          .select({ result: runOperation.result })
+          .from(runOperation)
+          .where(
+            and(
+              eq(runOperation.runId, runId),
+              eq(runOperation.operationId, operationId),
+              eq(runOperation.kind, visitJoin),
+            ),
+          )
+          .limit(1);
+    const joined = receipt ? joinResult.parse(receipt.result) : null;
     const [existing] = await tx
       .select()
       .from(browserAgentCommand)
       .where(
         and(
-          eq(browserAgentCommand.id, input.commandId),
+          eq(browserAgentCommand.id, joined?.commandId ?? input.commandId),
           eq(browserAgentCommand.runId, runId),
         ),
       )
       .limit(1);
 
+    if (joined && !existing)
+      return {
+        status: "refused" as const,
+        reason: "The shared visit is no longer available.",
+      };
     if (existing) {
       if (
         existing.generation !== input.generation ||
-        existing.piTaskId !== input.piTaskId ||
+        (joined?.taskId ?? existing.piTaskId) !== input.piTaskId ||
         existing.url !== parsedUrl.href ||
         existing.kind !== input.kind ||
         existing.sectionHint !== (input.sectionHint ?? null)
@@ -687,6 +758,37 @@ export async function enqueueBrowserCommand(
           desc(browserAgentCommand.id),
         )
         .limit(1);
+      if (
+        latest &&
+        (latest.status === "pending" || latest.status === "claimed") &&
+        latest.expiresAt.getTime() > Date.now() &&
+        latest.url === parsedUrl.href &&
+        latest.kind === input.kind &&
+        latest.sectionHint === (input.sectionHint ?? null) &&
+        latest.targetGrantId === targetGrantId &&
+        latest.userId === loaded.member.userId &&
+        latest.ledgerPartyId === loaded.member.ledgerPartyId
+      ) {
+        if (!memberRequest)
+          await insertOperation(tx, {
+            runId,
+            operationId,
+            kind: visitJoin,
+            state: "completed",
+            inputFingerprint: await sha256Hex(JSON.stringify(input)),
+            result: { commandId: latest.id, taskId: input.piTaskId },
+          });
+        return {
+          status: "queued" as const,
+          commandId: latest.id,
+          url: latest.url,
+          expiresAt: latest.expiresAt.toISOString(),
+          hasConnectedBrowser: await hasConnectedBrowserGrant(
+            databaseForTransaction(tx),
+            loaded.member,
+          ),
+        };
+      }
       const hit = reusableObservation(
         latest,
         parsedUrl.href,
@@ -1282,16 +1384,23 @@ export async function reportBrowserCommandResult(
     };
   });
 
-  // A direct member request has no sleeping Pi task. Its caller reads the receipt.
-  if (settled.signal && !settled.signal.taskId.startsWith("member:")) {
-    const delivered = await deliverPurchaseRepairSignal({
-      runId: settled.signal.runId,
-      signalKind: "browser_command",
-      taskId: settled.signal.taskId,
-      key: settled.signal.key,
-      value: settled.signal.value,
-    });
-    if (!delivered.ok && delivered.status >= 500) {
+  const signal = settled.signal;
+  if (signal) {
+    const recipients = await browserWaiters(db, signal.runId);
+    const deliveries = await Promise.all(
+      recipients(signal.key, signal.taskId).map((taskId) =>
+        deliverPurchaseRepairSignal({
+          runId: signal.runId,
+          signalKind: "browser_command",
+          taskId,
+          key: signal.key,
+          value: signal.value,
+        }),
+      ),
+    );
+    if (
+      deliveries.some((delivered) => !delivered.ok && delivered.status >= 500)
+    ) {
       // Transient DO signal failure after retries: wake the coordinator Run Pass
       // durably via Postgres/Queue so Pi never sleeps until timeout.
       const loadedRun = await loadActivePurchaseRepairRun(

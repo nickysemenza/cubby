@@ -28,6 +28,7 @@ import {
 import { researchPublicProduct } from "~/domains/purchase-agent/server/service/product-research";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import {
+  listSettledPurchaseRepairSignals,
   claimNextBrowserCommand,
   enqueueBrowserCommand,
   readBrowserCommand,
@@ -683,7 +684,8 @@ describe("non-agent host service authority", () => {
     await db
       .insert(decision)
       .values({ ...head, kind: "none", at: new Date("2026-09-03") });
-    expect(await read()).toMatchObject({ status: "queued" });
+    const firstVisit = await read();
+    expect(firstVisit).toMatchObject({ status: "queued" });
     const connect = async () => {
       const instance = await resolveBrowserInstance(
         ctx.db,
@@ -740,16 +742,25 @@ describe("non-agent host service authority", () => {
       pendingIntervention: null,
       latestProposal: null,
     });
-    expect(overlay.browserCommands).toContainEqual(
+    expect(overlay.browserCommands).toEqual([
       expect.objectContaining({
-        source: "Member",
+        source: "Pi",
         pageRef,
         deviceLabel: one.deviceLabel,
       }),
-    );
-    expect(overlay.browserCommands).toContainEqual(
-      expect.objectContaining({ source: "Pi", deviceLabel: one.deviceLabel }),
-    );
+    ]);
+    const joining = {
+      commandId: crypto.randomUUID(),
+      generation,
+      piTaskId: crypto.randomUUID(),
+      kind: "read" as const,
+      url,
+    };
+    const join = () => enqueueBrowserCommand(ctx.db, owned.id, joining);
+    const joined = await join();
+    if (joined.status !== "queued") throw Error("Missing shared command");
+    expect(joined).toEqual({ ...firstVisit, hasConnectedBrowser: true });
+    expect((await claimNextBrowserCommand(ctx.db, one)).command).toBeNull();
     const nextPage = url + "/details";
     await db
       .update(browserAgentCommand)
@@ -792,6 +803,22 @@ describe("non-agent host service authority", () => {
       .set({ completedAt: new Date(Date.now() - 600_000) })
       .where(eq(browserAgentCommand.runId, owned.id));
     expect((await cached()).structuredContent).toEqual(reused);
+    expect(await join()).toMatchObject({
+      status: "already_completed",
+      commandId: joined.commandId,
+    });
+    expect(
+      await listSettledPurchaseRepairSignals(ctx.db, owned.id),
+    ).toContainEqual(
+      expect.objectContaining({
+        taskId: joining.piTaskId,
+        key: joined.commandId,
+      }),
+    );
+    expect(await read("reread")).toMatchObject({
+      status: "queued",
+      commandId: expect.not.stringMatching(String(joined.commandId)),
+    });
     const follow = (linkRef: string) =>
       invoke("run", {
         action: "browser",
@@ -810,7 +837,14 @@ describe("non-agent host service authority", () => {
       deviceLabel: one.deviceLabel,
     });
     expect((await claimNextBrowserCommand(ctx.db, two)).command).toBeNull();
-    expect(await read("follow", nextPage)).toMatchObject({ status: "queued" });
+    const sharedFollow = await read("follow", nextPage);
+    if (sharedFollow.status !== "queued") throw Error("Missing shared follow");
+    expect(sharedFollow).toMatchObject({ status: "queued" });
+    const followRows = await db
+      .select({ commandId: browserAgentCommand.id })
+      .from(browserAgentCommand)
+      .where(eq(browserAgentCommand.url, nextPage));
+    expect(followRows).toEqual([{ commandId: sharedFollow.commandId }]);
     await db
       .insert(decision)
       .values({ ...slot, kind: "none", at: new Date("2026-09-02") });
