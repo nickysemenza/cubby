@@ -168,6 +168,7 @@ import { withMoneyLock } from "~/server/db/money-lock";
 import {
   repositoryQueries,
   repositoryTransaction,
+  repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
 import { entityIdentity, ledgerSourceClaim } from "~/server/db/retained-tables";
 import {
@@ -190,6 +191,7 @@ import {
 import { decision } from "~/server/db/tables/field-provenance";
 import { loadReceiptProductAutoCreateHooks } from "~/server/entity-kernel/plugins";
 import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
+import { AppError } from "~/server/errors/app-error";
 import {
   computeChanges,
   logAuditEntry,
@@ -3772,7 +3774,42 @@ export async function attachResidualOrderPayments(
   });
 }
 
+// Retiring the lump and moving its evidence must fail together. Translate
+// expected policy refusals only after the savepoint has rolled back.
 async function foldBankOrder(
+  tx: Database,
+  input: Parameters<typeof applyBankOrderFold>[1],
+): Promise<ReconcilePurchaseOrderResult> {
+  try {
+    return await repositoryTransactionDatabase(tx, (inner) =>
+      applyBankOrderFold(inner, input),
+    );
+  } catch (error) {
+    if (
+      !(error instanceof AppError) ||
+      (error.reason !== "CONSTRAINT_VIOLATION" &&
+        error.reason !== "PURCHASE_SOURCE_CONVERGENCE_REFUSED")
+    )
+      throw error;
+    return {
+      kind: "conflict",
+      reason: error.message,
+      observationId: input.observation.id,
+      purchaseId: input.survivorRow.id,
+      purchaseShortcode: input.survivorRow.shortcode,
+      gaps: [
+        makeGap(
+          "decision",
+          error.message,
+          "purchaseEvent.order.fold-conflict",
+          { actor: "member", workClass: "member_hold" },
+        ),
+      ],
+    };
+  }
+}
+
+async function applyBankOrderFold(
   tx: Database,
   input: {
     windowDays: number;

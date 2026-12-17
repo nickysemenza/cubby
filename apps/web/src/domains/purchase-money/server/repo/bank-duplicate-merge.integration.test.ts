@@ -22,7 +22,6 @@ import {
   purchase,
   sourceOrderObservation,
 } from "~/server/db/schema";
-import { AppError } from "~/server/errors/app-error";
 
 import { reconcilePurchaseOrder } from "./reconcile-purchase-order";
 
@@ -347,13 +346,11 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
     async (conflict, message) => {
       const f = await seed(conflict);
       const before = await f.readGraph();
-      const outcome = await f.reconcile().catch((error: unknown) => {
-        if (
-          !(error instanceof AppError) ||
-          error.reason !== "CONSTRAINT_VIOLATION"
-        )
-          throw error;
-        return { kind: "conflict", reason: error.message };
+      const outcome = await f.reconcile();
+      expect(await f.reconcile()).toMatchObject({
+        kind: "conflict",
+        reason: expect.stringMatching(message),
+        gaps: [{ cause: "purchaseEvent.order.fold-conflict", actor: "member" }],
       });
       expect.soft(outcome).toMatchObject({
         kind: "conflict",
