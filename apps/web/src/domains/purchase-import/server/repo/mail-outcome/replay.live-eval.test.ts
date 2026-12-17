@@ -481,7 +481,7 @@ describe("isolated Mail coordinator replay", () => {
         let previous = caseStartedAt;
         const onPhase = (name: string) => {
           const now = Date.now();
-          phaseMs[name] = now - previous;
+          phaseMs[name] = (phaseMs[name] ?? 0) + (now - previous);
           previous = now;
         };
         let completedTurns = () => 0;

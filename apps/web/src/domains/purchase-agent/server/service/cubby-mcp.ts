@@ -370,7 +370,11 @@ export function mailWriterOutcome({
 }): "complete" | "exempt" | "invalid" | "pending" {
   if (!result.isError) return "complete";
   const reasons = result.diagnostics?.map((item) => item.code) ?? [];
-  if (reasons.includes("cubby:MAIL_SOURCE_HELD_BY_RUN")) return "exempt";
+  if (
+    reasons.includes("cubby:PREPARE_RECEIPT_TOO_LARGE") ||
+    reasons.includes("cubby:MAIL_SOURCE_HELD_BY_RUN")
+  )
+    return "exempt";
   const uncertain =
     !hasWriterVerdict(result) ||
     reasons.some(
@@ -451,6 +455,9 @@ export function cubbyMcpExtension(
   /** Where attachment media waits for the next request, outside durable results. */
   images?: Pick<AttachmentImages, "hold">,
 ): Extension {
+  // import_extracted_order needs its writer receipt even without a Worker Loader.
+  const structured = (name: string) =>
+    structuredResults || name === "purchase_import";
   return defineExtension({
     name: "cubby.mcp",
     tools: tools.map((tool) =>
@@ -463,8 +470,7 @@ export function cubbyMcpExtension(
         // MCP tool input schemas are always JSON-Schema objects.
         parameters: tool.inputSchema,
         replay: "safe",
-        // Nested writers consume full receipts independently of script access.
-        ...(structuredResults
+        ...(structured(tool.name)
           ? { structuredOutputSchema: STRUCTURED_RESULT_SCHEMA }
           : {}),
         ...(tool.name === "purchase_import_read"
@@ -500,9 +506,30 @@ export function cubbyMcpExtension(
           );
           const result = cubbyToolResult(
             response,
-            structuredResults,
+            structured(tool.name),
             script ? false : (images ?? true),
           );
+          if (
+            tool.name === "purchase_import" &&
+            args.action === "prepare" &&
+            result.diagnostics?.some(
+              (item) => item.code === "read_output_limit",
+            )
+          ) {
+            const message =
+              "The prepared order exceeds the receipt size limit. Preserve the original for review and do not repeat this preparation.";
+            return {
+              isError: true,
+              output: [{ type: "text", text: message }],
+              diagnostics: [
+                {
+                  severity: "error",
+                  code: "cubby:PREPARE_RECEIPT_TOO_LARGE",
+                  message,
+                },
+              ],
+            };
+          }
           // A settled Mail source continues with the next durable claim, as
           // `import_extracted_order` does, instead of a claim-only model turn.
           if (

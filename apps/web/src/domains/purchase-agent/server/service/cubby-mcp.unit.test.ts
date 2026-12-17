@@ -29,40 +29,55 @@ import {
   hydrateAttachmentImages,
 } from "./work-item-context";
 
-it("preserves large nested prepare receipts without granting scripts writer access", async () => {
-  const receipt = {
-    candidates: Array.from({ length: 600 }, (_, i) => ({
-      name: "Synthetic product ".repeat(6),
-      index: i,
-    })),
-  };
-  const text = JSON.stringify(receipt);
-  expect(text.length).toBeGreaterThan(50 * 1024);
-  const tool = cubbyMcpExtension(
-    [
-      {
-        name: "purchase_import",
-        description: "Synthetic order import",
-        inputSchema: { type: "object" },
-      },
-    ],
-    async () => ({
-      content: [{ type: "text", text }],
-      structuredContent: receipt,
-    }),
-    undefined,
-    undefined,
-    true,
-  ).tools?.[0];
-  if (!tool) throw new Error("Missing purchase_import");
-  expect(tool.structuredOutputSchema).toBeDefined();
-  const result = await tool.execute(
-    { action: "prepare" },
-    fromPartial<ToolExecutionApi>({ getTask: async () => undefined }),
-    BACKGROUND_CONTEXT,
-  );
-  expect(result.structuredOutput).toEqual(receipt);
-});
+it.each([true, false])(
+  "returns structured purchase receipts with Code Mode set to %s",
+  async (enabled) => {
+    const receipt = {
+      candidates: Array.from({ length: 600 }, (_, i) => ({
+        name: "Synthetic product ".repeat(6),
+        index: i,
+      })),
+    };
+    const text = JSON.stringify(receipt);
+    expect(text.length).toBeGreaterThan(50 * 1024);
+    const tool = cubbyMcpExtension(
+      [
+        {
+          name: "purchase_import",
+          description: "Synthetic order import",
+          inputSchema: { type: "object" },
+        },
+      ],
+      async () => ({
+        content: [{ type: "text", text }],
+        structuredContent: receipt,
+      }),
+      undefined,
+      undefined,
+      enabled,
+    ).tools?.[0];
+    if (!tool) throw new Error("Missing purchase_import");
+    expect(tool.structuredOutputSchema).toBeDefined();
+    const result = await tool.execute(
+      { action: "prepare" },
+      fromPartial<ToolExecutionApi>({ getTask: async () => undefined }),
+      BACKGROUND_CONTEXT,
+    );
+    expect(result.structuredOutput).toEqual(receipt);
+    receipt.candidates.push({ name: "x".repeat(256 * 1024), index: 600 });
+    const oversized = await tool.execute(
+      { action: "prepare" },
+      fromPartial<ToolExecutionApi>({ getTask: async () => undefined }),
+      BACKGROUND_CONTEXT,
+    );
+    expect(oversized.diagnostics?.[0]?.code).toBe(
+      "cubby:PREPARE_RECEIPT_TOO_LARGE",
+    );
+    expect(mailWriterOutcome({ result: oversized, stage: "prepare" })).toBe(
+      "exempt",
+    );
+  },
+);
 
 describe("cubbyToolResult Email reads", () => {
   it("classifies writer refusals only from server metadata", () => {
