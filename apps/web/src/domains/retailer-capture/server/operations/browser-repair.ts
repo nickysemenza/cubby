@@ -757,8 +757,10 @@ export async function startPurchaseRepairRun(
       null;
     const allowedOrigins = collectOrigins([
       initialParsed?.hostname,
-      ...extRows.map((r) => parseVerifiedBrowserUrl(r.url)?.hostname),
+      // Reserve the first visit, then prefer recent sightings from this
+      // member before filling remaining slots with catalog origins.
       ...evRows.map((r) => parseVerifiedBrowserUrl(r.url)?.hostname),
+      ...extRows.map((r) => parseVerifiedBrowserUrl(r.url)?.hostname),
     ]);
     runVendorId = evRows[0]?.vendorId ?? productRow.brandId ?? null;
     runNotes = publicResearch

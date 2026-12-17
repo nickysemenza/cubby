@@ -477,6 +477,15 @@ export async function readEvidenceDocument(
       if (!legacyReference && url.origin !== expected.origin) return;
       const visible = link.innerText.trim();
       const label = (link.getAttribute("aria-label") || visible).trim();
+      if (
+        /\b(?:buy|pay|cart|cancel|return|refund|submit|send|message|edit|delete|checkout)\b/iu.test(
+          visible,
+        ) ||
+        /(?:return|reorder|cancel|delete|refund|remove|checkout|redirect|paynow|buy|cart|login|signout)/iu.test(
+          url.pathname,
+        )
+      )
+        return;
       // Some histories put the key in a path instead of a query. Require
       // the same printed number and one unambiguous, local reference.
       const pathKey =
@@ -495,16 +504,10 @@ export async function readEvidenceDocument(
           : undefined;
       }
       if (
-        /\b(?:buy|pay|cart|cancel|return|refund|submit|send|message|edit|delete|checkout)\b/iu.test(
-          visible,
-        ) ||
         !/^(?:(?:view|see|show|open)\s+)?(?:(?:order|purchase)\s+)?(?:details?|summary|receipt|invoice)(?:\s+again)?$/iu.test(
           label,
         ) ||
-        !/^\/[a-z0-9/_-]+$/iu.test(url.pathname) ||
-        /(?:return|reorder|cancel|delete|refund|remove|checkout|redirect|paynow|buy|cart|login|signout)/iu.test(
-          url.pathname,
-        )
+        !/^\/[a-z0-9/_-]+$/iu.test(url.pathname)
       )
         return;
       let reference: string | undefined;

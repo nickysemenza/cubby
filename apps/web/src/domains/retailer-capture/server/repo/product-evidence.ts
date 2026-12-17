@@ -4,7 +4,7 @@ import type {
   VendorId,
 } from "@cubby/schemas/identifiers";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
-import { and, asc, desc, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { browserProductEvidence } from "~/server/db/browser-companion-schema";
@@ -145,22 +145,33 @@ export function repairProductSources(
   requestedUrl?: string,
 ) {
   const q = repositoryQueries(db);
+  const external = q
+    .select({
+      provider: entityExternalId.source,
+      externalId: entityExternalId.externalId,
+      url: entityExternalId.url,
+    })
+    .from(entityExternalId)
+    .where(
+      and(
+        eq(entityExternalId.entityId, productId),
+        eq(entityExternalId.entityKind, "product"),
+        notDeleted(entityExternalId),
+        requestedUrl
+          ? or(
+              eq(entityExternalId.url, requestedUrl),
+              sql`starts_with(${entityExternalId.url}, ${requestedUrl + "#"})`,
+              new URL(requestedUrl).pathname === "/" &&
+                requestedUrl.endsWith("/")
+                ? eq(entityExternalId.url, requestedUrl.slice(0, -1))
+                : undefined,
+            )
+          : undefined,
+      ),
+    )
+    .orderBy(asc(entityExternalId.id));
   return Promise.all([
-    q
-      .select({
-        provider: entityExternalId.source,
-        externalId: entityExternalId.externalId,
-        url: entityExternalId.url,
-      })
-      .from(entityExternalId)
-      .where(
-        and(
-          eq(entityExternalId.entityId, productId),
-          eq(entityExternalId.entityKind, "product"),
-          notDeleted(entityExternalId),
-        ),
-      )
-      .orderBy(asc(entityExternalId.id)),
+    requestedUrl ? external.limit(1) : external,
     q
       .select({
         url: browserProductEvidence.url,

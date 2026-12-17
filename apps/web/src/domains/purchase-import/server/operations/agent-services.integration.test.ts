@@ -32,6 +32,7 @@ import {
   startPurchaseRepairRun,
 } from "~/domains/retailer-capture/server/operations/browser-repair";
 import { resolveBrowserInstance } from "~/domains/retailer-capture/server/repo/grants";
+import { repairProductSources } from "~/domains/retailer-capture/server/repo/product-evidence";
 import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { summarizesRun } from "~/server/ai/fields/analysis";
@@ -1046,6 +1047,43 @@ describe("non-agent host service authority", () => {
     const target = await insertWithShortcode(ctx.db, "product", {
       name: "Synthetic private repair",
     });
+    const db = getDb(ctx.db);
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic seller",
+    });
+    await db
+      .insert(externalSource)
+      .values({ slug: GTIN_SOURCE, label: "GTIN" })
+      .onConflictDoNothing();
+    await db.insert(entityExternalId).values(
+      Array.from(
+        { length: 12 },
+        (_, n): typeof entityExternalId.$inferInsert => ({
+          entityKind: "product",
+          entityId: target.id,
+          source: GTIN_SOURCE,
+          kind: GTIN_KIND,
+          externalId: String(10000000000000 + n),
+          isPrimary: n === 0,
+          url: "https://catalog" + n + ".example.com/item",
+        }),
+      ),
+    );
+    await db.insert(browserProductEvidence).values({
+      ledgerPartyId: party.id,
+      productId: target.id,
+      vendorId: vendor.id,
+      url: "https://observed.example.com/item",
+    });
+    const wanted = "https://catalog3.example.com/item";
+    const [matching, seen] = await repairProductSources(
+      ctx.db,
+      party.id,
+      target.id,
+      wanted,
+    );
+    expect(matching.map((row) => row.url)).toEqual([wanted]);
+    expect(seen).toEqual([]);
     const queue = vi.fn(async (_event: { kind: string }) => {});
     const bindings = {
       ...env,
@@ -1067,6 +1105,13 @@ describe("non-agent host service authority", () => {
         ),
       );
     const first = await start();
+    const [started] = await db
+      .select({ input: run.input })
+      .from(run)
+      .where(eq(run.id, parseEntityId("run", first.runId)));
+    expect(started?.input).toMatchObject({
+      allowedOrigins: expect.arrayContaining(["observed.example.com"]),
+    });
     expect(first.created).toBe(true);
     const joined = await withCfEnv(bindings, () =>
       memberClient()("run", {

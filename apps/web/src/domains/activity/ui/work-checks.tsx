@@ -71,7 +71,7 @@ function useCheckSummary(reason?: string[]) {
 function CheckGroups() {
   const { status } = useChromeBridgeStatus();
   const summary = useCheckSummary();
-  const { hasNextPage, isError, fetchNextPage } = summary;
+  const { hasNextPage, isError } = summary;
   const [selected, setSelected] = useState<string>();
   if (summary.isError && !summary.data)
     return (
@@ -94,11 +94,7 @@ function CheckGroups() {
           <button
             type="button"
             className="text-link"
-            onClick={() =>
-              void (summary.isFetchNextPageError
-                ? fetchNextPage()
-                : summary.refetch())
-            }
+            onClick={() => void summary.refetch()}
           >
             Try again
           </button>

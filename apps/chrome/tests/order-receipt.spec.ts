@@ -335,14 +335,20 @@ test("reads an order path only with an independently printed matching number", a
       : route.abort(),
   );
   await page.goto(url);
-  const observe = async (html: string) => {
+  const observe = async (html: string, orderNumber = target.orderNumber) => {
     await page.locator("main section").evaluate((section, value) => {
       section.innerHTML = value;
     }, html);
     return page.evaluate(
-      `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},${JSON.stringify(target)})`,
+      `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},${JSON.stringify({ ...target, orderNumber })})`,
     );
   };
+  expect(
+    await observe(
+      '<a href="/orders/cancel-123">Order #cancel-123</a>',
+      "cancel-123",
+    ),
+  ).toMatchObject({ kind: "refused" });
   for (const invalid of [
     '<a href="/orders/PO-8321">Order #PO-83210</a>',
     '<a href="/orders/PO-8321?orderId=PO-8321">Order #PO-8321</a>',
