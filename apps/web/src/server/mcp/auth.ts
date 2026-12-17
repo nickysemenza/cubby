@@ -55,7 +55,8 @@ const JWKS_CACHE_KEY = {};
  *
  * Returns null for anything unauthenticated — missing header, malformed token,
  * bad signature, wrong issuer/audience, expired. Callers respond with
- * {@link unauthorizedResponse}.
+ * {@link unauthorizedResponse}. Throws `AUTH_VERIFICATION_UNAVAILABLE` when the
+ * token could not be judged, e.g. the key set could not be read.
  */
 const verifyAccessToken: VerifyMcpAccessToken = async (token, options) =>
   verifyJwsAccessToken(token, options);
