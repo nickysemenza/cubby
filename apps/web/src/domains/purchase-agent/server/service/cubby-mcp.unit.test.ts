@@ -745,6 +745,60 @@ it("parks on the shared browser command and its original deadline", async () => 
   );
 });
 
+it("verifies an inspected cover with the exact catalog name even after another page", async () => {
+  const verifyStagedImage = vi
+    .fn()
+    .mockResolvedValue({ verdict: "product_photo" });
+  const loadContext = vi
+    .fn()
+    .mockResolvedValueOnce({
+      targetKind: "purchase",
+      purchase: {
+        shortcode: "PUR-AAAA",
+        products: [{ shortcode: "PRD-AAAA", name: "Lamp, 12 inch" }],
+      },
+    })
+    .mockResolvedValueOnce({
+      targetKind: "vendor_account",
+      vendorAccount: { shortcode: "VACCT-AAAA", purchases: [] },
+    });
+  const tools = browserRepairExtension({
+    services: () => fromPartial({ verifyStagedImage }),
+    generationFor: async () => "fixture",
+    loadContext,
+  }).tools;
+  const inspect = tools?.find((t) => t.name === "inspect_target_purchase");
+  const verify = tools?.find((t) => t.name === "verify_staged_image");
+  if (!inspect || !verify) throw Error("Missing cover tools");
+  const doc = {};
+  const api = fromPartial<ToolExecutionApi>({
+    snapshot: vi.fn(async () => doc),
+    commit: vi.fn(async (write: (tx: unknown) => Promise<unknown>) =>
+      write({ doc: async () => doc }),
+    ),
+    details: vi.fn(),
+  });
+  const input = { productShortcode: "PRD-AAAA", stagedMediaKey: "IMG-AAAA" };
+  const check = () => verify.execute(input, api, BACKGROUND_CONTEXT);
+  expect(await check()).toMatchObject({ isError: true });
+  await inspect.execute({}, api, BACKGROUND_CONTEXT);
+  await inspect.execute({}, api, BACKGROUND_CONTEXT);
+  await check();
+  expect(verifyStagedImage).toHaveBeenCalledExactlyOnceWith({
+    stagedMediaKey: input.stagedMediaKey,
+    expectedProduct: "Lamp, 12 inch",
+  });
+  await verify.execute(
+    { stagedMediaKey: input.stagedMediaKey, expectedProduct: "New lamp" },
+    api,
+    BACKGROUND_CONTEXT,
+  );
+  expect(verifyStagedImage).toHaveBeenLastCalledWith({
+    stagedMediaKey: input.stagedMediaKey,
+    expectedProduct: "New lamp",
+  });
+});
+
 it("replays a cached browser read from its authorized receipt without a second visit", async () => {
   const url = "https://shop.example/lamp";
   const observation = {

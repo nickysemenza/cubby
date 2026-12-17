@@ -154,7 +154,10 @@ import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contr
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import { createAppError } from "~/server/errors/app-error";
-import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import {
+  resolveLiveShortcode,
+  resolveLiveShortcodes,
+} from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import {
   buildCrudServices,
@@ -173,6 +176,7 @@ import {
 } from "../policy/staged-image-evidence";
 import { stageListingReview } from "../repo/captured-label";
 import { coverReceipt, coverRevision } from "../repo/cover-receipt";
+import { verifyCoverOnce } from "../repo/cover-verification";
 import { type CaptureMember, fenceGrant, withGrantFence } from "../repo/grants";
 import {
   orderMemoryKey,
@@ -359,11 +363,9 @@ async function releaseUnusedRunStagedMedia(
     }
   }
   if (shortcodes.size === 0) return;
-  const imageIds: ReturnType<typeof parseEntityId<"image">>[] = [];
-  for (const code of shortcodes) {
-    const resolved = await resolveLiveShortcode(db, code, "image");
-    if (resolved) imageIds.push(parseEntityId("image", resolved));
-  }
+  const imageIds = [
+    ...(await resolveLiveShortcodes(db, [...shortcodes], "image")).values(),
+  ];
   if (imageIds.length === 0) return;
   await repositoryQueries(db)
     .update(browserMediaReservation)
@@ -1879,12 +1881,6 @@ async function classifyStagedImageWithClef(options: {
   };
 }
 
-const CLEF_VERDICT_CACHE_MAX = 128;
-const clefVerdictCache = new Map<
-  string,
-  z.infer<typeof verifyStagedImageResult>
->();
-
 async function classifyStagedImageCached(args: {
   db: Database;
   runId: RunId;
@@ -1895,27 +1891,9 @@ async function classifyStagedImageCached(args: {
   contentType: string;
 }): Promise<z.infer<typeof verifyStagedImageResult>> {
   const digest = args.digest ?? (await sha256Hex(args.bytes));
-  const cacheKey = `${args.runId}:${digest}:${args.expectedProduct.trim().toLowerCase()}`;
-  const cached = clefVerdictCache.get(cacheKey);
-  if (cached) {
-    return { ...cached, stagedMediaKey: args.stagedMediaKey };
-  }
-  const verdict = await classifyStagedImageWithClef({
-    db: args.db,
-    runId: args.runId,
-    stagedMediaKey: args.stagedMediaKey,
-    expectedProduct: args.expectedProduct,
-    bytes: args.bytes,
-    contentType: args.contentType,
-  });
-  if (verdict.verdict === "product_photo") {
-    if (clefVerdictCache.size >= CLEF_VERDICT_CACHE_MAX) {
-      const oldest = clefVerdictCache.keys().next().value;
-      if (oldest !== undefined) clefVerdictCache.delete(oldest);
-    }
-    clefVerdictCache.set(cacheKey, verdict);
-  }
-  return verdict;
+  return verifyCoverOnce(args.db, { ...args, digest }, () =>
+    classifyStagedImageWithClef(args),
+  );
 }
 
 /**
@@ -4530,6 +4508,11 @@ async function computeStagedMediaDigests(
   }
 
   const digests: Record<string, string> = {};
+  const stagedIds = await resolveLiveShortcodes(
+    db,
+    [...expectedProductsByKey.keys()],
+    "image",
+  );
   for (const [uploadId, expectedProducts] of expectedProductsByKey) {
     if (!stagedEvidence.has(uploadId)) {
       throw createAppError(
@@ -4537,7 +4520,7 @@ async function computeStagedMediaDigests(
         `Staged media ${uploadId} was not observed in this Run.`,
       );
     }
-    const resolvedUuid = await resolveLiveShortcode(db, uploadId, "image");
+    const resolvedUuid = stagedIds.get(uploadId);
     if (!resolvedUuid) {
       throw createAppError(
         "OPERATION_KIND_UNSUPPORTED",

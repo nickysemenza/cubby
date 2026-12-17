@@ -103,8 +103,10 @@ function derivedRunBadge(
     }
     if (proposal.status === "findings_only") {
       return {
-        label: "No changes needed",
-        variant: "positive",
+        label: proposal.proposal.actions.length
+          ? "Suggestions only"
+          : "No changes made",
+        variant: "secondary",
         working: false,
       };
     }
@@ -1175,7 +1177,12 @@ export function BrowserRepairRunView({
           />
         ) : null}
 
-        {/* Flat hairline-separated change rows */}
+        {proposal?.status === "findings_only" && model.actions.length > 0 ? (
+          <p className="px-3 py-2 text-sm text-muted-foreground">
+            This investigation made no changes. The suggestions below need a
+            fresh check before they can be applied.
+          </p>
+        ) : null}
         {model.actions.length > 0 ? (
           <div className="divide-y divide-border">
             {model.actions.map((action) => {

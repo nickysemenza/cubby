@@ -38,6 +38,7 @@ import {
 } from "~/domains/retailer-capture/server/operations/browser-repair";
 import { overlayLiveBrowserRepairState } from "~/domains/retailer-capture/server/repo/browser-repair-state";
 import { coverReceipt } from "~/domains/retailer-capture/server/repo/cover-receipt";
+import { verifyCoverOnce } from "~/domains/retailer-capture/server/repo/cover-verification";
 import {
   grantSummary,
   resolveBrowserInstance,
@@ -209,6 +210,65 @@ describe("non-agent host service authority", () => {
         }),
       () => "synthetic-model",
     );
+  it("reuses only successful visual checks of the same bytes and exact Product within one Run", async () => {
+    const { owned, party } = await services();
+    const input = {
+      runId: owned.id,
+      digest: "a".repeat(64),
+      contentType: "image/webp",
+      expectedProduct: "Cup 12 oz",
+      stagedMediaKey: "IMG-AAAA",
+    };
+    const result = {
+      stagedMediaKey: input.stagedMediaKey,
+      model: "synthetic",
+      verdict: "product_photo" as const,
+      confidence: 0.95,
+    };
+    const classify = vi.fn().mockResolvedValue(result);
+    await verifyCoverOnce(ctx.db, input, classify);
+    const otherKey = { ...input, stagedMediaKey: "IMG-BBBB" };
+    expect(await verifyCoverOnce(ctx.db, otherKey, classify)).toEqual({
+      ...result,
+      stagedMediaKey: otherKey.stagedMediaKey,
+    });
+    expect(classify).toHaveBeenCalledTimes(1);
+    await verifyCoverOnce(
+      ctx.db,
+      { ...input, digest: "b".repeat(64) },
+      classify,
+    );
+    await verifyCoverOnce(
+      ctx.db,
+      { ...input, expectedProduct: "Cup 18 oz" },
+      classify,
+    );
+    await verifyCoverOnce(
+      ctx.db,
+      { ...input, contentType: "image/png" },
+      classify,
+    );
+    const other = await insertWithShortcode(ctx.db, "run", {
+      actorName: party.name,
+      actorUserId: ctx.actor.userId,
+      ledgerPartyId: party.id,
+      actorEmail: "member@example.test",
+      actorLedgerPartyShortcode: party.shortcode,
+      actorLedgerPartyName: party.name,
+      actorLedgerPartyKind: party.kind,
+      purpose: "file_import",
+      trigger: "manual",
+      status: "running",
+    });
+    await verifyCoverOnce(ctx.db, { ...input, runId: other.id }, classify);
+    expect(classify).toHaveBeenCalledTimes(5);
+    classify.mockResolvedValueOnce({ ...result, verdict: "unusable" });
+    const unavailable = { ...input, digest: "c".repeat(64) };
+    await verifyCoverOnce(ctx.db, unavailable, classify);
+    await verifyCoverOnce(ctx.db, unavailable, classify);
+    expect(classify).toHaveBeenCalledTimes(7);
+  });
+
   it("admits only current private repair context through the Run MCP transport", async () => {
     const { owned, host, party } = await services();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
