@@ -288,7 +288,9 @@ recovery when Code Mode is unavailable.
    budget. Exhaustion records an unresolved gap through the existing writer.
    Transient retries reuse the same invocation and its receipt.
 
-   Claim the next Email after recording the outcome. One unreadable original
+   Follow the returned nextWork. When it says `none`, finish immediately.
+   Cubby verifies each outcome and records its receipt. Do not repeat completed
+   reads or check unrelated records after settlement. One unreadable original
    does not end the batch. Use `stop_import_run_for_review` with
    `provider_failure` only when the same provider failure blocks two
    consecutive Emails.

@@ -1362,6 +1362,16 @@ function registerCompiledTool(
         let execution = purchaseImportRunExecution
           .optional()
           .parse(params._runExecution);
+        if (
+          delegation?.scope === "purchase_repair" &&
+          (execution?.runId !== delegation.runId ||
+            !delegation.generation ||
+            execution.generation !== delegation.generation)
+        )
+          throw createAppError(
+            "RUN_CONTROL_REFUSED",
+            "The read requires this private repair Run's current dispatch.",
+          );
         const raw = action.prepareInput(
           actionArguments(action, parsed.args(), delegation?.generation),
         );

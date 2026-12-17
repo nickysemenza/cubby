@@ -53,6 +53,19 @@ export function captureBackgroundQueue() {
   return {
     messages,
     freshness,
+    runStep(runId: string) {
+      const steps = messages
+        .map(parseBackgroundJobMessage)
+        .filter(
+          (message) => message?.kind === "run_step" && message.runId === runId,
+        );
+      const [step] = steps;
+      if (steps.length !== 1 || step?.kind !== "run_step")
+        throw new Error(
+          `Expected one captured Run step, found ${steps.length}`,
+        );
+      return step;
+    },
     async drain(
       db: Database,
       options: { maxTasks?: number } = {},

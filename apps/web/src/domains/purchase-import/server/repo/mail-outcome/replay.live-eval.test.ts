@@ -1,3 +1,4 @@
+import type { R2Bucket, Queue } from "@cloudflare/workers-types";
 import { agentConversationSchema } from "@cubby/schemas/agent-conversation";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import {
@@ -6,11 +7,10 @@ import {
   importRunAgentIdentity,
 } from "@cubby/schemas/import-run-agent";
 import { mailAttributionHeaders } from "@cubby/schemas/mailbox-research";
-import { purchaseAgentEvent } from "@cubby/schemas/purchase-import";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
 import { supportedChatModelSchema } from "@cubby/schemas/values/ai/models";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, count, desc, eq, inArray, or } from "drizzle-orm";
+import { and, count, eq, inArray, or } from "drizzle-orm";
 import { liveReplayBudget } from "tooling/ai/live-replay-budget";
 import {
   call,
@@ -19,12 +19,16 @@ import {
   mcpRead,
   type ScriptStep,
 } from "tooling/e2e/purchase-agent-script";
+import { startSubscriptionReplay } from "tooling/e2e/subscription-replay";
 import { localSecret } from "tooling/local-providers/local-secret";
+import type { TestHarness } from "tooling/test/test-runtime";
 import { withTestDb } from "tooling/test/test-setup";
 import { withWorkerdRuntime } from "tooling/workerd/workerd-runtime";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { encodeOrderMailContent } from "~/domains/mail/server/repo/order-mail-content-storage";
 import {
   storedMailOutcome,
   mailOutcomeOfEmailSql,
@@ -42,6 +46,9 @@ import {
   email as emailTable,
   expense,
   product as productTable,
+  purchase,
+  shipment,
+  shipmentObservation,
   runOperation,
   run as runTable,
 } from "~/server/db/schema";
@@ -121,6 +128,12 @@ const replayCases = z
   .min(1)
   .max(100);
 const scripted = process.env.MAIL_REPLAY_SCRIPTED === "1";
+const subscriptionModel = "gpt-6.3-astra";
+const subscription = process.env.MAIL_REPLAY_SUBSCRIPTION === "1";
+if (scripted && subscription)
+  throw new Error("Choose a single local model peer");
+if (subscription && (process.env.MAIL_REPLAY_INPUT_URL || process.env.CI))
+  throw new Error("Subscription replay is local and synthetic only");
 const readCode = process.env.MAIL_REPLAY_READ_CODE === "1";
 const bulkReads = process.env.MAIL_REPLAY_BULK_READS === "1";
 // Shared two-read workload; Code Mode also verifies ordinary recovery after an error.
@@ -140,7 +153,7 @@ const scriptedReads: ScriptStep[] = readCode
       call("read-code", "codemode", {
         code: `if (typeof fetch !== "undefined" || typeof process !== "undefined" || typeof require !== "undefined" || "mcp__cubby__purchase_import" in tools || "claim_next_import_work" in tools || typeof models !== "undefined") throw new Error("Unexpected sandbox authority"); const declaration = await describeTool("mcp__cubby__entity_read"); if (!declaration.includes("action")) throw new Error("Read declaration missing"); const matches = await Promise.all(["Synthetic ceramic mug", "Synthetic tea towel"].map(name => tools.mcp__cubby__entity_read({action:"resolve",input:{entity:"product",names:[name]}}))); if (!matches.every(value => typeof value === "object" && Array.isArray(value.results))) throw new Error("Expected structured read objects"); text({kind:"read-code-success",successfulReads:matches.length,matches});`,
       }),
-      { check: "read-code", includes: "readCalls" },
+      { check: "read-code", includes: '"calls":{"ok":2,"failed":0}' },
       { check: "read-code", includes: "read-code-success" },
       { check: "read-code", includes: '"successfulReads":2' },
     ]
@@ -157,7 +170,8 @@ const scriptedReads: ScriptStep[] = readCode
         names: ["Synthetic tea towel"],
       }),
     ];
-const evaluationBudget = scripted ? null : await liveReplayBudget();
+const evaluationBudget =
+  scripted || subscription ? null : await liveReplayBudget();
 const inputUrl = process.env.MAIL_REPLAY_INPUT_URL;
 if (process.env.CI && inputUrl)
   throw new Error("Private replay input is session-only");
@@ -167,8 +181,14 @@ const syntheticInquiry = {
   subject: "Synthetic order inquiry",
   sender: "orders@shop.example",
   receivedAt: "2026-09-20T18:00:00Z",
-  bodyText: "Synthetic inquiry: no order id, itemization or amount.",
-  baseline: { kind: "unresolved", reason: "Synthetic missing itemization" },
+  bodyText:
+    "I placed two identical orders. Which one does this inquiry concern? No order number or receipt is attached.",
+  baseline: {
+    kind: "unresolved",
+    category: "identity_ambiguity",
+    reason:
+      "The original does not identify which of two purchases it concerns.",
+  },
 };
 // Own mail: the To header names the seeded owner, so attribution defaults to
 // the recipient and an itemized order must import.
@@ -203,11 +223,76 @@ const syntheticOwnOrder = {
 const syntheticAttemptLimit = {
   ...syntheticInquiry,
   subject: "Synthetic malformed extraction limit",
+  bodyText: "Synthetic inquiry: no order id, itemization or amount.",
   baseline: {
     ...syntheticInquiry.baseline,
     category: "attempt_limit",
   },
 };
+const parcelOrder = "SYN-4021";
+const trackingNumber = "SYN-PARCEL-4021";
+function parcelNotice(event: "shipped" | "delivered", minute: number) {
+  return {
+    sender: syntheticOwnOrder.sender,
+    headers: syntheticOwnOrder.headers,
+    subject: `Order ${parcelOrder} ${event}`,
+    receivedAt: `2026-09-22T18:0${minute}:00Z`,
+    bodyText:
+      event === "shipped"
+        ? `Order ${parcelOrder} has shipped.`
+        : `Order ${parcelOrder} delivered September 22, 2026. Synthetic Carrier tracking number ${trackingNumber}.`,
+    baseline: {
+      kind: "linked",
+      event,
+      purchases: [{ orderId: parcelOrder, vendor: "Synthetic Shop" }],
+    },
+  };
+}
+const parcelCase = {
+  ...parcelNotice("shipped", 0),
+  owner: syntheticOwnOrder.owner,
+  followingEmails: [parcelNotice("delivered", 1), parcelNotice("delivered", 2)],
+};
+function parcelDisposition(id: string, tracked: boolean) {
+  const carrier = {
+    carrierId: null,
+    carrierName: "Synthetic Carrier",
+    trackingNumber,
+  };
+  return {
+    kind: "linked",
+    purchaseIds: [id],
+    event: tracked ? "delivered" : "shipped",
+    ...(tracked && {
+      shipments: [
+        {
+          purchaseId: id,
+          shipments: [
+            {
+              ...carrier,
+              shipmentId: null,
+              sourceShipmentKey: trackingNumber,
+              distinctPackageEvidence: null,
+              extraTrackingNumbers: [],
+              purpose: "incoming",
+              observations: [
+                {
+                  ...carrier,
+                  sourceEventKey: null,
+                  kind: "delivered",
+                  timeBasis: "stated_event",
+                  time: { kind: "date", value: "2026-09-22" },
+                  rawStatus: "delivered",
+                  location: null,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }),
+  };
+}
 const synthetic = [
   {
     ...syntheticInquiry,
@@ -216,18 +301,19 @@ const synthetic = [
         ...syntheticInquiry,
         subject: "Synthetic shipping question",
         bodyText:
-          "Synthetic shipping inquiry without an order identifier, amount or itemized evidence.",
+          "Which of my two identical purchases is this shipping inquiry about? Neither has a reference number.",
       },
       {
         ...syntheticInquiry,
         subject: "Synthetic invoice question",
         bodyText:
-          "Synthetic invoice inquiry without a receipt, order identifier or priced items.",
+          "I have two identical purchases and no invoice number. Which one is this invoice inquiry about?",
       },
     ],
   },
   syntheticOwnOrder,
   ...(scripted ? [syntheticAttemptLimit] : []),
+  ...(scripted || subscription ? [parcelCase] : []),
 ];
 async function readInput() {
   if (!inputUrl) return synthetic;
@@ -256,6 +342,7 @@ const escalation = supportedChatModelSchema.parse(
 const reports: (MailReplayCaseReport & {
   /** Runtime start, and admission to settlement, in seconds. */
   seconds?: { startup: number; settle: number };
+  phaseMs?: Record<string, number>;
 })[] = [];
 // One case's whole budget: workerd start (minutes on a loaded host), the
 // coordinator's settlement and observation. Settlement waits only until the
@@ -281,9 +368,11 @@ const unavailable = (caseNumber: number, failure: string) => ({
 // ledger writes; comparison publishes grades; a missing outcome counts as parity.
 describe("isolated Mail coordinator replay", () => {
   const ctx = withTestDb(); // A fresh throwaway database for each case.
+  const attempted = new Set<number>();
   afterAll(async () => {
     await evaluationBudget?.close();
     for (const [index] of cases.entries()) {
+      if (!attempted.has(index)) continue;
       if (!reports.some((report) => report.case === index + 1))
         reports.push(
           unavailable(
@@ -301,21 +390,39 @@ describe("isolated Mail coordinator replay", () => {
         costScope: "run_features_and_case_receipts",
         synthetic: !inputUrl,
         scripted,
+        subscription,
         readMode: readCode ? "code" : "ordinary",
         bulkReads,
-        primary,
-        escalation,
+        primary: subscription ? subscriptionModel : primary,
+        escalation: subscription ? null : escalation,
         cases: reports.length,
-        emails: cases.reduce(
-          (total, sample) => total + 1 + (sample.followingEmails?.length ?? 0),
+        emails: reports.reduce(
+          (total, report) =>
+            total + 1 + (cases[report.case - 1]?.followingEmails?.length ?? 0),
           0,
         ),
         parity: reports.length - disagreements.length,
+        semanticParity: reports.filter(
+          (report) =>
+            report.status === "completed" &&
+            !report.failure &&
+            report.fields.every(
+              (field) => field === "reason" || field === "lines",
+            ),
+        ).length,
+        unsuccessfulRuns: reports.filter(
+          (report) => report.status !== "completed",
+        ).length,
+        infrastructureErrors: reports.filter(
+          (report) => report.status === "infrastructure_error",
+        ).length,
         actualModels: [
           ...new Set(reports.flatMap((report) => report.actualModels)),
         ],
         requestedPrimaryObservedCases: reports.filter((report) =>
-          report.actualModels.includes(primary),
+          report.actualModels.includes(
+            subscription ? subscriptionModel : primary,
+          ),
         ).length,
         disagreements,
         measurements: reports.map((report) => ({
@@ -323,33 +430,40 @@ describe("isolated Mail coordinator replay", () => {
           sourceCount:
             1 + (cases[report.case - 1]?.followingEmails?.length ?? 0),
           seconds: report.seconds ?? null,
+          phaseMs: report.phaseMs ?? null,
           diagnostics: report.diagnostics,
-          usage: report.usage ?? null,
+          usage: subscription ? null : (report.usage ?? null),
           // A known subtotal is not a complete cost when usage is unpriced.
-          unpricedCalls:
-            report.usage?.filter(
-              (row) =>
-                row.standardCost === null &&
-                // Match AI accounting's failed-without-usage distinction.
-                !(
-                  row.status === "failed" &&
-                  row.inputTokens === null &&
-                  row.outputTokens === null &&
-                  row.cacheReadTokens === null &&
-                  row.cacheWriteTokens === null
-                ),
-            ).length ?? null,
+          unpricedCalls: subscription
+            ? null
+            : (report.usage?.filter(
+                (row) =>
+                  row.standardCost === null &&
+                  // Match AI accounting's failed-without-usage distinction.
+                  !(
+                    row.status === "failed" &&
+                    row.inputTokens === null &&
+                    row.outputTokens === null &&
+                    row.cacheReadTokens === null &&
+                    row.cacheWriteTokens === null
+                  ),
+              ).length ?? null),
         })),
         /** Known standard cost of every Run-scoped feature, not just coordination. */
-        knownStandardUsd: reports.map((report) => ({
-          case: report.case,
-          total: Object.values(report.usd).reduce((sum, usd) => sum + usd, 0),
-          byModel: report.usd,
-        })),
+        knownStandardUsd: subscription
+          ? null
+          : reports.map((report) => ({
+              case: report.case,
+              total: Object.values(report.usd).reduce(
+                (sum, usd) => sum + usd,
+                0,
+              ),
+              byModel: report.usd,
+            })),
         limitations: [
           "Mechanical parity is not a human quality grade; review disagreements through authenticated MCP.",
-          "Only supplied originals are copied. Existing Purchases, catalog, attachments and other Emails are absent.",
-          "Gmail and object storage are unreachable; unavailable evidence must remain unresolved.",
+          "Only supplied originals and explicit fixture records are present.",
+          "Live Gmail and production object storage are unreachable; unavailable evidence must remain unresolved.",
           "Actual models include funding recovery; a substituted run does not establish the requested model's quality.",
         ],
       }),
@@ -357,11 +471,20 @@ describe("isolated Mail coordinator replay", () => {
   });
   for (const [index, sample] of cases.entries())
     it(
-      `replays case ${index + 1}`,
+      `replays case ${index + 1}${!inputUrl && sample.subject === parcelCase.subject ? " parcel lifecycle" : ""}`,
       async () => {
+        attempted.add(index);
         const caseStartedAt = Date.now();
         const settleBy = caseStartedAt + CASE_BUDGET_MS - REPORT_RESERVE_MS;
         let admittedAt = caseStartedAt;
+        const phaseMs: Record<string, number> = {};
+        let previous = caseStartedAt;
+        const onPhase = (name: string) => {
+          const now = Date.now();
+          phaseMs[name] = (phaseMs[name] ?? 0) + (now - previous);
+          previous = now;
+        };
+        let completedTurns = () => 0;
         let diagnose = async (): Promise<string[]> => [];
         let fanoutVerified = false;
         let catalogVerified = false;
@@ -372,9 +495,20 @@ describe("isolated Mail coordinator replay", () => {
         let initialProductCount = 0;
         const queueCapture = captureBackgroundQueue();
         try {
-          const { party } = await memberImportWorld(ctx.db, ctx.actor, {
+          const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor, {
             memberName: sample.owner?.name,
+            ...((scripted || subscription) && {
+              vendor: { name: "Synthetic Shop" },
+            }),
           });
+          const parcelTarget =
+            (scripted || subscription) && sample.subject === parcelCase.subject
+              ? await createPurchaseEventRecord(ctx.db, "purchase", {
+                  vendorId: vendor.id,
+                  orderId: parcelOrder,
+                  purchaserOverrideId: party.id,
+                })
+              : null;
           for (const name of sample.catalogProducts ?? []) {
             const product = await insertFieldsFixture(ctx.db, "product", {
               name,
@@ -446,36 +580,39 @@ describe("isolated Mail coordinator replay", () => {
             userId: ctx.actor.userId,
             messageIds: mails.map((source) => source.id),
           });
-          const [runRow] = started
-            ? await getDb(ctx.db)
-                .select({
-                  dispatchEventId: runTable.dispatchEventId,
-                })
-                .from(runTable)
-                .where(eq(runTable.id, parseEntityId("run", started.runId)))
-            : [];
-          const event =
-            started && runRow?.dispatchEventId
-              ? purchaseAgentEvent.parse({
-                  version: 1,
-                  runId: started.runId,
-                  purpose: "mail_import",
-                  eventId: runRow.dispatchEventId,
-                  generation: runRow.dispatchEventId,
-                  type: "start_or_resume",
-                })
-              : null;
-          if (!started || !event)
-            throw new Error(
-              "Replay admission did not produce a coordinator event",
-            );
+          if (!started) throw new Error("Replay admission did not start a Run");
           const runId = parseEntityId("run", started.runId);
+          const step = queueCapture.runStep(runId);
+          onPhase("fixtures and admission");
+          // Admission happened in Node. Forward its original blobs and exact
+          // Run step to this case's isolated Worker before it claims mail.
+          const dispatch = async (harness: TestHarness) => {
+            const env = await harness
+              .getWorker<{
+                MEDIA_BUCKET: R2Bucket;
+                BACKGROUND_QUEUE: Queue<typeof step>;
+              }>()
+              .getEnv();
+            for (const mail of mails) {
+              if (!mail.contentObjectKey)
+                throw new Error("Replay original has no storage key");
+              await env.MEDIA_BUCKET.put(
+                mail.contentObjectKey,
+                await encodeOrderMailContent(mail.content),
+              );
+            }
+            await env.BACKGROUND_QUEUE.send(step);
+          };
           let status = "running";
-          const waitForSettlement = async () => {
+          const waitForSettlement = async (
+            checkScript?: () => Promise<void>,
+          ) => {
+            onPhase("dispatch");
             admittedAt = Date.now();
             await waitFor(
               async () => {
                 evaluationBudget?.assertActive();
+                await checkScript?.();
                 const [row] = await getDb(ctx.db)
                   .select({ status: runTable.status })
                   .from(runTable)
@@ -486,6 +623,9 @@ describe("isolated Mail coordinator replay", () => {
               `Replay coordinator did not settle within the case budget (${Math.round((settleBy - caseStartedAt) / 1000)}s including runtime start)`,
               Math.max(0, settleBy - Date.now()),
             );
+            onPhase("settlement");
+            if (status !== "completed")
+              throw new Error("Replay ended with Run status " + status);
           };
           const observe = (run: () => Promise<void>) =>
             observeMailReplayAttempt({
@@ -498,7 +638,7 @@ describe("isolated Mail coordinator replay", () => {
                     const emailId = emailIds.get(source.id);
                     if (!emailId)
                       throw new Error("Replay Email identity is missing");
-                    const [outcome] = await getDb(ctx.db)
+                    const receipts = await getDb(ctx.db)
                       .select({ result: runOperation.result })
                       .from(runOperation)
                       .where(
@@ -506,15 +646,48 @@ describe("isolated Mail coordinator replay", () => {
                           eq(runOperation.runId, runId),
                           mailOutcomeOfEmailSql(emailId),
                         ),
-                      )
-                      .orderBy(desc(runOperation.completedAt))
-                      .limit(1);
+                      );
+                    if (status === "completed" && receipts.length !== 1)
+                      throw new Error(
+                        "Expected one outcome per Email, got " +
+                          receipts.length,
+                      );
+                    const [outcome] = receipts;
                     return outcome
                       ? (storedMailOutcome.safeParse(outcome.result).data
                           ?.mailOutcome.judgment ?? null)
                       : null;
                   }),
                 );
+                if (parcelTarget && status === "completed") {
+                  const db = getDb(ctx.db);
+                  const orders = await db.select().from(purchase);
+                  const costs = await db.select().from(expense);
+                  const parcels = await db.select().from(shipment);
+                  const events = await db.select().from(shipmentObservation);
+                  if (
+                    orders.length !== 1 ||
+                    orders[0]?.id !== parcelTarget.id ||
+                    orders[0].purchaserOverrideId !== party.id ||
+                    costs.length !== 0
+                  )
+                    throw new Error(
+                      "Parcel notices changed the original purchase, buyer or expenses",
+                    );
+                  if (
+                    parcels.length !== 1 ||
+                    parcels[0]?.purchaseId !== parcelTarget.id ||
+                    !events.length ||
+                    events.some(
+                      ({ event }) =>
+                        event.kind !== "delivered" ||
+                        event.trackingNumber !== trackingNumber,
+                    )
+                  )
+                    throw new Error(
+                      "Expected one parcel with the original delivery and tracking evidence",
+                    );
+                }
                 const following = sources
                   .slice(1)
                   .map((source, sourceIndex) => ({
@@ -525,9 +698,7 @@ describe("isolated Mail coordinator replay", () => {
                     ),
                   }));
                 followingVerified = following.every((source) =>
-                  source.fields.every(
-                    (field) => field === "reason" || field === "category",
-                  ),
+                  source.fields.every((field) => field === "reason"),
                 );
                 followingDisagreements = following.flatMap(
                   (source) => source.fields,
@@ -602,13 +773,19 @@ describe("isolated Mail coordinator replay", () => {
                       ? [failed.code, failed.detail].filter(Boolean).join(": ")
                       : null,
                   outcome: outcomes[0] ?? null,
-                  actualModels: usage
-                    .filter(
-                      (row) =>
-                        row.status === "succeeded" &&
-                        row.feature === "purchase_import_agent",
-                    )
-                    .map((row) => row.model),
+                  actualModels: scripted
+                    ? []
+                    : subscription
+                      ? completedTurns()
+                        ? [subscriptionModel]
+                        : []
+                      : usage
+                          .filter(
+                            (row) =>
+                              row.status === "succeeded" &&
+                              row.feature === "purchase_import_agent",
+                          )
+                          .map((row) => row.model),
                   failedAttempts: usage
                     .filter((row) => row.status !== "succeeded")
                     .map((row) =>
@@ -653,7 +830,9 @@ describe("isolated Mail coordinator replay", () => {
               },
               record: (report) => {
                 const now = Date.now();
+                onPhase("observation");
                 reports.push({
+                  phaseMs,
                   ...report,
                   fields: [
                     ...new Set([...report.fields, ...followingDisagreements]),
@@ -743,55 +922,40 @@ describe("isolated Mail coordinator replay", () => {
                             includes: '"nextWork":{"kind":"none"}',
                           },
                         ]
-                      : [
-                          call("claim", "claim_next_import_work"),
+                      : [call("claim", "claim_next_import_work")],
+                // Each handoff resets the transcript. Use the current claim to
+                // choose a distinct operation id, even after the reset.
+                sourceSteps: sample.followingEmails
+                  ? sources.map((_, sourceIndex) => ({
+                      call: "claim",
+                      path: "email.messageId",
+                      includes: `synthetic-replay-${index}-${sourceIndex}`,
+                      steps: [
+                        ...(sourceIndex === 0 ? scriptedReads : []),
+                        mcp(
+                          `resolve-${sourceIndex}`,
+                          "purchase_import",
+                          started.runId,
                           {
-                            check: "claim",
-                            includes: `synthetic-replay-${index}-0`,
-                          },
-                          ...scriptedReads,
-                          mcp("resolve", "purchase_import", started.runId, {
                             action: "mail_resolve",
                             mailboxId,
                             messageId: from("claim", "email.messageId"),
                             checksum: from("claim", "read.checksum"),
-                            disposition: {
-                              kind: "unresolved",
-                              reason: "Synthetic missing itemization",
-                            },
-                          }),
-                          ...(sample.followingEmails ?? []).flatMap(
-                            (_, followingIndex) => {
-                              const id = `following-${followingIndex}`;
-                              return [
-                                call(id, "claim_next_import_work"),
-                                {
-                                  check: id,
-                                  includes: `synthetic-replay-${index}-${followingIndex + 1}`,
-                                },
-                                mcp(
-                                  `resolve-${id}`,
-                                  "purchase_import",
-                                  started.runId,
-                                  {
-                                    action: "mail_resolve",
-                                    mailboxId,
-                                    messageId: from(id, "email.messageId"),
-                                    checksum: from(id, "read.checksum"),
-                                    disposition: {
-                                      kind: "unresolved",
-                                      reason: "Synthetic missing itemization",
-                                    },
-                                  },
-                                ),
-                              ];
-                            },
-                          ),
-                          call("done", "claim_next_import_work"),
-                        ],
+                            disposition: parcelTarget
+                              ? parcelDisposition(
+                                  parcelTarget.shortcode,
+                                  sourceIndex > 0,
+                                )
+                              : syntheticInquiry.baseline,
+                          },
+                        ),
+                        call(`next-${sourceIndex}`, "claim_next_import_work"),
+                      ],
+                    }))
+                  : [],
               },
               "purchase-agent",
-              { coordinatorModels: { primary }, readCode },
+              { coordinatorModels: { primary }, readCode, onPhase },
             );
             diagnose = async () => {
               const attempts = await getDb(ctx.db)
@@ -824,8 +988,15 @@ describe("isolated Mail coordinator replay", () => {
             };
             try {
               observedOutcome = await observe(async () => {
-                await scenario.wake();
-                await waitForSettlement();
+                await dispatch(scenario.harness);
+                await waitForSettlement(async () => {
+                  const calls = await scenario.emitted();
+                  if (calls.length > 16 * sources.length)
+                    throw new Error(
+                      "Scripted coordinator repeated work: " +
+                        calls.slice(-8).join(", "),
+                    );
+                });
                 const violations = await scenario.violations();
                 if (violations.length)
                   throw new Error(
@@ -834,6 +1005,48 @@ describe("isolated Mail coordinator replay", () => {
               });
             } finally {
               await scenario.close();
+            }
+          } else if (subscription) {
+            const peer = await startSubscriptionReplay({
+              synthetic: true,
+              model: subscriptionModel,
+              maxTurns: 16,
+            });
+            completedTurns = peer.completed;
+            try {
+              await withWorkerdRuntime(
+                {
+                  profile: "purchase-agent",
+                  onPhase,
+                  database: { borrowed: ctx.databaseUrl },
+                  models: { agent: peer.agent },
+                  coordinatorModels: { primary },
+                  readCode,
+                },
+                async ({ harness }) => {
+                  diagnose = async () => [
+                    "Subscription-backed synthetic coordinator. Provider billing and tokens unavailable.",
+                    "Subscription turns: " + peer.turns(),
+                    "Selected tools by turn: " +
+                      JSON.stringify(peer.selections()),
+                    ...harness
+                      .getLogs()
+                      .filter((log) => log.level === "error")
+                      .slice(-DIAGNOSTIC_LOGS)
+                      .map((log) => log.message.slice(0, DIAGNOSTIC_CHARS)),
+                  ];
+                  observedOutcome = await observe(async () => {
+                    await dispatch(harness);
+                    await waitForSettlement();
+                    if (!peer.completed())
+                      throw new Error(
+                        "No subscription turns reached the model",
+                      );
+                  });
+                },
+              );
+            } finally {
+              await peer.close();
             }
           } else {
             const token = localSecret(["AI_GATEWAY_API_KEY"]);
@@ -874,6 +1087,7 @@ describe("isolated Mail coordinator replay", () => {
             await withWorkerdRuntime(
               {
                 profile: "purchase-agent",
+                onPhase,
                 database: { borrowed: ctx.databaseUrl },
                 models: {
                   agent: {
@@ -1089,17 +1303,7 @@ describe("isolated Mail coordinator replay", () => {
                 };
                 observedOutcome = await observe(async () => {
                   try {
-                    const response = await harness
-                      .getWorker("cubby-job-wake-producer")
-                      .fetch("https://queue.test/wake", {
-                        method: "POST",
-                        headers: { "content-type": "application/json" },
-                        body: "{}",
-                      });
-                    if (!response.ok)
-                      throw new Error(
-                        `Replay dispatch refused (${response.status})`,
-                      );
+                    await dispatch(harness);
                     await waitForSettlement();
                   } finally {
                     // Flush exact physical receipts before the report reads

@@ -1,10 +1,15 @@
-import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
+import {
+  EXTRACT_ORDER_TOOL,
+  PURCHASE_REPAIR_CONTEXT_ACTION,
+  PURCHASE_REPAIR_READ_TOOL,
+} from "@cubby/schemas/import-run-agent";
 import {
   MAIL_READ_RESPONSE_MAX_BYTES,
   mailAttachmentOriginal,
   mailReadAgentText,
   mailResolveOut,
 } from "@cubby/schemas/mailbox-research";
+import { purchaseRepairContextMcpResult } from "@cubby/schemas/purchase-agent-services";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonObject, JsonValue } from "@earendil-works/pi-ai";
@@ -26,7 +31,6 @@ import type { MailAttemptEvidence } from "./mail-attempts";
 import {
   CLAIM_IMPORT_WORK_TOOL,
   CUBBY_MCP_TOOL_PREFIX,
-  codeCatalogTool,
   ScriptAdmission,
 } from "./tool-protocol";
 import {
@@ -50,7 +54,7 @@ const EMAIL_READ_OUTPUT_LIMITS = {
 };
 // The MCP runner owns domain validation. This is the same object transport
 // contract its structured successes expose, not a second entity schema.
-const STRUCTURED_READ_SCHEMA = { type: "object", additionalProperties: true };
+const STRUCTURED_RESULT_SCHEMA = { type: "object", additionalProperties: true };
 const STRUCTURED_READ_MAX_BYTES = 256 * 1024;
 
 function structuredReadResult(
@@ -155,6 +159,29 @@ export function runMcpClient(services: () => RunServices, model: () => string) {
         { signal, timeout: TOOL_CALL_TIMEOUT_MS },
       ),
     );
+}
+
+/** The browser tools use the same scoped read as a Code Mode script. */
+export async function loadPurchaseRepairMcpContext(
+  invoke: ReturnType<typeof runMcpClient>,
+  runId: string,
+  generation: () => Promise<string | undefined>,
+  signal?: AbortSignal,
+) {
+  const result = await invoke(
+    PURCHASE_REPAIR_READ_TOOL,
+    await stampGeneration(
+      { action: PURCHASE_REPAIR_CONTEXT_ACTION, input: {} },
+      generation,
+      runId,
+    ),
+    signal,
+  );
+  if (result.isError)
+    throw new Error(
+      result._meta?.["cubby/error"]?.message ?? "Repair context read refused.",
+    );
+  return purchaseRepairContextMcpResult.parse(result.structuredContent);
 }
 /** Exhaustion records a source gap through the same delegated writer as Pi. */
 export async function settleMailAttemptLimit(input: {
@@ -343,7 +370,11 @@ export function mailWriterOutcome({
 }): "complete" | "exempt" | "invalid" | "pending" {
   if (!result.isError) return "complete";
   const reasons = result.diagnostics?.map((item) => item.code) ?? [];
-  if (reasons.includes("cubby:MAIL_SOURCE_HELD_BY_RUN")) return "exempt";
+  if (
+    reasons.includes("cubby:PREPARE_RECEIPT_TOO_LARGE") ||
+    reasons.includes("cubby:MAIL_SOURCE_HELD_BY_RUN")
+  )
+    return "exempt";
   const uncertain =
     !hasWriterVerdict(result) ||
     reasons.some(
@@ -412,7 +443,7 @@ export function cubbyMcpExtension(
     context: Context,
   ) => Promise<string | undefined>,
   runId?: string,
-  structuredReads = false,
+  structuredResults = false,
   initialTools: readonly string[] = [
     "run",
     "run_read",
@@ -424,6 +455,9 @@ export function cubbyMcpExtension(
   /** Where attachment media waits for the next request, outside durable results. */
   images?: Pick<AttachmentImages, "hold">,
 ): Extension {
+  // import_extracted_order needs its writer receipt even without a Worker Loader.
+  const structured = (name: string) =>
+    structuredResults || name === "purchase_import";
   return defineExtension({
     name: "cubby.mcp",
     tools: tools.map((tool) =>
@@ -436,9 +470,8 @@ export function cubbyMcpExtension(
         // MCP tool input schemas are always JSON-Schema objects.
         parameters: tool.inputSchema,
         replay: "safe",
-        ...(structuredReads &&
-        codeCatalogTool(`${CUBBY_MCP_TOOL_PREFIX}${tool.name}`)
-          ? { structuredOutputSchema: STRUCTURED_READ_SCHEMA }
+        ...(structured(tool.name)
+          ? { structuredOutputSchema: STRUCTURED_RESULT_SCHEMA }
           : {}),
         ...(tool.name === "purchase_import_read"
           ? { outputLimits: EMAIL_READ_OUTPUT_LIMITS }
@@ -473,10 +506,30 @@ export function cubbyMcpExtension(
           );
           const result = cubbyToolResult(
             response,
-            structuredReads &&
-              codeCatalogTool(`${CUBBY_MCP_TOOL_PREFIX}${tool.name}`),
+            structured(tool.name),
             script ? false : (images ?? true),
           );
+          if (
+            tool.name === "purchase_import" &&
+            args.action === "prepare" &&
+            result.diagnostics?.some(
+              (item) => item.code === "read_output_limit",
+            )
+          ) {
+            const message =
+              "The prepared order exceeds the receipt size limit. Preserve the original for review and do not repeat this preparation.";
+            return {
+              isError: true,
+              output: [{ type: "text", text: message }],
+              diagnostics: [
+                {
+                  severity: "error",
+                  code: "cubby:PREPARE_RECEIPT_TOO_LARGE",
+                  message,
+                },
+              ],
+            };
+          }
           // A settled Mail source continues with the next durable claim, as
           // `import_extracted_order` does, instead of a claim-only model turn.
           if (

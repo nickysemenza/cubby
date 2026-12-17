@@ -207,25 +207,27 @@ function purchaseAgentEnvironment(
       claimToken,
     }),
     mcpTools: agentServices.purchaseAgentMcpTools,
-    ...((testModel
-      ? readCode === "1"
-      : Object.values(importRunAgentManifest).some(
-          (entry) => entry.readCode,
-        )) && {
-      readCodeSandbox: async () => {
-        const { createDynamicWorkerCodemodeSandbox } =
-          await import("./dynamic-worker-sandbox");
-        return createDynamicWorkerCodemodeSandbox({
-          loader: env.LOADER,
-          timeoutMs: 30_000,
-          cpuMs: 2_000,
-          subRequests: 128,
-          fence: () => {
-            if (!claimToken()) throw new Error("Coordinator has no Pass claim");
-          },
-        });
-      },
-    }),
+    ...(env.LOADER &&
+      (testModel
+        ? readCode === "1"
+        : Object.values(importRunAgentManifest).some(
+            (entry) => entry.readCode,
+          )) && {
+        readCodeSandbox: async () => {
+          const { createDynamicWorkerCodemodeSandbox } =
+            await import("~/server/mcp/dynamic-worker-sandbox");
+          return createDynamicWorkerCodemodeSandbox({
+            loader: env.LOADER,
+            timeoutMs: 30_000,
+            cpuMs: 2_000,
+            subRequests: 128,
+            fence: () => {
+              if (!claimToken())
+                throw new Error("Coordinator has no Pass claim");
+            },
+          });
+        },
+      }),
     ...(testModel && {
       testModel: {
         fetch: (request: Request) =>

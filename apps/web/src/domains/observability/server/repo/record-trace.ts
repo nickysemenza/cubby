@@ -33,6 +33,8 @@ const vocabulary = [
   [kind.purchase, traceStages.booking, "Booked purchase"],
   [kind.expense, traceStages.booking, "Expense line"],
   [kind.product, traceStages.catalog, "Product on expense"],
+  [kind.vendor, traceStages.catalog, "Order vendor"],
+  [kind.vendorAccount, traceStages.evidence, "Member vendor account"],
   [kind.shipment, traceStages.fulfillment, "Shipment for purchase"],
 ] as const;
 const values = sql.join(
@@ -46,6 +48,7 @@ export async function readRecordTrace(
   db: Database,
   reference: string,
   member: LedgerPartyId | null,
+  referencesOnly = false,
 ): Promise<RecordTrace> {
   const isUuid = z.guid().safeParse(reference).success;
   const isShortcode = !isUuid && parseShortcode(reference) !== null;
@@ -66,6 +69,7 @@ export async function readRecordTrace(
     }),
     sql`WITH
     visible AS NOT MATERIALIZED (SELECT e.* FROM "Entity" e WHERE ${notDeleted("e")}
+      AND (e.kind<>${kind.vendorAccount} OR EXISTS(SELECT FROM "VendorAccount" va WHERE va.id=e.id AND ${notDeleted("va")} AND va."ledgerPartyId"=${member}::uuid))
       AND (e.kind<>${kind.email} OR EXISTS(SELECT FROM "Email" m WHERE ${notDeleted("m")} AND m.id=e.id AND m."ledgerPartyId"=${member}::uuid))
       AND (e.kind<>${kind.shopOrder} OR EXISTS(SELECT FROM "ShopOrder" o WHERE ${notDeleted("o")} AND o.id=e.id AND o."ledgerPartyId"=${member}::uuid))
       AND (e.kind<>${kind.run} OR EXISTS(SELECT FROM "Run" r WHERE ${notDeleted("r")} AND r.id=e.id AND (r."ledgerPartyId" IS NULL OR r."ledgerPartyId"=${member}::uuid)))),
@@ -162,6 +166,8 @@ export async function readRecordTrace(
     ),
     linked AS (SELECT id FROM root UNION SELECT id FROM orders UNION SELECT id FROM charges UNION SELECT id FROM occ UNION SELECT id FROM observations
       UNION SELECT "batchId" FROM observations UNION SELECT "importId" FROM "TransactionImportRecord" WHERE "statementRowId" IN (SELECT id FROM observations)
+      UNION SELECT p."vendorId" FROM "Purchase" p JOIN orders o ON p.id=o.id
+      UNION SELECT p."vendorAccountId" FROM "Purchase" p JOIN orders o ON p.id=o.id
       UNION SELECT id FROM lines UNION SELECT "productId" FROM lines UNION SELECT id FROM mail UNION SELECT "runId" FROM mail UNION SELECT "runId" FROM orders
       UNION SELECT id FROM "ShopOrder" WHERE "linkedPurchaseId" IN (SELECT id FROM orders) UNION SELECT id FROM shipments UNION SELECT "shopOrderId" FROM captures
       UNION SELECT a."runId" FROM "AuditLog" a JOIN lines l ON l.id=a."entityId" WHERE a."entityKind"=${kind.expense}),
@@ -175,13 +181,15 @@ export async function readRecordTrace(
       "CONSTRAINT_VIOLATION",
       "No unique visible record matches this reference.",
     );
-  const labels = await lookupEntityLabels(
-    db,
-    rows.map((row) => parseEntityRef(row.entity, row.id)),
-  );
+  const labels = referencesOnly
+    ? undefined
+    : await lookupEntityLabels(
+        db,
+        rows.map((row) => parseEntityRef(row.entity, row.id)),
+      );
   const steps = rows.map(({ id, ...step }) => ({
     ...step,
-    label: labels.get(entityRefKey(step.entity, id)) ?? step.shortcode,
+    label: labels?.get(entityRefKey(step.entity, id)) ?? step.shortcode,
   }));
   const root = steps.find((step) => step.isRoot)!;
   return {

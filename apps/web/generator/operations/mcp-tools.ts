@@ -490,6 +490,14 @@ const renderNames = (tools: ResolvedTool[]): string =>
         ),
       },
       {
+        name: "CUBBY_MCP_SCRIPT_READS",
+        value: tools.flatMap((tool) =>
+          tool.actions
+            .filter((action) => action.kind === "query" && !action.openWorld)
+            .map((action) => `${tool.name}.${action.name}`),
+        ),
+      },
+      {
         name: "CUBBY_MCP_MUTATION_ACTIONS",
         value: tools.flatMap((tool) =>
           tool.actions

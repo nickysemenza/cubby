@@ -52,7 +52,6 @@ import {
   applyBrowserRepairProposal,
   enqueueBrowserCommand,
   listSettledPurchaseRepairSignals,
-  loadPurchaseRepairContext,
   readBrowserCommand,
   readBrowserRepairProposal,
   saveBrowserRepairProposal,
@@ -574,26 +573,37 @@ export function runServicesFor(
           throw new Error(
             "This host service is available only to Mail import and photo inventory Runs",
           );
+        const scope =
+          auth.purpose === "purchase_repair" ? "purchase_repair" : undefined;
+        if (scope && !auth.privatePurchaseRepair)
+          return (await loadMcpIngress()).unauthorizedResponse();
         if (!auth.grantId) {
           await service.pauseRunForAuthorization(db, runId);
           throw new Error("Purchase Agent authorization is required");
         }
         const passToken = claimToken?.();
+        // The Run protocol admits one message at a time. An array cannot
+        // inherit this Run's credentials, even if its first call is allowed.
+        if (scope && body && !singleMcpMessage(body))
+          return (await loadMcpIngress()).unauthorizedResponse();
         const generation = stampedGeneration(body, auth.dispatchEventId);
+        const ownsRun = scope
+          ? service.ownsPrivatePurchaseRepair(auth, auth.actorUserId)
+          : delegatedRunHolds(
+              {
+                actorUserId: auth.actorUserId,
+                ledgerPartyId: auth.ledgerPartyId,
+                public: { purpose: auth.purpose },
+              },
+              auth.actorUserId,
+              auth.party,
+            );
         if (
           auth.status !== "running" ||
           auth.deletedAt !== null ||
           auth.retiredAt !== null ||
           !generation ||
-          !delegatedRunHolds(
-            {
-              actorUserId: auth.actorUserId,
-              ledgerPartyId: auth.ledgerPartyId,
-              public: { purpose: auth.purpose },
-            },
-            auth.actorUserId,
-            auth.party,
-          )
+          !ownsRun
         )
           return (await loadMcpIngress()).unauthorizedResponse();
         if (!fence) {
@@ -637,6 +647,7 @@ export function runServicesFor(
             grantId,
             passToken,
             generation,
+            scope,
           });
           return handleMcpHttpRequest(
             new Request(target, { method: request.method, headers, body }),
@@ -769,9 +780,6 @@ export function runServicesFor(
       return withDatabase(async (db) => reconcileSettledRun(db, payload));
     },
 
-    loadPurchaseRepairContext: () =>
-      withBrowserDatabase((db) => loadPurchaseRepairContext(db, runId)),
-
     enqueueBrowserCommand: (input) => {
       const parsed = enqueueBrowserCommandInput.parse(input);
       return withBrowserDatabase((db) =>
@@ -835,6 +843,16 @@ export function listPendingPurchaseRepairSignalsForRun(
 
 export async function purchaseAgentMcpTools(purpose?: AgentImportRunPurpose) {
   return purchaseAgentToolCatalog(purpose);
+}
+
+function singleMcpMessage(body: ArrayBuffer): boolean {
+  try {
+    return z
+      .object({ method: z.string() })
+      .safeParse(JSON.parse(new TextDecoder().decode(body))).success;
+  } catch {
+    return false;
+  }
 }
 
 /**

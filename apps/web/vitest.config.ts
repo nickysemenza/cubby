@@ -398,6 +398,8 @@ export default defineConfig({
                   join(import.meta.dirname, "src/**/*.preview.test.tsx"),
                 ],
                 exclude: [
+                  // Member Pi loads this runtime builtin only in workerd.
+                  "cloudflare:workers",
                   "@tanstack/react-start",
                   "@tanstack/react-start-server",
                   "@tanstack/start-server-core",

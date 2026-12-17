@@ -175,7 +175,7 @@ export async function startScenarioHarness(
   profile: "purchase-agent" | "gmail-research" = "purchase-agent",
   options: Pick<
     WorkerdRuntimeOptions,
-    "coordinatorModels" | "objectStorage" | "readCode"
+    "coordinatorModels" | "objectStorage" | "readCode" | "onPhase"
   > = {},
 ) {
   const { runtime, prepared: controls } = await openWorkerdRuntime(

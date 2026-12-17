@@ -32,6 +32,10 @@ const SANCTIONED_FILES = new Set<string>([
 ]);
 
 const SANCTIONED_TARGETS: Record<string, ReadonlySet<string>> = {
+  // The sandbox imports Cloudflare RpcTarget, unavailable in Node operations.
+  "apps/web/src/domains/member-pi/server/service/model.ts": new Set([
+    "~/server/mcp/dynamic-worker-sandbox",
+  ]),
   "apps/web/src/server/db/repository-access.boundary.ts": new Set([
     "~/server/db",
   ]),

@@ -579,7 +579,7 @@ export async function transferMailRunSources(
   /** Evidence recovery alone may transfer an explicitly revalidated new checksum. */
   revisedSources?: ReadonlyMap<string, string>,
   /** A transient retry spends a transient retry, not an admission. */
-  options?: { transient?: boolean },
+  options?: { transient?: boolean; exactAdmission?: boolean },
 ) {
   const sources = (await readMailRunSources(tx, fromRunId)).filter(
     (source) =>
@@ -625,20 +625,26 @@ export async function transferMailRunSources(
       ),
     )
     .returning({ id: emailTable.id });
-  if (assigned.length !== sources.length)
+  if (
+    assigned.length !== sources.length ||
+    (options?.exactAdmission && assigned.length !== selected?.length)
+  )
     throw new Error("Mail successor ownership transfer is incomplete.");
-  await tx
-    .update(run)
-    .set({
-      input: mailResearchRunInput.parse({
-        ...roster,
-        sources: roster.sources.filter((source) =>
-          sources.some((held) => held.orderMailId === source.orderMailId),
-        ),
-      }),
-      updatedAt: new Date(),
-    })
-    .where(eq(run.id, toRunId));
+  // Admission already froze the complete successor roster, which can include
+  // originals from other holders. Only restart/retry trims a copied roster.
+  if (!options?.exactAdmission)
+    await tx
+      .update(run)
+      .set({
+        input: mailResearchRunInput.parse({
+          ...roster,
+          sources: roster.sources.filter((source) =>
+            sources.some((held) => held.orderMailId === source.orderMailId),
+          ),
+        }),
+        updatedAt: new Date(),
+      })
+      .where(eq(run.id, toRunId));
   await recordChange(tx, { kind: "source", categories: ["email"] });
   return assigned.map((row) => row.id);
 }

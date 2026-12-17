@@ -46,7 +46,7 @@ interface WorkerdProfileDefinition {
   /**
    * The purchase agent's model peer (`cubby-test-model`), the Worker's AI
    * Gateway peer (`cubby-test-gateway`), and `cubby-job-wake-producer`, which
-   * wakes durable dispatch Jobs or probes coordinator RPCs. Deterministic unless a
+   * probes coordinator RPCs. Deterministic unless a
    * caller supplies live peers.
    */
   purchaseAgentPeers: boolean;
@@ -263,14 +263,6 @@ function peerWorkers(
               name: "cubby-job-wake-producer",
               main: "tests/e2e/harness-services/job-wake-producer.ts",
               compatibility_date: compatibilityDate,
-              queues: {
-                producers: [
-                  {
-                    binding: "BACKGROUND_QUEUE",
-                    queue: "cubby-background",
-                  },
-                ],
-              },
               durable_objects: {
                 bindings: [
                   {

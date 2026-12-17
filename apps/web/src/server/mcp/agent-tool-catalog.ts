@@ -17,8 +17,10 @@ let snapshot: ReturnType<typeof compileAgentToolCatalog> | undefined;
 export function purchaseAgentToolCatalog(
   purpose?: AgentImportRunPurpose,
 ): AgentCatalogTool[] {
-  const { tools, purposes } = (snapshot ??= compileAgentToolCatalog());
+  const { tools, purposes, privatePurchaseRepair } = (snapshot ??=
+    compileAgentToolCatalog());
   if (!purpose) return [...tools];
+  if (purpose === "purchase_repair") return [...privatePurchaseRepair];
   const reachable = new Set(purposes[purpose]);
   return tools.filter((tool) => reachable.has(tool.name));
 }

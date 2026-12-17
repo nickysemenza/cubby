@@ -229,12 +229,20 @@ decisions preserve completed outcomes.
 
 ## Session authority
 
-In-app Pi and external member MCP sessions share tool authority over owned and
-ownerless records within current source access, writing through the owning
-writer, verifying read-back receipts, and preserving retired evidence across
-merges. Two actions require explicit member instruction: deleting household
-data (including marking a kept Email unrelated) and resuming a member-paused or
-stopped Run.
+Pi and external MCP sessions may finish one verified outcome within the
+current member’s access. Apply the same policy during a conversation and
+when work continues in the background. Use the owning writer. Apply a change quietly only
+when the evidence identifies the target uniquely, no accepted decision
+conflicts, and a tested inverse covers all dependent effects. Read back
+the result independently. Keep original evidence through merges and undo.
+
+For example, link an exact receipt to its order when the writer can undo
+the link and its consequences. A matching amount alone cannot identify a
+payment. Hold conflicts for the member. Group a historical correction or
+changes across outcomes into one preview, even when the work runs in pages.
+New permissions, policy changes and changes without a tested inverse need
+approval. Deleting household data, marking a kept Email unrelated or
+resuming a member-stopped Run requires explicit instruction.
 
 The funding ladder chooses how to pay for an eligible request. Source access
 and purpose determine whether Cubby can make the request. Public product

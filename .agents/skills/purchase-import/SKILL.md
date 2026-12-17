@@ -8,10 +8,10 @@ description: Import order Emails, receipts or vendor exports, configure a Vendor
 Use the import writer for orders, [financial evidence](../financial-evidence-import/SKILL.md) for statements or Monarch, and [household ledger](references/household-ledger.md) for repayments.
 Follow [session authority](../../../docs/guide/work-queue.md#session-authority) and [retailer intake](../../../docs/guide/work-queue.md#retailer-intake).
 
-Group Product creation, line links and parcel contents in the initial dry run.
+For changes outside standing authority, group Product creation, line links and parcel contents in one dry run.
 Resolve exact variants during import to preserve receipt Undo. An empty lookup
 proves nothing. Use `shipments.associate` with `parcelItem` only for a uniquely
-verified, approved quantity-one line.
+verified quantity-one line within current authority.
 
 ## Choose the original
 

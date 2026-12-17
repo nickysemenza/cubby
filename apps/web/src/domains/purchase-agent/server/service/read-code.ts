@@ -29,7 +29,7 @@ import {
 const limits = {
   mail_import: { calls: 32, wallMs: 20_000 },
   photo_inventory: { calls: 24, wallMs: 20_000 },
-  purchase_repair: { calls: 0, wallMs: 5_000 },
+  purchase_repair: { calls: 4, wallMs: 5_000 },
 } as const;
 
 const codeInput = z.object({ code: z.string().min(1).max(32_000) });
@@ -72,7 +72,7 @@ export function readCodeExtension(
                   agent: {
                     ...input.agent,
                     callable: input.agent.callable.filter((tool) =>
-                      codeCatalogTool(tool.name),
+                      codeCatalogTool(tool.name, purpose),
                     ),
                   },
                 },
@@ -90,7 +90,7 @@ function boundedReadCodeTool(
   return {
     ...tool,
     deferred: true,
-    description: `Use top-level await and text(value) to call the Cubby catalog. Inspect inputs with describeTool. The current claim, writer proof and funding apply to each call. Keep only the evidence you need. A failed script retains completed calls. Limits: ${limits[purpose].calls} calls, ${limits[purpose].wallMs / 1000} seconds and 2,000 output tokens.`,
+    description: `Use top-level await and text(value) to read from the scoped Cubby catalog. Inspect inputs with describeTool. Keep only the evidence you need. A failed script retains completed calls. Limits: ${limits[purpose].calls} calls, ${limits[purpose].wallMs / 1000} seconds and 2,000 output tokens.`,
     execute: async (raw, api, context) => {
       const failTool = (code: string): ToolExecutionResult => ({
         isError: true,
@@ -178,11 +178,11 @@ function boundedReadCodeTool(
       ): Promise<NestedToolExecutionResult | NestedToolCall> {
         const execute = async (): Promise<NestedToolExecutionResult> => {
           const key = callOptions?.key;
-          if (!key || !codeCatalogTool(name))
-            return failNested("script_tool_refused");
+          if (!key) return failNested("script_tool_refused");
           const disposition = scriptActionDisposition(
             name,
             typeof args.action === "string" ? args.action : "",
+            purpose,
           );
           if (disposition === "refused")
             return failNested("script_tool_refused");
@@ -251,7 +251,7 @@ function boundedReadCodeTool(
               return {
                 ...agent,
                 callable: agent.callable.filter((item) =>
-                  codeCatalogTool(item.name),
+                  codeCatalogTool(item.name, purpose),
                 ),
               };
             },

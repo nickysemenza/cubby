@@ -472,6 +472,177 @@ describe("mail research admission", () => {
     expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
     expect(await owner()).toBe(successor);
   });
+  it("reopens six verified signals for one exact order in a single Run", async () => {
+    const orderId = "SYN-GROUP-6";
+    const subject = `Your order #${orderId} has shipped.`;
+    const { party, mail } = await source({ subject, bodyText: subject });
+    const shippingSender = "shipping@shop.example";
+    const seller = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic grouped-wait shop",
+      orderEmailSenders: [mail.sender!, shippingSender],
+    });
+    const waiting = [
+      mail,
+      ...(await Promise.all(
+        Array.from({ length: 6 }, (_, index) =>
+          retainedMailFixture(ctx.db, {
+            ledgerPartyId: party.id,
+            mailboxId: mail.mailboxId,
+            messageId: `synthetic-group-wait-${index}`,
+            checksum: (index + 2).toString(16).repeat(64),
+            sender: index === 5 ? "forged@other.example" : shippingSender,
+            subject,
+            bodyText: subject,
+          }),
+        ),
+      )),
+    ];
+    const forged = waiting.pop()!;
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mail.mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId: mail.mailboxId, enabled: true });
+
+    const recordWait = (item: typeof mail, runId: typeof run.$inferSelect.id) =>
+      settleMail(ctx.db, {
+        mail: item,
+        importRunId: runId,
+        status: "unsettled",
+        detail: "Waiting for the order's Purchase.",
+        judgment: {
+          kind: "unresolved",
+          reason: "Waiting for the order's Purchase.",
+          category: "missing_evidence",
+          waitingOn: { kind: "order", orderId, vendorId: seller.id },
+        },
+      });
+    const finish = (id: typeof run.$inferSelect.id) =>
+      getDb(ctx.db)
+        .update(run)
+        .set({ status: "completed", endedAt: new Date(), clientKey: null })
+        .where(eq(run.id, id));
+    const holders = [];
+    for (const batch of [waiting.slice(0, 3), [...waiting.slice(3), forged]]) {
+      const [holder] = await admitMailImport(ctx.db, {
+        ledgerPartyId: party.id,
+        userId: ctx.actor.userId,
+        mailboxId: mail.mailboxId,
+        messageIds: batch.map(({ id }) => id),
+        automatic: true,
+      });
+      if (!holder) throw new Error("Synthetic waits need a holder");
+      await getDb(ctx.db)
+        .insert(runOperation)
+        .values(
+          batch
+            .filter((item) => item !== forged)
+            .map((item) => ({
+              runId: holder.row.id,
+              operationId: `claim:${item.messageId}`,
+              kind: "claim_next_work" as const,
+              state: "completed" as const,
+              inputFingerprint: "synthetic",
+              result: {
+                kind: "email",
+                email: {
+                  mailboxId: item.mailboxId,
+                  messageId: item.messageId,
+                  checksum: item.rawChecksum,
+                },
+                known: { senderVendor: { id: seller.shortcode } },
+              },
+            })),
+        );
+      for (const item of batch) await recordWait(item, holder.row.id);
+      await finish(holder.row.id);
+      holders.push(holder.row.id);
+    }
+    await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: seller.id,
+      orderId,
+      date: "2026-06-12",
+    });
+
+    const owners = () =>
+      getDb(ctx.db)
+        .select({ id: emailTable.orderMailId, runId: emailTable.runId })
+        .from(emailTable)
+        .where(
+          inArray(
+            emailTable.orderMailId,
+            [...waiting, forged].map(({ id }) => id),
+          ),
+        );
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    const assignments = await owners();
+    const grouped = assignments.filter(({ id }) => id !== forged.id);
+    expect(grouped).toHaveLength(6);
+    const [successor] = new Set(grouped.map(({ runId }) => runId));
+    if (!successor) throw new Error("Grouped wait successor missing");
+    expect(holders).not.toContain(successor);
+    expect(grouped.every(({ runId }) => runId === successor)).toBe(true);
+    expect(assignments.find(({ id }) => id === forged.id)?.runId).not.toBe(
+      successor,
+    );
+    const expectedSources = waiting.map((item) => ({
+      orderMailId: item.id,
+      checksum: item.rawChecksum,
+    }));
+    expect(await frozenSources(successor)).toEqual(
+      expect.arrayContaining(expectedSources),
+    );
+    expect(await frozenSources(successor)).toHaveLength(6);
+    const transfers = await getDb(ctx.db)
+      .select({ runId: runOperation.runId, result: runOperation.result })
+      .from(runOperation)
+      .where(
+        and(
+          inArray(runOperation.runId, holders),
+          eq(runOperation.kind, MAIL_SOURCE_TRANSFER_OPERATION),
+          sql`${runOperation.result}->>'toRunId' = ${successor}`,
+        ),
+      );
+    expect(transfers).toEqual(
+      expect.arrayContaining(
+        holders.map((runId, index) => ({
+          runId,
+          result: {
+            toRunId: successor,
+            sources: expect.arrayContaining(
+              expectedSources.slice(index * 3, index * 3 + 3),
+            ),
+          },
+        })),
+      ),
+    );
+    expect(transfers).toHaveLength(2);
+
+    for (const item of waiting) await recordWait(item, successor);
+    await finish(successor);
+    const receipts = await getDb(ctx.db)
+      .select({
+        checksum: sql<string>`${runOperation.result} #>> '{mailOutcome,checksum}'`,
+      })
+      .from(runOperation)
+      .where(
+        and(
+          eq(runOperation.runId, successor),
+          eq(runOperation.kind, "target_outcome"),
+        ),
+      );
+    expect(receipts.map(({ checksum }) => checksum).sort()).toEqual(
+      waiting.map(({ rawChecksum }) => rawChecksum).sort(),
+    );
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    expect((await owners()).filter(({ id }) => id !== forged.id)).toEqual(
+      expect.arrayContaining(grouped),
+    );
+  });
+
   it("readmits preexisting exact-order waits within the window and fences an id-less second booking", async () => {
     const orderId = "SYN-WAIT-9";
     const subject = `Your order #${orderId} has shipped.`;

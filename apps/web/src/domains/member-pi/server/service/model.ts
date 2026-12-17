@@ -50,6 +50,11 @@ export function productionMemberPiPorts(
         },
         { db, runId, interactive: true, operation: "memberPi.extract" },
       ),
+    readSandbox: async (options) => {
+      const { createMemberReadSandbox } =
+        await import("~/server/mcp/dynamic-worker-sandbox");
+      return createMemberReadSandbox(options);
+    },
     tools: inProcessTools,
   };
 }

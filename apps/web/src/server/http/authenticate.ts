@@ -89,6 +89,8 @@ export const MCP_AUTH = {
 export type RunDelegation = {
   readonly runId: string;
   readonly grantId: string;
+  /** Set only by the in-process Run host. OAuth tokens cannot select this surface. */
+  readonly scope?: "purchase_repair" | undefined;
   /** Signed coordinator generation of the delegated tool call, when stamped. */
   readonly generation?: string | undefined;
   readonly passToken?: string | undefined;

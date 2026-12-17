@@ -19,7 +19,6 @@ import type {
   enqueueBrowserCommandResult,
   markRunFailedInput,
   purchaseAgentOperationRef,
-  PurchaseRepairContextResult,
   readBrowserCommandInput,
   readBrowserCommandResult,
   readBrowserRepairProposalInput,
@@ -166,7 +165,6 @@ export interface RunServices {
   ): Promise<{ reconciled: boolean; status: string }>;
   /** Public, preview-only evidence for an authorized Product repair target. */
   readonly productResearch?: ProductResearchService;
-  loadPurchaseRepairContext(): Promise<PurchaseRepairContextResult>;
   enqueueBrowserCommand(
     input: z.input<typeof enqueueBrowserCommandInput>,
   ): Promise<z.infer<typeof enqueueBrowserCommandResult>>;

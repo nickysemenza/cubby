@@ -67,7 +67,12 @@ export const entityGraphHandlers = implementOperationDomain(
   entityGraphContract,
   {
     trace: async (ctx, input) =>
-      readRecordTrace(ctx.db, input.id, (await ctx.currentParty())?.id ?? null),
+      readRecordTrace(
+        ctx.db,
+        input.id,
+        (await ctx.currentParty())?.id ?? null,
+        input.referencesOnly,
+      ),
     monthlyExpenseSpend: (context, input) =>
       getMonthlyExpenseSpend(context.db, input),
     detailActivity: (context, input) => getDetailActivity(context.db, input),

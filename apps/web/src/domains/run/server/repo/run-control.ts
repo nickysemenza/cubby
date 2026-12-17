@@ -1,3 +1,4 @@
+import { purchaseRepairRunInput } from "@cubby/schemas/browser-repair";
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import {
   parseEntityId,
@@ -287,14 +288,16 @@ export async function loadAgentMcpAuth(
   db: Database,
   runId: RunId,
   clientId: string,
+  lockRun = false,
 ) {
   const parsedRunId = runEntityId.parse(runId);
   const now = new Date();
-  const [row] = await getDb(db)
+  const query = getDb(db)
     .select({
       runId: runTable.id,
       agentId: runTable.agentSessionId,
       purpose: runTable.purpose,
+      repairInput: sql`CASE WHEN ${runTable.purpose} = ${runPurpose.enum.purchase_repair} THEN ${runTable.input} END`,
       status: runTable.status,
       dispatchEventId: runTable.dispatchEventId,
       deletedAt: runTable.deletedAt,
@@ -330,6 +333,7 @@ export async function loadAgentMcpAuth(
     )
     .where(eq(runTable.id, parsedRunId))
     .limit(1);
+  const [row] = await (lockRun ? query.for("share", { of: runTable }) : query);
   // Only runs that group AI work lack a party, and they have no import scope.
   if (!row || !row.agentId || !row.actorUserId || !row.ledgerPartyId)
     throw createAppError(
@@ -340,6 +344,15 @@ export async function loadAgentMcpAuth(
     runId: row.runId,
     agentId: row.agentId,
     purpose: row.purpose,
+    privatePurchaseRepair:
+      row.purpose === "purchase_repair" &&
+      z
+        .object({
+          kind: z.literal("purchase_repair"),
+          publicResearch: z.undefined().optional(),
+        })
+        .safeParse(row.repairInput).success &&
+      purchaseRepairRunInput.safeParse(row.repairInput).success,
     status: row.status,
     dispatchEventId: row.dispatchEventId,
     deletedAt: row.deletedAt,
@@ -355,6 +368,17 @@ export async function loadAgentMcpAuth(
         }
       : null,
   };
+}
+
+export function ownsPrivatePurchaseRepair(
+  auth: Awaited<ReturnType<typeof loadAgentMcpAuth>>,
+  actorUserId: string,
+) {
+  return (
+    auth.privatePurchaseRepair &&
+    auth.actorUserId === actorUserId &&
+    auth.party?.id === auth.ledgerPartyId
+  );
 }
 
 export async function updateAgentProgress(

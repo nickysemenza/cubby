@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
+import type { Queue } from "@cloudflare/workers-types";
 import { runEntityId, parseEntityId } from "@cubby/schemas/identifiers";
 import { and, eq, inArray } from "drizzle-orm";
 import {
@@ -37,6 +38,7 @@ import {
   session,
 } from "~/server/db/schema";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
   createImageFixture,
   createProductFixture,
@@ -62,7 +64,10 @@ const caseFilter = process.env.AGENT_EVAL_CASES?.split(",");
 const cases = agentModelEvalCases.filter(
   (evalCase) => !caseFilter || caseFilter.includes(evalCase.name),
 );
+if (!cases.length) throw new Error("No photo cases matched AGENT_EVAL_CASES");
 const repeats = Number(process.env.AGENT_EVAL_REPEATS ?? "1");
+if (!Number.isSafeInteger(repeats) || repeats < 1)
+  throw new Error("AGENT_EVAL_REPEATS must be a positive integer");
 const RUN_TIMEOUT_MS = 8 * 60_000;
 
 async function poll(done: () => Promise<boolean>) {
@@ -121,9 +126,6 @@ describe("photo coordinator model eval", () => {
           models: { agent: liveEvalModelWorker() },
         },
         async ({ harness }) => {
-          // The web Worker is the harness's primary Worker, so `listen()`'s URL
-          // serves the app; the Job drain is reached through its wake producer.
-          const queue = harness.getWorker("cubby-job-wake-producer");
           const model = harness.getWorker("cubby-test-model");
 
           // Catalog Products are created once and shared by every candidate:
@@ -190,26 +192,27 @@ describe("photo coordinator model eval", () => {
                   targetFingerprint: `eval-${crypto.randomUUID()}`,
                 });
             }
-            await startPhotoInventoryCoordinator(ctx.db, {
-              publicId: run.publicId,
-              actorUserId: ctx.actor.userId,
-            });
             await model.fetch("https://model.test/configure", {
               method: "POST",
               headers: { "content-type": "application/json" },
               body: JSON.stringify(choice),
             });
             const startedAt = Date.now();
-            const dispatched = await queue.fetch("https://queue.test/wake", {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: "{}",
-            });
-            if (!dispatched.ok)
-              throw new Error(
-                `Dispatch failed (${dispatched.status}): ${await dispatched.text()}`,
-              );
             const runId = runEntityId.parse(run.id);
+            const queue = captureBackgroundQueue();
+            try {
+              await startPhotoInventoryCoordinator(ctx.db, {
+                publicId: run.publicId,
+                actorUserId: ctx.actor.userId,
+              });
+              const step = queue.runStep(runId);
+              const env = await harness
+                .getWorker<{ BACKGROUND_QUEUE: Queue<typeof step> }>()
+                .getEnv();
+              await env.BACKGROUND_QUEUE.send(step);
+            } finally {
+              queue.restore();
+            }
             const settled = await poll(async () => {
               const [row] = await getDb(ctx.db)
                 .select({ status: runTable.status })
@@ -259,19 +262,20 @@ describe("photo coordinator model eval", () => {
             // An ambiguous case may be handed to a human instead of proposed.
             const reviewed =
               evalCase.allowReview === true && final?.status === "needs_review";
+            const reachedApproval =
+              settled && (final?.status === "running" || reviewed);
             return {
               case: evalCase.name,
               model: choice.model,
               effort: choice.effort,
               settled,
               status: final?.status ?? "missing",
-              reachedApproval:
-                settled && (final?.status === "running" || reviewed),
+              reachedApproval,
               wallMs,
               usage,
               costUsd: await evalCostUsd(choice.model, usage),
               ...score,
-              exact: reviewed || score.exact,
+              exact: reachedApproval && (reviewed || score.exact),
               pairF1: reviewed ? 1 : score.pairF1,
               matchAccuracy: reviewed ? 1 : score.matchAccuracy,
             };

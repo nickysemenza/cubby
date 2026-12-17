@@ -1,4 +1,5 @@
 import inlineDesignCss from "@cubby/design-tokens/inline-css.json";
+import { PURCHASE_REPAIR_CONTEXT_ACTION } from "@cubby/schemas/import-run-agent";
 import { SHORTCODE_PREFIX } from "@cubby/schemas/values/shortcode";
 import { Client } from "@modelcontextprotocol/client";
 import {
@@ -31,11 +32,23 @@ const MCP_APP_TOOL_SOURCES = Object.fromEntries(
   ),
 );
 
+import { purchaseRepairReadBinding } from "./agent-tool-catalog.scope";
 import { cubbySkillsExtension } from "./playbooks";
 import { installToolCallTelemetryHandler } from "./tools/tool-call-telemetry";
 import { installMockStrippedListToolsHandler } from "./tools/tool-catalog";
 import { compiledMcpTools, registerMcpTools } from "./tools/tool-registration";
 import { createMcpClientValidator } from "./validation";
+
+const repairReadSource = MCP_TOOL_SOURCES.run_read!;
+const purchaseRepairSources = {
+  run_read: {
+    ...repairReadSource,
+    actionNames: repairReadSource.actionNames.filter(
+      (name) => name === PURCHASE_REPAIR_CONTEXT_ACTION,
+    ),
+    load: async () => purchaseRepairReadBinding(await repairReadSource.load()),
+  },
+};
 
 /**
  * MCP Server for Cubby inventory and product management.
@@ -197,20 +210,31 @@ function mcpServerVersion(): string {
     : `dev-${release.commit}`;
 }
 
-export type McpServerSurface = "full" | "apps";
+export type McpServerSurface = "full" | "apps" | "purchase_repair";
 
 export function createMcpServer(surface: McpServerSurface = "full") {
   const appsOnly = surface === "apps";
+  const privateRepair = surface === "purchase_repair";
   const server = new McpServer(
     {
       name: appsOnly ? "cubby-apps" : "cubby",
       version: mcpServerVersion(),
     },
     {
-      instructions: appsOnly ? MCP_APPS_INSTRUCTIONS : MCP_SERVER_INSTRUCTIONS,
+      instructions: privateRepair
+        ? "Read saved evidence scoped to this private repair Run."
+        : appsOnly
+          ? MCP_APPS_INSTRUCTIONS
+          : MCP_SERVER_INSTRUCTIONS,
       capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } },
     },
   );
+  if (privateRepair) {
+    registerMcpTools(server, purchaseRepairSources, MCP_TOOL_DECLARATIONS);
+    installToolCallTelemetryHandler(server);
+    installMockStrippedListToolsHandler(server, { usePackedCatalog: false });
+    return server;
+  }
   registerMcpTools(
     server,
     appsOnly ? MCP_APP_TOOL_SOURCES : MCP_TOOL_SOURCES,
@@ -274,6 +298,11 @@ const appsHttpHandler = createMcpHandler(() => createMcpServer("apps"), {
   responseMode: "json",
 });
 
+const purchaseRepairHttpHandler = createMcpHandler(
+  () => createMcpServer("purchase_repair"),
+  { legacy: "reject", responseMode: "json" },
+);
+
 /**
  * Each request gets a fresh server with the authenticated caller context.
  * `parsedBody` is the JSON-RPC message the ingress already read under the
@@ -283,14 +312,17 @@ export function handleMcpRequest(
   request: Request,
   parsedBody: JSONType | undefined,
   authInfo: AuthInfo,
+  scope?: "purchase_repair",
 ): Promise<Response> {
   // `?surface=apps` serves only MCP App UI tools + resources on the same
   // OAuth-protected `/api/mcp` resource so clients can pair it with a
   // Code-Mode portal without duplicating 46 operational tools in context.
   const handler =
-    new URL(request.url).searchParams.get("surface") === "apps"
-      ? appsHttpHandler
-      : httpHandler;
+    scope === "purchase_repair"
+      ? purchaseRepairHttpHandler
+      : new URL(request.url).searchParams.get("surface") === "apps"
+        ? appsHttpHandler
+        : httpHandler;
   // An undefined `parsedBody` makes the SDK read the body itself.
   return handler.fetch(request, { authInfo, parsedBody });
 }

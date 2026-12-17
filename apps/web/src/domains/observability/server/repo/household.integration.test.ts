@@ -20,6 +20,7 @@ import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { aiUsage } from "~/server/db/retained-tables";
+import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 
 const ctx = withTestDb();
@@ -204,7 +205,12 @@ it("traces one expense to its purchase and product without crossing to other pur
   const product = await insertFieldsFixture(ctx.db, "product", {
     name: "Synthetic trace product",
   });
+  const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+    vendorId: vendor.id,
+    ledgerPartyId: party.id,
+  });
   const order = await insertFieldsFixture(ctx.db, "purchase", {
+    vendorAccountId: account.id,
     vendorId: vendor.id,
   });
   const line = await insertFieldsFixture(ctx.db, "expense", {
@@ -230,7 +236,20 @@ it("traces one expense to its purchase and product without crossing to other pur
     order.shortcode,
     line.shortcode,
     product.shortcode,
+    vendor.shortcode,
+    account.shortcode,
   ]);
+  const compact = await readRecordTrace(ctx.db, line.shortcode, party.id, true);
+  expect(compact.steps.every((step) => step.label === step.shortcode)).toBe(
+    true,
+  );
+  const anonymous = await readRecordTrace(ctx.db, line.shortcode, null, true);
+  expect(anonymous.steps.map((step) => step.shortcode)).not.toContain(
+    account.shortcode,
+  );
+  await expect(
+    readRecordTrace(ctx.db, account.shortcode, null),
+  ).rejects.toThrow("No unique visible record");
   expect(trace.steps.filter((s) => s.isRoot)).toHaveLength(1);
 });
 
