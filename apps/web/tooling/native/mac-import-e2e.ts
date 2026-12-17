@@ -1,3 +1,4 @@
+import { registerSeedWasm } from "../scenarios/seed-wasm";
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -288,7 +289,10 @@ async function main(): Promise<void> {
       }),
     );
     phase = "scenario-seed";
-    const productFixture = await seedScenario(userId);
+    const hooks = registerSeedWasm();
+    const productFixture = await seedScenario(userId).finally(() =>
+      hooks.deregister(),
+    );
 
     phase = "native-build";
     await run("pnpm", ["apple", "gen"]);

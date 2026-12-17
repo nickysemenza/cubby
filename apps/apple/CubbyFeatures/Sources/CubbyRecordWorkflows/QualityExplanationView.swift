@@ -96,7 +96,7 @@ struct QualityExplanationView: View {
     private var readout: some View {
         Group {
             if let check = breakdown.checks.first(where: { $0.check == inspection.check.active }) {
-                Text("\(check.label) · \(check.stateLabel) · \(contribution(check))")
+                Text("\(check.label) · \(CheckOutcome(check).label) · \(contribution(check))")
                     .foregroundStyle(CubbyTokens.foreground)
             } else if quality.counted > 0 {
                 let points = ScorePoints.text(ScorePoints.each(counted: quality.counted))
@@ -199,7 +199,7 @@ private struct QualityCheckRow: View {
                 heading
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(check.label), \(check.stateLabel), \(spoken)")
+            .accessibilityLabel("\(check.label), \(CheckOutcome(check).label), \(spoken)")
             .accessibilityHint(isOpen ? "Hides the details" : "Shows the details")
             .accessibilityAddTraits(isOpen ? .isSelected : [])
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
@@ -238,56 +238,107 @@ private struct QualityCheckRow: View {
     }
 
     private var heading: some View {
+        CheckOutcomeRow(label: check.label, outcome: CheckOutcome(check), points: contribution)
+            .frame(minHeight: CubbyTokens.hitTarget)
+            .contentShape(Rectangle())
+    }
+}
+
+/// A diagnostic can have an outcome without contributing to the score.
+enum CheckOutcome {
+    case result(ScoreSegment.State)
+    case notApplicable
+    case unknown(String)
+
+    init(_ check: ExplainedQualityCheck) {
+        switch check.state {
+        case .satisfied: self = .result(.pass)
+        case .gap: self = .result(check.kind == .defect ? .defect : .gap)
+        case .excepted: self = .result(.exempt)
+        case .unrecognized: self = .unknown(check.stateLabel)
+        }
+    }
+
+    init?(published: String?) {
+        switch published {
+        case "pass": self = .result(.pass)
+        case "gap": self = .result(.gap)
+        case "excepted": self = .result(.exempt)
+        case "not_applicable": self = .notApplicable
+        default: return nil
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .result(let state): state.label
+        case .notApplicable: "Not applicable"
+        case .unknown(let value): value
+        }
+    }
+
+    var symbol: CubbyIcon {
+        switch self {
+        case .result(let state): state.symbol
+        case .notApplicable: .decrement
+        case .unknown: .info
+        }
+    }
+
+    var ink: Color {
+        if case .result(let state) = self { return state.ink }
+        return CubbyTokens.graphiteSecondary
+    }
+}
+
+struct CheckOutcomeRow: View {
+    let label: String
+    let outcome: CheckOutcome
+    var points: String? = nil
+
+    var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-            Image(symbol)
-                .foregroundStyle(ink)
-                .cubbyIconSlot(relativeTo: .callout)
+            Image(outcome.symbol)
+                .foregroundStyle(outcome.ink)
+                .cubbyIconSlot(relativeTo: points == nil ? .caption : .callout)
+                .accessibilityHidden(true)
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                     checkLabel.fixedSize()
                     Spacer(minLength: 0)
                     status.fixedSize()
-                    points.fixedSize()
+                    contribution.fixedSize()
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     checkLabel
                     HStack(alignment: .firstTextBaseline) {
                         status
                         Spacer(minLength: 0)
-                        points
+                        contribution
                     }
                 }
             }
         }
-        .frame(minHeight: CubbyTokens.hitTarget)
-        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 
     private var checkLabel: some View {
-        Text(check.label).font(.callout.weight(check.state == .gap ? .semibold : .regular))
+        Text(label).font(points == nil ? .caption : .callout)
             .foregroundStyle(CubbyTokens.foreground)
             .fixedSize(horizontal: false, vertical: true)
     }
 
     private var status: some View {
-        Text(check.stateLabel).font(.caption).foregroundStyle(ink)
+        Text(outcome.label).font(.caption).foregroundStyle(outcome.ink)
     }
 
-    private var points: some View {
-        Text(contribution).font(.callout.monospacedDigit())
-            .foregroundStyle(CubbyTokens.graphiteSecondary)
-            .frame(minWidth: 58, alignment: .trailing)
-    }
-
-    private var symbol: CubbyIcon {
-        switch check.state {
-        case .satisfied: .check
-        case .gap: .warning
-        case .excepted: .excluded
-        case .unrecognized: .info
+    @ViewBuilder private var contribution: some View {
+        if let points {
+            Text(points).font(.callout.monospacedDigit())
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .frame(minWidth: 58, alignment: .trailing)
         }
     }
-    private var ink: Color { check.scoreState?.ink ?? CubbyTokens.graphiteSecondary }
 }
 
 /// A check's recorded exception and the server's commands for it. The draft lives in the

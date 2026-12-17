@@ -90,17 +90,6 @@ struct ExplanationEvidenceValue: View {
         }
     }
 
-    private func checkOutcome(_ item: JSONValue) -> (CubbyIcon, String, Color)? {
-        guard property == "checks" else { return nil }
-        switch item.stringValue {
-        case "pass": return (.check, "Passed", CubbyTokens.positive)
-        case "gap": return (.warning, "Gap", CubbyTokens.warningInk)
-        case "excepted": return (.excluded, "Exempt", CubbyTokens.graphiteSecondary)
-        case "not_applicable": return (.decrement, "Not applicable", CubbyTokens.graphiteSecondary)
-        default: return nil
-        }
-    }
-
     private func factLabel(_ key: String) -> String {
         let prefix = (subjectKey ?? "") + "_"
         let name =
@@ -109,34 +98,28 @@ struct ExplanationEvidenceValue: View {
         return FieldKeyWords.spaced(name).capitalized
     }
 
-    private func fact(_ key: String, _ item: JSONValue, fullWidth: Bool) -> some View {
+    @ViewBuilder private func fact(_ key: String, _ item: JSONValue, fullWidth: Bool) -> some View {
         let stack = fullWidth || typeSize.isAccessibilitySize
         let layout =
             stack
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm))
-        return layout {
-            Text(factLabel(key))
-                .font(.caption).foregroundStyle(.secondary)
-                .frame(width: stack ? nil : labelWidth, alignment: .leading)
-            if let (symbol, label, ink) = checkOutcome(item) {
-                HStack(spacing: CubbyTokens.Space.xs) {
-                    Image(symbol).cubbyIconSlot(relativeTo: .caption).accessibilityHidden(true)
-                    Text(label)
-                }
-                .font(.caption)
-                .foregroundStyle(ink)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
+        if property == "checks", let outcome = CheckOutcome(published: item.stringValue) {
+            CheckOutcomeRow(label: factLabel(key), outcome: outcome)
+        } else {
+            layout {
+                Text(factLabel(key))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(width: stack ? nil : labelWidth, alignment: .leading)
                 ExplanationEvidenceValue(
                     value: item, property: key, hidesByteIdentity: hidesByteIdentity, subjectKey: subjectKey
                 )
                 .font(.callout)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .contain)
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityElement(children: .contain)
     }
 
     private func content(_ value: JSONValue) -> AnyView {
