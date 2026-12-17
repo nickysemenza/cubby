@@ -75,11 +75,11 @@ async function runNativeScenario(productFixture: {
   driver.openEntity(productId);
   await driver.wait("id=detail.product.edit");
   await driver.scrollTo(
-    `id=field.explanation.product.${productId}.price label="About Valuation price"`,
+    `id=field.explanation.product.${productId}.price contains="Valuation price"`,
     "detail.product",
   );
   driver.click(
-    `id=field.explanation.product.${productId}.price label="About Valuation price"`,
+    `id=field.explanation.product.${productId}.price contains="Valuation price"`,
     "detail.product",
   );
   await driver.wait("id=field.explanation.popover");
@@ -159,10 +159,10 @@ async function runNativeScenario(productFixture: {
         )?.[1],
     );
   driver.click(
-    `id=field.explanation.product.${reusedRowId}.dataQuality label="Quality: About Quality"`,
+    `id=field.explanation.product.${reusedRowId}.dataQuality contains="Quality"`,
   );
   await driver.wait("id=field.explanation.popover");
-  await driver.wait('contains="Score calculation"');
+  await driver.wait('contains="of 100"');
   driver.screenshot("table-explanation");
   driver.click("id=field.explanation.close", "field.explanation.popover");
   await driver.wait("id=field.explanation.popover", false);
