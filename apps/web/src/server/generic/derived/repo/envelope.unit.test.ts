@@ -1,7 +1,10 @@
+import { dataQuality } from "@cubby/schemas/data-quality";
 import { withFieldEnvelopes } from "@cubby/schemas/field-envelope";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
+import { evaluateRow } from "~/server/generic/data-quality/repo/presentation";
 import { buildFieldEnvelopeRow } from "~/server/generic/derived/repo/envelope";
 import { publicFieldEnvelopeRow } from "~/server/generic/derived/repo/public-read";
 import type { StoredDerivedRead } from "~/server/generic/derived/repo/read";
@@ -30,6 +33,45 @@ function cached(
 }
 
 describe("canonical field reads", () => {
+  it("keeps the last quality result stale across rule changes and rollbacks", () => {
+    const schema = withFieldEnvelopes(
+      z.object({ id: z.string(), dataQuality }),
+      { dataQuality: null },
+    );
+    const id = "SHIP-AB234";
+    const checks = { shipment_item_integrity: "gap" } as const;
+    const row = {
+      id,
+      dataQuality: {
+        ...evaluateRow("shipment", { shortcode: id, checks, exceptions: [] }),
+        relatedGaps: [],
+        relatedExceptions: [],
+      },
+    };
+    const version = storedEntryFor("shipment").rulesVersion;
+    const read = (rulesVersion: number, stale = false) =>
+      publicFieldEnvelopeRow(schema, "shipment", row, {
+        raw: {},
+        stored: new Map([
+          [
+            "dataQuality",
+            { ...cached({ value: { checks, rulesVersion } }), stale },
+          ],
+        ]),
+      }).fields.dataQuality.result;
+    expect(read(version)).toMatchObject({ kind: "cached", freshness: "fresh" });
+    for (const value of [
+      read(version - 1),
+      read(version + 1),
+      read(version, true),
+    ])
+      expect(value).toMatchObject({
+        kind: "cached",
+        freshness: "stale",
+        computedAt: "2026-10-25T20:00:00Z",
+      });
+  });
+
   it("binds a scoped projection only to the publication it folded", () => {
     const schema = withFieldEnvelopes(
       z.object({
