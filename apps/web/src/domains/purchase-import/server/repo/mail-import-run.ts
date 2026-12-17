@@ -350,6 +350,11 @@ type MailImportAdmission = {
     evidence: string;
     orderKey?: string;
     preexistingOrder?: true;
+    /** Each grouped original must still have its own verified exact wait. */
+    group?: {
+      outcomes: ReadonlyMap<string, string>;
+      settledAt: string;
+    };
   };
   /** An agent-routed gap was recorded under an older importer revision. */
   capabilityRecheck?: true;
@@ -1093,6 +1098,59 @@ async function canAdmitAutomaticMailImport(
   return true;
 }
 
+// After the member lock. A plain read would keep the snapshot from before
+// that wait. Sharing the Vendor row makes an exclusion that committed
+// during the wait abort this attempt; the retry reads the new proof.
+const lockSenderAttributions = async (
+  tx: DrizzleTransaction,
+  senders: string[],
+) => {
+  await tx
+    .select({ id: vendor.id })
+    .from(vendor)
+    .where(
+      and(
+        notDeleted(vendor),
+        or(
+          sql`EXISTS (SELECT 1 FROM unnest(${vendor.orderEmailSenders}) AS known(address) WHERE lower(trim(known.address)) = ANY(${textArrayParam(senders)}))`,
+          sql`${vendor.orderEmailSenderPolicies} ?| ${textArrayParam(senders)}`,
+        ),
+      ),
+    )
+    .for("share");
+  return readSenderAttributions(tx, senders);
+};
+
+async function eligibleWaitSources(
+  tx: DrizzleTransaction,
+  sources: RetainedMail[],
+  input: MailImportAdmission,
+  senderRevision: string | undefined,
+) {
+  const wait = input.waitRecheck;
+  if (wait?.group) {
+    if (!input.mailboxId || !wait.orderKey || !senderRevision) return [];
+    const senders = [
+      ...new Set(
+        sources.flatMap((source) => {
+          const sender = senderAddress(source.sender);
+          return sender ? [sender] : [];
+        }),
+      ),
+    ];
+    const verified = new Map(
+      (await lockSenderAttributions(tx, senders))
+        .filter((identity) => identity.state === "verified")
+        .map((identity) => [identity.sender, identity.vendorId]),
+    );
+    return currentExactOrderWaits(tx, sources, wait, senderRevision, verified);
+  } else if (wait?.orderKey) {
+    if (sources.length !== 1 || !senderRevision) return [];
+    return currentExactOrderWaits(tx, sources, wait, senderRevision);
+  }
+  return wait?.preexistingOrder ? [] : sources;
+}
+
 export async function admitMailImport(
   db: Database,
   input: MailImportAdmission,
@@ -1110,7 +1168,7 @@ export async function admitMailImport(
     input.expectedChecksums?.map((source) => source.orderMailId),
   );
   // A first automatic admission keeps one order's Emails in one Run. A
-  // recheck revisits an Email whose own wait or proof decides its Run.
+  // recheck shares work only after validating each original independently.
   const firstAutomatic = Boolean(
     input.automatic &&
     !input.waitRecheck &&
@@ -1122,27 +1180,6 @@ export async function admitMailImport(
     !input.automatic &&
     !input.parentRunId &&
     input.messageIds.every((id) => selectedSources.has(id));
-  // After the member lock. A plain read would keep the snapshot from before
-  // that wait. Sharing the Vendor row makes an exclusion that committed
-  // during the wait abort this attempt; the retry reads the new proof.
-  const senderIdentityFor = async (tx: DrizzleTransaction) => {
-    if (!input.senderRecheck) return undefined;
-    const sender = input.senderRecheck.sender;
-    await tx
-      .select({ id: vendor.id })
-      .from(vendor)
-      .where(
-        and(
-          notDeleted(vendor),
-          or(
-            sql`EXISTS (SELECT 1 FROM unnest(${vendor.orderEmailSenders}) AS known(address) WHERE lower(trim(known.address)) = ${sender})`,
-            sql`${vendor.orderEmailSenderPolicies} ? ${sender}`,
-          ),
-        ),
-      )
-      .for("share");
-    return (await readSenderAttributions(tx, [sender]))[0];
-  };
   const admit = (writeDb: Database) =>
     withTransaction(writeDb, async (tx) => {
       await tx.execute(sql`SELECT set_config('lock_timeout', '2000', true)`);
@@ -1210,7 +1247,7 @@ export async function admitMailImport(
         throw new Error(
           "A controlled import admits only its selected Vendor's mailbox sources.",
         );
-      const sources = await admissionSources(tx, partyId, selected, {
+      let sources = await admissionSources(tx, partyId, selected, {
         controlled: Boolean(controlled),
         firstAutomatic,
         vendorId: parent?.vendorId,
@@ -1226,22 +1263,16 @@ export async function admitMailImport(
         return [];
       const senderRevision = await admissionRevision(input, sources);
       const oldOrder = input.waitRecheck?.preexistingOrder === true;
-      if (
-        !(await currentExactOrderWait(
-          tx,
-          sources,
-          input.waitRecheck,
-          senderRevision,
-        ))
-      )
-        return [];
+      const wait = input.waitRecheck;
+      sources = await eligibleWaitSources(tx, sources, input, senderRevision);
+      if (!sources.length) return [];
       let newEvidenceAt: Date | undefined = oldOrder
         ? undefined
-        : input.waitRecheck?.settledAt;
-      // After the member lock, so an exclusion that committed while this
-      // attempt waited is the proof this attempt uses.
-      const senderIdentity = await senderIdentityFor(tx);
+        : wait?.settledAt;
       if (input.senderRecheck) {
+        const [senderIdentity] = await lockSenderAttributions(tx, [
+          input.senderRecheck.sender,
+        ]);
         if (
           senderIdentity?.state !== "verified" ||
           senderIdentity.vendorId !== input.senderRecheck.vendorId ||
@@ -1311,9 +1342,13 @@ export async function admitMailImport(
         row,
       }));
       const start = async (
-        admittedSources: RetainedMail[],
-        transferFrom?: RunId,
+        freshSources: RetainedMail[],
+        transferredSources: ReadonlyMap<RunId, RetainedMail[]> = new Map(),
       ) => {
+        const admittedSources = [
+          ...freshSources,
+          ...[...transferredSources.values()].flat(),
+        ];
         const sourceSet = mailResearchRunInput.parse({
           kind: "mail_research",
           sources: admittedSources.map((source) => ({
@@ -1344,6 +1379,9 @@ export async function admitMailImport(
           : runEntityId.parse(crypto.randomUUID());
         if (!id) return [];
         const snapshot = await actorSnapshot(tx, actorId);
+        const runInput = senderRevision
+          ? { ...sourceSet, evidenceRevision: senderRevision }
+          : sourceSet;
         const row = await insertWithShortcode(tx, "run", {
           id,
           ledgerPartyId: party.id,
@@ -1365,37 +1403,32 @@ export async function admitMailImport(
           cause: memberSelected ? "member_request" : "source_discovered",
           coordinatorModel: coordinatorModelFor("mail_import"),
           skillRevision: MAIL_IMPORT_SKILL_REVISION,
-          input: senderRevision
-            ? { ...sourceSet, evidenceRevision: senderRevision }
-            : sourceSet,
+          input: runInput,
           clientKey,
           startedAt,
           dispatchEventId: crypto.randomUUID(),
           agentSessionId: importRunAgentIdentity(id, "mail_import"),
         });
-        if (transferFrom) {
-          // transferMailRunSources preserves the old frozen roster and outcomes;
-          // each successor names just this owner's selected, still-held sources.
-          await emitEmailRunAssignment(
+        for (const [transferFrom, transferred] of transferredSources) {
+          const assigned = await transferMailRunSources(
             tx,
-            await transferMailRunSources(
-              tx,
-              transferFrom,
-              id,
-              admittedSources.map((source) => source.id),
-              input.sourceRecheck
-                ? new Map(
-                    admittedSources.map((source) => [
-                      source.id,
-                      source.rawChecksum,
-                    ]),
-                  )
-                : undefined,
-            ),
+            transferFrom,
+            id,
+            transferred.map((source) => source.id),
+            input.sourceRecheck
+              ? new Map(
+                  transferred.map((source) => [source.id, source.rawChecksum]),
+                )
+              : undefined,
+            { exactAdmission: true },
           );
+          await emitEmailRunAssignment(tx, assigned);
           const receipt = mailSourceTransferReceipt.parse({
             toRunId: id,
-            sources: sourceSet.sources,
+            sources: transferred.map((source) => ({
+              orderMailId: source.id,
+              checksum: source.rawChecksum,
+            })),
           });
           await insertOperation(tx, {
             runId: transferFrom,
@@ -1405,9 +1438,10 @@ export async function admitMailImport(
             state: "completed",
             result: receipt,
           });
-        } else {
+        }
+        if (freshSources.length) {
           const selected = requestedRows(
-            admittedSources.map((source) => ({
+            freshSources.map((source) => ({
               party: source.ledgerPartyId,
               provider: source.provider,
               mailbox: source.mailboxId,
@@ -1448,7 +1482,7 @@ export async function admitMailImport(
               id: emailTable.id,
               orderMailId: emailTable.orderMailId,
             });
-          if (assigned.length !== admittedSources.length)
+          if (assigned.length !== freshSources.length)
             throw new Error("Mail source ownership assignment is incomplete.");
           await emitEmailRunAssignment(
             tx,
@@ -1467,9 +1501,16 @@ export async function admitMailImport(
         return [{ created: true, row }];
       };
       const admitted = [...existing];
-      if (fresh.length) admitted.push(...(await start(fresh)));
-      for (const [fromRunId, transferred] of transfers)
-        admitted.push(...(await start(transferred, fromRunId)));
+      if (wait?.group) {
+        if (fresh.length || transfers.size)
+          admitted.push(...(await start(fresh, transfers)));
+      } else {
+        if (fresh.length) admitted.push(...(await start(fresh)));
+        for (const [fromRunId, transferred] of transfers)
+          admitted.push(
+            ...(await start([], new Map([[fromRunId, transferred]]))),
+          );
+      }
       return admitted;
     });
   return input.senderRecheck ||
@@ -1601,7 +1642,7 @@ const newestUnresolvedOf = (
       WHERE newer.kind = 'target_outcome' AND newer.state = ${sqlEnumConstant(runStatus, runStatus.enum.completed)}
         AND left(newer.result #>> '{target,entityId}', 64) = left(${emailTable.id}::text, 64)
         AND newer.result #>> '{target,entityId}' = ${emailTable.id}::text
-        AND newer."completedAt" > o."completedAt")
+        AND (newer."completedAt", newer.id) > (o."completedAt", o.id))
   ORDER BY o."completedAt" DESC, o.id DESC LIMIT 1`;
 const newestWaitOutcome = newestUnresolvedOf(
   sql`jsonb_typeof(o.result #> '{mailOutcome,judgment,waitingOn}') = 'object'`,
@@ -1859,40 +1900,75 @@ export async function missingOrderWaits(
   );
 }
 
-/** Admission rechecks this original's current wait after taking the write gate. */
-async function currentExactOrderWait(
+/** Revalidate each original's exact wait under the admission write gate. */
+async function currentExactOrderWaits(
   tx: DrizzleTransaction,
   sources: readonly RetainedMail[],
-  wait: MailImportAdmission["waitRecheck"],
-  revision: string | undefined,
+  wait: NonNullable<MailImportAdmission["waitRecheck"]>,
+  revision: string,
+  verified?: ReadonlyMap<string, string | null>,
 ) {
-  if (!wait?.orderKey) return !wait?.preexistingOrder;
-  const [source, other] = sources;
-  if (!source || other || !revision) return false;
-  const [current] = await tx
-    .select({ id: emailTable.id })
+  const expected = requestedRows(
+    sources.map((source) => ({
+      email: source.emailId,
+      checksum: source.rawChecksum,
+      outcome: wait.group
+        ? (wait.group.outcomes.get(source.id) ?? null)
+        : wait.outcomeId,
+    })),
+    { email: "uuid", checksum: "text", outcome: "text" },
+    "expected_wait",
+  );
+  const current = await tx
+    .select({ id: emailTable.id, vendorCode: vendor.shortcode })
     .from(emailTable)
+    .innerJoin(expected.from, eq(emailTable.id, expected.col("email")))
     .innerJoin(sql`LATERAL (${newestWaitOutcome}) newest`, sql`true`)
     .innerJoin(run, sql`${run.id} = newest."runId"`)
     .innerJoin(sql`LATERAL (${waitedSourceSettledSql}) settled`, sql`true`)
+    .leftJoin(
+      vendor,
+      and(
+        sql`${vendor.id}::text = ${waitingOn("vendorId")}`,
+        notDeleted(vendor),
+      ),
+    )
     .where(
       and(
-        eq(emailTable.id, source.emailId),
-        eq(emailTable.checksum, source.rawChecksum),
+        eq(emailTable.checksum, expected.col("checksum")),
         heldUnsettledSql(),
         noLiveMailImportHolder,
         notDeleted(emailTable),
-        sql`newest.result #>> '{mailOutcome,id}' = ${wait.outcomeId}`,
+        sql`newest.result #>> '{mailOutcome,id}' = ${expected.col("outcome")}`,
         exactOrderWait,
         wait.preexistingOrder
           ? preexistingOrderWait
           : sql`settled.at > newest."completedAt"`,
         sql`${exactOrderKey} = ${wait.orderKey}`,
         sql`settled.evidence = ${wait.evidence}`,
+        wait.group
+          ? sql`settled.at = ${wait.group.settledAt}::timestamp`
+          : undefined,
         unattemptedSenderMapping(sql`${revision}`),
+        inArray(run.purpose, ["mail_import", "file_import"]),
+        inArray(run.status, ENDED_MAIL_IMPORT_STATUSES),
+        notDeleted(run),
+        untouchedAutomaticUnresolved(
+          false,
+          wait.preexistingOrder ? undefined : sql`settled.at`,
+        ),
       ),
     );
-  return Boolean(current);
+  const vendorsByEmail = new Map(
+    current.map(({ id, vendorCode }) => [id, vendorCode]),
+  );
+  return sources.filter((source) => {
+    if (!vendorsByEmail.has(source.emailId)) return false;
+    if (!verified) return true;
+    const sender = senderAddress(source.sender);
+    const vendorCode = vendorsByEmail.get(source.emailId);
+    return Boolean(sender && vendorCode && verified.get(sender) === vendorCode);
+  });
 }
 
 /**
@@ -2703,6 +2779,8 @@ export async function importPendingEmails(
           getDb(tx)
             .select({
               id: orderMail.id,
+              sender: emailTable.sender,
+              vendorCode: vendor.shortcode,
               rawChecksum: orderMail.rawChecksum,
               outcomeId: sql<string>`newest.result #>> '{mailOutcome,id}'`.as(
                 "outcomeId",
@@ -2728,6 +2806,13 @@ export async function importPendingEmails(
             .innerJoin(
               sql`LATERAL (${waitedSourceSettledSql}) settled`,
               sql`true`,
+            )
+            .leftJoin(
+              vendor,
+              and(
+                sql`${vendor.id}::text = ${waitingOn("vendorId")}`,
+                notDeleted(vendor),
+              ),
             )
             .where(
               and(
@@ -2760,38 +2845,76 @@ export async function importPendingEmails(
             )
             .orderBy(asc(emailTable.createdAt), asc(emailTable.id)),
         );
-        // Fresh evidence has priority. Probe the old-wait slots only when this
-        // bounded Email page contains a candidate. Admission checks again.
-        const oldWaiting = waiting.filter((row) => row.preexistingOrder);
-        const oldCapacity = oldWaiting.length
-          ? await transaction(
+        const verified = new Map(
+          identities.map((row) => [row.sender, row.vendorId]),
+        );
+        const groups = new Map<string, typeof waiting>();
+        // Preserve priority for newer evidence and the first occurrence of
+        // each group in the page's existing age order.
+        const ordered = [
+          ...waiting.filter((row) => !row.preexistingOrder),
+          ...waiting.filter((row) => row.preexistingOrder),
+        ];
+        for (const row of ordered) {
+          const sender = senderAddress(row.sender);
+          const key =
+            row.orderKey &&
+            row.vendorCode &&
+            sender &&
+            verified.get(sender) === row.vendorCode
+              ? JSON.stringify([
+                  row.orderKey,
+                  row.evidence,
+                  row.settledAt,
+                  row.preexistingOrder,
+                ])
+              : row.id;
+          const group = groups.get(key);
+          if (group) group.push(row);
+          else groups.set(key, [row]);
+        }
+        for (const group of groups.values()) {
+          const first = group[0]!;
+          if (
+            first.preexistingOrder &&
+            !(await transaction(
               async (tx) =>
                 (await freeOrderWaitRunIds(getDb(tx), new Date())).length,
-            )
-          : 0;
-        for (const row of [
-          ...waiting.filter((row) => !row.preexistingOrder),
-          ...oldWaiting.slice(0, oldCapacity),
-        ])
-          await admitBatch([row], () =>
-            admit({
+            ))
+          )
+            break;
+          await admitBatch(group, (items) => {
+            const row = items[0]!;
+            return admit({
               ledgerPartyId: target.ledgerPartyId,
               userId: actorId,
               mailboxId: target.mailboxId,
               automatic: true,
-              messageIds: [row.id],
-              expectedChecksums: [
-                { orderMailId: row.id, checksum: row.rawChecksum },
-              ],
+              messageIds: items.map(({ id }) => id),
+              expectedChecksums: items.map(({ id, rawChecksum }) => ({
+                orderMailId: id,
+                checksum: rawChecksum,
+              })),
               waitRecheck: {
                 outcomeId: row.outcomeId,
                 settledAt: new Date(row.settledAt.replace(" ", "T") + "Z"),
                 evidence: row.evidence,
                 ...(row.orderKey ? { orderKey: row.orderKey } : {}),
                 ...(row.preexistingOrder ? { preexistingOrder: true } : {}),
+                ...(group.length > 1
+                  ? {
+                      group: {
+                        settledAt: row.settledAt,
+                        outcomes: new Map(
+                          items.map((item) => [item.id, item.outcomeId]),
+                        ),
+                      },
+                    }
+                  : {}),
               },
-            }),
-          );
+            });
+          });
+        }
         // A member's purchaser answer reopens the identity hold it settles,
         // once per answer.
         const answered = await transaction((tx) =>
