@@ -1287,7 +1287,6 @@ async function hydrateCausePage(
 const emptyCauseRead = (): WorkCauseQueueOutput => ({
   causes: [],
   items: [],
-  reasons: [],
   nextCursor: null,
   coverage: {},
 });
@@ -1310,22 +1309,14 @@ export async function readWorkCausesWith(
         source.mixedRecordSource) &&
       admitCause(source, input, scope),
   );
-  const reasons = [
-    ...new Map(
-      composition.sources
-        .flatMap((source) => source.reasons)
-        .map(({ key, label }) => [key, { value: key, label }] as const),
-    ).values(),
-  ];
   if (input.cause) {
     const [matched] = matching;
-    if (!matched) return { ...emptyCauseRead(), reasons };
+    if (!matched) return emptyCauseRead();
     const source = await prepareCause(db, matched, scope);
-    if (!source) return { ...emptyCauseRead(), reasons };
+    if (!source) return emptyCauseRead();
     const page = await selectCausePage(db, source, filters, input, read);
     return {
       ...emptyCauseRead(),
-      reasons,
       items: await hydrateCausePage(
         db,
         source.source,
@@ -1337,7 +1328,6 @@ export async function readWorkCausesWith(
   }
   return {
     ...emptyCauseRead(),
-    reasons,
     ...(await readCauseSummary(
       db,
       composition,

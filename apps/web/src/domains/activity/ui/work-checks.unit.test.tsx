@@ -38,7 +38,6 @@ function renderCheck(group: Cause, items: WorkCauseQueueOutput["items"]) {
       ok: true,
       data: {
         coverage: {},
-        reasons: [],
         causes: detail ? [] : [group],
         items: detail ? items : [],
         nextCursor: null,
@@ -137,7 +136,6 @@ it("follows empty summary pages and preserves earlier coverage warnings", async 
       ok: true,
       data: {
         coverage: {},
-        reasons: [],
         items: [],
         causes: next ? [cause] : [],
         nextCursor: next ? null : "next-source",
@@ -166,7 +164,6 @@ it("restarts a summary when the source cursor expires", async () => {
       ok: true,
       data: {
         coverage: {},
-        reasons: [],
         items: [],
         causes: first === 1 ? [] : [cause],
         nextCursor: first === 1 ? "expired" : null,

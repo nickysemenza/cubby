@@ -131,11 +131,6 @@ const workQueueGapSchema = z.object({
   message: z.string().min(1),
 });
 
-const reasonOption = z.object({
-  value: z.string().min(1),
-  label: z.string().min(1),
-});
-
 const workQueueRowSchema = z
   .object({
     key: z.string().min(1),
@@ -413,7 +408,6 @@ export const workCauseQueueOutput = workCauseReadStatus.extend({
   ),
   items: z.array(workQueueRowSchema),
   nextCursor: z.string().nullable(),
-  reasons: z.array(reasonOption),
 });
 export type WorkCauseQueueInput = z.input<typeof workCauseQueueInput>;
 export type WorkCauseQueueOutput = z.infer<typeof workCauseQueueOutput>;
