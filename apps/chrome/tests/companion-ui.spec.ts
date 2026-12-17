@@ -271,3 +271,37 @@ test("account mismatch and offline cache are distinct, and neither offers a page
     await harness.cleanup();
   }
 });
+
+test("overlapping requests send one page seed and recheck a changed scope", async () => {
+  const harness = await launch("consented");
+  try {
+    const popup = await connect(harness);
+    await visit(harness, ORDER_URL);
+    await popup.evaluate(
+      async ({ url, shortcode }) => {
+        const tab = (await chrome.tabs.query({})).find(
+          (candidate) => candidate.url === url,
+        );
+        if (!tab?.id) throw new Error("Missing order tab");
+        const start = (mode: string) =>
+          chrome.runtime.sendMessage({
+            type: "investigate",
+            targetKind: "purchase",
+            shortcode,
+            url,
+            tabId: tab.id,
+            targetLabel: "Synthetic lamp",
+            reconciliation: { mode },
+          });
+        await Promise.all([start("fill_gaps"), start("fill_gaps")]);
+        await start("refresh_all");
+      },
+      { url: ORDER_URL, shortcode: purchase.shortcode },
+    );
+    expect(
+      harness.mock.investigations.map((row) => Boolean(row.initialObservation)),
+    ).toEqual([true, false, true]);
+  } finally {
+    await harness.cleanup();
+  }
+});

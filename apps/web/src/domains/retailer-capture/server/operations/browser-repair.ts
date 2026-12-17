@@ -857,11 +857,9 @@ export async function startPurchaseRepairRun(
     const persistedRunInput: PurchaseRepairRunInput = options?.targetGrantId
       ? { ...runInput, targetGrantId: options.targetGrantId }
       : runInput;
-    if (
-      persistedRunInput.kind === "purchase_repair" &&
-      !options?.initialObservation
-    ) {
-      // A fresh tab observation needs its own seed receipt.
+    if (persistedRunInput.kind === "purchase_repair") {
+      // A repeat click joins the same grant and selection. Only the creator
+      // seeds the Run. New evidence belongs to an explicit browser_reread.
       const active = await joinActiveManualRun(tx, member, {
         ...persistedRunInput,
         kind: persistedRunInput.kind,

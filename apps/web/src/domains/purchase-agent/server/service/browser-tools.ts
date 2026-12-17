@@ -93,6 +93,7 @@ export const MemberApprovalSignal = defineSignal({
 // ---- Durable Conversation Document ---------------------------------------
 
 type StoredPageRecord = {
+  commandId?: string;
   pageRef: string;
   url: string;
   origin: string;
@@ -273,9 +274,14 @@ async function recordObservationPage(
   api: ToolExecutionApi,
   context: Context,
   observation: BrowserCommandObservation,
+  commandId: string,
 ): Promise<string> {
   return api.commit(async (tx) => {
     const doc = await tx.doc(BrowserInvestigationDoc, api.conversationId);
+    const existing = doc.pageOrder.find(
+      (ref) => doc.pages[ref]?.commandId === commandId,
+    );
+    if (existing) return existing;
     const pageRef = `p${doc.pageOrder.length + 1}`;
     const links: Record<string, BrowserCommandLink> = {};
     for (const link of observation.links) {
@@ -286,6 +292,7 @@ async function recordObservationPage(
       images[img.ref] = img;
     }
     doc.pages[pageRef] = {
+      commandId,
       pageRef,
       url: observation.finalUrl,
       origin: observation.origin,
@@ -445,6 +452,7 @@ async function executeParkedBrowserCommand(args: {
         api,
         context,
         result.observation,
+        checkpoint.commandId,
       );
       await api.details(
         {
@@ -480,6 +488,31 @@ async function executeParkedBrowserCommand(args: {
   );
   const commandId = memo.commandId;
 
+  // A cache hit uses the source command's ID. Persist that receipt before
+  // recording its page so a replay after expiry cannot queue a second visit.
+  const receipt = await api.memo<string>("browser-page-receipt", context);
+  if (receipt) {
+    const saved = await args
+      .services()
+      .readBrowserCommand({ commandId: receipt });
+    if (saved.status !== "completed" || !saved.observation) {
+      return jsonResult(
+        {
+          ok: false,
+          refused: "The saved browser observation is no longer available.",
+        },
+        { isError: true },
+      );
+    }
+    const ref = await recordObservationPage(
+      api,
+      context,
+      saved.observation,
+      receipt,
+    );
+    return jsonResult(summarizeObservationForModel(ref, saved.observation));
+  }
+
   const enqueued = await args.services().enqueueBrowserCommand({
     commandId,
     generation,
@@ -496,10 +529,12 @@ async function executeParkedBrowserCommand(args: {
     );
   }
   if (enqueued.status === "already_completed") {
+    await api.memo("browser-page-receipt", enqueued.commandId, context);
     const pageRef = await recordObservationPage(
       api,
       context,
       enqueued.observation,
+      enqueued.commandId,
     );
     return jsonResult(
       summarizeObservationForModel(pageRef, enqueued.observation),

@@ -504,6 +504,7 @@ export type ActiveRun = {
   targetLabel: string;
   targetKind?: "purchase" | "vendor_account" | "product";
   targetShortcode?: string;
+  seedScope?: string;
   /** Optional HTTPS thumbnail from the page the Run started on. */
   imageUrl?: string | null;
   startedAt: number;
