@@ -716,11 +716,12 @@ async function associateParcelItem(
     .leftJoin(product, eq(product.id, shipmentItem.productId))
     .where(eq(shipmentItem.shipmentId, row.id))
     .limit(2);
+  const quantity = item.quantity ?? 1;
   const exact =
     !second &&
     first?.expenseCode === item.expenseId &&
     first.productCode === item.productId &&
-    first.quantity === 1;
+    first.quantity === quantity;
   const removing = item.action === "remove";
   if (removing) {
     if (!first && row.purchaseId === purchaseId) return false;
@@ -755,7 +756,7 @@ async function associateParcelItem(
         and(
           eq(expense.id, expenseId),
           eq(product.id, productId),
-          eq(expense.productQuantity, 1),
+          eq(expense.productQuantity, quantity),
           notDeleted(expense),
           notDeleted(product),
         ),
@@ -764,7 +765,7 @@ async function associateParcelItem(
       .limit(1);
     if (!line?.purchaseId || (purchaseId && line.purchaseId !== purchaseId))
       return constraintViolation(
-        "The parcel line must be a live quantity-one Expense for the selected Purchase and Product. Read the current line again.",
+        "The parcel line must be a live Expense with the exact unit count for the selected Purchase and Product. Read the current line again.",
       );
 
     const [otherParcel] = await q
@@ -797,12 +798,12 @@ async function associateParcelItem(
     shipmentId: parseShortcodeFor("shipment", row.shortcode),
     items: removing
       ? []
-      : [{ expenseId: item.expenseId, productId: item.productId, quantity: 1 }],
+      : [{ expenseId: item.expenseId, productId: item.productId, quantity }],
   });
   const membership = {
     expenseId: item.expenseId,
     productId: item.productId,
-    quantity: 1,
+    quantity,
   };
   await logAuditEntries(db, actor, [
     {

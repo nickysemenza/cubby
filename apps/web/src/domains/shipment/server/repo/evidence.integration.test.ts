@@ -2636,169 +2636,201 @@ describe("Shipment retained evidence", () => {
     expect(await sibling(saved!.purchaseId)).toBe(0);
   });
 
-  it("assigns and removes a single evidenced Purchase line on one parcel", async () => {
-    const seller = await createRepoIdentity(ctx, "vendor", {
-      name: "Synthetic parcel line seller",
-    });
-    const order = await createRepoIdentity(ctx, "purchase", {
-      vendorId: seller.output.id,
-    });
-    const item = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({ name: "Synthetic parcel line product" }),
-      ctx.actor,
-    );
-    const line = await createRepoIdentity(ctx, "expense", {
-      name: "Synthetic parcel line",
-      purchaseId: order.output.id,
-      productId: item.id,
-      productQuantity: 1,
-      cost: 12,
-      trade: "other",
-      lineBasis: "item_line",
-    });
-    const parcel = await recordShipmentEvidence(
-      ctx.db,
-      capture("line-parcel", [packet("EXAMPLE-610")]),
-      ctx.actor,
-    );
-    const sibling = await recordShipmentEvidence(
-      ctx.db,
-      capture("sibling-parcel", [packet("EXAMPLE-611")]),
-      ctx.actor,
-    );
-    const input = {
-      shipmentId: parcel.shipmentIds[0]!,
-      purchaseId: order.output.id,
-      parcelItem: { expenseId: line.output.id, productId: item.id },
-    };
-    const db = getDb(ctx.db);
-    const findParcel = async (code = input.shipmentId) => {
-      const [row] = await db
+  it.each([1, 3])(
+    "assigns and removes a single evidenced Purchase line with quantity %i on one parcel",
+    async (quantity) => {
+      const seller = await createRepoIdentity(ctx, "vendor", {
+        name: "Synthetic parcel line seller",
+      });
+      const order = await createRepoIdentity(ctx, "purchase", {
+        vendorId: seller.output.id,
+      });
+      const item = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name: "Synthetic parcel line product" }),
+        ctx.actor,
+      );
+      const line = await createRepoIdentity(ctx, "expense", {
+        name: "Synthetic parcel line",
+        purchaseId: order.output.id,
+        productId: item.id,
+        productQuantity: quantity,
+        cost: 12,
+        trade: "other",
+        lineBasis: "item_line",
+      });
+      const parcel = await recordShipmentEvidence(
+        ctx.db,
+        capture("line-parcel", [packet("EXAMPLE-610")]),
+        ctx.actor,
+      );
+      const sibling = await recordShipmentEvidence(
+        ctx.db,
+        capture("sibling-parcel", [packet("EXAMPLE-611")]),
+        ctx.actor,
+      );
+      const input = {
+        shipmentId: parcel.shipmentIds[0]!,
+        purchaseId: order.output.id,
+        parcelItem: {
+          expenseId: line.output.id,
+          productId: item.id,
+          ...(quantity === 1 ? {} : { quantity }),
+        },
+      };
+      const db = getDb(ctx.db);
+      const findParcel = async (code = input.shipmentId) => {
+        const [row] = await db
+          .select()
+          .from(shipment)
+          .where(eq(shipment.shortcode, code));
+        return row!;
+      };
+      const [savedLine] = await db
         .select()
-        .from(shipment)
-        .where(eq(shipment.shortcode, code));
-      return row!;
-    };
-    const [savedLine] = await db
-      .select()
-      .from(expense)
-      .where(eq(expense.shortcode, line.output.id));
-    const removeAndDetach = {
-      ...input,
-      purchaseId: null,
-      parcelItem: { ...input.parcelItem, action: "remove" },
-    };
-    await expect(
-      associateShipment(ctx.db, input, {
-        ...ctx.actor,
-        runId: parseEntityId("run", crypto.randomUUID()),
-      }),
-    ).rejects.toThrow(/interactive member decision/);
+        .from(expense)
+        .where(eq(expense.shortcode, line.output.id));
+      const removeAndDetach = {
+        ...input,
+        purchaseId: null,
+        parcelItem: { ...input.parcelItem, action: "remove" },
+      };
+      await expect(
+        associateShipment(ctx.db, input, {
+          ...ctx.actor,
+          runId: parseEntityId("run", crypto.randomUUID()),
+        }),
+      ).rejects.toThrow(/interactive member decision/);
 
-    await associateShipment(ctx.db, input, ctx.actor);
-    const attached = await findParcel();
-    expect(attached).toMatchObject({
-      purchaseId: savedLine!.purchaseId,
-      purchaseAssociationReviewed: true,
-    });
-    const readItems = () =>
-      db
-        .select()
-        .from(shipmentItem)
-        .where(eq(shipmentItem.shipmentId, attached.id));
-    const readParcel = async () =>
-      (
-        await shipmentScaffold.get(
+      await expect(
+        associateShipment(
           ctx.db,
-          [input.shipmentId],
-          ["id", "purchaseId", "products", "displayName"],
-        )
-      ).data[0];
-    expect(await readParcel()).toMatchObject({ products: [{ id: item.id }] });
-    const initialItems = await readItems();
-    expect(initialItems).toMatchObject([
-      { expenseId: savedLine!.id, productId: item.entityId, quantity: 1 },
-    ]);
-    await associateShipment(ctx.db, input, ctx.actor);
-    expect(await readItems()).toEqual(initialItems);
-    await expect(
-      associateShipment(
-        ctx.db,
-        { ...input, shipmentId: sibling.shipmentIds[0] },
-        ctx.actor,
-      ),
-    ).rejects.toThrow(/Another Shipment already lists/);
-    expect((await findParcel(sibling.shipmentIds[0]!)).purchaseId).toBeNull();
+          {
+            ...input,
+            parcelItem: { ...input.parcelItem, quantity: quantity + 1 },
+          },
+          ctx.actor,
+        ),
+      ).rejects.toThrow(/Expense/);
+      await associateShipment(ctx.db, input, ctx.actor);
+      const attached = await findParcel();
+      expect(attached).toMatchObject({
+        purchaseId: savedLine!.purchaseId,
+        purchaseAssociationReviewed: true,
+      });
+      const readItems = () =>
+        db
+          .select()
+          .from(shipmentItem)
+          .where(eq(shipmentItem.shipmentId, attached.id));
+      const readParcel = async () =>
+        (
+          await shipmentScaffold.get(
+            ctx.db,
+            [input.shipmentId],
+            ["id", "purchaseId", "products", "displayName"],
+          )
+        ).data[0];
+      expect(await readParcel()).toMatchObject({ products: [{ id: item.id }] });
+      const initialItems = await readItems();
+      expect(initialItems).toMatchObject([
+        { expenseId: savedLine!.id, productId: item.entityId, quantity },
+      ]);
+      await associateShipment(ctx.db, input, ctx.actor);
+      await expect(
+        associateShipment(
+          ctx.db,
+          {
+            ...removeAndDetach,
+            parcelItem: {
+              ...removeAndDetach.parcelItem,
+              quantity: quantity + 1,
+            },
+          },
+          ctx.actor,
+        ),
+      ).rejects.toThrow(/changed/);
+      expect(await readItems()).toEqual(initialItems);
+      await expect(
+        associateShipment(
+          ctx.db,
+          { ...input, shipmentId: sibling.shipmentIds[0] },
+          ctx.actor,
+        ),
+      ).rejects.toThrow(/Another Shipment already lists/);
+      expect((await findParcel(sibling.shipmentIds[0]!)).purchaseId).toBeNull();
 
-    await expect(
-      associateShipment(
+      await expect(
+        associateShipment(
+          ctx.db,
+          { shipmentId: input.shipmentId, purchaseId: null },
+          ctx.actor,
+        ),
+      ).rejects.toThrow(/expense-bound parcel items/);
+      await associateShipment(
         ctx.db,
-        { shipmentId: input.shipmentId, purchaseId: null },
+        { ...removeAndDetach, purchaseId: input.purchaseId },
         ctx.actor,
-      ),
-    ).rejects.toThrow(/expense-bound parcel items/);
-    await associateShipment(
-      ctx.db,
-      { ...removeAndDetach, purchaseId: input.purchaseId },
-      ctx.actor,
-    );
-    expect(
-      await attachShopParcelItems(ctx.db, {
-        shipmentCode: input.shipmentId,
-        purchaseId: savedLine!.purchaseId,
-        items: [
-          { title: "Synthetic parcel line", variantId: null, quantity: 1 },
-        ],
-      }),
-    ).toBe(0);
-    expect(await readItems()).toEqual([]);
-    const removed = await readParcel();
-    expect(removed).toMatchObject({
-      purchaseId: input.purchaseId,
-      products: [],
-    });
-    expect(removed?.displayName).not.toContain("Synthetic parcel line product");
-    await associateShipment(ctx.db, input, ctx.actor);
-    expect(await readParcel()).toMatchObject({ products: [{ id: item.id }] });
-    const reattachedItems = await readItems();
-    await db
-      .update(expense)
-      .set({ productQuantity: 2 })
-      .where(eq(expense.id, savedLine!.id));
-    await expect(associateShipment(ctx.db, input, ctx.actor)).rejects.toThrow(
-      /quantity-one Expense/,
-    );
-    expect(await readItems()).toEqual(reattachedItems);
-    // Inverting the stored association leaves later line edits alone.
-    await associateShipment(ctx.db, removeAndDetach, ctx.actor);
-    await associateShipment(ctx.db, removeAndDetach, ctx.actor);
-    expect(await readItems()).toEqual([]);
-    expect(await findParcel()).toMatchObject({
-      purchaseId: null,
-      purchaseAssociationReviewed: true,
-    });
-    await expect(associateShipment(ctx.db, input, ctx.actor)).rejects.toThrow(
-      /reviewed or differently associated/,
-    );
-    expect(
-      await attachShopParcelItems(ctx.db, {
-        shipmentCode: input.shipmentId,
-        purchaseId: savedLine!.purchaseId,
-        items: [
-          { title: "Synthetic parcel line", variantId: null, quantity: 1 },
-        ],
-      }),
-    ).toBe(0);
-    expect(await readItems()).toEqual([]);
-    const audits = await db
-      .select({ changes: auditLog.changes })
-      .from(auditLog)
-      .where(eq(auditLog.entityId, attached.id));
-    expect(
-      audits.filter(({ changes }) => changes && "parcelItem" in changes),
-    ).toHaveLength(4);
-  });
+      );
+      expect(
+        await attachShopParcelItems(ctx.db, {
+          shipmentCode: input.shipmentId,
+          purchaseId: savedLine!.purchaseId,
+          items: [
+            { title: "Synthetic parcel line", variantId: null, quantity: 1 },
+          ],
+        }),
+      ).toBe(0);
+      expect(await readItems()).toEqual([]);
+      const removed = await readParcel();
+      expect(removed).toMatchObject({
+        purchaseId: input.purchaseId,
+        products: [],
+      });
+      expect(removed?.displayName).not.toContain(
+        "Synthetic parcel line product",
+      );
+      await associateShipment(ctx.db, input, ctx.actor);
+      expect(await readParcel()).toMatchObject({ products: [{ id: item.id }] });
+      const reattachedItems = await readItems();
+      await db
+        .update(expense)
+        .set({ productQuantity: 2 })
+        .where(eq(expense.id, savedLine!.id));
+      await expect(associateShipment(ctx.db, input, ctx.actor)).rejects.toThrow(
+        /Expense with the exact unit count/,
+      );
+      expect(await readItems()).toEqual(reattachedItems);
+      // Inverting the stored association leaves later line edits alone.
+      await associateShipment(ctx.db, removeAndDetach, ctx.actor);
+      await associateShipment(ctx.db, removeAndDetach, ctx.actor);
+      expect(await readItems()).toEqual([]);
+      expect(await findParcel()).toMatchObject({
+        purchaseId: null,
+        purchaseAssociationReviewed: true,
+      });
+      await expect(associateShipment(ctx.db, input, ctx.actor)).rejects.toThrow(
+        /reviewed or differently associated/,
+      );
+      expect(
+        await attachShopParcelItems(ctx.db, {
+          shipmentCode: input.shipmentId,
+          purchaseId: savedLine!.purchaseId,
+          items: [
+            { title: "Synthetic parcel line", variantId: null, quantity: 1 },
+          ],
+        }),
+      ).toBe(0);
+      expect(await readItems()).toEqual([]);
+      const audits = await db
+        .select({ changes: auditLog.changes })
+        .from(auditLog)
+        .where(eq(auditLog.entityId, attached.id));
+      expect(
+        audits.filter(({ changes }) => changes && "parcelItem" in changes),
+      ).toHaveLength(4);
+    },
+  );
 
   it("enriches a legacy estimate under the same occurrence and replays without duplication", async () => {
     const base = packet();

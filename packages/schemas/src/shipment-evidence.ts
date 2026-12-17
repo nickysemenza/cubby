@@ -400,6 +400,15 @@ export const associateShipmentInput = z.strictObject({
     .strictObject({
       expenseId: shortcodeSchema("expense"),
       productId: shortcodeSchema("product"),
+      quantity: z
+        .number()
+        .int()
+        .positive()
+        .max(2147483647)
+        .optional()
+        .describe(
+          "Exact whole-line unit count, including on removal. Defaults to one.",
+        ),
       action: z.enum(["attach", "remove"]).optional(),
     })
     .optional(),

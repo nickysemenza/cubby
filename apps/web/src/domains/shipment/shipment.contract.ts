@@ -44,7 +44,7 @@ export const shipmentContract = defineContract(
     }),
     associate: mutation({
       description:
-        "Explicitly attach, detach or correct a Shipment's Purchase association. Interactive members can supply parcelItem with the exact expenseId and productId to scope an empty parcel to one quantity-one Purchase line. Use action remove on that exact item, keeping purchaseId to retain the association or passing null to detach it. No financial or inventory effects.",
+        "Explicitly attach, detach or correct a Shipment's Purchase association. Interactive members can supply parcelItem with expenseId, productId and quantity (default one) for a single complete Purchase line on an empty parcel. Require parcel-specific proof of the full quantity. Use action remove with the same identifiers and quantity, keeping purchaseId to retain the association or passing null to detach it. No financial or inventory effects.",
       input: associateShipmentInput,
       output: shipmentReferenceOut,
       invalidates: ["shipment", "purchase", "image"],
