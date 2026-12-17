@@ -1,7 +1,7 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import type { ExpenseId } from "@cubby/schemas/identifiers";
 import type { LedgerAttributionInput } from "@cubby/schemas/ledger-party";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 
 import { rejectPurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
@@ -9,6 +9,7 @@ import { lockLedgerPartiesForReference } from "~/domains/ledger-party/server/rep
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { expenseAttribution, ledgerParty } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 
@@ -40,43 +41,70 @@ export async function readExpenseAttributionParties(
   return rows;
 }
 
+type AttributionReplacement = {
+  expenseId: ExpenseId;
+  role: "beneficiary" | "funder";
+  values: readonly LedgerAttributionInput[];
+};
+
 export async function replaceExpenseAttributionRole(
   tx: DrizzleTransaction,
   expenseId: ExpenseId,
-  role: "beneficiary" | "funder",
+  role: AttributionReplacement["role"],
   values: readonly LedgerAttributionInput[],
   actor: ActorContext = systemActor(),
 ) {
-  const referenced = values.filter(
-    (
-      value,
-    ): value is LedgerAttributionInput & { partyId: NonNullable<string> } =>
-      value.partyId !== null,
+  await replaceExpenseAttributionRoles(
+    tx,
+    [{ expenseId, role, values }],
+    actor,
   );
+}
+
+export async function replaceExpenseAttributionRoles(
+  tx: DrizzleTransaction,
+  replacements: readonly AttributionReplacement[],
+  actor: ActorContext,
+) {
+  if (!replacements.length) return;
   const parties = await lockLedgerPartiesForReference(
     tx,
-    referenced.map((value) => value.partyId),
+    replacements.flatMap(({ values }) =>
+      values.flatMap(({ partyId }) => (partyId === null ? [] : [partyId])),
+    ),
   );
   let partyIndex = 0;
-  const resolved = values.map((value) => ({
-    ledgerPartyId: value.partyId ? parties[partyIndex++]!.id : null,
-    weight: value.weight,
-  }));
+  const rows = replacements.flatMap(({ expenseId, role, values }) =>
+    values.map(({ partyId, weight }) => ({
+      expenseId,
+      role,
+      ledgerPartyId: partyId ? parties[partyIndex++]!.id : null,
+      weight,
+    })),
+  );
   await rejectPurchaseEventWhere(
     tx,
     "ExpenseAttribution",
     and(
-      eq(expenseAttribution.expenseId, expenseId),
-      eq(expenseAttribution.role, role),
+      or(
+        ...(["beneficiary", "funder"] as const).flatMap((role) => {
+          const ids = replacements
+            .filter((set) => set.role === role)
+            .map((set) => set.expenseId);
+          return ids.length
+            ? [
+                and(
+                  eq(expenseAttribution.role, role),
+                  sql`${expenseAttribution.expenseId} = ANY(${uuidArrayParam(ids)})`,
+                ),
+              ]
+            : [];
+        }),
+      ),
       notDeleted(expenseAttribution),
     ),
     actor,
   );
-  if (resolved.length)
-    await insertPurchaseEventRows(
-      tx,
-      "ExpenseAttribution",
-      resolved.map((row) => ({ expenseId, role, ...row })),
-      actor,
-    );
+  if (rows.length)
+    await insertPurchaseEventRows(tx, "ExpenseAttribution", rows, actor);
 }

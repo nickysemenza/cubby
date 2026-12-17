@@ -27,7 +27,10 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 
-import { replaceExpenseAttributionRole } from "~/domains/expense/server/repo/expense-attribution";
+import {
+  replaceExpenseAttributionRole,
+  replaceExpenseAttributionRoles,
+} from "~/domains/expense/server/repo/expense-attribution";
 import {
   refreshExpenseShares,
   refreshExpenseSharesForPurchases,
@@ -37,6 +40,7 @@ import {
   requireLineRoleClassifier,
   type ExpenseLineRoleClassifier,
 } from "~/domains/expense/server/repo/line-role-classifier";
+import { rethrowMoneyRefusal } from "~/domains/financial-transaction/server/repo/money-patches";
 import {
   createPurchaseEventRecord,
   createPurchaseEventRecords,
@@ -48,7 +52,12 @@ import { refreshExpenseContributions } from "~/domains/household-contribution/se
 import {
   assertExplicitSourceClaimsForAmountChange,
   replaceLedgerSourceClaims,
+  replaceLedgerSourceClaimSets,
 } from "~/domains/ledger-party/server/repo/ledger-source-claim";
+import {
+  kitAncestorCteSql,
+  kitSeedForProductIds,
+} from "~/domains/product/server/repo/kit-projection";
 import {
   pricingProductIds,
   syncChangedEffectivePrices,
@@ -75,18 +84,24 @@ import {
 } from "~/server/db/helpers/core";
 import { touchUpdatedAt } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { outer } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
-import { expense, product, purchase } from "~/server/db/schema";
+import {
+  expense,
+  ledgerSourceClaim,
+  product,
+  purchase,
+} from "~/server/db/schema";
 import {
   createEntityCrud,
   defineMutationWriter,
   type MutationReceipt,
 } from "~/server/entity-kernel/repo/repository";
-import { createAppError } from "~/server/errors/app-error";
+import { createAppError, isExpectedAppError } from "~/server/errors/app-error";
 import {
   computeChanges,
   logAuditEntries,
@@ -351,35 +366,22 @@ const assertExpenseProductLink = (input: {
   assertQuantitySignMatchesCost(input.cost, input.productQuantity);
 };
 
-/**
- * Single-row update. Wraps the factory's `update` so a `{vendor, orderId}` write
- * lands on `purchaseId` — the factory only knows how to set columns, and those
- * two aren't columns any more.
- *
- * An explicit `purchaseId` in the input short-circuits the name resolution
- * entirely (see the field's doc): an id is never a guess, so there's nothing to
- * resolve.
- *
- * ONE transaction covers all three phases — the `assertPurchaseLive` guard, the
- * charge resolution, and the factory's audited column write. That is a
- * correctness requirement, not a round-trip saving, and it's the same invariant
- * `createExpense` states below: `resolveCharge` can mint a vendor, mint a
- * charge, rename a charge in place, or fold one away, and the column write can
- * still fail afterwards (`updateLiveAndReturn` throws when the row was
- * concurrently soft-deleted). With separate boundaries those side-effects
- * committed and the failed write left behind an orphan vendor, an orphan charge,
- * or a charge folded away for no reason. Sharing the boundary also closes the
- * guard's TOCTOU window: a purchase soft-deleted between `assertPurchaseLive`
- * and the UPDATE can no longer be adopted.
- */
-const readNestedExpenseAudit = async (
-  db: Database | DrizzleTransaction,
-  id: ExpenseId,
+const readNestedExpenseAudits = async (
+  tx: DrizzleTransaction,
+  ids: readonly ExpenseId[],
 ) => {
-  const row = await getRelationalDb(db).query.expense.findFirst({
+  if (!ids.length)
+    return new Map<ExpenseId, ReturnType<typeof expenseAuditChildren>>();
+  const rows = await getRelationalDb(tx).query.expense.findMany({
     where: {
       RAW: (table: PgTable) =>
-        relationalSql(table, and(eq(expense.id, id), notDeleted(expense))),
+        relationalSql(
+          table,
+          and(
+            sql`${expense.id} = ANY(${uuidArrayParam(ids)})`,
+            notDeleted(expense),
+          ),
+        ),
     },
     columns: { id: true },
     with: {
@@ -391,10 +393,137 @@ const readNestedExpenseAudit = async (
       sourceClaims: true,
     },
   });
+  return new Map(rows.map((row) => [row.id, expenseAuditChildren(row)]));
+};
+
+const readNestedExpenseAudit = async (
+  tx: DrizzleTransaction,
+  id: ExpenseId,
+) => {
+  const row = (await readNestedExpenseAudits(tx, [id])).get(id);
   if (!row)
     throw createAppError("EXPENSE_NOT_FOUND", "Expense no longer exists");
-  return expenseAuditChildren(row);
+  return row;
 };
+
+const readExpenseUpdateRows = async (
+  tx: DrizzleTransaction,
+  ids: readonly ExpenseId[],
+) =>
+  getRelationalDb(tx).query.expense.findMany({
+    where: {
+      RAW: (table: PgTable) =>
+        relationalSql(
+          table,
+          and(
+            sql`${expense.id} = ANY(${uuidArrayParam(ids)})`,
+            notDeleted(expense),
+          ),
+        ),
+    },
+    extras: expenseInheritanceReadExtras(),
+    columns: {
+      id: true,
+      shortcode: true,
+      cost: true,
+      date: true,
+      productId: true,
+      productQuantity: true,
+      purchaseId: true,
+      lineKind: true,
+      lineBasis: true,
+      projectId: true,
+      spendingCategoryId: true,
+      trade: true,
+      sourceCostMinor: true,
+    },
+  });
+
+type ExpenseBefore = Omit<
+  Awaited<ReturnType<typeof readExpenseUpdateRows>>[number],
+  "cost"
+> & {
+  cost: number | null;
+};
+
+const expensePriceCanChange = (data: ExpenseUpdateData) =>
+  [
+    data.cost,
+    data.future,
+    data.productId,
+    data.productQuantity,
+    data.lineKind,
+    data.lineBasis,
+  ].some((value) => value !== undefined);
+
+const expenseQualityCanChange = (data: ExpenseUpdateData) =>
+  [
+    data.cost,
+    data.future,
+    data.productId,
+    data.purchaseId,
+    data.lineKind,
+    data.lineBasis,
+  ].some((value) => value !== undefined);
+
+const expenseNeedsChargeResolution = (data: ExpenseUpdateData) =>
+  data.purchaseId === undefined &&
+  (data.vendor !== undefined || data.orderId !== undefined);
+
+const normalizeExpenseUpdate = (
+  previous: ExpenseBefore,
+  nextCost: number | null,
+  update: ResolvedExpenseUpdate,
+) => {
+  for (const field of classificationFieldsToClear("expense", previous, update))
+    Object.assign(update, { [field]: null });
+  if (update.productId === null && update.productQuantity === undefined)
+    update.productQuantity = null;
+  const resultingProductId =
+    update.productId === undefined ? previous.productId : update.productId;
+  assertExpenseProductLink({
+    productId: resultingProductId,
+    lineKind: update.lineKind ?? previous.lineKind,
+    lineBasis: update.lineBasis ?? previous.lineBasis,
+    productQuantity:
+      update.productQuantity === undefined
+        ? previous.productQuantity
+        : update.productQuantity,
+    cost: nextCost,
+  });
+  return resultingProductId;
+};
+
+const expenseUpdateInheritance = (
+  previous: ExpenseBefore,
+  update: ResolvedExpenseUpdate,
+  resultingPurchaseId: PurchaseId | null,
+) => {
+  const lineKind = update.lineKind ?? previous.lineKind;
+  // Preserve effective attribution on detachment unless explicitly replaced.
+  if (
+    previous.purchaseId &&
+    resultingPurchaseId === null &&
+    lineKind === "principal"
+  ) {
+    if (update.projectId === undefined)
+      update.projectId = previous.effectiveProjectId;
+    if (update.trade === undefined) update.trade = previous.effectiveTrade;
+  }
+  return {
+    lineKind,
+    projectId:
+      update.projectId === undefined ? previous.projectId : update.projectId,
+    productId:
+      update.productId === undefined ? previous.productId : update.productId,
+    purchaseId: resultingPurchaseId,
+    trade: update.trade === undefined ? previous.trade : update.trade,
+  };
+};
+
+const nestedExpenseAuditFields: (keyof ReturnType<
+  typeof expenseAuditChildren
+>)[] = ["beneficiaries", "funders", "sourceClaims"];
 
 export const updateExpense = defineMutationWriter({
   entity: "expense",
@@ -430,26 +559,9 @@ export const updateExpense = defineMutationWriter({
       ...restColumns
     } = data;
 
-    const needsResolve =
-      data.purchaseId === undefined &&
-      (data.vendor !== undefined || data.orderId !== undefined);
-
-    const priceCanChange = [
-      data.cost,
-      data.future,
-      data.productId,
-      data.productQuantity,
-      data.lineKind,
-      data.lineBasis,
-    ].some((value) => value !== undefined);
-    const qualityCanChange = [
-      data.cost,
-      data.future,
-      data.productId,
-      data.purchaseId,
-      data.lineKind,
-      data.lineBasis,
-    ].some((value) => value !== undefined);
+    const needsResolve = expenseNeedsChargeResolution(data);
+    const priceCanChange = expensePriceCanChange(data);
+    const qualityCanChange = expenseQualityCanChange(data);
 
     const loadUpdateState = async (tx: DrizzleTransaction) => {
       const id = await resolveOrThrow(tx, "expense", shortcode);
@@ -472,33 +584,18 @@ export const updateExpense = defineMutationWriter({
       const nestedBefore = nestedChanged
         ? await readNestedExpenseAudit(tx, id)
         : undefined;
-      const storedQuality = await getRelationalDb(tx).query.expense.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(table, and(eq(expense.id, id), notDeleted(expense))),
-        },
-        extras: expenseInheritanceReadExtras(),
-        columns: {
-          cost: true,
-          date: true,
-          productId: true,
-          productQuantity: true,
-          purchaseId: true,
-          lineKind: true,
-          lineBasis: true,
-          projectId: true,
-          spendingCategoryId: true,
-          trade: true,
-          sourceCostMinor: true,
-        },
-      });
-      const qualityBefore = storedQuality && {
+      const [storedQuality] = await readExpenseUpdateRows(tx, [id]);
+      if (!storedQuality)
+        throw createAppError(
+          "EXPENSE_NOT_FOUND",
+          `Expense not found: ${shortcode}`,
+        );
+      const qualityBefore = {
         ...storedQuality,
         cost: nullableMinorToMoney(storedQuality.cost),
       };
-      const nextCost =
-        data.cost === undefined ? (qualityBefore?.cost ?? null) : data.cost;
-      if (qualityBefore?.cost === null && nextCost !== null) {
+      const nextCost = data.cost === undefined ? qualityBefore.cost : data.cost;
+      if (qualityBefore.cost === null && nextCost !== null) {
         const [original] = await tx
           .select({ id: expense.id })
           .from(expense)
@@ -514,12 +611,12 @@ export const updateExpense = defineMutationWriter({
       }
       assertExpenseDate(
         nextCost,
-        data.date === undefined ? (qualityBefore?.date ?? null) : data.date,
+        data.date === undefined ? (qualityBefore.date ?? null) : data.date,
       );
       await assertExplicitSourceClaimsForAmountChange(
         tx,
         { expenseId: id },
-        qualityBefore?.cost ?? null,
+        qualityBefore.cost ?? null,
         nextCost,
         sourceClaims,
       );
@@ -527,82 +624,6 @@ export const updateExpense = defineMutationWriter({
     };
 
     type UpdateState = Awaited<ReturnType<typeof loadUpdateState>>;
-
-    const clearReclassifiedFields = (
-      previous: UpdateState["qualityBefore"],
-      update: ResolvedExpenseUpdate,
-    ) => {
-      for (const field of classificationFieldsToClear(
-        "expense",
-        previous ?? {},
-        update,
-      )) {
-        Object.assign(update, { [field]: null });
-      }
-    };
-
-    const normalizeAndAssertUpdateProductLink = (
-      state: UpdateState,
-      update: ResolvedExpenseUpdate,
-    ) => {
-      const previous = state.qualityBefore;
-      clearReclassifiedFields(previous, update);
-      if (update.productId === null && update.productQuantity === undefined) {
-        update.productQuantity = null;
-      }
-      const resultingProductId =
-        update.productId === undefined
-          ? (previous?.productId ?? null)
-          : update.productId;
-      assertExpenseProductLink({
-        productId: resultingProductId,
-        lineKind: update.lineKind ?? previous?.lineKind ?? "principal",
-        lineBasis: update.lineBasis ?? previous?.lineBasis ?? "item_line",
-        productQuantity:
-          update.productQuantity === undefined
-            ? (previous?.productQuantity ?? null)
-            : update.productQuantity,
-        cost: state.nextCost,
-      });
-    };
-
-    const validateUpdateState = async (
-      tx: DrizzleTransaction,
-      state: UpdateState,
-      update: ResolvedExpenseUpdate,
-      resultingPurchaseId: PurchaseId | null,
-    ) => {
-      const previous = state.qualityBefore;
-      normalizeAndAssertUpdateProductLink(state, update);
-      // Detaching a source preserves its effective attribution unless the same
-      // edit explicitly replaces or resets that assignment.
-      if (
-        previous?.purchaseId &&
-        resultingPurchaseId === null &&
-        (update.lineKind ?? previous.lineKind) === "principal"
-      ) {
-        if (update.projectId === undefined)
-          update.projectId = previous.effectiveProjectId;
-        if (update.trade === undefined) update.trade = previous.effectiveTrade;
-      }
-      return validateExpenseInheritance(tx, {
-        lineKind:
-          update.lineKind ?? state.qualityBefore?.lineKind ?? "principal",
-        projectId:
-          update.projectId === undefined
-            ? (state.qualityBefore?.projectId ?? null)
-            : update.projectId,
-        productId:
-          update.productId === undefined
-            ? (state.qualityBefore?.productId ?? null)
-            : update.productId,
-        purchaseId: resultingPurchaseId,
-        trade:
-          update.trade === undefined
-            ? (state.qualityBefore?.trade ?? null)
-            : update.trade,
-      });
-    };
 
     const resolveUpdateColumns = async (
       tx: DrizzleTransaction,
@@ -628,11 +649,11 @@ export const updateExpense = defineMutationWriter({
       }
       if (resolvedProjectId !== undefined) update.projectId = resolvedProjectId;
       if (resolvedProductId !== undefined) update.productId = resolvedProductId;
-      normalizeAndAssertUpdateProductLink(state, update);
-      const resultingProductId =
-        update.productId === undefined
-          ? (state.qualityBefore?.productId ?? null)
-          : update.productId;
+      const resultingProductId = normalizeExpenseUpdate(
+        state.qualityBefore,
+        state.nextCost,
+        update,
+      );
       return {
         explicitPurchaseId,
         resolvedProductId,
@@ -678,11 +699,11 @@ export const updateExpense = defineMutationWriter({
       output: ReturnType<typeof expenseAuditChildren>,
     ) => {
       if (!state.nestedBefore) return;
-      const changes = computeChanges(state.nestedBefore, output, [
-        "beneficiaries",
-        "funders",
-        "sourceClaims",
-      ]);
+      const changes = computeChanges(
+        state.nestedBefore,
+        output,
+        nestedExpenseAuditFields,
+      );
       if (changes) {
         await logAuditEntry(tx, actor, {
           entityKind: "expense",
@@ -748,10 +769,7 @@ export const updateExpense = defineMutationWriter({
       } = await resolveUpdateColumns(tx, state);
 
       const priceCandidates = priceCanChange
-        ? pricingProductIds([
-            state.qualityBefore?.productId,
-            resultingProductId,
-          ])
+        ? pricingProductIds([state.qualityBefore.productId, resultingProductId])
         : [];
       const pricesBefore = await loadEffectiveProductPricesById(
         tx,
@@ -783,13 +801,16 @@ export const updateExpense = defineMutationWriter({
 
       const update = { ...rest };
       if (nextPurchaseId !== undefined) update.purchaseId = nextPurchaseId;
-      await validateUpdateState(
+      normalizeExpenseUpdate(state.qualityBefore, state.nextCost, update);
+      await validateExpenseInheritance(
         tx,
-        state,
-        update,
-        nextPurchaseId === undefined
-          ? (state.qualityBefore?.purchaseId ?? null)
-          : nextPurchaseId,
+        expenseUpdateInheritance(
+          state.qualityBefore,
+          update,
+          nextPurchaseId === undefined
+            ? state.qualityBefore.purchaseId
+            : nextPurchaseId,
+        ),
       );
       await updatePurchaseEventRecords(
         databaseForTransaction(tx),
@@ -806,13 +827,13 @@ export const updateExpense = defineMutationWriter({
         .from(expense)
         .where(eq(expense.id, state.id));
       if (
-        state.qualityBefore?.sourceCostMinor != null ||
+        state.qualityBefore.sourceCostMinor != null ||
         afterSource?.sourceCostMinor != null
       )
         await snapForeignPurchasesFxAfterCommit(
           tx,
           uniq(
-            [state.qualityBefore?.purchaseId, afterSource?.purchaseId].filter(
+            [state.qualityBefore.purchaseId, afterSource?.purchaseId].filter(
               (value) => value != null,
             ),
           ),
@@ -820,8 +841,8 @@ export const updateExpense = defineMutationWriter({
       if (
         resultingProductId &&
         afterSource?.purchaseId &&
-        (resultingProductId !== state.qualityBefore?.productId ||
-          afterSource.purchaseId !== state.qualityBefore?.purchaseId)
+        (resultingProductId !== state.qualityBefore.productId ||
+          afterSource.purchaseId !== state.qualityBefore.purchaseId)
       ) {
         await requestOrderLineEnrichment(databaseForTransaction(tx), {
           productIds: [resultingProductId],
@@ -848,14 +869,14 @@ export const updateExpense = defineMutationWriter({
         await touchUpdatedAt(
           tx,
           product,
-          [state.qualityBefore?.productId, resolvedProductId].filter(
+          [state.qualityBefore.productId, resolvedProductId].filter(
             (value) => value != null,
           ),
         );
         await touchUpdatedAt(
           tx,
           purchase,
-          [state.qualityBefore?.purchaseId, nextPurchaseId].filter(
+          [state.qualityBefore.purchaseId, nextPurchaseId].filter(
             (value) => value != null,
           ),
         );
@@ -866,7 +887,7 @@ export const updateExpense = defineMutationWriter({
       );
       await refreshExpenseShares(tx, [state.id]);
       if (
-        state.qualityBefore?.purchaseId &&
+        state.qualityBefore.purchaseId &&
         state.qualityBefore.purchaseId !== nextPurchaseId
       ) {
         await refreshExpenseSharesForPurchases(tx, [
@@ -882,6 +903,384 @@ export const updateExpense = defineMutationWriter({
     });
   },
 });
+
+type ExpenseEdit = { id: ExpenseShortcode; data: ExpenseUpdateData };
+type ExpenseBatchReceipt = { entityId: ExpenseId; shortcode: ExpenseShortcode };
+
+async function resolveExpenseEditRefs<
+  E extends "project" | "product" | "purchase" | "spendingCategory",
+>(
+  tx: DrizzleTransaction,
+  entity: E,
+  codes: readonly (string | null | undefined)[],
+) {
+  const ids = await resolveAllOrThrow(
+    tx,
+    entity,
+    codes.filter((code) => code != null),
+  );
+  let index = 0;
+  return codes.map((code) => (code == null ? code : ids[index++]!));
+}
+
+async function writeExpenseSet(
+  tx: DrizzleTransaction,
+  edits: readonly ExpenseEdit[],
+  actor: ActorContext,
+) {
+  const ids = await resolveAllOrThrow(
+    tx,
+    "expense",
+    edits.map(({ id }) => id),
+  );
+  if (new Set(ids).size !== ids.length) return null;
+
+  const db = databaseForTransaction(tx);
+  const locked = await tx
+    .select({ id: expense.id })
+    .from(expense)
+    .where(
+      and(
+        sql`${expense.id} = ANY(${uuidArrayParam(ids)})`,
+        notDeleted(expense),
+      ),
+    )
+    .orderBy(expense.id)
+    .for("update");
+  if (locked.length !== ids.length) return null;
+  const beforeById = new Map(
+    (await readExpenseUpdateRows(tx, ids)).map((row) => [
+      row.id,
+      {
+        ...row,
+        cost: nullableMinorToMoney(row.cost),
+      },
+    ]),
+  );
+  if (beforeById.size !== ids.length) return null;
+
+  const [projects, products, purchases, categories] = await Promise.all([
+    resolveExpenseEditRefs(
+      tx,
+      "project",
+      edits.map(({ data }) => data.projectId),
+    ),
+    resolveExpenseEditRefs(
+      tx,
+      "product",
+      edits.map(({ data }) => data.productId),
+    ),
+    resolveExpenseEditRefs(
+      tx,
+      "purchase",
+      edits.map(({ data }) => data.purchaseId),
+    ),
+    resolveExpenseEditRefs(
+      tx,
+      "spendingCategory",
+      edits.map(({ data }) => data.spendingCategoryId),
+    ),
+  ]);
+  const rows = edits.map(({ data }, index) => {
+    const id = ids[index]!;
+    const before = beforeById.get(id)!;
+    const {
+      vendor: _vendor,
+      orderId: _orderId,
+      beneficiaries,
+      funders,
+      sourceClaims,
+      ...columns
+    } = data;
+    const nextCost = data.cost === undefined ? before.cost : data.cost;
+    assertExpenseDate(
+      nextCost,
+      data.date === undefined ? before.date : data.date,
+    );
+    const update: ResolvedExpenseUpdate = {
+      ...columns,
+      projectId: projects[index],
+      productId: products[index],
+      purchaseId: purchases[index],
+      spendingCategoryId: categories[index],
+    };
+    const nextProduct = normalizeExpenseUpdate(before, nextCost, update);
+    const nextPurchase =
+      update.purchaseId === undefined ? before.purchaseId : update.purchaseId;
+    const inheritance = expenseUpdateInheritance(before, update, nextPurchase);
+    return {
+      id,
+      before,
+      update,
+      inheritance,
+      nextCost,
+      nextProduct,
+      nextPurchase,
+      beneficiaries,
+      funders,
+      sourceClaims,
+      priceCandidates: expensePriceCanChange(data)
+        ? pricingProductIds([before.productId, nextProduct])
+        : [],
+      touch: expenseQualityCanChange(data),
+    };
+  });
+
+  // Price candidates sharing a Product or kit path must observe each edit
+  // in sequence, including intermediate price changes for recipe costing.
+  const prices = rows.flatMap((row) => row.priceCandidates);
+  if (new Set(prices).size !== prices.length) return null;
+  if (prices.length > 1) {
+    const related = await tx.execute<{ target: string }>(sql`
+      ${kitAncestorCteSql(kitSeedForProductIds(prices))}
+      SELECT target FROM kit_anc
+      WHERE target <> "productId" AND "productId" = ANY(${uuidArrayParam(prices)})
+      LIMIT 1
+    `);
+    if (related.rows.length) return null;
+  }
+
+  // Enrichment snapshots all accepted bindings for the requested Product.
+  // A second edit to the same bindings would change that snapshot.
+  const bindingEdits = rows.filter(
+    (row) =>
+      row.nextProduct !== row.before.productId ||
+      row.nextPurchase !== row.before.purchaseId,
+  );
+  const bindingProducts = bindingEdits.flatMap(({ before, nextProduct }) =>
+    pricingProductIds([before.productId, nextProduct]),
+  );
+  const seenBindings = new Set<ProductId>();
+  const sharedBindings = new Set<ProductId>();
+  for (const id of bindingProducts) {
+    if (seenBindings.has(id)) sharedBindings.add(id);
+    seenBindings.add(id);
+  }
+  const enrichmentProducts = bindingEdits.flatMap(
+    ({ nextProduct, nextPurchase }) =>
+      nextProduct && nextPurchase ? [nextProduct] : [],
+  );
+  if (enrichmentProducts.some((id) => sharedBindings.has(id))) return null;
+
+  const unpriced = rows.filter(
+    ({ before, nextCost }) => before.cost === null && nextCost !== null,
+  );
+  if (unpriced.length) {
+    const [original] = await tx
+      .select({ id: expense.id })
+      .from(expense)
+      .where(
+        and(
+          sql`${expense.id} = ANY(${uuidArrayParam(unpriced.map(({ id }) => id))})`,
+          foreignExpenseOriginSql(outer(expense.id)),
+        ),
+      )
+      .limit(1);
+    if (original) return null; // The single writer preserves refusal precedence.
+  }
+
+  const guarded = rows.filter(
+    ({ before, nextCost, sourceClaims }) =>
+      sourceClaims === undefined && before.cost !== nextCost,
+  );
+  const replacements = rows.flatMap((row) =>
+    row.sourceClaims === undefined
+      ? []
+      : [
+          {
+            owner: { expenseId: row.id, targetAmount: row.nextCost },
+            claims: row.sourceClaims ?? [],
+            shortcode: row.before.shortcode,
+          },
+        ],
+  );
+  if (guarded.length) {
+    const [claimed] = await tx
+      .select({ id: ledgerSourceClaim.id })
+      .from(ledgerSourceClaim)
+      .where(
+        and(
+          notDeleted(ledgerSourceClaim),
+          sql`${ledgerSourceClaim.expenseId} = ANY(${uuidArrayParam(guarded.map(({ id }) => id))})`,
+        ),
+      )
+      .limit(1);
+    // Recheck in order so a stale amount names the first affected Expense.
+    if (claimed) return null;
+  }
+
+  const nestedIds = rows
+    .filter(
+      ({ beneficiaries, funders, sourceClaims }) =>
+        beneficiaries !== undefined ||
+        funders !== undefined ||
+        sourceClaims !== undefined,
+    )
+    .map(({ id }) => id);
+  const nestedBefore = await readNestedExpenseAudits(tx, nestedIds);
+  const pricesBefore = await loadEffectiveProductPricesById(tx, prices);
+
+  await replaceExpenseAttributionRoles(
+    tx,
+    rows.flatMap(({ id, beneficiaries, funders }) => [
+      ...(beneficiaries === undefined
+        ? []
+        : [
+            {
+              expenseId: id,
+              role: "beneficiary" as const,
+              values: beneficiaries ?? [],
+            },
+          ]),
+      ...(funders === undefined
+        ? []
+        : [{ expenseId: id, role: "funder" as const, values: funders ?? [] }]),
+    ]),
+    actor,
+  );
+  await replaceLedgerSourceClaimSets(tx, replacements);
+  await validateExpenseInheritances(
+    tx,
+    rows.map(({ inheritance }) => inheritance),
+  );
+  await updatePurchaseEventRecords(
+    db,
+    "expense",
+    rows.map(({ id, update }) => ({
+      id,
+      values: expenseUpdateValues(update),
+    })),
+    actor,
+  );
+
+  const afterSources = new Map(
+    (
+      await tx
+        .select({
+          id: expense.id,
+          purchaseId: expense.purchaseId,
+          sourceCostMinor: expense.sourceCostMinor,
+        })
+        .from(expense)
+        .where(sql`${expense.id} = ANY(${uuidArrayParam(ids)})`)
+    ).map((row) => [row.id, row]),
+  );
+  await snapForeignPurchasesFxAfterCommit(
+    tx,
+    uniq(
+      rows.flatMap(({ id, before }) => {
+        const after = afterSources.get(id);
+        return before.sourceCostMinor != null || after?.sourceCostMinor != null
+          ? [before.purchaseId, after?.purchaseId].filter((id) => id != null)
+          : [];
+      }),
+    ),
+  );
+  if (enrichmentProducts.length)
+    await requestOrderLineEnrichment(db, { productIds: enrichmentProducts });
+
+  await validateProductPolicy(tx, { expenseIds: ids });
+  const nestedAfter = await readNestedExpenseAudits(tx, nestedIds);
+  const audits = nestedIds.flatMap((id) => {
+    const changes = computeChanges(
+      nestedBefore.get(id)!,
+      nestedAfter.get(id)!,
+      nestedExpenseAuditFields,
+    );
+    return changes
+      ? [
+          {
+            entityKind: "expense" as const,
+            entityId: id,
+            action: "update" as const,
+            changes,
+          },
+        ]
+      : [];
+  });
+  await logAuditEntries(tx, actor, audits);
+  const touches = rows.filter(({ touch }) => touch);
+  await touchUpdatedAt(
+    tx,
+    product,
+    touches.flatMap(({ before, update }) =>
+      [before.productId, update.productId].filter((id) => id != null),
+    ),
+  );
+  await touchUpdatedAt(
+    tx,
+    purchase,
+    touches.flatMap(({ before, update }) =>
+      [before.purchaseId, update.purchaseId].filter((id) => id != null),
+    ),
+  );
+  const priceAffectedProductIds = await syncChangedEffectivePrices(
+    tx,
+    pricesBefore,
+  );
+  await refreshExpenseShares(tx, ids);
+  await refreshExpenseSharesForPurchases(
+    tx,
+    rows.flatMap(({ before, nextPurchase }) =>
+      before.purchaseId && before.purchaseId !== nextPurchase
+        ? [before.purchaseId]
+        : [],
+    ),
+  );
+  await refreshExpenseContributions(tx, ids);
+  return {
+    receipts: rows.map(({ id, before }) => ({
+      entityId: id,
+      shortcode: parseShortcodeFor("expense", before.shortcode),
+    })),
+    priceAffectedProductIds,
+  };
+}
+
+/** Save independent Expenses as a set and serialize edits with shared state. */
+export async function updateExpenses(
+  db: Database,
+  edits: readonly ExpenseEdit[],
+  actor: ActorContext,
+  onPricesChanged?: (db: Database, ids: readonly ProductId[]) => Promise<void>,
+): Promise<ExpenseBatchReceipt[]> {
+  if (!edits.length) return [];
+  return withTransaction(db, async (tx) => {
+    await acquireMoneyLock(tx);
+    const txDb = databaseForTransaction(tx);
+    if (
+      edits.length > 1 &&
+      !edits.some(({ data }) => expenseNeedsChargeResolution(data))
+    ) {
+      // Recheck expected set refusals in input order. The savepoint also
+      // discards nested writes and queued after-commit work from the attempt.
+      const batch = await withTransaction(txDb, (setTx) =>
+        writeExpenseSet(setTx, edits, actor),
+      ).catch((error: unknown) => {
+        if (!isExpectedAppError(error)) throw error;
+        return null;
+      });
+      if (batch) {
+        await onPricesChanged?.(txDb, batch.priceAffectedProductIds);
+        return batch.receipts;
+      }
+    }
+    const receipts = [];
+    for (const { id, data } of edits) {
+      try {
+        const result = await updateExpense.read(["id"], txDb, id, data, actor);
+        await onPricesChanged?.(txDb, result.priceAffectedProductIds);
+        receipts.push({
+          entityId: result.entityId,
+          shortcode: parseShortcodeFor("expense", result.output.id),
+        });
+      } catch (error) {
+        rethrowMoneyRefusal(edits.length > 1 ? id : undefined, error);
+      }
+    }
+    return receipts;
+  });
+}
 
 export const createExpense = defineMutationWriter({
   entity: "expense",
