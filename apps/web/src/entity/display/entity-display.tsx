@@ -48,6 +48,7 @@ import {
 } from "~/ui/data-ink/table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
 import { CellMagnitudeBar } from "~/ui/data-ink/table/visuals/cell-visual";
+import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import {
   AddFactValue,
   type Fact,
@@ -348,7 +349,7 @@ export function entityPreviewFacts<TRecord extends object>(
   record: TRecord,
   limit = 6,
   options: { singleLine?: boolean } = {},
-): { label: string; value: ReactNode }[] {
+): { label: string; icon: ReactNode; value: ReactNode }[] {
   const { preview } = entityMetadata(queryClient, entity).summary.detail;
   const { detail, titleField } = entityMetadata(queryClient, entity).summary;
   const sectionFields = detail.sections.flatMap((item) =>
@@ -372,7 +373,7 @@ export function entityPreviewFacts<TRecord extends object>(
           key !== detail.hero.breadcrumb,
       );
   const fields = entityMetadata(queryClient, entity).fields.fields;
-  const facts: { label: string; value: ReactNode }[] = [];
+  const facts: { label: string; icon: ReactNode; value: ReactNode }[] = [];
   for (const key of keys) {
     if (preview.length === 0 && facts.length >= limit) break;
     const field = fields.find((candidate) => candidate.key === key);
@@ -386,6 +387,7 @@ export function entityPreviewFacts<TRecord extends object>(
     if (!known) continue;
     facts.push({
       label: field.label,
+      icon: <AttributeIcon name={field.icon} />,
       value: renderCompactFieldValue(
         queryClient,
         entity,
@@ -550,6 +552,7 @@ export function EntityBasicInfo<TRecord extends object>({
           return [
             {
               label: field.label,
+              icon: <AttributeIcon name={field.icon} />,
               value: <NotApplicableField reason={refusal} />,
             },
           ];
@@ -596,6 +599,7 @@ export function EntityBasicInfo<TRecord extends object>({
         return [
           {
             label: field.label,
+            icon: <AttributeIcon name={field.icon} />,
             fullWidth: isProseField(field.key, field.control),
             labelHidden:
               fields.length === 1 &&

@@ -432,9 +432,13 @@ private struct ProvenanceFactRowView: View {
             Button(action: onToggleExpand) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline) {
-                        Text(fact.label)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
+                        AttributeLabel(
+                            fact.label,
+                            icon: descriptor.field(fact.id)?.icon
+                                ?? fact.whyField.flatMap(descriptor.field)?.icon
+                        )
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
                         Spacer()
                         Text(peeledState.effectiveValue ?? "Not recorded")
                             .font(.caption.weight(peeledState.effectiveValue == nil ? .regular : .medium))

@@ -6,6 +6,8 @@ import {
   filterExcludeField,
 } from "./filter-sentinel-fields";
 import type { ShortcodeEntity } from "./entity-manifest";
+import type { CrossPlatformIconName } from "./values/icons";
+import type { AttributeSection } from "./entity-projection-types";
 import type { GeneratedGroupChoice } from "./generated/entity-list-fields.gen";
 import { shortcodeSchema } from "./identifier-fields";
 import { nonEmptyTuple } from "./identifier-fields";
@@ -82,6 +84,8 @@ type UnsupportedChoice<K extends string> = GeneratedGroupChoice & {
 export const relationGroupChoice = <const K extends string>(choice: {
   key: K;
   label: string;
+  icon?: CrossPlatformIconName;
+  section?: AttributeSection;
   column?: string;
   noValueLabel?: string;
   filter: { columnId: string; noValue: boolean } | null;
@@ -90,6 +94,8 @@ export const relationGroupChoice = <const K extends string>(choice: {
   key: choice.key,
   listed: true,
   label: choice.label,
+  icon: choice.icon ?? "choice",
+  section: choice.section ?? "core",
   noValueLabel: choice.noValueLabel ?? "None",
   reason: null,
   value: {
@@ -109,11 +115,15 @@ export const relationGroupChoice = <const K extends string>(choice: {
 export const unsupportedGroupChoice = <const K extends string>(choice: {
   key: K;
   label: string;
+  icon?: CrossPlatformIconName;
+  section?: AttributeSection;
   reason: string;
 }): UnsupportedChoice<K> => ({
   key: choice.key,
   listed: true,
   label: choice.label,
+  icon: choice.icon ?? "choice",
+  section: choice.section ?? "core",
   noValueLabel: "None",
   reason: choice.reason,
   value: null,

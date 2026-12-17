@@ -23,3 +23,30 @@ extension Label where Title == Text, Icon == Image {
         self.init(title, systemImage: icon.systemName)
     }
 }
+
+/// An attribute's title with a quiet icon in content views.
+package struct AttributeLabel: View {
+    private let title: String
+    private let icon: CubbyIcon?
+
+    package init(_ title: String, icon: CubbyIcon?) {
+        self.title = title
+        self.icon = icon
+    }
+
+    package var body: some View {
+        if let icon {
+            Label {
+                Text(title)
+            } icon: {
+                Image(icon)
+                    .imageScale(.small)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .labelStyle(.titleAndIcon)
+        } else {
+            Text(title)
+        }
+    }
+}

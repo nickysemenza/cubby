@@ -146,12 +146,18 @@ struct DetailGlanceGrid: View {
             } else if let handoff = keys.compactMap({ key in
                 descriptor.field(key).flatMap { NativePresentationCoverage.detailHandoff($0) }
             }).first {
-                GlanceCell(label: slot.title) {
+                GlanceCell(
+                    label: slot.title,
+                    icon: keys.count == 1 ? keys.first.flatMap(descriptor.field)?.icon : nil
+                ) {
                     OpenOnWebButton(
                         target: handoff.target(key: descriptor.key, id: row.id), label: handoff.label)
                 }
             } else if descriptor.key == .usdaFood {
-                GlanceCell(label: slot.title) {
+                GlanceCell(
+                    label: slot.title,
+                    icon: keys.count == 1 ? keys.first.flatMap(descriptor.field)?.icon : nil
+                ) {
                     USDASummaryFields(descriptor: descriptor, row: row, keys: keys)
                 }
             } else if keys.count == 1, let field = descriptor.field(keys[0]) {
@@ -242,7 +248,7 @@ private struct GlanceFieldCell: View {
     }
 
     var body: some View {
-        GlanceCell(label: label) {
+        GlanceCell(label: label, icon: field.icon) {
             if let reason = field.displayApplicabilityRefusal(in: row.raw) {
                 GlanceFigure(figure: "—", muted: true)
                     .help(reason)

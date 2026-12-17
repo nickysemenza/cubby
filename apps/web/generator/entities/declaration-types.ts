@@ -72,6 +72,7 @@ export type FilterDescriptor = Readonly<{
   optionsKey: string | null;
   optionSource?: Readonly<{ kind: "relation"; relationKey: string }>;
   label: string | null;
+  icon?: CrossPlatformIconName;
   schemaDescription: string | null;
   deriveSchema: boolean;
   schemaFromRead: boolean;
@@ -182,7 +183,7 @@ interface EntityFieldResolutionObject {
 }
 type ProjectedEntityField = GeneratedEntityFieldModel<string>["fields"][number];
 export type EntityField = Readonly<
-  Omit<ProjectedEntityField, "requiredOnCreate" | "resolution"> & {
+  Omit<ProjectedEntityField, "requiredOnCreate" | "resolution" | "icon"> & {
     resolution: Readonly<{
       reset?: Readonly<Record<string, EntityFieldResolutionValue>>;
       resetSource?: NonNullable<

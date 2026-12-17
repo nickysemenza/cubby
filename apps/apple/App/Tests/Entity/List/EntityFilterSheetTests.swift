@@ -193,7 +193,7 @@ struct EntityFilterSheetTests {
                 forFilterValue: "@household", in: owner, recordName: Self.recordName) == "Household")
 
         let json = #"""
-            {"columnId": "payerId", "urlKey": "payer", "kind": "idMulti", "placeholder": "",
+            {"columnId": "payerId", "urlKey": "payer", "kind": "idMulti", "icon": "person", "placeholder": "",
              "currentMember": false, "wire": {"param": {"name": "payerId"}}, "targetEntity": "ledgerParty"}
             """#
         let party = try JSONDecoder().decode(FilterDescriptor.self, from: Data(json.utf8))

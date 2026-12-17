@@ -34,10 +34,11 @@ struct ConnectedRecordRow: View {
 struct RelationGroupHeading: View {
     let title: String
     var count: String? = nil
+    var icon: CubbyIcon? = nil
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-            Text(title).font(.subheadline.weight(.semibold))
+            AttributeLabel(title, icon: icon).font(.subheadline.weight(.semibold))
             if let count {
                 Text(count).font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
             }

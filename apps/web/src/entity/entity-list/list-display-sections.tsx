@@ -3,8 +3,9 @@ import { listViewId } from "@cubby/schemas/entity-definitions/presentation-types
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import type { ListGroupBy } from "@cubby/schemas/pagination";
 import { useQueryClient } from "@tanstack/react-query";
+import { Fragment } from "react";
 
-import { entities, EntityIcon } from "~/entity/entities";
+import { entities } from "~/entity/entities";
 import {
   useEntityMetadata,
   listFieldPresentation,
@@ -12,7 +13,11 @@ import {
 } from "~/entity/metadata";
 import { DisplayRow } from "~/entity/table/display-menu";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
-import { ListFieldTypeMark } from "~/ui/data-ink/table/column-presentation";
+import {
+  ATTRIBUTE_SECTION_THRESHOLD,
+  AttributeIcon,
+  attributeSections,
+} from "~/ui/domain/attribute-icon";
 import type { Icon } from "~/ui/icon";
 import { CardsIcon } from "~/ui/icons/cards.gen";
 import { CheckIcon } from "~/ui/icons/check.gen";
@@ -251,6 +256,75 @@ function ListGroupMenu({ entity }: { entity: BrowserRoutedEntity }) {
     const group = listFieldPresentation(queryClient, entity, key)?.group;
     return group?.supported && group.description ? [group.description] : [];
   })[0];
+  const listedChoices = choices.filter(
+    (choice) =>
+      choice.listed ||
+      dimensions.some(
+        ({ key }) =>
+          key === choice.key &&
+          listGroupingMenuKey(queryClient, entity, key) === key,
+      ),
+  );
+  const sections =
+    listedChoices.length > ATTRIBUTE_SECTION_THRESHOLD
+      ? attributeSections(listedChoices)
+      : null;
+  const renderChoice = (choice: (typeof choices)[number]) => {
+    const presentation = listFieldPresentation(queryClient, entity, choice.key);
+    const index = dimensions.findIndex(
+      ({ key }) => listGroupingMenuKey(queryClient, entity, key) === choice.key,
+    );
+    const reason = timeline ? TIMELINE_GROUP_REASON : choice.reason;
+    return (
+      <DropdownMenuItem
+        key={choice.key}
+        aria-label={`Group by ${choice.label}`}
+        aria-description={
+          presentation?.group.supported && presentation.group.description
+            ? presentation.group.description
+            : (presentation?.description ?? undefined)
+        }
+        title={presentation?.description ?? undefined}
+        disabled={reason !== null || (index < 0 && dimensions.length === 3)}
+        aria-current={index >= 0 ? "true" : undefined}
+        onClick={() =>
+          apply(
+            index >= 0
+              ? dimensions.filter((_, position) => position !== index)
+              : [
+                  ...dimensions,
+                  {
+                    key: choice.key,
+                    ...(choice.buckets.length
+                      ? { bucket: "month" }
+                      : search.view === PIVOT_VIEW_ID &&
+                          choice.filter?.columnId === "categoryId" &&
+                          choice.levels > 0
+                        ? { level: 1 }
+                        : {}),
+                  },
+                ],
+          )
+        }
+      >
+        <AttributeIcon name={choice.icon} />
+        <span className="flex min-w-0 flex-col">
+          <span>{choice.label}</span>
+          {reason && (
+            <span className="max-w-64 text-xs whitespace-normal text-muted-foreground">
+              {reason}
+            </span>
+          )}
+        </span>
+        {index >= 0 && (
+          <span className="ml-auto text-xs text-muted-foreground">
+            {index === 0 ? "1st" : index === 1 ? "2nd" : "3rd"}
+            <CheckIcon className="ml-1 inline size-3.5" />
+          </span>
+        )}
+      </DropdownMenuItem>
+    );
+  };
   return (
     <DisplayRow label="Group">
       <DropdownMenu>
@@ -282,95 +356,17 @@ function ListGroupMenu({ entity }: { entity: BrowserRoutedEntity }) {
                 <CheckIcon className="ml-auto size-3.5" />
               )}
             </DropdownMenuItem>
-            {choices
-              .filter(
-                (choice) =>
-                  choice.listed ||
-                  dimensions.some(
-                    ({ key }) =>
-                      key === choice.key &&
-                      listGroupingMenuKey(queryClient, entity, key) === key,
-                  ),
-              )
-              .map((choice) => {
-                const presentation = listFieldPresentation(
-                  queryClient,
-                  entity,
-                  choice.key,
-                );
-                const index = dimensions.findIndex(
-                  ({ key }) =>
-                    listGroupingMenuKey(queryClient, entity, key) ===
-                    choice.key,
-                );
-                const reason = timeline ? TIMELINE_GROUP_REASON : choice.reason;
-                return (
-                  <DropdownMenuItem
-                    key={choice.key}
-                    aria-label={`Group by ${choice.label}`}
-                    aria-description={
-                      presentation?.group.supported &&
-                      presentation.group.description
-                        ? presentation.group.description
-                        : (presentation?.description ?? undefined)
-                    }
-                    title={presentation?.description ?? undefined}
-                    disabled={
-                      reason !== null || (index < 0 && dimensions.length === 3)
-                    }
-                    aria-current={index >= 0 ? "true" : undefined}
-                    onClick={() =>
-                      apply(
-                        index >= 0
-                          ? dimensions.filter(
-                              (_, position) => position !== index,
-                            )
-                          : [
-                              ...dimensions,
-                              {
-                                key: choice.key,
-                                ...(choice.buckets.length
-                                  ? { bucket: "month" }
-                                  : search.view === PIVOT_VIEW_ID &&
-                                      choice.filter?.columnId ===
-                                        "categoryId" &&
-                                      choice.levels > 0
-                                    ? { level: 1 }
-                                    : {}),
-                              },
-                            ],
-                      )
-                    }
-                  >
-                    {presentation?.group.target ? (
-                      <EntityIcon
-                        entity={presentation.group.target}
-                        aria-hidden="true"
-                        className="size-3.5 shrink-0"
-                      />
-                    ) : (
-                      <ListFieldTypeMark
-                        valueType={presentation?.group.valueType ?? "text"}
-                      />
-                    )}
-                    <span className="flex min-w-0 flex-col">
-                      <span>{choice.label}</span>
-                      {reason && (
-                        <span className="max-w-64 text-xs whitespace-normal text-muted-foreground">
-                          {reason}
-                        </span>
-                      )}
-                    </span>
-                    {index >= 0 && (
-                      <span className="ml-auto text-xs text-muted-foreground">
-                        {index === 0 ? "1st" : index === 1 ? "2nd" : "3rd"}
-                        <CheckIcon className="ml-1 inline size-3.5" />
-                      </span>
-                    )}
-                  </DropdownMenuItem>
-                );
-              })}
+            {sections === null && listedChoices.map(renderChoice)}
           </DropdownMenuGroup>
+          {sections?.map((section) => (
+            <Fragment key={section.key}>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup aria-label={section.label}>
+                <DropdownMenuLabel>{section.label}</DropdownMenuLabel>
+                {section.items.map(renderChoice)}
+              </DropdownMenuGroup>
+            </Fragment>
+          ))}
           {dimensions.length > 0 && <DropdownMenuSeparator />}
           {dimensions.map((dimension, index) => {
             const choice = choices.find(({ key }) => key === dimension.key);
@@ -378,6 +374,7 @@ function ListGroupMenu({ entity }: { entity: BrowserRoutedEntity }) {
             return (
               <DropdownMenuSubmenu key={dimension.key}>
                 <DropdownMenuSubmenuTrigger>
+                  <AttributeIcon name={choice.icon} />
                   {index + 1}. {choice.label}
                   {choice.levels > 0 && (
                     <span className="ml-auto text-xs text-muted-foreground">

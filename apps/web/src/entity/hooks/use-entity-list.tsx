@@ -551,6 +551,7 @@ export function useEntityList<
                   key: choice.key,
                   columnId: choice.filter.columnId,
                   label: choice.label,
+                  icon: choice.icon,
                 },
               ]
             : [],

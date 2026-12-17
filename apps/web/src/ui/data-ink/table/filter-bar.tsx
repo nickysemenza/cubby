@@ -42,11 +42,11 @@ import { AddIcon } from "~/ui/icons/add.gen";
 import { BackIcon } from "~/ui/icons/back.gen";
 import { BooleanIcon } from "~/ui/icons/boolean.gen";
 import { CalendarIcon } from "~/ui/icons/calendar.gen";
+import { ChoiceIcon } from "~/ui/icons/choice.gen";
 import { FilterIcon } from "~/ui/icons/filter.gen";
 import { LinkIcon } from "~/ui/icons/link.gen";
 import { NumberIcon } from "~/ui/icons/number.gen";
 import { SearchIcon } from "~/ui/icons/search.gen";
-import { TaskIcon } from "~/ui/icons/task.gen";
 import { TextIcon } from "~/ui/icons/text.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -164,22 +164,27 @@ function chipOperator(
 /** The type glyph a Filters panel row leads with. */
 function FilterTypeGlyph({ field }: { field: FilterBarField }) {
   const type: FilterValueType = field.valueType ?? "enum";
-  if (type === "entity" && field.icon)
+  if (field.icon)
     return (
-      <span aria-hidden className="flex size-3.5 items-center justify-center">
+      <span
+        aria-hidden
+        className="flex size-3.5 shrink-0 items-center justify-center text-muted-foreground"
+      >
         {field.icon}
       </span>
     );
   const Glyph = {
     text: TextIcon,
-    enum: TaskIcon,
+    enum: ChoiceIcon,
     entity: LinkIcon,
     date: CalendarIcon,
     number: NumberIcon,
     boolean: BooleanIcon,
     presence: BooleanIcon,
   }[type];
-  return <Glyph aria-hidden className="size-3.5" />;
+  return (
+    <Glyph aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+  );
 }
 
 const MATCH_OPTIONS = [

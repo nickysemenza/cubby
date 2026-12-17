@@ -414,6 +414,7 @@ const SPECIMEN_SPECS = {
     ["filter-chips", "FilterChipGroup"],
     "kind-tag",
     "option-glyph",
+    "attribute-icon",
     "icon-tile",
     "person-avatar",
     ["image", "Image and ImagePreviewCard"],

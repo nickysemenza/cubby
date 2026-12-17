@@ -222,6 +222,7 @@ struct DetailQualityFoot: View {
 
 /// The record's bookkeeping facts, closed until asked for.
 struct DetailSystemGroup: View {
+    let descriptor: EntityDescriptor
     let row: EntityRow
     @State private var expanded = false
 
@@ -230,11 +231,25 @@ struct DetailSystemGroup: View {
 
     var body: some View {
         DisclosureGroup("System", isExpanded: $expanded) {
-            LabeledContent("ID") {
+            LabeledContent {
                 Text(row.id).monospaced().textSelection(.enabled)
+            } label: {
+                AttributeLabel("ID", icon: .identifier)
             }
-            if let created { LabeledContent("Created") { DateDisplay(created) } }
-            if let updated { LabeledContent("Updated") { DateDisplay(updated) } }
+            if let created {
+                LabeledContent {
+                    DateDisplay(created)
+                } label: {
+                    AttributeLabel("Created", icon: descriptor.field("createdAt")?.icon ?? .created)
+                }
+            }
+            if let updated {
+                LabeledContent {
+                    DateDisplay(updated)
+                } label: {
+                    AttributeLabel("Updated", icon: descriptor.field("updatedAt")?.icon ?? .history)
+                }
+            }
         }
         .accessibilityIdentifier("detail.system")
     }

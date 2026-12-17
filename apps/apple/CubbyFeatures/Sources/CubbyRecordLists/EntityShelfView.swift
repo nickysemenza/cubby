@@ -25,6 +25,7 @@ package struct EntityShelfView: View {
     package var subtitleOverride: ((EntityRow) -> String?)? = nil
     /// The list's Group by sections; each gets a header pinned while its cards scroll.
     package var sections: [EntityListSection]? = nil
+    private let sectionIcon: ((EntityListSection) -> CubbyIcon?)?
     /// A section header's disclosure, "Filter to this" and "Hide"; none when absent.
     package var sectionActions: ((EntityListSection) -> EntityListSectionHeader.Actions)? = nil
 
@@ -40,6 +41,7 @@ package struct EntityShelfView: View {
         usesColumn: Bool = true,
         subtitleOverride: ((EntityRow) -> String?)? = nil,
         sections: [EntityListSection]? = nil,
+        sectionIcon: ((EntityListSection) -> CubbyIcon?)? = nil,
         sectionActions: ((EntityListSection) -> EntityListSectionHeader.Actions)? = nil
     ) {
         self.descriptor = descriptor
@@ -49,6 +51,7 @@ package struct EntityShelfView: View {
         self.usesColumn = usesColumn
         self.subtitleOverride = subtitleOverride
         self.sections = sections
+        self.sectionIcon = sectionIcon
         self.sectionActions = sectionActions
     }
 
@@ -97,7 +100,9 @@ package struct EntityShelfView: View {
                     Section {
                         if !section.isParentGroup, !actions.collapsed { cards(section.rows) }
                     } header: {
-                        EntityListSectionHeader(section: section, entity: descriptor.key, actions: actions)
+                        EntityListSectionHeader(
+                            section: section, entity: descriptor.key, icon: sectionIcon?(section),
+                            actions: actions)
                     }
                 }
             }

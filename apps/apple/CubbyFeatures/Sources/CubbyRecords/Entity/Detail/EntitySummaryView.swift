@@ -335,7 +335,8 @@ private struct GenericSummaryLayout: View {
                     LabeledContent {
                         value(line)
                     } label: {
-                        Text(line.label).foregroundStyle(CubbyTokens.graphiteSecondary)
+                        AttributeLabel(line.label, icon: line.icon)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
                     }
                     .font(.subheadline)
                     .fixedSize(horizontal: false, vertical: true)

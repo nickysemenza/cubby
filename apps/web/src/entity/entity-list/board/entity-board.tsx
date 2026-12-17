@@ -45,6 +45,7 @@ import {
   type FilterBarField,
 } from "~/ui/data-ink/table/filter-bar-core";
 import { useFilterBarDraft } from "~/ui/data-ink/table/use-filter-bar-draft";
+import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { Picker } from "~/ui/forms/picker";
 import { useCubbyDndSensors } from "~/ui/forms/sensors";
 import { DragHandleIcon } from "~/ui/icons/drag-handle.gen";
@@ -195,7 +196,12 @@ export function EntityBoard({
   });
   const [groupPage, setGroupPage] = useState(0);
   const options = useMemo(
-    () => choices.map((choice) => ({ value: choice.key, label: choice.label })),
+    () =>
+      choices.map((choice) => ({
+        value: choice.key,
+        label: choice.label,
+        icon: <AttributeIcon name={choice.icon} />,
+      })),
     [choices],
   );
   const spec = specs.find((spec) => spec.columnId === choice.filter?.columnId);

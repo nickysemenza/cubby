@@ -1,4 +1,5 @@
 import type { compileEnumOptions } from "@cubby/schemas/values/enum-palette";
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import type { Entity } from "./entity-core";
 import type { RelationshipPathStep } from "./entity-integrity";
 import type { EntityFieldKind } from "./entity-definitions/definition/primitives";
@@ -84,6 +85,8 @@ export type GeneratedEntityFieldModel<
     nullable: DeclaredField["nullable"];
     requiredOnCreate: boolean;
     label: string;
+    /** Resolved cross-platform attribute icon from `packages/schemas/src/values/icons.ts`. */
+    icon: CrossPlatformIconName;
     description: DeclaredField["description"];
     readKey: string | null;
     storedKey: NonNullable<DeclaredField["storedKey"]> | null;
@@ -356,14 +359,20 @@ export type GeneratedListOperation =
     }
   | { readonly supported: false; readonly reason: string };
 
+/** Menu grouping bucket for attribute pickers (Group by, Sort, Filters). */
+export type AttributeSection = "core" | "related" | "dates" | "quality";
+
 export type GeneratedListFieldPresentation<E extends string = Entity> = {
   readonly label: string;
   readonly description: string | null;
+  readonly icon: CrossPlatformIconName;
+  readonly section: AttributeSection;
   readonly target: E | null;
   readonly valueType: NonNullable<DeclaredDisplay["value"]>["kind"];
   readonly cardinality: "one" | "many";
   readonly sort: GeneratedListOperation;
   readonly group: GeneratedListOperation & {
+    readonly icon: CrossPlatformIconName;
     readonly valueType: NonNullable<DeclaredDisplay["value"]>["kind"];
     readonly target: E | null;
   };
@@ -375,6 +384,8 @@ export type GeneratedGroupChoice<E extends string = Entity> = {
   /** Menu eligibility is separate from accepting a stable saved-view key. */
   readonly listed: boolean;
   readonly label: string;
+  readonly icon: CrossPlatformIconName;
+  readonly section: AttributeSection;
   readonly noValueLabel: string;
   readonly reason: string | null;
   readonly value:

@@ -1,3 +1,4 @@
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import type { Entity } from "./entity-core";
 import type { EntityDescriptor } from "./entity-manifest";
 import type {
@@ -7,6 +8,7 @@ import type {
   GeneratedStoredDerivedEntry,
 } from "./entity-metadata-types";
 import type {
+  AttributeSection,
   EntityFilterDescriptorMetadata,
   EntityKernelFacts,
   GeneratedEntityFieldModel,
@@ -105,6 +107,7 @@ const DISPLAY_DEFAULTS = {
   inlineEdit: null,
   columnLabel: null,
   valueOptions: null,
+  icon: null,
   preview: false,
   columnId: null,
   groupable: false,
@@ -175,6 +178,8 @@ export function compactFieldModel(
 
 type CompactListPresentationItem<E extends string = Entity> = {
   readonly label: string;
+  readonly icon: CrossPlatformIconName;
+  readonly section?: AttributeSection;
   readonly valueType: GeneratedListFieldPresentation<E>["valueType"];
   readonly description?: string | null;
   readonly target?: E | null;
@@ -191,6 +196,8 @@ export function compactListPresentation<E extends string = Entity>(
   for (const [key, entry] of Object.entries(presentation)) {
     const item: {
       label: string;
+      icon: CrossPlatformIconName;
+      section?: AttributeSection;
       valueType: GeneratedListFieldPresentation<E>["valueType"];
       description?: string | null;
       target?: E | null;
@@ -200,8 +207,10 @@ export function compactListPresentation<E extends string = Entity>(
       filter?: GeneratedListFieldPresentation<E>["filter"];
     } = {
       label: entry.label,
+      icon: entry.icon,
       valueType: entry.valueType,
     };
+    if (entry.section !== "core") item.section = entry.section;
     if (entry.description !== null) item.description = entry.description;
     if (entry.target !== null) item.target = entry.target;
     if (entry.cardinality !== "one") item.cardinality = entry.cardinality;
@@ -214,7 +223,8 @@ export function compactListPresentation<E extends string = Entity>(
       entry.group.supported ||
       entry.group.reason !== UNAVAILABLE_GROUP_REASON ||
       entry.group.valueType !== entry.valueType ||
-      entry.group.target !== entry.target
+      entry.group.target !== entry.target ||
+      entry.group.icon !== entry.icon
     ) {
       item.group = entry.group;
     }
@@ -266,8 +276,11 @@ function hydrateListPresentation(
     const target = item.target ?? null;
     const description = item.description ?? null;
     const cardinality = item.cardinality ?? "one";
+    const section = item.section ?? "core";
     out[key] = {
       label: item.label,
+      icon: item.icon,
+      section,
       description,
       target,
       valueType: item.valueType,
@@ -279,6 +292,7 @@ function hydrateListPresentation(
       group: item.group ?? {
         supported: false,
         reason: UNAVAILABLE_GROUP_REASON,
+        icon: item.icon,
         valueType: item.valueType,
         target,
       },

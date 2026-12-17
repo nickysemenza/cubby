@@ -256,7 +256,7 @@ package struct KindExplanation: View {
     }
 }
 
-package extension Text {
+package extension View {
     /// A quiet sentence-case label above a region. Pair with 8pt of spacing below it; that gap is
     /// the caller's, so the label sits in a stack, a list header, or a tray without fighting insets.
     func cubbyEyebrow() -> some View {

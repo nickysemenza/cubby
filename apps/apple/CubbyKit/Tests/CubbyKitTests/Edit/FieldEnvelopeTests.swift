@@ -13,7 +13,7 @@ struct FieldEnvelopeTests {
 
     private func itemization() throws -> FieldDescriptor {
         let source =
-            #"{"key":"itemizationExpectation","label":"Receipt expectation","kind":"enum","nullable":true,"controlKind":"select","controlOptions":[{"value":"unknown","label":"Unclassified"},{"value":"required","label":"Expected"},{"value":"not_expected","label":"Not expected"}],"resolution":{"reset":{"itemizationExpectation":null},"none":null,"redundancy":"eligible"},"inCreate":true,"requiredOnCreate":false,"inUpdate":true,"showInList":true,"showInDetail":true,"listHidden":false,"mobileInteractive":false}"#
+            #"{"key":"itemizationExpectation","label":"Receipt expectation","icon":"choice","kind":"enum","nullable":true,"controlKind":"select","controlOptions":[{"value":"unknown","label":"Unclassified"},{"value":"required","label":"Expected"},{"value":"not_expected","label":"Not expected"}],"resolution":{"reset":{"itemizationExpectation":null},"none":null,"redundancy":"eligible"},"inCreate":true,"requiredOnCreate":false,"inUpdate":true,"showInList":true,"showInDetail":true,"listHidden":false,"mobileInteractive":false}"#
         return try JSONDecoder().decode(FieldDescriptor.self, from: Data(source.utf8))
     }
 
@@ -298,7 +298,7 @@ struct FieldEnvelopeTests {
     // An allocation label belongs to its effective target, not a stored override or source Purchase.
     @Test func allocatedReferenceUsesTheMatchingTargetName() throws {
         let source =
-            #"{"key":"spendingCategoryId","label":"Spending category","kind":"identifier","nullable":true,"reference":{"entity":"spendingCategory","multiple":false,"scope":[],"filters":[]},"inCreate":true,"requiredOnCreate":false,"inUpdate":true,"showInList":true,"showInDetail":true,"listHidden":false,"mobileInteractive":false}"#
+            #"{"key":"spendingCategoryId","label":"Spending category","icon":"identifier","kind":"identifier","nullable":true,"reference":{"entity":"spendingCategory","multiple":false,"scope":[],"filters":[]},"inCreate":true,"requiredOnCreate":false,"inUpdate":true,"showInList":true,"showInDetail":true,"listHidden":false,"mobileInteractive":false}"#
         let field = try JSONDecoder().decode(FieldDescriptor.self, from: Data(source.utf8))
         let raw: JSONValue = [
             "spendingCategoryId": "SPC-4K7M", "spendingCategoryName": "Stored label",

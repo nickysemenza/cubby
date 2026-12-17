@@ -464,7 +464,13 @@ public final class GenericEntityListModel {
     public func apply(groupBy newGroupBy: String?) async {
         guard source == nil else { return }
         let resolved = descriptor.groupChoice(newGroupBy)?.id
-        guard resolved == newGroupBy, resolved != groupBy || groupDimensions.count > 1 else { return }
+        guard resolved == newGroupBy else { return }
+        if let current = groupDimensions.first,
+            resolved.map(descriptor.groupMenuKey) == descriptor.groupMenuKey(current.key)
+        {
+            await apply(groupDimensions: [current])
+            return
+        }
         await apply(groupDimensions: resolved.map { [openingDimension($0)] } ?? [])
     }
 
@@ -475,7 +481,8 @@ public final class GenericEntityListModel {
         guard source == nil else { return }
         var seen = Set<String>()
         let valid = newDimensions.compactMap { dimension -> ListGroupDimension? in
-            guard let choice = descriptor.groupChoice(dimension.key), seen.insert(choice.id).inserted
+            guard let choice = descriptor.groupChoice(dimension.key),
+                seen.insert(descriptor.groupMenuKey(choice.id)).inserted
             else { return nil }
             let level = dimension.level.flatMap { $0 >= 1 && $0 <= choice.levels ? $0 : nil }
             let bucket = dimension.bucket.flatMap { choice.buckets.contains($0) ? $0 : nil }
@@ -490,9 +497,10 @@ public final class GenericEntityListModel {
     /// Stacks `key` under the current grouping ("Then by"), while fewer than
     /// `maxGroupDimensions` dimensions group and `key` is not one of them.
     public func addGroupDimension(_ key: String) async {
+        let menuKey = descriptor.groupMenuKey(key)
         guard descriptor.groupChoice(key) != nil,
             groupDimensions.count < Self.maxGroupDimensions,
-            !groupDimensions.contains(where: { $0.key == key })
+            !groupDimensions.contains(where: { descriptor.groupMenuKey($0.key) == menuKey })
         else { return }
         await apply(groupDimensions: groupDimensions + [openingDimension(key)])
     }
