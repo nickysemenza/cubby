@@ -16,6 +16,7 @@ import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import { shipment, shipmentItem, task } from "~/server/db/schema";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
+import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 
 import { readRecordWorkQueueWith, readWorkCausesWith } from "./work-queue";
 
@@ -362,6 +363,45 @@ describe("household Work discovery", () => {
       },
       ctx.actor,
     );
+    const invoice = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      date: day,
+      statedTotal: moneyToMinor(20),
+    });
+    await insertFieldsFixture(ctx.db, "expense", {
+      name: "Invoice",
+      purchaseId: invoice.id,
+      costType: "materials",
+      cost: moneyToMinor(15),
+      date: day,
+      future: false,
+    });
+    const payment = await seedBankTransaction(ctx.db, {
+      accountId: bank.id,
+      kind: "purchase",
+      status: "posted",
+      amount: moneyToMinor(20),
+      postedDate: day,
+      transactionDate: day,
+      merchant: "Synthetic invoice",
+    });
+    await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+      transactionId: payment.id,
+      purchaseId: invoice.id,
+      amountMinor: moneyToMinor(20),
+    });
+    await publishQualityFixtures(ctx.db, "purchase");
+    const invoiceReasons = async (memberOnly: boolean) =>
+      (
+        await readRecordWorkQueueWith(ctx.db, composition, {
+          ...viewer,
+          memberOnly,
+          id: invoice.shortcode,
+        })
+      ).items.flatMap((item) => item.reasonKeys);
+    expect(await invoiceReasons(false)).toContain("paperwork_mismatch");
+    expect(await invoiceReasons(true)).not.toContain("paperwork_mismatch");
     const waitReasons = async (memberOnly: boolean) =>
       (
         await readRecordWorkQueueWith(ctx.db, composition, {

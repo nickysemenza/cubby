@@ -71,7 +71,7 @@ import {
   isAllowedBrowserHost,
 } from "../policy/browser-policy";
 import { type CaptureMember, withGrantFence } from "../repo/grants";
-import { memberOwnsPurchase } from "../repo/purchase-scope";
+import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
 import { readMemberSettings } from "../repo/settings";
 import type { ActiveGrant } from "./capture-endpoint";
 
@@ -125,14 +125,22 @@ export function isOriginAllowedForRun(
 
 async function collectAuthorizedStartUrls(
   db: Database,
-  loaded: NonNullable<Awaited<ReturnType<typeof loadActivePurchaseRepairRun>>>,
+  loaded: {
+    input: z.output<typeof purchaseRepairRunInput>;
+    member: CaptureMember;
+  },
+  target: string,
 ): Promise<Set<string>> {
   const urls = new Set<string>();
   const add = (raw: string | null | undefined) => {
     const parsed = parseVerifiedBrowserUrl(raw);
     if (parsed) urls.add(parsed.toString());
   };
-  add(loaded.input.initialUrl);
+  if (
+    loaded.input.targetKind !== "vendor_account" ||
+    !(loaded.input.reconciliation?.from || loaded.input.reconciliation?.to)
+  )
+    add(loaded.input.initialUrl);
 
   const q = repositoryQueries(db);
   if (loaded.input.targetKind === "vendor_account") {
@@ -156,14 +164,15 @@ async function collectAuthorizedStartUrls(
         and(
           eq(browserOrderLocator.ledgerPartyId, loaded.member.ledgerPartyId),
           eq(browserOrderLocator.vendorId, vendorId),
+          eq(browserOrderLocator.detailUrl, target),
+          purchaseWindow(loaded.input.reconciliation),
           eq(purchase.vendorAccountId, vendorAccountId),
           eq(purchase.vendorId, vendorId),
           memberOwnsPurchase(loaded.member),
           notDeleted(purchase),
         ),
       )
-      .orderBy(desc(browserOrderLocator.updatedAt))
-      .limit(20);
+      .limit(1);
     for (const loc of locators) add(loc.detailUrl);
     return urls;
   }
@@ -410,7 +419,11 @@ export async function enqueueBrowserCommand(
   }
   const normalizedTarget = parsedUrl.toString();
   if (input.kind === "read") {
-    const startUrls = await collectAuthorizedStartUrls(db, loaded);
+    const startUrls = await collectAuthorizedStartUrls(
+      db,
+      loaded,
+      normalizedTarget,
+    );
     if (!startUrls.has(normalizedTarget)) {
       return {
         status: "refused" as const,
@@ -444,7 +457,7 @@ export async function enqueueBrowserCommand(
     }
   } else {
     const [startUrls, priorRows] = await Promise.all([
-      collectAuthorizedStartUrls(db, loaded),
+      collectAuthorizedStartUrls(db, loaded, normalizedTarget),
       repositoryQueries(db)
         .select({
           url: browserAgentCommand.url,
@@ -783,7 +796,19 @@ export async function claimNextBrowserCommand(
           parsedRunInput.data.allowedOrigins,
           settings,
         );
-      if (ok) valid.push(item);
+      if (
+        ok &&
+        (item.command.kind !== "read" ||
+          parsedRunInput.data.targetKind !== "vendor_account" ||
+          (
+            await collectAuthorizedStartUrls(
+              tx,
+              { input: parsedRunInput.data, member: grant.member },
+              parsedUrl.href,
+            )
+          ).has(parsedUrl.href))
+      )
+        valid.push(item);
       else staleIds.push(item.command.id);
     }
     if (staleIds.length > 0) {
@@ -903,7 +928,10 @@ export async function reportBrowserCommandResult(
     if (
       !loaded ||
       loaded.run.status !== "running" ||
-      loaded.run.dispatchEventId !== row.generation
+      loaded.run.dispatchEventId !== row.generation ||
+      (row.kind === "read" &&
+        loaded.input.targetKind === "vendor_account" &&
+        !(await collectAuthorizedStartUrls(tx, loaded, row.url)).has(row.url))
     ) {
       await q
         .update(browserAgentCommand)

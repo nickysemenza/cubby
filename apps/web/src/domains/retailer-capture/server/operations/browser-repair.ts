@@ -174,7 +174,7 @@ import {
   type OrderLocatorUpsertResult,
 } from "../repo/order-memory";
 import { recordProductEvidence } from "../repo/product-evidence";
-import { memberOwnsPurchase } from "../repo/purchase-scope";
+import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
 import {
   repairItems,
   repairPurchaseEvidence,
@@ -450,13 +450,6 @@ async function maybeInsertSeedObservationInTx(args: {
     updatedAt: now,
     completedAt: now,
   });
-}
-
-function purchaseWindow(request?: AccountReconciliationRequest) {
-  return and(
-    request?.from ? sql`${purchase.date} >= ${request.from}::date` : undefined,
-    request?.to ? sql`${purchase.date} <= ${request.to}::date` : undefined,
-  );
 }
 
 async function resolveVendorAccountFocusTargets(

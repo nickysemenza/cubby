@@ -223,8 +223,11 @@ export function qualityWorkSources(
       };
       return [source];
     };
-    const settlement = (check: (typeof checks)[number]) =>
-      entity === "purchase" && dataCheckFacet[check] === "settlement";
+    // Paperwork reconciles against posted refunds as well as invoice totals.
+    const requiresTender = (check: (typeof checks)[number]) =>
+      entity === "purchase" &&
+      (check === "paperwork_mismatch" ||
+        dataCheckFacet[check] === "settlement");
     // Group waits only within one authority. A source owner may see
     // the itemization wait without seeing a different payer's evidence.
     const waitingSource = (
@@ -296,15 +299,15 @@ export function qualityWorkSources(
     };
     return [
       ...scopedSource(
-        checks.filter((check) => !settlement(check)),
+        checks.filter((check) => !requiresTender(check)),
         false,
       ),
-      ...scopedSource(checks.filter(settlement), true),
+      ...scopedSource(checks.filter(requiresTender), true),
       ...waitingSource(
-        parked.filter((check) => !settlement(check)),
+        parked.filter((check) => !requiresTender(check)),
         false,
       ),
-      ...waitingSource(parked.filter(settlement), true),
+      ...waitingSource(parked.filter(requiresTender), true),
     ];
   });
 }

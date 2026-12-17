@@ -1,4 +1,5 @@
-import { sql, type SQL } from "drizzle-orm";
+import type { AccountReconciliationRequest } from "@cubby/schemas/browser-repair";
+import { and, sql, type SQL } from "drizzle-orm";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { purchase } from "~/server/generated/entity-table-definitions.gen";
@@ -22,4 +23,11 @@ export function memberOwnsPurchase(
       WHERE owner.id = ${purchase.vendorAccountId}
         AND owner."ledgerPartyId" = ${member.ledgerPartyId}
         AND ${notDeleted("owner")})))`;
+}
+
+export function purchaseWindow(request?: AccountReconciliationRequest) {
+  return and(
+    request?.from ? sql`${purchase.date} >= ${request.from}::date` : undefined,
+    request?.to ? sql`${purchase.date} <= ${request.to}::date` : undefined,
+  );
 }

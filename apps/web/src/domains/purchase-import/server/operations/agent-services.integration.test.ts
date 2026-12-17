@@ -47,6 +47,7 @@ import {
   orderMailEvent,
   aiUsage,
   browserAgentCommand,
+  browserOrderLocator,
   browserRepairProposal,
   entityExternalId,
   externalSource,
@@ -794,14 +795,44 @@ describe("non-agent host service authority", () => {
       .from(run)
       .where(eq(run.shortcode, refresh.runId));
     if (!repair?.dispatchEventId) throw new Error("Expected active repair");
-    const enqueue = async () =>
+    const enqueue = async (url = "https://shop.example.com/orders") =>
       enqueueBrowserCommand(ctx.db, repair.id, {
         commandId: crypto.randomUUID(),
         generation: repair.dispatchEventId!,
         piTaskId: crypto.randomUUID(),
         kind: "read",
-        url: "https://shop.example.com/orders",
+        url,
       });
+    const inScope = purchases.find(
+      (p) => p.shortcode === first.nextAfterPurchase,
+    )!;
+    const locator = (row: typeof target) =>
+      "https://shop.example.com/details/" + row.shortcode;
+    const newer = purchases.filter((p) => p !== inScope);
+    await getDb(ctx.db)
+      .insert(browserOrderLocator)
+      .values(
+        [inScope, ...newer].map((row, index) => ({
+          ledgerPartyId: party.id,
+          vendorId: vendor.id,
+          purchaseId: row.id,
+          orderKey: "order:" + row.shortcode,
+          verifiedAt: new Date(),
+          detailUrl: locator(row),
+          updatedAt: new Date(1700000000000 + index * 1000),
+        })),
+      );
+    expect(await enqueue(locator(inScope))).toMatchObject({ status: "queued" });
+    expect(await enqueue(locator(newer[0]!))).toMatchObject({
+      status: "refused",
+    });
+    await getDb(ctx.db)
+      .update(purchase)
+      .set({ date: "2024-01-02" })
+      .where(eq(purchase.id, inScope.id));
+    expect(await claimNextBrowserCommand(ctx.db, grant)).toMatchObject({
+      command: null,
+    });
     const request = await enqueue();
     expect(request).toMatchObject({ status: "queued" });
     await getDb(ctx.db)
