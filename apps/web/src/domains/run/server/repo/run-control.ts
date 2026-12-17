@@ -288,7 +288,7 @@ export async function loadAgentMcpAuth(
   db: Database,
   runId: RunId,
   clientId: string,
-  lockRun = false,
+  lockRun: boolean | "no key update" = false,
 ) {
   const parsedRunId = runEntityId.parse(runId);
   const now = new Date();
@@ -333,7 +333,9 @@ export async function loadAgentMcpAuth(
     )
     .where(eq(runTable.id, parsedRunId))
     .limit(1);
-  const [row] = await (lockRun ? query.for("share", { of: runTable }) : query);
+  const [row] = await (lockRun
+    ? query.for(lockRun === true ? "share" : lockRun, { of: runTable })
+    : query);
   // Only runs that group AI work lack a party, and they have no import scope.
   if (!row || !row.agentId || !row.actorUserId || !row.ledgerPartyId)
     throw createAppError(

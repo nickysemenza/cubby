@@ -1,14 +1,19 @@
-import type { memberBrowserCommand } from "@cubby/schemas/browser-repair";
+import {
+  memberBrowserReceipt,
+  type memberBrowserCommand,
+} from "@cubby/schemas/browser-repair";
 import type { RunId } from "@cubby/schemas/identifiers";
 import { sha256Hex, sha256Uuid } from "@cubby/schemas/values/sha256";
 import { and, eq } from "drizzle-orm";
 import type { z } from "zod";
 
+import { executeAtomicOperation } from "~/domains/run/server/repo/operation";
 import type { Database } from "~/server/db";
 import {
   browserAgentCommand as command,
   browserCompanionGrant as grant,
 } from "~/server/db/browser-companion-schema";
+import { getDb } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { createAppError } from "~/server/errors/app-error";
 
@@ -92,6 +97,60 @@ export async function requestMemberPage(
   input: z.output<typeof memberBrowserCommand>,
 ) {
   if (!generation) throw refused("This private repair is not active.");
+  // The caller locks this Run for the transaction. A cache hit has no
+  // command row of its own, so retain its reference across cache expiry.
+  const commandId = await sha256Uuid(
+    JSON.stringify(["member-browser", runId, generation, input.requestKey]),
+  );
+  return executeAtomicOperation(
+    db,
+    {
+      runId,
+      operationId: "browser:" + commandId,
+      kind: "run.browser",
+      payload: input,
+      subject: "Browser visit",
+    },
+    async (ledger) => {
+      const q = getDb(db);
+      const saved = await ledger.replay(
+        q,
+        memberBrowserReceipt.pick({ pageRef: true }),
+      );
+      if (saved) {
+        const { pageRef, status, deviceLabel } = await readMemberPage(
+          db,
+          runId,
+          generation,
+          saved.pageRef,
+        );
+        return { pageRef, status, deviceLabel };
+      }
+      const result = await enqueueMemberPage(
+        db,
+        runId,
+        generation,
+        input,
+        commandId,
+      );
+      if (result.commandId !== commandId)
+        await ledger.complete(q, { pageRef: result.pageRef });
+      return {
+        pageRef: result.pageRef,
+        status: result.status,
+        deviceLabel: result.deviceLabel,
+      };
+    },
+  );
+}
+
+async function enqueueMemberPage(
+  db: Database,
+  runId: RunId,
+  generation: string,
+  input: z.output<typeof memberBrowserCommand>,
+  commandId: string,
+) {
   let url: string | null | undefined;
   if (input.kind === "read") {
     url =
@@ -115,9 +174,6 @@ export async function requestMemberPage(
   }
   if (!url)
     throw refused("Supply a permitted starting URL or a unique observed link.");
-  const commandId = await sha256Uuid(
-    JSON.stringify(["member-browser", runId, generation, input.requestKey]),
-  );
   const result = await enqueueBrowserCommand(db, runId, {
     commandId,
     generation,
@@ -131,5 +187,10 @@ export async function requestMemberPage(
   if (result.status === "refused") throw refused(result.reason);
   const pageRef = await reference(result.commandId);
   const row = await memberCommand(db, runId, generation, pageRef);
-  return { pageRef, status: row.status, deviceLabel: row.deviceLabel };
+  return {
+    commandId: result.commandId,
+    pageRef,
+    status: row.status,
+    deviceLabel: row.deviceLabel,
+  };
 }

@@ -777,6 +777,18 @@ describe("non-agent host service authority", () => {
       status: "completed",
       observation: { title: "Synthetic cup" },
     });
+    const cached = () =>
+      invoke("run", {
+        action: "browser",
+        input: { ...request, requestKey: "reuse-cup" },
+      });
+    const reused = (await cached()).structuredContent;
+    expect(reused).toMatchObject({ status: "completed" });
+    await db
+      .update(browserAgentCommand)
+      .set({ completedAt: new Date(Date.now() - 600_000) })
+      .where(eq(browserAgentCommand.runId, owned.id));
+    expect((await cached()).structuredContent).toEqual(reused);
     const follow = (linkRef: string) =>
       invoke("run", {
         action: "browser",

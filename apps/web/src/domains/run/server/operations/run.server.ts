@@ -99,6 +99,7 @@ async function withPrivateRepair<T>(
     id: RunId,
     dispatch: string | null,
   ) => Promise<T>,
+  lock: true | "no key update" = true,
 ) {
   const actor = context.actorContext;
   const delegated = actor.agentId?.startsWith("pi:");
@@ -123,7 +124,7 @@ async function withPrivateRepair<T>(
       tx,
       runId,
       PURCHASE_AGENT_OAUTH_CLIENT_ID,
-      true,
+      lock,
     );
     if (
       auth.deletedAt ||
@@ -316,8 +317,11 @@ export const runHandlers = implementOperationDomain(runContract, {
   },
   browser: async (context, input) => {
     requireMemberControl(context.actorContext);
-    return withPrivateRepair(context, input.runId, (tx, id, dispatch) =>
-      requestMemberPage(tx, id, dispatch, input),
+    return withPrivateRepair(
+      context,
+      input.runId,
+      (tx, id, dispatch) => requestMemberPage(tx, id, dispatch, input),
+      "no key update",
     );
   },
   browserPage: async (context, input) => {
