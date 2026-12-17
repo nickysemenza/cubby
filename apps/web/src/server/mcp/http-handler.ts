@@ -234,25 +234,30 @@ export async function serveMcpWithPrincipal(
   });
   Sentry.setUser({ id: actorContext.userId });
 
-  return await handleMcpRequest(served, parsedBody, {
-    token: "",
-    clientId,
-    scopes: [],
-    extra: {
-      principal,
-      telemetry: {
-        identity: {
-          userId: actorContext.userId,
-          clientId: actorContext.oauthClientId,
-          ...(forwardedClient ? { forwardedClient } : {}),
-          ...(runId
-            ? { surface: "in_app_agent", runId }
-            : { surface: "external_mcp" }),
+  return await handleMcpRequest(
+    served,
+    parsedBody,
+    {
+      token: "",
+      clientId,
+      scopes: [],
+      extra: {
+        principal,
+        telemetry: {
+          identity: {
+            userId: actorContext.userId,
+            clientId: actorContext.oauthClientId,
+            ...(forwardedClient ? { forwardedClient } : {}),
+            ...(runId
+              ? { surface: "in_app_agent", runId }
+              : { surface: "external_mcp" }),
+          },
+          emit: recordMcpToolCall,
         },
-        emit: recordMcpToolCall,
       },
     },
-  });
+    principal.delegation?.scope,
+  );
 }
 
 async function serveAuthenticatedMcp(

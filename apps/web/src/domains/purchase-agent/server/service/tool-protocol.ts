@@ -1,3 +1,8 @@
+import {
+  type AgentImportRunPurpose,
+  PURCHASE_REPAIR_CONTEXT_ACTION,
+  PURCHASE_REPAIR_READ_TOOL,
+} from "@cubby/schemas/import-run-agent";
 import { CUBBY_MCP_SCRIPT_READS } from "@cubby/schemas/mcp-tools";
 import { defineDoc } from "@earendil-works/pi-durable";
 
@@ -9,12 +14,25 @@ const scriptTools = new Set(
     (name) => CUBBY_MCP_TOOL_PREFIX + name.slice(0, name.indexOf(".")),
   ),
 );
-export const codeCatalogTool = (name: string) => scriptTools.has(name);
+const repairReadTool = CUBBY_MCP_TOOL_PREFIX + PURCHASE_REPAIR_READ_TOOL;
+export function codeCatalogTool(name: string, purpose?: AgentImportRunPurpose) {
+  if (purpose === "purchase_repair") return name === repairReadTool;
+  return scriptTools.has(name);
+}
 // Code Mode may only compose explicitly local queries. The dispatcher still
 // applies current member, purpose and claim checks on each invocation.
 const scriptReads = new Set<string>(CUBBY_MCP_SCRIPT_READS);
-export function scriptActionDisposition(name: string, action: string) {
-  if (!codeCatalogTool(name)) return "refused";
+export function scriptActionDisposition(
+  name: string,
+  action: string,
+  purpose: AgentImportRunPurpose,
+) {
+  if (!codeCatalogTool(name, purpose)) return "refused";
+  const isRepairContext =
+    name === repairReadTool && action === PURCHASE_REPAIR_CONTEXT_ACTION;
+  if (purpose === "purchase_repair")
+    return isRepairContext ? "read" : "refused";
+  if (isRepairContext) return "refused";
   const tool = name.slice(CUBBY_MCP_TOOL_PREFIX.length);
   return scriptReads.has(tool + "." + action) ? "read" : "refused";
 }

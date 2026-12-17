@@ -53,6 +53,8 @@ const RUN_AGENT_TOOLS = [
 /** Mounted only while a purpose's escalation model differs from its primary. */
 export const ESCALATE_TOOL = "escalate_import_work";
 export const EXTRACT_ORDER_TOOL = "import_extracted_order";
+export const PURCHASE_REPAIR_READ_TOOL = "run_read";
+export const PURCHASE_REPAIR_CONTEXT_ACTION = "repair_context";
 /** Hosted web search for Vendor and Product identity, capped per Email. */
 const RESEARCH_WEB_TOOL = "research_web";
 export type ImportRunAgentToolName =
@@ -111,7 +113,7 @@ export const importRunAgentManifest = {
   purchase_repair: {
     model: STANDARD_MODEL,
     effort: "medium",
-    readCode: false,
+    readCode: true,
     agentTools: [],
     workItemContext: "current",
   },

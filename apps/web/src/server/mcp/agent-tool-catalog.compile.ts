@@ -6,6 +6,7 @@ import {
 } from "~/server/mcp/tool-bindings";
 
 import type { AgentCatalogTool } from "./agent-tool-catalog";
+import { purchaseRepairReadBinding } from "./agent-tool-catalog.scope";
 import {
   compiledMcpTools,
   type McpToolBindings,
@@ -65,13 +66,20 @@ function reachable(name: string, purpose: AgentImportRunPurpose): boolean {
 export function compileAgentToolCatalog(): {
   readonly tools: readonly AgentCatalogTool[];
   readonly purposes: Readonly<Record<AgentImportRunPurpose, readonly string[]>>;
+  readonly privatePurchaseRepair: readonly AgentCatalogTool[];
 } {
-  const tools = compiledMcpTools(MCP_TOOL_BINDINGS, MCP_TOOL_DECLARATIONS).map(
-    (tool) => ({
+  const entries = (compiled: ReturnType<typeof compiledMcpTools>) =>
+    compiled.map((tool) => ({
       name: tool.name,
       description: tool.description,
       inputSchema: tool.inputJsonSchema,
-    }),
+    }));
+  const tools = entries(
+    compiledMcpTools(MCP_TOOL_BINDINGS, MCP_TOOL_DECLARATIONS),
+  );
+  const repairBinding = purchaseRepairReadBinding(MCP_TOOL_BINDINGS.run_read!);
+  const privatePurchaseRepair = entries(
+    compiledMcpTools({ run_read: repairBinding }, MCP_TOOL_DECLARATIONS),
   );
   const reachableFor = (purpose: AgentImportRunPurpose) =>
     tools
@@ -80,7 +88,7 @@ export function compileAgentToolCatalog(): {
   const purposes = {
     mail_import: reachableFor("mail_import"),
     photo_inventory: reachableFor("photo_inventory"),
-    purchase_repair: [],
+    purchase_repair: privatePurchaseRepair.map((tool) => tool.name),
   } satisfies Record<AgentImportRunPurpose, readonly string[]>;
-  return { tools, purposes };
+  return { tools, purposes, privatePurchaseRepair };
 }

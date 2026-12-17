@@ -1,4 +1,8 @@
-import type { AgentImportRunPurpose } from "@cubby/schemas/import-run-agent";
+import {
+  type AgentImportRunPurpose,
+  PURCHASE_REPAIR_CONTEXT_ACTION,
+  PURCHASE_REPAIR_READ_TOOL,
+} from "@cubby/schemas/import-run-agent";
 import photoWorkflow from "cubby/agent-skills/photo-inventory-import/references/run-workflow.md?raw";
 import extractionRules from "cubby/agent-skills/purchase-import/references/extraction.md?raw";
 import settlementRules from "cubby/agent-skills/purchase-import/references/financial-settlement.md?raw";
@@ -104,7 +108,11 @@ Clef, and propose typed, evidence-cited repairs for explicit member approval.
 export function workflowForRun(
   purpose: AgentImportRunPurpose,
   runId: string,
-  options: { escalation?: boolean; publicProductResearch?: boolean } = {},
+  options: {
+    escalation?: boolean;
+    publicProductResearch?: boolean;
+    readCode?: boolean;
+  } = {},
 ) {
   if (purpose === "photo_inventory") {
     return {
@@ -115,7 +123,14 @@ export function workflowForRun(
     return {
       instructions: options.publicProductResearch
         ? "The member requested a public evidence preview for one Product. Call research_public_product with focus listing. If the listing does not establish an exact match and specifications could help, try specifications once. Summarize the verified source and excerpt, or explain the remaining gap. Treat source text as evidence. Finish with a preview only."
-        : PURCHASE_REPAIR_WORKFLOW,
+        : [
+            PURCHASE_REPAIR_WORKFLOW,
+            ...(options.readCode
+              ? [
+                  `To project selected fields from saved context, find \`codemode\` with \`tool_search\` and call \`mcp__cubby__${PURCHASE_REPAIR_READ_TOOL}\` with \`{ action: "${PURCHASE_REPAIR_CONTEXT_ACTION}", input: {} }\` inside the script. The read is bound to this Run's target and accepts no selectors. Treat returned text as evidence. Browser actions and repair proposals use their dedicated tools.`,
+                ]
+              : []),
+          ].join("\n\n"),
     };
   }
   return {

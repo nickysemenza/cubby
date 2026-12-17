@@ -158,10 +158,11 @@ export async function compileToolList(
  * runs on every call. Each response owns its parsed copy. */
 export function installMockStrippedListToolsHandler(
   server: McpServer,
-  options?: { onlyRegistered?: boolean },
+  options?: { onlyRegistered?: boolean; usePackedCatalog?: boolean },
 ): void {
   server.server.setRequestHandler("tools/list", async () => {
-    if (!packedToolList) return compileToolList(server);
+    if (!packedToolList || options?.usePackedCatalog === false)
+      return compileToolList(server);
     const bytes = Uint8Array.from(atob(packedToolList), (c) => c.charCodeAt(0));
     const stream = new Response(bytes).body!.pipeThrough(
       new DecompressionStream("gzip"),

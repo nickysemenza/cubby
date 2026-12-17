@@ -15,6 +15,10 @@ import {
   vi,
 } from "vite-plus/test";
 
+import {
+  loadPurchaseRepairMcpContext,
+  runMcpClient,
+} from "~/domains/purchase-agent/server/service/cubby-mcp";
 import { researchPublicProduct } from "~/domains/purchase-agent/server/service/product-research";
 import { startPurchaseRepairRun } from "~/domains/retailer-capture/server/operations/browser-repair";
 import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
@@ -35,6 +39,10 @@ import {
   run,
   runOperation,
 } from "~/server/db/schema";
+import { requireActor } from "~/server/http/request-context";
+import { handleMcpRequest } from "~/server/mcp/server";
+import { mcpTestPrincipal } from "~/server/testing/mcp-test-utils";
+import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { authorizePurchaseAgent } from "../repo/purchase-agent-workerd.fixtures";
 import { startAgentRunFixture } from "../service/import-run.fixtures";
@@ -139,6 +147,183 @@ describe("non-agent host service authority", () => {
     expect(current).toEqual({ status: "running", endedAt: null });
   }, 60_000);
 
+  it("admits only current private repair context through the Run MCP transport", async () => {
+    const { owned, host } = await services();
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const target = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic repair target",
+    });
+    const db = getDb(ctx.db);
+    const generation = crypto.randomUUID();
+    await db
+      .update(run)
+      .set({
+        purpose: "purchase_repair",
+        dispatchEventId: generation,
+        input: {
+          kind: "purchase_repair",
+          targetKind: "product",
+          mode: "investigate",
+          productId: target.id,
+          productName: target.name,
+          productShortcode: target.shortcode,
+          vendorId: null,
+          initialUrl: null,
+          allowedOrigins: [],
+        },
+      })
+      .where(eq(run.id, owned.id));
+    const invoke = runMcpClient(
+      () => host,
+      () => "synthetic-model",
+    );
+    const read = {
+      action: "repair_context",
+      input: {},
+      _runExecution: {
+        runId: owned.id,
+        generation,
+        operationId: "read:synthetic",
+      },
+    };
+    await expect(
+      loadPurchaseRepairMcpContext(invoke, owned.id, async () => generation),
+    ).resolves.toMatchObject({
+      targetKind: "product",
+      product: { shortcode: target.shortcode },
+    });
+    const memberInvoke = runMcpClient(
+      () =>
+        fromPartial({
+          mcpFetch: (request: Request) =>
+            handleMcpRequest(request, undefined, {
+              token: "",
+              clientId: "synthetic-member",
+              scopes: [],
+              extra: {
+                principal: mcpTestPrincipal(
+                  requireActor(
+                    createTestRequestContext(ctx.db, {
+                      auth: { userId: ctx.actor.userId },
+                    }),
+                  ),
+                ),
+              },
+            }),
+        }),
+      () => "synthetic-model",
+    );
+    const memberRead = {
+      action: "repair_context",
+      input: { runId: owned.shortcode },
+    };
+    const memberResult = await memberInvoke("run_read", memberRead);
+    expect(memberResult.structuredContent).toMatchObject({
+      targetKind: "product",
+      product: { shortcode: target.shortcode },
+    });
+    expect(memberResult.structuredContent).not.toHaveProperty("product.id");
+
+    await expect(
+      invoke("run_read", {
+        ...read,
+        input: { runId: owned.shortcode },
+      }),
+    ).resolves.toMatchObject({ isError: true });
+    await expect(
+      invoke("run_read", {
+        ...read,
+        _runExecution: { ...read._runExecution, runId: crypto.randomUUID() },
+      }),
+    ).resolves.toMatchObject({ isError: true });
+    await expect(
+      invoke("run_read", {
+        ...read,
+        _runExecution: {
+          ...read._runExecution,
+          generation: crypto.randomUUID(),
+        },
+      }),
+    ).rejects.toThrow(/originating request generation/);
+    await expect(
+      invoke("run_read", {
+        ...read,
+        action: "work_snapshot",
+        input: { runId: owned.shortcode },
+      }),
+    ).resolves.toMatchObject({ isError: true });
+
+    // Refused tools are absent from the scoped server, regardless of what
+    // the script wrapper publishes or permits.
+    const forbidden: Array<{
+      name: string;
+      arguments: Parameters<typeof invoke>[1];
+    }> = [
+      {
+        name: "entity_read",
+        arguments: {
+          ...read,
+          action: "get",
+          input: { entity: "product", id: target.shortcode },
+        },
+      },
+      {
+        name: "product_enrichment_read",
+        arguments: {
+          ...read,
+          action: "fetch_page_markdown",
+          input: { url: "https://example.test/product" },
+        },
+      },
+      {
+        name: "run",
+        arguments: {
+          ...read,
+          action: "lifecycle",
+          input: { runId: owned.shortcode, controlAction: "cancel" },
+        },
+      },
+    ];
+    for (const call of forbidden)
+      await expect(invoke(call.name, call.arguments)).rejects.toThrow(/tool/i);
+
+    const rpc = (id: number, params: { name: string; arguments: unknown }) => ({
+      jsonrpc: "2.0",
+      id,
+      method: "tools/call",
+      params,
+    });
+    const mixedBatch = await host.mcpFetch(
+      new Request("https://cubby.internal/api/mcp", {
+        method: "POST",
+        body: JSON.stringify([
+          rpc(1, { name: "run_read", arguments: read }),
+          rpc(2, forbidden[2]!),
+        ]),
+      }),
+      "synthetic-model",
+    );
+    expect(mixedBatch.status).toBe(401);
+
+    const otherParty = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "guest",
+      name: "Synthetic other member",
+    });
+    await db
+      .update(run)
+      .set({ ledgerPartyId: otherParty.id })
+      .where(eq(run.id, owned.id));
+    await expect(invoke("run_read", read)).rejects.toThrow(/401|Unauthorized/);
+    await expect(memberInvoke("run_read", memberRead)).resolves.toMatchObject({
+      isError: true,
+    });
+    const [current] = await db
+      .select({ status: run.status })
+      .from(run)
+      .where(eq(run.id, owned.id));
+    expect(current?.status).toBe("running");
+  }, 60_000);
+
   it("starts a browser-free public Product Run and shares its preview ledger across Runs", async () => {
     const { party, env, host: otherPurpose } = await services();
     const gtin = "00036000291452";
@@ -241,9 +426,16 @@ describe("non-agent host service authority", () => {
     ).toMatchObject({ status: "failed" });
     expect(owner.scope.publicProductResearch).toBe(true);
     expect(noConsent.scope.publicProductResearch).toBeUndefined();
-    await expect(owner.host.loadPurchaseRepairContext()).rejects.toThrow(
-      /scoped to public/,
-    );
+    await expect(
+      loadPurchaseRepairMcpContext(
+        runMcpClient(
+          () => owner.host,
+          () => "synthetic-model",
+        ),
+        owner.runId,
+        async () => owner.generation,
+      ),
+    ).rejects.toThrow(/401|Unauthorized/);
     const call = {
       callId: "listing",
       focus: "listing" as const,

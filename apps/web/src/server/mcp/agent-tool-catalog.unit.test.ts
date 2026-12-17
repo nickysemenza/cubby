@@ -4,6 +4,8 @@ import {
 } from "@cubby/schemas/mcp-tools";
 import { describe, expect, it } from "vite-plus/test";
 
+import { scriptActionDisposition } from "~/domains/purchase-agent/server/service/tool-protocol";
+
 import { purchaseAgentToolCatalog } from "./agent-tool-catalog";
 import { compileAgentToolCatalog } from "./agent-tool-catalog.compile";
 import { MCP_TOOL_BINDINGS } from "./tool-bindings";
@@ -33,4 +35,42 @@ describe("agent tool catalog", () => {
       );
     },
   );
+
+  it("publishes only private target context to a repair Run and its scripts", () => {
+    const tools = purchaseAgentToolCatalog("purchase_repair");
+    expect(tools.map(({ name }) => name)).toEqual(["run_read"]);
+    expect(tools[0]?.description).toContain("- repair_context:");
+    expect(tools[0]?.description).not.toContain("- work_snapshot:");
+    expect(
+      scriptActionDisposition(
+        "mcp__cubby__run_read",
+        "repair_context",
+        "purchase_repair",
+      ),
+    ).toBe("read");
+    expect(
+      scriptActionDisposition(
+        "mcp__cubby__run_read",
+        "repair_context",
+        "mail_import",
+      ),
+    ).toBe("refused");
+    expect(
+      scriptActionDisposition(
+        "mcp__cubby__run_read",
+        "work_snapshot",
+        "purchase_repair",
+      ),
+    ).toBe("refused");
+    expect(
+      scriptActionDisposition(
+        "mcp__cubby__entity_read",
+        "get",
+        "purchase_repair",
+      ),
+    ).toBe("refused");
+    expect(scriptActionDisposition("browser_read", "", "purchase_repair")).toBe(
+      "refused",
+    );
+  });
 });

@@ -1,4 +1,4 @@
-import { runShortcode } from "@cubby/schemas/identifiers";
+import { runShortcode, type RunId } from "@cubby/schemas/identifiers";
 import {
   runPurpose,
   runStatus,
@@ -14,6 +14,7 @@ import {
   previewImportUndo,
   undoImport,
 } from "~/domains/purchase-import/server/repo/undo-import";
+import { loadPurchaseRepairContext } from "~/domains/retailer-capture/server/operations/browser-repair";
 import { runContract } from "~/domains/run/run.contract";
 import {
   findActivePurchaseAgentGrant,
@@ -28,6 +29,8 @@ import {
 import { readPublicManualCase } from "~/domains/run/server/repo/research-pickup";
 import {
   controlRun,
+  loadAgentMcpAuth,
+  ownsPrivatePurchaseRepair,
   pauseAuthorizedRuns,
 } from "~/domains/run/server/repo/run-control";
 import {
@@ -69,6 +72,35 @@ async function memberParty(context: AuthenticatedRequestContext) {
   if (!party)
     throw new Error("This login is not linked to a member ledger party yet.");
   return party;
+}
+
+async function readPurchaseRepairRunContext(
+  context: AuthenticatedRequestContext,
+  runId: RunId,
+  generation?: string,
+) {
+  return withTransactionDatabase(context.db, async (tx) => {
+    const auth = await loadAgentMcpAuth(
+      tx,
+      runId,
+      PURCHASE_AGENT_OAUTH_CLIENT_ID,
+      true,
+    );
+    if (
+      auth.deletedAt ||
+      auth.retiredAt ||
+      !ownsPrivatePurchaseRepair(auth, context.actorContext.userId) ||
+      (generation &&
+        (auth.status !== "running" ||
+          auth.dispatchEventId !== generation ||
+          !auth.grantId))
+    )
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "The private repair Run's authorization is no longer current.",
+      );
+    return loadPurchaseRepairContext(tx, runId);
+  });
 }
 
 /** Store the public selection. The Run resolves it in bounded pages. */
@@ -195,6 +227,30 @@ export const runHandlers = implementOperationDomain(runContract, {
           ? end
           : null,
     };
+  },
+  repairContext: async (context, input) => {
+    const actor = context.actorContext;
+    if (actor.agentId?.startsWith("pi:")) {
+      if (input.runId || !actor.runId || !actor.generation)
+        throw createAppError(
+          "RUN_CONTROL_REFUSED",
+          "A repair Run can read only its current target and accepts no Run selector.",
+        );
+      return readPurchaseRepairRunContext(
+        context,
+        actor.runId,
+        actor.generation,
+      );
+    }
+    if (!input.runId)
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "Supply your repair Run shortcode.",
+      );
+    return readPurchaseRepairRunContext(
+      context,
+      await resolveOrThrow(context.db, "run", input.runId),
+    );
   },
   workSnapshot: async (context, input) => {
     const party = await context.currentParty();

@@ -439,6 +439,25 @@ const purchaseRepairContextResult = z.object({
   hasConnectedBrowser: z.boolean(),
 });
 
+const repairVendorAccount =
+  purchaseRepairContextResult.shape.vendorAccount.unwrap();
+export const purchaseRepairContextMcpResult =
+  purchaseRepairContextResult.extend({
+    purchase: repairPurchaseSnapshot.omit({ id: true }).nullable(),
+    vendorAccount: repairVendorAccount
+      .omit({ id: true })
+      .extend({
+        purchases: repairVendorAccount.shape.purchases.element
+          .omit({ id: true })
+          .array(),
+      })
+      .nullable(),
+    product: purchaseRepairContextResult.shape.product
+      .unwrap()
+      .omit({ id: true })
+      .nullable(),
+  });
+
 export const verifyStagedImageInput = z.object({
   stagedMediaKey: z.string().trim().min(1).max(64),
   expectedProduct: z.string().trim().min(1).max(300),

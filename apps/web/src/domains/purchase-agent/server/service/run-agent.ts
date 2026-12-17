@@ -86,6 +86,7 @@ import {
 } from "./cubby-ai-provider";
 import {
   cubbyMcpExtension,
+  loadPurchaseRepairMcpContext,
   mailAttemptOutcome,
   settleMailAttemptLimit,
   runMcpClient,
@@ -1153,17 +1154,29 @@ export class PurchaseImportRunAgent
         generationFor: (api: ToolExecutionApi, context: Context) =>
           this.toolGeneration(api, context),
       };
+      if (this.readState(STATE_KEYS.publicProductResearch) === "1") {
+        this.registry.install(
+          publicProductResearchExtension({
+            ...options,
+            ask: (prompt, question, generation) =>
+              this.askWebResearch(prompt, question, generation),
+          }),
+        );
+        this.installed = runId;
+        return;
+      }
       this.registry.install(
-        this.readState(STATE_KEYS.publicProductResearch) === "1"
-          ? publicProductResearchExtension({
-              ...options,
-              ask: (prompt, question, generation) =>
-                this.askWebResearch(prompt, question, generation),
-            })
-          : browserRepairExtension(options),
+        browserRepairExtension({
+          ...options,
+          loadContext: (api, context) =>
+            loadPurchaseRepairMcpContext(
+              invoke,
+              runId,
+              () => this.toolGeneration(api, context),
+              context.abortSignal,
+            ),
+        }),
       );
-      this.installed = runId;
-      return;
     }
     checkpoint("tools.load");
     const mcpTools = await this.agentEnv.mcpTools(purpose);
@@ -1176,7 +1189,7 @@ export class PurchaseImportRunAgent
         (api, context) => this.toolGeneration(api, context),
         runId,
         readCode,
-        undefined,
+        purpose === "purchase_repair" ? [] : undefined,
         this.attachmentImages,
       ),
     );
@@ -1374,6 +1387,7 @@ export class PurchaseImportRunAgent
           escalation: escalation.active,
           publicProductResearch:
             this.readState(STATE_KEYS.publicProductResearch) === "1",
+          readCode: Boolean(this.agentEnv.readCodeSandbox),
         }).instructions,
       },
       context,

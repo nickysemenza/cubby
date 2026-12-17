@@ -1,10 +1,15 @@
-import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
+import {
+  EXTRACT_ORDER_TOOL,
+  PURCHASE_REPAIR_CONTEXT_ACTION,
+  PURCHASE_REPAIR_READ_TOOL,
+} from "@cubby/schemas/import-run-agent";
 import {
   MAIL_READ_RESPONSE_MAX_BYTES,
   mailAttachmentOriginal,
   mailReadAgentText,
   mailResolveOut,
 } from "@cubby/schemas/mailbox-research";
+import { purchaseRepairContextMcpResult } from "@cubby/schemas/purchase-agent-services";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonObject, JsonValue } from "@earendil-works/pi-ai";
@@ -155,6 +160,29 @@ export function runMcpClient(services: () => RunServices, model: () => string) {
         { signal, timeout: TOOL_CALL_TIMEOUT_MS },
       ),
     );
+}
+
+/** The browser tools use the same scoped read as a Code Mode script. */
+export async function loadPurchaseRepairMcpContext(
+  invoke: ReturnType<typeof runMcpClient>,
+  runId: string,
+  generation: () => Promise<string | undefined>,
+  signal?: AbortSignal,
+) {
+  const result = await invoke(
+    PURCHASE_REPAIR_READ_TOOL,
+    await stampGeneration(
+      { action: PURCHASE_REPAIR_CONTEXT_ACTION, input: {} },
+      generation,
+      runId,
+    ),
+    signal,
+  );
+  if (result.isError)
+    throw new Error(
+      result._meta?.["cubby/error"]?.message ?? "Repair context read refused.",
+    );
+  return purchaseRepairContextMcpResult.parse(result.structuredContent);
 }
 /** Exhaustion records a source gap through the same delegated writer as Pi. */
 export async function settleMailAttemptLimit(input: {

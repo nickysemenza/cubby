@@ -310,6 +310,9 @@ describe("a delegated Run", () => {
     expect(
       delegatedRunHolds(run("mail_import", member.id), "user-a", member),
     ).toBe(true);
+    expect(
+      delegatedRunHolds(run("purchase_repair", member.id), "user-a", member),
+    ).toBe(false);
   });
   it("refuses another actor's Run and an actor without a member party", () => {
     expect(

@@ -17,6 +17,7 @@ import {
   discoveryEmailAuditPage,
 } from "@cubby/schemas/mailbox-research";
 import { runTargetDeviceWorkState } from "@cubby/schemas/photo-import-run";
+import { purchaseRepairContextMcpResult } from "@cubby/schemas/purchase-agent-services";
 import {
   proposedImportFix,
   runFindingEntity,
@@ -306,6 +307,13 @@ export const runContract = defineContract(
       output: agentConversationSchema.extend({
         nextCursor: z.number().int().nonnegative().nullable(),
       }),
+    }),
+    repairContext: query({
+      description:
+        "Read saved evidence for a private Chrome repair Run you own. Members supply its Run shortcode. A delegated repair Run omits the shortcode to read its own target.",
+      readPolicy: "strong",
+      input: z.strictObject({ runId: runShortcode.optional() }),
+      output: purchaseRepairContextMcpResult,
     }),
     workSnapshot: query({
       native: { method: "runWorkSnapshot" },

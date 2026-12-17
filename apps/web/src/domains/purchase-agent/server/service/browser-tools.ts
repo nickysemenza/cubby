@@ -12,8 +12,11 @@ import {
   type BrowserRepairProposalStatus,
   type PurchaseRepairMode,
 } from "@cubby/schemas/browser-repair";
-import { productResearchResult } from "@cubby/schemas/purchase-agent-services";
-import { productResearchFocus } from "@cubby/schemas/purchase-agent-services";
+import {
+  productResearchFocus,
+  productResearchResult,
+  type purchaseRepairContextMcpResult,
+} from "@cubby/schemas/purchase-agent-services";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import {
@@ -715,12 +718,16 @@ export function publicProductResearchExtension(input: {
 
 export function browserRepairExtension(input: {
   services: () => RunServices;
+  loadContext: (
+    api: ToolExecutionApi,
+    context: Context,
+  ) => Promise<z.output<typeof purchaseRepairContextMcpResult>>;
   generationFor: (
     api: ToolExecutionApi,
     context: Context,
   ) => Promise<string | undefined>;
 }): Extension {
-  const { services, generationFor } = input;
+  const { services, generationFor, loadContext } = input;
 
   return defineExtension({
     name: "cubby.browser_repair",
@@ -736,7 +743,7 @@ export function browserRepairExtension(input: {
         },
         replay: "safe",
         execute: async (_args, api, context) => {
-          const data = await services().loadPurchaseRepairContext();
+          const data = await loadContext(api, context);
           const label =
             data.targetKind === "vendor_account" && data.vendorAccount
               ? `${data.vendorAccount.shortcode} (${data.vendorAccount.vendorName})`
@@ -785,7 +792,7 @@ export function browserRepairExtension(input: {
             .parse(rawArgs);
           let targetUrl = parsed.url;
           if (!targetUrl) {
-            const ctx = await services().loadPurchaseRepairContext();
+            const ctx = await loadContext(api, context);
             targetUrl =
               ctx.initialUrl ??
               ctx.purchase?.orderUrl ??
@@ -998,7 +1005,7 @@ export function browserRepairExtension(input: {
                 api.conversationId,
                 context,
               ),
-              services().loadPurchaseRepairContext(),
+              loadContext(api, context),
             ]);
             const allowedUrls = new Set<string>();
             const addUrl = (raw: string | null | undefined) => {
