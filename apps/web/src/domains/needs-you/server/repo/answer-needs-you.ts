@@ -27,11 +27,8 @@ import {
   markNeedsYouAnswered,
 } from "~/domains/needs-you/server/repo/needs-you";
 import { mergeProducts } from "~/domains/product/server/repo/merge";
-import {
-  preparePurchasePairMerge,
-  reconcilePurchaseOrder,
-} from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
-import { mergePurchases } from "~/domains/purchase/server/repo/purchase";
+import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
+import { foldPurchasePair } from "~/domains/purchase/server/repo/purchase";
 import { normalizeRuleText } from "~/domains/standing-rules/server/policy/match-standing-rule";
 import {
   approveStandingRule,
@@ -49,7 +46,6 @@ import {
   financialAccount,
   financialTransaction,
   purchase,
-  sourceOrderObservation,
   sourceTransactionRecord,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
@@ -766,36 +762,11 @@ async function applyPairAction(
         "Both purchase records must be live to merge.",
       );
     }
-    const { keeper, loser } = await preparePurchasePairMerge(tx, {
-      primary,
-      secondary,
-      actor,
-    });
-
-    await mergePurchases(
+    const { keeper, loser } = await foldPurchasePair(
       tx,
-      {
-        keepId: parseShortcodeFor("purchase", keeper.shortcode),
-        mergeIds: [parseShortcodeFor("purchase", loser.shortcode)],
-        sameOrder: true,
-      },
-      actor,
+      { primary, secondary, actor },
+      parsed.observationId,
     );
-
-    const observations = await q
-      .select({ id: sourceOrderObservation.id })
-      .from(sourceOrderObservation)
-      .where(eq(sourceOrderObservation.purchaseId, keeper.id));
-    const obsIds = new Set(observations.map((obs) => obs.id));
-    if (parsed.observationId) obsIds.add(parsed.observationId);
-    for (const obsId of obsIds) {
-      await reconcilePurchaseOrder(
-        tx,
-        { kind: "order", observationId: obsId },
-        { actor },
-      );
-    }
-
     return `Merged ${loser.shortcode} into ${keeper.shortcode}.`;
   }
 

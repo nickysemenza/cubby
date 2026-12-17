@@ -40,6 +40,7 @@ import { z } from "zod";
 
 import { readExactOrderLinkCandidates } from "~/domains/email/server/repo/email-purchase-links";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
+import { validateProductPolicy } from "~/domains/expense/server/repo/inheritance-validation";
 import { removeExpenseChildren } from "~/domains/expense/server/repo/remove-children";
 import {
   financialAccountPurchaser,
@@ -131,6 +132,13 @@ import {
   loadSiblingVendorIds,
   loadVendorDomains,
 } from "~/domains/purchase-money/server/repo/sibling-vendors";
+import { foldChargeInto } from "~/domains/purchase/server/repo/purchase-fold";
+import {
+  readFoldSources,
+  assertFoldResult,
+  verifyFoldBindings,
+} from "~/domains/purchase/server/repo/purchase-fold-evidence";
+import { refreshPurchaseReadSnapshots } from "~/domains/purchase/server/repo/purchase-read-snapshot";
 import { loadVendorAccountOwners } from "~/domains/vendor-account/server/repo/vendor-account-owners";
 import { vendorNameResolution } from "~/domains/vendor/server/policy/vendor-identity";
 import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
@@ -150,14 +158,11 @@ import { entityIdentity, ledgerSourceClaim } from "~/server/db/retained-tables";
 import {
   auditLog,
   email,
-  entityAttachment,
-  entityExternalId,
   expense,
   financialAccount,
   financialTransaction,
   financialTransactionAllocation,
   importSourceClaim,
-  inventoryEntry,
   ledgerParty,
   purchase,
   purchasePaymentEvidence,
@@ -782,7 +787,7 @@ function hasCompatibleMergeAllocations(
 
 /**
  * Pure order-matching policy covering order-first, order-after-bank, and
- * Souvla-class duplicate convergence (bank lump Purchase + itemized order Purchase
+ * Duplicate convergence (bank lump Purchase + itemized order Purchase
  * sharing vendor, date window, exact total, and compatible purchaser).
  */
 export function matchOrderToExistingPurchases(
@@ -4367,9 +4372,10 @@ export async function attachResidualOrderPayments(
   });
 }
 
-async function executeSouvlaDuplicateMerge(
+async function foldBankOrder(
   tx: Database,
   input: {
+    windowDays: number;
     observation: typeof sourceOrderObservation.$inferSelect;
     effectiveVendorId: VendorId;
     eventKey: string;
@@ -4429,142 +4435,66 @@ async function executeSouvlaDuplicateMerge(
     };
   }
 
-  const q = repositoryQueries(tx);
-  const now = new Date();
-  const allocIds = bankDuplicateAllocs.map((a) => a.id);
-
-  // 1. Transfer live FinancialTransactionAllocation rows to survivor.
-  if (allocIds.length > 0) {
-    await q
-      .update(financialTransactionAllocation)
-      .set({ purchaseId: survivorRow.id, updatedAt: now })
-      .where(inArray(financialTransactionAllocation.id, allocIds));
-  }
-
-  // 2. Preserve refund-paired credit Expenses by repointing them to the survivor
-  // alongside their transferred refund allocations; soft-delete only the gross
-  // lump allocation Expense(s) that the survivor's itemized lines replace.
-  const refundExpenseIds = bankDuplicateExpenses
-    .filter((e) => bankRefundIds.has(e.id))
-    .map((e) => e.id);
-  if (refundExpenseIds.length > 0) {
-    await q
-      .update(expense)
-      .set({ purchaseId: survivorRow.id, updatedAt: now })
-      .where(inArray(expense.id, refundExpenseIds));
-  }
-  const lumpIds = bankDuplicateExpenses
-    .filter((e) => !bankRefundIds.has(e.id))
-    .map((e) => e.id);
-  if (lumpIds.length > 0) {
-    await q
-      .update(expense)
-      .set({ deletedAt: now, updatedAt: now })
-      .where(inArray(expense.id, lumpIds));
-    await softDeleteEntityRows(tx, "expense", lumpIds, now);
-  }
-
-  // 3. Repoint any auxiliary live FKs from bankDuplicate -> survivor.
-  await Promise.all([
-    q
-      .update(shipment)
-      .set({ purchaseId: survivorRow.id, updatedAt: now })
-      .where(
-        and(eq(shipment.purchaseId, bankDuplicateRow.id), notDeleted(shipment)),
-      ),
-    q
-      .update(purchasePaymentEvidence)
-      .set({ purchaseId: survivorRow.id, updatedAt: now })
-      .where(eq(purchasePaymentEvidence.purchaseId, bankDuplicateRow.id)),
-    q
-      .update(inventoryEntry)
-      .set({ sourcePurchaseId: survivorRow.id, updatedAt: now })
-      .where(
-        and(
-          eq(inventoryEntry.sourcePurchaseId, bankDuplicateRow.id),
-          notDeleted(inventoryEntry),
-        ),
-      ),
-    q
-      .update(entityAttachment)
-      .set({ entityId: survivorRow.id })
-      .where(
-        and(
-          eq(entityAttachment.entityKind, "purchase"),
-          eq(entityAttachment.entityId, bankDuplicateRow.id),
-          notDeleted(entityAttachment),
-        ),
-      ),
-    q
-      .update(entityExternalId)
-      .set({ entityId: survivorRow.id })
-      .where(
-        and(
-          eq(entityExternalId.entityKind, "purchase"),
-          eq(entityExternalId.entityId, bankDuplicateRow.id),
-          notDeleted(entityExternalId),
-        ),
-      ),
+  const sources = await readFoldSources(tx, [
+    survivorRow.id,
+    bankDuplicateRow.id,
   ]);
-
-  // 4. Enrich survivor without overwriting accepted non-null order fields.
-  await applyPurchaseEnrichment(tx, survivorRow, enrichment, actor, {
+  // Only the gross lump is replaced. The shared fold carries the paired
+  // credit, allocations, accepted source links and metadata atomically.
+  const gross = bankDuplicateExpenses.filter(
+    (row) => !bankRefundIds.has(row.id),
+  );
+  const retired = await retireMatchingBankLumpFromLoaded(
+    tx,
+    survivorExpenses.filter((row) => !survivorRefundIds.has(row.id)),
+    gross,
+    actor,
+  );
+  if (!retired)
+    return {
+      kind: "conservation_mismatch",
+      reason: "bank_lump_not_replaceable",
+      observationId: observation.id,
+      purchaseId: survivorRow.id,
+      expectedMinor: survivorTotalMinor,
+      actualMinor: sumMinor(gross.map((row) => row.cost ?? 0n)),
+    };
+  await withTransaction(tx, async (inner) => {
+    await foldChargeInto(inner, bankDuplicateRow.id, survivorRow.id, actor);
+    await validateProductPolicy(inner, { purchaseId: survivorRow.id });
+  });
+  const [current] = await repositoryQueries(tx)
+    .select()
+    .from(purchase)
+    .where(eq(purchase.id, survivorRow.id));
+  await applyPurchaseEnrichment(tx, current!, enrichment, actor, {
     provenance: buildOrderProvenance(eventKey, observation.id),
   });
-
-  // 5. Soft-delete bankDuplicate Purchase + set Entity.mergedIntoId redirect.
-  await q
-    .update(purchase)
-    .set({ deletedAt: now, updatedAt: now })
-    .where(eq(purchase.id, bankDuplicateRow.id));
-  await softDeleteEntityRows(
+  await linkObservationToPurchase(
     tx,
-    "purchase",
-    [bankDuplicateRow.id],
-    now,
+    observation,
     survivorRow.id,
+    effectiveVendorId,
   );
-
-  // 6. Link observation & dismiss stale duplicate questions.
-  await Promise.all([
-    linkObservationToPurchase(
-      tx,
-      observation,
-      survivorRow.id,
-      effectiveVendorId,
-    ),
-    dismissNeedsYouForRecord(tx, "purchase", bankDuplicateRow.id),
-    dismissNeedsYouForRecord(tx, "purchase", survivorRow.id),
-    logAuditEntry(tx, actor, {
-      entityKind: "purchase",
-      entityId: survivorRow.id,
-      action: "update",
-      changes: {
-        mergedFrom: { from: null, to: bankDuplicateRow.id },
-        transferredAllocations: { from: 0, to: allocIds.length },
-      },
-    }),
-    logAuditEntry(tx, actor, {
-      entityKind: "purchase",
-      entityId: bankDuplicateRow.id,
-      action: "update",
-      changes: {
-        mergedIntoId: { from: null, to: survivorRow.id },
-        deletedAt: { from: null, to: now.toISOString() },
-      },
-    }),
-    ...lumpIds.map((lumpId) =>
-      logAuditEntry(tx, actor, {
-        entityKind: "expense",
-        entityId: lumpId,
-        action: "update",
-        changes: {
-          deletedAt: { from: null, to: now.toISOString() },
-          replacedByMergedPurchaseId: { from: null, to: survivorRow.id },
-        },
-      }),
-    ),
-  ]);
+  for (const source of sources) {
+    if (source.id === observation.id) continue;
+    assertFoldResult(
+      await reconcileOrderObservationTarget(
+        tx,
+        source.id,
+        actor,
+        input.windowDays,
+      ),
+    );
+  }
+  await verifyFoldBindings(tx, [...sources, observation], survivorRow.id);
+  await dismissNeedsYouForRecord(tx, "purchase", bankDuplicateRow.id, {
+    includeAlerts: true,
+    includeMissingFacts: true,
+  });
+  await withTransaction(tx, (inner) =>
+    refreshPurchaseReadSnapshots(inner, [survivorRow.id, bankDuplicateRow.id]),
+  );
 
   return {
     kind: "merged_duplicate",
@@ -4572,7 +4502,7 @@ async function executeSouvlaDuplicateMerge(
     purchaseShortcode: survivorRow.shortcode,
     mergedPurchaseId: bankDuplicateRow.id,
     mergedPurchaseShortcode: bankDuplicateRow.shortcode,
-    transferredAllocations: allocIds.length,
+    transferredAllocations: bankDuplicateAllocs.length,
   };
 }
 
@@ -8611,7 +8541,8 @@ async function reconcileRegularOrderObservationTarget(
       const bankDuplicateRow = graph.purchaseRowById.get(
         match.bankDuplicate.id,
       )!;
-      return executeSouvlaDuplicateMerge(tx, {
+      return foldBankOrder(tx, {
+        windowDays,
         observation,
         effectiveVendorId,
         eventKey,
@@ -8813,7 +8744,7 @@ async function retireMatchingBankLumpFromLoaded(
   loserExpenses: readonly (typeof expense.$inferSelect)[],
   actor: ActorContext,
   options: RetireBankLumpOptions = {},
-): Promise<void> {
+): Promise<boolean> {
   const keeperIsItemized = keeperExpenses.some(
     (e) => e.lineBasis === "item_line",
   );
@@ -8821,7 +8752,7 @@ async function retireMatchingBankLumpFromLoaded(
     (!keeperIsItemized && !options.allowUnitemizedSurvivor) ||
     loserExpenses.length === 0
   )
-    return;
+    return false;
 
   const memberEditedIds = await loadProtectedExpenseIds(
     tx,
@@ -8840,7 +8771,7 @@ async function retireMatchingBankLumpFromLoaded(
     })),
     memberEditedIds,
   );
-  if (!loserIsLump) return;
+  if (!loserIsLump) return false;
 
   const loserRole = loserExpenses[0]!.economicRole;
   const keeperTotal = sumMinor(
@@ -8854,7 +8785,7 @@ async function retireMatchingBankLumpFromLoaded(
     loserExpenses.filter((e) => e.cost !== null).map((e) => e.cost!),
   );
   if (keeperTotal !== loserTotal && loserTotal !== options.matchTotalMinor)
-    return;
+    return false;
 
   const q = repositoryQueries(tx);
   const now = new Date();
@@ -8876,6 +8807,7 @@ async function retireMatchingBankLumpFromLoaded(
       }),
     ),
   );
+  return true;
 }
 
 /**

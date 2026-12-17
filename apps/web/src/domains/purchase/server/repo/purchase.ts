@@ -134,6 +134,7 @@ import {
   vendorOrderOwners,
 } from "~/domains/purchase-money/server/repo/order-identity";
 import {
+  preparePurchasePairMerge,
   hasCompleteCancellationOffsets,
   retireMatchingBankLumpBeforeFold,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
@@ -151,6 +152,7 @@ import {
   loadPurchaseFinancialAggregates,
 } from "~/domains/purchase/server/repo/purchase-financial-aggregates";
 import { foldChargeInto } from "~/domains/purchase/server/repo/purchase-fold";
+import { readFoldSources } from "~/domains/purchase/server/repo/purchase-fold-evidence";
 import {
   loadProductsByPurchaseIds,
   loadShipmentsByPurchaseIds,
@@ -167,7 +169,10 @@ import {
 } from "~/domains/purchase/server/repo/purchase-read-snapshot";
 import { resolveSplitPartClassification } from "~/domains/purchase/server/repo/purchase-split-draft";
 import { purchaseSearch } from "~/domains/purchase/server/repo/search-read-purchase";
-import { mergeDuplicateOrderSources } from "~/domains/purchase/server/repo/source-order-fold";
+import {
+  mergeDuplicateOrderSources,
+  settleFoldSources,
+} from "~/domains/purchase/server/repo/source-order-fold";
 import { loadPurchaseEffectiveDeliveryStatuses } from "~/domains/shipment/server/repo/delivery-state";
 import { loadEmailsByPurchaseIds } from "~/domains/shop/server/repo/shop-order-emails";
 import { assertClassificationPolicies } from "~/domains/spending-category/server/repo/classification-field-policy";
@@ -2153,6 +2158,26 @@ const moveChargeImages = async (
     );
 };
 
+/** Both member-confirmed and automatic duplicates enter under the money lock. */
+export async function foldPurchasePair(
+  tx: Database,
+  input: Parameters<typeof preparePurchasePairMerge>[1],
+  observationId?: string,
+) {
+  const pair = await preparePurchasePairMerge(tx, input);
+  await mergePurchases(
+    tx,
+    {
+      keepId: parseShortcodeFor("purchase", pair.keeper.shortcode),
+      mergeIds: [parseShortcodeFor("purchase", pair.loser.shortcode)],
+      sameOrder: true,
+    },
+    input.actor,
+    observationId,
+  );
+  return pair;
+}
+
 /**
  * Refuses cross-vendor merges and sets carrying more than one order identity.
  * Order ids compare normalized, so `Trip ID: X` and `x` are one identity.
@@ -2161,6 +2186,7 @@ export const mergePurchases = async (
   db: Database,
   input: MergePurchasesInput,
   actor: ActorContext,
+  observationId?: string,
 ): Promise<
   Omit<MergePurchasesOut, "purchase"> & { purchase: RawPurchaseOut }
 > => {
@@ -2244,6 +2270,12 @@ export const mergePurchases = async (
       );
     }
 
+    const database = databaseForTransaction(tx);
+    const sources = await readFoldSources(
+      database,
+      [keepId, ...losers],
+      observationId,
+    );
     const orderedTargets = [
       keeper,
       ...losers.flatMap((id) => rows.filter((row) => row.id === id)),
@@ -2342,6 +2374,7 @@ export const mergePurchases = async (
       .where(eq(purchase.id, keepId));
     if (survivor && followsFx(survivor))
       await snapForeignPurchasesFxAfterCommit(tx, [keepId]);
+    await settleFoldSources(database, sources, actor, keepId);
     await refreshPurchaseReadSnapshots(tx, [keepId, ...losers]);
   });
 

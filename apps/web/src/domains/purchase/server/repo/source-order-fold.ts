@@ -33,7 +33,6 @@ import {
   orderSourceHeadField,
 } from "~/domains/purchase-money/server/policy/payment-keys";
 import {
-  acceptedOrders,
   acceptedOrdersBoundTo,
   acceptedOrderLinesSql,
 } from "~/domains/purchase-money/server/repo/accepted-order-read";
@@ -43,6 +42,10 @@ import {
   readFoldLines,
   readFoldLineShares,
 } from "~/domains/purchase/server/repo/booking-fold-lines";
+import {
+  assertFoldResult,
+  verifyFoldBindings,
+} from "~/domains/purchase/server/repo/purchase-fold-evidence";
 import type { Database } from "~/server/db";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { withTransaction } from "~/server/db/helpers/core";
@@ -741,29 +744,27 @@ export type DuplicateSourceOrderPlan = Awaited<
   ReturnType<typeof planDuplicateSourceOrder>
 >;
 
+export async function settleFoldSources(
+  db: Database,
+  sources: DuplicateSourceOrderPlan["sources"],
+  actor: ActorContext,
+  survivorId: PurchaseId,
+) {
+  if (!sources.length) return;
+  const outcomes = await settleOrderEvidence(db, sources, { actor });
+  for (const outcome of outcomes) assertFoldResult(outcome.result);
+  await verifyFoldBindings(db, sources, survivorId);
+}
+
 export async function verifyDuplicateSourceOrder(
   database: Database,
   plan: DuplicateSourceOrderPlan,
   actor: ActorContext,
   verifyBindings = false,
 ) {
-  const {
-    survivorId,
-    duplicateId,
-    sources,
-    duplicateSources,
-    survivorLines,
-    pairs,
-  } = plan;
+  const { survivorId, duplicateId, sources, survivorLines, pairs } = plan;
   const q = repositoryQueries(database);
-  const outcomes = await settleOrderEvidence(database, sources);
-  if (
-    outcomes.some((row) => row.status === "failed" || row.status === "conflict")
-  )
-    throw createAppError(
-      "PURCHASE_SOURCE_CONVERGENCE_REFUSED",
-      "Duplicate source ownership did not reconcile. Review the accepted documents and their line assignments.",
-    );
+  await settleFoldSources(database, sources, actor, survivorId);
   if (plan.review) {
     const [kept] = await q
       .select()
@@ -795,25 +796,6 @@ export async function verifyDuplicateSourceOrder(
     throw new Error(
       "Source convergence must preserve the survivor's exact Expense identities and spending",
     );
-  const expectedSources = verifyBindings ? sources : duplicateSources;
-  const accepted = await q
-    .select({ id: acceptedOrders.id, purchaseId: acceptedOrders.purchaseId })
-    .from(acceptedOrders)
-    .where(
-      inArray(
-        acceptedOrders.id,
-        expectedSources.map((row) => row.id),
-      ),
-    );
-  if (
-    expectedSources.some(
-      (row) =>
-        !accepted.some(
-          (bound) => bound.id === row.id && bound.purchaseId === survivorId,
-        ),
-    )
-  )
-    throw new Error("Source convergence did not retain every accepted capture");
   await logAuditEntries(database, actor, [
     {
       entityKind: "purchase",

@@ -45,22 +45,18 @@ import { bookFinancialTransaction } from "~/domains/purchase-money/server/repo/f
 import {
   isReplaceableBankLumpPurchase,
   loadProtectedExpenseIds,
-  preparePurchasePairMerge,
   retireMatchingBankLumpBeforeFold,
-  reconcilePurchaseOrder,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
-import { mergePurchases } from "~/domains/purchase/server/repo/purchase";
+import {
+  foldPurchasePair,
+  mergePurchases,
+} from "~/domains/purchase/server/repo/purchase";
 import { shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import {
-  expense,
-  financialTransaction,
-  purchase,
-  sourceOrderObservation,
-} from "~/server/db/schema";
+import { expense, financialTransaction, purchase } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { financialTransactionAllocation } from "~/server/db/tables/finance";
 import type { NeedsYouQuestionAction } from "~/server/db/tables/needs-you";
@@ -273,33 +269,7 @@ async function autoMergeDuplicatePurchasePair(
       }
     }
 
-    const { keeper, loser } = await preparePurchasePairMerge(tx, {
-      primary,
-      secondary,
-      actor,
-    });
-
-    await mergePurchases(
-      tx,
-      {
-        keepId: parseShortcodeFor("purchase", keeper.shortcode),
-        mergeIds: [parseShortcodeFor("purchase", loser.shortcode)],
-        sameOrder: true,
-      },
-      actor,
-    );
-
-    const observations = await q
-      .select({ id: sourceOrderObservation.id })
-      .from(sourceOrderObservation)
-      .where(eq(sourceOrderObservation.purchaseId, keeper.id));
-    for (const obs of observations) {
-      await reconcilePurchaseOrder(
-        tx,
-        { kind: "order", observationId: obs.id },
-        { actor },
-      );
-    }
+    await foldPurchasePair(tx, { primary, secondary, actor });
   });
 }
 

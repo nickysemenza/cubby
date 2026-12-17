@@ -12,12 +12,13 @@ import { and, eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { insertSettlementTransaction } from "tooling/test/settlement-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { createExpense } from "~/domains/expense/server/repo/crud";
 import { readExpense } from "~/domains/expense/server/repo/crud";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import * as settlement from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import {
   linkExpensesToPurchaseWorkflow,
   splitExpenseWorkflow,
@@ -35,6 +36,7 @@ import { insertAndReturn } from "~/server/db/helpers/crud";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
   auditLog,
+  sourceOrderObservation,
   entityAttachment,
   expense,
   image,
@@ -508,6 +510,115 @@ describe("purchase repository — splitExpense", () => {
 
 describe("purchase repository — mergePurchases", () => {
   const ctx = withTestDb();
+
+  it("rechecks both original orders and rolls the fold back on a decision conflict", async () => {
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic pair merchant",
+    });
+    const party = await createRepoEntity(ctx, "ledgerParty", {
+      name: "Synthetic pair buyer",
+      kind: "member",
+    });
+    const keeper = await createRepoEntity(ctx, "purchase", {
+      vendorId: vendor.shortcode,
+      notes: "kept",
+    });
+    const donor = await createRepoEntity(ctx, "purchase", {
+      vendorId: vendor.shortcode,
+      notes: "absorbed",
+    });
+    const db = getDb(ctx.db);
+    const originals: { id: string; purchaseId: PurchaseId | null }[] = [];
+    for (const [index, row] of [keeper, donor].entries()) {
+      const [order] = await db
+        .insert(sourceOrderObservation)
+        .values({
+          orderKey: vendor.id + "/synthetic/" + index,
+          purchaseId: row.entityId,
+          vendorId: vendor.id,
+          ledgerPartyId: party.entityId,
+          sourceKind: "vendor_export",
+          sourceExternalKey: "pair-" + index,
+          checksum: String(index).repeat(64),
+          contentFingerprint: String(index + 2).repeat(64),
+          extraction: {
+            status: "ready",
+            candidate: {
+              orderId: null,
+              currency: "USD",
+              merchant: "Synthetic pair merchant",
+              orderedAt: "2026-09-01",
+              printedGrandTotal: 10,
+              lines: [
+                {
+                  title: "Synthetic item",
+                  amount: 10,
+                  costType: "services",
+                  lineKind: "principal",
+                },
+              ],
+              payments: [],
+            },
+          },
+          productBindings: [],
+        })
+        .returning({
+          id: sourceOrderObservation.id,
+          purchaseId: sourceOrderObservation.purchaseId,
+        });
+      originals.push(order!);
+    }
+    const seen: string[] = [];
+    const spy = vi
+      .spyOn(settlement, "settleOrderEvidence")
+      .mockImplementation(async (_, orders) => {
+        seen.push(...orders.map((x) => x.id));
+        return [
+          {
+            scope: { kind: "purchaseEvent", key: "synthetic" },
+            observationId: originals[1]!.id,
+            purchaseId: keeper.entityId,
+            status: "waiting",
+            gaps: [],
+            result: {
+              kind: "conflict",
+              observationId: originals[1]!.id,
+              reason: "synthetic conflict",
+            },
+          },
+        ];
+      });
+    try {
+      await expect(
+        mergePurchases(
+          ctx.db,
+          {
+            keepId: keeper.output.id,
+            mergeIds: [donor.output.id],
+            sameOrder: true,
+          },
+          ctx.actor,
+        ),
+      ).rejects.toThrow(/did not reconcile/);
+      expect(seen.sort()).toEqual(originals.map((x) => x.id).sort());
+      expect((await readPurchaseById(ctx.db, keeper.entityId)).notes).toBe(
+        "kept",
+      );
+      expect((await readPurchaseById(ctx.db, donor.entityId)).notes).toBe(
+        "absorbed",
+      );
+      expect(
+        await db
+          .select({
+            id: sourceOrderObservation.id,
+            purchaseId: sourceOrderObservation.purchaseId,
+          })
+          .from(sourceOrderObservation),
+      ).toEqual(expect.arrayContaining(originals));
+    } finally {
+      spy.mockRestore();
+    }
+  });
 
   it("preserves research committed while an implicit Purchase fold waits", async () => {
     const vendorId = await vendorShortcodeByName(
