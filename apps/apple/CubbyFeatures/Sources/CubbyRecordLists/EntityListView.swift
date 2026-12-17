@@ -1,4 +1,5 @@
 import CubbyAppCore
+import CubbyAppServices
 import CubbyDesignSystem
 import CubbyKit
 import CubbyRecordUI
@@ -72,6 +73,10 @@ package struct EntityListView: View {
         @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
     @State private var model: GenericEntityListModel?
+    @State private var prices = ListPrices()
+    private var priceIDs: [String] {
+        key == .product ? model?.visibleRows.map(\.id) ?? [] : []
+    }
     @State private var showingFilters = false
     @State private var creating = false
     @State private var searchText = ""
@@ -271,6 +276,9 @@ package struct EntityListView: View {
         )
         .onChange(of: searchText) { _, value in applySearchText(value) }
         .toolbar { toolbarContent }
+        .task(id: prices.request(priceIDs)) {
+            await prices.load(priceIDs, client: appModel.client)
+        }
         .task(id: key) {
             if model == nil {
                 // A saved view (else the route's filters, else the declared `initialFilters`) opens
@@ -286,6 +294,11 @@ package struct EntityListView: View {
             await model?.loadInitial()
         }
         .task(id: appModel.entityMutationRevision) {
+            if key == .product, appModel.entityMutationRevision > 0,
+                !appModel.entityMutationKeys.isDisjoint(with: [.expense, .purchase, .product])
+            {
+                prices.invalidate()
+            }
             guard appModel.entityMutationRevision > 0,
                 appModel.entityMutationKeys.contains(key),
                 model?.phase == .loaded
@@ -1524,6 +1537,11 @@ package struct EntityListView: View {
                         .customizationID("title")
                         .disabledCustomizationBehavior(.visibility)
                     }
+                    if key == .product {
+                        TableColumn("Paid / pack") { (row: EntityRow) in
+                            PaidPriceCell(id: row.id, prices: prices).environment(cellAppModel)
+                        }.width(min: 145, ideal: 195).customizationID("paidPriceHistory")
+                    }
                     TableColumnForEach(fields, id: \.key) { field in
                         if let sortKey = sortKey(for: field) {
                             TableColumn(
@@ -2018,8 +2036,12 @@ package struct EntityListView: View {
         node: EntityTreeNode? = nil, model: GenericEntityListModel? = nil
     ) -> some View {
         let placement = ActionPlacement(entity: descriptor, row: row)
-        rowContent(row, columns: columns, contextFields: contextFields, placement: placement, node: node) {
-            if let model, let node { Task { await model.toggle(node: node.id) } }
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            rowContent(row, columns: columns, contextFields: contextFields, placement: placement, node: node)
+            {
+                if let model, let node { Task { await model.toggle(node: node.id) } }
+            }
+            if key == .product { PaidPriceCell(id: row.id, prices: prices) }
         }
         #if os(iOS)
             .swipeActions(edge: .leading, allowsFullSwipe: true) {

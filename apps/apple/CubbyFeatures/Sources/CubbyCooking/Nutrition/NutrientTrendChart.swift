@@ -11,7 +11,10 @@ struct NutrientTrendChart: View {
     /// Every date of the period, so a day that has not loaded leaves a gap.
     let dates: [String]
 
-    @State private var selectedDate: String?
+    let onSelectDay: (String) -> Void
+    @State private var reading = MarkSelection()
+    private var selectedDate: String? { reading.active }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private struct Bar: Identifiable {
@@ -57,8 +60,15 @@ struct NutrientTrendChart: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-                if let selected { readout(selected) }
                 chart(bars).dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                if let selected {
+                    readout(selected)
+                    if reading.isLocked {
+                        Button("Open food log for " + title(selected)) { onSelectDay(selected.date) }
+                    }
+                } else if let selectedDate {
+                    Text(selectedDate + " · Not loaded").font(.caption)
+                }
                 legend(bars)
             }
         }
@@ -94,7 +104,7 @@ struct NutrientTrendChart: View {
             }
         }
         .chartXScale(domain: dates)
-        .chartXSelection(value: $selectedDate)
+
         .chartXAxis {
             AxisMarks(values: labelledDates) { value in
                 if let day = value.as(String.self) {
@@ -120,10 +130,22 @@ struct NutrientTrendChart: View {
             }
         }
         .frame(height: dynamicTypeSize.isAccessibilitySize ? 210 : 184)
-        .accessibilityRepresentation {
-            VStack {
-                Text("\(trend.nutrient.label) by day")
-                ForEach(trend.days) { Text(spoken($0)) }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: bars.map(\.planned))
+        .chartOverlay { proxy in
+            GeometryReader { geometry in
+                if let frame = proxy.plotFrame {
+                    let rect = geometry[frame]
+                    Color.clear.frame(width: rect.width, height: rect.height)
+                        .markReading(
+                            $reading, ids: dates, label: trend.nutrient.label + " by day",
+                            spoken: { id in
+                                guard let id else { return "Select a day" }
+                                if let day = trend.days.first(where: { $0.date == id }) { return spoken(day) }
+                                return id + " · Not loaded"
+                            }, locate: { point, _ in proxy.value(atX: point.x, as: String.self) }
+                        )
+                        .position(x: rect.midX, y: rect.midY)
+                }
             }
         }
     }

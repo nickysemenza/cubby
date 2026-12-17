@@ -6,23 +6,6 @@ import CubbyKit
 import CubbyRecordUI
 import SwiftUI
 
-/// One point per purchase date, weighted by the number of packs on each expense.
-private struct PaidDay: Identifiable {
-    let id: String
-    let date: Date
-    let lines: [ProductPaidPrice]
-    let price: Double
-
-    init?(day: String, lines: [ProductPaidPrice]) {
-        let quantity = lines.reduce(0.0) { $0 + $1.quantity }
-        guard quantity > 0, let date = HouseholdDay.date(from: day) else { return nil }
-        self.date = date
-        self.id = day
-        self.lines = lines
-        price = lines.reduce(0.0) { $0 + Double($1.costMinor) } / 100 / quantity
-    }
-}
-
 struct ReceiptPriceHistory: View {
     let productID: ProductCode
     @Environment(AppModel.self) private var appModel
