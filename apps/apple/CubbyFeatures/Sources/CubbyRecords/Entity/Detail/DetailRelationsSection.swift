@@ -34,7 +34,7 @@ struct ConnectedRecordRow: View {
 struct RelationGroupHeading: View {
     let title: String
     var count: String? = nil
-    var icon: CubbyIcon? = nil
+    let icon: CubbyIcon
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
@@ -113,7 +113,9 @@ struct ConnectedRecordGroups: View {
 
     var body: some View {
         ForEach(views.filter { $0.totalCount > 0 }, id: \.viewKey) { view in
-            RelationGroupHeading(title: view.title, count: ValueFormat.count(view.totalCount))
+            RelationGroupHeading(
+                title: view.title, count: ValueFormat.count(view.totalCount),
+                icon: EntityCatalog[view.targetEntity].icon)
             ForEach(view.items.prefix(RelationSectionView.previewRows), id: \.target.entityId) { item in
                 ConnectedRecordRow(item: item)
             }
@@ -142,7 +144,7 @@ struct SimilarRecordsGroup: View {
             EmptyView()
         } else {
             loading(
-                Text("Similar").font(.subheadline.weight(.semibold))
+                AttributeLabel("Similar", icon: .overlap).font(.subheadline.weight(.semibold))
                     .frame(minHeight: CubbyTokens.touchTarget)
                     .accessibilityAddTraits(.isHeader))
             if let group {

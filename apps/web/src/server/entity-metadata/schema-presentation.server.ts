@@ -265,12 +265,15 @@ export function loadSchemaEntity(entity: Entity) {
         group,
       })),
     },
-    filters: facts.filterDescriptors.map(({ urlKey, kind, field, label }) => ({
-      urlKey,
-      kind,
-      field,
-      label,
-    })),
+    filters: facts.filterDescriptors.map(
+      ({ urlKey, kind, field, label, icon }) => ({
+        urlKey,
+        kind,
+        field,
+        label,
+        icon,
+      }),
+    ),
     savedViews: summary.list.savedViews.map(({ label }) => ({ label })),
     relationships: descriptor.relationships.map((relation) => ({
       key: relation.key,

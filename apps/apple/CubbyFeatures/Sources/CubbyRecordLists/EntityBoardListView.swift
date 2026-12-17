@@ -66,8 +66,11 @@ struct EntityBoardListView: View {
                             selectedGroup = $0; page = 1
                         })
                 ) {
-                    ForEach(groups) { group in Text("\(group.label) (\(group.count))").tag(group.id) }
+                    ForEach(groups) { group in
+                        Label("\(group.label) (\(group.count))", icon: choice?.icon ?? .stack).tag(group.id)
+                    }
                 }
+                .labelStyle(.titleAndIcon)
             } else if !loading && failure == nil {
                 Text("No records to show").foregroundStyle(.secondary)
             }
@@ -75,7 +78,7 @@ struct EntityBoardListView: View {
                 let capped = EntityBoardPlan.isCapped(spec, groupBy: groupBy, key: current.id)
                 let acceptsPlacement =
                     current.id != EntityListSection.noValueKey || choice?.filter?.noValue == true
-                Section("\(current.label) · \(current.count)") {
+                Section {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                         HStack(spacing: CubbyTokens.Space.xs) {
                             NavigationLink(value: Route.entityDetail(descriptor.key, id: row.id)) {
@@ -128,6 +131,8 @@ struct EntityBoardListView: View {
                             Button("Next") { page += 1 }.disabled(page * size >= current.count || loading)
                         }.buttonStyle(.borderless)
                     }
+                } header: {
+                    AttributeLabel("\(current.label) · \(current.count)", icon: choice?.icon ?? .stack)
                 }
             }
         }

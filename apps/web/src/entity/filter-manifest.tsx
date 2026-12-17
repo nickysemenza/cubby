@@ -8,7 +8,6 @@ import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import type { QueryClient } from "@tanstack/react-query";
 import { match } from "ts-pattern";
 
-import { EntityIcon } from "~/entity/entities";
 import { isPickerEntity, recordSource } from "~/entity/picker/picker";
 import { resolveDateRange } from "~/lib/date-range-presets";
 import {
@@ -48,8 +47,8 @@ const optionGlyphIcon = (glyph: string | null | undefined) => {
 
 export interface FilterSpec extends FilterSpecCore {
   presentation?: GeneratedListFieldPresentation;
-  /** The descriptor's resolved attribute icon. */
-  icon?: CrossPlatformIconName;
+  /** The filter's attribute icon (the descriptor's, or a custom spec's). */
+  icon: CrossPlatformIconName;
   unsupportedReason?: string;
   group?: string;
   placeholder: string;
@@ -307,22 +306,13 @@ const filterGroup = (
         : "Other";
 };
 
-/** A filter's leading glyph: its attribute icon, else its reference entity's. */
-const filterIcon = (spec: FilterSpec) => {
-  const name = spec.presentation?.icon ?? spec.icon;
-  if (name)
-    return (
-      <AttributeIcon name={name} className="size-3.5 text-muted-foreground" />
-    );
-  if (spec.referenceEntity)
-    return (
-      <EntityIcon
-        entity={spec.referenceEntity}
-        className="size-3.5 text-muted-foreground"
-      />
-    );
-  return undefined;
-};
+/** A filter's leading glyph: its column's attribute icon, else its own. */
+const filterIcon = (spec: FilterSpec) => (
+  <AttributeIcon
+    name={spec.presentation?.icon ?? spec.icon}
+    className="size-3.5 text-muted-foreground"
+  />
+);
 
 const specFilterConfig = (
   spec: FilterSpec,

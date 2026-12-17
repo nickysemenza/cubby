@@ -129,10 +129,10 @@ private struct SummaryMastheadSpecimen: View {
                     "A Very Long Synthetic Weeknight Curry With Roasted Squash and Toasted Seeds"),
                 dek: "Tomato, cream and a jar of house garam masala.",
                 meta: [
-                    SummaryFigure("Yield", value: "1.8 kg"),
-                    SummaryFigure("Serves", value: "4"),
-                    SummaryFigure("Cost / serving", value: "$3.40", isFloor: true),
-                    SummaryFigure("kcal / serving", value: "612"),
+                    SummaryFigure("Yield", value: "1.8 kg", icon: .weight),
+                    SummaryFigure("Serves", value: "4", icon: .people),
+                    SummaryFigure("Cost / serving", value: "$3.40", isFloor: true, icon: .money),
+                    SummaryFigure("kcal / serving", value: "612", icon: .calories),
                 ]
             ) {
                 StatusPill(text: "Tested", tone: .positive, symbol: .approve)
@@ -150,11 +150,13 @@ private struct HeroFigureStripSpecimen: View {
     var body: some View {
         HeroFigureStripView(
             hero: SummaryFigure(
-                "Spent", value: config.pick("$16,539", "$1,216,539"), context: "of $20,000 estimate"),
+                "Spent", value: config.pick("$16,539", "$1,216,539"), context: "of $20,000 estimate",
+                icon: .money),
             secondary: [
-                SummaryFigure("Estimate", value: "$20,000"),
-                SummaryFigure("Remaining", value: "$1,197", tone: .positive),
-                SummaryFigure("Committed", value: "$2,450", tone: .warning, isFloor: config.worstCase),
+                SummaryFigure("Estimate", value: "$20,000", icon: .target),
+                SummaryFigure("Remaining", value: "$1,197", tone: .positive, icon: .wallet),
+                SummaryFigure(
+                    "Committed", value: "$2,450", tone: .warning, isFloor: config.worstCase, icon: .receipt),
             ],
             split: [
                 SummarySplitSegment("Alex", value: 9120, valueText: "$9,120", tone: .category(0)),
@@ -225,14 +227,16 @@ private struct MilestoneArcSpecimen: View {
             today: today,
             milestones: [
                 SummaryMilestone(
-                    id: "a", label: "Footings poured", date: today.addingTimeInterval(-30 * day), isDone: true
+                    id: "a", label: "Footings poured", date: today.addingTimeInterval(-30 * day),
+                    isDone: true,
+                    icon: .construction
                 ),
                 SummaryMilestone(
                     id: "b", label: "Framing inspection", date: today.addingTimeInterval(-3 * day),
-                    isDone: false),
+                    isDone: false, icon: .inspector),
                 SummaryMilestone(
                     id: "c", label: "Lighting and finish", date: today.addingTimeInterval(45 * day),
-                    isDone: false),
+                    isDone: false, icon: .electrical),
             ],
             tint: AppDomain.plan.color
         )
@@ -271,10 +275,10 @@ private struct ReceiptLedgerSpecimen: View {
                 ReceiptLine(
                     label: config.pick("Paper filters", "Unbleached cone paper filters, size 4, pack of 100"),
                     detail: "Qty 2 @ $6.50", amount: "$13.00"),
-                ReceiptLine(label: "Subtotal", amount: "$162.00", kind: .subtotal),
-                ReceiptLine(label: "Tax", amount: "$13.37", kind: .adjustment),
-                ReceiptLine(label: "Shipping", amount: "$0.00", kind: .adjustment),
-                ReceiptLine(label: "Total", amount: "$175.37", kind: .total),
+                ReceiptLine(label: "Subtotal", amount: "$162.00", kind: .subtotal, icon: .receipt),
+                ReceiptLine(label: "Tax", amount: "$13.37", kind: .adjustment, icon: .fee),
+                ReceiptLine(label: "Shipping", amount: "$0.00", kind: .adjustment, icon: .shipment),
+                ReceiptLine(label: "Total", amount: "$175.37", kind: .total, icon: .money),
             ],
             stamp: config.worstCase
                 ? ReceiptStamp(text: "Off by $2.10", tone: .warning, symbol: .warning)

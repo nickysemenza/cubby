@@ -3,6 +3,8 @@ import { queryOptions } from "@tanstack/react-query";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
+import { loadEntityAttributeIcons } from "~/entity/metadata-loader";
+
 const readOverview = createServerFn({ method: "GET" })
   .validator(z.null())
   .handler(async () => {
@@ -48,7 +50,14 @@ export const schemaOverridesQueryOptions = () =>
 export const schemaEntityQueryOptions = (entity: Entity) =>
   queryOptions({
     queryKey: ["schema-presentation", "entity", entity],
-    queryFn: () => readEntity({ data: entity }),
+    // Filter rows draw the entity's own attribute glyphs.
+    queryFn: async () => {
+      const [presentation] = await Promise.all([
+        readEntity({ data: entity }),
+        loadEntityAttributeIcons(entity),
+      ]);
+      return presentation;
+    },
     staleTime: Infinity,
     gcTime: Infinity,
   });

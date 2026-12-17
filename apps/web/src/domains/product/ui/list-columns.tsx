@@ -13,6 +13,7 @@ import { ProductCostValue } from "~/entity/display/product-cost-value";
 import { useEntityMetadata } from "~/entity/metadata";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { AttributeIcon } from "~/ui/domain/attribute-icon";
 
 type ProductListItem = EntityFieldEnvelopeRead<"product", "list">;
 import { ID_CHUNK_SIZE } from "@cubby/schemas/entity-media";
@@ -450,8 +451,9 @@ export const productListOverride = defineListOverride<
             columnHelper.display({
               id: "paidPrices",
               header: () => (
-                <span className="flex items-center gap-2">
-                  Paid / unit <PriceComparison />
+                <span className="flex items-center gap-1.5">
+                  <AttributeIcon name="money" />
+                  <span>Paid / unit</span> <PriceComparison />
                 </span>
               ),
               size: compactActions ? 156 : 192,

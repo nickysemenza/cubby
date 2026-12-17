@@ -175,7 +175,13 @@ private struct StructuredSchemaView: View {
 
     private var value: JSONValue { context.value(path) }
     private var icon: CubbyIcon? { path.isEmpty ? context.field.icon : nil }
-    private var attributeTitle: some View { AttributeLabel(title, icon: icon) }
+    @ViewBuilder private var attributeTitle: some View {
+        if let icon {
+            AttributeLabel(title, icon: icon)
+        } else {
+            Text(title)
+        }
+    }
     @State private var showsUpper = false
 
     var body: some View {
@@ -436,7 +442,11 @@ private struct StructuredSchemaView: View {
                 Text(option.label).tag(option.value)
             }
         } label: {
-            AttributeLabel(label, icon: icon)
+            if let icon {
+                AttributeLabel(label, icon: icon)
+            } else {
+                Text(label)
+            }
         }
         .disabled(schema.createOnly == true && !context.model.isCreate)
         .accessibilityIdentifier(context.identifier(path + [discriminator]))
@@ -582,12 +592,18 @@ private struct StructuredReferenceRow: View {
             Button {
                 picking = true
             } label: {
-                LabeledContent(title) {
+                LabeledContent {
                     if let id {
                         RecordSelectionIdentity(id: id, descriptor: descriptor, resolver: resolution)
                             .foregroundStyle(CubbyTokens.foreground)
                     } else {
                         Text("None").foregroundStyle(.secondary)
+                    }
+                } label: {
+                    if path.isEmpty {
+                        AttributeLabel(title, icon: context.field.icon)
+                    } else {
+                        Text(title)
                     }
                 }
                 .frame(minHeight: CubbyTokens.touchTarget)

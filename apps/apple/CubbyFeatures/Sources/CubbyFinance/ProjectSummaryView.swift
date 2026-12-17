@@ -107,7 +107,9 @@ final class ProjectSummaryReports {
     func chart(_ title: String) -> ReportPresentation.Chart? { analytics?.presentation?.chart(title) }
     var remainingFigure: SummaryFigure? {
         figure("Remaining").map {
-            SummaryFigure($0.label, value: $0.text, context: "After net spend", tone: $0.tone?.summaryTone)
+            SummaryFigure(
+                $0.label, value: $0.text, context: "After net spend", tone: $0.tone?.summaryTone,
+                icon: .wallet)
         }
     }
     var subProjects: ReportPresentation.Table? { budget?.presentation?.table("Sub-projects") }
@@ -174,10 +176,10 @@ private struct ProjectReportLens: View {
             HeroFigureStripView(
                 hero: SummaryFigure(
                     "Spent", value: actual.text,
-                    context: estimate.map { "of \($0.text) estimate" }),
+                    context: estimate.map { "of \($0.text) estimate" }, icon: .money),
                 secondary: [
-                    estimate?.summaryFigure, reports.remainingFigure,
-                    reports.figure("Committed")?.summaryFigure,
+                    estimate?.summaryFigure(icon: .target), reports.remainingFigure,
+                    reports.figure("Committed")?.summaryFigure(icon: .receipt),
                 ]
                 .compactMap { $0 },
                 split: reports.funding,
@@ -226,10 +228,10 @@ private struct ProjectFinancialsLens: View {
             HeroFigureStripView(
                 hero: SummaryFigure(
                     basis == .committed ? "Actual + committed" : "Actual",
-                    value: basis == .committed ? ValueFormat.currency(spent) : actual.text),
+                    value: basis == .committed ? ValueFormat.currency(spent) : actual.text, icon: .money),
                 secondary: [
-                    reports.figure("Estimate")?.summaryFigure, reports.remainingFigure,
-                    reports.figure("Credits")?.summaryFigure,
+                    reports.figure("Estimate")?.summaryFigure(icon: .target), reports.remainingFigure,
+                    reports.figure("Credits")?.summaryFigure(icon: .refund),
                 ]
                 .compactMap { $0 },
                 split: basis == .committed
@@ -359,9 +361,9 @@ extension ReportPresentation {
     }
 }
 
-extension ReportPresentation.Figure {
-    var summaryFigure: SummaryFigure {
-        SummaryFigure(label, value: text, tone: tone?.summaryTone)
+private extension ReportPresentation.Figure {
+    func summaryFigure(icon: CubbyIcon) -> SummaryFigure {
+        SummaryFigure(label, value: text, tone: tone?.summaryTone, icon: icon)
     }
 }
 

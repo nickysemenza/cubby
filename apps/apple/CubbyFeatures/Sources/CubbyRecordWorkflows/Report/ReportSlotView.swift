@@ -67,7 +67,9 @@ package struct ReportDetailSlot: View {
                 ReportSlotContent(model: model, host: host, glance: glance)
                     .id("\(slot.rawValue)|\(id)")
             } else if let glance {
-                GlanceCell(label: glance.label) { LoadingIndicator(label: "Loading \(glance.label)") }
+                GlanceCell(label: glance.label, icon: .breakdown) {
+                    LoadingIndicator(label: "Loading \(glance.label)")
+                }
             } else {
                 LoadingIndicator(label: "Loading")
             }
@@ -119,7 +121,7 @@ private struct ReportSlotContent: View {
 
     var body: some View {
         if let glance {
-            GlanceCell(label: glance.label) { content }
+            GlanceCell(label: glance.label, icon: .breakdown) { content }
                 .preference(key: GlanceCellWide.self, value: glanceNeedsWidth ? [glance.cellID] : [])
         } else {
             content

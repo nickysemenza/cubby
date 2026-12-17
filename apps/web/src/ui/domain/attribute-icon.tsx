@@ -1,4 +1,5 @@
 import type { AttributeSection } from "@cubby/schemas/entity-projection-types";
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import { cn } from "cn";
 import { useSyncExternalStore } from "react";
 
@@ -38,8 +39,8 @@ const subscribe = (listener: () => void) => {
 const snapshot = () => version;
 
 /** The registered glyph for a name, else null. */
-const attributeIconFor = (name: string | null | undefined): Icon | null =>
-  name ? (registry.get(name) ?? null) : null;
+const attributeIconFor = (name: CrossPlatformIconName): Icon | null =>
+  registry.get(name) ?? null;
 
 /**
  * A field's muted, decorative attribute glyph. An unregistered name draws
@@ -49,8 +50,8 @@ export function AttributeIcon({
   name,
   className,
 }: {
-  /** A `CrossPlatformIconName`; unknown names draw the text glyph. */
-  name: string | null | undefined;
+  /** The attribute's icon; a name no module registered draws the text glyph. */
+  name: CrossPlatformIconName;
   className?: string;
 }) {
   useSyncExternalStore(subscribe, snapshot, snapshot);
@@ -77,12 +78,12 @@ export const ATTRIBUTE_SECTION_THRESHOLD = 8;
  * Attribute choices in menu sections (Core, Related records, Dates, Quality
  * & diagnostics), empty sections omitted, declaration order kept within each.
  */
-export function attributeSections<T extends { section?: AttributeSection }>(
+export function attributeSections<T extends { section: AttributeSection }>(
   items: readonly T[],
 ): { key: AttributeSection; label: string; items: T[] }[] {
   return SECTION_ORDER.map(({ key, label }) => ({
     key,
     label,
-    items: items.filter((item) => (item.section ?? "core") === key),
+    items: items.filter((item) => item.section === key),
   })).filter((section) => section.items.length > 0);
 }

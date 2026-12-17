@@ -42,6 +42,10 @@ import { run as runOperations } from "~/integrations/tanstack-query/generated/do
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { formatDuration } from "~/lib/format-duration";
 import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
+import {
+  AttributeIcon,
+  registerAttributeIcons,
+} from "~/ui/domain/attribute-icon";
 import { Facts, FactsDensityProvider } from "~/ui/domain/facts";
 import {
   RecordDetail,
@@ -49,6 +53,7 @@ import {
   RecordList,
   RecordRow,
 } from "~/ui/domain/record-list";
+import { TimeIcon } from "~/ui/icons/time.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -76,6 +81,11 @@ import {
   type AgentWorkItem,
 } from "./agent-work-summary";
 import { BrowserRepairRunView } from "./browser-repair-run-detail";
+
+// Step timing glyph outside the eager core and entity sets.
+registerAttributeIcons({
+  time: TimeIcon,
+});
 
 const ACTIVE_STATUSES = new Set<string>(ACTIVE_RUN_STATUSES);
 
@@ -486,6 +496,7 @@ function StepTiming({
           label,
           value,
           caption: note,
+          icon: <AttributeIcon name="time" />,
           className: "tabular-nums",
         }))}
       />

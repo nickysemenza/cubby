@@ -259,7 +259,7 @@ struct RecipePrepView: View {
                             "\(section.lines.count) lines · \(model.plan.steps.filter { $0.sectionIndex == section.id }.count) steps",
                         amount: section.grams.upper > 0
                             ? RecipeSummaryModel.massLabel(section.grams, factor: factor) : "—",
-                        isFloor: section.isPartial)
+                        isFloor: section.isPartial, icon: .ingredient)
                 })
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 SummaryBlockHeader("Totals coverage")

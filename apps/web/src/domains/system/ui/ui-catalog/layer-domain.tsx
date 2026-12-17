@@ -3,7 +3,10 @@ import { useId, useState } from "react";
 
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { SparkBars } from "~/ui/data-ink/spark-bars";
-import { AttributeIcon } from "~/ui/domain/attribute-icon";
+import {
+  AttributeIcon,
+  registerAttributeIcons,
+} from "~/ui/domain/attribute-icon";
 import { ChipCluster } from "~/ui/domain/chip-cluster";
 import { DecisionSteps } from "~/ui/domain/decision-steps";
 import { DocumentViewerList } from "~/ui/domain/document-viewer-list";
@@ -41,6 +44,7 @@ import {
   SummarySection,
 } from "~/ui/domain/summary-blocks";
 import { TileOverlay } from "~/ui/domain/tile-overlay";
+import { HandledIcon } from "~/ui/icons/handled.gen";
 import { ItemIcon } from "~/ui/icons/item.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
@@ -48,6 +52,9 @@ import { MonogramTile } from "~/ui/surfaces/sunroom";
 
 import { SAMPLE_IMAGE_URL, useFixture } from "./sandbox-context";
 import { Demo, type SpecimenRenderers } from "./specimen-kit";
+
+// Specimen glyphs outside the eager core and entity sets.
+registerAttributeIcons({ handled: HandledIcon });
 
 function RecordPillSpecimen() {
   const f = useFixture();
@@ -222,18 +229,40 @@ function LedgerSpecimen() {
 function FactsSpecimen() {
   const f = useFixture();
   const facts = [
-    { id: "brand", label: "Brand", value: f.vendorName },
-    { id: "place", label: "Place", value: f.locationPath },
-    { id: "price", label: "Price", value: <CurrencyValue value={f.amount} /> },
-    { id: "expiry", label: "Expiry", value: <NotRecordedValue /> },
+    {
+      id: "brand",
+      label: "Brand",
+      icon: <AttributeIcon name="vendor" />,
+      value: f.vendorName,
+    },
+    {
+      id: "place",
+      label: "Place",
+      icon: <AttributeIcon name="location" />,
+      value: f.locationPath,
+    },
+    {
+      id: "price",
+      label: "Price",
+      icon: <AttributeIcon name="money" />,
+      value: <CurrencyValue value={f.amount} />,
+    },
+    {
+      id: "expiry",
+      label: "Expiry",
+      icon: <AttributeIcon name="date" />,
+      value: <NotRecordedValue />,
+    },
     {
       id: "barcode",
       label: "Barcode",
+      icon: <AttributeIcon name="identifier" />,
       value: <AddFactValue label="barcode" onAdd={() => {}} />,
     },
     {
       id: "stock",
       label: "Stock",
+      icon: <AttributeIcon name="inventory" />,
       value: "1 bottle",
       tone: "warning" as const,
       caption: "Below the reorder point",
@@ -578,23 +607,43 @@ function SummaryBlocksSpecimen() {
         eyebrow="Pantry purchase"
         title={f.productName}
         dek={f.sentence}
-        meta={[{ id: "vendor", label: "Vendor", value: f.vendorName }]}
+        meta={[
+          {
+            id: "vendor",
+            label: "Vendor",
+            icon: "vendor",
+            value: f.vendorName,
+          },
+        ]}
       />
       <HeroFigureStrip
         hero={{
           id: "total",
           label: "Total paid",
+          icon: "money",
           value: <CurrencyValue value={13} />,
         }}
-        secondary={[{ id: "items", label: "Items", value: f.count }]}
+        secondary={[
+          { id: "items", label: "Items", icon: "number", value: f.count },
+        ]}
       />
       <SummarySection title="Progress">
         <MilestoneArc
           label="Purchase progress"
           nodes={[
-            { id: "order", label: "Ordered", state: "completed" },
-            { id: "receive", label: "Received", state: "active" },
-            { id: "file", label: "Filed", state: "upcoming" },
+            {
+              id: "order",
+              label: "Ordered",
+              icon: "purchase",
+              state: "completed",
+            },
+            {
+              id: "receive",
+              label: "Received",
+              icon: "shipment",
+              state: "active",
+            },
+            { id: "file", label: "Filed", icon: "handled", state: "upcoming" },
           ]}
         />
       </SummarySection>
@@ -642,9 +691,15 @@ function SummaryBlocksSpecimen() {
             {
               id: "product",
               label: f.productName,
+              icon: "product",
               value: <CurrencyValue value={12} />,
             },
-            { id: "tax", label: "Tax", value: <CurrencyValue value={1} /> },
+            {
+              id: "tax",
+              label: "Tax",
+              icon: "money",
+              value: <CurrencyValue value={1} />,
+            },
           ]}
         />
       </SummarySection>

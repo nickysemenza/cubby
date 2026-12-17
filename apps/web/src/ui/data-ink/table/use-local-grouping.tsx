@@ -24,8 +24,8 @@ export interface LocalGroupOption<T> {
   key: string;
   /** Label shown in the Group by menu and GroupConfig choice. */
   label: string;
-  /** Optional cross-platform attribute icon for this grouping option. */
-  icon?: CrossPlatformIconName;
+  /** The grouping option's cross-platform attribute icon. */
+  icon: CrossPlatformIconName;
   /** Group bucket value for a row; rows sharing a value land in one section. */
   value: (row: T) => string;
   /** Human label for a group bucket (defaults to the bucket value). */
@@ -151,7 +151,7 @@ export function useLocalGrouping<T extends RowData>({
         dateKind: null,
         buckets: [],
         label: activeOption.label,
-        icon: activeOption.icon ?? "choice",
+        icon: activeOption.icon,
         section: "core",
         noValueLabel: activeOption.noValueLabel ?? "Other",
         reason: null,
@@ -219,7 +219,7 @@ function LocalGroupByControl<T>({
             aria-current={option.key === value ? "true" : undefined}
             onClick={() => onChange(option.key)}
           >
-            <AttributeIcon name={option.icon ?? "choice"} />
+            <AttributeIcon name={option.icon} />
             <span>{option.label}</span>
             {option.key === value ? (
               <CheckIcon

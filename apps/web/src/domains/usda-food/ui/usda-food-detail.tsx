@@ -21,10 +21,30 @@ import {
 } from "~/lib/unit-mapping-utils";
 import type { IndexedSection } from "~/ui/data-ink/table/indexed-sections";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
+import {
+  AttributeIcon,
+  registerAttributeIcons,
+} from "~/ui/domain/attribute-icon";
 import { type Fact, Facts } from "~/ui/domain/facts";
+import { BrandIcon } from "~/ui/icons/brand.gen";
+import { BuildingIcon } from "~/ui/icons/building.gen";
+import { FoodIcon } from "~/ui/icons/food.gen";
+import { ScanBarcodeIcon } from "~/ui/icons/scan-barcode.gen";
+import { SourcesIcon } from "~/ui/icons/sources.gen";
+import { WeightIcon } from "~/ui/icons/weight.gen";
 import { domainWayfinding } from "~/ui/surfaces/domain-wayfinding";
 
 import { UsdaFoodActions } from "./usda-food-actions";
+
+// USDA fact glyphs outside the eager core and entity sets.
+registerAttributeIcons({
+  brand: BrandIcon,
+  building: BuildingIcon,
+  food: FoodIcon,
+  scanBarcode: ScanBarcodeIcon,
+  sources: SourcesIcon,
+  weight: WeightIcon,
+});
 
 const COOK_WAYFINDING = {
   label: domainWayfinding("cook").label,
@@ -115,21 +135,25 @@ export const USDAFoodDetail: React.FC<{
     {
       id: "brand",
       label: "Brand",
+      icon: <AttributeIcon name="brand" />,
       value: brandedFoodInfo?.brand_name,
     },
     {
       id: "manufacturer",
       label: "Manufacturer",
+      icon: <AttributeIcon name="building" />,
       value: brandedFoodInfo?.brand_owner,
     },
     {
       id: "category",
       label: "Category",
+      icon: <AttributeIcon name="productCategory" />,
       value: brandedFoodInfo?.branded_food_category,
     },
     {
       id: "upc",
       label: "UPC",
+      icon: <AttributeIcon name="scanBarcode" />,
       value: brandedFoodInfo?.gtin_upc,
       className: "font-mono tabular-nums",
     },
@@ -140,6 +164,7 @@ export const USDAFoodDetail: React.FC<{
   const servingFacts: Fact[] = [
     {
       id: "serving-size",
+      icon: <AttributeIcon name="weight" />,
       label:
         resolved?.source === "USDA NLEA serving"
           ? "USDA reference serving (NLEA)"
@@ -151,6 +176,7 @@ export const USDAFoodDetail: React.FC<{
     {
       id: "household-serving",
       label: "Household serving",
+      icon: <AttributeIcon name="food" />,
       value: serving?.household_serving_fulltext,
     },
   ].filter((fact) => fact.value != null && fact.value !== "");
@@ -259,16 +285,23 @@ export const USDAFoodDetail: React.FC<{
   // A USDA food is reference data: its machinery is where the record came
   // from, never a Cubby workflow.
   const provenance: Fact[] = [
-    { id: "source", label: "Source", value: "USDA FoodData Central" },
+    {
+      id: "source",
+      label: "Source",
+      icon: <AttributeIcon name="sources" />,
+      value: "USDA FoodData Central",
+    },
     {
       id: "fdc-id",
       label: "FDC ID",
+      icon: <AttributeIcon name="identifier" />,
       value: String(fdc_id),
       className: "font-mono tabular-nums",
     },
     {
       id: "data-type",
       label: "Data type",
+      icon: <AttributeIcon name="kind" />,
       value: dataTypeLabel(foodInfo.data_type),
     },
     ...(legacyFoodInfo
@@ -276,6 +309,7 @@ export const USDAFoodDetail: React.FC<{
           {
             id: "ndb",
             label: "NDB",
+            icon: <AttributeIcon name="identifier" />,
             value: legacyFoodInfo.ndb_number,
             className: "font-mono tabular-nums",
           },
@@ -284,6 +318,7 @@ export const USDAFoodDetail: React.FC<{
     {
       id: "linked",
       label: "Linked products",
+      icon: <AttributeIcon name="product" />,
       value: String(linkedProducts.length),
       className: "font-mono tabular-nums",
     },

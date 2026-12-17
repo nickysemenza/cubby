@@ -1428,7 +1428,7 @@ package struct EntityListView: View {
     }
 
     private func sortHeading(
-        _ title: String, accessibleTitle: String? = nil, icon: CubbyIcon?, key: String?,
+        _ title: String, accessibleTitle: String? = nil, icon: CubbyIcon, key: String?,
         model: GenericEntityListModel
     ) -> some View {
         Button {
@@ -1735,7 +1735,7 @@ package struct EntityListView: View {
                         HStack(spacing: 0) {
                             sortHeading(
                                 tableTitleLabel,
-                                icon: descriptor.field(descriptor.titleField)?.icon,
+                                icon: descriptor.sortIcon(descriptor.titleField),
                                 key: descriptor.sortFields.contains(descriptor.titleField)
                                     ? descriptor.titleField : nil, model: model
                             )
@@ -2085,8 +2085,9 @@ package struct EntityListView: View {
 
     private func groupIcon(for section: EntityListSection, model: GenericEntityListModel) -> CubbyIcon? {
         let dimensions = model.groupDimensions
-        guard dimensions.indices.contains(section.depth) else { return nil }
-        return descriptor.groupChoice(dimensions[section.depth].key)?.icon
+        guard !section.path.isEmpty, dimensions.indices.contains(section.depth) else { return nil }
+        let key = dimensions[section.depth].key
+        return descriptor.groupChoice(key)?.icon ?? descriptor.field(key)?.icon ?? .stack
     }
 
     /// A section's rows: flat, or nested under their declared parent with batch rows.

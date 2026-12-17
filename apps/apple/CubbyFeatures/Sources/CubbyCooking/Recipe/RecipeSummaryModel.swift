@@ -156,16 +156,16 @@ struct RecipeSummaryModel {
 extension SummaryFigure {
     /// A cost or nutrient total with both ends, marked ◐ when inputs are missing. Nil when nothing is
     /// known, so a Summary never leads with a dash.
-    init?(_ label: String, amount: MeasuredAmount, style: MeasureStyle) {
+    init?(_ label: String, amount: MeasuredAmount, style: MeasureStyle, icon: CubbyIcon) {
         guard !amount.isEmpty else { return nil }
         guard let bounds = amount.bounds else {
             guard amount.hasPending else { return nil }
-            self.init(label, value: MeasuredText.pending, spokenValue: "still calculating")
+            self.init(label, value: MeasuredText.pending, spokenValue: "still calculating", icon: icon)
             return
         }
         self.init(
             label, value: MeasuredText.label(MeasuredAmount(bounds), style: style),
-            isFloor: amount.isPartial, spokenValue: MeasuredText.spoken(amount, style: style))
+            isFloor: amount.isPartial, spokenValue: MeasuredText.spoken(amount, style: style), icon: icon)
     }
 }
 

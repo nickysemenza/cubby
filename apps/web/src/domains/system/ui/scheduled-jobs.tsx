@@ -29,15 +29,26 @@ import {
   useLocalGrouping,
 } from "~/ui/data-ink/table/use-local-grouping";
 import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
+import { registerAttributeIcons } from "~/ui/domain/attribute-icon";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { StateBadge } from "~/ui/domain/state-badge";
+import { HealthIcon } from "~/ui/icons/health.gen";
+import { NightModeIcon } from "~/ui/icons/night-mode.gen";
+import { ScheduledIcon } from "~/ui/icons/scheduled.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
+
+// Grouping glyphs outside the eager core and entity sets.
+registerAttributeIcons({
+  scheduled: ScheduledIcon,
+  nightMode: NightModeIcon,
+  health: HealthIcon,
+});
 
 export const scheduledJobsQueryOptions = () =>
   machinery.scheduledJobs.queryOptions({});
@@ -87,6 +98,7 @@ const JOB_GROUP_OPTIONS: readonly LocalGroupOption<ScheduledJob>[] = [
   {
     key: "cadence",
     label: "Cadence",
+    icon: "scheduled",
     value: (job) => job.cadence,
     groupLabel: (_value, job) => CADENCE_TITLE[job.cadence],
     order: CADENCE_ORDER,
@@ -94,6 +106,7 @@ const JOB_GROUP_OPTIONS: readonly LocalGroupOption<ScheduledJob>[] = [
   {
     key: "gate",
     label: "Gate",
+    icon: "nightMode",
     value: (job) => (job.quietHoursGated ? "quiet_hours" : "ungated"),
     groupLabel: (_value, job) =>
       job.quietHoursGated ? "Quiet hours" : "Ungated",
@@ -102,6 +115,7 @@ const JOB_GROUP_OPTIONS: readonly LocalGroupOption<ScheduledJob>[] = [
   {
     key: "outcome",
     label: "Outcome",
+    icon: "health",
     value: (job) => job.outcome,
     groupLabel: (_value, job) => OUTCOME_STATE[job.outcome].option.label,
     order: [

@@ -27,10 +27,16 @@ import { fieldExplanation } from "~/integrations/tanstack-query/generated/domain
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { CELL_RAIL_BUTTON_CLASS } from "~/ui/data-ink/table/cell-frame";
+import {
+  AttributeIcon,
+  registerAttributeIcons,
+} from "~/ui/domain/attribute-icon";
 import { Facts } from "~/ui/domain/facts";
 import { Ledger, LedgerCell, LedgerRow } from "~/ui/domain/ledger";
 import { CloseIcon } from "~/ui/icons/close.gen";
+import { CodeIcon } from "~/ui/icons/code.gen";
 import { InfoIcon } from "~/ui/icons/info.gen";
+import { RulesIcon } from "~/ui/icons/rules.gen";
 import {
   ProvenanceGlyph,
   provenanceKindOf,
@@ -77,6 +83,12 @@ import { ImageChain } from "./image-chain";
 import { QualityCalculation } from "./quality-calculation";
 import { RawEvidence } from "./raw-evidence";
 import { ResolutionEvidence } from "./resolution-evidence";
+
+// Explanation fact glyphs outside the eager core and entity sets.
+registerAttributeIcons({
+  code: CodeIcon,
+  rules: RulesIcon,
+});
 
 const explanationSourceKey = (source: ExplanationSource): string =>
   [
@@ -980,11 +992,13 @@ export function ExplanationTechnicalDetails({
           facts={[
             {
               label: "Rule",
+              icon: <AttributeIcon name="rules" />,
               value: `${data.rule.id} · r${data.rule.revision}`,
               className: "font-mono break-all",
             },
             {
               label: "Result code",
+              icon: <AttributeIcon name="code" />,
               value: String(fieldValueOf(data.envelope)),
               className: "font-mono",
               hide:
@@ -993,6 +1007,7 @@ export function ExplanationTechnicalDetails({
             },
             {
               label: "Evaluated",
+              icon: <AttributeIcon name="date" />,
               value: <DateDisplay timestamp={data.evaluatedAt} />,
             },
           ]}

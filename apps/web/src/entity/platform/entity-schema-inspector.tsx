@@ -10,6 +10,7 @@ import {
   isBrowserRoutedEntity,
 } from "~/entity/entities";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { Facts as SharedFacts } from "~/ui/domain/facts";
 import { Picker } from "~/ui/forms/picker";
 import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
@@ -307,7 +308,16 @@ function Relations({
           header: "Target",
           headClassName: head,
           cellClassName: cell,
-          cell: (relation) => target(relation.target),
+          cell: (relation) => (
+            <span className="inline-flex items-center gap-1.5">
+              <EntityIcon
+                entity={relation.target}
+                aria-hidden="true"
+                className="size-3.5 shrink-0"
+              />
+              {target(relation.target)}
+            </span>
+          ),
         },
         {
           id: "column-2",
@@ -382,7 +392,12 @@ function Filters({ presentation }: { presentation: SchemaEntity }) {
           header: "URL key",
           headClassName: head,
           cellClassName: cn(cell, "font-mono"),
-          cell: (filter) => filter.urlKey,
+          cell: (filter) => (
+            <span className="inline-flex items-center gap-1.5">
+              <AttributeIcon name={filter.icon} />
+              {filter.urlKey}
+            </span>
+          ),
         },
         {
           id: "column-1",

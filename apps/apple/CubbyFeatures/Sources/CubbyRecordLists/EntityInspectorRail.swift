@@ -81,7 +81,10 @@ struct EntityInspectorRail: View {
         var facts: [InspectorFact] = [.init(label: "Kind", value: descriptor.singular, icon: .kind)]
         for (key, label) in [("createdAt", "Created"), ("updatedAt", "Updated")] {
             if let text = row.raw.recordValue(key)?.stringValue {
-                facts.append(.init(label: label, value: Self.day(text), icon: descriptor.field(key)?.icon))
+                facts.append(
+                    .init(
+                        label: label, value: Self.day(text),
+                        icon: descriptor.field(key)?.icon ?? (key == "createdAt" ? .created : .history)))
             }
         }
         return facts

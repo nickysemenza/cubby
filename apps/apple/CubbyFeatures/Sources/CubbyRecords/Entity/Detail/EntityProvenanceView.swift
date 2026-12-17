@@ -435,7 +435,7 @@ private struct ProvenanceFactRowView: View {
                         AttributeLabel(
                             fact.label,
                             icon: descriptor.field(fact.id)?.icon
-                                ?? fact.whyField.flatMap(descriptor.field)?.icon
+                                ?? fact.whyField.flatMap(descriptor.field)?.icon ?? .info
                         )
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.primary)

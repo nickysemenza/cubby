@@ -93,9 +93,9 @@ struct MealSummaryFacts {
 
     var figures: [SummaryFigure] {
         [
-            SummaryFigure("Recipe cost", amount: cost, style: .currency),
-            SummaryFigure("Energy", amount: calories, style: .calories),
-            SummaryFigure("Protein", amount: protein, style: .grams),
+            SummaryFigure("Recipe cost", amount: cost, style: .currency, icon: .money),
+            SummaryFigure("Energy", amount: calories, style: .calories, icon: .calories),
+            SummaryFigure("Protein", amount: protein, style: .grams, icon: .protein),
         ].compactMap { $0 }
     }
 }

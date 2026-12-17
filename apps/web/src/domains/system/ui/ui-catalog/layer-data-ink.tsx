@@ -117,13 +117,20 @@ import {
 import { TreeOutline } from "~/ui/data-ink/tree-outline";
 import { TreeStatusRow } from "~/ui/data-ink/tree-status-row";
 import { Visualization } from "~/ui/data-ink/visualization";
+import { registerAttributeIcons } from "~/ui/domain/attribute-icon";
 import { EditIcon } from "~/ui/icons/edit.gen";
 import { ItemIcon } from "~/ui/icons/item.gen";
+import { ShelfIcon } from "~/ui/icons/shelf.gen";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
 
 import { type UiFixture, useFixture } from "./sandbox-context";
 import { Demo, type SpecimenRenderers } from "./specimen-kit";
+
+// Grouping glyphs outside the eager core and entity sets.
+registerAttributeIcons({
+  shelf: ShelfIcon,
+});
 
 type SampleRow = {
   id: string;
@@ -238,11 +245,13 @@ const GROUP_OPTIONS: readonly LocalGroupOption<SampleRow>[] = [
   {
     key: "stock",
     label: "Stock",
+    icon: "inventory",
     value: (row) => (row.qty > 0 ? "In stock" : "Out of stock"),
   },
   {
     key: "shelf",
     label: "Shelf",
+    icon: "shelf",
     value: (row) => row.shelf,
   },
 ];

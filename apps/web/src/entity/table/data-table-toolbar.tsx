@@ -320,7 +320,7 @@ function GroupMenu<TData extends RowData>({ table }: { table: Table<TData> }) {
             disabled={Boolean(choice.reason)}
             onClick={() => grouping.onChange(choice.key)}
           >
-            <AttributeIcon name={choice.icon ?? "choice"} />
+            <AttributeIcon name={choice.icon} />
             <span>
               {choice.label}
               {choice.reason && (

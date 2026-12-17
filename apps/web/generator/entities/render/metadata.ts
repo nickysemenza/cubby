@@ -237,7 +237,12 @@ export const renderEntityMetadataArtifacts = (
           // Option presets stay: Problems compile their server filters from
           // these descriptors (`problem-filter-semantics.ts`).
           filterDescriptors: entity.filterDescriptors.map((descriptor) =>
-            compactFilterDescriptor(descriptor),
+            compactFilterDescriptor({
+              ...descriptor,
+              icon:
+                entity.listFields.presentation[descriptor.columnId]?.icon ??
+                "choice",
+            }),
           ),
         },
       ];

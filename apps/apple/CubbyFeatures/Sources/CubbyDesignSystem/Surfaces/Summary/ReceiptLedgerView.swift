@@ -105,12 +105,18 @@ private struct ReceiptLineRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
             VStack(alignment: .leading, spacing: 1) {
-                AttributeLabel(line.label, icon: line.icon)
-                    .font(labelFont)
-                    .foregroundStyle(
-                        line.kind == .adjustment ? CubbyTokens.foregroundSecondary : CubbyTokens.foreground
-                    )
-                    .lineLimit(3)
+                Group {
+                    if let icon = line.icon {
+                        AttributeLabel(line.label, icon: icon)
+                    } else {
+                        Text(line.label)
+                    }
+                }
+                .font(labelFont)
+                .foregroundStyle(
+                    line.kind == .adjustment ? CubbyTokens.foregroundSecondary : CubbyTokens.foreground
+                )
+                .lineLimit(3)
                 if let detail = line.detail, !detail.isEmpty {
                     Text(detail).font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary).lineLimit(2)
                 }

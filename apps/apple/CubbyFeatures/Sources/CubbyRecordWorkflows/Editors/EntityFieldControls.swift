@@ -1021,10 +1021,12 @@ private struct TokenListRow: View {
                     draft = ""
                 }
         } label: {
-            LabeledContent(title) {
+            LabeledContent {
                 Text(tokens.isEmpty ? "None" : tokens.joined(separator: ", "))
                     .foregroundStyle(tokens.isEmpty ? .secondary : CubbyTokens.foreground)
                     .lineLimit(2)
+            } label: {
+                AttributeLabel(title, icon: icon)
             }
         }
     }
