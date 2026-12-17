@@ -1408,6 +1408,20 @@ describe("non-agent host service authority", () => {
       undoBrowserRepairProposal(ctx.db, ctx.actor, member, owned.shortcode, {
         proposalId,
       });
+    const nextOwner = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic new purchaser",
+    });
+    await db
+      .update(purchase)
+      .set({ purchaserOverrideId: nextOwner.id })
+      .where(eq(purchase.id, order.id));
+    expect(await undo()).toMatchObject({ failedCount: 1, undoneCount: 0 });
+    await db
+      .update(purchase)
+      .set({ purchaserOverrideId: null })
+      .where(eq(purchase.id, order.id));
+    expect(await contents()).toMatchObject([{ quantity: 2 }]);
     await db
       .update(shipmentItem)
       .set({ quantity: 1 })

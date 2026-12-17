@@ -88,6 +88,7 @@ import {
   asc,
   desc,
   eq,
+  exists,
   inArray,
   isNotNull,
   isNull,
@@ -146,7 +147,10 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  repositoryAcquireExclusiveMoneyLock,
+  repositoryQueries,
+} from "~/server/db/repository-access.boundary";
 import {
   entityAttachment,
   expense,
@@ -5256,6 +5260,7 @@ async function applyLinkExpenseProductAction(
   const undo: BrowserRepairUndoRecord = {
     reversible: true,
     kind: "link_expense_product",
+    purchaseShortcode: ctx.purchaseRow.shortcode,
     expenseShortcode: action.expenseShortcode,
     productShortcode,
     ...(createdProductShortcode ? { createdProductShortcode } : {}),
@@ -6215,6 +6220,16 @@ async function executeProposalActionsInTx(opts: {
     pendingReviewActionIds,
   } = opts;
 
+  // The shipment writer takes the money lock before locking purchase and
+  // expense rows. Take it in that order for the whole selected batch.
+  if (
+    actions.some(
+      (action) =>
+        action.kind === "attach_parcel_line" &&
+        selectedActionIds.includes(action.id),
+    )
+  )
+    await repositoryAcquireExclusiveMoneyLock(txDb);
   const { purchaseStates, productOnlyAllowed, productOnlyVendorId } =
     await loadApplyTargetStatesInTx(
       txDb,
@@ -6944,6 +6959,48 @@ async function undoSingleActionInTx(
   partyId: LedgerPartyId,
   undo: BrowserRepairUndoRecord,
 ) {
+  // A Run belongs to its initiator even when the underlying order has
+  // changed hands. Check the current owner before reverting any order edit.
+  const order = undo.parcel?.purchaseShortcode ?? undo.purchaseShortcode;
+  if (
+    order ||
+    (undo.kind === "link_expense_product" && undo.expenseShortcode)
+  ) {
+    const [target] = await repositoryQueries(txDb)
+      .select({ id: purchase.id })
+      .from(purchase)
+      .where(
+        and(
+          order ? eq(purchase.shortcode, order) : undefined,
+          undo.kind === "link_expense_product" && undo.expenseShortcode
+            ? exists(
+                repositoryQueries(txDb)
+                  .select({ id: expense.id })
+                  .from(expense)
+                  .where(
+                    and(
+                      eq(expense.purchaseId, purchase.id),
+                      eq(expense.shortcode, undo.expenseShortcode),
+                      notDeleted(expense),
+                    ),
+                  ),
+              )
+            : undefined,
+          memberOwnsPurchase({
+            userId: kernelCtx.actorContext.userId,
+            ledgerPartyId: partyId,
+          }),
+          notDeleted(purchase),
+        ),
+      )
+      .for("no key update")
+      .limit(1);
+    if (!target)
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "The purchase is no longer available to this member.",
+      );
+  }
   if (undo.kind === "attach_parcel_line") {
     if (!undo.parcel)
       throw createAppError("RUN_CONTROL_REFUSED", "Missing parcel receipt.");
@@ -7087,6 +7144,18 @@ export async function undoBrowserRepairProposal(
           (b.outcome.appliedOrder ?? b.idx) - (a.outcome.appliedOrder ?? a.idx),
       )
       .map(({ idx }) => idx);
+
+    if (
+      undoIndices.some((i) => {
+        const undo = nextOutcomes[i]?.undo;
+        return (
+          undo?.parcel ||
+          undo?.purchaseShortcode ||
+          undo?.kind === "link_expense_product"
+        );
+      })
+    )
+      await repositoryAcquireExclusiveMoneyLock(txDb);
 
     for (const i of undoIndices) {
       const outcome = nextOutcomes[i]!;
