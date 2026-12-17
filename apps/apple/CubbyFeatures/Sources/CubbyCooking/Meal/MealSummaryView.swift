@@ -122,12 +122,14 @@ private struct MealMatrixLens: View {
             recipeStrip
             matrix
             if !facts.recipes.isEmpty {
-                OpenOnWebButton(
-                    target: .route(
-                        path: "/meals/shopping-list",
-                        query: facts.day.value.map { ["from": $0, "to": $0, "view": "matrix"] }
-                            ?? ["view": "matrix"]),
-                    label: "Open stock-aware shopping list on web")
+                if let day = facts.day.value {
+                    MealStockBreakdown(mealID: mealID, day: day)
+                        .id(day)
+                } else {
+                    OpenOnWebButton(
+                        target: .route(path: "/meals/shopping-list", query: ["view": "matrix"]),
+                        label: "Review the shopping list")
+                }
             }
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 SummaryBlockHeader("Per diner")

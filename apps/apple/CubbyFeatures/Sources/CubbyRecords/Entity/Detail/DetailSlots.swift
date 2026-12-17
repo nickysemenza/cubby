@@ -197,6 +197,7 @@ private struct ProductJourneySummaryView: View {
                             : "Ownership is uncertain: recorded movements do not establish the current quantity."
             )
             .font(.subheadline)
+            if !isService { ReceiptPriceHistory(productID: product.id).id(product.id) }
             if !isService && product.ownershipEvidence.state != .exited {
                 Label(
                     ownPhotos == 0 ? "Add an item photo" : "\(ownPhotos) own photos",

@@ -173,7 +173,10 @@ export const needRowLabel = (
     : row.name;
 };
 
-/** A quantity in the row's `basisUnit`, known only between two bounds. They are equal when it is exact. */
+/**
+ * @public Names the generated StockRangeOut used by Apple meal rows.
+ * Equal bounds mean an exact quantity in the row's basis unit.
+ */
 export const stockRangeOut = z.object({
   least: z.number().nonnegative(),
   most: z.number().nonnegative(),
