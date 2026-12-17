@@ -48,6 +48,37 @@ export const currentProductConversionCoverageCondition = () =>
     sql`${productConversionCoverage.computedAt} >= now() - interval '7 days'`,
   );
 
+// Renew one day before expiry. Selection and publication must agree when a
+// Product edit has already refreshed the row while a batch was in flight.
+const renewalDue =
+  () => sql`(${productConversionCoverage.status} <> ${readyCoverage}
+ OR ${productConversionCoverage.engineVersion} <> ${PRODUCT_CONVERSION_COVERAGE_ENGINE_VERSION}
+ OR ${productConversionCoverage.computedAt} <= now() - interval '6 days')`;
+
+export async function dueProductConversions(
+  db: Database,
+  after: string | undefined,
+  limit: number,
+) {
+  const rows = await getDb(db)
+    .select({ id: product.id })
+    .from(product)
+    .leftJoin(
+      productConversionCoverage,
+      eq(productConversionCoverage.productId, product.id),
+    )
+    .where(
+      and(
+        notDeleted(product),
+        after ? sql`${product.id} > ${after}::uuid` : undefined,
+        sql`(${productConversionCoverage.productId} is null OR ${renewalDue()})`,
+      ),
+    )
+    .orderBy(product.id)
+    .limit(limit);
+  return rows.map((row) => row.id);
+}
+
 export type { ProductConversionCoverageProjection };
 
 /**
@@ -143,14 +174,18 @@ export const loadProductConversionCoverageProjection = async (
 export const writeProductConversionCoverageProjection = async (
   db: Database,
   rows: readonly ProductConversionCoverageProjection[],
+  renewalStartedAt?: Date,
 ): Promise<void> => {
   if (rows.length === 0) return;
-  await repositoryTransactionDatabase(db, (tx) => writeCoverage(tx, rows));
+  await repositoryTransactionDatabase(db, (tx) =>
+    writeCoverage(tx, rows, renewalStartedAt),
+  );
 };
 
 async function writeCoverage(
   db: Database,
   rows: readonly ProductConversionCoverageProjection[],
+  renewalStartedAt?: Date,
 ): Promise<void> {
   const now = new Date();
   const changed = await getDb(db)
@@ -173,7 +208,12 @@ async function writeCoverage(
         engineVersion: PRODUCT_CONVERSION_COVERAGE_ENGINE_VERSION,
         computedAt: now,
       },
-      setWhere: sql`(${productConversionCoverage.coverageTier}, ${productConversionCoverage.coveredKinds}, ${productConversionCoverage.applicableKinds}, ${productConversionCoverage.islandCount}, ${productConversionCoverage.status}, ${productConversionCoverage.engineVersion}) IS DISTINCT FROM (excluded."coverageTier", excluded."coveredKinds", excluded."applicableKinds", excluded."islandCount", excluded."status", excluded."engineVersion") OR ${productConversionCoverage.computedAt} < now() - interval '7 days'`,
+      setWhere: renewalStartedAt
+        ? and(
+            renewalDue(),
+            sql`${productConversionCoverage.computedAt} < ${renewalStartedAt.toISOString()}::timestamptz AT TIME ZONE 'UTC'`,
+          )
+        : sql`(${productConversionCoverage.coverageTier}, ${productConversionCoverage.coveredKinds}, ${productConversionCoverage.applicableKinds}, ${productConversionCoverage.islandCount}, ${productConversionCoverage.status}, ${productConversionCoverage.engineVersion}) IS DISTINCT FROM (excluded."coverageTier", excluded."coveredKinds", excluded."applicableKinds", excluded."islandCount", excluded."status", excluded."engineVersion") OR ${renewalDue()}`,
     })
     .returning({ id: productConversionCoverage.productId });
   if (changed.length) {

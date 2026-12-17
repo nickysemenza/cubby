@@ -57,8 +57,16 @@ describe("Quality refresh", () => {
     expect(
       (await execute("member-session:synthetic")).structuredContent,
     ).toEqual({ queued: true });
+    expect(
+      (await execute("member-pi:synthetic", { target: "conversions" })).isError,
+    ).toBe(true);
+    expect(
+      (await execute("member-session:synthetic", { target: "conversions" }))
+        .structuredContent,
+    ).toEqual({ queued: true });
     expect(send.mock.calls.map(([job]) => job)).toEqual([
       { version: 4, kind: "derived_quality" },
+      { version: 4, kind: "derived_conversions" },
     ]);
   });
 

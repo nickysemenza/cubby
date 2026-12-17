@@ -196,7 +196,7 @@ export const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
   derivedCatchUpJobSchema,
   z.strictObject({
     version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
-    kind: z.literal("derived_quality"),
+    kind: z.enum(["derived_quality", "derived_conversions"]),
     cursor: z.json().nullable().optional(),
   }),
   embeddingSyncJobSchema,

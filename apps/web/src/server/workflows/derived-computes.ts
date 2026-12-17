@@ -9,6 +9,7 @@ import {
   isEmbeddableEntity,
 } from "@cubby/schemas/search";
 import { sql } from "drizzle-orm";
+import { z } from "zod";
 
 import { expenseDerivedComputes } from "~/domains/expense/server/repo/derived";
 import { ingredientReadSnapshotSink } from "~/domains/ingredient/server/repo/read-snapshot";
@@ -20,6 +21,7 @@ import {
   enumerateStaleMealRecipeDecisionTotals,
   prepareMealRecipeDecisionTotals,
 } from "~/domains/meal/server/repo/decision-totals";
+import { dueProductConversions } from "~/domains/product/server/repo/conversion-coverage";
 import { productDerivedComputes } from "~/domains/product/server/repo/derived";
 import { productListFactsSink } from "~/domains/product/server/repo/list-facts";
 import {
@@ -51,6 +53,10 @@ import {
   prepareSearchDocuments,
   publishPreparedSearchDocuments,
 } from "~/server/generic/search/repo/search-document";
+import type {
+  DirectPageResult,
+  PageJson,
+} from "~/server/workflows/background-tasks/direct-page";
 import {
   scheduleEmbeddingSync,
   schedulePhotoEmbeddingSync,
@@ -173,8 +179,42 @@ const mealRecipeDecisionTotalsSink = derivedSink({
   },
 });
 
+const CONVERSION_PAGE_SIZE = 100;
+const conversionCursor = z.strictObject({
+  afterId: z.uuid().optional(),
+  processed: z.int().nonnegative().default(0),
+});
+export async function renewConversionPage(
+  db: Database,
+  raw: PageJson | null,
+): Promise<DirectPageResult> {
+  const cursor = conversionCursor.parse(raw ?? {});
+  const startedAt = new Date();
+  const ids = await dueProductConversions(
+    db,
+    cursor.afterId,
+    CONVERSION_PAGE_SIZE,
+  );
+  if (!ids.length) return { done: true, cursor: null };
+  const prepared = await prepareProductConversionCoverage(
+    db,
+    ids,
+    new USDAClient(requestUsdaRelease()),
+  );
+  return {
+    done: ids.length < CONVERSION_PAGE_SIZE,
+    cursor: {
+      afterId: ids[ids.length - 1]!,
+      processed: cursor.processed + ids.length,
+    },
+    async publish(tx) {
+      await prepared.publish(tx, ids, startedAt);
+    },
+  };
+}
+
 const conversionCoverageSink = derivedSink({
-  preparationBatchSize: 100,
+  preparationBatchSize: CONVERSION_PAGE_SIZE,
   prepare: (db, ids) =>
     prepareProductConversionCoverage(
       db,

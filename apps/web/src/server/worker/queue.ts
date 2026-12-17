@@ -239,7 +239,8 @@ function v4JobPriority(job: BackgroundJobMessage): number {
 
 function isFreshSweepKickoff(job: BackgroundJobMessage): string | null {
   if (
-    (job.kind === "derived_quality" ||
+    (job.kind === "derived_conversions" ||
+      job.kind === "derived_quality" ||
       job.kind === "derived_snapshot" ||
       job.kind === "embedding_sync" ||
       job.kind === "photo_embedding_sync") &&

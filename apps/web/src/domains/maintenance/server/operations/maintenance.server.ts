@@ -39,7 +39,7 @@ export const maintenanceHandlers = implementOperationDomain(
       launchMaintenanceRun(context.db, context.actorContext, "manual"),
     status: (context) => readMaintenanceStatus(context.db),
     runtime: async () => getRuntimeInfo(),
-    refreshQuality: async (context) => {
+    refreshQuality: async (context, input) => {
       if (
         !isDirectMember(context.actorContext) ||
         !(await context.currentParty())
@@ -51,7 +51,10 @@ export const maintenanceHandlers = implementOperationDomain(
       return {
         queued: await enqueueBackgroundJob({
           version: 4,
-          kind: "derived_quality",
+          kind:
+            input.target === "conversions"
+              ? "derived_conversions"
+              : "derived_quality",
         }),
       };
     },

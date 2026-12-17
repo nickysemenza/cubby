@@ -240,6 +240,7 @@ const RECIPE_TOTAL_TABLES = new Set([
 ]);
 
 type SingletonSweepPool =
+  | "derived_conversions"
   | "derived_quality"
   | "derived_snapshot"
   | "derived_catch_up"
@@ -254,6 +255,7 @@ type ActiveSweepPool =
 
 /** `PassTimings` names, matching the retired kernel Pass names. */
 const SWEEP_PASS_NAMES: Record<SingletonSweepPool, string> = {
+  derived_conversions: "derived.conversions",
   derived_quality: "derived.quality",
   derived_snapshot: "derived.snapshot",
   derived_catch_up: "derived.catch-up",
@@ -512,9 +514,9 @@ async function runScheduledJob(
         break;
       }
       case "daily-maintenance": {
-        // Let both launches finish even when one rejects.
+        // Launch maintenance and each independent projection even if one rejects.
         const householdDate = householdLocalDate(new Date());
-        const [maintenance, quality] = await Promise.allSettled([
+        const [maintenance, quality, conversions] = await Promise.allSettled([
           Sentry.withMonitor(
             "daily-maintenance",
             () => launchMaintenanceRun(db, systemActor(), { householdDate }),
@@ -527,6 +529,7 @@ async function runScheduledJob(
             },
           ),
           enqueueBackgroundJob({ version: 4, kind: "derived_quality" }),
+          enqueueBackgroundJob({ version: 4, kind: "derived_conversions" }),
         ]);
         if (maintenance.status === "rejected") throw maintenance.reason;
         // Daily lightweight backstop for stale Recipe.totals, MealRecipe.decisionTotals,
@@ -546,6 +549,7 @@ async function runScheduledJob(
           new USDAClient(requestUsdaRelease()),
         );
         if (quality.status === "rejected") throw quality.reason;
+        if (conversions.status === "rejected") throw conversions.reason;
         break;
       }
       case "retention": {
@@ -700,13 +704,25 @@ export async function executeBackgroundJobV4(
   return withWorkContext(() => runBackgroundJobV4(db, message));
 }
 
-async function runQualitySweep(db: Database, cursor: PageJson | null) {
+const renewConversionPage = lazyJob(
+  () => import("~/server/workflows/derived-computes"),
+  "renewConversionPage",
+);
+
+async function runQualitySweep(
+  db: Database,
+  raw: PageJson | undefined,
+  kind: "derived_quality" | "derived_conversions" = "derived_quality",
+) {
+  const cursor = raw ?? null;
+  const page =
+    kind === "derived_quality" ? catchUpQualityPage : renewConversionPage;
   return runSingletonSweepPage(
     db,
-    "derived_quality",
+    kind,
     cursor,
-    () => catchUpQualityPage(db, cursor),
-    singletonSweep("derived_quality"),
+    () => page(db, cursor),
+    singletonSweep(kind),
   );
 }
 
@@ -739,8 +755,9 @@ async function runBackgroundJobV4(
         recordId: message.recordId,
       });
       return;
+    case "derived_conversions":
     case "derived_quality":
-      return runQualitySweep(db, message.cursor ?? null);
+      return runQualitySweep(db, message.cursor, message.kind);
     case "derived_snapshot":
       await runSingletonSweepPage(
         db,
@@ -864,7 +881,7 @@ async function runBackgroundJobV4(
     case "derived_catch_up": {
       // Continuations queued by a pre-split Worker retain their exact position.
       if (cursorProgress(message.cursor ?? null).phase === "quality") {
-        return runQualitySweep(db, message.cursor ?? null);
+        return runQualitySweep(db, message.cursor);
       }
       const initialCursor =
         message.cursor ??
