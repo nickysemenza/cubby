@@ -2501,6 +2501,73 @@ describe("non-agent host service authority", () => {
     });
   }, 60_000);
 
+  it("stops a broken mail query once, preserving retry for transient failures and fencing stale dispatches", async () => {
+    const { party, env } = await services();
+    const owned = await startAgentRunFixture(ctx.db, {
+      ledgerPartyId: party.id,
+    });
+    const host = runServicesFor(env, testExecutionCtx, owned.id);
+    await getDb(ctx.db)
+      .update(run)
+      .set({
+        input: {
+          kind: "mail_research",
+          sources: [
+            { orderMailId: crypto.randomUUID(), checksum: "b".repeat(64) },
+          ],
+        },
+      })
+      .where(eq(run.id, owned.id));
+    const mail = await import("./mail-import-claim");
+    const claim = vi.spyOn(mail, "claimMailImportWork");
+    const fault = (code: string) =>
+      new Error("Synthetic query with private parameters", {
+        cause: Object.assign(new Error("driver failure"), { code }),
+      });
+    const state = async () =>
+      (
+        await getDb(ctx.db)
+          .select({
+            status: run.status,
+            detail: run.dispatchError,
+            failure: run.failureCode,
+          })
+          .from(run)
+          .where(eq(run.id, owned.id))
+      )[0];
+    try {
+      claim.mockRejectedValueOnce(fault("40001"));
+      await expect(
+        host.claimNextWork({ operationId: "serialization" }),
+      ).rejects.toThrow("Synthetic query");
+      expect((await state())?.status).toBe("running");
+      claim.mockImplementationOnce(async () => {
+        await getDb(ctx.db)
+          .update(run)
+          .set({ dispatchEventId: crypto.randomUUID() })
+          .where(eq(run.id, owned.id));
+        throw fault("42601");
+      });
+      expect(
+        await host.claimNextWork({ operationId: "old-generation" }),
+      ).toEqual({ kind: "stopped" });
+      expect((await state())?.status).toBe("running");
+      claim.mockRejectedValueOnce(fault("42601"));
+      const ref = { operationId: "syntax-failure" };
+      expect(await host.claimNextWork(ref)).toEqual({ kind: "stopped" });
+      expect(await state()).toEqual({
+        status: "failed",
+        failure: "agent_failed",
+        detail:
+          "Mail claim failed with PostgreSQL 42601. Retry after the query is fixed.",
+      });
+      expect(await host.claimNextWork(ref)).toEqual({ kind: "stopped" });
+      expect(claim).toHaveBeenCalledTimes(3);
+    } finally {
+      claim.mockRestore();
+    }
+  }, 60_000);
+
   it("records coordinator progress for a Mail import agent Run", async () => {
     const { party, env } = await services();
     const owned = await startAgentRunFixture(ctx.db, {
