@@ -207,49 +207,129 @@ const withinIdentityPeriod = (days: readonly (string | null)[]) => {
 const sourcePackageSpelling = (key: string) =>
   key.toLowerCase().replaceAll(/[^\p{L}\p{N}]/gu, "") || key;
 
+export class ShipmentLockSetChangedError extends Error {
+  readonly missingKeys: readonly string[];
+
+  constructor(message: string, missingKeys: readonly string[]) {
+    super(message);
+    this.name = "ShipmentLockSetChangedError";
+    this.missingKeys = missingKeys;
+  }
+}
+
+const lockStateSchema = z.object({
+  mode: z.string(),
+  held: z.string(),
+});
+
+const trackingClosureSchema = z.object({
+  tk: z.string(),
+});
+
+async function loadShipmentTrackingClosure(
+  db: Database,
+  seedKeys: readonly string[],
+): Promise<string[]> {
+  const rows = z.array(trackingClosureSchema).parse(
+    await getDb(db).execute(
+      sql`WITH RECURSIVE seed(tk) AS (
+            SELECT DISTINCT shipment_tracking_key(raw_key)
+            FROM unnest(${textArrayParam(seedKeys)}) AS raw_key
+            WHERE nullif(regexp_replace(raw_key, '[[:space:]]', '', 'g'), '') IS NOT NULL
+          ),
+          closure(tk) AS (
+            SELECT tk FROM seed WHERE tk IS NOT NULL AND tk <> ''
+            UNION
+            SELECT sibling."trackingKey"
+            FROM closure c
+            JOIN "ShipmentTrackingKey" hit ON hit."trackingKey" = c.tk
+            JOIN "ShipmentTrackingKey" sibling ON sibling."shipmentId" = hit."shipmentId"
+          )
+          SELECT tk FROM closure ORDER BY tk COLLATE "C"`,
+      "objects",
+    ),
+  );
+  return rows.map((row) => row.tk);
+}
+
 // Intake and explicit corrections use two-tier shipment advisory locks:
-// per-tracking-key intakes take shared coarse + lexicographically sorted fine
-// keys so unrelated packages run concurrently; whole-graph merges take the
-// exclusive coarse lock.
+// per-tracking-key intakes take shared coarse + transitive sibling fine keys in
+// byte-wise COLLATE "C" order and revalidate after waiting; whole-graph merges
+// take the exclusive coarse lock.
 export async function lockShipmentWrites(
   db: Database,
   trackingKeys?: readonly string[],
 ) {
+  const q = getDb(db);
   if (trackingKeys && trackingKeys.length > 0) {
     const normalized = [
       ...new Set(
         trackingKeys
-          .map((value) => normalizeTrackingNumber(value))
+          .map((value) => trackingIdentityNumber(value))
           .filter((value) => value.length > 0),
       ),
-    ].sort();
+    ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     if (normalized.length > 0) {
-      await getDb(db).execute(
+      const [state] = z.array(lockStateSchema).parse(
+        await q.execute(
+          sql`SELECT coalesce(current_setting('cubby.ship_lock_mode', true), '') AS mode,
+                     coalesce(current_setting('cubby.ship_locked_keys', true), '') AS held`,
+          "objects",
+        ),
+      );
+      if (state?.mode === "exclusive") return;
+
+      if (state?.mode === "per_key") {
+        const initial = await loadShipmentTrackingClosure(db, normalized);
+        if (initial.length === 0) return;
+        const held = new Set(state.held.split("\n").filter(Boolean));
+        const missing = initial.filter((key) => !held.has(key));
+        if (missing.length > 0) {
+          throw new ShipmentLockSetChangedError(
+            "Shipment per-key lock set is incomplete",
+            missing,
+          );
+        }
+        return;
+      }
+
+      await q.execute(
         sql`SELECT pg_advisory_xact_lock_shared(hashtextextended('shipment-evidence-intake', 0))`,
       );
-      await getDb(db).execute(
-        sql`SELECT pg_advisory_xact_lock(hashtextextended('shipment-tracking-key:' || sorted.tk, 0))
-            FROM (
-              SELECT DISTINCT tk
-              FROM (
-                SELECT shipment_tracking_key(k) AS tk
-                FROM unnest(${textArrayParam(normalized)}) AS t(k)
-                UNION
-                SELECT sibling."trackingKey" AS tk
-                FROM unnest(${textArrayParam(normalized)}) AS t(k)
-                JOIN "ShipmentTrackingKey" hit ON hit."trackingKey" = shipment_tracking_key(k)
-                JOIN "ShipmentTrackingKey" sibling ON sibling."shipmentId" = hit."shipmentId"
-              ) all_keys
-              WHERE tk IS NOT NULL AND tk <> ''
-              ORDER BY tk
-            ) sorted`,
+      const initial = await loadShipmentTrackingClosure(db, normalized);
+      if (initial.length === 0) return;
+
+      await q.execute(
+        sql`WITH ordered AS MATERIALIZED (
+              SELECT tk
+              FROM unnest(${textArrayParam(initial)}) WITH ORDINALITY AS u(tk, ord)
+              ORDER BY ord
+            )
+            SELECT pg_advisory_xact_lock(hashtextextended('shipment-tracking-key:' || tk, 0))
+            FROM ordered`,
+      );
+
+      const after = await loadShipmentTrackingClosure(db, initial);
+      const initialSet = new Set(initial);
+      const missing = after.filter((key) => !initialSet.has(key));
+      if (missing.length > 0) {
+        throw new ShipmentLockSetChangedError(
+          "Shipment tracking lock set expanded while waiting",
+          missing,
+        );
+      }
+
+      await q.execute(
+        sql`SELECT set_config('cubby.ship_lock_mode', 'per_key', true),
+                   set_config('cubby.ship_locked_keys', ${initial.join("\n")}, true)`,
       );
       return;
     }
   }
-  await acquireMoneyLock(getDb(db));
-  await getDb(db).execute(
-    sql`SELECT pg_advisory_xact_lock(hashtextextended('shipment-evidence-intake', 0))`,
+  await acquireMoneyLock(q);
+  await q.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended('shipment-evidence-intake', 0)),
+               set_config('cubby.ship_lock_mode', 'exclusive', true)`,
   );
 }
 

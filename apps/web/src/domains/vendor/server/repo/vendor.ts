@@ -116,7 +116,6 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   lockAndValidateForDelete,
   shortcodeSetCondition,
-  textArrayParam,
 } from "~/server/db/helpers/query";
 import { outer, related } from "~/server/db/helpers/related";
 import { acquireMoneyLock } from "~/server/db/money-lock";
@@ -1650,6 +1649,13 @@ export const mergeVendors = async (
   let planSummary: Omit<VendorMergeSummaryOut, "keepId"> | undefined;
 
   await withMoneyLockTransaction(db, async (tx) => {
+    // Acquire the coarse shipment lock before taking row locks on Vendor or
+    // Purchase rows so carrier repoints cannot invert lock order with
+    // concurrent Shipment writes referencing those Vendors.
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended('shipment-evidence-intake', 0)),
+                 set_config('cubby.ship_lock_mode', 'exclusive', true)`,
+    );
     const distinct = await readDistinctVendorPairs(tx);
     const targets = [keepId, ...losers];
     if (
@@ -1889,12 +1895,6 @@ export const mergeVendors = async (
       actor,
       survivorChanges,
     });
-    // Keep ShipmentTrackingKey.carrierKey aligned with the canonical survivor ID.
-    await tx.execute(sql`
-      UPDATE "ShipmentTrackingKey"
-      SET "carrierKey" = ${keepId}::text
-      WHERE "carrierKey" = ANY(${textArrayParam(losers)})
-    `);
     await recordDecisions(
       databaseForTransaction(tx),
       actor,

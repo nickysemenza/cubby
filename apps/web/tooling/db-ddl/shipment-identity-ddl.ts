@@ -61,106 +61,140 @@ RETURNS TABLE(first_day date, last_day date) LANGUAGE sql STABLE AS $$
   WHERE o."shipmentId" = p_id AND o."supersededById" IS NULL
 $$;
 
--- Maintain the reverse tracking-key index synchronously so identity candidate
--- probes hit btree ("trackingKey", "shipmentId") instead of scanning every Shipment.
-CREATE OR REPLACE FUNCTION shipment_tracking_key_sync(p_id uuid) RETURNS void
+-- Maintain the reverse tracking-key index synchronously on Shipment changes so
+-- identity candidate probes narrow candidate Shipment IDs via btree
+-- ("trackingKey", "shipmentId") instead of scanning every Shipment. Carrier
+-- identity and event date windows are always evaluated canonically from
+-- Shipment/ShipmentObservation/Email, never from lossy or cached columns.
+CREATE OR REPLACE FUNCTION shipment_tracking_key_sync_trigger() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
+  p_id uuid;
   live boolean;
-  w record;
+  desired text[];
 BEGIN
-  DELETE FROM "ShipmentTrackingKey" WHERE "shipmentId" = p_id;
+  IF TG_OP = 'UPDATE' THEN
+    IF (NEW."trackingNumber", NEW."extraTrackingNumbers", NEW."deletedAt")
+      IS NOT DISTINCT FROM (OLD."trackingNumber", OLD."extraTrackingNumbers", OLD."deletedAt") THEN
+      RETURN NULL;
+    END IF;
+  END IF;
+
+  p_id := CASE WHEN TG_OP = 'DELETE' THEN OLD.id ELSE NEW.id END;
+  IF p_id IS NULL THEN RETURN NULL; END IF;
+
   SELECT EXISTS (SELECT 1 FROM "Shipment" s WHERE s.id = p_id AND s."deletedAt" IS NULL) INTO live;
-  IF NOT live THEN RETURN; END IF;
-  SELECT * INTO w FROM shipment_identity_window(p_id);
-  INSERT INTO "ShipmentTrackingKey" ("shipmentId", "trackingKey", "carrierKey", "firstDay", "lastDay")
-  SELECT
-    p_id,
-    r.tracking_key,
-    max(r.carrier_key),
-    w.first_day,
-    w.last_day
+  IF NOT live THEN
+    DELETE FROM "ShipmentTrackingKey" WHERE "shipmentId" = p_id;
+    RETURN NULL;
+  END IF;
+
+  SELECT coalesce(array_agg(tk ORDER BY tk COLLATE "C"), ARRAY[]::text[])
+  INTO desired
   FROM (
-    SELECT
-      shipment_tracking_key(raw.number) AS tracking_key,
-      shipment_carrier_key(raw.carrier) AS carrier_key
+    SELECT DISTINCT shipment_tracking_key(raw.number) AS tk
     FROM "Shipment" s
-    LEFT JOIN "Vendor" v ON v.id = s."carrierId"
     CROSS JOIN LATERAL (
-      SELECT s."trackingNumber" AS number, v.shortcode AS carrier
+      SELECT s."trackingNumber" AS number
       UNION ALL
-      SELECT ref->>'trackingNumber', ref->>'carrierId'
-      FROM jsonb_array_elements(s."extraTrackingNumbers") ref
+      SELECT ref->>'trackingNumber'
+      FROM jsonb_array_elements(
+        CASE WHEN jsonb_typeof(s."extraTrackingNumbers") = 'array'
+          THEN s."extraTrackingNumbers" ELSE '[]'::jsonb END
+      ) ref
     ) raw
     WHERE s.id = p_id
       AND nullif(regexp_replace(raw.number, '[[:space:]]', '', 'g'), '') IS NOT NULL
-  ) r
-  WHERE r.tracking_key IS NOT NULL AND r.tracking_key <> ''
-  GROUP BY r.tracking_key
-  ON CONFLICT ("shipmentId", "trackingKey") DO UPDATE SET
-    "carrierKey" = excluded."carrierKey",
-    "firstDay" = excluded."firstDay",
-    "lastDay" = excluded."lastDay";
-END $$;
+  ) normalized
+  WHERE tk IS NOT NULL AND tk <> '';
 
-CREATE OR REPLACE FUNCTION shipment_tracking_key_sync_trigger() RETURNS trigger
-LANGUAGE plpgsql AS $$
-DECLARE p_id uuid; ids uuid[];
-BEGIN
-  IF TG_OP = 'UPDATE' THEN
-    IF TG_TABLE_NAME = 'Shipment' THEN
-      IF (NEW."carrierId", NEW."trackingNumber", NEW."extraTrackingNumbers", NEW."deletedAt")
-        IS NOT DISTINCT FROM (OLD."carrierId", OLD."trackingNumber", OLD."extraTrackingNumbers", OLD."deletedAt") THEN RETURN NULL; END IF;
-    ELSIF (NEW.event, NEW."shipmentId", NEW."supersededById")
-      IS NOT DISTINCT FROM (OLD.event, OLD."shipmentId", OLD."supersededById") THEN RETURN NULL; END IF;
-  END IF;
-  IF TG_TABLE_NAME = 'Shipment' THEN
-    IF TG_OP = 'DELETE' THEN ids := ARRAY[OLD.id];
-    ELSE ids := ARRAY[NEW.id]; END IF;
-  ELSIF TG_OP = 'UPDATE' THEN ids := ARRAY[NEW."shipmentId", OLD."shipmentId"];
-  ELSIF TG_OP = 'DELETE' THEN ids := ARRAY[OLD."shipmentId"];
-  ELSE ids := ARRAY[NEW."shipmentId"]; END IF;
-  FOR p_id IN SELECT DISTINCT value FROM unnest(ids) value WHERE value IS NOT NULL
-  LOOP
-    PERFORM shipment_tracking_key_sync(p_id);
-  END LOOP;
+  DELETE FROM "ShipmentTrackingKey"
+  WHERE "shipmentId" = p_id
+    AND NOT ("trackingKey" = ANY(desired));
+
+  INSERT INTO "ShipmentTrackingKey" ("shipmentId", "trackingKey", "carrierKey", "firstDay", "lastDay")
+  SELECT p_id, tk, NULL, NULL, NULL
+  FROM unnest(desired) AS tk
+  ON CONFLICT ("shipmentId", "trackingKey") DO NOTHING;
+
   RETURN NULL;
 END $$;
 
 CREATE OR REPLACE FUNCTION shipment_identity_candidates(p_refs jsonb, p_first date, p_last date)
 RETURNS TABLE(id uuid, shortcode text, purchase_id uuid, first_day date, last_day date, carrier_conflict boolean)
 LANGUAGE sql STABLE AS $$
-  WITH probe AS (
+  WITH probe AS MATERIALIZED (
     SELECT
       shipment_tracking_key(b->>'trackingNumber') AS tracking_key,
       b->>'carrier' AS carrier_key
     FROM jsonb_array_elements(p_refs) b
     WHERE nullif(regexp_replace(b->>'trackingNumber', '[[:space:]]', '', 'g'), '') IS NOT NULL
+  ),
+  matched_shipments AS MATERIALIZED (
+    SELECT DISTINCT k."shipmentId" AS id
+    FROM "ShipmentTrackingKey" k
+    WHERE k."trackingKey" = ANY(ARRAY(
+      SELECT DISTINCT p.tracking_key
+      FROM probe p
+      WHERE p.tracking_key IS NOT NULL AND p.tracking_key <> ''
+    ))
   )
   SELECT
     s.id,
     s.shortcode,
     s."purchaseId",
-    k."firstDay" AS first_day,
-    k."lastDay" AS last_day,
-    bool_or(k."carrierKey" IS NOT NULL AND p.carrier_key IS NOT NULL AND k."carrierKey" <> p.carrier_key)
-      AND NOT coalesce(bool_or(k."carrierKey" = p.carrier_key), false)
-  FROM probe p
-  JOIN "ShipmentTrackingKey" k ON k."trackingKey" = p.tracking_key
-  JOIN "Shipment" s ON s.id = k."shipmentId" AND s."deletedAt" IS NULL
-  WHERE p_first IS NULL OR k."firstDay" IS NULL OR
-    (p_first <= k."lastDay" + ${SHIPMENT_IDENTITY_PERIOD_DAYS} AND k."firstDay" <= p_last + ${SHIPMENT_IDENTITY_PERIOD_DAYS})
-  GROUP BY s.id, s.shortcode, s."purchaseId", k."firstDay", k."lastDay"
+    w.first_day,
+    w.last_day,
+    bool_or(a->>'carrier' IS NOT NULL AND p.carrier_key IS NOT NULL AND a->>'carrier' <> p.carrier_key)
+      AND NOT coalesce(bool_or(a->>'carrier' = p.carrier_key), false)
+  FROM "Shipment" s
+  CROSS JOIN LATERAL shipment_identity_window(s.id) w
+  CROSS JOIN LATERAL jsonb_array_elements(shipment_tracking_refs(s.id)) a
+  JOIN probe p ON a->>'trackingNumber' = p.tracking_key
+  WHERE s.id = ANY(ARRAY(SELECT ms.id FROM matched_shipments ms))
+    AND s."deletedAt" IS NULL
+    AND (p_first IS NULL OR w.first_day IS NULL OR
+      (p_first <= w.last_day + ${SHIPMENT_IDENTITY_PERIOD_DAYS} AND w.first_day <= p_last + ${SHIPMENT_IDENTITY_PERIOD_DAYS}))
+  GROUP BY s.id, s.shortcode, s."purchaseId", w.first_day, w.last_day
 $$;
 
 CREATE OR REPLACE FUNCTION shipment_identity_lock() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
   lock_keys text[];
+  old_keys text[];
+  new_keys text[];
+  held_keys text[];
+  missing_keys text[];
+  lock_mode text;
   k text;
   lock_tag text;
-  target_shipment_id uuid;
+  row_id uuid;
+  target_ids uuid[];
 BEGIN
+  -- Direct SQL INSERT/UPDATE/DELETE on identity columns without lockShipmentWrites
+  -- acquires the exclusive coarse lock at statement start, before PostgreSQL
+  -- reads shipment keys or takes any target row locks. Skip if this transaction
+  -- already holds shipment-evidence-intake (e.g. an older worker during rolling
+  -- deploy that took a shared coarse lock without setting cubby.ship_lock_mode)
+  -- so we never attempt a shared-to-exclusive lock upgrade (40P01).
+  IF TG_LEVEL = 'STATEMENT' THEN
+    IF coalesce(current_setting('cubby.ship_lock_mode', true), '') NOT IN ('per_key', 'exclusive') THEN
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_locks
+        WHERE pid = pg_backend_pid()
+          AND locktype = 'advisory'
+          AND objsubid = 1
+          AND granted
+          AND ((classid::bigint << 32) | objid::bigint) = hashtextextended('shipment-evidence-intake', 0)
+      ) THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended('shipment-evidence-intake', 0));
+        PERFORM set_config('cubby.ship_lock_mode', 'exclusive', true);
+      END IF;
+    END IF;
+    RETURN NULL;
+  END IF;
+
   -- Non-identity metadata/seller updates cannot introduce tracking conflicts;
   -- skip per-key advisory locks and ShipmentIdentityLock writes entirely.
   IF TG_OP = 'UPDATE' THEN
@@ -169,49 +203,151 @@ BEGIN
         IS NOT DISTINCT FROM (OLD."carrierId", OLD."trackingNumber", OLD."extraTrackingNumbers", OLD."deletedAt") THEN
         RETURN NEW;
       END IF;
-    ELSIF (NEW.event, NEW."shipmentId", NEW."supersededById")
-      IS NOT DISTINCT FROM (OLD.event, OLD."shipmentId", OLD."supersededById") THEN
+    ELSIF (NEW.event, NEW."shipmentId", NEW."supersededById", NEW."sourceCaptureId")
+      IS NOT DISTINCT FROM (OLD.event, OLD."shipmentId", OLD."supersededById", OLD."sourceCaptureId") THEN
       RETURN NEW;
     END IF;
   END IF;
-  -- Shared coarse lock serializes only against whole-graph merges; distinct
-  -- tracking keys proceed in parallel under lexicographically sorted fine locks.
-  PERFORM pg_advisory_xact_lock_shared(hashtextextended('shipment-evidence-intake', 0));
+
   IF TG_TABLE_NAME = 'Shipment' THEN
-    SELECT array_agg(DISTINCT tk ORDER BY tk) INTO lock_keys
-    FROM (
-      SELECT shipment_tracking_key(raw_num) AS tk
+    row_id := CASE WHEN TG_OP = 'DELETE' THEN OLD.id ELSE NEW.id END;
+
+    IF TG_OP <> 'DELETE' THEN
+      SELECT coalesce(array_agg(tk ORDER BY tk COLLATE "C"), ARRAY[]::text[]) INTO new_keys
       FROM (
-        SELECT CASE WHEN TG_OP <> 'DELETE' THEN NEW."trackingNumber" END AS raw_num
-        UNION ALL
-        SELECT CASE WHEN TG_OP <> 'INSERT' THEN OLD."trackingNumber" END
-        UNION ALL
-        SELECT ref->>'trackingNumber'
-        FROM jsonb_array_elements(CASE WHEN TG_OP <> 'DELETE' THEN NEW."extraTrackingNumbers" ELSE '[]'::jsonb END) ref
-        UNION ALL
-        SELECT ref->>'trackingNumber'
-        FROM jsonb_array_elements(CASE WHEN TG_OP <> 'INSERT' THEN OLD."extraTrackingNumbers" ELSE '[]'::jsonb END) ref
-      ) nums
-      WHERE nullif(regexp_replace(raw_num, '[[:space:]]', '', 'g'), '') IS NOT NULL
-    ) normalized
-    WHERE tk IS NOT NULL AND tk <> '';
-    target_shipment_id := CASE WHEN TG_OP = 'DELETE' THEN OLD.id ELSE NEW.id END;
+        SELECT DISTINCT shipment_tracking_key(raw_num) AS tk
+        FROM (
+          SELECT NEW."trackingNumber" AS raw_num
+          UNION ALL
+          SELECT ref->>'trackingNumber'
+          FROM jsonb_array_elements(
+            CASE WHEN jsonb_typeof(NEW."extraTrackingNumbers") = 'array'
+              THEN NEW."extraTrackingNumbers" ELSE '[]'::jsonb END
+          ) ref
+        ) nums
+        WHERE nullif(regexp_replace(raw_num, '[[:space:]]', '', 'g'), '') IS NOT NULL
+      ) normalized
+      WHERE tk IS NOT NULL AND tk <> '';
+    ELSE
+      new_keys := ARRAY[]::text[];
+    END IF;
+
+    IF TG_OP <> 'INSERT' THEN
+      SELECT coalesce(array_agg(tk ORDER BY tk COLLATE "C"), ARRAY[]::text[]) INTO old_keys
+      FROM (
+        SELECT DISTINCT shipment_tracking_key(raw_num) AS tk
+        FROM (
+          SELECT OLD."trackingNumber" AS raw_num
+          UNION ALL
+          SELECT ref->>'trackingNumber'
+          FROM jsonb_array_elements(
+            CASE WHEN jsonb_typeof(OLD."extraTrackingNumbers") = 'array'
+              THEN OLD."extraTrackingNumbers" ELSE '[]'::jsonb END
+          ) ref
+        ) nums
+        WHERE nullif(regexp_replace(raw_num, '[[:space:]]', '', 'g'), '') IS NOT NULL
+      ) normalized
+      WHERE tk IS NOT NULL AND tk <> '';
+    ELSE
+      old_keys := ARRAY[]::text[];
+    END IF;
+
+    SELECT coalesce(array_agg(tk ORDER BY tk COLLATE "C"), ARRAY[]::text[]) INTO lock_keys
+    FROM (
+      SELECT DISTINCT tk
+      FROM unnest(array_cat(new_keys, old_keys)) AS tk
+      WHERE tk IS NOT NULL AND tk <> ''
+      UNION
+      -- Include the shipment-level key whenever a row has no tracking keys or
+      -- transitions between trackingless and tracked, matching concurrent
+      -- ShipmentObservation writes on the trackingless state.
+      SELECT 'shipment:' || coalesce(row_id::text, 'none')
+      WHERE (cardinality(new_keys) = 0 AND cardinality(old_keys) = 0)
+        OR (TG_OP = 'UPDATE' AND (cardinality(old_keys) = 0 OR cardinality(new_keys) = 0))
+    ) combined;
+
+    IF lock_keys IS NULL OR array_length(lock_keys, 1) IS NULL THEN
+      lock_keys := ARRAY['shipment:' || coalesce(row_id::text, 'none')];
+    END IF;
   ELSE
-    target_shipment_id := CASE WHEN TG_OP = 'DELETE' THEN OLD."shipmentId" ELSE NEW."shipmentId" END;
-    SELECT array_agg(DISTINCT k2."trackingKey" ORDER BY k2."trackingKey") INTO lock_keys
-    FROM "ShipmentTrackingKey" k2
-    WHERE k2."shipmentId" = target_shipment_id;
+    target_ids := CASE
+      WHEN TG_OP = 'UPDATE' THEN ARRAY[NEW."shipmentId", OLD."shipmentId"]
+      WHEN TG_OP = 'DELETE' THEN ARRAY[OLD."shipmentId"]
+      ELSE ARRAY[NEW."shipmentId"]
+    END;
+
+    -- Read both ShipmentTrackingKey and Shipment (including soft-deleted rows)
+    -- so observation writes always share the same lock/revision key as a
+    -- concurrent Shipment restore.
+    SELECT array_agg(tk ORDER BY tk COLLATE "C") INTO lock_keys
+    FROM (
+      SELECT DISTINCT resolved.tk
+      FROM (
+        SELECT DISTINCT sid
+        FROM unnest(target_ids) AS sid
+        WHERE sid IS NOT NULL
+      ) targets
+      CROSS JOIN LATERAL (
+        WITH per_shipment AS (
+          SELECT k2."trackingKey" AS tk
+          FROM "ShipmentTrackingKey" k2
+          WHERE k2."shipmentId" = targets.sid
+          UNION
+          SELECT shipment_tracking_key(raw.number) AS tk
+          FROM "Shipment" s
+          CROSS JOIN LATERAL (
+            SELECT s."trackingNumber" AS number
+            UNION ALL
+            SELECT ref->>'trackingNumber'
+            FROM jsonb_array_elements(
+              CASE WHEN jsonb_typeof(s."extraTrackingNumbers") = 'array'
+                THEN s."extraTrackingNumbers" ELSE '[]'::jsonb END
+            ) ref
+          ) raw
+          WHERE s.id = targets.sid
+            AND nullif(regexp_replace(raw.number, '[[:space:]]', '', 'g'), '') IS NOT NULL
+        )
+        SELECT tk FROM per_shipment WHERE tk IS NOT NULL AND tk <> ''
+        UNION ALL
+        SELECT 'shipment:' || targets.sid::text
+        WHERE NOT EXISTS (SELECT 1 FROM per_shipment WHERE tk IS NOT NULL AND tk <> '')
+      ) resolved
+    ) deduped;
+
+    IF lock_keys IS NULL OR array_length(lock_keys, 1) IS NULL THEN
+      lock_keys := ARRAY['shipment:none'];
+    END IF;
   END IF;
 
-  IF lock_keys IS NULL OR array_length(lock_keys, 1) IS NULL THEN
-    lock_keys := ARRAY['shipment:' || coalesce(target_shipment_id::text, 'none')];
+  lock_mode := coalesce(current_setting('cubby.ship_lock_mode', true), '');
+
+  IF lock_mode = 'exclusive' THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('shipment-evidence-intake', 0));
+  ELSIF lock_mode = 'per_key' THEN
+    held_keys := coalesce(
+      string_to_array(nullif(current_setting('cubby.ship_locked_keys', true), ''), chr(10)),
+      ARRAY[]::text[]
+    );
+    SELECT array_agg(tk ORDER BY tk COLLATE "C") INTO missing_keys
+    FROM unnest(lock_keys) AS tk
+    WHERE NOT (tk = ANY(held_keys));
+    IF missing_keys IS NOT NULL AND array_length(missing_keys, 1) > 0 THEN
+      RAISE EXCEPTION 'Shipment per-key lock set is incomplete'
+        USING ERRCODE = 'P0001',
+              CONSTRAINT = 'Shipment_lock_set_incomplete',
+              DETAIL = array_to_string(missing_keys, chr(10));
+    END IF;
+  ELSE
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended('shipment-evidence-intake', 0));
+    FOREACH k IN ARRAY lock_keys LOOP
+      PERFORM pg_advisory_xact_lock(hashtextextended('shipment-tracking-key:' || k, 0));
+    END LOOP;
   END IF;
 
+  -- Advisory locks alone cannot refresh REPEATABLE READ snapshots. Updating a
+  -- per-key row forces stale snapshots on the same tracking key to abort without
+  -- serializing unrelated packages.
   FOREACH k IN ARRAY lock_keys LOOP
-    PERFORM pg_advisory_xact_lock(hashtextextended('shipment-tracking-key:' || k, 0));
-    -- Advisory locks alone cannot refresh REPEATABLE READ snapshots. Updating a
-    -- per-key row forces stale snapshots on the same tracking key to abort without
-    -- serializing unrelated packages.
     lock_tag := 'cubby.ship_key_' || md5(k);
     IF current_setting(lock_tag, true) IS DISTINCT FROM txid_current()::text THEN
       INSERT INTO "ShipmentIdentityLock" (key, revision) VALUES ('tracking:' || k, 1)
@@ -234,8 +370,8 @@ BEGIN
     IF TG_TABLE_NAME = 'Shipment' THEN
       IF (NEW."carrierId", NEW."trackingNumber", NEW."extraTrackingNumbers", NEW."deletedAt")
         IS NOT DISTINCT FROM (OLD."carrierId", OLD."trackingNumber", OLD."extraTrackingNumbers", OLD."deletedAt") THEN RETURN NULL; END IF;
-    ELSIF (NEW.event, NEW."shipmentId", NEW."supersededById")
-      IS NOT DISTINCT FROM (OLD.event, OLD."shipmentId", OLD."supersededById") THEN RETURN NULL; END IF;
+    ELSIF (NEW.event, NEW."shipmentId", NEW."supersededById", NEW."sourceCaptureId")
+      IS NOT DISTINCT FROM (OLD.event, OLD."shipmentId", OLD."supersededById", OLD."sourceCaptureId") THEN RETURN NULL; END IF;
   END IF;
   IF TG_TABLE_NAME = 'Shipment' THEN ids := ARRAY[NEW.id];
   ELSIF TG_OP = 'UPDATE' THEN ids := ARRAY[NEW."shipmentId", OLD."shipmentId"];
@@ -261,6 +397,14 @@ BEGIN
   RETURN NULL;
 END $$;
 
+DROP TRIGGER IF EXISTS "Shipment_identity_lock_stmt" ON "Shipment";
+CREATE TRIGGER "Shipment_identity_lock_stmt"
+  BEFORE INSERT OR UPDATE OF "carrierId", "trackingNumber", "extraTrackingNumbers", "deletedAt" OR DELETE ON "Shipment"
+  FOR EACH STATEMENT EXECUTE FUNCTION shipment_identity_lock();
+DROP TRIGGER IF EXISTS "ShipmentObservation_identity_lock_stmt" ON "ShipmentObservation";
+CREATE TRIGGER "ShipmentObservation_identity_lock_stmt"
+  BEFORE INSERT OR UPDATE OF event, "shipmentId", "supersededById", "sourceCaptureId" OR DELETE ON "ShipmentObservation"
+  FOR EACH STATEMENT EXECUTE FUNCTION shipment_identity_lock();
 DROP TRIGGER IF EXISTS "Shipment_identity_lock" ON "Shipment";
 CREATE TRIGGER "Shipment_identity_lock" BEFORE INSERT OR UPDATE OR DELETE ON "Shipment"
   FOR EACH ROW EXECUTE FUNCTION shipment_identity_lock();
@@ -271,8 +415,6 @@ DROP TRIGGER IF EXISTS "Shipment_tracking_key_sync" ON "Shipment";
 CREATE TRIGGER "Shipment_tracking_key_sync" AFTER INSERT OR UPDATE OR DELETE ON "Shipment"
   FOR EACH ROW EXECUTE FUNCTION shipment_tracking_key_sync_trigger();
 DROP TRIGGER IF EXISTS "ShipmentObservation_tracking_key_sync" ON "ShipmentObservation";
-CREATE TRIGGER "ShipmentObservation_tracking_key_sync" AFTER INSERT OR UPDATE OR DELETE ON "ShipmentObservation"
-  FOR EACH ROW EXECUTE FUNCTION shipment_tracking_key_sync_trigger();
 DROP TRIGGER IF EXISTS "Shipment_tracking_period_unique" ON "Shipment";
 CREATE CONSTRAINT TRIGGER "Shipment_tracking_period_unique" AFTER INSERT OR UPDATE ON "Shipment"
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION shipment_identity_check();
