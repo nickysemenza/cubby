@@ -119,6 +119,10 @@ import {
   loadRunScopeByShortcode,
   scheduleCoordinatorExecution,
 } from "~/domains/run/server/repo/run-control";
+import {
+  applyReviewedParcelLine,
+  validateParcelLines,
+} from "~/domains/shipment/server/repo/evidence";
 import { resolveProductBrandName } from "~/domains/vendor/server/repo/product-brand";
 import { env } from "~/env";
 import { runDecisionChoice } from "~/server/ai/decision-model";
@@ -3091,6 +3095,7 @@ async function classifyActionAutoTier(
 ): Promise<1 | 2 | 3 | 4> {
   const observedUrls = observedEvidence.urls;
 
+  if (action.kind === "attach_parcel_line") return 3;
   if (action.kind === "note_financial_discrepancy") return 4;
 
   if (action.kind === "record_browser_evidence") {
@@ -3448,6 +3453,38 @@ export async function saveBrowserRepairProposal(
     settings,
   );
 
+  const parcelLines = input.proposal.actions.filter(
+    (action) => action.kind === "attach_parcel_line",
+  );
+  for (const action of parcelLines) {
+    const url = parseVerifiedBrowserUrl(action.sourceUrl);
+    if (
+      !expensesByPurchase
+        .get(action.purchaseShortcode)
+        ?.has(action.expenseShortcode) ||
+      !url ||
+      !isOriginAllowedForRun(
+        url.hostname,
+        loaded.input.allowedOrigins,
+        settings,
+      ) ||
+      !observedEvidence.observations.some(
+        (obs) =>
+          !obs.challenge.detected &&
+          !obs.incomplete &&
+          !obs.truncated &&
+          obs.finalUrl === url.toString() &&
+          obs.text.includes(action.evidenceQuote) &&
+          action.evidenceQuote.includes(action.trackingNumber),
+      )
+    )
+      throw createAppError(
+        "OPERATION_KIND_UNSUPPORTED",
+        "Parcel review requires a target expense and an exact quote including the tracking number from a complete observed page.",
+      );
+  }
+
+  await validateParcelLines(db, parcelLines);
   for (const finding of input.proposal.findings) {
     if (finding.sourceUrl) {
       const parsed = parseVerifiedBrowserUrl(finding.sourceUrl);
@@ -5664,6 +5701,46 @@ async function applySingleRepairAction(
   ctx: ApplyRepairContext,
   action: BrowserRepairAction,
 ): Promise<BrowserRepairActionOutcome> {
+  if (action.kind === "attach_parcel_line") {
+    if (
+      ctx.decisionSource !== "member" ||
+      ctx.purchaseRow?.shortcode !== action.purchaseShortcode
+    )
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "Parcel corrections require a member decision on this purchase.",
+      );
+    const {
+      purchaseShortcode,
+      shipmentShortcode,
+      expenseShortcode,
+      productShortcode,
+      quantity,
+      trackingNumber,
+    } = action;
+    const parcel = {
+      purchaseShortcode,
+      shipmentShortcode,
+      expenseShortcode,
+      productShortcode,
+      quantity,
+      trackingNumber,
+    };
+    const revision = await applyReviewedParcelLine(ctx.db, ctx.actor, parcel);
+    return {
+      actionId: action.id,
+      kind: action.kind,
+      status: "applied",
+      detail: "Verified the parcel contents.",
+      decisionSource: "member",
+      entityShortcode: shipmentShortcode,
+      undo: {
+        reversible: true,
+        kind: action.kind,
+        parcel: { ...parcel, revision },
+      },
+    };
+  }
   if (action.kind === "link_expense_product") {
     return applyLinkExpenseProductAction(ctx, action);
   }
@@ -6867,6 +6944,17 @@ async function undoSingleActionInTx(
   partyId: LedgerPartyId,
   undo: BrowserRepairUndoRecord,
 ) {
+  if (undo.kind === "attach_parcel_line") {
+    if (!undo.parcel)
+      throw createAppError("RUN_CONTROL_REFUSED", "Missing parcel receipt.");
+    await applyReviewedParcelLine(
+      txDb,
+      kernelCtx.actorContext,
+      undo.parcel,
+      undo.parcel.revision,
+    );
+    return;
+  }
   if (undo.kind === "link_expense_product" && undo.expenseShortcode) {
     await undoLinkExpenseProductInTx(txDb, kernelCtx, undo);
     return;

@@ -1,6 +1,8 @@
 import { z } from "zod";
 
 import {
+  expenseShortcode,
+  shipmentShortcode,
   imageShortcode,
   productShortcode,
   purchaseShortcode,
@@ -227,7 +229,25 @@ const browserRepairFinding = z.object({
     .optional(),
 });
 
+const parcelLine = z.object({
+  purchaseShortcode,
+  shipmentShortcode,
+  expenseShortcode,
+  productShortcode,
+  trackingNumber: z.string().trim().min(1).max(300),
+  quantity: z.number().int().positive().max(2147483647),
+});
+export type ParcelLine = z.infer<typeof parcelLine>;
+
 const browserRepairAction = z.discriminatedUnion("kind", [
+  parcelLine.extend({
+    kind: z.literal("attach_parcel_line"),
+    id: z.string().trim().min(1).max(64),
+    label: z.string().trim().min(1).max(240),
+    rationale: z.string().trim().min(1).max(1000),
+    sourceUrl: z.string().url().max(2048),
+    evidenceQuote: z.string().trim().min(1).max(500),
+  }),
   z.object({
     id: z.string().trim().min(1).max(64),
     kind: z.literal("link_expense_product"),
@@ -400,7 +420,9 @@ const browserRepairUndoRecord = z.object({
     "update_purchase_metadata",
     "record_browser_evidence",
     "note_financial_discrepancy",
+    "attach_parcel_line",
   ]),
+  parcel: parcelLine.extend({ revision: z.hash("sha256") }).optional(),
   expenseShortcode: z.string().optional(),
   productShortcode: z.string().optional(),
   createdProductShortcode: z.string().optional(),

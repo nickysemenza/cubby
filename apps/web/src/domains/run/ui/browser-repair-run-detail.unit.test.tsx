@@ -45,3 +45,47 @@ it("distinguishes uncommitted suggestions from a clean investigation", () => {
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.queryByText("No changes needed")).toBeNull();
 });
+
+vi.mock("~/entity/components/entity-ref-link", () => ({
+  EntityRefLink: ({ entity }: { entity: string }) => <span>{entity}</span>,
+}));
+it("shows the source and whole parcel before member approval", () => {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <BrowserRepairRunView
+        run={fromPartial({
+          status: "running",
+          startedAt: "2026-01-02T00:00:00Z",
+        })}
+        browserState={fromPartial({
+          visitedPages: [],
+          latestProposal: {
+            status: "proposed",
+            proposal: {
+              summary: "Review contents",
+              findings: [],
+              actions: [
+                {
+                  kind: "attach_parcel_line",
+                  label: "Two blue cups",
+                  id: "cups",
+                  trackingNumber: "TESTTRACKA",
+                  sourceUrl: "https://store.example/orders/test",
+                  evidenceQuote: "TESTTRACKA contains two blue cups",
+                  quantity: 2,
+                },
+              ],
+            },
+          },
+        })}
+      />
+    </QueryClientProvider>,
+  );
+  expect(screen.getByRole("checkbox", { name: "Two blue cups" })).toBeTruthy();
+  expect(
+    screen.getByText(/store.example.*TESTTRACKA contains two blue cups/),
+  ).toBeTruthy();
+  expect(screen.getByText("Attach 2 · TESTTRACKA")).toBeTruthy();
+  for (const entity of ["product", "expense", "shipment"])
+    expect(screen.getByText(entity)).toBeTruthy();
+});

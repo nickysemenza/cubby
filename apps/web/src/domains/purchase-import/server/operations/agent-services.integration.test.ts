@@ -35,6 +35,10 @@ import {
   readBrowserCommand,
   startPurchaseRepairRun,
   readBrowserRunStatusForGrant,
+  readBrowserRepairProposal,
+  saveBrowserRepairProposal,
+  decideBrowserRepairProposal,
+  applyBrowserRepairProposal,
   undoBrowserRepairProposal,
 } from "~/domains/retailer-capture/server/operations/browser-repair";
 import { overlayLiveBrowserRepairState } from "~/domains/retailer-capture/server/repo/browser-repair-state";
@@ -1041,6 +1045,383 @@ describe("non-agent host service authority", () => {
     expect(await read(0)).toMatchObject({ status: "refused" });
   });
 
+  async function parcelFixture(orderUrl: string) {
+    const { purchaseRepairContextMcpResult } =
+      await import("@cubby/schemas/purchase-agent-services");
+
+    const { party, owned } = await services();
+    const db = getDb(ctx.db);
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Ceramics",
+      website: "https://store.example",
+    });
+    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: party.id,
+    });
+    const order = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      date: "2026-01-02",
+      orderId: "TEST-495",
+    });
+    await db.insert(browserOrderLocator).values({
+      ledgerPartyId: party.id,
+      vendorId: vendor.id,
+      purchaseId: order.id,
+      orderKey: "order:" + order.shortcode,
+      verifiedAt: new Date(),
+      detailUrl: orderUrl,
+    });
+    async function line(name: string, quantity: number) {
+      const item = await insertWithShortcode(ctx.db, "product", { name });
+      const expense = await insertWithShortcode(ctx.db, "expense", {
+        name,
+        purchaseId: order.id,
+        productId: item.id,
+        productQuantity: quantity,
+        lineKind: "principal",
+        cost: 1000n,
+        date: "2026-01-02",
+        costType: "materials",
+        trade: "other",
+      });
+      return {
+        productId: item.shortcode,
+        expenseId: expense.shortcode,
+        quantity,
+      };
+    }
+    await line("Pine cup green", 2);
+    const blue = await line("Pine cup blue", 2);
+    const box = async (trackingNumber: string) => {
+      const { shipmentIds } = await recordShipmentEvidence(
+        ctx.db,
+        {
+          source: {
+            kind: "tracking_page",
+            url: "https://tracking.example/" + trackingNumber,
+            externalKey: trackingNumber,
+            capturedAt: "2026-01-03T19:00:00Z",
+            content: "Synthetic tracking evidence",
+          },
+          purchaseId: order.shortcode,
+          shipments: [
+            {
+              shipmentId: null,
+              sourceShipmentKey: trackingNumber,
+              distinctPackageEvidence: null,
+              carrierId: null,
+              carrierName: null,
+              trackingNumber,
+              extraTrackingNumbers: [],
+              purpose: "incoming",
+              observations: [
+                {
+                  sourceEventKey: "pickup",
+                  kind: "carrier_possession",
+                  timeBasis: "stated_event",
+                  time: { kind: "date", value: "2026-01-03" },
+                  rawStatus: "Picked up",
+                  location: null,
+                  carrierId: null,
+                  carrierName: null,
+                  trackingNumber,
+                },
+              ],
+            },
+          ],
+        },
+        ctx.actor,
+      );
+      const [row] = await db
+        .select()
+        .from(shipment)
+        .where(eq(shipment.shortcode, shipmentIds[0]!));
+      return row!;
+    };
+    await box("TESTTRACKB");
+    const target = await box("TESTTRACKA");
+    const invoke = memberClient();
+    async function load() {
+      const result = await invoke("run_read", {
+        action: "repair_context",
+        input: { purchaseShortcode: order.shortcode },
+      });
+      const snapshot = purchaseRepairContextMcpResult.parse(
+        result.structuredContent,
+      );
+      expect(snapshot.purchase?.orderUrl).toBe(orderUrl);
+      return snapshot;
+    }
+    return { party, owned, db, order, blue, target, invoke, load };
+  }
+
+  async function reviewedParcelFixture() {
+    const url = "https://store.example/orders/TEST-495";
+    const { party, owned, db, order, blue, target, load } =
+      await parcelFixture(url);
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const member = {
+      ...party,
+      shortcode: parseShortcodeFor("ledgerParty", party.shortcode),
+    };
+    const generation = crypto.randomUUID();
+    await db
+      .update(run)
+      .set({
+        purpose: "purchase_repair",
+        dispatchEventId: generation,
+        input: {
+          kind: "purchase_repair",
+          mode: "repair",
+          purchaseId: order.id,
+          purchaseShortcode: order.shortcode,
+          initialUrl: url,
+          allowedOrigins: ["store.example"],
+        },
+      })
+      .where(eq(run.id, owned.id));
+    const text = "Packing slip for TESTTRACKA: 2 Pine cup blue only.";
+    await db.insert(browserAgentCommand).values({
+      runId: owned.id,
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      generation,
+      piTaskId: "read",
+      kind: "read",
+      url,
+      expectedHost: "store.example",
+      status: "completed",
+      expiresAt: new Date(Date.now() + 60000),
+      completedAt: new Date(),
+      observation: {
+        url,
+        finalUrl: url,
+        origin: new URL(url).origin,
+        title: "Order",
+        kind: "order",
+        headings: [],
+        text,
+        tables: [],
+        identifiers: {},
+        links: [],
+        images: [],
+        challenge: { detected: false },
+        truncated: false,
+        observedAt: new Date().toISOString(),
+      },
+    });
+    return {
+      url,
+      member,
+      owned,
+      db,
+      order,
+      blue,
+      target,
+      load,
+      text,
+      generation,
+    };
+  }
+
+  it.runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1")(
+    "Pi submits a real parcel proposal and applies only the reviewed action",
+    async () => {
+      const { investigateFixture } =
+        await import("tooling/ai/browser-investigation");
+      const {
+        member,
+        owned,
+        order,
+        blue,
+        target,
+        load,
+        text,
+        generation,
+        url,
+      } = await reviewedParcelFixture();
+      let accepted: string | undefined;
+      const before = await load();
+      const result = await investigateFixture(
+        "reviewed parcel",
+        [],
+        "Repair only the empty parcel proved by a packing slip. Read the saved order detail page. Submit the exact whole expense line for review using propose_purchase_repair. If approved, apply the proposal. Do not change any other record.",
+        async () => ({ ...(await load()), mode: "repair" as const }),
+        text,
+        {
+          async saveBrowserRepairProposal(input) {
+            expect(input.proposal.actions).toHaveLength(1);
+            const [line] = input.proposal.actions;
+            expect(line).toMatchObject({
+              kind: "attach_parcel_line",
+              shipmentShortcode: target.shortcode,
+              expenseShortcode: blue.expenseId,
+              productShortcode: blue.productId,
+              purchaseShortcode: order.shortcode,
+              quantity: 2,
+              sourceUrl: url,
+              trackingNumber: "TESTTRACKA",
+            });
+            const saved = await saveBrowserRepairProposal(ctx.db, owned.id, {
+              ...input,
+              generation,
+            });
+            expect(saved.status).toBe("proposed");
+            expect((await load()).purchase?.shipments).toEqual(
+              before.purchase?.shipments,
+            );
+            const proposalId = saved.proposalId;
+            // Model a member accepting the proved action while the local coordinator is offline.
+            await expect(
+              decideBrowserRepairProposal(
+                ctx.db,
+                ctx.actor,
+                member,
+                owned.shortcode,
+                {
+                  proposalId,
+                  decision: "approved",
+                  approvedActionIds: [line!.id],
+                },
+              ),
+            ).rejects.toThrow(/decision was saved/);
+            accepted = proposalId;
+            return readBrowserRepairProposal(ctx.db, owned.id, { proposalId });
+          },
+          async applyBrowserRepairProposal(input) {
+            expect(input.proposalId).toBe(accepted);
+            return applyBrowserRepairProposal(ctx.db, owned.id, {
+              ...input,
+              generation,
+            });
+          },
+        },
+      );
+      expect(result.requests).toEqual([url]);
+      expect(
+        result.selections.filter((t) => t !== "inspect_target_purchase"),
+      ).toEqual(["browser_read", "propose_purchase_repair"]);
+      expect(
+        (await load()).purchase?.shipments.find(
+          (s) => s.shortcode === target.shortcode,
+        )?.items,
+      ).toEqual([
+        {
+          productShortcode: blue.productId,
+          expenseShortcode: blue.expenseId,
+          quantity: 2,
+        },
+      ]);
+      if (!accepted) throw Error("Missing approved proposal.");
+      expect(
+        (
+          await undoBrowserRepairProposal(
+            ctx.db,
+            ctx.actor,
+            member,
+            owned.shortcode,
+            { proposalId: accepted },
+          )
+        ).undoneCount,
+      ).toBe(1);
+      expect((await load()).purchase?.shipments).toEqual(
+        before.purchase?.shipments,
+      );
+    },
+    180000,
+  );
+
+  it("member approves a parcel with quoted evidence and can undo it once", async () => {
+    const {
+      url,
+      member,
+      owned,
+      db,
+      order,
+      blue,
+      target,
+      load,
+      text,
+      generation,
+    } = await reviewedParcelFixture();
+    const proposalId = crypto.randomUUID();
+    const save = (evidenceQuote: string, quantity = 2) =>
+      saveBrowserRepairProposal(ctx.db, owned.id, {
+        generation,
+        proposalId,
+        piTaskId: "review",
+        proposal: {
+          summary: "Check parcel",
+          findings: [],
+          actions: [
+            {
+              kind: "attach_parcel_line",
+              id: "cups",
+              label: "Cups",
+              rationale: "Packing slip",
+              purchaseShortcode: order.shortcode,
+              shipmentShortcode: target.shortcode,
+              productShortcode: blue.productId,
+              expenseShortcode: blue.expenseId,
+              quantity,
+              trackingNumber: "TESTTRACKA",
+              sourceUrl: url,
+              evidenceQuote,
+            },
+          ],
+        },
+      });
+    await expect(save(text + " invented")).rejects.toThrow(/exact quote/);
+    await expect(save(text, 1)).rejects.toThrow(/complete purchase line/);
+    expect(await save(text)).toMatchObject({ status: "proposed" });
+    const contents = async () =>
+      (await load()).purchase?.shipments.find(
+        (row) => row.shortcode === target.shortcode,
+      )?.items;
+    expect(await contents()).toEqual([]);
+    // The local coordinator is offline. Its retry must honor the persisted decision.
+    await expect(
+      decideBrowserRepairProposal(ctx.db, ctx.actor, member, owned.shortcode, {
+        proposalId,
+        decision: "approved",
+        approvedActionIds: ["cups"],
+      }),
+    ).rejects.toThrow(/decision was saved/);
+    const apply = () =>
+      applyBrowserRepairProposal(ctx.db, owned.id, {
+        generation,
+        proposalId,
+        operationId: "apply",
+      });
+    expect(await apply()).toMatchObject({ status: "applied" });
+    expect(await apply()).toMatchObject({ status: "applied" });
+    expect(await contents()).toEqual([
+      {
+        expenseShortcode: blue.expenseId,
+        productShortcode: blue.productId,
+        quantity: 2,
+      },
+    ]);
+    const undo = () =>
+      undoBrowserRepairProposal(ctx.db, ctx.actor, member, owned.shortcode, {
+        proposalId,
+      });
+    await db
+      .update(shipmentItem)
+      .set({ quantity: 1 })
+      .where(eq(shipmentItem.shipmentId, target.id));
+    expect(await undo()).toMatchObject({ failedCount: 1 });
+    expect(await contents()).toMatchObject([{ quantity: 1 }]);
+    await db
+      .update(shipmentItem)
+      .set({ quantity: 2 })
+      .where(eq(shipmentItem.shipmentId, target.id));
+    expect(await undo()).toMatchObject({ undoneActionIds: ["cups"] });
+    expect(await contents()).toEqual([]);
+    expect((await undo()).undoneCount).toBe(0);
+  });
   it.runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1").each([
     ["missing", "No packing slip available."],
     [
@@ -1057,115 +1438,10 @@ describe("non-agent host service authority", () => {
     async (scenario, slip) => {
       const { investigateFixture, orderUrl } =
         await import("tooling/ai/browser-investigation");
-      const { purchaseRepairContextMcpResult } =
-        await import("@cubby/schemas/purchase-agent-services");
       const { associateShipmentInput } =
         await import("@cubby/schemas/shipment-evidence");
-      const { party } = await services();
-      const db = getDb(ctx.db);
-      const vendor = await insertWithShortcode(ctx.db, "vendor", {
-        name: "Synthetic Ceramics",
-        website: "https://store.example",
-      });
-      const account = await insertWithShortcode(ctx.db, "vendorAccount", {
-        vendorId: vendor.id,
-        ledgerPartyId: party.id,
-      });
-      const order = await insertWithShortcode(ctx.db, "purchase", {
-        vendorId: vendor.id,
-        vendorAccountId: account.id,
-        date: "2026-01-02",
-        orderId: "TEST-495",
-      });
-      await db.insert(browserOrderLocator).values({
-        ledgerPartyId: party.id,
-        vendorId: vendor.id,
-        purchaseId: order.id,
-        orderKey: "order:" + order.shortcode,
-        verifiedAt: new Date(),
-        detailUrl: orderUrl,
-      });
-      async function line(name: string, quantity: number) {
-        const item = await insertWithShortcode(ctx.db, "product", { name });
-        const expense = await insertWithShortcode(ctx.db, "expense", {
-          name,
-          purchaseId: order.id,
-          productId: item.id,
-          productQuantity: quantity,
-          lineKind: "principal",
-          cost: 1000n,
-          date: "2026-01-02",
-          costType: "materials",
-          trade: "other",
-        });
-        return {
-          productId: item.shortcode,
-          expenseId: expense.shortcode,
-          quantity,
-        };
-      }
-      await line("Pine cup green", 2);
-      const blue = await line("Pine cup blue", 2);
-      const box = async (trackingNumber: string) => {
-        const { shipmentIds } = await recordShipmentEvidence(
-          ctx.db,
-          {
-            source: {
-              kind: "tracking_page",
-              url: "https://tracking.example/" + trackingNumber,
-              externalKey: trackingNumber,
-              capturedAt: "2026-01-03T19:00:00Z",
-              content: "Synthetic tracking evidence",
-            },
-            purchaseId: order.shortcode,
-            shipments: [
-              {
-                shipmentId: null,
-                sourceShipmentKey: trackingNumber,
-                distinctPackageEvidence: null,
-                carrierId: null,
-                carrierName: null,
-                trackingNumber,
-                extraTrackingNumbers: [],
-                purpose: "incoming",
-                observations: [
-                  {
-                    sourceEventKey: "pickup",
-                    kind: "carrier_possession",
-                    timeBasis: "stated_event",
-                    time: { kind: "date", value: "2026-01-03" },
-                    rawStatus: "Picked up",
-                    location: null,
-                    carrierId: null,
-                    carrierName: null,
-                    trackingNumber,
-                  },
-                ],
-              },
-            ],
-          },
-          ctx.actor,
-        );
-        const [row] = await db
-          .select()
-          .from(shipment)
-          .where(eq(shipment.shortcode, shipmentIds[0]!));
-        return row!;
-      };
-      await box("TESTTRACKB");
-      const target = await box("TESTTRACKA");
-      const invoke = memberClient();
-      async function load() {
-        const result = await invoke("run_read", {
-          action: "repair_context",
-          input: { purchaseShortcode: order.shortcode },
-        });
-        const snapshot = purchaseRepairContextMcpResult.parse(
-          result.structuredContent,
-        );
-        expect(snapshot.purchase?.orderUrl).toBe(orderUrl);
-        return snapshot;
-      }
+      const { db, order, blue, target, invoke, load } =
+        await parcelFixture(orderUrl);
       const before = await load();
       const { body, requests } = await investigateFixture(
         "parcel approval " + scenario,

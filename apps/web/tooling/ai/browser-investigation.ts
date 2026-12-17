@@ -19,6 +19,7 @@ import {
   cubbyAgentModel,
   cubbyAgentProviders,
 } from "~/domains/purchase-agent/server/service/cubby-ai-provider";
+import type { RunServices } from "~/domains/purchase-agent/server/service/environment";
 import { workflowForRun } from "~/domains/purchase-agent/server/service/import-run-workflows";
 
 export const preload = process.env.CUBBY_BROWSER_PREFETCH !== "0";
@@ -171,6 +172,10 @@ export async function investigateFixture(
   prompt: string,
   load: () => Promise<typeof purchaseRepairContextMcpResult._output>,
   orderText?: string,
+  repair?: Pick<
+    RunServices,
+    "saveBrowserRepairProposal" | "applyBrowserRepairProposal"
+  >,
 ) {
   if (process.env.CI || process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL !== "1")
     throw new Error("Local synthetic subscription only");
@@ -223,6 +228,7 @@ export async function investigateFixture(
         : undefined,
       services: () =>
         fromPartial({
+          ...repair,
           enqueueBrowserCommand: async ({
             url,
             commandId,
@@ -280,8 +286,10 @@ export async function investigateFixture(
     });
     registry.install({
       ...browser,
-      tools: browser.tools?.filter((t) =>
-        ["inspect_target_purchase", "browser_read"].includes(t.name),
+      tools: browser.tools?.filter(
+        (t) =>
+          ["inspect_target_purchase", "browser_read"].includes(t.name) ||
+          Boolean(repair && t.name === "propose_purchase_repair"),
       ),
     });
     pi = await Harness.open(
@@ -300,7 +308,9 @@ export async function investigateFixture(
           model: cubbyAgentModel("gpt-6.1-terra", "openai-responses"),
           instructions:
             workflowForRun("purchase_repair", "RUN-TEST1").instructions +
-            "\nThis investigation is read-only. Finish with the requested report in place of a proposal. No writes or member questions.",
+            (repair
+              ? ""
+              : "\nThis investigation is read-only. Finish with the requested report in place of a proposal. No writes or member questions."),
         },
         context,
       );
@@ -330,6 +340,8 @@ export async function investigateFixture(
       if (settled.status !== "done" || settled.type !== "input")
         throw new Error("Investigation did not finish");
       if (reads !== 1) throw new Error("Expected exactly one context read");
+      if (repair)
+        return { body: "", requests, selections: replay.selections().flat() };
       const answer = await root.commit(
         (tx) => tx.entry(AssistantEntry, settled.answer),
         context,

@@ -16,6 +16,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 import {
   BrowserCommandSignal,
+  MemberApprovalSignal,
   browserRepairExtension,
   BrowserInvestigationDoc,
   initialInspectionHook,
@@ -239,3 +240,126 @@ it("uses one scoped initial read across model turns and drops it on the next dis
     await pi.close(context);
   }
 });
+
+it.each(["approved", "rejected", "expired"] as const)(
+  "resumes a parked repair from the saved %s decision without asking the model again",
+  async (status) => {
+    const models = createModels();
+    const faux = fauxProvider();
+    models.setProvider(faux.provider);
+    const registry = createRegistry();
+    const waiting = Promise.withResolvers<{
+      proposalId: string;
+      piTaskId: string;
+    }>();
+    const applyBrowserRepairProposal = vi
+      .fn()
+      .mockResolvedValue({ status: "applied", summary: { appliedCount: 1 } });
+    const saveBrowserRepairProposal = vi.fn(
+      async (input: { proposalId: string; piTaskId: string }) => {
+        waiting.resolve(input);
+        return {
+          proposalId: input.proposalId,
+          status: "proposed",
+          approvedActionIds: null,
+          decisionNote: null,
+        };
+      },
+    );
+    const readBrowserRepairProposal = vi.fn().mockResolvedValue({
+      status,
+      approvedActionIds: status === "approved" ? ["cups"] : null,
+    });
+    registry.install(
+      browserRepairExtension({
+        services: () =>
+          fromPartial({
+            saveBrowserRepairProposal,
+            readBrowserRepairProposal,
+            applyBrowserRepairProposal,
+          }),
+        generationFor: async () => "fixture",
+        loadContext: vi.fn(),
+      }),
+    );
+    const extra = vi.fn(() => {
+      waiting.reject(new Error("Proposal did not park"));
+      return fauxAssistantMessage("Unexpected second turn");
+    });
+    faux.setResponses([
+      () =>
+        fauxAssistantMessage(
+          fauxToolCall("propose_purchase_repair", {
+            summary: "Check parcel",
+            findings: [],
+            actions: [
+              {
+                id: "cups",
+                kind: "attach_parcel_line",
+                label: "Cups",
+                rationale: "Packing slip",
+                purchaseShortcode: "PUR-TEST2",
+                shipmentShortcode: "SHIP-TEST2",
+                expenseShortcode: "EXP-TEST2",
+                productShortcode: "PRD-TEST2",
+                quantity: 2,
+                trackingNumber: "TESTTRACKA",
+                sourceUrl: first,
+                evidenceQuote: "TESTTRACKA: two cups",
+              },
+            ],
+          }),
+          { stopReason: "toolUse" },
+        ),
+      extra,
+    ]);
+    const pi = await Harness.open(
+      new MemoryStorage(),
+      { models, registry },
+      context,
+    );
+    try {
+      const root = await pi.root(context);
+      await root.configure(
+        { model: { provider: faux.provider.id, modelId: faux.getModel().id } },
+        context,
+      );
+      const submission = await root.submit(
+        { type: "input", content: "Review parcel" },
+        context,
+      );
+      const { proposalId, piTaskId } = await waiting.promise;
+      expect(applyBrowserRepairProposal).not.toHaveBeenCalled();
+      // A delayed positive signal must never supersede the recorded decision.
+      await pi.commit(
+        (tx) =>
+          tx.signal(
+            Number(piTaskId) as TaskId,
+            MemberApprovalSignal,
+            proposalId,
+            { proposalId, decision: "approved", approvedActionIds: ["cups"] },
+          ),
+        context,
+      );
+      expect((await submission.wait(context)).status).toBe("done");
+      expect(readBrowserRepairProposal).toHaveBeenCalledWith({
+        proposalId,
+        expireIfProposed: false,
+      });
+      expect(applyBrowserRepairProposal.mock.calls.map(([arg]) => arg)).toEqual(
+        status === "approved"
+          ? [
+              {
+                proposalId,
+                generation: "fixture",
+                operationId: "apply-repair:" + piTaskId,
+              },
+            ]
+          : [],
+      );
+      expect(extra).not.toHaveBeenCalled();
+    } finally {
+      await pi.close(context);
+    }
+  },
+);

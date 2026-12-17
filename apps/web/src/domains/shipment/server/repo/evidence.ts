@@ -1,3 +1,4 @@
+import type { ParcelLine } from "@cubby/schemas/browser-repair";
 import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
 import {
   parseShortcodeFor,
@@ -116,7 +117,7 @@ import {
   type PacketState,
   type ShipmentWriterInput,
 } from "./evidence-intake";
-import { undoShopParcelItems } from "./parcel-receipt";
+import { parcelRevision, undoShopParcelItems } from "./parcel-receipt";
 import { canonicalShipment, shipmentEvidenceRef } from "./timeline";
 
 export async function recordShipmentEvidence(
@@ -889,6 +890,124 @@ async function associateParcelItem(
     },
   ]);
   return true;
+}
+
+// Validate all proposed lines in one read before exposing record links in
+// review. The caller has already fenced the purchases by member and Run.
+export async function validateParcelLines(
+  db: Database,
+  lines: readonly ParcelLine[],
+) {
+  if (!lines.length) return;
+  const rows = await getDb(db)
+    .select({
+      purchaseShortcode: purchase.shortcode,
+      shipmentShortcode: shipment.shortcode,
+      trackingNumber: shipment.trackingNumber,
+      productShortcode: product.shortcode,
+      expenseShortcode: expense.shortcode,
+      quantity: expense.productQuantity,
+    })
+    .from(shipment)
+    .innerJoin(purchase, eq(shipment.purchaseId, purchase.id))
+    .innerJoin(expense, eq(expense.purchaseId, purchase.id))
+    .innerJoin(product, eq(product.id, expense.productId))
+    .leftJoin(shipmentItem, eq(shipmentItem.shipmentId, shipment.id))
+    .where(
+      and(
+        inArray(
+          shipment.shortcode,
+          lines.map((line) => line.shipmentShortcode),
+        ),
+        inArray(
+          expense.shortcode,
+          lines.map((line) => line.expenseShortcode),
+        ),
+        eq(shipment.purpose, "incoming"),
+        eq(expense.lineKind, "principal"),
+        isNull(shipmentItem.id),
+        notDeleted(shipment),
+        notDeleted(purchase),
+        notDeleted(expense),
+        notDeleted(product),
+      ),
+    );
+  if (
+    new Set(lines.map((line) => line.shipmentShortcode)).size !==
+      lines.length ||
+    new Set(lines.map((line) => line.expenseShortcode)).size !== lines.length ||
+    lines.some(
+      (line) =>
+        !rows.some(
+          (row) =>
+            row.shipmentShortcode === line.shipmentShortcode &&
+            row.purchaseShortcode === line.purchaseShortcode &&
+            row.expenseShortcode === line.expenseShortcode &&
+            row.productShortcode === line.productShortcode &&
+            row.trackingNumber === line.trackingNumber &&
+            Number(row.quantity) === line.quantity,
+        ),
+    )
+  )
+    return constraintViolation(
+      "Each parcel must be empty and match a distinct complete purchase line.",
+    );
+}
+
+// Only called by the signed member approval and Undo paths. A Run cannot
+// request this through shipments.associate. Preserve the original Run attribution.
+export async function applyReviewedParcelLine(
+  db: Database,
+  actor: ActorContext,
+  line: ParcelLine,
+  undoRevision?: string,
+) {
+  if (
+    !actor.runId ||
+    actor.writeSource !== (undoRevision ? "repair_undo" : "approved_repair")
+  )
+    return constraintViolation("Parcel changes require a reviewed repair.");
+  return withMoneyLock(db, async (tdb) => {
+    await lockShipmentWrites(tdb);
+    const row = await canonicalShipment(tdb, line.shipmentShortcode);
+    const purchaseId = await purchaseReference(tdb, line.purchaseShortcode);
+    if (
+      !purchaseId ||
+      row.purchaseId !== purchaseId ||
+      row.shortcode !== line.shipmentShortcode ||
+      row.trackingNumber !== line.trackingNumber ||
+      row.purpose !== "incoming"
+    )
+      return constraintViolation(
+        "The parcel or its purchase changed. Review the shipment again.",
+      );
+    await assertMemberShipmentAssociation(tdb, row, purchaseId);
+    if (!undoRevision) await validateParcelLines(tdb, [line]);
+    const previous = await parcelRevision(tdb, row);
+    if (
+      undoRevision ? previous.revision !== undoRevision : previous.count !== 0
+    )
+      return constraintViolation(
+        "The parcel contents changed. Review the shipment again.",
+      );
+    await associateParcelItem(
+      tdb,
+      row,
+      purchaseId,
+      {
+        productId: line.productShortcode,
+        expenseId: line.expenseShortcode,
+        quantity: line.quantity,
+        action: undoRevision ? "remove" : "attach",
+      },
+      actor,
+    );
+    const current = await parcelRevision(tdb, row);
+    if (current.count !== (undoRevision ? 0 : 1))
+      return constraintViolation("Parcel verification failed.");
+    await recordChange(tdb, { kind: "source", categories: ["shipment"] });
+    return current.revision;
+  });
 }
 
 export async function associateShipment(
