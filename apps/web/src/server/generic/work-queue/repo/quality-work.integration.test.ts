@@ -18,7 +18,10 @@ import {
 } from "~/server/db/schema";
 import { qualityDerivedComputes } from "~/server/generic/data-quality/repo/derived";
 import { publishQualitySnapshots } from "~/server/generic/data-quality/repo/stored";
-import { catchUpDerivedPage } from "~/server/generic/derived/service/catch-up";
+import {
+  catchUpDerivedPage,
+  catchUpQualityPage,
+} from "~/server/generic/derived/service/catch-up";
 import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
 import {
   publishQualityFixtures,
@@ -281,15 +284,10 @@ describe("Work quality coverage", () => {
       fenced: (work) => withTransactionDatabase(ctx.db, work),
     };
     const refresh = () =>
-      catchUpDerivedPage(
-        ctx.db,
-        qualityDerivedComputes,
-        {
-          phase: "quality",
-          qualityKind: "planting",
-        },
-        claim,
-      );
+      catchUpQualityPage(ctx.db, {
+        phase: "quality",
+        qualityKind: "planting",
+      });
     const next = await refresh();
     expect(next.cursor).toMatchObject({ processed: 1 });
     expect((await page()).causes[0]?.count).toBeNull();
@@ -297,6 +295,19 @@ describe("Work quality coverage", () => {
     await claim.fenced(next.publish);
     expect((await page()).causes).toMatchObject([{ count: 3 }]);
     expect((await refresh()).cursor).toMatchObject({ processed: 0 });
+    // A concurrent publication can win between selection and preparation.
+    const id = rows[0]!.id;
+    await getDb(ctx.db)
+      .update(qualitySnapshot)
+      .set({ checks: { planting_location: "pass" } })
+      .where(eq(qualitySnapshot.entityId, id));
+    await claim.fenced(next.publish);
+    expect(
+      await getDb(ctx.db)
+        .select({ checks: qualitySnapshot.checks })
+        .from(qualitySnapshot)
+        .where(eq(qualitySnapshot.entityId, id)),
+    ).toEqual([{ checks: { planting_location: "pass" } }]);
     // An older Worker must not overwrite a publication from a newer release.
     await getDb(ctx.db)
       .update(qualitySnapshot)
@@ -324,9 +335,9 @@ describe("Work quality coverage", () => {
         },
         claim,
       );
-      expect(lastSearch.done).toBe(!daily);
+      expect(lastSearch.done).toBe(true);
       expect(lastSearch.cursor).toMatchObject({
-        phase: daily ? "quality" : "search",
+        phase: "search",
       });
     }
   });

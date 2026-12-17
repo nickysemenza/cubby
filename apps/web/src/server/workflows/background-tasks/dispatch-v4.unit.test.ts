@@ -41,3 +41,26 @@ it("dispatches tracking-link polling with its own cron outcome and keeps the pol
     undefined,
   );
 });
+
+it("defers a fresh quality sweep when the active sweep may have passed a changed rule", async () => {
+  const send = vi.fn(async () => {});
+  const activeSlotCount = vi.fn(async () => 1);
+  const env = fromPartial<Env>({
+    CRON_GATE: {
+      idFromName: () => fromPartial({}),
+      get: () => fromPartial({ activeSlotCount }),
+    },
+    BACKGROUND_QUEUE: fromPartial({ send }),
+  });
+  await withCfEnv(env, () =>
+    executeBackgroundJobV4(mockWhereDatabase(), {
+      kind: "derived_quality",
+      version: 4,
+    }),
+  );
+  expect(activeSlotCount).toHaveBeenCalledWith("derived_quality");
+  expect(send).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: "derived_quality", version: 4 }),
+    expect.objectContaining({ delaySeconds: 60 }),
+  );
+});
