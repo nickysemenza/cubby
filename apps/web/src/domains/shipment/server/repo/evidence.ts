@@ -107,7 +107,7 @@ import {
   type PacketState,
   type ShipmentWriterInput,
 } from "./evidence-intake";
-import { canonicalShipment } from "./timeline";
+import { canonicalShipment, shipmentEvidenceRef } from "./timeline";
 
 export async function recordShipmentEvidence(
   db: Database,
@@ -208,6 +208,7 @@ async function writeShipmentEvidence(
     const sourceEvidence = carrierCaptureEvidence(capture);
     const deliveryCodes = deliveryFieldCodes(sourceEvidence);
     const state: PacketState = {
+      insertedEvidence: new Map(),
       shipmentIds: [],
       unresolvedPackages: [],
       insertedObservations: 0,
@@ -231,6 +232,18 @@ async function writeShipmentEvidence(
         },
         state,
       );
+    // Keep one receipt per affected parcel inside the evidence transaction.
+    // Repeated sightings only refresh timestamps and add no new revision.
+    await logAuditEntries(
+      tdb,
+      actor,
+      Array.from(state.insertedEvidence, ([entityId, refs]) => ({
+        entityKind: "shipment" as const,
+        entityId,
+        action: "update" as const,
+        changes: { observationEvidence: { from: null, to: refs } },
+      })),
+    );
     const uniqueShortcodes = [...new Set(state.shipmentIds)];
     if (emailId)
       await recordShipmentOrderId(tdb, {
@@ -683,7 +696,10 @@ export async function editShipmentObservation(
         action: "update",
         changes: {
           observation: { from: original.event, to: event },
-          observationRevision: { from: original.id, to: revision.id },
+          observationEvidence: {
+            from: [await shipmentEvidenceRef(original.id)],
+            to: [await shipmentEvidenceRef(revision.id)],
+          },
         },
       },
     ]);

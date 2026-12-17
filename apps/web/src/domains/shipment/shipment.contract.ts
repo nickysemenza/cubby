@@ -81,7 +81,7 @@ export const shipmentContract = defineContract(
     }),
     timeline: query({
       description:
-        "Read every retained source observation and the deduplicated timeline. Exact durations require exact endpoints; missing or conflicting evidence remains unknown.",
+        "Read retained observations and the deduplicated timeline. Match evidenceRef to observationEvidence in shipment audit changes when present. Older revisions may lack receipts. Exact durations require exact endpoints. Missing or conflicting evidence remains unknown.",
       nativeModels: { output: "json" },
       input: shipmentTimelineInput,
       output: shipmentTimelineOut,

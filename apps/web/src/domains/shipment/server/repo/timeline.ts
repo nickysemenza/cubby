@@ -23,7 +23,11 @@ import {
 } from "~/server/db/schema";
 import { resolveEntityIdentity } from "~/server/entity-kernel/repo/entity-identity";
 import { constraintViolation } from "~/server/errors/app-error";
-import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
+import {
+  canonicalJson,
+  jsonSnapshot,
+  sha256CanonicalJson,
+} from "~/server/lib/canonical-json";
 
 export async function canonicalShipment(
   db: Database,
@@ -327,6 +331,10 @@ function publicTimelineSource(source: ShipmentEvidenceSource) {
   };
 }
 
+// A retained revision keeps this reference across parcel corrections and merges.
+export const shipmentEvidenceRef = (observationId: string) =>
+  sha256CanonicalJson(["shipmentObservation", observationId]);
+
 export async function readShipmentTimeline(db: Database, code: string) {
   const row = await canonicalShipment(db, code, {
     followRedirect: true,
@@ -362,27 +370,30 @@ export async function readShipmentTimeline(db: Database, code: string) {
           ),
         )
     : [];
-  const observations = records.map(({ observation, source }) => ({
-    ...observation.event,
-    observationId: observation.id,
-    sourceCaptureId: observation.sourceCaptureId,
-    sourcePackageId: observation.sourcePackageId,
-    captureIds: memberships
-      .filter((membership) => membership.observationId === observation.id)
-      .map((membership) => membership.captureId),
-    source: publicTimelineSource(source),
-    captureSources: memberships
-      .filter((membership) => membership.observationId === observation.id)
-      .map((membership) => ({
-        captureId: membership.captureId,
-        source: publicTimelineSource(membership.source),
-      })),
-    firstSeenAt: observation.firstSeenAt.toISOString(),
-    lastSeenAt: observation.lastSeenAt.toISOString(),
-    superseded: observation.supersededById !== null,
-    supersededByObservationId: observation.supersededById,
-    memberReviewed: observation.memberReviewed,
-  }));
+  const observations = await Promise.all(
+    records.map(async ({ observation, source }) => ({
+      ...observation.event,
+      evidenceRef: await shipmentEvidenceRef(observation.id),
+      observationId: observation.id,
+      sourceCaptureId: observation.sourceCaptureId,
+      sourcePackageId: observation.sourcePackageId,
+      captureIds: memberships
+        .filter((membership) => membership.observationId === observation.id)
+        .map((membership) => membership.captureId),
+      source: publicTimelineSource(source),
+      captureSources: memberships
+        .filter((membership) => membership.observationId === observation.id)
+        .map((membership) => ({
+          captureId: membership.captureId,
+          source: publicTimelineSource(membership.source),
+        })),
+      firstSeenAt: observation.firstSeenAt.toISOString(),
+      lastSeenAt: observation.lastSeenAt.toISOString(),
+      superseded: observation.supersededById !== null,
+      supersededByObservationId: observation.supersededById,
+      memberReviewed: observation.memberReviewed,
+    })),
+  );
   const timeline = reconcileShipmentTimeline(
     records.map(({ observation }) => ({
       id: observation.id,

@@ -1757,9 +1757,68 @@ describe("Shipment retained evidence", () => {
       value: "2025-06-03",
     });
     expect(report.observations).toHaveLength(3);
+    const memberRevision = report.observations.find(
+      (entry) => entry.memberReviewed,
+    );
+    expect(memberRevision).toBeDefined();
+    const edits = await getDb(ctx.db)
+      .select({ changes: auditLog.changes })
+      .from(auditLog)
+      .innerJoin(shipment, eq(shipment.id, auditLog.entityId))
+      .where(eq(shipment.shortcode, code));
+    expect(edits.map((row) => row.changes?.observationEvidence)).toContainEqual(
+      { from: [original.evidenceRef], to: [memberRevision!.evidenceRef] },
+    );
     expect(
       report.observations.filter((observation) => observation.superseded),
     ).toHaveLength(2);
+  });
+
+  it("joins each shipment evidence revision to its audit receipt without duplicating retries", async () => {
+    const input = capture("audit-replay");
+    const actor = { ...ctx.actor, channel: "mcp" as const };
+    const first = await recordShipmentEvidence(ctx.db, input, actor);
+    const code = first.shipmentIds[0]!;
+    await recordShipmentEvidence(ctx.db, input, actor);
+    const revised = packet();
+    revised.observations[0]!.rawStatus = "Synthetic revised scan";
+    await recordShipmentEvidence(
+      ctx.db,
+      capture(
+        "audit-replay",
+        [revised],
+        "2026-06-07T10:00:00Z",
+        "Synthetic revised evidence",
+      ),
+      actor,
+    );
+    const timeline = await readShipmentTimeline(ctx.db, code);
+    const entries = await getDb(ctx.db)
+      .select({ audit: auditLog })
+      .from(auditLog)
+      .innerJoin(shipment, eq(shipment.id, auditLog.entityId))
+      .where(eq(shipment.shortcode, code));
+    const receipts = entries
+      .map(({ audit }) => audit)
+      .filter((row) => row.changes?.observationEvidence);
+    expect(receipts).toHaveLength(2);
+    expect(timeline.observations).toHaveLength(2);
+    for (const observation of timeline.observations) {
+      expect(observation.evidenceRef).toMatch(/^[a-f0-9]{64}$/u);
+      expect(receipts).toContainEqual(
+        expect.objectContaining({
+          userId: actor.userId,
+          channel: actor.channel,
+          action: "update",
+          changes: {
+            observationEvidence: { from: null, to: [observation.evidenceRef] },
+          },
+        }),
+      );
+    }
+    expect(JSON.stringify(receipts.map((row) => row.changes))).not.toContain(
+      "Synthetic",
+    );
   });
 
   it("replays a package without duplicate observations, financial writes or inventory receipts", async () => {
@@ -3682,15 +3741,26 @@ describe("Shipment retained evidence", () => {
 
     // Neither retained nor fresh extraction of the Delivery field restores it.
     await recordShipmentEvidence(ctx.db, source, ctx.actor);
-    await recordShipmentEvidence(
+    expect(await read()).toEqual(removal);
+    const fresh = await recordShipmentEvidence(
       ctx.db,
       capture("extra-edit", [hinted(null)], undefined, delivery),
       ctx.actor,
     );
-    expect(await read()).toMatchObject({
+    expect(fresh.insertedObservations).toBe(1);
+    expect(await read()).toEqual({
+      ...removal,
       carrierId: null,
       extras: corrected,
-      changes: removal.changes,
+      changes: [
+        ...removal.changes,
+        {
+          observationEvidence: {
+            from: null,
+            to: [expect.stringMatching(/^[a-f0-9]{64}$/u)],
+          },
+        },
+      ],
     });
     await expect(
       update({ extraTrackingNumbers: remove(falseKey) }),
