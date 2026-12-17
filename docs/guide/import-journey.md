@@ -221,6 +221,14 @@ from [Cubby Capture](../../apps/chrome/README.md), or start a Run and let Pi
 look for the photo. The store session stays in Chrome. Cubby hosts Pi and
 checks what the connected browser can read for that Run.
 
+When several receipt lines already have authorized listings, Pi can pass up
+to five URLs to one `browser_read` call. Chrome reads them in order. Each
+distinct URL gets the same scope and budget checks as a single read. Pi
+sleeps while Chrome works and reuses the child result after each wake.
+A refusal or challenge stops the group and preserves earlier observations.
+The preview includes the page reference and staged image keys. Ask for
+the full page before relying on details missing from a preview.
+
 ```mermaid
 sequenceDiagram
   participant Store as Store tab

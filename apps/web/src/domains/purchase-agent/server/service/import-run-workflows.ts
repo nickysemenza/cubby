@@ -77,7 +77,10 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
      \`openUrl\`, including \`sourcePage\` for a saved link from a later page.
      Call \`browser_reread\` once the member resumes.
    - For missing Product details, read identifiers[].listing.url with \`browser_read\`
-     before requesting a URL. Cite its Expense reference and check the observed
+     before requesting a URL. Group independent approved listings in one
+     \`urls\` array (up to five). Each page counts against the observation budget.
+     Use \`url\` for full detail when a preview is insufficient. Stop on challenges.
+     Cite each Expense reference and check the observed
      variant independently. A saved link alone does not verify an image.
    - If the target has no URL, call \`ask_member\` with \`kind: "missing_url"\`.
    - Keep observations focused (budget: 8 max; 1–5 is usually plenty).

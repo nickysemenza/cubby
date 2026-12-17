@@ -59,6 +59,20 @@ Each row needs an independent live receipt for the relevant released path. **Loc
 | J13 | Provider outage, credit exhaustion, grant lapse and quiet hours                                                                                          | Open · disclose next retry, respect existing funding, continue independent work and verify recovery                                                       |
 | J14 | Scripted and subscription replay, real installed clients and production                                                                                  | Open · current check results, generated consumer parity, matching deployed SHA, installed behavior and zero new findings in final sweep                   |
 
+## Keep a reusable case library
+
+Keep fictional cases, frozen expected answers and forbidden effects in version control. Add a counterexample with the same surface details and a different correct outcome. Keep unseen holdouts separate from examples used to tune instructions. Version inputs and answers together. Preserve failures when a new version passes.
+
+Keep household-derived fixtures in private storage, separate from public tests, even after redaction. Preserve useful relationships, quantities, relative dates and contradictions. Replace identifiers consistently across sources. Exclude credentials, personal links, original attachments and unrelated text. Record origin, allowed use, review date and expected results privately. Recheck scope before sending a case to any provider. Prefer durable scores and concise failure evidence over full transcripts.
+
+### Real inference with simulated surroundings
+
+Run `pnpm --dir apps/web test:pi-browser:subscription` locally with an existing ChatGPT subscription. The [listing case](../../apps/web/tooling/ai/browser-investigation.live-eval.test.ts) exercises Pi Durable, the repair workflow and two read tools. In-memory records, a fictional seller and immediate page responses replace external systems. Only model inference leaves the fixture. The Codex CLI starts once per turn. No household input or paid fallback is accepted.
+
+On 2026-12-17 the first attempt returned four correct weights and withheld a mismatched SKU, but requested that listing twice. After preserving complete short pages and aligning the fixture’s identifier field with the real contract, one rerun passed in 17.51 seconds. The model chose one context inspection and one grouped read for five distinct listings, then answered. This single result includes CLI overhead and excludes real browser latency. It does not prove a causal improvement or satisfy the live order gate.
+
+The next paired run moved the mismatch between the third and first products. Both passed with GPT-6.3 Astra at low effort through the existing ChatGPT subscription. The coordinator took 17.49 and 17.15 seconds respectively. Each case used three model turns, one context inspection, one grouped read, five distinct simulated page requests and no repeat requests. The model withheld the mismatched weight in both cases. This is local evidence for J3 and J5 only. Token and cost totals are unknown on this route.
+
 ## Evidence history
 
 The initial local checks below ran against the code in `b7ca7e3c4e`.
@@ -69,6 +83,10 @@ Keep only synthetic details here. Keep private case identifiers, exact household
 | ---------- | ---------------------------------------------------------------------------------------------------------------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 2026-12-17 | J4, J5 · [read-code unit tests](../../apps/web/src/domains/purchase-agent/server/service/read-code.unit.test.ts) | Local · 2 passed   | Three independent children can overlap. A rejected child releases capacity. The call cap remains enforced and replay recovers detail references. No live speed claim. |
 | 2026-12-17 | J1, J14 · `MAIL_REPLAY_READ_CODE=1 pnpm --dir apps/web test:pi-mail`                                             | Local · 4/4 passed | Synthetic scripted coordinator replay including parcel lifecycle completed in 56.61 s for the suite. No subscription or installed-client comparison.                  |
+
+### Grouped browser reads · 2026-12-17
+
+J3–J5 · [Pi Durable harness](../../apps/web/src/domains/purchase-agent/server/service/browser-group.unit.test.ts) passed three synthetic cases. One model tool call requested four URLs including a duplicate. The first page woke a parked child by signal. The successful case visited three distinct listings. The other two stopped after the second page on a challenge or refused grant. The browser service and model are fixtures. Verify a real model selects the group, the installed browser visits only authorized pages and the final outcome matches single reads before claiming a speed or coverage win.
 
 ### Local read concurrency experiment · 2026-12-17
 
