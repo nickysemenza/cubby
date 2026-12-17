@@ -551,7 +551,7 @@ export const verifyStagedImageResult = z.object({
   confidence: z.number().nullable(),
   model: z.string(),
 });
-export const searchRepairProductCandidatesInput = z.object({
+export const searchRepairProductCandidatesInput = z.strictObject({
   items: z
     .array(
       z.object({

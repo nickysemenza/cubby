@@ -1,5 +1,5 @@
 import inlineDesignCss from "@cubby/design-tokens/inline-css.json";
-import { PURCHASE_REPAIR_CONTEXT_ACTION } from "@cubby/schemas/import-run-agent";
+import { PURCHASE_REPAIR_READ_ACTIONS } from "@cubby/schemas/import-run-agent";
 import { SHORTCODE_PREFIX } from "@cubby/schemas/values/shortcode";
 import { Client } from "@modelcontextprotocol/client";
 import {
@@ -43,8 +43,8 @@ const repairReadSource = MCP_TOOL_SOURCES.run_read!;
 const purchaseRepairSources = {
   run_read: {
     ...repairReadSource,
-    actionNames: repairReadSource.actionNames.filter(
-      (name) => name === PURCHASE_REPAIR_CONTEXT_ACTION,
+    actionNames: repairReadSource.actionNames.filter((name) =>
+      PURCHASE_REPAIR_READ_ACTIONS.has(name),
     ),
     load: async () => purchaseRepairReadBinding(await repairReadSource.load()),
   },

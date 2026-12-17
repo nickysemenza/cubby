@@ -22,6 +22,8 @@ import {
   purchaseRepairContextMcpResult,
   REPAIR_EVIDENCE_GUIDANCE,
   repairContextSelection,
+  searchRepairProductCandidatesInput,
+  searchRepairProductCandidatesResult,
 } from "@cubby/schemas/purchase-agent-services";
 import {
   proposedImportFix,
@@ -339,6 +341,15 @@ export const runContract = defineContract(
       input: startPurchaseRepairInput,
       output: z.object({ runId: runShortcode, created: z.boolean() }),
       invalidates: ["runOnly"],
+    }),
+    repairProducts: query({
+      description:
+        "Match receipt items against existing Products and check SKU collisions using the private repair Run’s vendor. Supply the Run shortcode as a member. Delegated repairs omit it.",
+      readPolicy: "strong",
+      input: searchRepairProductCandidatesInput.extend({
+        runId: runShortcode.optional(),
+      }),
+      output: searchRepairProductCandidatesResult,
     }),
     repairContext: query({
       description:

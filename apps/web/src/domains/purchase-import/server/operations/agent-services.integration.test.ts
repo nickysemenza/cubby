@@ -259,6 +259,38 @@ describe("non-agent host service authority", () => {
       action: "repair_context",
       input: { runId: owned.shortcode },
     };
+    const lookup = {
+      ...read,
+      action: "repair_products",
+      input: { items: [{ name: target.name }] },
+    };
+    const memberLookup = {
+      action: lookup.action,
+      input: { ...lookup.input, runId: owned.shortcode },
+    };
+    const products = await invoke("run_read", lookup);
+    expect(products.structuredContent).toMatchObject({
+      entries: [
+        {
+          query: target.name,
+          candidates: expect.arrayContaining([
+            expect.objectContaining({ shortcode: target.shortcode }),
+          ]),
+        },
+      ],
+    });
+    expect(
+      (await memberInvoke("run_read", memberLookup)).structuredContent,
+    ).toEqual(products.structuredContent);
+    await expect(
+      invoke("run_read", { ...lookup, input: memberLookup.input }),
+    ).resolves.toMatchObject({ isError: true });
+    await expect(
+      invoke("run_read", {
+        ...lookup,
+        input: { ...lookup.input, vendorId: "VEN-SYN23" },
+      }),
+    ).resolves.toMatchObject({ isError: true });
     const memberResult = await memberInvoke("run_read", memberRead);
     expect(memberResult.structuredContent).toMatchObject({
       targetKind: "product",
@@ -364,6 +396,12 @@ describe("non-agent host service authority", () => {
       .set({ ledgerPartyId: otherParty.id })
       .where(eq(run.id, owned.id));
     await expect(invoke("run_read", read)).rejects.toThrow(/401|Unauthorized/);
+    await expect(memberInvoke("run_read", memberLookup)).resolves.toMatchObject(
+      { isError: true },
+    );
+    await expect(invoke("run_read", lookup)).rejects.toThrow(
+      /401|Unauthorized/,
+    );
     await expect(memberInvoke("run_read", memberRead)).resolves.toMatchObject({
       isError: true,
     });
@@ -561,6 +599,20 @@ describe("non-agent host service authority", () => {
       .update(externalSource)
       .set({ vendorId: vendor.id, issuer: true })
       .where(eq(externalSource.slug, source));
+    const matched = await memberClient()("run_read", {
+      action: "repair_products",
+      input: {
+        runId: owned.shortcode,
+        items: [{ name: "Different title", sku: code }],
+      },
+    });
+    expect(matched.structuredContent).toMatchObject({
+      entries: [
+        {
+          skuCollision: { productShortcode: item.shortcode, externalId: code },
+        },
+      ],
+    });
     expect(await snapshot()).toMatchObject({
       purchase: {
         products: [
