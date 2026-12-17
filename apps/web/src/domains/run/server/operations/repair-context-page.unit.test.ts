@@ -46,6 +46,30 @@ describe("repair evidence continuation", () => {
       initialUrl: null,
       hasConnectedBrowser: false,
     };
+    const many = Array.from({ length: 25 }, (_, index) => ({
+      ...order,
+      shortcode: "PUR-" + (2000 + index),
+      orderId: "ORD-" + index,
+      notes: "x".repeat(8192),
+      emails: [],
+    }));
+    const large = await repairContextPage({
+      ...input,
+      vendorAccount: {
+        ...input.vendorAccount,
+        purchases: many,
+        remainingPurchases: 3,
+        knownOrderIds: many.map((row) => row.orderId),
+      },
+    });
+    const index = large.vendorAccount!;
+    expect(index.purchases.length).toBeGreaterThan(0);
+    expect(index.purchases.length).toBeLessThan(many.length);
+    expect(index.remainingPurchases).toBe(28 - index.purchases.length);
+    expect(index.nextAfterPurchase).toBe(index.purchases.at(-1)?.shortcode);
+    expect(index.knownOrderIds).toEqual(
+      index.purchases.map((row) => row.orderId),
+    );
     const first = await repairContextPage(input);
     expect(first.nextEvidence).toBeDefined();
     const rows = [];

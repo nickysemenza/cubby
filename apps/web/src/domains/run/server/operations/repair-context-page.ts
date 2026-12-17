@@ -55,13 +55,51 @@ function sliceEvidence(context: Context, start: number, end: number) {
   return { result, count: index };
 }
 
+// Notes and other order fields repeat on every evidence page. Keep a
+// prefix of complete orders when these fields alone crowd out the evidence.
+function fitAccountIndex(context: Context) {
+  const account = context.vendorAccount;
+  if (!account) return context;
+  let page = context;
+  let size = account.purchases.length;
+  while (size > 1 && bytes(sliceEvidence(page, 0, 0).result) > pageBytes / 2) {
+    size = Math.ceil(size / 2);
+    const purchases = account.purchases.slice(0, size);
+    page = {
+      ...context,
+      vendorAccount: {
+        ...account,
+        purchases,
+        nextAfterPurchase: purchases.at(-1)!.shortcode,
+        remainingPurchases:
+          (account.remainingPurchases ?? 0) + account.purchases.length - size,
+        knownOrderIds: [
+          ...new Set(
+            purchases.flatMap((row) =>
+              row.orderId?.trim() ? [row.orderId.trim()] : [],
+            ),
+          ),
+        ],
+        savedOrderUrls: [
+          ...new Set(
+            purchases.flatMap((row) =>
+              row.locatorDetailUrl ? [row.locatorDetailUrl] : [],
+            ),
+          ),
+        ],
+      },
+    };
+  }
+  return page;
+}
+
 export async function repairContextPage(
   raw: Context,
   cursor?: Cursor,
 ): Promise<Context> {
   // Strip private IDs before measuring or hashing. Every continuation goes
   // through the normal Run authorization and current ownership checks.
-  const context = purchaseRepairContextMcpResult.parse(raw);
+  const context = fitAccountIndex(purchaseRepairContextMcpResult.parse(raw));
   const encoded = JSON.stringify(context);
   if (!cursor && encoder.encode(encoded).byteLength <= pageBytes)
     return context;
