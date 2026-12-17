@@ -579,9 +579,21 @@ describe("isolated Mail coordinator replay", () => {
             ledgerPartyId: party.id,
             userId: ctx.actor.userId,
             messageIds: mails.map((source) => source.id),
+            // Explicit replay uses the selected revisions. Without them
+            // admission treats this as discovery and defers overnight.
+            expectedChecksums: mails.map(({ id, rawChecksum }) => ({
+              orderMailId: id,
+              checksum: rawChecksum,
+            })),
           });
           if (!started) throw new Error("Replay admission did not start a Run");
           const runId = parseEntityId("run", started.runId);
+          const [admitted] = await getDb(ctx.db)
+            .select({ trigger: runTable.trigger })
+            .from(runTable)
+            .where(eq(runTable.id, runId));
+          if (admitted?.trigger !== "foreground")
+            throw new Error("Selected replay did not enter the foreground");
           const step = queueCapture.runStep(runId);
           onPhase("fixtures and admission");
           // Admission happened in Node. Forward its original blobs and exact
