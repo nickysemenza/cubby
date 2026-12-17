@@ -632,4 +632,8 @@ it("heals unlinked Shopify variant lines on re-sync when financialChecksum is un
     );
   expect(healedLines).toHaveLength(1);
   expect(healedLines[0]?.productId).toBeTruthy();
+  expect(healedLines[0]?.productQuantity).toBe(
+    raw.line_items[0]!.quantity.total,
+  );
+  expect(healedLines[0]?.cost).toBe(1200n);
 });

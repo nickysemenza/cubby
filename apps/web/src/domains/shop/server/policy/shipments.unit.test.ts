@@ -68,3 +68,22 @@ it("keeps a parcel line's own title and variant over the order line's", () => {
     { variantId: VARIANT_B, title: "Parcel Title", quantity: 1 },
   ]);
 });
+
+it("counts an unchanged order line once per parcel across repeated status updates", () => {
+  const event = (tracking_number: string, quantity: number) => ({
+    tracking_number,
+    line_items: [{ id: "line-a", title: "Synthetic mug", quantity }],
+  });
+  const lines = shopShipmentLineItems({
+    fulfillment: {
+      events: [
+        event("BOX1", 2),
+        event("BOX1", 2),
+        event("BOX2", 1),
+        event("BOX2", 2),
+      ],
+    },
+  });
+  expect(lines.get("BOX1")?.map((item) => item.quantity)).toEqual([2]);
+  expect(lines.has("BOX2")).toBe(false);
+});

@@ -247,7 +247,7 @@ export async function countProofRetryEligible(db: Database) {
 }
 
 const shopParcelRow = z.object({
-  shipmentId: z.string(),
+  total: z.number(),
   shipmentCode: z.string(),
   trackingNumber: z.string(),
   purchaseId: z.string().nullable(),
@@ -265,15 +265,21 @@ export async function backfillShopParcelItems(
 ) {
   const rows = z.array(shopParcelRow).parse(
     await getDb(db).execute(
-      sql`SELECT DISTINCT ON (s.id) s.id::text AS "shipmentId", s.shortcode AS "shipmentCode", s."trackingNumber",
-        coalesce(s."purchaseId", so."linkedPurchaseId")::text AS "purchaseId", so."rawPayload"
-      FROM "Shipment" s
-      JOIN "ShipmentObservation" o ON o."shipmentId" = s.id
-      JOIN "ShipmentSourceCapture" c ON c.id = o."sourceCaptureId" AND c."shopOrderId" IS NOT NULL
-      JOIN "ShopOrder" so ON so.id = c."shopOrderId" AND ${notDeleted("so")}
-      WHERE ${notDeleted("s")} AND s."trackingNumber" IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM "ShipmentItem" i WHERE i."shipmentId" = s.id)
-      ORDER BY s.id, so."lastSyncedAt" DESC`,
+      sql`SELECT page."shipmentCode",page."trackingNumber",page."purchaseId",page.total,so."rawPayload" FROM (
+        SELECT candidates.*, (count(*) over ())::int AS total FROM (
+          SELECT DISTINCT ON (s.shortcode) s.shortcode AS "shipmentCode", s."trackingNumber",
+            s."purchaseId"::text AS "purchaseId", so.id AS source
+          FROM "Shipment" s
+          JOIN "ShipmentObservation" o ON o."shipmentId" = s.id AND o."supersededById" IS NULL
+          JOIN "ShipmentSourceCapture" c ON c.id = o."sourceCaptureId"
+          JOIN "ShopOrder" so ON so.id = c."shopOrderId" AND ${notDeleted("so")}
+          WHERE ${notDeleted("s")} AND s."trackingNumber" IS NOT NULL
+            AND (so."linkedPurchaseId" IS NULL OR so."linkedPurchaseId" = s."purchaseId")
+            AND s.shortcode > ${input.afterShopShipment ?? ""}
+            AND NOT EXISTS (SELECT FROM "ShipmentItem" i WHERE i."shipmentId" = s.id)
+          ORDER BY s.shortcode, so."lastSyncedAt" DESC, so.id
+        ) candidates ORDER BY "shipmentCode" LIMIT ${input.batchSize}
+      ) page JOIN "ShopOrder" so ON so.id=page.source ORDER BY page."shipmentCode"`,
       "objects",
     ),
   );
@@ -288,10 +294,19 @@ export async function backfillShopParcelItems(
     )?.[1];
     return items?.length ? [{ ...row, items }] : [];
   });
-  const page = parcels.slice(0, input.batchSize);
-  if (input.dryRun) return step(page.length, 0, parcels.length);
+  const remaining = Math.max(0, (rows[0]?.total ?? 0) - rows.length);
+  const nextAfterShipment = remaining
+    ? parseShortcodeFor("shipment", rows.at(-1)!.shipmentCode)
+    : null;
+  const result = {
+    matched: parcels.length,
+    applied: 0,
+    remaining,
+    nextAfterShipment,
+  };
+  if (input.dryRun) return result;
   let applied = 0;
-  for (const parcel of page)
+  for (const parcel of parcels)
     if (
       (await attachShopParcelItems(db, {
         shipmentCode: parcel.shipmentCode,
@@ -304,7 +319,7 @@ export async function backfillShopParcelItems(
       applied += 1;
   if (applied)
     await recordChange(db, { kind: "source", categories: ["shipment"] });
-  return step(page.length, applied, parcels.length);
+  return { ...result, applied };
 }
 
 /**
