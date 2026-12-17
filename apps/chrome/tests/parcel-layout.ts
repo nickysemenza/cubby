@@ -8,3 +8,10 @@ export const parcelDetails = (
 ) => `<nav>Tracking ID: <span>${title}</span><button>Copy</button></nav>
   <div><div><h2>Travel history</h2><table><tbody><tr><td>Tuesday</td><td>On the way</td></tr></tbody></table></div>
   <div><h2>Shipment facts</h2><table><tbody><tr><td>Tracking number</td><td>${id}</td></tr><tr><td>Weight</td><td>2 kg</td></tr></tbody></table></div></div><footer>Private contact details</footer>`;
+
+export const desktopParcelDetails = (id: string, value = id) =>
+  `<nav><span>Tracking ID:</span><span>${id}</span><button>Copy</button></nav>
+  <main><div><h2>Travel history</h2><div>Wednesday</div><div>On the way</div></div>
+  <div><h2>Shipment facts</h2><div>Shipment overview</div>
+  <div><div><span>TRACKING NUMBER</span></div><div><span>${value}</span></div>
+  <div>Ship date</div><div>Tuesday</div></div></div></main>`;

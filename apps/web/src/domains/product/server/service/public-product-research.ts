@@ -101,6 +101,10 @@ async function verifyPublicProductSources(
   sources: WebResearchAnswer["sources"],
   ports?: WebFetchPorts,
 ): Promise<ProductResearchResult> {
+  // Explain the closest candidate even if the next citation was less useful.
+  let readable = false;
+  let single = false;
+  let exact = false;
   const seen = new Set<string>();
   for (const source of sources.slice(0, 2)) {
     const url = citationUrl(source.url);
@@ -137,13 +141,16 @@ async function verifyPublicProductSources(
     const final = citationUrl(page.finalUrl);
     if (!final) continue;
 
+    readable = true;
     const products = page.structured?.jsonLdProducts;
     // Family and recommendation pages can mix different variant fields in one
     // excerpt. Require one structured product and the same barcode and title
     // together in visible source text. A GTIN identifies the packaged trade
     // item, including its pack variant. Keep unproven model, units, pack count
     // and seller identity out of the returned facts.
-    const candidate = products?.length === 1 ? products[0] : undefined;
+    if (products?.length !== 1) continue;
+    single = true;
+    const candidate = products[0];
     if (
       !candidate?.name ||
       !candidate.gtin ||
@@ -151,7 +158,11 @@ async function verifyPublicProductSources(
       (expected.brand &&
         compact(candidate.brand ?? "").toLowerCase() !== expected.brand) ||
       (expected.model &&
-        compact(candidate.mpn ?? "").toLowerCase() !== expected.model) ||
+        compact(candidate.mpn ?? "").toLowerCase() !== expected.model)
+    )
+      continue;
+    exact = true;
+    if (
       !quote.includes(compact(candidate.name)) ||
       ![...quote.matchAll(/\b\d{8,14}\b/gu)].some(
         ([code]) => normalizeGtin(code) === expected.gtin,
@@ -170,7 +181,18 @@ async function verifyPublicProductSources(
       gtin: expected.gtin,
     };
   }
-  return unverified(sources.length ? "source_unverified" : "no_cited_source");
+  if (!sources.length) return unverified("no_cited_source");
+  return {
+    status: "unverified",
+    reason: "source_unverified",
+    citationFailure: exact
+      ? "quote"
+      : single
+        ? "identity"
+        : readable
+          ? "ambiguous"
+          : "unreadable",
+  };
 }
 
 export function publicProductResearchService(

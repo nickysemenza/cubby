@@ -396,6 +396,13 @@ export const recordShipmentEvidenceOut = z.object({
 export const associateShipmentInput = z.strictObject({
   shipmentId: shortcodeSchema("shipment"),
   purchaseId: shortcodeSchema("purchase").nullable(),
+  parcelItem: z
+    .strictObject({
+      expenseId: shortcodeSchema("expense"),
+      productId: shortcodeSchema("product"),
+      action: z.enum(["attach", "remove"]).optional(),
+    })
+    .optional(),
 });
 export const mergeShipmentInput = z.strictObject({
   sourceId: shortcodeSchema("shipment"),

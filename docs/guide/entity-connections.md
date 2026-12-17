@@ -24,3 +24,7 @@ Answer once per cause. Source-account descriptors and statement sellers save
 source or Vendor aliases. Standing purchasers belong to their Vendor Account
 or household cash Account. Follow-ups use stored Answers without sending new
 Asks. Accepted history stands.
+
+For split deliveries, require parcel-specific item evidence. With member
+approval, use `shipments.associate` with `parcelItem` naming the quantity-one
+Expense and Product. An order number alone cannot identify the box.

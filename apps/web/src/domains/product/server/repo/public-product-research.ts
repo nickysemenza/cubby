@@ -125,7 +125,14 @@ export async function readResearchOutcomes(
               call_conflict: "conflicting request",
               no_cited_source: "no source cited",
               funding_unavailable: "funding unavailable",
-              source_unverified: "source could not be verified",
+              source_unverified: result.citationFailure
+                ? {
+                    unreadable: "no usable page to check",
+                    ambiguous: "could not isolate one product on the page",
+                    identity: "could not confirm the exact variant",
+                    quote: "could not verify the quoted title and barcode",
+                  }[result.citationFailure]
+                : "source could not be verified",
               stale_target: "product changed",
             } as const
           )[result.reason];

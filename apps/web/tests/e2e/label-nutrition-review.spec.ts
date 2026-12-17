@@ -50,7 +50,15 @@ test("detected label nutrition stays editable and Save persists the panel eviden
     e2eRuntime.objectStorageUrl,
   );
   await review.click();
-  await dialog.getByRole("heading", { name: "Nutrition", exact: true }).click();
+  const nutrition = dialog.getByRole("button", {
+    name: "Nutrition",
+    exact: true,
+  });
+  await expect(nutrition).toBeVisible();
+  if ((await nutrition.getAttribute("aria-expanded")) === "false") {
+    await nutrition.click();
+  }
+  await expect(nutrition).toHaveAttribute("aria-expanded", "true");
   await dialog.getByLabel("Serving size, as printed (g)").fill("45");
   await dialog
     .getByRole("button", { name: "Save changes", exact: true })

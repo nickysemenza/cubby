@@ -368,6 +368,24 @@ describe("non-agent host service authority", () => {
       aiSummary: null,
     });
     await db
+      .update(runOperation)
+      .set({
+        result: sql`jsonb_set(${runOperation.result}, '{result,citationFailure}', '"quote"'::jsonb)`,
+      })
+      .where(
+        and(
+          eq(runOperation.runId, completed.id),
+          eq(runOperation.kind, "public_product_research_reuse"),
+        ),
+      );
+    expect(
+      await getRunHeaderByShortcode(ctx.db, replay.runShortcode),
+    ).toMatchObject({
+      outcomeLine:
+        "Listing (reused) · could not verify the quoted title and barcode",
+      aiSummary: null,
+    });
+    await db
       .update(run)
       .set({ dispatchEventId: crypto.randomUUID() })
       .where(eq(run.id, completed.id));

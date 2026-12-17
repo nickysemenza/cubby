@@ -536,11 +536,14 @@ export async function readEvidenceDocument(
         )
       )
         return missing;
+      // A responsive facts grid can use a pair of blocks instead of cells.
+      // Count the outer label once even if the text is wrapped in spans.
+      const isLabel = (el: HTMLElement) =>
+        show(el) && /^tracking (?:number|id):?$/iu.test(el.innerText.trim());
       const labels = [
-        ...next.querySelectorAll<HTMLElement>("td,th,[role=cell]"),
+        ...next.querySelectorAll<HTMLElement>("td,th,[role=cell],div,span,dt"),
       ].filter(
-        (el) =>
-          show(el) && /^tracking (?:number|id):?$/iu.test(el.innerText.trim()),
+        (el) => isLabel(el) && !(el.parentElement && isLabel(el.parentElement)),
       );
       const value = labels[0]?.nextElementSibling;
       if (

@@ -15,8 +15,14 @@ import {
 import { and, eq, inArray } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb, withTransactionOn } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  isTransaction,
+  unwrapDb,
+  withTransactionOn,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { withMoneyLock } from "~/server/db/money-lock";
 import {
   entityHiddenImage,
   entityImagePreference,
@@ -337,7 +343,8 @@ export async function setShipmentItemMemberships(
   db: Database | DrizzleTransaction,
   input: SetShipmentItemsInput,
 ): Promise<{ ok: true }> {
-  await withTransactionOn(db, async (tx) => {
+  const database = isTransaction(db) ? databaseForTransaction(db) : db;
+  await withMoneyLock(database, async (tx) => {
     const shipmentId = await resolveOrThrow(tx, "shipment", input.shipmentId);
     const rows: Array<{
       shipmentId: typeof shipmentId;
