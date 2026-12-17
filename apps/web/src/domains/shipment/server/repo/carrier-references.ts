@@ -105,6 +105,10 @@ export async function repointShipmentCarrierReferences(
     .filter((row) => row.id !== keepId)
     .map((row) => row.shortcode);
   if (!codes.length) return;
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended('shipment-evidence-intake', 0)),
+               set_config('cubby.ship_lock_mode', 'exclusive', true)`,
+  );
   const rows = await tx
     .select()
     .from(shipment)

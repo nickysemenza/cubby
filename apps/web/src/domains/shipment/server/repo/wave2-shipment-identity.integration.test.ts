@@ -978,6 +978,247 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
             `SELECT "shipmentId" FROM "ShipmentObservation" WHERE "sourceEventKey" = 'scan-move'`,
           );
           expect(moved.rows[0]?.shipmentId).toBe(row2.id);
+
+          // In per_key mode holding ONLY the destination key, moving an observation
+          // from row1 -> row2 MUST reject with P0001 naming the missing OLD key.
+          await mover.query("BEGIN");
+          await mover.query(
+            `SELECT pg_advisory_xact_lock_shared(hashtextextended('shipment-evidence-intake', 0)),
+                    pg_advisory_xact_lock(hashtextextended('shipment-tracking-key:MOVE-NEW-KEY', 0)),
+                    set_config('cubby.ship_lock_mode', 'per_key', true),
+                    set_config('cubby.ship_locked_keys', 'MOVE-NEW-KEY', true)`,
+          );
+          const missingOld = await mover
+            .query(
+              `UPDATE "ShipmentObservation"
+                 SET "shipmentId" = $1::uuid
+                 WHERE "shipmentId" = $2::uuid AND "sourceEventKey" = 'scan-keep'`,
+              [row2.id, row1.id],
+            )
+            .then(
+              () => ({ ok: true as const }),
+              (err: {
+                code?: string;
+                constraint?: string;
+                detail?: string;
+              }) => ({
+                ok: false as const,
+                code: err.code,
+                constraint: err.constraint,
+                detail: err.detail,
+              }),
+            );
+          expect(missingOld).toEqual({
+            ok: false,
+            code: "P0001",
+            constraint: "Shipment_lock_set_incomplete",
+            detail: "MOVE-OLD-KEY",
+          });
+          await mover.query("ROLLBACK");
+        }),
+      ),
+    );
+  });
+
+  it("serializes direct SQL Shipment updates before taking row locks and fences soft-deleted restore and trackingless transitions under REPEATABLE READ", async () => {
+    // 1. Direct SQL UPDATE on Shipment vs per_key lock holder: statement-level
+    //    lock acquires exclusive coarse lock BEFORE taking any row lock, so the
+    //    per_key holder can UPDATE the same row without 40P01 deadlock!
+    const seeded = await recordShipmentEvidence(
+      ctx.db,
+      makeCapture("direct-sql-race", [makePacket("DIRECT-SQL-KEY")]),
+      ctx.actor,
+    );
+    const [shipRow] = await getDb(ctx.db)
+      .select({ id: shipment.id })
+      .from(shipment)
+      .where(eq(shipment.shortcode, seeded.shipmentIds[0]!));
+    if (!shipRow) throw new Error("Missing shipment");
+
+    await withRawPg(ctx.databaseUrl, async (perKeyTx, perKeyPid) =>
+      withRawPg(ctx.databaseUrl, async (directTx, directPid) =>
+        withRawPg(ctx.databaseUrl, async (observer) => {
+          await perKeyTx.query("BEGIN");
+          await perKeyTx.query(
+            `SELECT pg_advisory_xact_lock_shared(hashtextextended('shipment-evidence-intake', 0)),
+                    pg_advisory_xact_lock(hashtextextended('shipment-tracking-key:DIRECT-SQL-KEY', 0)),
+                    set_config('cubby.ship_lock_mode', 'per_key', true),
+                    set_config('cubby.ship_locked_keys', 'DIRECT-SQL-KEY', true)`,
+          );
+
+          // Direct SQL UPDATE starts BEFORE perKeyTx touches the Shipment row.
+          // Without the statement trigger, directTx would grab the row lock first
+          // and then block on advisory(DIRECT-SQL-KEY), deadlocking when perKeyTx
+          // updates the row. With the statement trigger, directTx waits BEFORE
+          // taking any row lock!
+          await directTx.query("BEGIN");
+          const directUpdate = directTx.query(
+            `UPDATE "Shipment" SET "deletedAt" = now() WHERE id = $1::uuid`,
+            [shipRow.id],
+          );
+          await waitForBlocked(observer, perKeyPid, directPid);
+
+          // perKeyTx can now update the Shipment row with ZERO deadlock!
+          await perKeyTx.query(
+            `UPDATE "Shipment" SET "extraTrackingNumbers" = '[]'::jsonb WHERE id = $1::uuid`,
+            [shipRow.id],
+          );
+          await perKeyTx.query("COMMIT");
+
+          await directUpdate;
+          await directTx.query("COMMIT");
+        }),
+      ),
+    );
+
+    // 2. Soft-deleted Shipment restore vs ShipmentObservation update under
+    //    REPEATABLE READ: both must share revision key 'tracking:DIRECT-SQL-KEY'
+    //    even though ShipmentTrackingKey has 0 rows while deleted.
+    await withRawPg(ctx.databaseUrl, async (tx1, tx1Pid) =>
+      withRawPg(ctx.databaseUrl, async (tx2, tx2Pid) =>
+        withRawPg(ctx.databaseUrl, async (observer) => {
+          const remainingKeys = await observer.query(
+            `SELECT 1 FROM "ShipmentTrackingKey" WHERE "shipmentId" = $1::uuid`,
+            [shipRow.id],
+          );
+          expect(remainingKeys.rows).toHaveLength(0);
+
+          await tx1.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+          await tx2.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+          await tx1.query(`SELECT 1 FROM "ShipmentIdentityLock" LIMIT 1`);
+          await tx2.query(`SELECT 1 FROM "ShipmentIdentityLock" LIMIT 1`);
+
+          // tx1 updates observation on soft-deleted shipment (should bump tracking:DIRECT-SQL-KEY).
+          await tx1.query(
+            `UPDATE "ShipmentObservation"
+               SET event = jsonb_set(event, '{time,value}', '"2026-02-03"')
+               WHERE "shipmentId" = $1::uuid`,
+            [shipRow.id],
+          );
+
+          // tx2 restores the soft-deleted shipment concurrently in REPEATABLE READ.
+          const restorePromise = tx2
+            .query(
+              `UPDATE "Shipment" SET "deletedAt" = NULL WHERE id = $1::uuid`,
+              [shipRow.id],
+            )
+            .then(
+              () => ({ ok: true as const }),
+              (err: { code?: string }) => ({
+                ok: false as const,
+                code: err.code,
+              }),
+            );
+
+          await waitForBlocked(observer, tx1Pid, tx2Pid);
+          await tx1.query("COMMIT");
+
+          expect(await restorePromise).toEqual({ ok: false, code: "40001" });
+          await tx2.query("ROLLBACK");
+        }),
+      ),
+    );
+
+    // 3. Trackingless Shipment transition to tracked vs ShipmentObservation update
+    //    under REPEATABLE READ: both must share 'tracking:shipment:<id>'.
+    const [cap] = await getDb(ctx.db)
+      .insert(shipmentSourceCapture)
+      .values({
+        sourceKey: "tracking_page:rr-trackingless",
+        checksum: "rr-trackingless-checksum",
+        source: {
+          kind: "tracking_page",
+          url: "https://carrier.example/rr-tl",
+          externalKey: "rr-tl",
+          capturedAt: "2026-02-01T12:00:00Z",
+          content: "synthetic",
+        },
+        actorUserId: ctx.actor.userId,
+      })
+      .returning();
+    if (!cap) throw new Error("Expected capture");
+    const tlId = parseEntityId(
+      "shipment",
+      "30000000-0000-4000-8000-000000000001",
+    );
+    const tlKind = "shipment";
+    await withTransactionDatabase(ctx.db, async (txDb) => {
+      const tq = getDb(txDb);
+      await tq.execute(
+        sql`INSERT INTO "Entity" (id, kind, shortcode) VALUES (${tlId}::uuid, ${tlKind}, 'SHIP-W2TL')`,
+      );
+      await tq.insert(shipment).values({
+        id: tlId,
+        shortcode: "SHIP-W2TL",
+        name: "Synthetic trackingless",
+        trackingNumber: null,
+        extraTrackingNumbers: [],
+        purpose: "incoming",
+      });
+      const [pkg] = await tq
+        .insert(shipmentSourcePackage)
+        .values({
+          shipmentId: tlId,
+          sourceKey: cap.sourceKey,
+          packageKey: "pkg-tl",
+        })
+        .returning();
+      await tq.insert(shipmentObservation).values({
+        shipmentId: tlId,
+        sourceCaptureId: cap.id,
+        sourceKey: cap.sourceKey,
+        sourcePackageId: pkg!.id,
+        occurrenceKey: "occ-tl",
+        fingerprint: "fp-tl",
+        event: {
+          sourceEventKey: "ev-tl",
+          kind: "carrier_possession",
+          timeBasis: "stated_event",
+          time: { kind: "date", value: "2026-02-01" },
+          rawStatus: "Scan",
+          location: null,
+          carrierId: null,
+          carrierName: null,
+          trackingNumber: null,
+        },
+        firstSeenAt: new Date("2026-02-02T08:00:00Z"),
+        lastSeenAt: new Date("2026-02-02T08:00:00Z"),
+      });
+    });
+
+    await withRawPg(ctx.databaseUrl, async (tx1, tx1Pid) =>
+      withRawPg(ctx.databaseUrl, async (tx2, tx2Pid) =>
+        withRawPg(ctx.databaseUrl, async (observer) => {
+          await tx1.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+          await tx2.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+          await tx1.query(`SELECT 1 FROM "ShipmentIdentityLock" LIMIT 1`);
+          await tx2.query(`SELECT 1 FROM "ShipmentIdentityLock" LIMIT 1`);
+
+          await tx1.query(
+            `UPDATE "ShipmentObservation"
+               SET event = jsonb_set(event, '{time,value}', '"2026-02-04"')
+               WHERE "shipmentId" = $1::uuid`,
+            [tlId],
+          );
+
+          const assignKeyPromise = tx2
+            .query(
+              `UPDATE "Shipment" SET "trackingNumber" = 'TL-NOW-KEYED' WHERE id = $1::uuid`,
+              [tlId],
+            )
+            .then(
+              () => ({ ok: true as const }),
+              (err: { code?: string }) => ({
+                ok: false as const,
+                code: err.code,
+              }),
+            );
+
+          await waitForBlocked(observer, tx1Pid, tx2Pid);
+          await tx1.query("COMMIT");
+
+          expect(await assignKeyPromise).toEqual({ ok: false, code: "40001" });
+          await tx2.query("ROLLBACK");
         }),
       ),
     );
