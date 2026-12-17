@@ -175,4 +175,20 @@ Each read one saved context and six distinct pages once. Pi matched the frozen J
 
 These times end at the answer. Each CLI session started fresh, provider caches were shared, and actual cost was unavailable. G1, G4, G5 and G7 remain open for paired production-equivalent tools, installed browser work, writes and independent readback. The private proof ledger retains the frozen input hashes, script traces and timing records under `paired103`.
 
+### Grouped page reads and tool discovery
+
+17 December 2026 · G1, G4, G5, G7 and G8. Repeated the subscription comparison above with an explicit boolean delivery field. The baseline was `b12eae0949`. At `a7d53e02f8` Pi saved a model turn on all three split orders but opened the order unnecessarily in both listing-only cases. The revised workflow in `bcacdbb849` groups only the pages needed for the question.
+
+| Split order | Baseline Pi | Grouped Pi |    Codex |
+| ----------- | ----------: | ---------: | -------: |
+| Forward     |    15.478 s |    9.708 s | 14.163 s |
+| Reversed    |    15.757 s |   11.851 s | 14.354 s |
+| Manifest    |    14.363 s |   10.045 s | 15.588 s |
+
+Both returned the expected JSON on 3/3. Codex read context twice on Reversed, leaving two pairs with no repeat reads and a median paired speedup of 1.51×. The three maxima are also the nearest-rank p95s. The small sample cannot establish a 10× improvement.
+
+The [browser investigation suite](../../apps/web/tooling/ai/browser-investigation.live-eval.test.ts) passed 8/8 with real inference, simulated sources and no intervention during execution. Pi needed two turns for each browser case and one for each saved-evidence answer. No installed client or write participated. Actual cost and production verification remain open.
+
+With Pi Durable 1.10.0 and zero inline schema budget, the generated discovery section shrank from 759 to 142 characters for Mail and Photos. A namespace would grow the private repair section from 44 to 142, so it keeps its single tool name. These sizes exclude model-visible tool descriptions. Recheck on catalog changes. The retry clock uses Pi’s original schedule across reconnects. Verify it during the next live backoff.
+
 For each comparison append date, tested revision and client, gate IDs, cohort, baseline, sample size, verified/eligible, p50/p95, human effort, cost, regressions, proof location and next trigger. Link the [local replay instructions](import-journey.md#replay-synthetic-mail-locally) when reproducing coordinator behavior.
