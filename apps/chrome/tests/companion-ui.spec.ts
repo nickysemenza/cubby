@@ -78,6 +78,14 @@ test("popup uses the local index, offers a useful action, and lets Pi start with
     await ask
       .getByRole("combobox", { name: "Reconcile now" })
       .selectOption("refresh_all");
+    expect(
+      await ask.evaluate(
+        (element) =>
+          element.scrollWidth <= element.clientWidth &&
+          element.getBoundingClientRect().right <= window.innerWidth,
+      ),
+    ).toBe(true);
+    await expect(ask.getByRole("button")).toBeInViewport({ ratio: 1 });
     await expect(attachment).not.toBeChecked();
     await order.bringToFront();
     await ask.getByRole("button", { name: "Repair with Pi" }).click();
@@ -115,6 +123,14 @@ test("a dated account reconciliation excludes the current page and order hints",
     await group.getByLabel("From", { exact: true }).fill("2026-05-01");
     await group.getByLabel("To", { exact: true }).fill("2026-05-30");
     await expect(attachment).toBeDisabled();
+    expect(
+      await group.evaluate(
+        (element) =>
+          element.scrollWidth <= element.clientWidth &&
+          element.getBoundingClientRect().right <= window.innerWidth,
+      ),
+    ).toBe(true);
+    await expect(group.getByRole("button")).toBeInViewport({ ratio: 1 });
     await expect(attachment).not.toBeChecked();
     await group.getByRole("button").click();
     await expect.poll(() => harness.mock.investigations.length).toBe(1);
