@@ -103,7 +103,11 @@ export async function readRecipeWaterfall(
     hasUsablePrice: 0,
   };
 
-  for (const costing of costWaterfallRecipes(recipes, ingredientsById))
+  for (const costing of costWaterfallRecipes(
+    recipes,
+    ingredientsById,
+    allRecipes,
+  ))
     for (const row of costing.rows) {
       result.totalLines++;
       if (row.type !== "ingredient") continue;
@@ -124,7 +128,7 @@ export async function readRecipeWaterfall(
 export function* costWaterfallRecipes(
   recipes: RecipeCostingInput[],
   ingredients: Record<string, RecipeCostingIngredient>,
-  allRecipes: RecipeCostingInput[] = recipes,
+  allRecipes: RecipeCostingInput[],
 ) {
   const byId = keyBy(allRecipes, (r) => r.id);
   for (const roots of chunk(recipes, 32)) {

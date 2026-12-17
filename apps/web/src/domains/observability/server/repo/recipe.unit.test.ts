@@ -37,7 +37,11 @@ it("keeps nested dependencies across batches and counts every root once", () => 
     getRecipeIngredientName,
     keyBy(recipes, (r) => r.id),
   );
-  expect([...costWaterfallRecipes(recipes, ingredients)]).toEqual([
+  expect([...costWaterfallRecipes(recipes, ingredients, recipes)]).toEqual([
     ...expected.values(),
   ]);
+  // Both descendants live outside this page. Only the bowls count as roots.
+  expect([...costWaterfallRecipes(roots, ingredients, recipes)]).toEqual(
+    roots.map((root) => expected.get(root.id)),
+  );
 });
