@@ -1525,7 +1525,9 @@ async function loadAccountRepairContextBranch(
         : Promise.resolve([]),
 
       repairItems(db, member, purchaseIds),
-      loadPurchaseFinancialAggregates(db, purchaseIds),
+      loadPurchaseFinancialAggregates(db, purchaseIds, {
+        tenderOwner: member.ledgerPartyId,
+      }),
       repairPurchaseEvidence(db, member, purchaseIds),
     ],
   );
@@ -1712,7 +1714,9 @@ export async function loadPurchaseRepairContext(
 
   const [items, financialAggregates, evidenceFor] = await Promise.all([
     repairItems(db, member, [purchaseId]),
-    loadPurchaseFinancialAggregates(db, [purchaseId]),
+    loadPurchaseFinancialAggregates(db, [purchaseId], {
+      tenderOwner: member.ledgerPartyId,
+    }),
     repairPurchaseEvidence(db, member, [purchaseId]),
   ]);
   const lines = items.forPurchase(purchaseId);

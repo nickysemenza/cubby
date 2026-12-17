@@ -430,6 +430,7 @@ describe("non-agent host service authority", () => {
         }),
       );
     const target = purchases[0]!;
+    const singleOwner = purchases[1]!;
     const linked = await insertWithShortcode(ctx.db, "product", {
       name: "Synthetic installment",
     });
@@ -547,6 +548,26 @@ describe("non-agent host service authority", () => {
         purchaseId: purchases[0]!.id,
         amountMinor: moneyToMinor(10),
       });
+      if (owner.id === party.id) {
+        const visible = await seedBankTransaction(ctx.db, {
+          accountId: bank.id,
+          kind: "purchase",
+          status: "posted",
+          amount: moneyToMinor(8),
+          postedDate: "2026-10-02",
+          transactionDate: null,
+          merchant: "Single owner",
+        });
+        await insertPurchaseEventRows(
+          ctx.db,
+          "FinancialTransactionAllocation",
+          {
+            transactionId: visible.id,
+            purchaseId: singleOwner.id,
+            amountMinor: moneyToMinor(8),
+          },
+        );
+      }
     }
     const foreign = await insertWithShortcode(ctx.db, "purchase", {
       vendorId: vendor.id,
@@ -588,6 +609,7 @@ describe("non-agent host service authority", () => {
         purchases: z.array(
           z.object({
             shortcode: z.string(),
+            gaps: z.array(z.string()),
             products: z.array(
               z.object({
                 shortcode: z.string(),
@@ -657,9 +679,16 @@ describe("non-agent host service authority", () => {
         ]),
       },
     ]);
-    expect(traversed.flatMap((row) => row.linkedTransactions)).toEqual([
-      { merchant: "Visible receipt" },
-    ]);
+    expect(
+      traversed.find((row) => row.shortcode === target.shortcode)
+        ?.linkedTransactions,
+    ).toEqual([{ merchant: "Visible receipt" }]);
+    expect(
+      traversed.find((row) => row.shortcode === target.shortcode)?.gaps,
+    ).not.toContain("settlement_mismatch");
+    expect(
+      traversed.find((row) => row.shortcode === singleOwner.shortcode)?.gaps,
+    ).toContain("settlement_mismatch");
     expect(first.knownOrderIds).toHaveLength(25);
     expect(last.knownOrderIds).toHaveLength(2);
     expect(traversed.map((p) => p.shortcode).sort()).toEqual(
