@@ -11,6 +11,7 @@ import {
 } from "~/domains/product/ui/paid-price-series";
 import { ProductCostValue } from "~/entity/display/product-cost-value";
 import { useEntityMetadata } from "~/entity/metadata";
+import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
 
 type ProductListItem = EntityFieldEnvelopeRead<"product", "list">;
@@ -243,6 +244,7 @@ export const productListOverride = defineListOverride<
       mutationFn: entityMutationOptionsFactory("inventory", "update"),
       entity: "inventory",
     });
+    const compactActions = useIsMobile();
     const createInventoryMutation = useCreateInventoryMutation();
     // Column memos key on these stable functions, never on the mutation
     // result objects: those change every render, and a column rebuild
@@ -452,8 +454,8 @@ export const productListOverride = defineListOverride<
                   Paid / item <PriceComparison />
                 </span>
               ),
-              size: 192,
-              minSize: 166,
+              size: compactActions ? 156 : 192,
+              minSize: compactActions ? 144 : 166,
               meta: attachCubbyColumnMeta({
                 numeric: true,
                 provenance: relationshipFieldProvenance(
@@ -530,7 +532,13 @@ export const productListOverride = defineListOverride<
           place("expenseCount");
           rest();
         }),
-      [createInventory, queryClient, updateInventory, updateProduct],
+      [
+        compactActions,
+        createInventory,
+        queryClient,
+        updateInventory,
+        updateProduct,
+      ],
     );
 
     // Kits on the currently loaded pages, fetched for the whole page rather

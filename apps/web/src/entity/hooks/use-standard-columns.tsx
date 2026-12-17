@@ -45,6 +45,7 @@ import {
   type RowLinkResolver,
 } from "~/entity/table/column-helpers";
 import { formatInstant } from "~/lib/date-format";
+import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { buildSelectColumn } from "~/ui/data-ink/table/row-selection";
 import {
   createCubbyColumnCollection,
@@ -300,6 +301,7 @@ export function useStandardColumns<TData extends BaseListRow>({
   // Stabilize filters array - only update when serialized content changes
   // This prevents re-renders when consumer passes new array literal each render
   const queryClient = useQueryClient();
+  const compactActions = useIsMobile();
   const metadata = useEntityMetadata(entity);
   const filtersKey = JSON.stringify(filters);
   const stableFilters = useMemo(
@@ -481,7 +483,8 @@ export function useStandardColumns<TData extends BaseListRow>({
         extraActions: combinedExtraActions,
         rowLink,
         subject,
-        quick: metadata.summary.list.quickActions.length > 0,
+        // On phones the same command stays in the menu, leaving room for a value.
+        quick: !compactActions && metadata.summary.list.quickActions.length > 0,
       }),
     };
   }, [
@@ -496,6 +499,7 @@ export function useStandardColumns<TData extends BaseListRow>({
     subject,
     queryClient,
     metadata,
+    compactActions,
   ]);
   const baseColumns = useMemo(
     () =>
