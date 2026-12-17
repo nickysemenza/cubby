@@ -12,6 +12,15 @@ const digest = (origin: string) =>
 
 for (const [scenario, markup, valid] of [
   ["signed account", nav, true],
+  ["transparent account", '<div style="opacity:0">' + nav + "</div>", false],
+  [
+    "transparent account name",
+    nav.replace(
+      'aria-label="My account">',
+      'aria-labelledby="a"><h2 id="a">My <span style="opacity:0">account</span></h2>',
+    ),
+    false,
+  ],
   [
     "unresolved heading on a second identity",
     nav +

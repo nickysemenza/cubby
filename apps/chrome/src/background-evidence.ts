@@ -103,6 +103,24 @@ export async function readEvidenceDocument(
 
   if (target.kind === "inspect_access") return { kind: "access", badge };
   if (target.kind === "missing_order" || target.kind === "enroll_order") {
+    const hidden = '[hidden],[inert],[aria-hidden="true"],[contenteditable]';
+    const printedTextVisible = (node: HTMLElement) => {
+      const visible = (el: Element) =>
+        el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+      if (!visible(node)) return false;
+      const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+      for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+        const parent = text.parentElement;
+        if (
+          parent &&
+          parent !== node &&
+          text.textContent?.trim() &&
+          (parent.closest(hidden) || !visible(parent))
+        )
+          return false;
+      }
+      return true;
+    };
     const amazon = expected.origin === "https://www.amazon.com";
     // Preserve the digest namespace of existing opt-ins. New markers
     // bind the full HTTPS origin and an explicit, self-identified profile.
@@ -128,7 +146,8 @@ export async function readEvidenceDocument(
         label.closest(
           "main,article,aside,footer,[role=main],[role=article],[contenteditable],[hidden],[inert],[aria-hidden=true]",
         ) ||
-        !show(label)
+        !show(label) ||
+        !printedTextVisible(label)
       )
         return;
       return label.innerText.trim();
@@ -151,6 +170,7 @@ export async function readEvidenceDocument(
             "main,article,aside,footer,[role=main],[role=article],[contenteditable]",
           ) ||
           !show(link) ||
+          !printedTextVisible(link) ||
           link.closest("[hidden],[inert],[aria-hidden=true]")
         )
           continue;
@@ -468,26 +488,8 @@ export async function readEvidenceDocument(
       /^(order|purchase)\s+(?:(?:number|id)\s*:?\s+)?#?([a-z0-9][a-z0-9_.-]{0,63})$/iu;
     const cardSelector =
       'article,li,tr,[role="row"],[role="article"],[role="listitem"]';
-    const hidden = '[hidden],[inert],[aria-hidden="true"],[contenteditable]';
     const mentionsTarget = (value: string) =>
       value.split(/[^a-z0-9_.-]+/iu).includes(orderNumber);
-    const printedTextVisible = (node: HTMLElement) => {
-      const visible = (el: Element) =>
-        el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
-      if (!visible(node)) return false;
-      const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-      for (let text = walker.nextNode(); text; text = walker.nextNode()) {
-        const parent = text.parentElement;
-        if (
-          parent &&
-          parent !== node &&
-          text.textContent?.trim() &&
-          (parent.closest(hidden) || !visible(parent))
-        )
-          return false;
-      }
-      return true;
-    };
     // Scope the read to one visible history landmark. A matching link
     // elsewhere on the account page cannot corroborate this history.
     const regions = new Set<Element>();
@@ -709,7 +711,7 @@ export async function readEvidenceDocument(
       const restricted =
         /^(?:orders? (?:placed )?(?:in (?:the )?)?)?(?:(?:past|last|previous|this) (?:\d+ )?(?:days?|weeks?|months?|years?)|(?:19|20)\d\d|(?:open|pending|shipped|delivered|cancelled|canceled|archived|returned)(?: orders?)?)$/iu;
       for (const marker of container.querySelectorAll(
-        'select,input[type="search"],[aria-selected="true"],[role="status"],[role="combobox"],p,button',
+        'select,input[type="search"],[role="searchbox"],[aria-pressed="true"],[aria-selected="true"],[role="status"],[role="combobox"],p,button',
       )) {
         if (!(marker instanceof HTMLElement) || !activeMarker(marker)) continue;
         if (marker instanceof HTMLInputElement) {
@@ -726,17 +728,26 @@ export async function readEvidenceDocument(
           continue;
         }
         const label = marker.innerText.trim();
+        if (marker.matches('[role="searchbox"]') && label) return true;
+        if (
+          marker.matches(
+            '[aria-pressed="true"],[aria-selected="true"],[role="combobox"],button[aria-haspopup]',
+          ) &&
+          [
+            label,
+            marker.getAttribute("aria-label"),
+            marker.getAttribute("aria-valuetext"),
+          ].some((value) => value && restricted.test(value.trim()))
+        )
+          return true;
         if (
           restricted.test(label) &&
-          (marker.matches(
-            '[aria-selected="true"],[role="combobox"],button[aria-haspopup]',
-          ) ||
-            /\b(?:orders?|past|last|previous|this)\b/iu.test(label))
+          /\b(?:orders?|past|last|previous|this)\b/iu.test(label)
         )
           return true;
         const range =
           /^(?:showing )?(?:orders? )?(\d+)\s*[-–—]\s*(\d+) of (\d+)(?: orders?)?$/iu.exec(
-            label,
+            label.replace(/(?<=\d),(?=\d{3}\b)/gu, ""),
           );
         if (
           range &&
@@ -813,8 +824,10 @@ export async function readEvidenceDocument(
         return { kind: "refused", reason: "unavailable" };
       const explicitEmpty = [...main.querySelectorAll("p, h2, h3")].some(
         (element) =>
-          show(element) &&
-          /^(?:no orders found|you have no orders)(?:\.|$)/iu.test(
+          element instanceof HTMLElement &&
+          activeMarker(element) &&
+          printedTextVisible(element) &&
+          /^(?:no orders found|you have no orders)\.?$/iu.test(
             element.textContent?.trim() ?? "",
           ),
       );
