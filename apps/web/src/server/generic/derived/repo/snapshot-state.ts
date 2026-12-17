@@ -1,3 +1,4 @@
+import { scoredEntities } from "@cubby/schemas/data-quality";
 import {
   snapshotProgress,
   type SnapshotProgress,
@@ -74,8 +75,11 @@ export type DirtySearchRef = z.infer<typeof dirtySearchRefSchema>;
 
 const catchUpCursorSchema = z.object({
   phase: z
-    .enum(["recipe_totals", "meal_recipe_decision_totals", "search"])
+    .enum(["recipe_totals", "meal_recipe_decision_totals", "search", "quality"])
     .default("recipe_totals"),
+  daily: z.boolean().optional(),
+  qualityKind: z.enum(scoredEntities).optional(),
+  afterQualityId: z.uuid().optional(),
   afterRecipeId: z.uuid().nullable().default(null),
   afterMealRecipeId: z.uuid().nullable().default(null),
   kindIndex: z.int().nonnegative().default(0),

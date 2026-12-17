@@ -111,3 +111,30 @@ it("returns stale snapshots while one daytime refresh is running", async () => {
   await waitUntil.mock.calls[1]?.[0];
   expect((await read()).data).toEqual({ count: 3 });
 });
+
+it("marks dirty night results stale even when current data was requested", async () => {
+  vi.useFakeTimers();
+  const owner = new DatabaseFreshnessFake();
+  setCfEnv(fromPartial<Env>({ DB_FRESHNESS: owner.namespace }));
+  vi.setSystemTime(new Date("2026-12-04T07:00:00Z"));
+  await owner.writeObservabilitySnapshot(
+    "quality",
+    1,
+    '{"count":7}',
+    new Date().toISOString(),
+  );
+  await owner.markObservabilitySnapshotDirty();
+  const compute = vi.fn(async () => ({ count: 8 }));
+  const read = () =>
+    readWithNightSnapshot("quality", z.object({ count: z.int() }), compute);
+  expect(await read()).toMatchObject({
+    data: { count: 7 },
+    meta: { stale: true, nightMode: true },
+  });
+  expect(compute).not.toHaveBeenCalled();
+  vi.setSystemTime(new Date("2026-12-04T15:00:00Z"));
+  expect(await read()).toMatchObject({
+    data: { count: 8 },
+    meta: { fromCache: false },
+  });
+});

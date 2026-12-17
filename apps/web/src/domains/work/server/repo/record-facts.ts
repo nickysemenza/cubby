@@ -15,7 +15,7 @@ import {
 
 type RecordFacts = { amount: SQL; date: SQL };
 const transactionFacts = financialTransactionWorkFacts();
-const recordFacts = {
+export const recordFacts = {
   run: {
     table: sql`${run}`,
     amount: sql`NULL::double precision`,

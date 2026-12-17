@@ -509,11 +509,12 @@ async function runScheduledJob(
           },
         );
         // Daily lightweight backstop for stale Recipe.totals, MealRecipe.decisionTotals,
-        // unindexed SearchDocuments, and lost commit-time derived wakes; the full-DB
+        // unindexed SearchDocuments, outdated quality rules and lost derived wakes; the full-DB
         // `derived-rebuild` snapshot sweep runs weekly.
         await enqueueBackgroundJob({
           version: 4,
           kind: "derived_catch_up",
+          cursor: { daily: true },
         });
         await enqueueBackgroundJob({ version: 4, kind: "derived_drain" });
         const { USDAClient } = await import("~/server/clients/usda");

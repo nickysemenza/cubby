@@ -19,33 +19,35 @@ import {
 import { overdueTaskWorkSource } from "~/domains/task/server/repo/work-sources";
 import { transactionImportWorkSources } from "~/domains/transaction-import/server/repo/work-sources";
 import { vendorWorkSources } from "~/domains/vendor/server/repo/work-sources";
+import { qualityWorkSources } from "~/domains/work/server/repo/quality-work";
 import { diagnosticWorkSources } from "~/domains/work/server/service/work-diagnostics";
 import type { WorkQueueComposition } from "~/server/generic/work-queue/repo/work-queue";
 
 export const workQueueComposition = async (): Promise<WorkQueueComposition> => {
   const diagnostics = diagnosticWorkSources();
+  const sources = [
+    ...productWorkSources(),
+    ...vendorWorkSources(),
+    ...moneyProblemWorkSources(),
+    ...emailWorkSources,
+    ...runWorkSources,
+    ...reportedWorkSources,
+    ...transactionImportWorkSources,
+    transferWorkSource,
+    purchaseMissingItemsWorkSource,
+    shipmentCarrierWorkSource,
+    shipmentOrderWorkSource,
+    shippedProductPhotoSource,
+    recipeTotalsWorkSource,
+    overdueTaskWorkSource,
+    overdueProjectWorkSource,
+    plantingStartWorkSource,
+    inventoryLocationWorkSource,
+    plannedExpenseWorkSource,
+    ...diagnostics.sources,
+  ];
   return {
-    sources: [
-      ...productWorkSources(),
-      ...vendorWorkSources(),
-      ...moneyProblemWorkSources(),
-      ...emailWorkSources,
-      ...runWorkSources,
-      ...reportedWorkSources,
-      ...transactionImportWorkSources,
-      transferWorkSource,
-      purchaseMissingItemsWorkSource,
-      shipmentCarrierWorkSource,
-      shipmentOrderWorkSource,
-      shippedProductPhotoSource,
-      recipeTotalsWorkSource,
-      overdueTaskWorkSource,
-      overdueProjectWorkSource,
-      plantingStartWorkSource,
-      inventoryLocationWorkSource,
-      plannedExpenseWorkSource,
-      ...diagnostics.sources,
-    ],
+    sources: [...sources, ...qualityWorkSources(sources)],
     deferrals: [plannedPurchaseWorkDeferral()],
     incompleteDiagnosticSources: diagnostics.incompleteDiagnosticSources,
   };

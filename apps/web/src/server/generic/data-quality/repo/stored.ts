@@ -302,7 +302,9 @@ export async function publishQualitySnapshots(
       ON CONFLICT ("entityId") DO UPDATE SET
         kind = EXCLUDED.kind, "rulesVersion" = EXCLUDED."rulesVersion",
         checks = EXCLUDED.checks, "computedAt" = EXCLUDED."computedAt"
-      WHERE ("QualitySnapshot".kind, "QualitySnapshot"."rulesVersion", "QualitySnapshot".checks)
+      WHERE "QualitySnapshot"."rulesVersion" <= EXCLUDED."rulesVersion"
+        AND "QualitySnapshot"."computedAt" <= EXCLUDED."computedAt"
+        AND ("QualitySnapshot".kind, "QualitySnapshot"."rulesVersion", "QualitySnapshot".checks)
         IS DISTINCT FROM (EXCLUDED.kind, EXCLUDED."rulesVersion", EXCLUDED.checks)
       RETURNING "entityId"
     ) SELECT "entityId" FROM written UNION ALL SELECT "entityId" FROM removed`,
