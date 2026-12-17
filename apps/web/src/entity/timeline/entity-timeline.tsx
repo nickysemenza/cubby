@@ -23,6 +23,7 @@ import {
 import type { TimelineEntity } from "~/entity/generated/entity-timelines.gen";
 import { entityMetadataQueryOptions } from "~/entity/metadata";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
+import { timelineStatIcon } from "~/entity/report-figure-icon";
 import { entityTimeline } from "~/integrations/tanstack-query/generated/domains/entityTimeline.gen";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatDateSpan } from "~/lib/date-span";
@@ -914,6 +915,7 @@ export function EntityTimeline<E extends TimelineEntity>({
                 items={data.stats.map((stat) => ({
                   id: stat.key,
                   label: stat.label,
+                  icon: timelineStatIcon(stat.key),
                   value: stat.value,
                 }))}
               />

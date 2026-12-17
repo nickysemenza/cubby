@@ -975,6 +975,15 @@ function ServerListBody({
                       (choice) => choice.key === dimension.key,
                     )?.label ?? dimension.key,
                 )}
+                icons={listGroupingFor(queryClient, entity, context.search).map(
+                  (dimension) =>
+                    entityMetadata(
+                      queryClient,
+                      entity,
+                    ).listFields.grouping.find(
+                      (choice) => choice.key === dimension.key,
+                    )?.icon ?? "kind",
+                )}
                 recordLabel={{
                   one: entities[entity].label.toLowerCase(),
                   other: entities[entity].pluralLabel.toLowerCase(),

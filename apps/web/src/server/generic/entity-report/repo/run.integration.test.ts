@@ -95,6 +95,7 @@ describe("Run detail reports", () => {
       label: "Records",
       value: 0,
       format: "count",
+      icon: "records",
     });
     expect(before.blocks).toContainEqual(
       expect.objectContaining({
@@ -150,10 +151,10 @@ describe("Run detail reports", () => {
       kind: "stats",
       title: "Changed by this Run",
       figures: [
-        { label: "Records", value: 1, format: "count" },
-        { label: "Created", value: 1, format: "count" },
-        { label: "Edited", value: 1, format: "count" },
-        { label: "Deleted", value: 0, format: "count" },
+        { label: "Records", value: 1, format: "count", icon: "records" },
+        { label: "Created", value: 1, format: "count", icon: "created" },
+        { label: "Edited", value: 1, format: "count", icon: "update" },
+        { label: "Deleted", value: 0, format: "count", icon: "delete" },
       ],
     });
     const records = report.blocks.flatMap((block) =>

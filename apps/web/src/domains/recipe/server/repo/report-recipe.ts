@@ -171,6 +171,7 @@ export async function recipeAvailabilityReport(
       figures: [
         {
           label: "Can I make this?",
+          icon: "ingredient",
           value: availability.availableIngredients,
           format: "text",
           text: `${availability.availableIngredients} of ${availability.totalIngredients} covered`,
@@ -180,6 +181,7 @@ export async function recipeAvailabilityReport(
           ? [
               {
                 label: "Est. to buy",
+                icon: "shoppingList",
                 value: checkoutKnown
                   ? shortfallDualCost.checkoutTotal
                   : shortfallDualCost.usedTotal,
@@ -197,6 +199,7 @@ export async function recipeAvailabilityReport(
           ? [
               {
                 label: "Not counted",
+                icon: "recipe",
                 value: availability.unexpandedSubRecipes,
                 format: "text" as const,
                 text: `+${availability.unexpandedSubRecipes} not counted`,
@@ -302,6 +305,7 @@ export async function recipeCostingCoverageReport(
         {
           id: "estimatedCost",
           label: "Estimated cost",
+          icon: "money",
           value: hasKnownPrice ? price : null,
           format: "text",
           text: priceText,
@@ -310,12 +314,14 @@ export async function recipeCostingCoverageReport(
         {
           id: "weightGrams",
           label: "Total weight",
+          icon: "weight",
           value: weight > 0 ? weight : null,
           format: "text",
           text: weight > 0 ? `${Math.round(weight)} g` : "—",
         },
         {
           label: "Totals",
+          icon: "calories",
           value: gaps.length,
           format: "text",
           text: gaps.length === 0 ? "Complete" : `${gaps.length} block totals`,
@@ -323,6 +329,7 @@ export async function recipeCostingCoverageReport(
         },
         ...counts.map((entry) => ({
           label: `Missing ${entry.label}`,
+          icon: "warning",
           value: entry.count,
           format: "text" as const,
           text: String(entry.count),

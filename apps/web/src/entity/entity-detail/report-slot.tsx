@@ -14,6 +14,7 @@ import { cn } from "cn";
 import { type ReactNode, useEffect } from "react";
 
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
+import { reportFigureIcon } from "~/entity/report-figure-icon";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
@@ -117,6 +118,7 @@ function Stats({
       label={block.title ?? "Figures"}
       items={block.figures.map((figure) => ({
         label: figure.label,
+        icon: reportFigureIcon(figure),
         change:
           scope === undefined
             ? undefined

@@ -114,6 +114,8 @@ const reportStats = z.object({
       /** The figure for a `text` format (a verdict), already worded. */
       text: z.string().optional(),
       tone: reportTone.optional(),
+      /** Optional cross-platform icon name from `packages/schemas/src/values/icons.ts`. */
+      icon: z.string().min(1).optional(),
     }),
   ),
 });

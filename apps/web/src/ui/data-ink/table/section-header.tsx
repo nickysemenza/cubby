@@ -1,7 +1,9 @@
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import { formatCount } from "~/lib/number-format";
+import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { FilterIcon } from "~/ui/icons/filter.gen";
 import { HideIcon } from "~/ui/icons/hide.gen";
@@ -49,6 +51,8 @@ interface SectionHeaderProps {
   /** Fixed virtual table band, including its divider. Shelves can wrap. */
   bandHeight?: number;
   title: string;
+  /** The grouping field's muted attribute icon, leading the label. */
+  icon?: CrossPlatformIconName;
   /** Noninteractive identity presentation; title remains the accessible name. */
   labelContent?: ReactNode;
   count: number;
@@ -86,6 +90,7 @@ const ACTION_CLASS =
 export function SectionHeader({
   bandHeight,
   title,
+  icon,
   labelContent,
   count,
   depth = 0,
@@ -147,8 +152,14 @@ export function SectionHeader({
                   !collapsed && "rotate-90",
                 )}
               />
+              {icon ? <AttributeIcon name={icon} /> : null}
               <span className="truncate">{labelContent ?? title}</span>
             </button>
+          ) : icon ? (
+            <span className="inline-flex max-w-full items-center gap-1">
+              <AttributeIcon name={icon} />
+              <span className="truncate">{labelContent ?? title}</span>
+            </span>
           ) : (
             (labelContent ?? title)
           )}

@@ -266,12 +266,6 @@ struct TodayBriefingPresentation {
         }
     }
 
-    /// The bounded stats as "Overdue 0 · Due this week 2", from the server's own labels and text.
-    var statsSummary: String? {
-        let figures = statFigures
-        return figures.isEmpty ? nil : figures.map { "\($0.label) \($0.text)" }.joined(separator: " · ")
-    }
-
     init(_ report: EntityReportOut) {
         var tasks = report
         var stats = report

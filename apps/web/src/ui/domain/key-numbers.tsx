@@ -1,6 +1,8 @@
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import { cn } from "cn";
 import { type CSSProperties, type ReactNode, useId } from "react";
 
+import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import type { Icon } from "~/ui/icon";
 import { ChangedValue, type ValueChange } from "~/ui/machinery/value-change";
 import { Skeleton } from "~/ui/primitives/skeleton";
@@ -13,8 +15,11 @@ export interface KeyNumber {
   /** Stable key; defaults to `label`. */
   id?: string;
   label: string;
-  /** Optional semantic icon rendered muted beside the strip label. */
-  icon?: Icon;
+  /**
+   * The figure's muted attribute icon beside its label: a cross-platform icon
+   * name (drawn by `AttributeIcon`) or a glyph component. Never toned.
+   */
+  icon?: Icon | CrossPlatformIconName;
   value: ReactNode;
   /** Semantic value and scope for change feedback. */
   change?: ValueChange;
@@ -194,7 +199,6 @@ const GLANCE_CELL_CLASS =
  * so no figure or qualifier is hidden. */
 function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
   const labelId = useId();
-  const IconComp = item.icon;
   return (
     <div
       className={cn(
@@ -215,9 +219,7 @@ function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
             "underline decoration-muted-foreground/40 decoration-dotted underline-offset-2 group-hover/number:text-foreground",
         )}
       >
-        {IconComp ? (
-          <IconComp className="size-3.5 shrink-0" aria-hidden />
-        ) : null}
+        <LeadingIcon icon={item.icon} />
         <span className="truncate">{item.label}</span>
       </dt>
       <dd
@@ -285,11 +287,11 @@ function TallyNumber({ item }: { item: KeyNumber }) {
         <Value item={item} labelId={labelId} />
       </span>
       <span
-        id={labelId}
         data-tally-label=""
-        className="text-xs/4 text-muted-foreground"
+        className="flex min-w-0 items-center gap-1 text-xs/4 text-muted-foreground"
       >
-        {item.label}
+        <LeadingIcon icon={item.icon} />
+        <span id={labelId}>{item.label}</span>
       </span>
     </li>
   );
@@ -311,6 +313,13 @@ function InlineNumber({
       )}
     >
       {separated ? <span aria-hidden>·</span> : null}
+      {item.icon ? (
+        // Value-first figures lead with the icon, centred on the line while
+        // the value and label keep sharing a baseline.
+        <span className="flex self-center">
+          <LeadingIcon icon={item.icon} />
+        </span>
+      ) : null}
       <span
         className={cn(
           "font-semibold text-foreground tabular-nums [&_.money]:font-mono",
@@ -323,6 +332,19 @@ function InlineNumber({
       </span>
       <span id={labelId}>{item.label}</span>
     </li>
+  );
+}
+
+/** A figure's muted leading glyph; a value tone never reaches it. */
+function LeadingIcon({ icon }: { icon: KeyNumber["icon"] }) {
+  if (icon == null) return null;
+  if (typeof icon === "string")
+    return (
+      <AttributeIcon name={icon} className="size-3.5 text-muted-foreground" />
+    );
+  const Glyph = icon;
+  return (
+    <Glyph className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
   );
 }
 

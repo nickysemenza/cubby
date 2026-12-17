@@ -193,6 +193,30 @@ struct ReportPresentationTests {
         #expect(figures[2].tone == .muted)
     }
 
+    @Test func figureIconsUseKnownTokensAndFallBackByFormat() throws {
+        let wire: JSONValue = [
+            "figure": "$100.00", "digest": "Estimate $100.00 · Spend —",
+            "blocks": [
+                [
+                    "kind": "stats",
+                    "figures": [
+                        ["label": "Estimate", "value": 100, "format": "money", "icon": "target"],
+                        ["label": "Spend", "value": nil, "format": "money"],
+                        ["label": "Records", "value": 3, "format": "count", "icon": "unknown-icon"],
+                        ["label": "Status", "value": nil, "format": "text", "text": "Ready"],
+                    ],
+                ]
+            ],
+        ]
+        let report = ReportPresentation(try wire.decoded() as EntityReportOut)
+        guard case .stats(_, let figures) = report.blocks.first else {
+            Issue.record("Expected stats")
+            return
+        }
+        #expect(figures.map(\.icon) == [.target, .money, .number, .info])
+        #expect(report.glance?.icon == .target)
+    }
+
     @Test func stackScalesToTheLargerOfEstimateAndSpend() throws {
         guard case .chart(let chart) = try presentation().blocks[1] else {
             Issue.record("expected chart")

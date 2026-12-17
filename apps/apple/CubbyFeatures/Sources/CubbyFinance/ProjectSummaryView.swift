@@ -176,7 +176,7 @@ private struct ProjectReportLens: View {
             HeroFigureStripView(
                 hero: SummaryFigure(
                     "Spent", value: actual.text,
-                    context: estimate.map { "of \($0.text) estimate" }, icon: .money),
+                    context: estimate.map { "of \($0.text) estimate" }, icon: actual.icon),
                 secondary: [
                     estimate?.summaryFigure(icon: .target), reports.remainingFigure,
                     reports.figure("Committed")?.summaryFigure(icon: .receipt),
@@ -228,7 +228,8 @@ private struct ProjectFinancialsLens: View {
             HeroFigureStripView(
                 hero: SummaryFigure(
                     basis == .committed ? "Actual + committed" : "Actual",
-                    value: basis == .committed ? ValueFormat.currency(spent) : actual.text, icon: .money),
+                    value: basis == .committed ? ValueFormat.currency(spent) : actual.text,
+                    icon: basis == .committed ? .money : actual.icon),
                 secondary: [
                     reports.figure("Estimate")?.summaryFigure(icon: .target), reports.remainingFigure,
                     reports.figure("Credits")?.summaryFigure(icon: .refund),

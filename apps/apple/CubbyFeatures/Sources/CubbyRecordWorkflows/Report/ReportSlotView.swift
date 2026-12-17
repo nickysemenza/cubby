@@ -121,7 +121,7 @@ private struct ReportSlotContent: View {
 
     var body: some View {
         if let glance {
-            GlanceCell(label: glance.label, icon: .breakdown) { content }
+            GlanceCell(label: glance.label, icon: model.presentation?.glance?.icon ?? .breakdown) { content }
                 .preference(key: GlanceCellWide.self, value: glanceNeedsWidth ? [glance.cellID] : [])
         } else {
             content
@@ -393,10 +393,12 @@ private struct ReportStatsView: View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             if let title { Text(title).cubbyEyebrow() }
             ForEach(figures) { figure in
-                LabeledContent(figure.label) {
+                LabeledContent {
                     Text(figure.text)
                         .font(.cubbyData)
                         .foregroundStyle(figure.tone?.color ?? CubbyTokens.foreground)
+                } label: {
+                    AttributeLabel(figure.label, icon: figure.icon)
                 }
             }
         }

@@ -1,3 +1,4 @@
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import type { RowData } from "@tanstack/react-table";
 import { useMemo, type ReactNode } from "react";
 
@@ -14,6 +15,7 @@ type DesktopGroupItem =
       kind: "header";
       key: string;
       title: string;
+      icon?: CrossPlatformIconName;
       labelContent?: ReactNode;
       count: number;
       depth: number;
@@ -64,6 +66,7 @@ export function useDesktopGroupedRows<TItem extends RowData>(
             kind: "header",
             key: section.key,
             title: section.label,
+            icon: section.icon,
             labelContent: section.labelContent,
             count: section.count,
             depth: section.depth,

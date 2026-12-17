@@ -1,3 +1,4 @@
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import { useVirtualizer, type Range } from "@tanstack/react-virtual";
 import {
   useCallback,
@@ -23,6 +24,7 @@ type GroupedItem =
       kind: "header";
       key: string;
       title: string;
+      icon?: CrossPlatformIconName;
       labelContent?: ReactNode;
       count: number;
       depth?: number;
@@ -81,6 +83,7 @@ type ResolvedVirtualIndex =
       kind: "header";
       key: string;
       title: string;
+      icon?: CrossPlatformIconName;
       labelContent?: ReactNode;
       count: number;
       depth?: number;

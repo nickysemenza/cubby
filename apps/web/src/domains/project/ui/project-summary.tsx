@@ -9,6 +9,7 @@ import { contributionGapLabels } from "@cubby/schemas/household-contribution-lab
 import type { projectImageSummarySchema } from "@cubby/schemas/image";
 import { publicImageUrl } from "@cubby/schemas/image-summary";
 import type { ExpenseAnalyticsOut } from "@cubby/schemas/project";
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
@@ -19,6 +20,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { recordStateOf } from "~/entity/entity-detail/record-header";
 import type { EntitySummaryComponent } from "~/entity/entity-detail/summary-contract";
 import { MarkdownText } from "~/entity/prose/markdown";
+import { reportFigureIcon } from "~/entity/report-figure-icon";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 import { householdContribution } from "~/integrations/tanstack-query/generated/domains/householdContribution.gen";
@@ -30,6 +32,7 @@ import { householdLocalDate } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
 import { ChartRows, type ChartRowsDatum } from "~/ui/data-ink/chart-card";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
+import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { Image } from "~/ui/domain/image";
 import { StateBadge } from "~/ui/domain/state-badge";
 import { FullRecordBridgeFooter } from "~/ui/domain/summary-blocks";
@@ -88,16 +91,43 @@ interface BudgetFigures {
   committed: number;
   credits: number;
   remaining: number | null;
+  /** Each figure's attribute icon, as the budget block names it. */
+  icons: Record<BudgetFigureKey, CrossPlatformIconName>;
 }
+
+type BudgetFigureKey =
+  | "actual"
+  | "estimate"
+  | "committed"
+  | "credits"
+  | "remaining";
+
+const BUDGET_LABELS = {
+  actual: "Actual",
+  estimate: "Estimate",
+  committed: "Committed",
+  credits: "Credits",
+  remaining: "Remaining",
+} as const satisfies Record<BudgetFigureKey, string>;
 
 function budgetFigures(blocks: readonly ReportBlock[]): BudgetFigures | null {
   const stats = blocks.find(
     (block): block is StatsBlock => block.kind === "stats",
   );
   if (!stats) return null;
-  const value = (label: string) =>
-    stats.figures.find((figure) => figure.label === label)?.value ?? null;
+  const figureOf = (label: string) =>
+    stats.figures.find((figure) => figure.label === label);
+  const value = (label: string) => figureOf(label)?.value ?? null;
+  const iconOf = (key: BudgetFigureKey) =>
+    reportFigureIcon(figureOf(BUDGET_LABELS[key]) ?? { format: "money" });
   return {
+    icons: {
+      actual: iconOf("actual"),
+      estimate: iconOf("estimate"),
+      committed: iconOf("committed"),
+      credits: iconOf("credits"),
+      remaining: iconOf("remaining"),
+    },
     estimate: value("Estimate"),
     estimateUpper: value("Upper estimate"),
     actual: value("Actual") ?? 0,
@@ -387,12 +417,15 @@ function Segmented<V extends string>({
 
 function Figure({
   label,
+  icon,
   value,
   hint,
   tone,
   size = "hero",
 }: {
   label: string;
+  /** The figure's muted attribute icon beside its label. */
+  icon: CrossPlatformIconName;
   value: string;
   hint?: ReactNode;
   tone?: "destructive" | "muted";
@@ -400,7 +433,10 @@ function Figure({
 }) {
   return (
     <div className="flex min-w-0 flex-col gap-1 px-4 first:pl-0">
-      <Eyebrow as="span">{label}</Eyebrow>
+      <span className="flex min-w-0 items-center gap-1">
+        <AttributeIcon name={icon} />
+        <Eyebrow as="span">{label}</Eyebrow>
+      </span>
       <span
         className={cn(
           "font-mono font-normal tabular-nums",
@@ -838,6 +874,7 @@ function ReportMode({
           {!finance && (
             <Figure
               label="Recorded charges"
+              icon={budget.icons.actual}
               value={money(budget.actual)}
               hint={
                 budget.credits > 0
@@ -848,11 +885,13 @@ function ReportMode({
           )}
           <Figure
             label="Estimate"
+            icon={budget.icons.estimate}
             value={budget.estimate == null ? "—" : money(budget.estimate)}
             hint={upperHint(budget)}
           />
           <Figure
             label="Remaining"
+            icon={budget.icons.remaining}
             value={budget.remaining == null ? "—" : money(budget.remaining)}
             tone={
               budget.remaining != null && budget.remaining < 0
@@ -1233,23 +1272,27 @@ function FinancialsMode({
           <Figure
             size="compact"
             label="Recorded charges"
+            icon={budget.icons.actual}
             value={money(budget.actual)}
           />
           <Figure
             size="compact"
             label="Estimate"
+            icon={budget.icons.estimate}
             value={estimate == null ? "—" : money(estimate)}
             hint={upperHint(budget)}
           />
           <Figure
             size="compact"
             label="Committed"
+            icon={budget.icons.committed}
             value={money(budget.committed)}
           />
           {budget.credits > 0 && (
             <Figure
               size="compact"
               label="Credits"
+              icon={budget.icons.credits}
               value={money(-budget.credits)}
               tone="muted"
             />
@@ -1257,6 +1300,7 @@ function FinancialsMode({
           <Figure
             size="compact"
             label="Remaining"
+            icon={budget.icons.remaining}
             value={budget.remaining == null ? "—" : money(budget.remaining)}
             tone={
               budget.remaining != null && budget.remaining < 0

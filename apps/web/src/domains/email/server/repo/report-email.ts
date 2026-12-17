@@ -253,6 +253,7 @@ function emailAssociationBlocks(
         label,
         value: rows.length,
         format: "count",
+        icon: "link",
         tone: rows.length ? undefined : ("muted" as const),
       })),
     },

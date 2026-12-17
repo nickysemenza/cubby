@@ -93,30 +93,29 @@ struct HeroActionSheet: View {
 
     @ViewBuilder private var inputSection: some View {
         if case .setField(let field, nil) = model.plan.kind {
-            Section(EntityCatalog[model.entity].fields.first { $0.key == field }?.label ?? field) {
+            let descriptor = EntityCatalog[model.entity].field(field)
+            Section {
                 Picker("Value", selection: stringBinding(field)) {
-                    ForEach(
-                        EntityCatalog[model.entity].fields.first { $0.key == field }?.controlOptions ?? [],
-                        id: \.value
-                    ) {
+                    ForEach(descriptor?.controlOptions ?? [], id: \.value) {
                         Text($0.label).tag($0.value)
                     }
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
+            } header: {
+                AttributeLabel(descriptor?.label ?? field, icon: descriptor?.icon ?? .info)
             }
         } else if case .editField(let field) = model.plan.kind {
-            let descriptor = EntityCatalog[model.entity].fields.first { $0.key == field }
+            let descriptor = EntityCatalog[model.entity].field(field)
             let label = descriptor?.label ?? field
+            let icon = descriptor?.icon ?? .info
             Section {
                 if descriptor?.controlRenderer == .amount {
-                    amountControl(key: field, label: label)
+                    amountControl(key: field, label: label, icon: icon)
                 } else if descriptor?.kind == .number {
-                    numberControl(key: field, label: label)
+                    numberControl(key: field, label: label, icon: icon)
                 } else {
-                    LabeledContent(label) {
-                        TextField(label, text: stringBinding(field)).multilineTextAlignment(.trailing)
-                    }
+                    textControl(key: field, label: label, icon: icon)
                 }
             }
         } else if !model.visibleFields.isEmpty {
@@ -127,18 +126,28 @@ struct HeroActionSheet: View {
     }
 
     // A filled number field loses its placeholder, so the label has to be visible beside it.
-    private func numberControl(key: String, label: String) -> some View {
-        LabeledContent(label) {
+    private func numberControl(key: String, label: String, icon: CubbyIcon) -> some View {
+        LabeledContent {
             TextField(label, value: numberBinding(key), format: .number)
                 .multilineTextAlignment(.trailing)
                 #if os(iOS)
                     .keyboardType(.decimalPad)
                 #endif
+        } label: {
+            AttributeLabel(label, icon: icon)
         }
     }
 
-    @ViewBuilder private func amountControl(key: String, label: String) -> some View {
-        LabeledContent(label) {
+    private func textControl(key: String, label: String, icon: CubbyIcon) -> some View {
+        LabeledContent {
+            TextField(label, text: stringBinding(key)).multilineTextAlignment(.trailing)
+        } label: {
+            AttributeLabel(label, icon: icon)
+        }
+    }
+
+    @ViewBuilder private func amountControl(key: String, label: String, icon: CubbyIcon) -> some View {
+        LabeledContent {
             TextField(label, value: amountValueBinding(key), format: .number, prompt: Text("0"))
                 .multilineTextAlignment(.trailing)
                 .labelsHidden()
@@ -146,6 +155,8 @@ struct HeroActionSheet: View {
                 #if os(iOS)
                     .keyboardType(.decimalPad)
                 #endif
+        } label: {
+            AttributeLabel(label, icon: icon)
         }
         LabeledContent("Unit") {
             TextField("Unit", text: amountUnitBinding(key), prompt: Text("unit"))
@@ -160,44 +171,64 @@ struct HeroActionSheet: View {
     }
 
     @ViewBuilder private func control(for field: HeroActionField) -> some View {
+        let icon = EntityCatalog[model.entity].field(field.key)?.icon ?? actionInputIcon(field.kind)
         switch field.kind {
         case .number:
-            numberControl(key: field.key, label: field.label)
+            numberControl(key: field.key, label: field.label, icon: icon)
         case .text:
-            LabeledContent(field.label) {
-                TextField(field.label, text: stringBinding(field.key))
-                    .multilineTextAlignment(.trailing)
-            }
+            textControl(key: field.key, label: field.label, icon: icon)
         case .date:
-            DatePicker(field.label, selection: dateBinding(field.key), displayedComponents: .date)
+            DatePicker(selection: dateBinding(field.key), displayedComponents: .date) {
+                AttributeLabel(field.label, icon: icon)
+            }
         case .toggle:
-            Toggle(field.label, isOn: boolBinding(field.key))
+            Toggle(isOn: boolBinding(field.key)) {
+                AttributeLabel(field.label, icon: icon)
+            }
         case .choice:
-            Picker(field.label, selection: stringBinding(field.key)) {
+            Picker(selection: stringBinding(field.key)) {
                 ForEach(field.options ?? [], id: \.value) { Text($0.label).tag($0.value) }
+            } label: {
+                AttributeLabel(field.label, icon: icon)
             }
         case .location:
             Button {
                 pickingLocation = true
             } label: {
-                LabeledContent(field.label) {
+                LabeledContent {
                     if let id = model.values["location"]?.stringValue, !id.isEmpty {
                         StoredRecordSelection(id: id, entity: .location)
                     } else {
                         Text("Choose a location")
                     }
+                } label: {
+                    AttributeLabel(field.label, icon: icon)
                 }
             }
         case .amount:
             if let existing = model.existingStock {
                 Text(existing).font(.caption).foregroundStyle(.secondary)
             }
-            amountControl(key: field.key, label: field.label)
+            amountControl(key: field.key, label: field.label, icon: icon)
         case .shelf:
-            Picker(field.label, selection: stringBinding(field.key)) {
+            Picker(selection: stringBinding(field.key)) {
                 Text("Choose a shelf").tag("")
                 ForEach(model.shelfOptions, id: \.value) { Text($0.label).tag($0.value) }
+            } label: {
+                AttributeLabel(field.label, icon: icon)
             }
+        }
+    }
+
+    private func actionInputIcon(_ kind: HeroActionField.Kind) -> CubbyIcon {
+        switch kind {
+        case .number, .amount: .number
+        case .text: .text
+        case .date: .calendar
+        case .toggle: .boolean
+        case .choice: .choice
+        case .location: .location
+        case .shelf: .shelf
         }
     }
 

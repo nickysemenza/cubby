@@ -4,6 +4,7 @@ import { fieldAuthorityActionInput } from "@cubby/schemas/field-authority";
 import { useMutation } from "@tanstack/react-query";
 
 import { fieldAuthority } from "~/integrations/tanstack-query/generated/domains/fieldAuthority.gen";
+import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 
@@ -49,7 +50,10 @@ export function CubbyFieldActions({
           key={field.key}
           className="flex flex-wrap items-center gap-2 text-xs"
         >
-          <span>{field.label}</span>
+          <span className="inline-flex items-center gap-1">
+            <AttributeIcon name={field.icon} />
+            {field.label}
+          </span>
           {(["keep", "clear"] as const).map((action) => (
             <Button
               key={action}

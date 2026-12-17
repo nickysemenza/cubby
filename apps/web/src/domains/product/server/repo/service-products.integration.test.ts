@@ -282,10 +282,15 @@ describe("category-based service Products", () => {
       expect(charges).toContainEqual({
         kind: "stats",
         figures: [
-          { label: "Charges", value: 2, format: "count" },
-          { label: "Credits", value: 1, format: "count" },
-          { label: "Average charge", value: 65, format: "money" },
-          { label: "Total spent", value: 120, format: "money" },
+          { label: "Charges", value: 2, format: "count", icon: "expense" },
+          { label: "Credits", value: 1, format: "count", icon: "refund" },
+          {
+            label: "Average charge",
+            value: 65,
+            format: "money",
+            icon: "breakdown",
+          },
+          { label: "Total spent", icon: "money", value: 120, format: "money" },
         ],
       });
       expect(JSON.stringify(charges)).toContain("Latest dated charge");
