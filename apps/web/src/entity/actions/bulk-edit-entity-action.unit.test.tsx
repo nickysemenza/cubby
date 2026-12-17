@@ -184,9 +184,9 @@ describe("BulkEditDialogBody", () => {
     purchase.focus();
     fireEvent.keyDown(purchase, { key: "ArrowDown" });
     fireEvent.change(purchase, { target: { value: "Synthetic" } });
-    fireEvent.click(
-      await screen.findByRole("option", { name: "Synthetic purchase" }),
-    );
+    await screen.findByRole("option", { name: "Synthetic purchase" });
+    fireEvent.keyDown(purchase, { key: "ArrowDown" });
+    fireEvent.keyDown(purchase, { key: "Enter" });
     fireEvent.change(within(additions).getByLabelText("Amount"), {
       target: { value: "6" },
     });
