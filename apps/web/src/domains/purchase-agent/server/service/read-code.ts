@@ -1,3 +1,4 @@
+import { mcpSpan } from "@cubby/schemas/agent-conversation";
 import type { AgentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import type { Context } from "@earendil-works/chord/context";
@@ -26,6 +27,7 @@ import {
   ScriptAdmission,
 } from "./tool-protocol";
 
+const concurrentReads = 3;
 const limits = {
   mail_import: { calls: 32, wallMs: 20_000 },
   photo_inventory: { calls: 24, wallMs: 20_000 },
@@ -99,7 +101,7 @@ function boundedReadCodeTool(
   return {
     ...tool,
     deferred: true,
-    description: `Use top-level await and text(value) to read from the scoped Cubby catalog. Inspect inputs with describeTool. Keep only the evidence you need. A failed script retains completed calls. Limits: ${limits[purpose].calls} calls, ${limits[purpose].wallMs / 1000} seconds and 2,000 output tokens.`,
+    description: `Use top-level await and text(value) to read from the scoped Cubby catalog. Inspect inputs with describeTool. Use Promise.allSettled for independent reads (up to ${concurrentReads} at once). Await dependent cursors in order. Keep only the evidence you need. A failed script retains completed calls. Limits: ${limits[purpose].calls} calls, ${limits[purpose].wallMs / 1000} seconds and 2,000 output tokens.`,
     execute: async (raw, api, context) => {
       const failTool = (code: string): ToolExecutionResult => ({
         isError: true,
@@ -153,7 +155,10 @@ function boundedReadCodeTool(
           admission.deadline = Date.now() + options.timeout_ms;
         }
       }, context);
-      let serial = Promise.resolve();
+      // Admit in script order so replay and the call budget pick the same keys.
+      // Only the reads overlap. Pi journals each child and its result by key.
+      let admission = Promise.resolve();
+      const active = new Set<Promise<void>>();
       let ended = false;
       function executeTool(
         name: string,
@@ -185,17 +190,23 @@ function boundedReadCodeTool(
           readonly wait?: boolean;
         },
       ): Promise<NestedToolExecutionResult | NestedToolCall> {
-        const execute = async (): Promise<NestedToolExecutionResult> => {
+        const refused = (code: string): NestedToolCall => ({
+          taskId: api.taskId,
+          result: async () => failNested(code),
+        });
+        const start = async (): Promise<NestedToolCall> => {
           const key = callOptions?.key;
-          if (!key) return failNested("script_tool_refused");
+          if (!key) return refused("script_tool_refused");
           const disposition = scriptActionDisposition(
             name,
             typeof args.action === "string" ? args.action : "",
             purpose,
           );
-          if (disposition === "refused")
-            return failNested("script_tool_refused");
+          if (disposition === "refused") return refused("script_tool_refused");
           const fingerprint = await sha256Hex(JSON.stringify([name, args]));
+          if (active.size >= concurrentReads) await Promise.race(active);
+          if (ended || ctx.abortSignal?.aborted)
+            return refused("script_deadline");
           const refusal = await api.commit(async (tx) => {
             const state = await tx.doc(ScriptAdmission, api.taskId);
             if (state.stopped) return state.stopped;
@@ -210,11 +221,31 @@ function boundedReadCodeTool(
             state.calls[key] = fingerprint;
             return "";
           }, ctx);
-          if (refusal) return failNested(refusal);
-          const result = await api.executeTool(name, args, ctx, {
-            key: callOptions?.key,
+          if (refusal) return refused(refusal);
+          const child = await api.executeTool(name, args, ctx, {
+            key,
+            wait: false,
             progress: callOptions?.progress,
           });
+          const pending = child
+            .result(ctx)
+            .then((result) => record(result, key, fingerprint));
+          const settled = pending.then(
+            () => {
+              active.delete(settled);
+            },
+            () => {
+              active.delete(settled);
+            },
+          );
+          active.add(settled);
+          return { taskId: child.taskId, result: () => pending };
+        };
+        const record = async (
+          result: NestedToolExecutionResult,
+          key: string,
+          fingerprint: string,
+        ): Promise<NestedToolExecutionResult> => {
           const bytes = new TextEncoder().encode(
             JSON.stringify(result.structuredOutput ?? result.diagnostics ?? []),
           ).byteLength;
@@ -246,28 +277,27 @@ function boundedReadCodeTool(
                 result: result.structuredOutput ?? null,
                 diagnostics: result.diagnostics ?? [],
               });
-              state.details[key] =
-                outcome === "saved"
+              const span = mcpSpan.safeParse(result.details);
+              state.details[key] = {
+                ...(outcome === "saved"
                   ? { detailRef: ref }
-                  : { detailMissing: outcome };
+                  : { detailMissing: outcome }),
+                ...(span.success ? span.data : {}),
+              };
             }
             return "";
           }, ctx);
           if (overflow) return failNested(overflow);
           return result;
         };
-        const call = serial.then(execute);
-        serial = call.then(
+        const child = admission.then(start);
+        admission = child.then(
           () => {},
           () => {},
         );
-        if (callOptions?.wait === false) {
-          return Promise.resolve({
-            taskId: api.taskId,
-            result: () => call,
-          });
-        }
-        return call;
+        return callOptions?.wait === false
+          ? child
+          : child.then((call) => call.result(ctx));
       }
       let result: Awaited<ReturnType<typeof tool.execute>>;
       try {

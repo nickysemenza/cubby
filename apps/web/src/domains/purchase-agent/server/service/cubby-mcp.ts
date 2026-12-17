@@ -503,15 +503,18 @@ export function cubbyMcpExtension(
               },
             };
           }
+          const stamped = await stampGeneration(
+            args,
+            () => generationFor?.(api, context),
+            runId,
+          );
+          const mcpStartMs = Date.now();
           const response = await invoke(
             tool.name,
-            await stampGeneration(
-              args,
-              () => generationFor?.(api, context),
-              runId,
-            ),
+            stamped,
             context.abortSignal,
           );
+          const mcpEndMs = Date.now();
           const result = cubbyToolResult(
             response,
             structured(tool.name),
@@ -538,10 +541,10 @@ export function cubbyMcpExtension(
               ],
             };
           }
+          if (script) return { ...result, details: { mcpStartMs, mcpEndMs } };
           // A settled Mail source continues with the next durable claim, as
           // `import_extracted_order` does, instead of a claim-only model turn.
           if (
-            script ||
             !runId ||
             result.isError ||
             tool.name !== "purchase_import" ||

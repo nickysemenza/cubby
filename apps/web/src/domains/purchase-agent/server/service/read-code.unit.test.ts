@@ -20,7 +20,8 @@ it("recovers private call references and storage limits when Pi replays a journa
   };
   const doc = async (kind: unknown) => (kind === ScriptAdmission ? state : {});
   const executeTool = vi.fn(async () => ({
-    structuredOutput: { title: "Synthetic lamp" },
+    taskId: "lamp-child",
+    result: async () => ({ structuredOutput: { title: "Synthetic lamp" } }),
   }));
   const api = {
     taskId: "script-1",
@@ -64,4 +65,89 @@ it("recovers private call references and storage limits when Pi replays a journa
   expect(await attempt()).toEqual(first);
   expect(save).toHaveBeenCalledTimes(2);
   expect(executeTool).toHaveBeenCalledTimes(2);
+});
+
+it("overlaps independent durable reads, admits the next on failure and retains the real child key", async () => {
+  const state = {
+    deadline: 0,
+    calls: {},
+    resultSizes: {},
+    returnedBytes: 0,
+    stopped: "",
+  };
+  const doc = async (kind: unknown) => (kind === ScriptAdmission ? state : {});
+  const gates = Array.from({ length: 4 }, () => Promise.withResolvers<void>());
+  const started = gates.map(() => Promise.withResolvers<void>());
+  const executeTool = vi.fn(
+    async (
+      _name: string,
+      _args: unknown,
+      _ctx: unknown,
+      options: { key: string; wait: boolean },
+    ) => {
+      expect(options.wait).toBe(false);
+      const index = Number(options.key.slice(1)) - 1;
+      started[index]!.resolve();
+      return {
+        taskId: "child-" + options.key,
+        result: async () => {
+          await gates[index]!.promise;
+          return { structuredOutput: { index } };
+        },
+      };
+    },
+  );
+  const api = {
+    taskId: "script-2",
+    conversationId: "conversation-2",
+    commit: async (fn: (tx: { doc: typeof doc }) => Promise<unknown>) =>
+      fn({ doc }),
+    snapshot: async () => state,
+    executeTool,
+  };
+  const name = "mcp__cubby__run_read";
+  vm.mockImplementationOnce(async (_raw, host, ctx) => {
+    const read = (id: number, wait = true) =>
+      host.executeTool(
+        name,
+        { action: "repair_context", input: { afterPurchase: "order-" + id } },
+        ctx,
+        { key: "c" + id, wait },
+      );
+    const first = await read(1, false);
+    expect(first.taskId).toBe("child-c1");
+    const results = Promise.allSettled([
+      first.result(ctx),
+      read(2),
+      read(3),
+      read(4),
+    ]);
+    await started[2]!.promise;
+    expect(executeTool).toHaveBeenCalledTimes(3);
+    gates[1]!.reject(new Error("read failed"));
+    await started[3]!.promise;
+    for (const gate of gates) gate.resolve();
+    expect((await results).map((r) => r.status)).toEqual([
+      "fulfilled",
+      "rejected",
+      "fulfilled",
+      "fulfilled",
+    ]);
+    expect(await read(5)).toMatchObject({
+      isError: true,
+      diagnostics: [{ code: "script_call_limit" }],
+    });
+    return {};
+  });
+  const tool = readCodeExtension(
+    fromPartial({}),
+    "purchase_repair",
+    () => "saved",
+  ).tools?.[0];
+  if (!tool) throw new Error("Missing script tool");
+  expect(
+    await tool.execute({ code: "text(1)" }, fromPartial(api), fromPartial({})),
+  ).toMatchObject({ isError: true });
+  expect(executeTool).toHaveBeenCalledTimes(4);
+  expect(Object.keys(state.resultSizes).sort()).toEqual(["c1", "c3", "c4"]);
 });

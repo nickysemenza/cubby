@@ -17,6 +17,11 @@ import { contextBreakdownSchema } from "./context-breakdown";
  */
 const jsonValue = z.json();
 
+export const mcpSpan = z.object({
+  mcpStartMs: z.number(),
+  mcpEndMs: z.number(),
+});
+
 const usageSchema = z.object({
   inputTokens: z.number().int().nonnegative(),
   outputTokens: z.number().int().nonnegative(),

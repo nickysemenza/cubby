@@ -17,6 +17,7 @@ import { z } from "zod";
 
 import { displayToolAction } from "~/domains/run/ui/agent-tool-names";
 import { MarkdownText } from "~/entity/prose/markdown";
+import { mcpReadTiming, mcpSpan } from "~/lib/mcp-read-timing";
 import { formatCompactCount, formatCount } from "~/lib/number-format";
 import { AttachmentIcon } from "~/ui/icons/attachment.gen";
 import { CheckIcon } from "~/ui/icons/check.gen";
@@ -312,6 +313,7 @@ const codeDetails = z.object({
           .string()
           .regex(/^[a-f0-9]{64}$/u)
           .optional(),
+        ...mcpSpan.partial().shape,
         detailMissing: z.string().optional(),
         args: z.string().optional(),
         status: z.string(),
@@ -338,6 +340,7 @@ function ToolStep({ part, live }: { part: ToolPart; live: boolean }) {
     call.name === "codemode"
       ? codeDetails.safeParse(part.output).data?.details.calls
       : undefined;
+  const timing = nested && mcpReadTiming(nested);
   const summary = nested
     ? `${nested.length} nested ${nested.length === 1 ? "call" : "calls"}`
     : toolSummary(call);
@@ -387,6 +390,16 @@ function ToolStep({ part, live }: { part: ToolPart; live: boolean }) {
               {part.errorText ?? "No error text"}
             </CodeBlockContent>
           </CodeBlock>
+        ) : null}
+        {timing ? (
+          <TraceLine>
+            <TraceTitle>
+              MCP reads{timing.concurrent ? " · overlapping" : ""}
+            </TraceTitle>
+            <TraceDescription>
+              {formatDuration(timing.busyMs)} active
+            </TraceDescription>
+          </TraceLine>
         ) : null}
         {nested?.map((row) => {
           let input: unknown;

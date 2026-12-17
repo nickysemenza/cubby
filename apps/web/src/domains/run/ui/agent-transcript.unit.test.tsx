@@ -101,6 +101,15 @@ it("shows Pi notes immediately and loads one nested result only on expansion", a
                           args: '{"action":"repair_context"}',
                           status: "ok",
                           detailRef: ref,
+                          mcpStartMs: 100,
+                          mcpEndMs: 130,
+                        },
+                        {
+                          id: 2,
+                          name: "mcp__cubby__entity_read",
+                          status: "ok",
+                          mcpStartMs: 110,
+                          mcpEndMs: 150,
                         },
                       ],
                     },
@@ -115,8 +124,10 @@ it("shows Pi notes immediately and loads one nested result only on expansion", a
     expect(
       await screen.findByText("Comparing the receipt and shipment."),
     ).toBeTruthy();
-    fireEvent.click(screen.getByText("1 nested call"));
+    fireEvent.click(screen.getByText("2 nested calls"));
     const nested = await screen.findByText("run_read.repair_context");
+    expect(screen.getByText("MCP reads · overlapping")).toBeTruthy();
+    expect(screen.getByText("50ms active")).toBeTruthy();
     expect(read).not.toHaveBeenCalled();
     fireEvent.click(nested);
     expect(

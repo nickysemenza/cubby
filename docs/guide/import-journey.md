@@ -187,6 +187,20 @@ delivery and a duplicate. Both commands accept the same filters. The build uses
 the local cache. Each case starts Cubby in workerd with a disposable
 Postgres database and delivers the Run step captured at admission.
 
+To compare independent reads, run the same scripted fixtures twice.
+
+```sh
+MAIL_REPLAY_READ_CODE=1 pnpm --dir apps/web test:pi-mail
+MAIL_REPLAY_READ_CODE=1 MAIL_REPLAY_SERIAL_READS=1 pnpm --dir apps/web test:pi-mail
+```
+
+The second script waits for the first Product lookup before starting the
+second. Compare `nested MCP spans` in each case’s diagnostics. Run detail
+counts overlapping intervals once and excludes idle time between calls.
+Report setup and settlement separately. Neither run measures a model’s
+decision time or browser navigation. Follow the [Pi acceptance scorecard](pi-acceptance.md)
+for comparisons with real clients.
+
 The coordinator, MCP tools and writers run locally. The model follows a
 script. This checks whether the tools can finish the job without Gmail,
 household records or paid inference. It cannot tell you which tool a
@@ -206,6 +220,25 @@ Suppose a receipt is missing a product photo. A member can save the order page
 from [Cubby Capture](../../apps/chrome/README.md), or start a Run and let Pi
 look for the photo. The store session stays in Chrome. Cubby hosts Pi and
 checks what the connected browser can read for that Run.
+
+For a new private investigation the host loads the first page through
+`run_read.repair_context` before the model starts. Pi can ask for subsequent
+pages with `inspect_target_purchase`. The first page stays in the private Run
+and is supplied only to requests in the original dispatch generation.
+Public research does not receive it. Each visible
+payment includes the signed amount allocated to this purchase, its kind,
+status, transaction date and posting date. A pending refund does not reduce
+posted spend. Missing payments may belong to another account, so this view
+cannot establish an unpaid balance. Check the basis of a delivery event
+before reporting that the parcel arrived.
+
+When several receipt lines already have authorized listings, Pi can pass up
+to five URLs to one `browser_read` call. Chrome reads them in order. Each
+distinct URL gets the same scope and budget checks as a single read. Pi
+sleeps while Chrome works and reuses the child result after each wake.
+A refusal or challenge stops the group and preserves earlier observations.
+The preview includes the page reference and staged image keys. Ask for
+the full page before relying on details missing from a preview.
 
 ```mermaid
 sequenceDiagram

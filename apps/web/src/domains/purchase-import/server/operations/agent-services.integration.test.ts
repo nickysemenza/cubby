@@ -1238,10 +1238,10 @@ describe("non-agent host service authority", () => {
         const visible = await seedBankTransaction(ctx.db, {
           accountId: bank.id,
           kind: "purchase",
-          status: "posted",
+          status: "pending",
           amount: moneyToMinor(8),
-          postedDate: "2026-10-02",
-          transactionDate: null,
+          postedDate: null,
+          transactionDate: "2026-10-02",
           merchant: "Single owner",
         });
         await insertPurchaseEventRows(
@@ -1374,7 +1374,12 @@ describe("non-agent host service authority", () => {
               }),
             ),
             linkedTransactions: z.array(
-              z.object({ merchant: z.string().nullable() }),
+              z.object({
+                merchant: z.string().nullable(),
+                kind: z.string(),
+                status: z.string(),
+                postedDate: z.string().nullable(),
+              }),
             ),
           }),
         ),
@@ -1460,7 +1465,25 @@ describe("non-agent host service authority", () => {
     expect(
       traversed.find((row) => row.shortcode === target.shortcode)
         ?.linkedTransactions,
-    ).toEqual([{ merchant: "Visible receipt" }]);
+    ).toEqual([
+      {
+        merchant: "Visible receipt",
+        kind: "purchase",
+        status: "posted",
+        postedDate: "2026-10-01",
+      },
+    ]);
+    expect(
+      traversed.find((row) => row.shortcode === singleOwner.shortcode)
+        ?.linkedTransactions,
+    ).toEqual([
+      {
+        merchant: "Single owner",
+        kind: "purchase",
+        status: "pending",
+        postedDate: null,
+      },
+    ]);
     expect(
       traversed.find((row) => row.shortcode === target.shortcode)?.gaps,
     ).not.toContain("settlement_mismatch");
