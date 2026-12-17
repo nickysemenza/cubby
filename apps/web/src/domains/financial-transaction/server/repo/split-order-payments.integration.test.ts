@@ -9,7 +9,11 @@ import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import { readPurchaseBookings } from "~/domains/purchase/server/repo/booking-fold";
 import { getDb } from "~/server/db/helpers/core";
-import { orderMailEvent, externalSource } from "~/server/db/schema";
+import {
+  orderMailEvent,
+  externalSource,
+  ledgerSourceClaim,
+} from "~/server/db/schema";
 import { insertWithShortcode as insert } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 import {
@@ -41,7 +45,7 @@ describe("split order payments", () => {
     ])
       expect(completeSplitPayments(rows)).toEqual([]);
   });
-  it("keeps both charges and both ticket lines on replay", async () => {
+  it.each([false, true])("protects ticket claims (%s)", async (claimed) => {
     const party = await insert(ctx.db, "ledgerParty", {
       name: "Synthetic buyer",
       kind: "member",
@@ -161,7 +165,7 @@ describe("split order payments", () => {
         name,
         lineBasis: "item_line",
       });
-      await insert(ctx.db, "expense", {
+      const lump = await insert(ctx.db, "expense", {
         ...line,
         purchaseId: bank.id,
         name: "Synthetic airline",
@@ -169,8 +173,27 @@ describe("split order payments", () => {
         trade: "other",
         bookingTransactionCode: charge.shortcode,
       });
+      if (claimed && name === "First seat")
+        await getDb(ctx.db)
+          .insert(ledgerSourceClaim)
+          .values({
+            expenseId: lump.id,
+            source: "monarch",
+            sourceKey: "claimed-seat",
+            sourceKeyVersion: 1,
+            normalizedEvidence: {
+              amount: 40,
+              occurredOn: null,
+              description: null,
+              context: null,
+              disambiguator: null,
+            },
+            targetAmountMinor: 4000n,
+            reconciliationDecision: "amounts_match",
+          });
     }
-    expect(await splitOrderPayments(ctx.db)).toHaveLength(1);
+    expect(await splitOrderPayments(ctx.db)).toHaveLength(claimed ? 0 : 1);
+    if (claimed) return;
     await convergeFinanceDuplicatesPage(ctx.db);
     expect(await splitOrderPayments(ctx.db)).toEqual([]);
     const result = (await readPurchaseBookings(ctx.db, [order.id])).get(

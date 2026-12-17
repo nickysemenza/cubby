@@ -138,7 +138,10 @@ import {
   normalizeOrderKey,
   vendorOrderOwners,
 } from "~/domains/purchase-money/server/repo/order-identity";
-import { retireMatchingBankLumpBeforeFold } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
+import {
+  hasCompleteCancellationOffsets,
+  retireMatchingBankLumpBeforeFold,
+} from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import {
   assertBookingFolds,
   fxFoldSettledSide,
@@ -1139,7 +1142,10 @@ export const updatePurchase = defineMutationWriter({
   ) => {
     const id = await resolveOrThrow(db, "purchase", shortcode);
     let detachedImageKeys: string[] = [];
-    const scopes = purchaseUpdateMoneyScopes(id, data);
+    const scopes =
+      data.lifecycleDisposition === undefined
+        ? purchaseUpdateMoneyScopes(id, data)
+        : undefined;
 
     await withTransaction(db, async (tx) => {
       if (scopes) await acquireMoneyScope(tx, scopes);
@@ -1208,6 +1214,43 @@ export const updatePurchase = defineMutationWriter({
         ((nextStatedTotal !== null && nextStatedTotal !== before.statedTotal) ||
           (data.fxRate != null && data.fxRate !== before.fxRate));
 
+      // A member may finish a documented cancellation after entering offsets.
+      // Neither an unrelated credit nor a zero total proves the order was reversed.
+      if (
+        data.lifecycleDisposition !== undefined &&
+        data.lifecycleDisposition !== before.lifecycleDisposition
+      ) {
+        if (
+          data.lifecycleDisposition !== "cancelled" ||
+          before.lifecycleDisposition !== "active" ||
+          (data.statedTotal === undefined
+            ? before.statedTotal
+            : nextStatedTotal) !== 0n
+        )
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            "Only an active order with a zero stated total can be marked cancelled here.",
+          );
+        const lines = await tx
+          .select()
+          .from(expense)
+          .where(and(eq(expense.purchaseId, id), notDeleted(expense)));
+        const [allocation] = await tx
+          .select({ id: financialTransactionAllocation.id })
+          .from(financialTransactionAllocation)
+          .where(
+            and(
+              eq(financialTransactionAllocation.purchaseId, id),
+              notDeleted(financialTransactionAllocation),
+            ),
+          )
+          .limit(1);
+        if (allocation || !hasCompleteCancellationOffsets(lines))
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            "Cancellation requires matching signed offsets and no settlement allocations.",
+          );
+      }
       const [after] = await updatePurchaseEventWhere(
         tx,
         "purchase",
@@ -1231,6 +1274,7 @@ export const updatePurchase = defineMutationWriter({
             options.spendingCategoryOrigin,
           ),
           itemizationExpectation: data.itemizationExpectation,
+          lifecycleDisposition: data.lifecycleDisposition,
           defaultTrade: data.defaultTrade,
           orderId:
             data.orderId === undefined
@@ -2593,7 +2637,7 @@ export const mergePurchases = async (
 ): Promise<
   Omit<MergePurchasesOut, "purchase"> & { purchase: RawPurchaseOut }
 > => {
-  if (input.sourceOrder) {
+  if (input.sourceOrder || input.reviewedDocuments) {
     const [duplicate] = input.mergeIds;
     if (!duplicate || input.mergeIds.length !== 1 || duplicate === input.keepId)
       throw createAppError(
@@ -2606,6 +2650,7 @@ export const mergePurchases = async (
       duplicate,
       actor,
       foldChargeInto,
+      input.reviewedDocuments,
     );
     const applied = sourceOrder.status === "applied";
     return {

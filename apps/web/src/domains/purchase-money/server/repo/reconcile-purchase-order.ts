@@ -146,7 +146,7 @@ import {
   repositoryQueries,
   repositoryTransaction,
 } from "~/server/db/repository-access.boundary";
-import { entityIdentity } from "~/server/db/retained-tables";
+import { entityIdentity, ledgerSourceClaim } from "~/server/db/retained-tables";
 import {
   auditLog,
   email,
@@ -1171,14 +1171,14 @@ async function loadDistinctPurchaseIds(
   return distinctIds;
 }
 
-export async function loadMemberEditedExpenseIds(
+export async function loadProtectedExpenseIds(
   tx: Database,
   expenseIds: readonly ExpenseId[],
 ): Promise<Set<string>> {
   if (expenseIds.length === 0) return new Set();
   const q = repositoryQueries(tx);
   const subjects = expenseIds.map((id) => `expense:${id}`);
-  const [auditRows, decisionRows] = await Promise.all([
+  const [auditRows, decisionRows, claims] = await Promise.all([
     q
       .select({ entityId: auditLog.entityId })
       .from(auditLog)
@@ -1199,8 +1199,18 @@ export async function loadMemberEditedExpenseIds(
           inArray(decision.subject, subjects),
         ),
       ),
+    q
+      .select({ id: ledgerSourceClaim.expenseId })
+      .from(ledgerSourceClaim)
+      .where(
+        and(
+          inArray(ledgerSourceClaim.expenseId, [...expenseIds]),
+          notDeleted(ledgerSourceClaim),
+        ),
+      ),
   ]);
   const edited = new Set<string>(auditRows.map((r) => r.entityId));
+  for (const claim of claims) if (claim.id) edited.add(claim.id);
   for (const row of decisionRows) {
     if (row.subject.startsWith("expense:")) {
       edited.add(row.subject.slice("expense:".length));
@@ -4799,7 +4809,7 @@ async function loadOrderCandidateGraph(
         : Promise.resolve([]),
     ]);
 
-  const memberEditedExpenseIds = await loadMemberEditedExpenseIds(
+  const memberEditedExpenseIds = await loadProtectedExpenseIds(
     tx,
     allExpenses.map((e) => e.id),
   );
@@ -5187,7 +5197,7 @@ async function healReplayExpenseProducts(
 
 // A zero balance alone can hide unrelated credits. Require the entire booking
 // to consist of original vendor lines and their distinct cancellation offsets.
-function hasCompleteCancellationOffsets(
+export function hasCompleteCancellationOffsets(
   rows: readonly (typeof expense.$inferSelect)[],
 ) {
   if (
@@ -8813,7 +8823,7 @@ async function retireMatchingBankLumpFromLoaded(
   )
     return;
 
-  const memberEditedIds = await loadMemberEditedExpenseIds(
+  const memberEditedIds = await loadProtectedExpenseIds(
     tx,
     loserExpenses.map((e) => e.id),
   );

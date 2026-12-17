@@ -48,11 +48,15 @@ command already retired the duplicate's lines; a duplicate a plain merge
 folded in is refused for review. Replaying the duplicate's Email reaches the
 survivor without new spending.
 
-When owned originals explicitly connect a draft invoice to its paid order,
-follow the invoice-to-paid-order identity correction rules.
-The generic merge refusal still applies. An authorized maintenance correction
-needs a reviewed atomic procedure preserving source bindings and durable
-identity; the maintenance exception alone does not supply those guarantees.
+When original documents prove one purchase across different numbers or
+threads, obtain member review of the evidence and line pairs. Use
+`sourceOrder: true` with `reviewedDocuments`. Include both current order ids,
+the duplicate Email id and checksum, the reason, and each duplicate Expense
+id and signed cents paired with its survivor id and cents. Keep the paid
+invoice. The duplicate must have no settlement. Changed item prices, tax
+or shipping require a fully paid survivor. Only unmatched productless zero
+lines may remain on the survivor. Resolve Product conflicts first. Never
+clear identifiers to get around a refusal.
 
 ## Expenses
 

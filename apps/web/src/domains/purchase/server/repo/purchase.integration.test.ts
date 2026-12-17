@@ -94,6 +94,38 @@ describe("purchase list totals", () => {
     expect(page.data[0]).not.toHaveProperty("vendorId");
     expect(page.data[0]).not.toHaveProperty("orderUrl");
   });
+  it("records a reviewed cancellation only after complete offsets", async () => {
+    const vendorId = await vendorShortcodeByName(
+      ctx.db,
+      "Cancellation fixture",
+    );
+    const { output: row } = await createRepoEntity(ctx, "purchase", {
+      vendorId,
+      date: "2026-01-15",
+      statedTotal: 25,
+    });
+    const add = (name: string, cost: number) =>
+      createRepoEntity(
+        ctx,
+        "expense",
+        makeExpenseInput({ purchaseId: row.id, name, cost }),
+      );
+    const cancel = () =>
+      updatePurchase(
+        ctx.db,
+        row.id,
+        { statedTotal: 0, lifecycleDisposition: "cancelled" },
+        ctx.actor,
+      );
+    await add("Fare", 25);
+    await expect(cancel()).rejects.toThrow(/matching signed offsets/);
+    await add("Fare — cancelled", -25);
+    expect((await cancel()).output).toMatchObject({
+      lifecycleDisposition: "cancelled",
+      statedTotal: 0,
+    });
+  });
+
   it("sums live ledger rows across pages and respects the purchase filter", async () => {
     const vendorId = await vendorShortcodeByName(
       ctx.db,

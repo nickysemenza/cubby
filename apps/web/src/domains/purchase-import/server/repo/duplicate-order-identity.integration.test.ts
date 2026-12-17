@@ -1,12 +1,16 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { type ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { eq, isNull, sql } from "drizzle-orm";
+import { createRepoIdentity } from "tooling/factories/repo";
 import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { createExpense } from "~/domains/expense/server/repo/crud";
-import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import {
+  insertPurchaseEventRows,
+  updatePurchaseEventWhere,
+} from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { acceptedOrders } from "~/domains/purchase-money/server/repo/accepted-order-read";
@@ -22,7 +26,8 @@ import {
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { expense, purchase, run } from "~/server/db/schema";
+import { email, expense, purchase, run } from "~/server/db/schema";
+import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { makeExpenseInput } from "~/server/testing/repo.fixtures";
 
 import {
@@ -235,6 +240,215 @@ describe("one order from two source documents", () => {
     ]);
     expect(await liveCents()).toBe(1250);
   });
+
+  it.each(["confirmation", "another-thread"])(
+    "reviews matching itemizations across document numbers in %s",
+    async (thread) => {
+      const { vendor, notice, receipt } = await threadMails(
+        "confirmation",
+        thread,
+      );
+      const order = (mail: typeof notice, key: string) => ({
+        stableOrderId: key,
+        vendorId: vendor.shortcode,
+        source: mailSource(mail),
+        extraction: { status: "ready" as const, candidate: candidate(key) },
+      });
+      const first = await memberImport(ctx.db, ctx.actor, {
+        key: "first",
+        defaultTrade: "other",
+        orders: [order(notice, "PO-1")],
+      });
+      const invoice = order(receipt, "INV-2");
+      invoice.extraction.candidate.lines.reverse();
+      await expect(
+        prepareMemberImport(ctx.db, ctx.actor, {
+          key: "duplicate",
+          orders: [invoice],
+        }),
+      ).rejects.toThrow(/line amounts/);
+      expect(await liveCents()).toBe(1250);
+      const target = first.committed.items[0]?.purchaseId;
+      if (!target) throw new Error("Missing first order");
+      await memberImport(ctx.db, ctx.actor, {
+        key: "distinct",
+        defaultTrade: "other",
+        orders: [{ ...invoice, distinctFromPurchases: [target] }],
+      });
+      expect(await liveCents()).toBe(2500);
+    },
+  );
+
+  it.each([2.5, 2])(
+    "preserves the paid invoice with estimated tax %s",
+    async (tax) => {
+      const { vendor, notice, receipt, party } = await threadMails(
+        "po",
+        "invoice",
+      );
+      const book = async (
+        mail: typeof notice,
+        key: string,
+        distinctFromPurchases?: MemberImportOrder["distinctFromPurchases"],
+      ) => {
+        const proposed = candidate(key);
+        const amount = key === "PO-3" ? tax : 2.5;
+        proposed.lines[1] = {
+          title: "Tax",
+          lineKind: "tax",
+          amount,
+          quantity: 1,
+        };
+        proposed.printedGrandTotal = 10 + amount;
+        const result = await memberImport(ctx.db, ctx.actor, {
+          key: crypto.randomUUID(),
+          defaultTrade: "other",
+          orders: [
+            {
+              stableOrderId: key,
+              source: mailSource(mail),
+              vendorId: vendor.shortcode,
+              distinctFromPurchases,
+              extraction: { status: "ready", candidate: proposed },
+            },
+          ],
+        });
+        return result.committed.items[0]!.purchaseId!;
+      };
+      const duplicate = await book(notice, "PO-3");
+      const keepId = await book(receipt, "INV-4", [duplicate]);
+      const base = { keepId, mergeIds: [duplicate], sourceOrder: true };
+      await expect(mergePurchases(ctx.db, base, ctx.actor)).rejects.toThrow(
+        /different order ids/,
+      );
+      const [source] = await getDb(ctx.db)
+        .select()
+        .from(email)
+        .where(eq(email.id, notice.emailId));
+      const rows = await getDb(ctx.db)
+        .select({
+          owner: purchase.shortcode,
+          ownerId: purchase.id,
+          kind: expense.lineKind,
+          code: expense.shortcode,
+          cost: expense.cost,
+        })
+        .from(expense)
+        .innerJoin(purchase, eq(purchase.id, expense.purchaseId))
+        .where(notDeleted(expense));
+      const reviewedDocuments = {
+        evidence: {
+          id: parseShortcodeFor("email", source!.shortcode),
+          expectedChecksum: source!.checksum,
+        },
+        reason: "The invoice names this PO.",
+        keepOrderId: "INV-4",
+        duplicateOrderId: "PO-3",
+        lines: rows
+          .filter((row) => row.owner === duplicate)
+          .map((row) => ({
+            duplicateId: parseShortcodeFor("expense", row.code),
+            duplicateCents: Number(row.cost),
+            keepId: parseShortcodeFor(
+              "expense",
+              rows.find(
+                (other) => other.owner === keepId && other.kind === row.kind,
+              )!.code,
+            ),
+            keepCents: row.kind === "tax" ? 250 : 1000,
+          })),
+      };
+      const card = await createRepoIdentity(ctx, "financialAccount", {
+        name: "Synthetic card",
+        identity: { kind: "cash" },
+      });
+      const charge = await insertWithShortcode(ctx.db, "financialTransaction", {
+        accountId: card.entityId,
+        amount: 1250n,
+        kind: "purchase",
+        status: "posted",
+        postedDate: "2026-10-02",
+        merchant: "Synthetic store",
+        proofTier: "proven",
+      });
+      await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+        transactionId: charge.id,
+        purchaseId: rows.find((row) => row.owner === keepId)!.ownerId!,
+        amountMinor: 1250n,
+        confirmsMerchant: true,
+      });
+      await expect(
+        mergePurchases(
+          ctx.db,
+          {
+            ...base,
+            reviewedDocuments: {
+              ...reviewedDocuments,
+              evidence: {
+                ...reviewedDocuments.evidence,
+                expectedChecksum: checksum("d"),
+              },
+            },
+          },
+          ctx.actor,
+        ),
+      ).rejects.toThrow(/retained duplicate/);
+      await expect(
+        mergePurchases(
+          ctx.db,
+          {
+            ...base,
+            reviewedDocuments: {
+              ...reviewedDocuments,
+              lines: reviewedDocuments.lines.slice(1),
+            },
+          },
+          ctx.actor,
+        ),
+      ).rejects.toThrow(/every booked line/);
+      expect(await liveCents()).toBe(2250 + tax * 100);
+      await mergePurchases(ctx.db, { ...base, reviewedDocuments }, ctx.actor);
+      expect(await book(notice, "PO-3")).toBe(keepId);
+      const later = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        messageId: "revision",
+        checksum: checksum("f"),
+        threadId: "revision",
+      });
+      await expect(
+        prepareMemberImport(ctx.db, ctx.actor, {
+          key: "revision",
+          orders: [
+            {
+              stableOrderId: "revision",
+              vendorId: vendor.shortcode,
+              source: mailSource(later),
+              extraction: {
+                status: "ready",
+                candidate: {
+                  ...candidate("PO-3"),
+                  orderedAt: "2026-12-01T12:00:00Z",
+                },
+              },
+            },
+          ],
+        }),
+      ).rejects.toThrow(/accepted document/);
+      expect(await liveCents()).toBe(1250);
+      const [kept] = await getDb(ctx.db)
+        .select()
+        .from(purchase)
+        .where(eq(purchase.shortcode, keepId));
+      expect(kept).toMatchObject({
+        date: "2026-10-01",
+        statedTotal: 1250n,
+        orderId: "INV-4",
+      });
+      expect(await livePurchases()).toEqual([
+        { shortcode: keepId, orderId: "INV-4" },
+      ]);
+    },
+  );
 
   it("converges an existing duplicate atomically and replays its source inertly", async () => {
     const { vendor, notice, receipt } = await threadMails(

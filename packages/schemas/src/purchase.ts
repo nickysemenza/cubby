@@ -15,6 +15,7 @@ import {
   dollars,
 } from "@cubby/schemas/values/money";
 import { z } from "zod";
+import { emailAtChecksum } from "./email-actions";
 import { dateTime } from "./codec";
 import {
   purchaseExpenseStatus,
@@ -752,9 +753,32 @@ export const mergePurchasesOut = z.object({
 });
 export type MergePurchasesOut = z.infer<typeof mergePurchasesOut>;
 
+const reviewedDocuments = z.strictObject({
+  evidence: emailAtChecksum,
+  reason: z.string().trim().min(1).max(1000),
+  keepOrderId: z.string().nullable(),
+  duplicateOrderId: z.string().nullable(),
+  lines: z
+    .array(
+      z.strictObject({
+        duplicateId: expenseShortcode,
+        duplicateCents: z.int(),
+        keepId: expenseShortcode,
+        keepCents: z.int(),
+      }),
+    )
+    .min(1),
+});
+export type ReviewedDocuments = z.infer<typeof reviewedDocuments>;
+
 export const mergePurchasesInput = z.object({
   keepId: purchaseShortcode,
   mergeIds: z.array(purchaseShortcode).min(1),
+  reviewedDocuments: reviewedDocuments
+    .optional()
+    .describe(
+      "Member review for sourceOrder when original documents prove one order despite different references or threads. Name a retained duplicate Email at its checksum and pair every duplicate Expense with its survivor in integer cents. The duplicate must have no settlement.",
+    ),
   sourceOrder: z
     .boolean()
     .optional()
