@@ -6,6 +6,7 @@ import {
   TIER1_NUTRIENTS,
   TIER1_NUTRIENT_KEYS,
   type FoodSummary,
+  type FoodSummaryCompact,
   getNutrientKey,
   getNutrientUnitString,
   isNutrientKey,
@@ -46,7 +47,7 @@ export const labelNutrientsPer100 = (
 export function productEvidence(
   label: ProductLabelNutrition | null,
   food:
-    | (Pick<FoodSummary, "fdc_id" | "foodInfo" | "nutritionInfo"> &
+    | (Pick<FoodSummaryCompact, "fdc_id" | "foodInfo" | "nutritionInfo"> &
         Partial<Pick<FoodSummary, "brandedFoodInfo">>)
     | null,
 ) {
@@ -71,8 +72,8 @@ export function productEvidence(
       nutrients: reported,
       supplements,
       differences,
-      inferred: [],
-      basis,
+      inferred: new Array<NutrientKey>(),
+      basis: basis === "ml" ? ("ml" as const) : ("g" as const),
     };
   const nutrients = labelNutrientsPer100(label);
   const inferred = new Set(
@@ -104,7 +105,7 @@ export function productEvidence(
     supplements,
     differences,
     inferred: [...inferred],
-    basis: "g",
+    basis: "g" as const,
   };
 }
 

@@ -15,7 +15,8 @@ extension MeasuredAmount {
         case .value3(let value):
             self.init(
                 MeasuredBounds(
-                    lower: value.lower, upper: value.upper, inferredZeroCount: value.inferredZero ?? 0),
+                    lower: value.lower, upper: value.upper, inferredZeroCount: value.inferredZero ?? 0,
+                    supplementFdcIds: value.supplementFdcIds ?? []),
                 isPartial: value.partial, covered: value.alternativesCovered,
                 alternatives: value.alternativesTotal)
         default: self = .missing

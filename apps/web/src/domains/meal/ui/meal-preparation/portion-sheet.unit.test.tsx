@@ -151,6 +151,16 @@ describe("PortionSheet", () => {
                 date: "2026-09-01",
               },
             },
+            {
+              ...source.portions[0]!,
+              intakeState: "skipped" as const,
+              servedHere: false,
+              targetMeal: {
+                id: testShortcode("meal", "MEL-6K7M"),
+                name: "Skipped lunch",
+                date: "2026-09-02",
+              },
+            },
           ],
         },
       ],
@@ -202,10 +212,16 @@ describe("PortionSheet", () => {
 
     render(<ReviewFixture />);
     fireEvent.click(screen.getByRole("button", { name: "Review choices" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Batch and portion details" }),
+    );
     expect(
       await screen.findByText("Member A · Lunch · Leftovers"),
     ).toBeVisible();
     expect(screen.getAllByText("600 kcal")).toHaveLength(2);
+    expect(screen.queryByText(/Skipped lunch/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Per 100 g" }));
+    expect(screen.getByLabelText("Per 100 g cooked")).toBeVisible();
     expect(mutation).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(mutation).not.toHaveBeenCalled();
@@ -216,7 +232,7 @@ describe("PortionSheet", () => {
     await waitFor(() => expect(save).toBeEnabled());
     fireEvent.click(save);
     await waitFor(() =>
-      expect(mutation).toHaveBeenCalledExactlyOnceWith(request),
+      expect(mutation).toHaveBeenCalledExactlyOnceWith(request, 1),
     );
     expect(refresh).toHaveBeenCalledExactlyOnceWith(
       { mealId: request.mealId },

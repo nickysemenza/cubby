@@ -9,6 +9,7 @@ import { FullNutrientBreakdown } from "~/domains/nutrition/ui/full-nutrient-brea
 import {
   computeNutrientDensityFigures,
   NutrientDensityStats,
+  resolveBasisAmountPerEach,
 } from "~/domains/nutrition/ui/nutrient-density-stats";
 import { NutritionLabel } from "~/domains/nutrition/ui/nutrition-label";
 import { ProductNutritionLabel } from "~/domains/nutrition/ui/product-nutrition-label";
@@ -22,6 +23,7 @@ import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
 import { formatCurrency } from "~/lib/number-format";
 import { trimAmount, formatEstimate } from "~/lib/nutrition-format";
 import { usdaFoodSourceOf } from "~/lib/nutrition-provenance";
+import { safeConvertAmount } from "~/lib/recipe-costing";
 import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
 import { Picker } from "~/ui/forms/picker";
 import { Description } from "~/ui/primitives/description";
@@ -70,7 +72,12 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
     mappings: getAllUnitMappingsFromProduct(product),
   }));
   const ratios = rows.map(({ product, evidence, mappings }) =>
-    computeNutrientDensityFigures(evidence.nutrients, mappings, product.price),
+    computeNutrientDensityFigures(
+      evidence.nutrients,
+      mappings,
+      product.price,
+      evidence.basis,
+    ),
   );
   const density = ratios.flatMap((r) =>
     r.proteinDensity == null ? [] : [r.proteinDensity],
@@ -104,9 +111,35 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
     )
       ? saved.value
       : null;
-  const hasServing = rows.some(({ mappings }) =>
-    mappings.some((m) => m.a.unit === "serving" || m.b.unit === "serving"),
-  );
+  const servings = rows.filter(({ mappings, evidence }) => {
+    const result = safeConvertAmount(
+      { value: 1, unit: "serving" },
+      mappings,
+      evidence.basis === "ml" ? "volume" : "weight",
+    );
+    return (
+      result.isOk() &&
+      result.value.value > 0 &&
+      result.value.unit === evidence.basis
+    );
+  }).length;
+  const packages = rows.filter(
+    ({ mappings, evidence }) =>
+      resolveBasisAmountPerEach(mappings, evidence.basis) != null,
+  ).length;
+  const densities = rows.filter(({ mappings }) => {
+    const result = safeConvertAmount(
+      { value: 1, unit: "ml" },
+      mappings,
+      "weight",
+    );
+    return result.isOk() && result.value.unit === "g" && result.value.value > 0;
+  }).length;
+  const macros = rows.filter(
+    ({ evidence }) =>
+      evidence.nutrients[TIER1_NUTRIENTS.kcal.code] != null &&
+      evidence.nutrients[TIER1_NUTRIENTS.protein.code] != null,
+  ).length;
   const unit = view === "serving" ? "serving" : basis === "ml" ? "mL" : "g";
   const amount = {
     value: view === "serving" ? 1 : view === "recipe" && common ? common : 100,
@@ -284,7 +317,7 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
       <FoodHistory
         subject={{ kind: "ingredient", ingredientId: ingredient.id }}
       />
-      {common || hasServing ? (
+      {common || servings > 0 ? (
         <Picker
           mode="segmented"
           label="Nutrition basis"
@@ -293,7 +326,7 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
               ? [{ value: "recipe", label: `Recipe · ${common} ${basis}` }]
               : []),
             { value: "100", label: `100 ${basis}` },
-            ...(hasServing ? [{ value: "serving", label: "1 serving" }] : []),
+            ...(servings > 0 ? [{ value: "serving", label: "1 serving" }] : []),
           ]}
           value={view === "recipe" && !common ? "100" : view}
           onValueChange={(next) => {
@@ -320,6 +353,18 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
             </Description>
           )}
           {selected && detail(selected)}
+          <Disclosure
+            keepFolded
+            summary="Product coverage"
+            meta={`${macros}/${rows.length} with calories and protein`}
+          >
+            <Description>
+              Of {rows.length} {rows.length === 1 ? "product" : "products"},{" "}
+              {servings} have a serving size, {packages} have a package amount
+              usable for nutrition and {densities} convert between volume and
+              weight. Named portions count separately from servings.
+            </Description>
+          </Disclosure>
           {density.length > 0 && (
             <Description>
               {ratioText(density, products.length, trimAmount)} g protein / 100
@@ -404,6 +449,7 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
                           )}
                         </Description>
                         <NutrientDensityStats
+                          basis={evidence.basis}
                           nutrients={evidence.nutrients}
                           mappings={mappings}
                           price={product.price}
@@ -418,7 +464,7 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
                           <ProductNutritionLabel
                             nutrients={evidence.nutrients}
                             mappings={mappings}
-                            portions={food?.portionInfoRaw ?? []}
+                            food={food}
                             servingGrams={labelNutrition?.servingGrams}
                             inferredZeroNutrients={evidence.inferred}
                             usda={usdaFoodSourceOf(food)}

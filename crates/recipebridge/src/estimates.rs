@@ -26,6 +26,14 @@ pub struct WEstimateCoverage {
     #[serde(rename = "inferredZero", default, skip_serializing_if = "is_zero")]
     #[cfg_attr(feature = "wasm", tsify(optional))]
     pub inferred_zero: u32,
+    /// Unique USDA donors for label omissions. Coverage alone cannot distinguish these from printed values.
+    #[serde(
+        rename = "supplementFdcIds",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub supplement_fdc_ids: Vec<u32>,
     /// Distinct formulations with a known value for this measure, summed over
     /// contributors when aggregated.
     #[serde(
@@ -103,6 +111,7 @@ impl WEstimateCoverage {
             covered: self.covered,
             total: self.total,
             inferred_zero: self.inferred_zero,
+            supplement_fdc_ids: self.supplement_fdc_ids,
             alternatives_covered: evidence.covered,
             alternatives_total: evidence.total,
             mean: evidence.mean,
@@ -167,6 +176,22 @@ pub enum WMeasureEstimate {
 }
 
 impl WMeasureEstimate {
+    pub(crate) fn supplements(&self) -> &[u32] {
+        match self {
+            Self::Complete { coverage, .. } | Self::Partial { coverage, .. } => {
+                &coverage.supplement_fdc_ids
+            }
+            _ => &[],
+        }
+    }
+    pub(crate) fn with_supplements(mut self, ids: Option<&Vec<u32>>) -> Self {
+        if let (Some(ids), Self::Complete { coverage, .. } | Self::Partial { coverage, .. }) =
+            (ids, &mut self)
+        {
+            coverage.supplement_fdc_ids.clone_from(ids);
+        }
+        self
+    }
     pub(crate) fn inferred_zero_count(&self) -> u32 {
         match self {
             Self::Complete { coverage, .. } | Self::Partial { coverage, .. } => {
@@ -322,6 +347,7 @@ pub(crate) fn aggregate_estimates_impl(entries: &[WMeasureEstimate]) -> WMeasure
     let mut any_upper = false;
     let mut covered = 0_u32;
     let mut inferred_zero = 0_u32;
+    let mut supplements = std::collections::BTreeSet::<u32>::new();
     let mut total = 0_u32;
     let mut known_count = 0_u32;
     let mut incomplete = false;
@@ -369,6 +395,7 @@ pub(crate) fn aggregate_estimates_impl(entries: &[WMeasureEstimate]) -> WMeasure
                 endpoints = coverage.alternatives();
                 add_count(&mut covered, coverage.covered);
                 add_count(&mut inferred_zero, coverage.inferred_zero);
+                supplements.extend(&coverage.supplement_fdc_ids);
                 add_count(&mut total, coverage.total);
             }
             WMeasureEstimate::Pending { reason } => {
@@ -405,6 +432,7 @@ pub(crate) fn aggregate_estimates_impl(entries: &[WMeasureEstimate]) -> WMeasure
             covered,
             total,
             inferred_zero,
+            supplement_fdc_ids: supplements.into_iter().collect(),
             alternatives_covered,
             alternatives_total,
             mean: mean.filter(|_| any_mean),

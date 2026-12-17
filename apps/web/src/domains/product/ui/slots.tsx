@@ -64,7 +64,7 @@ export const ProductNutrition: DetailSlotComponent<"product"> = ({
       <ProductNutritionLabel
         nutrients={nutrients}
         mappings={mappings}
-        portions={effectiveProductFood?.portionInfoRaw ?? []}
+        food={effectiveProductFood}
         servingGrams={
           display.source === "label" ? labelNutrition?.servingGrams : undefined
         }
@@ -83,6 +83,7 @@ export const ProductNutrition: DetailSlotComponent<"product"> = ({
         </Description>
       )}
       <NutrientDensityStats
+        basis={evidence.basis}
         nutrients={nutrients}
         mappings={mappings}
         price={effectiveProductPrice}

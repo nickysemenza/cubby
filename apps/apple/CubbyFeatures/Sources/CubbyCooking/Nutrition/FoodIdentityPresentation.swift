@@ -98,7 +98,50 @@ enum FoodIdentityPresentation {
             usdaPer100: labelNutrients?.objectValue == nil ? food.map(usdaNutrients) ?? [:] : [:],
             usdaUnit: resolved?.unit,
             usdaServing: resolved?.serving,
-            usdaPortions: resolved?.unit == "g" ? resolved?.options ?? [] : [])
+            usdaPortions: resolved?.unit == "g" ? resolved?.options ?? [] : [],
+            servingDescription: food?["brandedFoodInfo"]?["serving"]?["household_serving_fulltext"]?
+                .stringValue,
+            mappedPortions: mappedPortions(
+                raw,
+                serving: servingWeight.map { .init(value: $0, unit: "g") }
+                    ?? resolved.flatMap { basis in basis.serving.map { .init(value: $0, unit: basis.unit) } })
+        )
+    }
+
+    static func mappedPortions(_ raw: JSONValue, serving: DiaryAmount?) -> [String: DiaryAmount] {
+        let allowed = Set(
+            [
+                "package", "pack", "can", "bottle", "bag", "box", "carton", "jar", "pouch", "packet",
+                "each", "slice", "cup", "tbsp", "tsp", raw.recordValue("packageForm")?.stringValue,
+            ].compactMap { $0 })
+        let mappings = raw.recordValue("unitMappings")?.arrayValue ?? []
+        return allowed.reduce(into: [:]) { result, unit in
+            let rows = mappings.compactMap { row -> (JSONValue, JSONValue)? in
+                guard let a = row["a"], let b = row["b"] else { return nil }
+                if a["unit"]?.stringValue == unit { return (a, b) }
+                if b["unit"]?.stringValue == unit { return (b, a) }
+                return nil
+            }
+            guard !rows.isEmpty else { return }
+            let amounts = rows.compactMap { package, basis -> DiaryAmount? in
+                guard package["upperValue"]?.doubleValue == nil, basis["upperValue"]?.doubleValue == nil,
+                    let count = package["value"]?.doubleValue, count.isFinite, count > 0,
+                    let value = basis["value"]?.doubleValue, value.isFinite, value > 0,
+                    let basisUnit = basis["unit"]?.stringValue
+                else { return nil }
+                let amount = DiaryAmount(value: value / count, unit: basisUnit)
+                if ["serving", "servings"].contains(basisUnit), let serving {
+                    let size = RecipeScaling.servingAmount(
+                        serving.value, unit: serving.unit, count: amount.value)
+                    return size.isFinite && size > 0 ? .init(value: size, unit: serving.unit) : nil
+                }
+                return amount.converted(to: "g") ?? amount.converted(to: "ml")
+            }
+            guard let first = amounts.first, amounts.count == rows.count,
+                amounts.allSatisfy({ $0 == first })
+            else { return }
+            result[unit] = first
+        }
     }
 
     static func packageServingWeight(_ raw: JSONValue) -> Double? {
@@ -203,6 +246,16 @@ struct CatalogFoodNutrition {
     var usdaServing: Double?
 
     var usdaPortions: [RecipeScaling.FoodPortionOption] = []
+    var servingDescription: String?
+    var mappedPortions: [String: DiaryAmount] = [:]
+
+    var portionContext: FoodPortionContext {
+        .init(
+            basisUnit: ingredientComparison?.unit ?? (labelServingNutrients == nil ? usdaUnit : nil) ?? "g",
+            serving: supportedServing, servingDescription: servingDescription,
+            hasVariableServing: ingredientComparison?.comparison(for: "serving") != nil,
+            mappedUnits: mappedPortions, namedOptions: usdaPortions)
+    }
 
     var supportedServing: DiaryAmount? {
         if usdaUnit == "ml", labelServingNutrients == nil, let usdaServing {
@@ -212,6 +265,20 @@ struct CatalogFoodNutrition {
     }
 
     func preview(quantity: Double, unit: String, estimated: Bool) -> MacroRollup? {
+        guard quantity.isFinite, quantity > 0 else { return nil }
+        let context = portionContext
+        let amount = DiaryAmount(value: quantity, unit: unit)
+        let equivalent =
+            context.mappedUnits[unit].map {
+                DiaryAmount(
+                    value: RecipeScaling.servingAmount($0.value, unit: $0.unit, count: quantity),
+                    unit: $0.unit)
+            } ?? amount
+        let converted = equivalent.converted(to: context.basisUnit) ?? equivalent
+        return previewOnBasis(quantity: converted.value, unit: converted.unit, estimated: estimated)
+    }
+
+    private func previewOnBasis(quantity: Double, unit: String, estimated: Bool) -> MacroRollup? {
         if let ingredientComparison {
             return ingredientComparison.preview(quantity: quantity, unit: unit, estimated: estimated)
         }

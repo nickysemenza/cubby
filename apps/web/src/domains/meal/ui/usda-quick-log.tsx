@@ -15,7 +15,7 @@ export type UsdaLogFood = Omit<
   "ledgerPartyId"
 >;
 
-export function usdaLogAmount(
+function usdaLogAmount(
   amount: MealFoodAmount | null,
 ): UsdaLogFood["amount"] | null {
   if (!amount) return null;

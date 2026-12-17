@@ -59,8 +59,14 @@ test("meal product nutrition preserves entered amounts through creation, edits a
     dialog.getByRole("combobox", { name: "Product" }),
     `${name} snack`,
   );
+  const unit = dialog.getByRole("combobox", { name: "Unit" });
+  await expect(unit).toContainText("serving");
+  await unit.click();
+  await page.getByRole("option", { name: "g", exact: true }).click();
+  await expect(dialog.getByLabel("Amount")).toHaveValue("30");
+  await unit.click();
+  await page.getByRole("option", { name: /^serving · 30 g$/ }).click();
   await dialog.getByLabel("Amount").fill("1 1/2");
-  await dialog.getByLabel("Unit").fill("serving");
   await expect(dialog).toContainText("Estimated weight 45 g");
   const firstSaveRequest = page.waitForRequest(
     (request) =>
@@ -94,7 +100,9 @@ test("meal product nutrition preserves entered amounts through creation, edits a
   await productRow.getByRole("button", { name: "Edit amount" }).click();
   const editDialog = page.getByRole("dialog", { name: "Edit food" });
   await expect(editDialog.getByLabel("Amount")).toHaveValue("1 1/2");
-  await expect(editDialog.getByLabel("Unit")).toHaveValue("serving");
+  await expect(
+    editDialog.getByRole("combobox", { name: "Unit" }),
+  ).toContainText("serving");
   await editDialog.getByLabel("Amount").fill("2");
   await editDialog.getByRole("button", { name: "Save changes" }).click();
   await expect(editDialog).not.toBeVisible();

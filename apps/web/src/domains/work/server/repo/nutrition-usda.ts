@@ -12,7 +12,7 @@ import { loadAllGtins } from "~/domains/product/server/repo/gtin";
 import { loadStoredNutritionProducts } from "~/domains/product/server/repo/nutrition-facts";
 import { getProductUsdaSuggestionSource } from "~/domains/product/server/repo/usda-suggestion-source";
 import { isUnknownBrandName } from "~/lib/brand-name-utils";
-import { genericReferenceId } from "~/lib/label-nutrition";
+import { genericReferenceId, productEvidence } from "~/lib/label-nutrition";
 import { productServingGrams } from "~/lib/meal-food-nutrition";
 import { formatServingSize } from "~/lib/number-format";
 import { referenceName } from "~/lib/produce-reference";
@@ -32,6 +32,22 @@ export function servingText(food: FoodSummaryCompact) {
     .filter(Boolean)
     .join(" · ");
 }
+/** A barcode identifies a package, not a lossless replacement for its nutrient source. */
+export function losesReportedNutrients(
+  current: FoodSummaryCompact,
+  candidate: FoodSummaryCompact,
+) {
+  const before = productEvidence(null, current);
+  const after = productEvidence(null, candidate);
+  return (
+    before.basis !== after.basis ||
+    Object.values(TIER1_NUTRIENTS).some(
+      ({ code }) =>
+        before.nutrients[code] != null && after.nutrients[code] == null,
+    )
+  );
+}
+
 export function matchesFood(
   food: FoodSummaryCompact,
   gtins: string[],
@@ -224,39 +240,7 @@ export async function discoverFoods(
       if (key && food) exact.set(key, food);
     }
   }
-  const raw = new Map<string, FoodSummaryCompact>();
-  const names = [
-    ...new Set(
-      missing
-        .map((r) => referenceName(r.name, r.ingredientName))
-        .filter((x): x is string => !!x),
-    ),
-  ];
-  for (const description of names) {
-    const page = await usda.listFoods(
-      description.split(",")[0],
-      "sr_legacy_food",
-      { orderBy: "relevance", direction: "asc" },
-      { pageIndex: 0, pageSize: 100 },
-    );
-    const matches = page.data.filter(
-      (f) => f.foodInfo.description === description,
-    );
-    if (matches.length === 1 && matches[0]) raw.set(description, matches[0]);
-    if (options?.foundation && matches.length === 0) {
-      const foundation = await usda.listFoods(
-        description.split(",")[0],
-        "foundation_food",
-        { orderBy: "relevance", direction: "asc" },
-        { pageIndex: 0, pageSize: 100 },
-      );
-      const references = foundation.data.filter(
-        (food) => food.foodInfo.description === description,
-      );
-      if (references.length === 1 && references[0])
-        raw.set(description, references[0]);
-    }
-  }
+  const raw = await findRawReferences(missing, usda, options?.foundation);
   for (const r of rows) {
     const product = byId.get(r.rowId);
     if (!product || product.labelNutrition) continue;
@@ -299,6 +283,12 @@ export async function discoverFoods(
         });
       continue;
     }
+    if (upgrade && product.food && losesReportedNutrients(product.food, food)) {
+      const proposal = standaloneServing(r.name, food);
+      if (!hasServing && !servingText(product.food) && proposal)
+        found.set(r.rowId, proposal);
+      continue;
+    }
     const basis = servingText(food);
     const proposedGrams = !hasServing && !basis && serving;
     found.set(r.rowId, {
@@ -328,4 +318,64 @@ export async function discoverFoods(
     });
   }
   return found;
+}
+
+async function findRawReferences(
+  missing: Candidate[],
+  usda: FoodLookup,
+  includeFoundation = false,
+) {
+  const raw = new Map<string, FoodSummaryCompact>();
+  const names = [
+    ...new Set(
+      missing
+        .map((r) => referenceName(r.name, r.ingredientName))
+        .filter((x): x is string => !!x),
+    ),
+  ];
+  for (const description of names) {
+    const query = description.split(",")[0];
+    const page = await usda.listFoods(
+      query,
+      "sr_legacy_food",
+      { orderBy: "relevance", direction: "asc" },
+      { pageIndex: 0, pageSize: 100 },
+    );
+    const matches = page.data.filter(
+      (f) => f.foodInfo.description === description,
+    );
+    if (matches.length === 1 && matches[0]) raw.set(description, matches[0]);
+    if (includeFoundation && matches.length === 0) {
+      const foundation = await usda.listFoods(
+        query,
+        "foundation_food",
+        { orderBy: "relevance", direction: "asc" },
+        { pageIndex: 0, pageSize: 100 },
+      );
+      const references = foundation.data.filter(
+        (food) => food.foodInfo.description === description,
+      );
+      if (references.length === 1 && references[0])
+        raw.set(description, references[0]);
+    }
+  }
+  return raw;
+}
+
+/** Only after an exact barcode lookup. The title must independently agree. */
+export function standaloneServing(name: string, food: FoodSummaryCompact) {
+  const serving = food.brandedFoodInfo?.serving;
+  if (
+    serving?.serving_size_unit?.toLowerCase() !== "g" ||
+    serving.serving_size == null ||
+    serving.serving_size <= 0 ||
+    !Number.isFinite(serving.serving_size) ||
+    !variantText(name) ||
+    variantText(name) !== variantText(food.foodInfo.description)
+  )
+    return;
+  return {
+    servingGrams: serving.serving_size,
+    source: `USDA barcode match · FDC ${food.fdc_id} · ${food.foodInfo.description} · serving only, keep current nutrients`,
+  };
 }

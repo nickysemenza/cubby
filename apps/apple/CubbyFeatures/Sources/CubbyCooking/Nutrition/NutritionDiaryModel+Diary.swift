@@ -282,7 +282,8 @@ extension NutritionDiaryModel {
         beginMutation()
         defer { endMutation() }
         let entries = ready.map { $0.entry(originalAmount: originals[$0.id]) }
-        try await submitFoods(entries, slot: slot, date: targetDay, mealID: targetMealID, planned: planned)
+        try await submitFoods(
+            entries, slot: slot, date: targetDay, mealID: targetMealID, planned: planned, logged: !planned)
         onDiaryMutation(
             banner: banner ?? (planned ? "Copied as planned." : nil)
                 ?? (ready.count == 1

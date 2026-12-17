@@ -7,16 +7,18 @@ nonisolated struct MeasuredBounds: Hashable, Sendable {
     let upper: Double
     /// Contributors whose label omits the nutrient, read as zero by the label rules.
     let inferredZeroCount: Int
+    let supplementFdcIds: [Int]
 
     init(_ value: Double) {
         self.init(lower: value, upper: value)
     }
 
-    init(lower: Double, upper: Double?, inferredZeroCount: Int = 0) {
+    init(lower: Double, upper: Double?, inferredZeroCount: Int = 0, supplementFdcIds: [Int] = []) {
         let upper = upper ?? lower
         self.lower = min(lower, upper)
         self.upper = max(lower, upper)
         self.inferredZeroCount = inferredZeroCount
+        self.supplementFdcIds = supplementFdcIds
     }
 
     var isPoint: Bool { lower == upper }
@@ -26,11 +28,14 @@ nonisolated struct MeasuredBounds: Hashable, Sendable {
     static func + (lhs: Self, rhs: Self) -> Self {
         Self(
             lower: lhs.lower + rhs.lower, upper: lhs.upper + rhs.upper,
-            inferredZeroCount: lhs.inferredZeroCount + rhs.inferredZeroCount)
+            inferredZeroCount: lhs.inferredZeroCount + rhs.inferredZeroCount,
+            supplementFdcIds: Set(lhs.supplementFdcIds + rhs.supplementFdcIds).sorted())
     }
 
     func scaled(by factor: Double) -> Self {
-        Self(lower: lower * factor, upper: upper * factor, inferredZeroCount: inferredZeroCount)
+        Self(
+            lower: lower * factor, upper: upper * factor, inferredZeroCount: inferredZeroCount,
+            supplementFdcIds: supplementFdcIds)
     }
 
     /// One share when the number of shares is itself a range: the low end is the small total over
@@ -38,7 +43,8 @@ nonisolated struct MeasuredBounds: Hashable, Sendable {
     func divided(by shares: MeasuredBounds) -> Self? {
         guard shares.lower > 0, shares.upper.isFinite else { return nil }
         return Self(
-            lower: lower / shares.upper, upper: upper / shares.lower, inferredZeroCount: inferredZeroCount)
+            lower: lower / shares.upper, upper: upper / shares.lower, inferredZeroCount: inferredZeroCount,
+            supplementFdcIds: supplementFdcIds)
     }
 }
 
@@ -67,10 +73,12 @@ nonisolated struct MeasuredAmount: Hashable, Sendable {
         switch estimate {
         case .complete(let known):
             MeasuredBounds(
-                lower: known.lower, upper: known.upper, inferredZeroCount: known.coverage.inferredZero ?? 0)
+                lower: known.lower, upper: known.upper, inferredZeroCount: known.coverage.inferredZero ?? 0,
+                supplementFdcIds: known.coverage.supplementFdcIds ?? [])
         case .partial(let known):
             MeasuredBounds(
-                lower: known.lower, upper: known.upper, inferredZeroCount: known.coverage.inferredZero ?? 0)
+                lower: known.lower, upper: known.upper, inferredZeroCount: known.coverage.inferredZero ?? 0,
+                supplementFdcIds: known.coverage.supplementFdcIds ?? [])
         default: nil
         }
     }
@@ -94,6 +102,7 @@ nonisolated struct MeasuredAmount: Hashable, Sendable {
         let contributorCount = max(1, bounds.inferredZeroCount)
         let coverage = MeasureEstimateCoverage(
             covered: contributorCount, total: contributorCount,
+            supplementFdcIds: bounds.supplementFdcIds.isEmpty ? nil : bounds.supplementFdcIds,
             inferredZero: bounds.inferredZeroCount == 0 ? nil : bounds.inferredZeroCount,
             alternativesCovered: covered, alternativesTotal: alternatives)
         let upper = bounds.isPoint ? nil : bounds.upper
@@ -187,7 +196,7 @@ nonisolated enum GoalProgress: Hashable, Sendable {
 
     init(intake: MeasuredAmount, goal: NutrientGoal) {
         // A proxy may overstate or understate the actual intake. It is not a lower bound.
-        guard !intake.hasProxy, let total = intake.total else {
+        guard !intake.hasProxy, let total = intake.total, total.supplementFdcIds.isEmpty else {
             self = intake.hasPending ? .pending : .unknown
             return
         }

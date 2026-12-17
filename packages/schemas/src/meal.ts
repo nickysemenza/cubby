@@ -91,6 +91,12 @@ const mealRecipeOccurrenceId = mealRecipeId.describe(
 );
 
 export const mealUpdateRecipeInput = z.object({
+  expectedBatch: z
+    .object({ scale: mealScale, decisions: recipeDecisions })
+    .optional()
+    .describe(
+      "Choices and scale shown before editing. Reject a stale batch preview.",
+    ),
   id: mealRecipeOccurrenceId,
   scale: mealScale.optional().describe("New scale multiplier (e.g. 1.5)"),
   sortOrder: z.number().int().nullable().optional().describe("New sort order"),

@@ -2,10 +2,12 @@ import { foodSummaryCompact } from "@cubby/schemas/usda-food";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  losesReportedNutrients,
   matchesBrandedLabel,
   matchesBrandedVariant,
   matchesFood,
   servingText,
+  standaloneServing,
 } from "./nutrition-usda";
 
 const flakes = foodSummaryCompact.parse({
@@ -97,4 +99,38 @@ describe("nutrition repair USDA evidence", () => {
     expect(matchesFood(bananas, [], "Fresh bananas", "Banana")).toBe(true);
     expect(matchesFood(bananas, [], "Dried bananas", "Banana")).toBe(false);
   });
+});
+
+it("holds a barcode replacement when a reported value becomes an unverified branded zero or disappears", () => {
+  const reference = {
+    ...flakes,
+    brandedFoodInfo: null,
+    foodInfo: {
+      data_type: "foundation_food" as const,
+      description: "Sample grain",
+    },
+  };
+  expect(losesReportedNutrients(reference, flakes)).toBe(false);
+  const cases: Record<string, number>[] = [
+    { "208": 400, "203": 10 },
+    { "208": 400, "203": 10, "307": 0 },
+  ];
+  for (const nutrientsPer100 of cases) {
+    expect(
+      losesReportedNutrients(reference, {
+        ...flakes,
+        nutritionInfo: { nutrientsPer100 },
+      }),
+    ).toBe(true);
+  }
+});
+
+it("can propose the serving independently only when the package variant agrees", () => {
+  expect(standaloneServing("Cinnamon Flakes", flakes)).toEqual({
+    servingGrams: 40,
+    source: expect.stringContaining("FDC 123456"),
+  });
+  expect(
+    standaloneServing("Cinnamon Flakes, sugar free", flakes),
+  ).toBeUndefined();
 });

@@ -278,7 +278,7 @@ struct MacroRollup: Hashable, Sendable {
         hasEstimates = food.isEstimate
     }
 
-    private init(totals: MealTotals?) {
+    init(totals: MealTotals?) {
         for nutrient in DiaryNutrient.allCases {
             self[nutrient] = totals.map(nutrient.amount) ?? .missing
         }
@@ -623,13 +623,32 @@ struct BatchNutrition: Hashable, Sendable {
 
     var servings: MeasuredBounds? { recipeServings?.scaled(by: scale) }
 
+    private func factor(for amount: IngredientParser.Amount) -> RecipePortion.Bounds? {
+        RecipePortion.factor(
+            for: amount, yieldGrams: yieldGrams?.portionBounds, yields: yields,
+            servings: recipeServings?.portionBounds, scale: scale)
+    }
+
+    func convert(_ amount: DiaryAmount, to unit: String) -> DiaryAmount? {
+        if let converted = amount.converted(to: unit) { return converted }
+        guard let source = factor(for: .init(unit: amount.unit, value: amount.value)),
+            let target = factor(for: .init(unit: unit, value: 1)),
+            source.upper == nil, target.upper == nil, target.lower > 0
+        else { return nil }
+        let value = source.lower / target.lower
+        return value.isFinite && value > 0 ? .init(value: value, unit: unit) : nil
+    }
+
+    func portionUnitLabel(_ unit: String) -> String {
+        guard ["serving", "batch"].contains(unit),
+            let weight = convert(.init(value: 1, unit: unit), to: "g")
+        else { return unit }
+        return "\(unit.capitalized) (\(weight.label))"
+    }
+
     /// One portion's share of the batch. Nil when nothing says how much of the batch it is.
     func portion(_ value: Double, unit: String, upperValue: Double? = nil) -> MacroRollup? {
-        guard
-            let factor = RecipePortion.factor(
-                for: .init(unit: unit, value: value, upperValue: upperValue),
-                yieldGrams: yieldGrams?.portionBounds, yields: yields,
-                servings: recipeServings?.portionBounds, scale: scale)
+        guard let factor = factor(for: .init(unit: unit, value: value, upperValue: upperValue))
         else { return nil }
         return totals.scaled(by: factor.lower, upperFactor: factor.upper)
     }
@@ -698,6 +717,7 @@ enum MealHistoryExtractor {
                 let name = entry["name"]?.stringValue ?? "Food"
                 let eaterID =
                     entry["ledgerPartyId"]?.stringValue ?? entry["eater"]?["id"]?.stringValue
+                let confirmedEaterID = entry["intakeIntent"]?.stringValue == "logged" ? eaterID : nil
                 let isEstimate = entry["isEstimate"]?.boolValue ?? false
                 let parsedAmount: (value: Double, unit: String)? = entry["amount"].flatMap { amt in
                     guard let value = amt["value"]?.doubleValue,
@@ -749,7 +769,7 @@ enum MealHistoryExtractor {
                         existing.lastDate = mealDate
                         existing.name = name
                         existing.lastAmount = parsedAmount
-                        existing.lastEaterID = eaterID
+                        existing.lastEaterID = confirmedEaterID
                         existing.isEstimate = isEstimate
                         existing.fdcID = fdcID
                         existing.portionDescription = portionDescription
@@ -760,7 +780,7 @@ enum MealHistoryExtractor {
                     buckets[key] = Accumulator(
                         name: name, source: source, fdcID: fdcID, portionDescription: portionDescription,
                         lastAmount: parsedAmount,
-                        lastEaterID: eaterID, count: 1, lastDate: mealDate, isEstimate: isEstimate)
+                        lastEaterID: confirmedEaterID, count: 1, lastDate: mealDate, isEstimate: isEstimate)
                 }
             }
         }

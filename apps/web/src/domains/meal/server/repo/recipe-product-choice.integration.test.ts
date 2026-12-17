@@ -89,9 +89,22 @@ describe("meal recipe product choices", () => {
     await updateMealRecipeWithEntityId(
       ctx.db,
       mealRecipeId,
-      { decisions },
+      { decisions, expectedBatch: { scale: 1, decisions: {} } },
       ctx.actor,
     );
+    for (const expectedBatch of [
+      { scale: 1, decisions: {} },
+      { scale: 2, decisions },
+    ]) {
+      await expect(
+        updateMealRecipeWithEntityId(
+          ctx.db,
+          mealRecipeId,
+          { decisions: {}, expectedBatch },
+          ctx.actor,
+        ),
+      ).rejects.toThrow(/batch changed/);
+    }
     await insertAndReturn(ctx.db, mealRecipePortion, {
       mealRecipeId,
       mealId: leftovers.id,

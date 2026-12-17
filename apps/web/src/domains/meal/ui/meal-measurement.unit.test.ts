@@ -79,6 +79,19 @@ describe("meal measurements", () => {
     ).toBe("No data");
   });
 
+  it("keeps the USDA estimate in the subtotal without treating it as an exact point", () => {
+    const estimate: MeasureEstimate = {
+      status: "complete",
+      lower: 4,
+      upper: null,
+      coverage: { covered: 1, total: 1, supplementFdcIds: [1234] },
+    };
+    expect(mealEstimateText(estimate, "macro", "g").text).toBe(
+      "4 g · Includes USDA estimate · FDC 1234",
+    );
+    expect(supportedNutritionPoint(estimate)).toBeNull();
+  });
+
   it("flags a proxy point with complete contributor coverage and withholds automatic decisions", () => {
     const coverage = {
       covered: 1,

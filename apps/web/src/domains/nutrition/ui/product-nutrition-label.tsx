@@ -1,7 +1,7 @@
 import type { ProductNutritionDisplay } from "@cubby/schemas/product-read-fields";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import type {
-  FoodPortion,
+  FoodSummaryCompact,
   NutrientsPer100,
   NutrientKey,
 } from "@cubby/schemas/usda-food";
@@ -9,7 +9,8 @@ import { useMemo, useState } from "react";
 
 import { sourceNutritionEstimate, trimAmount } from "~/lib/nutrition-format";
 import { safeConvertAmount } from "~/lib/recipe-costing";
-import { usdaNutrientBasis } from "~/lib/unit-mapping-utils";
+import { toWFoodInput, usdaNutrientBasis } from "~/lib/unit-mapping-utils";
+import { wasm } from "~/lib/wasm";
 import { Picker } from "~/ui/forms/picker";
 import { Description } from "~/ui/primitives/description";
 import { Stack } from "~/ui/surfaces/stack";
@@ -19,7 +20,6 @@ import { NutritionLabel } from "./nutrition-label";
 /** A gram-based package label takes precedence over serving conversions and USDA portions. */
 const resolveServingBasis = (
   mappings: UnitMapping[],
-  portions: readonly FoodPortion[],
   basis: "g" | "ml",
   labelServingGrams?: number,
 ): { label: string; amount: number } | null => {
@@ -40,15 +40,6 @@ const resolveServingBasis = (
   ) {
     return { label: "1 serving", amount: serving.value.value };
   }
-  if (basis === "g") {
-    const portion = portions.find((p) => p.gram_weight > 0);
-    if (portion) {
-      return {
-        label: `${portion.amount} ${portion.modifier ?? "portion"}`,
-        amount: portion.gram_weight,
-      };
-    }
-  }
   return null;
 };
 
@@ -62,14 +53,14 @@ const resolveServingBasis = (
 export function ProductNutritionLabel({
   nutrients,
   mappings,
-  portions,
+  food,
   servingGrams,
   usda,
   inferredZeroNutrients = [],
 }: {
   nutrients: NutrientsPer100;
   mappings: UnitMapping[];
-  portions: readonly FoodPortion[];
+  food?: FoodSummaryCompact | null;
   /** A package label's stated serving grams — see `resolveServingBasis`. */
   servingGrams?: number;
   usda?: ProductNutritionDisplay["usda"];
@@ -82,11 +73,21 @@ export function ProductNutritionLabel({
         : usdaNutrientBasis(mappings),
     [mappings, servingGrams],
   );
-  const basis = useMemo(
-    () => resolveServingBasis(mappings, portions, nutrientBasis, servingGrams),
-    [mappings, portions, nutrientBasis, servingGrams],
-  );
-  const [view, setView] = useState<"per100" | "serving">("per100");
+  const options = useMemo(() => {
+    const serving = resolveServingBasis(mappings, nutrientBasis, servingGrams);
+    const portions =
+      food && nutrientBasis === "g"
+        ? wasm
+            .food_portion_options(toWFoodInput(food))
+            .map(({ label, grams }) => ({
+              label: "1 " + label,
+              amount: grams,
+            }))
+        : [];
+    return serving ? [serving, ...portions] : portions;
+  }, [food, mappings, nutrientBasis, servingGrams]);
+  const [view, setView] = useState("per100");
+  const basis = options.find((option) => option.label === view);
 
   const scaled = useMemo(() => {
     if (!basis) return nutrients;
@@ -96,22 +97,27 @@ export function ProductNutritionLabel({
     );
   }, [nutrients, basis]);
 
-  const showServing = view === "serving" && basis !== null;
   const basisLabel = nutrientBasis === "ml" ? "mL" : "g";
 
   return (
     <Stack gap="sm">
-      {basis && (
+      {options.length > 0 && (
         <Picker
-          mode="segmented"
+          mode={options.length === 1 ? "segmented" : "choose"}
           label="Nutrition basis"
           options={[
             { value: "per100", label: `Per 100 ${basisLabel}` },
-            { value: "serving", label: `Per ${basis.label}` },
+            ...options.map(({ label, amount }) => ({
+              value: label,
+              label:
+                options.length === 1 && label === "1 serving"
+                  ? "Per 1 serving"
+                  : `Per ${label} · ${trimAmount(amount)} ${basisLabel}`,
+            })),
           ]}
-          value={view}
+          value={basis?.label ?? "per100"}
           onValueChange={(next) => {
-            if (next === "per100" || next === "serving") setView(next);
+            if (next) setView(next);
           }}
         />
       )}
@@ -128,12 +134,9 @@ export function ProductNutritionLabel({
         </Description>
       )}
       <NutritionLabel
-        estimates={sourceNutritionEstimate(
-          showServing && basis ? scaled : nutrients,
-          inferredZeroNutrients,
-        )}
+        estimates={sourceNutritionEstimate(scaled, inferredZeroNutrients)}
         servingLabel={
-          showServing && basis
+          basis
             ? `per ${basis.label} (${trimAmount(basis.amount)} ${basisLabel})`
             : `per 100 ${basisLabel}`
         }

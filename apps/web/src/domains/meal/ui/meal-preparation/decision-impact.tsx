@@ -1,19 +1,25 @@
 import type { MealFoodAmount } from "@cubby/schemas/meal";
 import {
+  hasKnownEstimate,
   type MeasureEstimate,
   type NutritionTotals,
   withMacros,
 } from "@cubby/schemas/nutrition";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { isEqual } from "es-toolkit";
+import { useEffect, useRef, useState } from "react";
 
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { formatCalendarDay } from "~/lib/date-format";
 import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
 import { scaleTotals } from "~/lib/nutrition-estimates";
+import { Button } from "~/ui/primitives/button";
 import { LoadingLine } from "~/ui/primitives/loading-line";
-import { Overlay } from "~/ui/surfaces/overlay";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { SpokenMeasure } from "../meal-contributions";
 import { formatAmount } from "../meal-format";
@@ -28,7 +34,7 @@ const INTAKE_LABELS = {
   skipped: "Skipped",
 };
 
-function portionCalories(
+function portionNutrition(
   batch: MealPreparation,
   totals: NutritionTotals,
   amount: MealFoodAmount,
@@ -41,22 +47,25 @@ function portionCalories(
     servings: batch.recipeServings,
     servingsUpper: batch.recipeServingsUpper,
     scale: batch.scale,
-  }).totals.nutrition.kcal;
+  }).totals.nutrition;
 }
 
-function CalorieImpact({
+function EstimateImpact({
   before,
   after,
+  kind = "kcal",
 }: {
   before: MeasureEstimate;
   after: MeasureEstimate;
+  kind?: "kcal" | "macro";
 }) {
+  const unit = kind === "kcal" ? "kcal" : "g";
   return (
     <span className="text-muted-foreground tabular-nums">
-      <SpokenMeasure {...mealEstimateText(before, "kcal", "kcal")} />
+      <SpokenMeasure {...mealEstimateText(before, kind, unit)} />
       <span aria-hidden="true"> → </span>
       <span className="sr-only"> to </span>
-      <SpokenMeasure {...mealEstimateText(after, "kcal", "kcal")} />
+      <SpokenMeasure {...mealEstimateText(after, kind, unit)} />
     </span>
   );
 }
@@ -78,36 +87,38 @@ function ImpactRows({
       <div className="border-b pb-2">
         <dt className="font-medium">Whole batch</dt>
         <dd>
-          <CalorieImpact
+          <EstimateImpact
             before={batch.totals.nutrition.kcal}
             after={next.nutrition.kcal}
           />
         </dd>
       </div>
-      {batch.portions.map((portion) => {
-        const { targetMeal, eater, intakeState, amount } = portion;
-        const leftover = targetMeal.id !== batch.sourceMeal.id;
-        return (
-          <div key={`${targetMeal.id}/${eater.id}`}>
-            <dt className="font-medium">
-              {eater.name} ·{" "}
-              {targetMeal.name ??
-                formatCalendarDay(targetMeal.date, "monthDay")}
-              {leftover && " · Leftovers"}
-            </dt>
-            <dd>
-              {INTAKE_LABELS[intakeState]} ·{" "}
-              {formatAmount(amount.value, amount.unit)}
-            </dd>
-            <dd>
-              <CalorieImpact
-                before={portion.totals.nutrition.kcal}
-                after={portionCalories(batch, next, amount)}
-              />
-            </dd>
-          </div>
-        );
-      })}
+      {batch.portions
+        .filter(({ intakeState }) => intakeState !== "skipped")
+        .map((portion) => {
+          const { targetMeal, eater, intakeState, amount } = portion;
+          const leftover = targetMeal.id !== batch.sourceMeal.id;
+          return (
+            <div key={`${targetMeal.id}/${eater.id}`}>
+              <dt className="font-medium">
+                {eater.name} ·{" "}
+                {targetMeal.name ??
+                  formatCalendarDay(targetMeal.date, "monthDay")}
+                {leftover && " · Leftovers"}
+              </dt>
+              <dd>
+                {INTAKE_LABELS[intakeState]} ·{" "}
+                {formatAmount(amount.value, amount.unit)}
+              </dd>
+              <dd>
+                <EstimateImpact
+                  before={portion.totals.nutrition.kcal}
+                  after={portionNutrition(batch, next, amount).kcal}
+                />
+              </dd>
+            </div>
+          );
+        })}
       {batch.closedAt == null && (remaining == null || remaining > 0) && (
         <div>
           <dt className="font-medium">Leftovers on hand</dt>
@@ -115,9 +126,11 @@ function ImpactRows({
             {remainingAmount ? (
               <>
                 {formatAmount(remainingAmount.value, "g")} ·{" "}
-                <CalorieImpact
-                  before={portionCalories(batch, batch.totals, remainingAmount)}
-                  after={portionCalories(batch, next, remainingAmount)}
+                <EstimateImpact
+                  before={
+                    portionNutrition(batch, batch.totals, remainingAmount).kcal
+                  }
+                  after={portionNutrition(batch, next, remainingAmount).kcal}
                 />
               </>
             ) : (
@@ -133,7 +146,7 @@ function ImpactRows({
 type DecisionImpactProps = {
   request: PreparationDecisionReview;
   onDismiss: () => void;
-  onSave: (request: PreparationDecisionReview) => Promise<void>;
+  onSave: (request: PreparationDecisionReview, scale: number) => Promise<void>;
 };
 
 export function PreparationDecisionImpact(props: DecisionImpactProps) {
@@ -170,20 +183,16 @@ export function PreparationDecisionImpact(props: DecisionImpactProps) {
       }}
     />
   ) : (
-    <Overlay
-      open
-      onOpenChange={(open) => {
-        if (!open) onDismiss();
-      }}
-      title="Review batch changes"
-      placement="panel"
-    >
+    <section aria-label="Review batch changes">
       {preparation.isFetching ? (
         <LoadingLine label="Loading batch portions…" />
       ) : (
         <p>Could not load this batch.</p>
       )}
-    </Overlay>
+      <Button type="button" variant="ghost" onClick={onDismiss}>
+        Cancel
+      </Button>
+    </section>
   );
 }
 
@@ -212,46 +221,165 @@ function CostingImpact({
   const next = costing.data
     ? scaleTotals(withMacros(costing.data.computed.totals), batch.scale)
     : null;
+  const [basis, setBasis] = useState<"serving" | "density">("serving");
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const saveInFlight = useRef(false);
+  const activeRequest = useRef<PreparationDecisionReview | null>(null);
+  useEffect(() => {
+    activeRequest.current = request;
+    return () => {
+      activeRequest.current = null;
+    };
+  }, [request]);
+  const comparison = (amount: MealFoodAmount) =>
+    next
+      ? {
+          before: portionNutrition(batch, batch.totals, amount),
+          after: portionNutrition(batch, next, amount),
+        }
+      : null;
+  const serving = comparison({ value: 1, unit: "serving" });
+  const density = comparison({ value: 100, unit: "g" });
+  const metrics = [
+    ["kcal", "Calories"],
+    ["protein", "Protein"],
+    ["carbs", "Carbs"],
+    ["fat", "Fat"],
+  ] as const;
+  const supported = (pair: typeof serving) =>
+    pair != null &&
+    metrics.some(
+      ([key]) =>
+        hasKnownEstimate(pair.before[key]) || hasKnownEstimate(pair.after[key]),
+    );
+  const showDensity = supported(density);
+  const showServing = supported(serving);
+  const displayDensity = showDensity && (basis === "density" || !showServing);
+  const display = displayDensity ? density : showServing ? serving : null;
+
+  const save = async () => {
+    if (saveInFlight.current) return;
+    saveInFlight.current = true;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const latest = await refresh();
+      if (activeRequest.current !== request) return;
+      if (!isEqual(batch, latest)) {
+        setSaveError(
+          "The batch changed. Review the updated preview before saving.",
+        );
+        return;
+      }
+      await onSave(request, batch.scale);
+    } catch (error) {
+      setSaveError(getErrorMessage(error));
+    } finally {
+      saveInFlight.current = false;
+      setSaving(false);
+    }
+  };
+
   return (
-    <Overlay
-      open
-      onOpenChange={(open) => {
-        if (!open) onDismiss();
-      }}
-      title="Review batch changes"
-      description={`${batch.recipe.name} · ${formatCalendarDay(batch.sourceMeal.date, "monthDay")}`}
-      placement="panel"
-      primary={{
-        label: "Save to this batch",
-        disabled:
-          changed ||
-          isRefreshing ||
-          loadFailed ||
-          costing.isFetching ||
-          costing.isError ||
-          next == null,
-        onClick: async () => {
-          const latest = await refresh();
-          if (!isEqual(batch, latest)) {
-            throw new Error(
-              "The batch changed. Review the updated portions before saving.",
-            );
-          }
-          await onSave(request);
-        },
-      }}
-    >
-      {changed ? (
-        <output>
-          The batch’s choices changed. Close this review and choose again.
-        </output>
-      ) : costing.isError || loadFailed ? (
-        <output>Could not load the nutrition preview.</output>
-      ) : next ? (
-        <ImpactRows batch={batch} next={next} />
-      ) : (
-        <LoadingLine label="Calculating batch impact…" />
-      )}
-    </Overlay>
+    <section aria-label="Review batch changes" className="border-t pt-3">
+      <Stack gap="sm">
+        <h3 className="text-sm font-medium">Saved batch → Preview</h3>
+        {changed ? (
+          <output>
+            The batch’s choices changed. Cancel this preview and choose again.
+          </output>
+        ) : costing.isError || loadFailed ? (
+          <output>Could not load the nutrition preview.</output>
+        ) : next ? (
+          <>
+            {showServing && showDensity && (
+              <Row gap="xs">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  aria-pressed={!displayDensity}
+                  onClick={() => setBasis("serving")}
+                >
+                  Per serving
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  aria-pressed={displayDensity}
+                  onClick={() => setBasis("density")}
+                >
+                  Per 100 g
+                </Button>
+              </Row>
+            )}
+            {display && (
+              <dl
+                className="grid gap-1 text-xs"
+                aria-label={displayDensity ? "Per 100 g cooked" : "Per serving"}
+              >
+                {metrics.map(([key, label]) =>
+                  hasKnownEstimate(display.before[key]) ||
+                  hasKnownEstimate(display.after[key]) ? (
+                    <div
+                      className="flex flex-wrap justify-between gap-x-3"
+                      key={key}
+                    >
+                      <dt>{label}</dt>
+                      <dd>
+                        <EstimateImpact
+                          before={display.before[key]}
+                          after={display.after[key]}
+                          kind={key === "kcal" ? "kcal" : "macro"}
+                        />
+                      </dd>
+                    </div>
+                  ) : null,
+                )}
+              </dl>
+            )}
+            <Disclosure summary="Batch and portion details">
+              <ImpactRows batch={batch} next={next} />
+            </Disclosure>
+          </>
+        ) : (
+          <LoadingLine label="Calculating batch impact…" />
+        )}
+        {saveError && (
+          <p role="alert" className="text-xs">
+            {saveError}
+          </p>
+        )}
+        <Row gap="xs">
+          <Button
+            type="button"
+            size="sm"
+            disabled={
+              changed ||
+              saving ||
+              isRefreshing ||
+              loadFailed ||
+              costing.isFetching ||
+              costing.isError ||
+              next == null
+            }
+            onClick={() => void save()}
+          >
+            Save to this batch
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={saving}
+            onClick={onDismiss}
+          >
+            Cancel
+          </Button>
+        </Row>
+      </Stack>
+    </section>
   );
 }

@@ -26,8 +26,11 @@ struct BarcodeFoodLogSheet: View {
     @State private var lookupResult: NutritionDiaryModel.BarcodeMatchResult?
     @State private var selectedProductID: String?
     @State private var selectedProductName: String?
-    @State private var amountValueText = "1"
-    @State private var amountUnit = "serving"
+    @State private var submittedCode: String?
+    @State private var nutrition: CatalogFoodNutrition?
+    @State private var memberDrafts: [String: FoodPortionContext.Draft] = [:]
+    @State private var history: (request: FoodPortionHistoryRequest, amounts: [String: DiaryAmount])?
+    @State private var resolvedRequest: FoodPortionHistoryRequest?
     @State private var isSaving = false
     @State private var errorMessage: String?
 
@@ -44,13 +47,63 @@ struct BarcodeFoodLogSheet: View {
         model.people.first(where: { $0.id != selectedPersonID })
     }
 
-    private var parsedAmount: (value: Double, unit: String)? {
-        guard let value = Double(amountValueText.trimmingCharacters(in: .whitespaces)), value > 0 else {
-            return nil
+    private var currentCode: String { manualCode.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var historyRequest: FoodPortionHistoryRequest? {
+        guard let selectedProductID, !selectedPersonID.isEmpty else { return nil }
+        return .init(
+            subject: .product(.init(productId: ProductCode(rawValue: selectedProductID))),
+            personIDs: Set(model.people.map(\.id)).union([selectedPersonID]).sorted(),
+            slot: selectedSlot)
+    }
+
+    private var portionContext: FoodPortionContext { nutrition?.portionContext ?? .init() }
+
+    private func memberDraft(for id: String) -> FoodPortionContext.Draft {
+        if let draft = memberDrafts[id] { return draft }
+        let confirmed = history.flatMap { $0.request == historyRequest ? $0.amounts[id] : nil }
+        return .init(confirmed ?? portionContext.defaultAmount)
+    }
+
+    private var assignments: [DiaryLogDraft.Assignment]? {
+        guard let request = historyRequest, resolvedRequest == request, !isLookingUp,
+            submittedCode == currentCode
+        else { return nil }
+        let diners = [selectedPersonID] + (logForBoth ? [otherPerson?.id].compactMap { $0 } : [])
+        let portions = diners.compactMap { id -> DiaryLogDraft.Assignment? in
+            guard let amount = portionContext.stored(memberDraft(for: id)) else { return nil }
+            return (id, (amount.value, amount.unit), 1)
         }
-        let unit = amountUnit.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !unit.isEmpty else { return nil }
-        return (value, unit)
+        return portions.count == diners.count ? portions : nil
+    }
+
+    private func portionFields(for id: String, label: String) -> some View {
+        FoodPortionFields(
+            amountLabel: label, unitLabel: "Unit",
+            draft: { memberDraft(for: id) }, setDraft: { memberDrafts[id] = $0 },
+            portionContext: portionContext)
+    }
+
+    private func loadPortions() async {
+        guard let request = historyRequest else { return }
+        async let catalog = model.catalogNutrition(for: request.subject)
+        async let amounts = request.fetch(using: model.client)
+        let (loadedCatalog, loadedAmounts) = await (catalog, amounts)
+        guard !Task.isCancelled, request == historyRequest else { return }
+        if let loadedCatalog { nutrition = loadedCatalog }
+        if let loadedAmounts { history = (request, loadedAmounts) }
+        resolvedRequest = request
+    }
+
+    private func selectProduct(id: String?, name: String? = nil) {
+        if selectedProductID != id {
+            nutrition = nil
+            memberDrafts = [:]
+            history = nil
+            resolvedRequest = nil
+        }
+        selectedProductID = id
+        selectedProductName = name
     }
 
     var body: some View {
@@ -101,11 +154,13 @@ struct BarcodeFoodLogSheet: View {
                     Section {
                         LoadingIndicator(label: "Checking Cubby products & barcode catalog")
                     }
-                } else if let result = lookupResult {
+                } else if let result = lookupResult, submittedCode == currentCode {
                     matchSection(result)
                 }
 
-                if let productName = selectedProductName, selectedProductID != nil {
+                if let productName = selectedProductName, selectedProductID != nil,
+                    submittedCode == currentCode
+                {
                     Section("Portion & diner") {
                         LabeledContent("Product", value: productName)
                         Picker("Meal", selection: $selectedSlot) {
@@ -123,21 +178,18 @@ struct BarcodeFoodLogSheet: View {
                         if let other = otherPerson {
                             Toggle("Also log for \(other.name)", isOn: $logForBoth)
                         }
-                        HStack(spacing: CubbyTokens.Space.sm) {
-                            TextField("Amount", text: $amountValueText)
-                                #if os(iOS)
-                                    .keyboardType(.decimalPad)
-                                #endif
-                            Picker("Unit", selection: $amountUnit) {
-                                ForEach(["serving", "g", "oz", "each", "ml", "cup"], id: \.self) { unit in
-                                    Text(unit).tag(unit)
-                                }
+                        if resolvedRequest == historyRequest {
+                            portionFields(for: selectedPersonID, label: "Amount")
+                            if logForBoth, let other = otherPerson {
+                                portionFields(for: other.id, label: "\(other.name)'s amount")
                             }
-                            .labelsHidden()
+                        } else {
+                            LoadingIndicator(label: "Loading portions")
                         }
                     }
                 }
             }
+            .task(id: historyRequest) { await loadPortions() }
             .navigationTitle("Barcode to log")
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
@@ -150,7 +202,7 @@ struct BarcodeFoodLogSheet: View {
                     Button("Log") {
                         Task { await saveSelectedProduct() }
                     }
-                    .disabled(selectedProductID == nil || parsedAmount == nil || isSaving)
+                    .disabled(assignments == nil || isSaving)
                 }
             }
         }
@@ -161,8 +213,7 @@ struct BarcodeFoodLogSheet: View {
             Section("In your Cubby products") {
                 ForEach(result.existingProducts) { row in
                     Button {
-                        selectedProductID = row.id
-                        selectedProductName = row.title
+                        selectProduct(id: row.id, name: row.title)
                     } label: {
                         HStack(spacing: CubbyTokens.Space.sm) {
                             Image(.product).foregroundStyle(CubbyTokens.interaction)
@@ -212,19 +263,19 @@ struct BarcodeFoodLogSheet: View {
 
     private func lookup(_ raw: String) async {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty, !isLookingUp, !isSaving else { return }
+        selectProduct(id: nil)
+        lookupResult = nil
+        submittedCode = trimmed
         errorMessage = nil
         isLookingUp = true
         defer { isLookingUp = false }
         do {
             let result = try await model.lookupBarcode(trimmed)
+            guard submittedCode == currentCode else { return }
             lookupResult = result
-            if let first = result.existingProducts.first {
-                selectedProductID = first.id
-                selectedProductName = first.title
-            } else {
-                selectedProductID = nil
-                selectedProductName = nil
+            if result.existingProducts.count == 1, let product = result.existingProducts.first {
+                selectProduct(id: product.id, name: product.title)
             }
         } catch {
             errorMessage = error.userMessage
@@ -237,26 +288,20 @@ struct BarcodeFoodLogSheet: View {
         defer { isSaving = false }
         do {
             let created = try await model.findOrCreateProduct(forBarcode: code)
-            selectedProductID = created.product.id.rawValue
-            selectedProductName = created.product.name
+            guard submittedCode == currentCode else { return }
+            selectProduct(id: created.product.id.rawValue, name: created.product.name)
         } catch {
             errorMessage = error.userMessage
         }
     }
 
     private func saveSelectedProduct() async {
-        guard let productID = selectedProductID, let amount = parsedAmount, !selectedPersonID.isEmpty else {
+        guard let productID = selectedProductID, let assignments, !isSaving else {
             return
         }
         errorMessage = nil
         isSaving = true
         defer { isSaving = false }
-        var assignments: [(String, (value: Double, unit: String)?, Double)] = [
-            (selectedPersonID, amount, 1.0)
-        ]
-        if logForBoth, let other = otherPerson {
-            assignments.append((other.id, amount, 1.0))
-        }
         do {
             try await model.saveFoodEntries(
                 slot: selectedSlot, existingMealID: selectedSlot == initialSlot ? initialMealID : nil,

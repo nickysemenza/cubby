@@ -68,6 +68,7 @@ import {
 import {
   computeDiaryPersonBudget,
   sortMealsChronologically,
+  repeatFoodEvidence,
   type DiaryPersonBudget,
 } from "./diary-model";
 import { DiaryTransferDialog } from "./diary-transfer-dialog";
@@ -350,6 +351,7 @@ function Diary({
   }, [activeView, householdMembers, nutritionQuery.data?.people]);
 
   const copyToEater = (food: DirectFood, partnerId: LedgerPartyShortcode) => {
+    const evidence = repeatFoodEvidence(food.evidence, true);
     if (food.sourceKind === "product" && food.amount) {
       copyFoodToPartner.mutate({
         mealId: food.meal.id,
@@ -358,6 +360,7 @@ function Diary({
         productId: food.productId,
         amount: food.amount,
         isEstimate: food.isEstimate,
+        evidence,
       });
     } else if (food.sourceKind === "ingredient" && food.amount) {
       copyFoodToPartner.mutate({
@@ -367,17 +370,20 @@ function Diary({
         ingredientId: food.ingredientId,
         amount: food.amount,
         isEstimate: food.isEstimate,
+        evidence,
       });
     } else if (food.sourceKind === "manual") {
       copyFoodToPartner.mutate({
         mealId: food.meal.id,
         ledgerPartyId: partnerId,
         sourceKind: "manual",
-        ...(food.usda ? { fdcId: food.usda.food.fdcId } : {}),
+        fdcId: food.usda?.food.fdcId,
+        portionDescription: food.usda?.portionDescription,
         name: food.name,
         amount: food.amount,
         nutrients: food.nutrients,
         isEstimate: food.isEstimate,
+        evidence,
       });
     }
   };

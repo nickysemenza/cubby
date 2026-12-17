@@ -20,6 +20,7 @@ struct FoodCoverage {
     let pending: [Item]
     /// Stated as zero because a label left the nutrient out.
     let inferredZero: [Item]
+    let supplemented: [Item]
 
     var isComplete: Bool { proxied.isEmpty && partial.isEmpty && missing.isEmpty && pending.isEmpty }
 
@@ -29,6 +30,7 @@ struct FoodCoverage {
         partial = items.filter { $0.amount.bounds != nil && $0.amount.hasUnknownContribution }
         pending = items.filter { $0.amount.bounds == nil && $0.amount.hasPending }
         missing = items.filter { $0.amount.bounds == nil && !$0.amount.hasPending }
+        supplemented = items.filter { $0.amount.bounds?.supplementFdcIds.isEmpty == false }
         inferredZero = items.filter { ($0.amount.bounds?.inferredZeroCount ?? 0) > 0 }
     }
 }

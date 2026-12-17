@@ -70,7 +70,7 @@ struct DiaryMoveCopySheet: View {
         _included = State(initialValue: Set(seeded.map(\.id)))  // state-init-ok
         _amountTexts = State(  // state-init-ok
             initialValue: Dictionary(
-                seeded.map { ($0.id, $0.amount.map { ValueFormat.number($0.value) } ?? "") },
+                seeded.map { ($0.id, $0.amount.map { $0.editingText } ?? "") },
                 uniquingKeysWith: { first, _ in first }))
         _diner = State(initialValue: startDiner)  // state-init-ok
         originals = Dictionary(
@@ -102,7 +102,7 @@ struct DiaryMoveCopySheet: View {
             guard included.contains(draft.id) else { return nil }
             var next = draft
             if let text = amountTexts[draft.id]?.trimmingCharacters(in: .whitespaces),
-                let value = Double(text), value > 0
+                let value = Double(text), value.isFinite, value > 0
             {
                 next.amount = DiaryAmount(value: value, unit: draft.amount?.unit ?? "serving")
             } else if draft.amount != nil {
@@ -317,7 +317,7 @@ struct DiaryMoveCopySheet: View {
             Text(drafts.count == 1 ? "Food" : "Foods")
         } footer: {
             if case .repeatFoods = mode {
-                Text("Uncheck a food to leave it out; amounts start at what you usually log.")
+                Text("Uncheck a food to leave it out. Review each amount before logging.")
             }
         }
     }

@@ -54,6 +54,7 @@ function point(value: CompactNutrientEstimate, unit: string) {
       notes.push(
         `${value.alternativesCovered} of ${value.alternativesTotal} alternatives`,
       );
+    if (value.supplementFdcIds?.length) notes.push("Includes USDA estimate");
     if (value.inferredZero) notes.push("Includes inferred zero");
   }
   return {

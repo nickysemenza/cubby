@@ -20,13 +20,15 @@ function bounds(value: DiaryWeekDay["nutrition"]["kcal"] | undefined) {
 
 function coverageNote(value: DiaryWeekDay["nutrition"]["kcal"] | undefined) {
   if (!value || typeof value !== "object") return "";
-  if (value.alternativesTotal != null)
-    return `${value.alternativesCovered === 1 ? "Proxy" : "Coverage"} ${value.alternativesCovered}/${value.alternativesTotal}`;
-  return value.partial
-    ? "Known subtotal"
-    : value.inferredZero
-      ? "Includes inferred zero"
-      : "";
+  return [
+    value.alternativesTotal != null &&
+      `${value.alternativesCovered === 1 ? "Proxy" : "Coverage"} ${value.alternativesCovered}/${value.alternativesTotal}`,
+    value.partial && "Known subtotal",
+    value.inferredZero && "Includes inferred zero",
+    value.supplementFdcIds?.length && "Includes USDA estimate",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 function describeCalories(
@@ -90,6 +92,7 @@ function dayCompleteness(day: DiaryWeekDay): DayCompleteness {
     (eaten ? day.hasEstimates : day.projectedHasEstimates) ||
     (typeof kcal === "object" &&
       ((kcal.alternativesTotal ?? 0) > (kcal.alternativesCovered ?? 0) ||
+        (kcal.supplementFdcIds?.length ?? 0) > 0 ||
         (kcal.inferredZero ?? 0) > 0))
   )
     return { label: "Estimated", short: "Est.", rank: 3 };
@@ -193,14 +196,15 @@ export function DiaryWeekStrip({
                     hasTarget && actual && !actual.partial
                       ? Math.max(0, Math.min(target, actual.upper) - eaten)
                       : 0;
-                  const planned = hasTarget
-                    ? Math.max(
-                        0,
-                        Math.min(target, projected?.upper ?? 0) -
-                          eaten -
-                          spread,
-                      )
-                    : (day?.planned ?? 0);
+                  const planned = !day?.planned
+                    ? 0
+                    : hasTarget
+                      ? Math.max(
+                          0,
+                          Math.min(target, projected?.upper ?? 0) -
+                            Math.min(target, actual?.upper ?? 0),
+                        )
+                      : (day?.planned ?? 0);
                   return (
                     <span
                       key={id}

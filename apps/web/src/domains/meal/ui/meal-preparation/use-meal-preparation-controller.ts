@@ -202,6 +202,8 @@ export function useMealPreparationController({
     mealOperations.updateRecipe.mutationOptions({
       onSuccess: () => {
         setDecisionReview(null);
+        void preparationQuery.refetch();
+        void sourcePreparationQuery.refetch();
         invalidate();
       },
     }),
@@ -235,16 +237,21 @@ export function useMealPreparationController({
       setOpenMealRecipeId(selectedSourceChoice.mealRecipeId);
     },
     closePreparation: () => {
+      setDecisionReview(null);
       setOpenMealRecipeId(null);
       setSourceSelectionId(null);
     },
     save: async (request: PreparationSaveRequest) => {
       await savePreparationMutation.mutateAsync(request);
     },
-    saveDecisions: async (request: PreparationDecisionReview) => {
+    saveDecisions: async (
+      request: PreparationDecisionReview,
+      scale: number,
+    ) => {
       await updateDecisionsMutation.mutateAsync({
         id: request.mealRecipeId,
         decisions: request.decisions,
+        expectedBatch: { scale, decisions: request.previous ?? {} },
       });
     },
     refetchPreparations: () => preparationQuery.refetch(),
@@ -272,7 +279,10 @@ export function useMealPreparationController({
     chooseSource: () => void;
     closePreparation: () => void;
     save: (request: PreparationSaveRequest) => Promise<void>;
-    saveDecisions: (request: PreparationDecisionReview) => Promise<void>;
+    saveDecisions: (
+      request: PreparationDecisionReview,
+      scale: number,
+    ) => Promise<void>;
     refetchPreparations: typeof preparationQuery.refetch;
   };
 }

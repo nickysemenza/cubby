@@ -98,7 +98,9 @@ enum MeasuredText {
     ) -> String {
         guard let total = amount.total else { return amount.hasPending ? pending : unknown }
         let text = figure(total, style: style, target: target)
-        let prefix = estimated && !text.hasPrefix("≈") && !text.hasPrefix("<") ? "~" : ""
+        let prefix =
+            (estimated || !total.supplementFdcIds.isEmpty) && !text.hasPrefix("≈") && !text.hasPrefix("<")
+            ? "~" : ""
         let qualifier =
             amount.hasProxy
             ? "\(amount.covered == 1 ? "Proxy" : "Coverage") \(amount.covered)/\(amount.alternatives) · " : ""
@@ -130,6 +132,9 @@ enum MeasuredText {
         if amount.hasUnknownContribution {
             text +=
                 amount.hasPending ? " so far, some values still calculating" : " known, some values missing"
+        }
+        if !total.supplementFdcIds.isEmpty {
+            text += ", includes a USDA estimate"
         }
         if total.inferredZeroCount > 0 {
             text += ", \(total.inferredZeroCount) inferred zero from labels"

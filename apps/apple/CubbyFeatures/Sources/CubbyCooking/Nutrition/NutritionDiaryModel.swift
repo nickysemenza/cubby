@@ -451,7 +451,7 @@ final class NutritionDiaryModel {
         defer { isMutating = false }
 
         let entries = try draft.entries(for: assignments, editingID: editingID)
-        try await saveBatch(entries, slot: slot, mealID: existingMealID)
+        try await saveBatch(entries, slot: slot, mealID: existingMealID, logged: editingID == nil)
     }
 
     /// Saves a product, ingredient, or manual food entry for one or multiple people in one flow.
@@ -516,18 +516,26 @@ final class NutritionDiaryModel {
             }
             entries.append(.object(body))
         }
-        try await saveBatch(entries, slot: slot, mealID: existingMealID)
+        try await saveBatch(entries, slot: slot, mealID: existingMealID, logged: editingID == nil)
     }
 
     func submitFoods(
         _ entries: [JSONValue], slot: DiaryMealSlot, date: String, mealID: String? = nil,
-        planned: Bool = false
+        planned: Bool = false, logged: Bool = false
     ) async throws {
+        let intakeIntent: JSONValue? =
+            if planned || (logged && HouseholdDay.isFuture(date)) {
+                .string("planned")
+            } else if logged {
+                .string("logged")
+            } else {
+                nil
+            }
         if mealID == nil, let type = slot.wireMealType {
             var body: [String: JSONValue] = [
                 "entries": .array(entries), "date": .string(date), "mealType": .string(type),
             ]
-            if planned { body["intakeIntent"] = .string("planned") }
+            body["intakeIntent"] = intakeIntent
             _ = try await client.executeCommand(operation: "diary.log", body: .object(body))
             return
         }
@@ -540,15 +548,17 @@ final class NutritionDiaryModel {
         let foods = entries.map { entry -> JSONValue in
             var fields = entry.objectValue ?? [:]
             fields["mealId"] = .string(destination)
-            if planned { fields["intakeIntent"] = .string("planned") }
+            if let intakeIntent { fields["intakeIntent"] = intakeIntent }
             return .object(fields)
         }
         _ = try await client.executeCommand(
             operation: "meal.saveFoods", body: .object(["entries": .array(foods)]))
     }
 
-    func saveBatch(_ entries: [JSONValue], slot: DiaryMealSlot, mealID: String?) async throws {
-        try await submitFoods(entries, slot: slot, date: day, mealID: mealID)
+    func saveBatch(_ entries: [JSONValue], slot: DiaryMealSlot, mealID: String?, logged: Bool = false)
+        async throws
+    {
+        try await submitFoods(entries, slot: slot, date: day, mealID: mealID, logged: logged)
 
         onMealMutation()
         await load(forceHistory: true)

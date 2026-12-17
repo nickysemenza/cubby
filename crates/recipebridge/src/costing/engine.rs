@@ -293,6 +293,7 @@ struct Trio {
     /// Highest kcal/g any one product implies. Dividing the combined bounds
     /// instead would pair one product's calories with another's weight.
     energy_density: Option<f64>,
+    supplements: HashMap<String, Vec<u32>>,
     inferred_nutrient_codes: HashSet<String>,
     opted_out_nutrient_codes: HashSet<String>,
     /// True when a sub-recipe row's reported weight fell back to summing raw
@@ -310,6 +311,7 @@ impl Trio {
             unresolved_alternatives: HashMap::new(),
             calorie_steps: None,
             energy_density: None,
+            supplements: HashMap::new(),
             inferred_nutrient_codes: HashSet::new(),
             opted_out_nutrient_codes: HashSet::new(),
             used_raw_weight_fallback: false,
@@ -620,6 +622,7 @@ struct SubTotals {
     unresolved_alternatives: HashMap<String, AlternativeEvidence>,
     missing: WRowMissing,
     missing_nutrient_codes: HashSet<String>,
+    supplements: HashMap<String, Vec<u32>>,
     inferred_nutrient_codes: HashSet<String>,
     opted_out_nutrient_codes: HashSet<String>,
 }
@@ -628,6 +631,7 @@ struct SubRecipePairs {
     /// Batch totals behind `pairs`, for the evidence an edge cannot carry.
     nutrients: Vec<NutrientVal>,
     unresolved_alternatives: HashMap<String, AlternativeEvidence>,
+    supplements: HashMap<String, Vec<u32>>,
     inferred_nutrient_codes: HashSet<String>,
     opted_out_nutrient_codes: HashSet<String>,
     pairs: Vec<(Measure, Measure)>,
@@ -1099,6 +1103,7 @@ impl<'a> Engine<'a> {
                             1,
                         )
                         .with_alternatives(entry.alternatives.clone())
+                        .with_supplements(trio.supplements.get(&target.code))
                         .with_inferred_zero(u32::from(
                             trio.inferred_nutrient_codes.contains(&target.code),
                         )),
@@ -1161,6 +1166,7 @@ impl<'a> Engine<'a> {
             unresolved_alternatives: sub.unresolved_alternatives.clone(),
             calorie_steps,
             energy_density: None,
+            supplements: sub.supplements.clone(),
             inferred_nutrient_codes: sub.inferred_nutrient_codes.clone(),
             opted_out_nutrient_codes: sub.opted_out_nutrient_codes.clone(),
             used_raw_weight_fallback: false,
@@ -1391,6 +1397,23 @@ impl<'a> Engine<'a> {
                 )
             })
             .collect();
+        let supplements = self
+            .targets
+            .iter()
+            .enumerate()
+            .filter_map(|(index, target)| {
+                let mut ids: Vec<_> = measured
+                    .iter()
+                    .filter_map(|m| {
+                        m.nutrients.get(index)?.as_ref()?;
+                        m.product.supplements.get(&target.unit).copied()
+                    })
+                    .collect();
+                ids.sort_unstable();
+                ids.dedup();
+                (!ids.is_empty()).then(|| (target.code.clone(), ids))
+            })
+            .collect();
         let inferred_nutrient_codes = self
             .targets
             .iter()
@@ -1428,6 +1451,7 @@ impl<'a> Engine<'a> {
             unresolved_alternatives,
             calorie_steps,
             energy_density,
+            supplements,
             inferred_nutrient_codes,
             opted_out_nutrient_codes: opted_out.clone(),
             used_raw_weight_fallback: false,
@@ -1520,6 +1544,7 @@ impl<'a> Engine<'a> {
                         .calorie_steps
                         .map(|steps| prefix.into_iter().chain(steps).collect()),
                     energy_density: source.energy_density.map(|density| density * inv),
+                    supplements: source.supplements,
                     inferred_nutrient_codes: source.inferred_nutrient_codes,
                     opted_out_nutrient_codes,
                     used_raw_weight_fallback: false,
@@ -1713,6 +1738,13 @@ impl<'a> Engine<'a> {
                     out.estimates.cost,
                     WMeasureEstimate::Complete { .. } | WMeasureEstimate::Partial { .. }
                 );
+                let supplements = out
+                    .estimates
+                    .nutrition
+                    .iter()
+                    .filter(|entry| !entry.estimate.supplements().is_empty())
+                    .map(|entry| (entry.code.clone(), entry.estimate.supplements().to_vec()))
+                    .collect();
                 let inferred_nutrient_codes = out
                     .estimates
                     .nutrition
@@ -1776,6 +1808,7 @@ impl<'a> Engine<'a> {
                     .map(|(code, coverage)| ((*code).to_string(), coverage.alternatives()))
                     .collect();
                 let t = SubTotals {
+                    supplements,
                     inferred_nutrient_codes,
                     opted_out_nutrient_codes,
                     price: out.price,
@@ -1854,6 +1887,7 @@ impl<'a> Engine<'a> {
         Some(SubRecipePairs {
             nutrients: totals.nutrients,
             unresolved_alternatives: totals.unresolved_alternatives,
+            supplements: totals.supplements,
             inferred_nutrient_codes: totals.inferred_nutrient_codes,
             opted_out_nutrient_codes: totals.opted_out_nutrient_codes,
             pairs,
@@ -1966,6 +2000,9 @@ impl<'a> Engine<'a> {
                 .map(|trio| trio.unresolved_alternatives.clone())
                 .unwrap_or_default(),
             energy_density: nutrition_source.and_then(|trio| trio.energy_density),
+            supplements: nutrition_source
+                .map(|trio| trio.supplements.clone())
+                .unwrap_or_default(),
             inferred_nutrient_codes: nutrition_source
                 .map(|trio| trio.inferred_nutrient_codes.clone())
                 .unwrap_or_default(),
@@ -2759,6 +2796,44 @@ mod tests {
             "110 g @ 40 kcal/100 g = 44 kcal, got {kcal}"
         );
     }
+    #[test]
+    fn printed_zero_and_supplement_keep_distinct_sources() {
+        let products: Vec<WProductInput> = serde_json::from_value(serde_json::json!([{
+            "id":"synthetic-product", "price":null, "food":{
+                "fdc_id":1234, "data_type":"foundation_food", "portions":[],
+                "nutrients_per_100":[{"unit":"g fat","amount":5.0},{"unit":"g protein","amount":10.0}]
+            },
+            "unit_mappings":[{"a":{"value":100.0,"unit":"g"},"b":{"value":0.0,"unit":"g fat"},"source":"label nutrition"}]
+        }])).unwrap();
+        let (totals, _) = resolve_mapped_food(
+            &crate::WAmount {
+                value: 50.0,
+                upper_value: None,
+                unit: "g".into(),
+            },
+            &products,
+            &[
+                WNutrientTarget {
+                    code: "204".into(),
+                    unit: "g fat".into(),
+                },
+                WNutrientTarget {
+                    code: "203".into(),
+                    unit: "g protein".into(),
+                },
+            ],
+            &[],
+            None,
+        );
+        let fat = &totals.nutrition[0].estimate;
+        assert_eq!(serde_json::to_value(fat).unwrap()["lower"], 0.0);
+        assert!(fat.supplements().is_empty());
+        let protein = &totals.nutrition[1].estimate;
+        assert_eq!(serde_json::to_value(protein).unwrap()["lower"], 5.0);
+        let total = crate::estimates::aggregate_estimates_impl(&[protein.clone(), protein.clone()]);
+        assert_eq!(total.supplements(), &[1234]);
+    }
+
     #[test]
     fn mapped_label_inferred_zero_retains_provenance() {
         let products: Vec<WProductInput> = serde_json::from_value(serde_json::json!([{

@@ -10,6 +10,16 @@ struct MeasuredAmountTests {
         MeasuredAmount(MeasuredBounds(lower: lower, upper: upper), isPartial: isPartial)
     }
 
+    @Test func usdaSupplementSurvivesScalingAndAggregation() {
+        let amount = MeasuredAmount(MeasuredBounds(lower: 6, upper: nil, supplementFdcIds: [1234]))
+        let combined = amount.scaled(by: 0.5) + amount
+        #expect(GoalProgress(intake: combined, goal: .minimum(8)) == .unknown)
+        #expect(combined.bounds?.lower == 9)
+        #expect(combined.bounds?.supplementFdcIds == [1234])
+        #expect(MeasuredText.label(combined, style: .grams).hasPrefix("~"))
+        #expect(MeasuredText.spoken(combined, style: .grams).contains("USDA"))
+    }
+
     // MARK: Arithmetic
 
     @Test func addingKeepsBothEndsAndRecordsWhatIsMissing() {
