@@ -703,6 +703,51 @@ export async function readEvidenceDocument(
         matches.every((link) => link.href === match.href),
       );
 
+    // A filtered list can prove a hit or lead to the next page, but it
+    // cannot establish a terminal miss. Do not retain search terms.
+    const partialHistory = () => {
+      const restricted =
+        /^(?:orders? (?:placed )?(?:in (?:the )?)?)?(?:(?:past|last|previous|this) (?:\d+ )?(?:days?|weeks?|months?|years?)|(?:19|20)\d\d|(?:open|pending|shipped|delivered|cancelled|canceled|archived|returned)(?: orders?)?)$/iu;
+      for (const marker of container.querySelectorAll(
+        'select,input[type="search"],[aria-selected="true"],[role="status"],[role="combobox"],p,button',
+      )) {
+        if (!(marker instanceof HTMLElement) || !activeMarker(marker)) continue;
+        if (marker instanceof HTMLInputElement) {
+          if (marker.value.trim()) return true;
+          continue;
+        }
+        if (marker instanceof HTMLSelectElement) {
+          if (
+            [...marker.selectedOptions].some((option) =>
+              restricted.test(option.label.trim()),
+            )
+          )
+            return true;
+          continue;
+        }
+        const label = marker.innerText.trim();
+        if (
+          restricted.test(label) &&
+          (marker.matches(
+            '[aria-selected="true"],[role="combobox"],button[aria-haspopup]',
+          ) ||
+            /\b(?:orders?|past|last|previous|this)\b/iu.test(label))
+        )
+          return true;
+        const range =
+          /^(?:showing )?(?:orders? )?(\d+)\s*[-–—]\s*(\d+) of (\d+)(?: orders?)?$/iu.exec(
+            label,
+          );
+        if (
+          range &&
+          (Number(range[2]) !== Number(range[3]) ||
+            (target.page === 1 && Number(range[1]) > 1))
+        )
+          return true;
+      }
+      return false;
+    };
+
     const readOrderMiss = (): DomRead => {
       // A live cursor or an unfinished render cannot establish the end of
       // history. Only pass a link to the runner, which checks the exact route.
@@ -762,7 +807,7 @@ export async function readEvidenceDocument(
           return { kind: "refused", reason: "unavailable" };
         nextPageUrl = link.href;
       }
-      if (laterPage && !nextPageUrl)
+      if (!nextPageUrl && (laterPage || partialHistory()))
         return { kind: "refused", reason: "unavailable" };
       if (unresolvedTarget || (amazon && !(target.history && nextPageUrl)))
         return { kind: "refused", reason: "unavailable" };

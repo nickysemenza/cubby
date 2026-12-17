@@ -464,6 +464,39 @@ test("reads an order path only with an independently printed matching number", a
       `<main>${region}<div aria-busy="true">Updating</div></main>`,
     ),
   ).toMatchObject({ kind: "refused", reason: "unavailable" });
+  for (const filter of [
+    '<select aria-label="Order period"><option selected>Past 90 days</option></select>',
+    '<div role="tab" aria-selected="true">Open orders</div>',
+    '<p role="status">Showing 1–10 of 35 orders</p>',
+    "<p>Orders placed in the last 3 months</p>",
+    '<input type="search" aria-label="Search orders" value="mug">',
+  ]) {
+    expect(
+      await readRegion(`<main>${filter}${partial}</main>`),
+      filter,
+    ).toMatchObject({ kind: "refused", reason: "unavailable" });
+    expect(
+      await readRegion(`<main>${filter}${region}</main>`),
+      filter,
+    ).toMatchObject({ kind: "order", orderFound: true });
+    expect(
+      await readRegion(`<main>${filter}${partial}${siblingPager}</main>`),
+      filter,
+    ).toMatchObject({ kind: "order", nextPageUrl: url + "?page=2" });
+  }
+  for (const complete of [
+    "<article><p>Delivered</p><p>2025</p><button>Open</button></article>",
+    '<select aria-label="Order period"><option>Past 90 days</option><option selected>All time</option></select>',
+    '<div role="tab" aria-selected="false">Open orders</div>',
+    '<p role="status">Showing 1–10 of 10 orders</p>',
+    "<p inert>Orders placed in the last 3 months</p>",
+    '<input type="search" aria-label="Search orders">',
+  ]) {
+    expect(
+      await readRegion(`<main>${complete}${partial}</main>`),
+      complete,
+    ).toMatchObject({ kind: "order", orderFound: false, nextPageUrl: null });
+  }
   for (const wrapper of ["section", "div", "main"]) {
     expect(
       await readRegion(
