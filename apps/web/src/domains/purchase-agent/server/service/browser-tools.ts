@@ -24,6 +24,9 @@ import {
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import {
+  type Conversation,
+  GenerationTask,
+  hook,
   defineDoc,
   defineExtension,
   defineSignal,
@@ -112,6 +115,7 @@ export type BrowserInvestigationDocState = {
   productShortcode?: string;
   targetLabel?: string;
   inspectedProducts?: Record<string, string>;
+  initialRead?: { generation: string; json: string };
   stage:
     | "inspecting_cubby"
     | "waiting_for_chrome"
@@ -874,7 +878,94 @@ export function publicProductResearchExtension(input: {
   });
 }
 
+type SavedEvidence = z.output<typeof purchaseRepairContextMcpResult>;
+
+function recordInspection(
+  doc: BrowserInvestigationDocState,
+  data: SavedEvidence,
+) {
+  const label =
+    data.targetKind === "vendor_account" && data.vendorAccount
+      ? `${data.vendorAccount.shortcode} (${data.vendorAccount.vendorName})`
+      : data.targetKind === "product" && data.product
+        ? `${data.product.shortcode} (${data.product.name})`
+        : data.purchase
+          ? `${data.purchase.shortcode} (${data.purchase.vendorName ?? "Unknown vendor"})`
+          : "Target";
+  doc.mode = data.mode;
+  doc.purchaseShortcode = data.purchase?.shortcode ?? "";
+  doc.vendorAccountShortcode = data.vendorAccount?.shortcode ?? "";
+  doc.productShortcode = data.product?.shortcode ?? "";
+  const products = [
+    ...(data.product ? [data.product] : []),
+    ...(data.purchase?.products ?? []),
+    ...(data.vendorAccount?.purchases.flatMap((order) => order.products) ?? []),
+  ];
+  // Retain only labels already returned to this conversation. The
+  // proposal writer independently checks the current Product name.
+  const labels = doc.inspectedProducts ?? {};
+  for (const item of products) labels[item.shortcode] = item.name;
+  doc.inspectedProducts = labels;
+  doc.targetLabel = label;
+  doc.stage = "analyzing";
+  doc.stageLabel = `Loaded ${label}`;
+  if (data.initialUrl) doc.activeUrl = data.initialUrl;
+
+  return label;
+}
+
+// A private Run always starts with the same MCP read. Project it into the
+// provider request only. Never echo evidence into a member message, a system
+// prompt, another generation or a public research Run.
+export function initialInspectionHook(input: {
+  root: (context: Context) => Promise<Conversation>;
+  generation: (taskId: string) => string | undefined;
+  read: (generation: string, context: Context) => Promise<SavedEvidence>;
+}) {
+  return hook(GenerationTask, {
+    beforeRequest: async ({ messages }, api, context) => {
+      const index = messages.findIndex((message) => message.role !== "system");
+      const first = messages[index];
+      if (first?.role !== "user" || typeof first.content !== "string") return;
+      const generation = input.generation(String(api.taskId));
+      if (!generation) return;
+      const root = await input.root(context);
+      if (root.id !== api.conversationId) return;
+      const doc = await api.snapshot(BrowserInvestigationDoc, root.id, context);
+      let saved = doc?.initialRead;
+      if (!saved) {
+        if (doc?.mode || messages.length !== index + 1) return;
+        const data = await input.read(generation, context);
+        const json = JSON.stringify(data);
+        saved = await root.commit(async (tx) => {
+          const current = await tx.doc(BrowserInvestigationDoc, root.id);
+          if (!current.mode) {
+            recordInspection(current, data);
+            current.initialRead = { generation, json };
+          }
+          return current.initialRead ? { ...current.initialRead } : undefined;
+        }, context);
+      }
+      if (saved?.generation !== generation) return;
+      return {
+        messages: [
+          ...messages.slice(0, index),
+          {
+            ...first,
+            content: JSON.stringify({
+              request: first.content,
+              savedEvidence: JSON.parse(saved.json),
+            }),
+          },
+          ...messages.slice(index + 1),
+        ],
+      };
+    },
+  });
+}
+
 export function browserRepairExtension(input: {
+  initialInspection?: ReturnType<typeof initialInspectionHook>;
   services: () => RunServices;
   loadContext: (
     api: ToolExecutionApi,
@@ -890,11 +981,12 @@ export function browserRepairExtension(input: {
 
   return defineExtension({
     name: "cubby.browser_repair",
+    hooks: input.initialInspection ? [input.initialInspection] : [],
     tools: [
       defineTool({
         name: "inspect_target_purchase",
         description:
-          "Load the target Purchase, Vendor Account or Product with saved evidence, gaps, allowed origins and catalog candidates. Call first with {}. " +
+          "Load the target Purchase, Vendor Account or Product with saved evidence, gaps, allowed origins and catalog candidates. Call first with {} unless the host already supplied savedEvidence. " +
           REPAIR_EVIDENCE_GUIDANCE,
         parameters: z.toJSONSchema(repairContextSelection),
         outputLimits: { maxBytes: REPAIR_CONTEXT_MAX_BYTES },
@@ -905,39 +997,12 @@ export function browserRepairExtension(input: {
             context,
             repairContextSelection.parse(args),
           );
-          const label =
-            data.targetKind === "vendor_account" && data.vendorAccount
-              ? `${data.vendorAccount.shortcode} (${data.vendorAccount.vendorName})`
-              : data.targetKind === "product" && data.product
-                ? `${data.product.shortcode} (${data.product.name})`
-                : data.purchase
-                  ? `${data.purchase.shortcode} (${data.purchase.vendorName ?? "Unknown vendor"})`
-                  : "Target";
-          await api.commit(async (tx) => {
+          const label = await api.commit(async (tx) => {
             const doc = await tx.doc(
               BrowserInvestigationDoc,
               api.conversationId,
             );
-            doc.mode = data.mode;
-            doc.purchaseShortcode = data.purchase?.shortcode ?? "";
-            doc.vendorAccountShortcode = data.vendorAccount?.shortcode ?? "";
-            doc.productShortcode = data.product?.shortcode ?? "";
-            const products = [
-              ...(data.product ? [data.product] : []),
-              ...(data.purchase?.products ?? []),
-              ...(data.vendorAccount?.purchases.flatMap(
-                (order) => order.products,
-              ) ?? []),
-            ];
-            // Retain only labels already returned to this conversation. The
-            // proposal writer independently checks the current Product name.
-            const labels = doc.inspectedProducts ?? {};
-            for (const item of products) labels[item.shortcode] = item.name;
-            doc.inspectedProducts = labels;
-            doc.targetLabel = label;
-            doc.stage = "analyzing";
-            doc.stageLabel = `Loaded ${label}`;
-            if (data.initialUrl) doc.activeUrl = data.initialUrl;
+            return recordInspection(doc, data);
           }, context);
           await api.details(
             {

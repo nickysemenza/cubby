@@ -70,6 +70,7 @@ import { piTelemetry } from "~/server/observability/pi";
 
 import {
   BrowserCommandSignal,
+  initialInspectionHook,
   BrowserInvestigationDoc,
   browserRepairExtension,
   MemberApprovalSignal,
@@ -1170,6 +1171,18 @@ export class PurchaseImportRunAgent
       this.registry.install(
         browserRepairExtension({
           ...options,
+          initialInspection: initialInspectionHook({
+            root: async (ctx) => (await this.harness.pi()).root(ctx),
+            generation: (taskId) =>
+              this.readState(`request-generation:${taskId}`),
+            read: (generation, ctx) =>
+              loadPurchaseRepairMcpContext(
+                invoke,
+                runId,
+                async () => generation,
+                ctx.abortSignal,
+              ),
+          }),
           loadContext: (api, context, selection) =>
             loadPurchaseRepairMcpContext(
               invoke,

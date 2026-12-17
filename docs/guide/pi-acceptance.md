@@ -85,6 +85,21 @@ J1, J2, J5 and J9 · The same subscription harness now validates the fixture aga
 
 The mixed case ran separately. These are individual local timings including CLI startup. No settlement changed. The PostgreSQL transport test separately checks that a member sees transaction kind, status and posting date only for their own accounts. Real browser latency, independent financial readback and a matched computer-use baseline remain open.
 
+### First inspection · 2026-12-17
+
+J2–J5 and J9 · On the same revision, run the subscription suite normally, then repeat with `CUBBY_BROWSER_PREFETCH=0`. Both use identical instructions and fixtures. The control leaves the initial read to the model. Grade each answer, count the context reads and compare the requests for each page.
+
+| Case                       | Host reads first | Model asks first |
+| -------------------------- | ---------------: | ---------------: |
+| Third variant changed      |         15.950 s |         17.144 s |
+| First variant changed      |         12.024 s |         16.025 s |
+| Pending with delivery      |          4.775 s |          9.734 s |
+| Posted with estimate       |          4.722 s |          9.798 s |
+| Posted with pending refund |          4.566 s |         10.442 s |
+| Total                      |         42.037 s |         63.143 s |
+
+Both arms passed all five cases. Each case used one saved read. The host path used seven model turns in total and the control used twelve. The two listing cases each requested five unique pages in one group. Saved-only cases requested none. This single pair of runs includes CLI startup, with the host path first and simulated source latency. It cannot establish production p95 or a win over another product.
+
 ## Evidence history
 
 The initial local checks below ran against the code in `b7ca7e3c4e`.

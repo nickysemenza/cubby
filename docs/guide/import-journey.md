@@ -221,7 +221,11 @@ from [Cubby Capture](../../apps/chrome/README.md), or start a Run and let Pi
 look for the photo. The store session stays in Chrome. Cubby hosts Pi and
 checks what the connected browser can read for that Run.
 
-Pi first checks saved evidence through `run_read.repair_context`. Each visible
+For a new private investigation the host loads the first page through
+`run_read.repair_context` before the model starts. Pi can ask for subsequent
+pages with `inspect_target_purchase`. The first page stays in the private Run
+and is supplied only to requests in the original dispatch generation.
+Public research does not receive it. Each visible
 payment includes the signed amount allocated to this purchase, its kind,
 status, transaction date and posting date. A pending refund does not reduce
 posted spend. Missing payments may belong to another account, so this view

@@ -11,7 +11,10 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { startSubscriptionReplay } from "tooling/e2e/subscription-replay";
 import { expect, it } from "vite-plus/test";
 
-import { browserRepairExtension } from "~/domains/purchase-agent/server/service/browser-tools";
+import {
+  browserRepairExtension,
+  initialInspectionHook,
+} from "~/domains/purchase-agent/server/service/browser-tools";
 import { createContextRecorder } from "~/domains/purchase-agent/server/service/context-breakdown";
 import {
   cubbyAgentModel,
@@ -28,6 +31,7 @@ const fixtures = [
   ["Pine cup", "PN-24", "PN-24", "155"],
   ["Cedar jug", "CD-16", "CD-16", "940"],
 ] as const;
+const preload = process.env.CUBBY_BROWSER_PREFETCH !== "0";
 const subscription = process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1";
 it.runIf(subscription).each([
   {
@@ -69,7 +73,9 @@ it.runIf(subscription).each([
       "CD-16": 940,
     });
     expect(requests.sort()).toEqual(listings.map((item) => item.url).sort());
-    expect(selections).toEqual(["inspect_target_purchase", "browser_read"]);
+    expect(selections).toEqual(
+      preload ? ["browser_read"] : ["inspect_target_purchase", "browser_read"],
+    );
   },
   180000,
 );
@@ -107,7 +113,7 @@ it.runIf(subscription).each([
     );
     expect(JSON.parse(body)).toEqual(scenario.expected);
     expect(requests).toEqual([]);
-    expect(selections).toEqual(["inspect_target_purchase"]);
+    expect(selections).toEqual(preload ? [] : ["inspect_target_purchase"]);
   },
   180000,
 );
@@ -259,7 +265,20 @@ async function runInvestigation(
     }))
       models.setProvider(provider);
     const registry = createRegistry();
+    let reads = 0;
+    const snapshotRead = async () => {
+      reads++;
+      return snapshot;
+    };
+    let pi: Harness;
     const browser = browserRepairExtension({
+      initialInspection: preload
+        ? initialInspectionHook({
+            root: (ctx) => pi.root(ctx),
+            generation: () => "fixture",
+            read: snapshotRead,
+          })
+        : undefined,
       services: () =>
         fromPartial({
           enqueueBrowserCommand: async ({
@@ -294,7 +313,7 @@ async function runInvestigation(
           },
         }),
       generationFor: async () => "fixture",
-      loadContext: async () => snapshot,
+      loadContext: snapshotRead,
     });
     registry.install({
       ...browser,
@@ -302,7 +321,7 @@ async function runInvestigation(
         ["inspect_target_purchase", "browser_read"].includes(t.name),
       ),
     });
-    const pi = await Harness.open(
+    pi = await Harness.open(
       new MemoryStorage(),
       {
         models,
@@ -335,6 +354,8 @@ async function runInvestigation(
         JSON.stringify({
           kind: "browser-investigation",
           fixture: label,
+          reads,
+          preload,
           completed: replay.completed(),
           selections: replay.selections(),
           requestedPages: requests.length,
@@ -345,6 +366,7 @@ async function runInvestigation(
       );
       if (settled.status !== "done" || settled.type !== "input")
         throw new Error("Investigation did not finish");
+      if (reads !== 1) throw new Error("Expected exactly one context read");
       const answer = await root.commit(
         (tx) => tx.entry(AssistantEntry, settled.answer),
         context,
