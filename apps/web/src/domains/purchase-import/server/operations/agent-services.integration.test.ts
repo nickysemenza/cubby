@@ -795,12 +795,15 @@ describe("non-agent host service authority", () => {
       .from(run)
       .where(eq(run.shortcode, refresh.runId));
     if (!repair?.dispatchEventId) throw new Error("Expected active repair");
-    const enqueue = async (url = "https://shop.example.com/orders") =>
+    const enqueue = async (
+      url = "https://shop.example.com/orders",
+      kind: "read" | "reread" = "read",
+    ) =>
       enqueueBrowserCommand(ctx.db, repair.id, {
         commandId: crypto.randomUUID(),
         generation: repair.dispatchEventId!,
         piTaskId: crypto.randomUUID(),
-        kind: "read",
+        kind,
         url,
       });
     const inScope = purchases.find(
@@ -832,6 +835,9 @@ describe("non-agent host service authority", () => {
       .where(eq(purchase.id, inScope.id));
     expect(await claimNextBrowserCommand(ctx.db, grant)).toMatchObject({
       command: null,
+    });
+    expect(await enqueue(locator(inScope), "reread")).toMatchObject({
+      status: "refused",
     });
     const request = await enqueue();
     expect(request).toMatchObject({ status: "queued" });

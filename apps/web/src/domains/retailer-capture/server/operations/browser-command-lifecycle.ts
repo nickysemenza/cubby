@@ -123,12 +123,65 @@ export function isOriginAllowedForRun(
   );
 }
 
+type BrowserTarget = {
+  input: z.output<typeof purchaseRepairRunInput>;
+  member: CaptureMember;
+};
+
+// A detail URL seen on a history page can name an order outside the
+// requested dates. Revisit and redirect paths must honor that binding too.
+// A new link still needs its own origin and observation checks.
+async function orderBinding(
+  db: Database,
+  { input, member }: BrowserTarget,
+  url: string,
+) {
+  if (input.targetKind !== "vendor_account") return null;
+  const [binding] = await repositoryQueries(db)
+    .select({
+      allowed: sql<boolean | null>`bool_and(coalesce(${and(
+        eq(
+          browserOrderLocator.vendorId,
+          parseEntityId("vendor", input.vendorId),
+        ),
+        eq(
+          purchase.vendorAccountId,
+          parseEntityId("vendorAccount", input.vendorAccountId),
+        ),
+        eq(purchase.vendorId, parseEntityId("vendor", input.vendorId)),
+        purchaseWindow(input.reconciliation),
+        memberOwnsPurchase(member),
+        notDeleted(purchase),
+      )},false))`,
+    })
+    .from(browserOrderLocator)
+    .leftJoin(purchase, eq(purchase.id, browserOrderLocator.purchaseId))
+    .where(
+      and(
+        eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
+        isNotNull(browserOrderLocator.purchaseId),
+        eq(browserOrderLocator.detailUrl, url),
+      ),
+    );
+  return binding?.allowed ?? null;
+}
+
+async function commandStillAllowed(
+  db: Database,
+  target: BrowserTarget,
+  command: { kind: string; url: string },
+) {
+  if (target.input.targetKind !== "vendor_account") return true;
+  return command.kind === "read"
+    ? (await collectAuthorizedStartUrls(db, target, command.url)).has(
+        command.url,
+      )
+    : (await orderBinding(db, target, command.url)) !== false;
+}
+
 async function collectAuthorizedStartUrls(
   db: Database,
-  loaded: {
-    input: z.output<typeof purchaseRepairRunInput>;
-    member: CaptureMember;
-  },
+  loaded: BrowserTarget,
   target: string,
 ): Promise<Set<string>> {
   const urls = new Set<string>();
@@ -145,10 +198,8 @@ async function collectAuthorizedStartUrls(
   const q = repositoryQueries(db);
   if (loaded.input.targetKind === "vendor_account") {
     const vendorId = parseEntityId("vendor", loaded.input.vendorId);
-    const vendorAccountId = parseEntityId(
-      "vendorAccount",
-      loaded.input.vendorAccountId,
-    );
+    const bound = await orderBinding(db, loaded, target);
+    if (bound !== null) return new Set(bound ? [target] : []);
     const [vendorRow] = await q
       .select({ website: vendor.website })
       .from(vendor)
@@ -156,24 +207,6 @@ async function collectAuthorizedStartUrls(
       .limit(1);
     add(vendorRow?.website);
 
-    const locators = await q
-      .select({ detailUrl: browserOrderLocator.detailUrl })
-      .from(browserOrderLocator)
-      .innerJoin(purchase, eq(purchase.id, browserOrderLocator.purchaseId))
-      .where(
-        and(
-          eq(browserOrderLocator.ledgerPartyId, loaded.member.ledgerPartyId),
-          eq(browserOrderLocator.vendorId, vendorId),
-          eq(browserOrderLocator.detailUrl, target),
-          purchaseWindow(loaded.input.reconciliation),
-          eq(purchase.vendorAccountId, vendorAccountId),
-          eq(purchase.vendorId, vendorId),
-          memberOwnsPurchase(loaded.member),
-          notDeleted(purchase),
-        ),
-      )
-      .limit(1);
-    for (const loc of locators) add(loc.detailUrl);
     return urls;
   }
 
@@ -418,6 +451,14 @@ export async function enqueueBrowserCommand(
     };
   }
   const normalizedTarget = parsedUrl.toString();
+  if (
+    input.kind !== "read" &&
+    (await orderBinding(db, loaded, normalizedTarget)) === false
+  )
+    return {
+      status: "refused" as const,
+      reason: "This order is outside the current account selection.",
+    };
   if (input.kind === "read") {
     const startUrls = await collectAuthorizedStartUrls(
       db,
@@ -798,15 +839,11 @@ export async function claimNextBrowserCommand(
         );
       if (
         ok &&
-        (item.command.kind !== "read" ||
-          parsedRunInput.data.targetKind !== "vendor_account" ||
-          (
-            await collectAuthorizedStartUrls(
-              tx,
-              { input: parsedRunInput.data, member: grant.member },
-              parsedUrl.href,
-            )
-          ).has(parsedUrl.href))
+        (await commandStillAllowed(
+          tx,
+          { input: parsedRunInput.data, member: grant.member },
+          item.command,
+        ))
       )
         valid.push(item);
       else staleIds.push(item.command.id);
@@ -929,9 +966,7 @@ export async function reportBrowserCommandResult(
       !loaded ||
       loaded.run.status !== "running" ||
       loaded.run.dispatchEventId !== row.generation ||
-      (row.kind === "read" &&
-        loaded.input.targetKind === "vendor_account" &&
-        !(await collectAuthorizedStartUrls(tx, loaded, row.url)).has(row.url))
+      !(await commandStillAllowed(tx, loaded, row))
     ) {
       await q
         .update(browserAgentCommand)
@@ -951,6 +986,8 @@ export async function reportBrowserCommandResult(
       const finalParsed = parseVerifiedBrowserUrl(input.observation.finalUrl);
       if (
         !finalParsed ||
+        (finalParsed.href !== row.url &&
+          (await orderBinding(tx, loaded, finalParsed.href)) === false) ||
         !isOriginAllowedForRun(
           finalParsed.hostname,
           loaded.input.allowedOrigins,
