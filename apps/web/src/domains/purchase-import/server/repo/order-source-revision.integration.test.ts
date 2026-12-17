@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
+import { brokenCancellationIds } from "~/domains/purchase-money/server/repo/cancellation-integrity";
 import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import {
@@ -373,6 +374,50 @@ describe("order source retraction and revision", () => {
       ).toHaveLength(1);
     },
   );
+  it("accepts an empty cancellation with no lines to reverse", async () => {
+    const w = await world(null);
+    const row = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: w.vendor.id,
+      statedTotal: 0n,
+      lifecycleDisposition: "cancelled",
+      date: "2026-09-01",
+    });
+    expect(await brokenCancellationIds(ctx.db, [row.id])).toEqual(new Set());
+  });
+  it("books a posted charge separately when a vendor assignment lacks restoration merchant proof", async () => {
+    const w = await world(null);
+    await w.mail("confirm", confirmation);
+    await w.mail("cancel", cancellation);
+    const posting = await seedBankTransaction(ctx.db, {
+      accountId: w.card.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 4000n,
+      transactionDate: "2026-09-02",
+      postedDate: "2026-09-02",
+      merchant: "ABC",
+    });
+    await appendDecisionFixtures(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: "financialTransaction:" + posting.id,
+        field: "vendorId",
+        value: w.vendor.id,
+      },
+    ]);
+    await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "transaction", transactionId: posting.id },
+      { actor: ctx.actor },
+    );
+    const after = await w.state();
+    expect(after.purchases).toHaveLength(2);
+    expect(after.allocations).toHaveLength(1);
+    expect(
+      after.purchases.filter((p) => p.lifecycleDisposition === "cancelled"),
+    ).toHaveLength(1);
+  });
   it("waits for posting before restoring a cancelled purchase without creating a competing lump", async () => {
     const w = await world(null);
     await w.mail("confirm", confirmation);

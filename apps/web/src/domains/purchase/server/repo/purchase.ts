@@ -257,6 +257,10 @@ import {
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import { pendingShipmentEvidence } from "./pending-shipment";
+import {
+  manualCancellationReceipt,
+  undoManualCancellation,
+} from "./purchase-cancellation-undo";
 
 /** Actual spend is always `SUM(Expense.cost)`, never `statedTotal`. */
 const purchaseExpenses = () =>
@@ -1141,6 +1145,89 @@ const purchaseUpdateMoneyScopes = (
     ? [`purchase:${id}`]
     : undefined;
 
+async function applyPurchaseCancellation(
+  tx: DrizzleTransaction,
+  before: typeof purchase.$inferSelect,
+  data: PurchaseUpdateData,
+  nextStatedTotal: bigint | null,
+  actor: ActorContext,
+) {
+  const { id } = before;
+  if (
+    data.cancellationOffsets &&
+    (data.lifecycleDisposition !== "cancelled" ||
+      before.lifecycleDisposition !== "active")
+  )
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Pair reversals only when cancelling an active purchase.",
+    );
+  // A member may finish a documented cancellation after entering offsets.
+  // Neither an unrelated credit nor a zero total proves the order was reversed.
+  if (
+    data.lifecycleDisposition !== undefined &&
+    data.lifecycleDisposition !== before.lifecycleDisposition
+  ) {
+    if (
+      data.lifecycleDisposition !== "cancelled" ||
+      before.lifecycleDisposition !== "active" ||
+      (data.statedTotal === undefined
+        ? before.statedTotal
+        : nextStatedTotal) !== 0n
+    )
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Only an active order with a zero stated total can be marked cancelled here.",
+      );
+    const lines = await tx
+      .select()
+      .from(expense)
+      .where(and(eq(expense.purchaseId, id), notDeleted(expense)));
+    const [allocation] = await tx
+      .select({ id: financialTransactionAllocation.id })
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.purchaseId, id),
+          notDeleted(financialTransactionAllocation),
+        ),
+      )
+      .limit(1);
+    const byCode = new Map(lines.map((line) => [line.shortcode, line]));
+    const changes = (data.cancellationOffsets ?? []).map(
+      ({ originalId, reversalId }) => {
+        const line = byCode.get(originalId);
+        const reversal = byCode.get(reversalId);
+        if (
+          !line ||
+          !reversal ||
+          line === reversal ||
+          line.offsetsExpenseId ||
+          reversal.offsetsExpenseId
+        )
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            "Each cancellation pair needs distinct unpaired lines from this purchase.",
+          );
+        reversal.offsetsExpenseId = line.id;
+        return { id: reversal.id, values: { offsetsExpenseId: line.id } };
+      },
+    );
+    if (allocation || !hasCompleteCancellationOffsets(lines))
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Cancellation requires matching signed offsets and no settlement allocations.",
+      );
+    if (changes.length)
+      await updatePurchaseEventRecords(
+        databaseForTransaction(tx),
+        "expense",
+        changes,
+        actor,
+      );
+  }
+}
+
 export const updatePurchase = defineMutationWriter({
   entity: "purchase",
   read: async (
@@ -1166,7 +1253,8 @@ export const updatePurchase = defineMutationWriter({
     const id = await resolveOrThrow(db, "purchase", shortcode);
     let detachedImageKeys: string[] = [];
     const scopes =
-      data.lifecycleDisposition === undefined
+      data.lifecycleDisposition === undefined &&
+      data.undoCancellation === undefined
         ? purchaseUpdateMoneyScopes(id, data)
         : undefined;
 
@@ -1180,6 +1268,20 @@ export const updatePurchase = defineMutationWriter({
         .limit(1);
       if (!before) {
         throw createAppError("PURCHASE_NOT_FOUND", `Purchase not found: ${id}`);
+      }
+      if (data.undoCancellation !== undefined) {
+        if (
+          Object.entries(data).some(
+            ([key, value]) => key !== "undoCancellation" && value !== undefined,
+          )
+        )
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            "Undo a cancellation separately from other purchase edits.",
+          );
+        await undoManualCancellation(tx, before, data.undoCancellation, actor);
+        await refreshPurchaseReadSnapshots(tx, [id]);
+        return;
       }
 
       let resolvedVendorId: VendorId | undefined;
@@ -1237,79 +1339,7 @@ export const updatePurchase = defineMutationWriter({
         ((nextStatedTotal !== null && nextStatedTotal !== before.statedTotal) ||
           (data.fxRate != null && data.fxRate !== before.fxRate));
 
-      if (
-        data.cancellationOffsets &&
-        (data.lifecycleDisposition !== "cancelled" ||
-          before.lifecycleDisposition !== "active")
-      )
-        throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          "Pair reversals only when cancelling an active purchase.",
-        );
-      // A member may finish a documented cancellation after entering offsets.
-      // Neither an unrelated credit nor a zero total proves the order was reversed.
-      if (
-        data.lifecycleDisposition !== undefined &&
-        data.lifecycleDisposition !== before.lifecycleDisposition
-      ) {
-        if (
-          data.lifecycleDisposition !== "cancelled" ||
-          before.lifecycleDisposition !== "active" ||
-          (data.statedTotal === undefined
-            ? before.statedTotal
-            : nextStatedTotal) !== 0n
-        )
-          throw createAppError(
-            "CONSTRAINT_VIOLATION",
-            "Only an active order with a zero stated total can be marked cancelled here.",
-          );
-        const lines = await tx
-          .select()
-          .from(expense)
-          .where(and(eq(expense.purchaseId, id), notDeleted(expense)));
-        const [allocation] = await tx
-          .select({ id: financialTransactionAllocation.id })
-          .from(financialTransactionAllocation)
-          .where(
-            and(
-              eq(financialTransactionAllocation.purchaseId, id),
-              notDeleted(financialTransactionAllocation),
-            ),
-          )
-          .limit(1);
-        const byCode = new Map(lines.map((line) => [line.shortcode, line]));
-        const changes = (data.cancellationOffsets ?? []).map(
-          ({ originalId, reversalId }) => {
-            const line = byCode.get(originalId);
-            const reversal = byCode.get(reversalId);
-            if (
-              !line ||
-              !reversal ||
-              line === reversal ||
-              line.offsetsExpenseId ||
-              reversal.offsetsExpenseId
-            )
-              throw createAppError(
-                "CONSTRAINT_VIOLATION",
-                "Each cancellation pair needs distinct unpaired lines from this purchase.",
-              );
-            reversal.offsetsExpenseId = line.id;
-            return { id: reversal.id, values: { offsetsExpenseId: line.id } };
-          },
-        );
-        if (allocation || !hasCompleteCancellationOffsets(lines))
-          throw createAppError(
-            "CONSTRAINT_VIOLATION",
-            "Cancellation requires matching signed offsets and no settlement allocations.",
-          );
-        if (changes.length)
-          await updatePurchaseEventRecords(
-            databaseForTransaction(tx),
-            "expense",
-            changes,
-            actor,
-          );
-      }
+      await applyPurchaseCancellation(tx, before, data, nextStatedTotal, actor);
       const [after] = await updatePurchaseEventWhere(
         tx,
         "purchase",
@@ -1391,12 +1421,26 @@ export const updatePurchase = defineMutationWriter({
         dollarSnapshot(after),
         [...entityFieldModels.purchase.audit],
       );
-      if (changes) {
+      const manualCancellation = data.cancellationOffsets
+        ? await manualCancellationReceipt(
+            tx,
+            before,
+            after,
+            data.cancellationOffsets,
+            fxOverridden,
+          )
+        : undefined;
+      if (changes || manualCancellation) {
         await logAuditEntry(tx, actor, {
           entityKind: "purchase",
           entityId: id,
           action: "update",
-          changes,
+          changes: manualCancellation
+            ? {
+                ...changes,
+                manualCancellation: { from: null, to: manualCancellation },
+              }
+            : changes,
         });
       }
       if (

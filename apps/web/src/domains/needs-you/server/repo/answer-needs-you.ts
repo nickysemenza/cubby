@@ -9,16 +9,7 @@ import {
   type FinanceRuleOutcome,
   type StandingRuleDraft,
 } from "@cubby/schemas/standing-rule";
-import {
-  and,
-  asc,
-  eq,
-  inArray,
-  isNotNull,
-  isNull,
-  like,
-  sql,
-} from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
@@ -34,6 +25,7 @@ import {
   dismissNeedsYouByDedupeKey,
   dismissNeedsYouForRecord,
   markNeedsYouAnswered,
+  purchaseSettlementReviews,
 } from "~/domains/needs-you/server/repo/needs-you";
 import { mergeProducts } from "~/domains/product/server/repo/merge";
 import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
@@ -592,26 +584,6 @@ export function mergesProductsDirectly(
   );
 }
 
-function purchaseSettlementReviews(tx: Database, purchaseId: string) {
-  const candidate = JSON.stringify({
-    candidates: [{ entity: "purchase", id: purchaseId }],
-  });
-  return repositoryQueries(tx)
-    .select({
-      transactionId: needsYouQuestion.primaryEntityId,
-      metadata: needsYouQuestion.metadata,
-    })
-    .from(needsYouQuestion)
-    .where(
-      and(
-        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-        eq(needsYouQuestion.primaryEntity, "financialTransaction"),
-        like(needsYouQuestion.dedupeKey, "settlement:purchase:%"),
-        sql`${needsYouQuestion.metadata} @> ${candidate}::jsonb`,
-      ),
-    );
-}
-
 /** The caller holds the money lock and has already allocated the chosen purchase. */
 async function reconcileSiblingSettlementReviews(
   tx: Database,
@@ -619,50 +591,53 @@ async function reconcileSiblingSettlementReviews(
   settledPurchaseId: string,
 ): Promise<void> {
   const siblings = await purchaseSettlementReviews(tx, settledPurchaseId);
-  const recheck = (
-    transactionId: string,
-    allocateCandidateIds: string[] = [],
-  ) =>
-    reconcilePurchaseOrder(
-      tx,
-      { kind: "transaction", transactionId },
-      { actor, settlementReview: { allocateCandidateIds } },
-    );
   for (const sibling of siblings) {
-    const current = await recheck(sibling.transactionId);
+    const offered = needsYouCandidates(sibling.metadata)
+      .filter((c) => c.entity === "purchase" && c.id !== settledPurchaseId)
+      .map((c) => c.id);
+    const result = await reconcilePurchaseOrder(
+      tx,
+      { kind: "transaction", transactionId: sibling.transactionId },
+      { actor, settlementReview: { allocateCandidateIds: offered } },
+    );
+    // Every offered target is now taken. Never book a new lump from this refresh.
     if (
-      current.kind !== "noop" ||
-      current.reason !== "settlement_review_unique" ||
-      !current.purchaseId ||
-      current.purchaseId === settledPurchaseId ||
-      !needsYouCandidates(sibling.metadata).some(
-        ({ entity, id }) => entity === "purchase" && id === current.purchaseId,
-      )
+      !offered.length &&
+      result.kind === "noop" &&
+      result.reason === "settlement_no_match"
     )
-      continue;
-
-    const candidateId = current.purchaseId;
-    // If two charges can still claim a purchase, the card processing order
-    // cannot establish which charge actually paid it.
-    let contested = false;
-    for (const other of await purchaseSettlementReviews(tx, candidateId)) {
-      if (other.transactionId === sibling.transactionId) continue;
-      const match = await recheck(other.transactionId);
-      if (
-        (match.kind === "ambiguous" &&
-          match.candidatePurchaseIds.includes(candidateId)) ||
-        (match.kind === "noop" &&
-          match.reason === "settlement_review_unique" &&
-          match.purchaseId === candidateId)
-      ) {
-        contested = true;
-        break;
-      }
-    }
-    if (!contested) await recheck(sibling.transactionId, [candidateId]);
+      await dismissNeedsYouByDedupeKey(
+        tx,
+        `settlement:purchase:${sibling.transactionId}`,
+      );
   }
 }
 
+async function supersedeConflictingLinks(
+  tx: Database,
+  actor: ActorContext,
+  question: NeedsYouQuestionRow,
+  selectedId: string,
+) {
+  const primarySubject = "financialTransaction:" + question.primaryEntityId;
+  if (
+    question.metadata?.settlementReviewKey &&
+    question.metadata.conflicting === true
+  ) {
+    for (const prior of needsYouCandidates(question.metadata)) {
+      if (prior.entity !== "purchase" || prior.id === selectedId) continue;
+      const rejected = "purchase:" + prior.id;
+      await recordMemberDecision(tx, actor, {
+        channel: "identity",
+        subject: primarySubject,
+        slot: rejected,
+        field: rejected,
+        kind: "distinct",
+        other: rejected,
+      });
+    }
+  }
+}
 async function applyPairAction(
   tx: Database,
   actor: ActorContext,
@@ -749,6 +724,7 @@ async function applyPairAction(
   const secondarySubject = `${target.entity}:${target.id}`;
   const [subject, other] = [primarySubject, secondarySubject].sort();
 
+  await supersedeConflictingLinks(tx, actor, question, target.id);
   // `merge_same`
   await recordMemberDecision(tx, actor, {
     channel: "identity",

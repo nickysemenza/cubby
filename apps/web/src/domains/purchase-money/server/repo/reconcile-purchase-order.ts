@@ -61,6 +61,7 @@ import {
   dismissNeedsYouForRecord,
   dismissNeedsYouByDedupeKey,
   upsertNeedsYouQuestion,
+  purchaseSettlementReviews,
 } from "~/domains/needs-you/server/repo/needs-you";
 import {
   loadSellerVendor,
@@ -248,7 +249,7 @@ export type ReconcilePurchaseOrderOptions = {
   windowDays?: number;
   /** Re-evaluate an existing charge review without starting any unrelated work.
    * An empty list refreshes choices only. */
-  settlementReview?: { allocateCandidateIds: readonly string[] };
+  settlementReview?: { allocateCandidateIds: readonly string[]; probe?: true };
 };
 
 /** The `noop` reason of an observation a member has not released yet. */
@@ -459,7 +460,10 @@ async function loadPurchaseIdentityDecisions(
       ? (row.other ?? row.field)
       : row.subject;
     if (!peer || !peer.startsWith("purchase:")) continue;
-    const pid = peer.slice("purchase:".length);
+    const pid = await resolveCanonicalEntityId(
+      tx,
+      peer.slice("purchase:".length),
+    );
     if (!latestByPair.has(pid)) latestByPair.set(pid, row.kind);
   }
   const distinctIds = new Set<string>();
@@ -467,6 +471,21 @@ async function loadPurchaseIdentityDecisions(
   for (const [pid, kind] of latestByPair) {
     if (kind === "distinct") distinctIds.add(pid);
     else if (kind === "same") sameIds.add(pid);
+  }
+  if (sameIds.size) {
+    const live = await repositoryQueries(tx)
+      .select({ id: purchase.id })
+      .from(purchase)
+      .where(
+        and(
+          notDeleted(purchase),
+          inArray(
+            purchase.id,
+            [...sameIds].map((id) => parseEntityId("purchase", id)),
+          ),
+        ),
+      );
+    return { distinctIds, sameIds: new Set(live.map((row) => row.id)) };
   }
   return { distinctIds, sameIds };
 }
@@ -713,6 +732,53 @@ function merchantMatchesNames(
   });
 }
 
+/** A printed card leg can break a tie only if the payment also identifies one posting.
+ * Include pending charges and other accounts sharing those digits as competing evidence. */
+async function uniquePostingForPayment(
+  tx: Database,
+  ft: typeof financialTransaction.$inferSelect,
+  payment: PaymentEvidenceMatchRead,
+) {
+  if (ft.status !== "posted" || !payment.chargedAt || !payment.cardLastFour)
+    return false;
+  const date = payment.chargedAt.toISOString().slice(0, 10);
+  const rows = await loadPostingWindowTransactions(tx, {
+    paymentReads: [payment],
+    date,
+    kinds: [ft.kind],
+  });
+  const peers = rows.filter((row) => row.id !== ft.id);
+  if (!peers.length) return true;
+  const accounts = await repositoryQueries(tx)
+    .select({
+      id: financialAccount.id,
+      cardNumbers: financialAccount.cardNumbers,
+      identity: financialAccount.identity,
+    })
+    .from(financialAccount)
+    .where(
+      and(
+        notDeleted(financialAccount),
+        inArray(financialAccount.id, [
+          ...new Set(peers.map((row) => row.accountId)),
+        ]),
+      ),
+    );
+  const byId = new Map(accounts.map((row) => [row.id, row]));
+  return !peers.some((row) => {
+    const account = byId.get(row.accountId);
+    const day = txEffectiveDate(row);
+    if (!account || !day) return false;
+    return matchesPaymentEvidenceCharge(payment, {
+      id: row.id,
+      amountMinor: row.amount,
+      occurredAt: new Date(day + "T12:00:00.000Z"),
+      cardLastFours: cardLastFoursOn(account.cardNumbers, day),
+      storedValue: account.identity.kind === "stored_value",
+    });
+  });
+}
+
 /**
  * Stored payment evidence that could settle this bank charge. Undated
  * evidence is dated by its order (`orderedAt`, else its Purchase date) and
@@ -791,7 +857,7 @@ async function findPaymentEvidenceMatches(
   );
   const ids = new Set<PurchaseId>();
   const matchingObservationIds = new Set<string>();
-  const tenderMatches = new Set<string>();
+  const tenderMatches = new Map<string, PaymentEvidenceMatchRead>();
   for (const row of rows) {
     if (
       row.observationExtraction &&
@@ -846,14 +912,18 @@ async function findPaymentEvidenceMatches(
         payment.chargedAt &&
         charge.cardLastFours.includes(payment.cardLastFour)
       )
-        tenderMatches.add(canonical);
+        tenderMatches.set(canonical, payment);
     }
   }
+  const [proof] = tenderMatches;
   return {
     purchaseIds: [...ids],
     provedPaymentId:
-      ids.size === 1 && tenderMatches.size === 1 && !matchingObservationIds.size
-        ? [...tenderMatches][0]!
+      ids.size === 1 &&
+      proof &&
+      !matchingObservationIds.size &&
+      (await uniquePostingForPayment(tx, ft, proof[1]))
+        ? proof[0]
         : null,
     unlinkedObservationIds: [...matchingObservationIds],
   };
@@ -1788,6 +1858,153 @@ async function reconcileAnchoredBankCharge(
   });
 }
 
+/** Validate other open claims against current evidence before trusting a sole candidate. */
+async function hasCompetingClaim(
+  tx: Database,
+  transactionId: string,
+  purchaseId: string,
+  actor: ActorContext,
+  windowDays: number,
+) {
+  for (const other of await purchaseSettlementReviews(tx, purchaseId)) {
+    if (other.transactionId === transactionId) continue;
+    const live = await reconcileBankTransactionTarget(
+      tx,
+      other.transactionId,
+      actor,
+      windowDays,
+      { allocateCandidateIds: [], probe: true },
+    );
+    if (
+      (live.kind === "ambiguous" &&
+        live.candidatePurchaseIds.includes(purchaseId)) ||
+      (live.kind === "noop" &&
+        live.reason === "settlement_review_unique" &&
+        live.purchaseId === purchaseId)
+    )
+      return true;
+  }
+  return false;
+}
+
+async function settlementReviewChoices(
+  tx: Database,
+  match: ReturnType<typeof matchBankTransactionToPurchases>,
+  transactionId: string,
+  actor: ActorContext,
+  windowDays: number,
+  probe = false,
+) {
+  if (match.kind === "ambiguous") return match.purchases;
+  if (match.kind !== "unique" || probe) return null;
+  return (await hasCompetingClaim(
+    tx,
+    transactionId,
+    match.purchase.id,
+    actor,
+    windowDays,
+  ))
+    ? [match.purchase]
+    : null;
+}
+async function offerSettlementChoices(
+  tx: Database,
+  input: {
+    ft: typeof financialTransaction.$inferSelect;
+    txDate: string;
+    matchVendorId: string;
+    purchaserId: LedgerPartyId | null;
+    conflicting: boolean;
+    reviewChoices: BankPurchaseMatchCandidate[];
+    candidateRows: (typeof purchase.$inferSelect)[];
+    settlementReview: ReconcilePurchaseOrderOptions["settlementReview"];
+  },
+): Promise<ReconcilePurchaseOrderResult> {
+  const {
+    ft,
+    txDate,
+    matchVendorId,
+    purchaserId,
+    conflicting,
+    reviewChoices,
+    candidateRows,
+    settlementReview,
+  } = input;
+  const choices = reviewChoices.toSorted((a, b) => a.id.localeCompare(b.id));
+  const candidatePurchaseIds = choices.map((row) => row.id);
+  if (settlementReview?.probe)
+    return {
+      kind: "ambiguous",
+      transactionId: ft.id,
+      candidatePurchaseIds,
+    };
+  const settlementReviewKey = digestValue({
+    transaction: ft.id,
+    account: ft.accountId,
+    amount: ft.amount.toString(),
+    date: txDate,
+    kind: ft.kind,
+    status: ft.status,
+    vendor: matchVendorId,
+    conflicting,
+    purchaserId,
+    choices: choices.map((row) => [
+      row.id,
+      row.purchaserId,
+      row.date,
+      row.statedTotal?.toString(),
+      candidateRows.find((candidate) => candidate.id === row.id)
+        ?.lifecycleDisposition,
+    ]),
+  });
+  const key = `settlement:purchase:${ft.id}`;
+  await upsertNeedsYouQuestion(tx, {
+    dedupeKey: key,
+    clusterKey: key,
+    kind: "duplicate_or_conflict",
+    primaryEntity: "financialTransaction",
+    primaryEntityId: ft.id,
+    primaryShortcode: ft.shortcode,
+    memberPartyId: purchaserId,
+    prompt: conflicting
+      ? "Previous links disagree. Which purchase should keep this transaction?"
+      : "Which purchase does this transaction settle?",
+    actions: [
+      ...choices.map((row) => ({
+        id: `link:${row.id}:${settlementReviewKey}`,
+        kind: "merge_same" as const,
+        label: `Link to ${row.shortcode}`,
+        payload: {
+          secondaryEntity: "purchase",
+          secondaryId: row.id,
+          secondaryShortcode: row.shortcode,
+        },
+      })),
+      {
+        id: `distinct:${settlementReviewKey}`,
+        kind: "keep_distinct",
+        label: "None of these",
+        payload: { candidateIds: candidatePurchaseIds },
+      },
+    ],
+    metadata: {
+      settlementReviewKey,
+      conflicting,
+      candidates: choices.map((row) => ({
+        entity: "purchase",
+        id: row.id,
+        shortcode: row.shortcode,
+        label: row.date,
+      })),
+    },
+  });
+  return {
+    kind: "ambiguous",
+    transactionId: ft.id,
+    candidatePurchaseIds,
+    settlementReviewKey,
+  };
+}
 async function reconcileBankTransactionTarget(
   tx: Database,
   transactionId: string,
@@ -1829,16 +2046,12 @@ async function reconcileBankTransactionTarget(
   const txDate = txEffectiveDate(ft);
   if (!txDate) return { kind: "noop", reason: "missing_date" };
 
-  const [existingAllocs, existingBookedExpenses] = await Promise.all([
+  const [allocationHistory, existingBookedExpenses] = await Promise.all([
+    // includes-deleted: removing a reviewed link supersedes its original identity decision.
     q
       .select()
       .from(financialTransactionAllocation)
-      .where(
-        and(
-          eq(financialTransactionAllocation.transactionId, ft.id),
-          notDeleted(financialTransactionAllocation),
-        ),
-      ),
+      .where(eq(financialTransactionAllocation.transactionId, ft.id)),
     q
       .select()
       .from(expense)
@@ -1850,6 +2063,7 @@ async function reconcileBankTransactionTarget(
       ),
   ]);
 
+  const existingAllocs = allocationHistory.filter((row) => !row.deletedAt);
   if (existingAllocs.length > 0) {
     const violation = allocationSetViolation({
       transactionAmountMinor: ft.amount,
@@ -1903,11 +2117,13 @@ async function reconcileBankTransactionTarget(
     paymentEvidenceMatches;
   const { distinctIds: distinctPurchaseIds, sameIds: samePurchaseIds } =
     identityDecisions;
+  if (allocationHistory.some((row) => samePurchaseIds.has(row.purchaseId)))
+    return { kind: "noop", reason: "settlement_removed" };
   const orderRef =
     ft.kind === "purchase" ? statementOrderReference(ft.rawDescription) : null;
   if (
     settlementReview &&
-    (orderRef || samePurchaseIds.size || unlinkedObservationIds.length)
+    (orderRef || samePurchaseIds.size === 1 || unlinkedObservationIds.length)
   )
     return { kind: "noop", reason: "settlement_context_changed" };
   if (orderRef)
@@ -1986,9 +2202,20 @@ async function reconcileBankTransactionTarget(
       if (
         settlementReview ||
         target.lifecycleDisposition === "cancelled" ||
-        !(await restoreCancelledPurchaseIfBankProven(tx, row, ft, actor))
+        ft.status !== "posted"
       )
         return { kind: "noop", reason: "awaiting_restoration_proof" };
+      if (!(await restoreCancelledPurchaseIfBankProven(tx, row, ft, actor))) {
+        if (!resolvedVendor || samePurchaseIds.size)
+          return { kind: "noop", reason: "awaiting_restoration_proof" };
+        return createPurchaseFromBankTransaction(tx, {
+          ft,
+          resolvedVendor,
+          purchaserId,
+          txDate,
+          actor,
+        });
+      }
     }
     return allocateBankTransactionToPurchase(tx, {
       ft,
@@ -2012,99 +2239,51 @@ async function reconcileBankTransactionTarget(
         )
       : [];
 
-  if (samePurchaseIds.size) {
-    if (samePurchaseIds.size !== 1 || confirmedSameTargets.length !== 1)
-      return { kind: "noop", reason: "conflicting_settlement_choices" };
+  if (confirmedSameTargets.length === 1 && samePurchaseIds.size === 1)
     return allocateSelected(confirmedSameTargets[0]!);
-  }
+  const conflicting = confirmedSameTargets.length > 1;
 
   const matchVendorId =
     resolvedVendor?.id ??
-    (candidates.length === 1 ? candidates[0]!.vendorId : null);
+    (candidates.length === 1 || conflicting ? candidates[0]!.vendorId : null);
 
   if (matchVendorId) {
-    const match = matchBankTransactionToPurchases(
-      {
-        id: ft.id,
-        vendorId: matchVendorId,
-        kind: ft.kind,
-        amountMinor: ft.amount,
-        date: txDate,
-        purchaserId,
-        distinctPurchaseIds,
-        provedPaymentId: paymentEvidenceMatches.provedPaymentId,
-      },
-      candidates,
-      windowDays,
-    );
-
-    if (match.kind === "ambiguous") {
-      const choices = match.purchases.toSorted((a, b) =>
-        a.id.localeCompare(b.id),
-      );
-      const candidatePurchaseIds = choices.map((row) => row.id);
-      const settlementReviewKey = digestValue({
-        transaction: ft.id,
-        account: ft.accountId,
-        amount: ft.amount.toString(),
-        date: txDate,
-        kind: ft.kind,
-        status: ft.status,
-        vendor: matchVendorId,
-        purchaserId,
-        choices: choices.map((row) => [
-          row.id,
-          row.purchaserId,
-          row.date,
-          row.statedTotal?.toString(),
-          candidateRows.find((candidate) => candidate.id === row.id)
-            ?.lifecycleDisposition,
-        ]),
-      });
-      const key = `settlement:purchase:${ft.id}`;
-      await upsertNeedsYouQuestion(tx, {
-        dedupeKey: key,
-        clusterKey: key,
-        kind: "duplicate_or_conflict",
-        primaryEntity: "financialTransaction",
-        primaryEntityId: ft.id,
-        primaryShortcode: ft.shortcode,
-        memberPartyId: purchaserId,
-        prompt: "Which purchase does this transaction settle?",
-        actions: [
-          ...choices.map((row) => ({
-            id: `link:${row.id}:${settlementReviewKey}`,
-            kind: "merge_same" as const,
-            label: `Link to ${row.shortcode}`,
-            payload: {
-              secondaryEntity: "purchase",
-              secondaryId: row.id,
-              secondaryShortcode: row.shortcode,
-            },
-          })),
+    const match = conflicting
+      ? { kind: "ambiguous" as const, purchases: confirmedSameTargets }
+      : matchBankTransactionToPurchases(
           {
-            id: `distinct:${settlementReviewKey}`,
-            kind: "keep_distinct",
-            label: "None of these",
-            payload: { candidateIds: candidatePurchaseIds },
+            id: ft.id,
+            vendorId: matchVendorId,
+            kind: ft.kind,
+            amountMinor: ft.amount,
+            date: txDate,
+            purchaserId,
+            distinctPurchaseIds,
+            provedPaymentId: paymentEvidenceMatches.provedPaymentId,
           },
-        ],
-        metadata: {
-          settlementReviewKey,
-          candidates: choices.map((row) => ({
-            entity: "purchase",
-            id: row.id,
-            shortcode: row.shortcode,
-            label: row.date,
-          })),
-        },
+          candidates,
+          windowDays,
+        );
+
+    const reviewChoices = await settlementReviewChoices(
+      tx,
+      match,
+      ft.id,
+      actor,
+      windowDays,
+      settlementReview?.probe,
+    );
+    if (reviewChoices) {
+      return offerSettlementChoices(tx, {
+        ft,
+        txDate,
+        matchVendorId,
+        purchaserId,
+        conflicting,
+        reviewChoices,
+        candidateRows,
+        settlementReview,
       });
-      return {
-        kind: "ambiguous",
-        transactionId: ft.id,
-        candidatePurchaseIds,
-        settlementReviewKey,
-      };
     }
     if (match.kind === "unique") {
       const target = match.purchase;

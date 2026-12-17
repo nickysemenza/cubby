@@ -34,6 +34,8 @@ export async function brokenCancellationIds(
     .where(and(inArray(expense.purchaseId, ids), notDeleted(expense)));
   const grouped = groupBy(rows, (row) => row.purchaseId!);
   return new Set(
-    ids.filter((id) => !hasCompleteCancellationOffsets(grouped[id] ?? [])),
+    ids.filter(
+      (id) => grouped[id] && !hasCompleteCancellationOffsets(grouped[id]!),
+    ),
   );
 }

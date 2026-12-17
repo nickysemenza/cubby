@@ -44,6 +44,7 @@ import {
   purchase,
 } from "~/server/db/schema";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { listAuditLog } from "~/server/generic/audit-log/operations/audit-log.server";
 import { purchaseChecks } from "~/server/generic/data-quality/repo/checks/purchase";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -198,6 +199,164 @@ describe("purchase list totals", () => {
       expenseTotal: 60,
       expenseCount: 2,
     });
+  });
+});
+
+describe("manual cancellation undo", () => {
+  const ctx = withTestDb();
+
+  async function fixture(statedTotal: number | null) {
+    const vendorId = await vendorShortcodeByName(ctx.db, "Fare fixture");
+    const { output: row } = await createRepoEntity(ctx, "purchase", {
+      vendorId,
+      date: "2026-01-15",
+      statedTotal,
+    });
+    const id = await purchaseUuid(ctx.db, row.id);
+    const add = async (name: string, cost: number) => {
+      const { output } = await createRepoEntity(
+        ctx,
+        "expense",
+        makeExpenseInput({ purchaseId: row.id, name, cost }),
+      );
+      return output.id;
+    };
+    const originalId = await add("Fare", 25);
+    const reversalId = await add("Fare credit", -25);
+    const cancel = async () => {
+      await updatePurchase(
+        ctx.db,
+        row.id,
+        {
+          statedTotal: 0,
+          lifecycleDisposition: "cancelled",
+          cancellationOffsets: [{ originalId, reversalId }],
+        },
+        ctx.actor,
+      );
+      const { entries } = await listAuditLog(ctx.db, {
+        entityKind: "purchase",
+        entityId: row.id,
+        limit: 20,
+      });
+      const entry = entries.find((item) => item.changes?.manualCancellation);
+      if (!entry) throw new Error("Expected a manual cancellation receipt");
+      return entry.entryKey;
+    };
+    const lines = () =>
+      getDb(ctx.db)
+        .select({
+          id: expense.id,
+          name: expense.name,
+          cost: expense.cost,
+          offsetsExpenseId: expense.offsetsExpenseId,
+          deletedAt: expense.deletedAt,
+        })
+        .from(expense)
+        .where(eq(expense.purchaseId, id))
+        .orderBy(expense.id);
+    return { row, id, add, cancel, lines, reversalId };
+  }
+
+  it("restores the stated total and keeps every line and pre-existing pair", async () => {
+    const { row, add, cancel, lines } = await fixture(30);
+    const feeId = await expenseUuid(ctx.db, await add("Fee", 5));
+    const feeCreditId = await expenseUuid(ctx.db, await add("Fee credit", -5));
+    await getDb(ctx.db)
+      .update(expense)
+      .set({ offsetsExpenseId: feeId })
+      .where(eq(expense.id, feeCreditId));
+    const originalLines = await lines();
+    const entryKey = await cancel();
+    const context = requireActor(
+      createTestRequestContext(ctx.db, {
+        auth: { userId: ctx.actor.userId },
+      }),
+    );
+    const undo = () =>
+      executeEntity(context, {
+        entity: "purchase",
+        action: "update",
+        id: row.id,
+        data: { undoCancellation: entryKey },
+      });
+    await expect(undo()).resolves.toMatchObject({
+      appliedFields: ["undoCancellation"],
+    });
+    expect(await readPurchase(ctx.db, row.id)).toMatchObject({
+      lifecycleDisposition: "active",
+      statedTotal: 30,
+    });
+    expect(await lines()).toEqual(originalLines);
+    await expect(undo()).rejects.toThrow(/no longer current/);
+  });
+
+  it("restores a missing stated total exactly", async () => {
+    const { row, cancel } = await fixture(null);
+    const undoCancellation = await cancel();
+    const undone = await updatePurchase(
+      ctx.db,
+      row.id,
+      { undoCancellation },
+      ctx.actor,
+    );
+    expect(undone.output).toMatchObject({
+      lifecycleDisposition: "active",
+      statedTotal: null,
+    });
+  });
+
+  it("holds the entire undo when a reversal changes", async () => {
+    const { row, cancel, lines, reversalId } = await fixture(25);
+    const undoCancellation = await cancel();
+    // A changed printed name retains a complete signed pair but changes its evidence.
+    await getDb(ctx.db)
+      .update(expense)
+      .set({ name: "Reviewed fare credit" })
+      .where(eq(expense.id, await expenseUuid(ctx.db, reversalId)));
+    const changed = await lines();
+    await expect(
+      updatePurchase(ctx.db, row.id, { undoCancellation }, ctx.actor),
+    ).rejects.toThrow(/no longer current/);
+    expect(await readPurchase(ctx.db, row.id)).toMatchObject({
+      lifecycleDisposition: "cancelled",
+      statedTotal: 0,
+    });
+    expect(await lines()).toEqual(changed);
+  });
+
+  it("holds the entire undo when a settlement was allocated", async () => {
+    const { row, id, cancel, lines } = await fixture(25);
+    const undoCancellation = await cancel();
+    const account = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Fare fixture card",
+      identity: { kind: "credit_card", network: "visa" },
+      cardNumbers: [],
+      sourceAliases: [],
+      notes: null,
+    });
+    await insertSettlementTransaction(ctx.db, {
+      accountId: account.id,
+      purchaseId: id,
+      kind: "purchase",
+      status: "posted",
+      amount: 25,
+      transactionDate: "2026-01-15",
+      postedDate: "2026-01-16",
+      merchant: "Fare fixture",
+      rawDescription: null,
+      sourceCategory: null,
+      notes: null,
+    });
+    const unchanged = await lines();
+    await expect(
+      updatePurchase(ctx.db, row.id, { undoCancellation }, ctx.actor),
+    ).rejects.toThrow(/no longer current/);
+    expect(await readPurchase(ctx.db, row.id)).toMatchObject({
+      lifecycleDisposition: "cancelled",
+      statedTotal: 0,
+    });
+    expect(await lines()).toEqual(unchanged);
   });
 });
 
