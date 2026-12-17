@@ -346,93 +346,124 @@ test("checks a single Amazon order with an exact signed-in profile", async () =>
   }
 });
 
-for (const receiptPreview of [false, true])
-  test(
-    receiptPreview
-      ? "displays the accepted receipt preview in companion activity"
-      : "omits receipt fields for a legacy Worker",
-    async () => {
-      const target = {
-        kind: "missing_order",
-        accountIdentityDigest: await sha256Hex("ebay:fixture-buyer"),
-        orderNumber,
-        page: 1,
-      } as const;
-      const order = {
-        "@context": "https://schema.org",
-        "@type": "Order",
-        orderNumber,
-        orderStatus: "OrderDelivered",
-        price: "24.70",
-        priceCurrency: "USD",
-        orderedItem: [
-          {
-            "@type": "OrderItem",
-            orderQuantity: 2,
-            orderedItem: { "@type": "Product", name: "Fixture Kettle" },
-            priceSpecification: {
-              "@type": "UnitPriceSpecification",
-              price: "12.35",
-              priceCurrency: "USD",
-            },
+for (const variant of [
+  "legacy",
+  "plain",
+  "balanced",
+  "mismatch",
+  "currency",
+  "refund",
+  "fractional",
+  "duplicate",
+] as const) {
+  const receiptPreview = variant !== "legacy";
+  const adjusted = !["legacy", "plain"].includes(variant);
+  const valid = variant === "balanced" || variant === "plain";
+  test("structured charge receipt · " + variant, async () => {
+    const target = {
+      kind: "missing_order",
+      accountIdentityDigest: await sha256Hex("ebay:fixture-buyer"),
+      orderNumber,
+      page: 1,
+    } as const;
+    const order = {
+      "@context": "https://schema.org",
+      "@type": "Order",
+      orderNumber,
+      orderStatus: "OrderDelivered",
+      price: adjusted ? (variant === "mismatch" ? "26.71" : "26.70") : "24.70",
+      ...(adjusted && {
+        tax: variant === "fractional" ? "1.005" : "1.00",
+        shipping: {
+          "@type": "PriceSpecification",
+          price: "2.50",
+          priceCurrency: variant === "currency" ? "EUR" : "USD",
+        },
+        fee: 0.5,
+        discount: "2.00",
+        ...(variant === "refund" && { refund: "1.00" }),
+        ...(variant === "duplicate" && { shippingCost: "2.50" }),
+      }),
+      priceCurrency: "USD",
+      orderedItem: [
+        {
+          "@type": "OrderItem",
+          orderQuantity: 2,
+          orderedItem: { "@type": "Product", name: "Fixture Kettle" },
+          priceSpecification: {
+            "@type": "UnitPriceSpecification",
+            price: "12.35",
+            priceCurrency: "USD",
           },
-        ],
-      };
-      const fixture = await setup(
-        target,
-        `
+        },
+      ],
+    };
+    const fixture = await setup(
+      target,
+      `
     <title>Purchase history</title><script type="application/ld+json">${JSON.stringify(order)}</script>
     <nav id="gh-ug"><a href="https://www.ebay.com/usr/fixture-buyer">Profile</a></nav>
     <main><h1>Purchase history</h1>
       <a href="https://vod.ebay.com/vod/FetchOrderDetails?orderId=${orderNumber}">View order details</a>
       <p>Private note</p>
     </main>`,
-        { receiptPreview },
-      );
-      try {
-        await fixture.start();
-        if (!receiptPreview) {
-          await expect
-            .poll(() => fixture.results)
-            .toMatchObject([{ kind: "missing_order", orderFound: true }]);
-          expect(fixture.results[0]).not.toHaveProperty("receipt");
-          return;
-        }
+      { receiptPreview },
+    );
+    try {
+      await fixture.start();
+      if (!valid) {
         await expect
           .poll(() => fixture.results)
-          .toMatchObject([
-            {
-              kind: "missing_order",
-              receipt: {
-                currency: "USD",
-                orderNumber,
-                totalMinor: 2470,
-                lines: [
-                  { title: "Fixture Kettle", quantity: 2, unitMinor: 1235 },
-                ],
-              },
-            },
-          ]);
-        const panel = await fixture.harness.context.newPage();
-        await panel.goto(
-          "chrome-extension://" +
-            fixture.harness.extensionId +
-            "/options.html?surface=sidepanel",
-        );
-        await expect(
-          panel.getByText("2 × Fixture Kettle · $24.70"),
-        ).toBeVisible();
-        await expect(
-          panel.getByText("Preview only", { exact: true }),
-        ).toBeVisible();
-        expect(JSON.stringify(fixture.requests)).not.toContain("Private note");
-        expect(fixture.harness.mock.clips).toEqual([]);
-      } finally {
-        await fixture.harness.cleanup();
+          .toMatchObject([{ kind: "missing_order", orderFound: true }]);
+        expect(fixture.results[0]).not.toHaveProperty("receipt");
+        return;
       }
-    },
-  );
-
+      await expect
+        .poll(() => fixture.results)
+        .toMatchObject([
+          {
+            kind: "missing_order",
+            receipt: {
+              currency: "USD",
+              orderNumber,
+              totalMinor: adjusted ? 2670 : 2470,
+              ...(adjusted && {
+                chargesMinor: {
+                  tax: 100,
+                  shipping: 250,
+                  fee: 50,
+                  discount: 200,
+                },
+              }),
+              lines: [
+                { title: "Fixture Kettle", quantity: 2, unitMinor: 1235 },
+              ],
+            },
+          },
+        ]);
+      const panel = await fixture.harness.context.newPage();
+      await panel.goto(
+        "chrome-extension://" +
+          fixture.harness.extensionId +
+          "/options.html?surface=sidepanel",
+      );
+      await expect(
+        panel.getByText("2 × Fixture Kettle · $24.70"),
+      ).toBeVisible();
+      await expect(
+        panel.getByText("Preview only", { exact: true }),
+      ).toBeVisible();
+      if (adjusted)
+        await expect(
+          panel.getByText("Discount · −$2.00", { exact: true }),
+        ).toBeVisible();
+      expect(JSON.stringify(fixture.requests)).not.toContain("Private note");
+      expect(fixture.harness.mock.clips).toEqual([]);
+    } finally {
+      await fixture.harness.cleanup();
+    }
+  });
+}
 test("Check now uses the saved carriers once inside the discovery interval", async () => {
   const harness = await launch("consented");
   try {

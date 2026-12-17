@@ -4,6 +4,7 @@ import {
   BROWSER_EVIDENCE_MAX_PAGE,
   BROWSER_EVIDENCE_VERSION,
   singleParcelExcerpt,
+  browserReceiptCharges,
   browserEvidenceDestination,
   browserEvidenceOrderRetailer,
   browserEvidenceRunInput,
@@ -266,7 +267,7 @@ function invalidReceipt(
         currency: receipt.currency,
         total: receipt.totalMinor / 100,
         subtotal: null,
-        charges: [],
+        charges: browserReceiptCharges(receipt),
         payments: [],
         lines: receipt.lines.map(({ quantity, unitMinor }) => ({
           quantity,

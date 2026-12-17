@@ -17,6 +17,7 @@ import {
   BROWSER_EVIDENCE_VERSION,
   BROWSER_EVIDENCE_MAX_PAGE,
   singleParcelExcerpt,
+  browserReceiptCharges,
   browserCarrierOrigins,
   browserEvidenceDestination,
   browserEvidenceOrderRetailer,
@@ -2325,14 +2326,24 @@ async function executeEvidenceClaim(
           ? {
               total: receipt.totalMinor / 100,
               productCount: receipt.lines.length,
-              previews: receipt.lines.map((line) => ({
-                title:
-                  line.quantity +
-                  " × " +
-                  line.title +
-                  " · $" +
-                  ((line.unitMinor * line.quantity) / 100).toFixed(2),
-              })),
+              previews: [
+                ...receipt.lines.map((line) => ({
+                  title:
+                    line.quantity +
+                    " × " +
+                    line.title +
+                    " · $" +
+                    ((line.unitMinor * line.quantity) / 100).toFixed(2),
+                })),
+                ...browserReceiptCharges(receipt).map(({ label, amount }) => ({
+                  title:
+                    label +
+                    " · " +
+                    (amount < 0 ? "−" : "") +
+                    "$" +
+                    Math.abs(amount).toFixed(2),
+                })),
+              ],
             }
           : {}),
       },

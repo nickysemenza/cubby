@@ -183,19 +183,27 @@ export async function readEvidenceDocument(
         value === "https://schema.org" || value === "https://schema.org/";
       const isType = (value: unknown, type: string) =>
         value === type || value === `https://schema.org/${type}`;
-      const minor = (value: unknown) => {
+      const minor = (value: unknown, allowZero = false) => {
         if (typeof value !== "string" && typeof value !== "number") return;
         const match = /^(\d{1,6})(?:\.(\d{1,2}))?$/u.exec(String(value));
         if (!match) return;
         const cents =
           Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
-        return cents >= 1 && cents <= 99_999_999 ? cents : undefined;
+        return cents >= (allowZero ? 0 : 1) && cents <= 99_999_999
+          ? cents
+          : undefined;
       };
-      const hasAdjustment = (value: Record<string, unknown>) =>
-        Object.keys(value).some((key) =>
-          /discount|coupon|refund|return|cancel|credit|adjust|replac|substitut|chargeback|tax|gift|shipping|surcharge/iu.test(
-            key,
-          ),
+      const kinds = ["tax", "shipping", "fee", "tip", "discount"] as const;
+      const hasAdjustment = (
+        value: Record<string, unknown>,
+        allowCharges = false,
+      ) =>
+        Object.keys(value).some(
+          (key) =>
+            !(allowCharges && kinds.some((kind) => kind === key)) &&
+            /discount|coupon|refund|return|cancel|credit|adjust|replac|substitut|chargeback|tax|gift|shipping|surcharge|fee|^tip|gratuity|rebate|deliveryCharge|priceComponent/iu.test(
+              key,
+            ),
         );
 
       const orders: Record<string, unknown>[] = [];
@@ -241,7 +249,7 @@ export async function readEvidenceDocument(
         orders.length !== 1 ||
         !order ||
         !isType(order.orderStatus, "OrderDelivered") ||
-        hasAdjustment(order) ||
+        hasAdjustment(order, true) ||
         order.acceptedOffer !== undefined ||
         order.partOfInvoice !== undefined
       )
@@ -263,6 +271,27 @@ export async function readEvidenceDocument(
         (Object.hasOwn(order, "priceCurrency") && order.priceCurrency !== "USD")
       )
         return;
+
+      // Interpret only explicit order-level magnitudes. A currency-less
+      // scalar inherits the order currency. Nested prices must state it.
+      const chargesMinor: NonNullable<Receipt["chargesMinor"]> = {};
+      for (const kind of kinds) {
+        if (!Object.hasOwn(order, kind)) continue;
+        const raw = order[kind];
+        const specification = record(raw);
+        if (
+          specification &&
+          (!isType(specification["@type"], "PriceSpecification") ||
+            specification.priceCurrency !== "USD" ||
+            Object.keys(specification).some(
+              (key) => !["@type", "price", "priceCurrency"].includes(key),
+            ))
+        )
+          return;
+        const value = minor(specification ? specification.price : raw, true);
+        if (value === undefined) return;
+        if (value) chargesMinor[kind] = value;
+      }
 
       const items: unknown[] = Array.isArray(order.orderedItem)
         ? order.orderedItem
@@ -325,12 +354,23 @@ export async function readEvidenceDocument(
         titles.add(key);
         lines.push(parsed);
       }
-      if (
-        lines.reduce((sum, line) => sum + line.quantity * line.unitMinor, 0) !==
-        totalMinor
-      )
-        return;
-      return { orderNumber, currency: "USD", totalMinor, lines };
+      const itemTotal = lines.reduce(
+        (sum, line) => sum + line.quantity * line.unitMinor,
+        0,
+      );
+      const chargeTotal = kinds.reduce(
+        (sum, kind) =>
+          sum + (kind === "discount" ? -1 : 1) * (chargesMinor[kind] ?? 0),
+        0,
+      );
+      if (itemTotal + chargeTotal !== totalMinor) return;
+      return {
+        orderNumber,
+        currency: "USD",
+        totalMinor,
+        lines,
+        ...(Object.keys(chargesMinor).length ? { chargesMinor } : {}),
+      };
     };
     const foundOrder = (history: Element, exactLink: boolean): DomRead => {
       const receipt =

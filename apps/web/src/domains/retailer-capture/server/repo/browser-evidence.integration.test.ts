@@ -477,7 +477,8 @@ describe("browser evidence acquisition", () => {
     const receipt = {
       orderNumber: orderId,
       currency: "USD" as const,
-      totalMinor: 2470,
+      totalMinor: 2670,
+      chargesMinor: { tax: 100, shipping: 250, fee: 50, discount: 200 },
       lines: [{ title: "Fixture Kettle", quantity: 2, unitMinor: 1235 }],
     };
     const report = {
@@ -495,7 +496,8 @@ describe("browser evidence acquisition", () => {
       },
     } as const;
     for (const invalid of [
-      { ...receipt, totalMinor: 2469 },
+      { ...receipt, totalMinor: 2669 },
+      { ...receipt, totalMinor: 2470 },
       { ...receipt, orderNumber: "123-1111111-1111111" },
     ]) {
       expect(

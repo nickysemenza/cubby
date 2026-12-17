@@ -90,6 +90,16 @@ const receiptPreview = z.strictObject({
   orderNumber,
   currency: z.literal("USD"),
   totalMinor: receiptMinor,
+  // Printed magnitudes only. Sign is derived from the charge kind.
+  chargesMinor: z
+    .strictObject({
+      tax: receiptMinor.optional(),
+      shipping: receiptMinor.optional(),
+      fee: receiptMinor.optional(),
+      discount: receiptMinor.optional(),
+      tip: receiptMinor.optional(),
+    })
+    .optional(),
   lines: z
     .array(
       z.strictObject({
@@ -107,6 +117,19 @@ const receiptPreview = z.strictObject({
     .max(20),
 });
 export type BrowserReceiptPreview = z.infer<typeof receiptPreview>;
+
+export function browserReceiptCharges(receipt: BrowserReceiptPreview) {
+  return (["tax", "shipping", "fee", "tip", "discount"] as const).flatMap(
+    (kind) => {
+      const magnitude = receipt.chargesMinor?.[kind];
+      if (!magnitude) return [];
+      const amount = (kind === "discount" ? -magnitude : magnitude) / 100;
+      return [
+        { kind, label: kind.charAt(0).toUpperCase() + kind.slice(1), amount },
+      ];
+    },
+  );
+}
 
 export const browserEvidenceRefusal = z.enum([
   "permission",
