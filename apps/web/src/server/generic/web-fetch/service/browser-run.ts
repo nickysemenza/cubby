@@ -58,12 +58,19 @@ export interface BrowserQuickActionResult {
   browserMsUsed: number | null;
 }
 
+/**
+ * Settles at the deadline or on `signal`, whichever is first. Browser Run
+ * quick actions take no signal, so an abandoned call is left to its own
+ * goto/action timeouts while the caller moves on.
+ */
 async function withTimeout<T>(
   promise: Promise<T>,
   timeoutMs: number,
   message: string,
+  signal?: AbortSignal,
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
   const settled = promise.catch((error) => {
     throw error;
   });
@@ -74,10 +81,14 @@ async function withTimeout<T>(
       settled,
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+        onAbort = () => reject(signal?.reason ?? new Error(message));
+        if (signal?.aborted) onAbort();
+        else signal?.addEventListener("abort", onAbort, { once: true });
       }),
     ]);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -110,6 +121,7 @@ export async function runBrowserQuickAction(
   action: "content" | "markdown",
   url: string | URL,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<BrowserQuickActionResult> {
   // Always enforce SSRF validation right at the Browser Run boundary.
   const validatedUrl = validateExternalHttpUrl(url);
@@ -184,5 +196,6 @@ export async function runBrowserQuickAction(
     execute(),
     timeoutMs,
     `Browser Run ${action} timed out after ${timeoutMs}ms`,
+    signal,
   );
 }

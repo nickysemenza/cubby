@@ -111,6 +111,7 @@ import {
   bindShortcodeResolver,
   resolveLiveShortcode,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { boundedPageMarkdownFetch } from "~/server/generic/web-fetch/service/page-markdown-guard";
 import type { requireActor } from "~/server/http/request-context";
 import { streamBulk } from "~/server/lib/bulk-stream";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
@@ -596,24 +597,24 @@ export const productHandlers = implementOperationDomain(productContract, {
       caller: "product_enrichment" as const,
       runId: context.actorContext.runId ?? null,
     };
+    // One wall-clock budget across every candidate URL and both tiers, with
+    // concurrent reads of a page shared and public pages briefly cached.
+    const fetchMarkdown = boundedPageMarkdownFetch(
+      fetchPageMarkdownWithBrowserFallback,
+    );
     if (input.url) {
-      return fetchPageMarkdownWithBrowserFallback(input.url, {
+      return fetchMarkdown(input.url, {
         ...attribution,
         useBrowserFallback: input.useBrowserFallback,
       });
     }
     const id = await productShortcodes.one(context.db, input.productId!);
-    return fetchProductPageMarkdownForProduct(
-      context.db,
-      id,
-      fetchPageMarkdownWithBrowserFallback,
-      {
-        ...attribution,
-        entityType: "product",
-        entityId: id,
-        useBrowserFallback: input.useBrowserFallback,
-      },
-    );
+    return fetchProductPageMarkdownForProduct(context.db, id, fetchMarkdown, {
+      ...attribution,
+      entityType: "product",
+      entityId: id,
+      useBrowserFallback: input.useBrowserFallback,
+    });
   },
   verifyImages: async (context, input) => {
     const id = await productShortcodes.one(context.db, input.id);
