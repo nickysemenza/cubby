@@ -333,9 +333,9 @@ describe("ingredientScaffold.where", () => {
     },
     { name: "mappingGap", filters: { mappingGap: true } },
   ])("compiles $name from its declared derived value", async ({ filters }) => {
-    expect(await where(filters)).toMatch(
-      /COALESCE\(\(+"Ingredient"\."id" in \(select/,
-    );
+    const rendered = await where(filters);
+    expect(rendered).toContain('"IngredientReadSnapshot"');
+    expect(rendered).toMatch(/ELSE \(+"Ingredient"\."id" in \(select/);
   });
 });
 

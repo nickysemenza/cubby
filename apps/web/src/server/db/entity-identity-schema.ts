@@ -5,9 +5,11 @@ import {
 import { type SQL, sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
+  bigserial,
   check,
   foreignKey,
   index,
+  integer,
   pgTable,
   text,
   timestamp,
@@ -102,6 +104,31 @@ export const entityIdentity = pgTable(
       sql`${table.deletedAt} IS NOT NULL OR ${table.shortcode} IS NOT NULL`,
     ),
   ],
+);
+
+/**
+ * Compacted base live row count per entity kind on `"Entity"`.
+ * Writes append lock-free deltas to `"EntityKindCountDelta"` (zero hot-row
+ * contention or cross-kind deadlocks), compacted periodically into this table.
+ */
+export const entityKindCount = pgTable("EntityKindCount", {
+  kind: text("kind").primaryKey().$type<ShortcodeType>(),
+  liveCount: integer("liveCount").notNull().default(0),
+});
+
+/**
+ * Append-only live-count deltas populated by statement-level triggers on `"Entity"`.
+ * Never takes row locks on existing rows so concurrent multi-kind writes never block
+ * or deadlock; readers sum base + delta under MVCC and background drain compacts it.
+ */
+export const entityKindCountDelta = pgTable(
+  "EntityKindCountDelta",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    kind: text("kind").notNull().$type<ShortcodeType>(),
+    delta: integer("delta").notNull(),
+  },
+  (table) => [index("EntityKindCountDelta_kind_idx").on(table.kind)],
 );
 
 /**

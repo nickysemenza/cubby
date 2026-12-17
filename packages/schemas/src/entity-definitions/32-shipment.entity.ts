@@ -148,6 +148,26 @@ const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "ShipmentTrackingKey.shipmentId",
+      from: "row:ShipmentTrackingKey",
+      to: "shipment",
+      ownership: {
+        kind: "excluded",
+        reason:
+          "Trigger-maintained tracking-key index projection, not a relationship between entities.",
+      },
+      toEnd: {
+        role: "history",
+        label: "tracking keys",
+        description: "Indexed normalized tracking keys for this package.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason:
+            "Deleted shipments clear their tracking keys via trigger or cascade.",
+        },
+      },
+    }),
+    fkEdge({
       column: "ShipmentSourcePackage.shipmentId",
       from: "row:ShipmentSourcePackage",
       to: "shipment",
@@ -653,6 +673,89 @@ const { definition, readSchemas } = defineEntityModel({
           },
         ],
       },
+      seller: {
+        compute: "shipment.seller",
+        publishes: "ownTable",
+        rebuildPhase: "facts",
+        inputs: [
+          {
+            table: "Shipment",
+            match: { id: "id" },
+            columns: [
+              "purchaseId",
+              "purpose",
+              "carrierId",
+              "trackingNumber",
+              "orderId",
+              "deletedAt",
+            ],
+          },
+          {
+            table: "ShipmentObservation",
+            match: { shipmentId: "id" },
+            columns: ["shipmentId", "sourceCaptureId", "supersededById"],
+          },
+          {
+            table: "Purchase",
+            match: { id: "purchaseId" },
+            columns: ["vendorId", "deletedAt"],
+          },
+          {
+            table: "ShopOrder",
+            match: { id: "id" },
+            columns: ["vendorId", "deletedAt"],
+            path: [
+              { table: "ShipmentSourceCapture", from: "shopOrderId", to: "id" },
+              {
+                table: "ShipmentObservationCapture",
+                from: "captureId",
+                to: "observationId",
+              },
+              { table: "ShipmentObservation", from: "id", to: "shipmentId" },
+            ],
+          },
+          {
+            table: "Email",
+            match: { id: "id" },
+            columns: ["sender", "subject", "checksum", "deletedAt"],
+            path: [
+              { table: "ShipmentSourceCapture", from: "emailId", to: "id" },
+              {
+                table: "ShipmentObservationCapture",
+                from: "captureId",
+                to: "observationId",
+              },
+              { table: "ShipmentObservation", from: "id", to: "shipmentId" },
+            ],
+          },
+          {
+            table: "Email",
+            match: { id: "id" },
+            columns: ["orderKeys", "mailKeysChecksum"],
+            targetWhere: {
+              deletedAt: null,
+              purchaseId: null,
+              purpose: "incoming",
+            },
+          },
+          {
+            table: "Vendor",
+            match: { id: "id" },
+            columns: [
+              "orderEmailSenders",
+              "orderEmailSenderPolicies",
+              "website",
+              "name",
+              "deletedAt",
+            ],
+            targetWhere: {
+              deletedAt: null,
+              purchaseId: null,
+              purpose: "incoming",
+            },
+          },
+        ],
+      },
     },
     intents: {
       fields: { full: ["purpose", "carrierId"] },
@@ -679,7 +782,31 @@ const { definition, readSchemas } = defineEntityModel({
     create: null,
   },
   storage: {
-    indexes: [{ on: ["purchaseId"] }, { on: ["carrierId", "trackingNumber"] }],
+    columns: [
+      {
+        key: "resolvedSellerVendorId",
+        kind: "identifier",
+        type: {
+          module: "@cubby/schemas/identifiers",
+          export: "VendorId",
+        },
+      },
+    ],
+    indexes: [
+      { on: ["purchaseId"] },
+      { on: ["carrierId", "trackingNumber"] },
+      {
+        name: "Shipment_resolvedSellerVendor_idx",
+        on: ["resolvedSellerVendorId"],
+        where: "{deletedAt} IS NULL AND {resolvedSellerVendorId} IS NOT NULL",
+      },
+      {
+        name: "Shipment_unlinked_unreviewed_idx",
+        on: ["updatedAt", "id"],
+        where:
+          "{deletedAt} IS NULL AND {purchaseId} IS NULL AND {purchaseAssociationReviewed} = false",
+      },
+    ],
     checks: [{ column: "purpose" }],
   },
   filters: {

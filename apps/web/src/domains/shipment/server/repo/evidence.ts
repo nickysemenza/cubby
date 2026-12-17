@@ -39,16 +39,18 @@ import {
   deliveryFieldCodes,
 } from "~/domains/shipment/server/repo/carrier-evidence";
 import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
+import { refreshShipmentSellers } from "~/domains/shipment/server/repo/shipment-vendor";
 import { mergeTrackingRegistrations } from "~/domains/shipment/server/repo/tracking-registrations";
 import type { Database } from "~/server/db";
 import {
   boundTransaction,
   getDb,
+  isTransaction,
   withTransaction,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { withMoneyLock } from "~/server/db/money-lock";
+import { withMoneyLock, withMoneyScope } from "~/server/db/money-lock";
 import {
   piPublicationCheck,
   PiCohortEvidenceWait,
@@ -178,8 +180,23 @@ async function writeShipmentEvidence(
   options: { convergeDelivered: boolean } = { convergeDelivered: true },
 ) {
   await prepareShipmentEvidenceCapture(db, input, actor);
-  return withMoneyLock(db, async (tdb) => {
-    await lockShipmentWrites(tdb);
+  const packetTrackingKeys = input.shipments.map((submitted) =>
+    [
+      submitted.trackingNumber ?? "",
+      ...submitted.observations.map((obs) => obs.trackingNumber ?? ""),
+      ...(input.source.kind === "carrier_api"
+        ? [input.source.trackingNumber]
+        : []),
+    ].filter((value) => value.trim().length > 0),
+  );
+  const allPacketsKeyed =
+    packetTrackingKeys.length > 0 &&
+    packetTrackingKeys.every((keys) => keys.length > 0);
+  const trackingKeys = allPacketsKeyed ? packetTrackingKeys.flat() : [];
+  const usePerKeyLock = trackingKeys.length > 0 && !isTransaction(db);
+
+  const runBody = async (tdb: Database) => {
+    await lockShipmentWrites(tdb, usePerKeyLock ? trackingKeys : undefined);
     const { capture, sourceKey, emailId, ownerId, notificationDate } =
       await retainSourceCapture(tdb, input, actor, authority);
     const purchaseId = await purchaseReference(tdb, input.purchaseId);
@@ -214,25 +231,65 @@ async function writeShipmentEvidence(
         },
         state,
       );
+    const uniqueShortcodes = [...new Set(state.shipmentIds)];
     if (emailId)
       await recordShipmentOrderId(tdb, {
         emailId,
         purchaseId,
-        shipmentIds: [...new Set(state.shipmentIds)],
+        shipmentIds: uniqueShortcodes,
       });
-    // A `delivered` order Email resolved before this Shipment existed or
-    // joined its Purchase converges now.
-    if (options.convergeDelivered && state.shipmentIds.length)
+    if (uniqueShortcodes.length > 0) {
+      const touched = await getDb(tdb)
+        .select({ id: shipment.id })
+        .from(shipment)
+        .where(
+          and(
+            inArray(shipment.shortcode, uniqueShortcodes),
+            notDeleted(shipment),
+          ),
+        );
+      if (touched.length > 0) {
+        await refreshShipmentSellers(
+          tdb,
+          touched.map((row) => row.id),
+        );
+      }
+    }
+    const deliverPurchaseIds =
+      options.convergeDelivered && uniqueShortcodes.length > 0
+        ? await shipmentPurchaseIds(tdb, uniqueShortcodes)
+        : [];
+    // When running inside a caller transaction, converge delivered mail in-tx;
+    // for standalone per-key intakes, run after commit to avoid lock upgrades.
+    if (deliverPurchaseIds.length > 0 && !usePerKeyLock)
       await convergeDeliveredOrderMail(tdb, {
-        purchaseIds: await shipmentPurchaseIds(tdb, state.shipmentIds),
+        purchaseIds: deliverPurchaseIds,
       });
     return {
-      shipmentIds: [...new Set(state.shipmentIds)],
-      insertedObservations: state.insertedObservations,
-      repeatedObservations: state.repeatedObservations,
-      unresolvedPackages: state.unresolvedPackages,
+      result: {
+        shipmentIds: uniqueShortcodes,
+        insertedObservations: state.insertedObservations,
+        repeatedObservations: state.repeatedObservations,
+        unresolvedPackages: state.unresolvedPackages,
+      },
+      deliverPurchaseIds: usePerKeyLock ? deliverPurchaseIds : [],
     };
-  });
+  };
+
+  const { result, deliverPurchaseIds } = usePerKeyLock
+    ? await withMoneyScope(db, [], runBody)
+    : await withMoneyLock(db, runBody);
+
+  if (deliverPurchaseIds.length > 0) {
+    try {
+      await convergeDeliveredOrderMail(db, {
+        purchaseIds: deliverPurchaseIds,
+      });
+    } catch {
+      // SILENT: evidence is already committed; background mail convergence retries idempotently.
+    }
+  }
+  return result;
 }
 
 /** The live Purchases these Shipments belong to. */
@@ -618,6 +675,7 @@ export async function editShipmentObservation(
           lastSeenAt: membership.lastSeenAt,
         })),
       );
+    await refreshShipmentSellers(tdb, [row.id]);
     await logAuditEntries(tdb, actor, [
       {
         entityKind: "shipment",
@@ -1010,6 +1068,7 @@ export async function mergeShipment(
         survivorChanges: { mergedFrom: { from: null, to: source.shortcode } },
       }),
     );
+    await refreshShipmentSellers(tdb, [target.id]);
     await recordChange(tdb, { kind: "source", categories: ["shipment"] });
     return { shipmentId: parseShortcodeFor("shipment", target.shortcode) };
   });
@@ -1076,6 +1135,7 @@ export async function reassignShipmentEvidence(
         { sourceId: previous.shortcode, targetId: target.shortcode },
         actor,
       );
+    else await refreshShipmentSellers(tdb, [target.id, binding.shipmentId]);
     await logAuditEntries(tdb, actor, [
       {
         entityKind: "shipment",

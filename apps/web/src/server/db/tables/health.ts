@@ -4,6 +4,7 @@ import type {
   DeviceInstallId,
   UserId,
 } from "@cubby/schemas/identifiers";
+import { sql } from "drizzle-orm";
 import {
   boolean,
   doublePrecision,
@@ -79,6 +80,8 @@ export const healthStream = pgTable(
     id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
     memberId: owner(),
     type: text("type").notNull(),
+    /** True once historical readings for this stream have been rolled into `HealthDay`. */
+    daysRolledUp: boolean("daysRolledUp").notNull().default(false),
   },
   (t) => [uniqueIndex("HealthStream_member_type").on(t.memberId, t.type)],
 );
@@ -121,8 +124,51 @@ export const healthReading = pgTable(
     primaryKey({ columns: [t.streamId, t.uuid] }),
     // Leaves out `uuid`: few readings share a start, so sorting ties costs less than storing it.
     index("HealthReading_time").on(t.streamId, t.start),
+    // Range overlap queries (sleep windows, multi-interval scans) probe `(streamId, tsrange)` directly.
+    index("HealthReading_stream_range_gist_idx")
+      .using("gist", t.streamId, sql`tsrange(${t.start}, ${t.end}, '[]')`)
+      .where(
+        sql`${t.start} IS NOT NULL AND ${t.end} IS NOT NULL AND ${t.start} <= ${t.end}`,
+      ),
   ],
 );
+
+export interface HealthDaySourceUnit {
+  source: string;
+  unit: string | null;
+  sum: number;
+  count: number;
+}
+
+export interface HealthDayStages {
+  bySourceUnit?: HealthDaySourceUnit[];
+  /** Preferred daily weigh-in (InBody first, then earliest reading of household day) in kg. */
+  preferredWeightKg?: number | null;
+}
+
+/**
+ * Per-stream household-day rollup maintained on upload so daily quantity plots
+ * and coaching weight lookups read one row per day instead of scanning millions
+ * of raw `HealthReading` rows.
+ */
+export const healthDay = pgTable(
+  "HealthDay",
+  {
+    streamId: integer("streamId")
+      .notNull()
+      .references(() => healthStream.id, { onDelete: "cascade" }),
+    date: text("date").notNull(),
+    sum: doublePrecision("sum").notNull().default(0),
+    min: doublePrecision("min"),
+    max: doublePrecision("max"),
+    count: integer("count").notNull().default(0),
+    stages: jsonb("stages").$type<HealthDayStages>(),
+    updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.streamId, t.date] })],
+);
+
+export type HealthDayRow = typeof healthDay.$inferSelect;
 export const healthReadingPart = pgTable(
   "HealthReadingPart",
   {

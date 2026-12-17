@@ -3,12 +3,13 @@ import { parseEntityId } from "@cubby/schemas/identifiers";
 import { desc, eq, inArray, type SQL } from "drizzle-orm";
 
 import { reconcileShipment } from "~/domains/shipment/server/repo/reconcile-shipment";
+import { refreshShipmentSellers } from "~/domains/shipment/server/repo/shipment-vendor";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
   databaseForTransaction,
   isTransaction,
 } from "~/server/db/helpers/core";
-import { withMoneyLock } from "~/server/db/money-lock";
+import { withMoneyScope } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { shipment, shipmentPackageObservation } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
@@ -56,7 +57,7 @@ export async function appendShipmentHeader(
   },
   actor: ActorContext = systemActor(),
 ) {
-  return withMoneyLock(db, async (tx) => {
+  return withMoneyScope(db, [], async (tx) => {
     const q = repositoryQueries(tx);
     const key =
       input.scopeKey ??
@@ -100,6 +101,8 @@ export async function appendShipmentHeader(
       );
     }
 
+    await refreshShipmentSellers(tx, [outcome.id]);
+
     const [row] = await q
       .select()
       .from(shipment)
@@ -109,8 +112,16 @@ export async function appendShipmentHeader(
   });
 }
 
+const SELLER_AFFECTING_COLUMNS = new Set([
+  "purchaseId",
+  "purpose",
+  "carrierId",
+  "trackingNumber",
+  "orderId",
+]);
+
 /**
- * Directly updates matching `Shipment` rows under `withMoneyLock`, recording
+ * Directly updates matching `Shipment` rows under `withMoneyScope`, recording
  * member `Decision` overrides and `AuditLog` entries without kernel machinery.
  */
 export async function updateShipmentWhere(
@@ -120,7 +131,7 @@ export async function updateShipmentWhere(
   actor: ActorContext = systemActor(),
 ) {
   const source = isTransaction(db) ? databaseForTransaction(db) : db;
-  return withMoneyLock(source, async (tx) => {
+  return withMoneyScope(source, [], async (tx) => {
     const q = repositoryQueries(tx);
     const rows = await q.select().from(shipment).where(where);
     if (rows.length === 0) return [];
@@ -160,6 +171,7 @@ export async function updateShipmentWhere(
       }
     }
 
+    const sellerRefreshIds: string[] = [];
     const now = new Date();
     for (const row of rows) {
       const subject = `shipment:${row.id}`;
@@ -238,6 +250,16 @@ export async function updateShipmentWhere(
         action: "update",
         changes,
       });
+
+      if (
+        Object.keys(changes).some((key) => SELLER_AFFECTING_COLUMNS.has(key))
+      ) {
+        sellerRefreshIds.push(row.id);
+      }
+    }
+
+    if (sellerRefreshIds.length > 0) {
+      await refreshShipmentSellers(tx, sellerRefreshIds);
     }
 
     return q

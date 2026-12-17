@@ -16,7 +16,6 @@ import {
 } from "~/entity/model/list-contracts";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
-import { notDeleted } from "~/server/db/helpers/predicates";
 import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
 import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-utils";
 
@@ -78,7 +77,10 @@ export const getEntityCounts = async (db: Database): Promise<EntityCounts> => {
 
   const countCol = (entity: LocalCountEntity): SQL => {
     if (plainEntities.has(entity)) {
-      return sql`coalesce((SELECT count FROM live_entity_counts WHERE kind = ${entity}), 0)`;
+      return sql`GREATEST(0, (
+        coalesce((SELECT "liveCount" FROM "EntityKindCount" WHERE kind = ${entity}), 0)
+        + coalesce((SELECT sum(delta)::int FROM "EntityKindCountDelta" WHERE kind = ${entity}), 0)
+      ))::int`;
     }
     const where = filteredWheres.get(entity);
     const from = sql`${SHORTCODE_TABLE[entity]}`;
@@ -91,16 +93,7 @@ export const getEntityCounts = async (db: Database): Promise<EntityCounts> => {
     (entity) => sql`${countCol(entity)} AS ${sql.identifier(entity)}`,
   );
 
-  const query =
-    plainEntities.size > 0
-      ? sql`WITH live_entity_counts AS MATERIALIZED (
-          SELECT kind, count(*)::int AS count
-          FROM "Entity"
-          WHERE ${notDeleted("Entity")}
-          GROUP BY kind
-        )
-        SELECT ${sql.join(fragments, sql`, `)}`
-      : sql`SELECT ${sql.join(fragments, sql`, `)}`;
+  const query = sql`SELECT ${sql.join(fragments, sql`, `)}`;
 
   const res = await getDb(db).execute<Record<string, number>>(query);
   const row = res.rows[0];
@@ -111,3 +104,34 @@ export const getEntityCounts = async (db: Database): Promise<EntityCounts> => {
     ),
   );
 };
+
+/**
+ * Atomically fold append-only `"EntityKindCountDelta"` rows into `"EntityKindCount"`.
+ * Concurrent inserts append new delta rows without blocking; MVCC readers always
+ * see exact `base + uncompacted deltas`.
+ */
+export async function compactEntityKindCounts(db: Database): Promise<number> {
+  const res = await getDb(db).execute<{ compacted: number }>(sql`
+    WITH drained AS (
+      DELETE FROM "EntityKindCountDelta"
+      RETURNING kind, delta
+    ),
+    rolled AS (
+      SELECT kind, sum(delta)::int AS delta
+      FROM drained
+      GROUP BY kind
+      HAVING sum(delta) <> 0
+      ORDER BY kind
+    ),
+    applied AS (
+      INSERT INTO "EntityKindCount" (kind, "liveCount")
+      SELECT kind, delta
+      FROM rolled
+      ON CONFLICT (kind) DO UPDATE SET
+        "liveCount" = GREATEST(0, "EntityKindCount"."liveCount" + EXCLUDED."liveCount")
+      RETURNING kind
+    )
+    SELECT (SELECT count(*)::int FROM drained) AS compacted
+  `);
+  return res.rows[0]?.compacted ?? 0;
+}

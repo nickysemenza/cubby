@@ -90,6 +90,7 @@ import {
   vendorNameResolution,
 } from "~/domains/vendor/server/policy/vendor-identity";
 import { vendorStatementLabels } from "~/domains/vendor/server/repo/merchant-vendor-inference";
+import { vendorSnapshotOrLiveSql } from "~/domains/vendor/server/repo/read-snapshot";
 import { vendorSearch } from "~/domains/vendor/server/repo/search-read-vendor";
 import {
   readDistinctVendorPairs,
@@ -115,6 +116,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   lockAndValidateForDelete,
   shortcodeSetCondition,
+  textArrayParam,
 } from "~/server/db/helpers/query";
 import { outer, related } from "~/server/db/helpers/related";
 import { acquireMoneyLock } from "~/server/db/money-lock";
@@ -419,13 +421,40 @@ export const vendorScaffold = listScaffold("vendor", vendor, {
   readSchema: vendorRepositoryReadSchema,
   derived: {
     role: vendorRole,
-    brandCategoryCount: vendorBrandCategoryCount,
-    purchasedBrandProductCount: vendorPurchasedBrandProductCount,
-    brandSpend: vendorBrandSpend,
-    documentedPurchaseCount: vendorDocumentedPurchaseCount,
-    missingItemizationCount: vendorMissingItemizationCount,
+    brandCategoryCount: vendorSnapshotOrLiveSql(
+      sql`"Vendor"."id"`,
+      sql`vrs."brandCategoryCount"`,
+      vendorBrandCategoryCount,
+    ),
+    purchasedBrandProductCount: vendorSnapshotOrLiveSql(
+      sql`"Vendor"."id"`,
+      sql`vrs."purchasedBrandProductCount"`,
+      vendorPurchasedBrandProductCount,
+    ),
+    brandSpend: vendorSnapshotOrLiveSql(
+      sql`"Vendor"."id"`,
+      sql`(vrs."brandSpendCents"::numeric / 100)::double precision`,
+      vendorBrandSpend,
+    ),
+    documentedPurchaseCount: vendorSnapshotOrLiveSql(
+      sql`"Vendor"."id"`,
+      sql`vrs."documentedPurchaseCount"`,
+      vendorDocumentedPurchaseCount,
+    ),
+    missingItemizationCount: vendorSnapshotOrLiveSql(
+      sql`"Vendor"."id"`,
+      sql`vrs."missingItemizationCount"`,
+      vendorMissingItemizationCount,
+    ),
     // A vendor with no purchases leads a newest-first list.
-    latestPurchaseDate: { sql: vendorLatestPurchaseDate, nulls: "high" },
+    latestPurchaseDate: {
+      sql: vendorSnapshotOrLiveSql(
+        sql`"Vendor"."id"`,
+        sql`vrs."latestPurchaseDate"::date`,
+        vendorLatestPurchaseDate,
+      ),
+      nulls: "high",
+    },
     mailSearch: vendorMailSearch.value(vendorMailSearchSql, {
       projection: "binding",
     }),
@@ -1860,6 +1889,12 @@ export const mergeVendors = async (
       actor,
       survivorChanges,
     });
+    // Keep ShipmentTrackingKey.carrierKey aligned with the canonical survivor ID.
+    await tx.execute(sql`
+      UPDATE "ShipmentTrackingKey"
+      SET "carrierKey" = ${keepId}::text
+      WHERE "carrierKey" = ANY(${textArrayParam(losers)})
+    `);
     await recordDecisions(
       databaseForTransaction(tx),
       actor,

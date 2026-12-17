@@ -1511,6 +1511,80 @@ const { definition, readSchemas } = defineEntityModel({
       // A displayable logo image.
       hasLogo: { type: "boolean" },
     },
+    stored: {
+      readSnapshot: {
+        compute: "vendor.readSnapshot",
+        publishes: "ownTable",
+        rebuildPhase: "facts",
+        inputs: [
+          {
+            table: "Vendor",
+            match: { id: "id" },
+            columns: [
+              "website",
+              "orderEmailSenders",
+              "orderEmailSenderPolicies",
+              "itemizationExpectation",
+              "orderEvidence",
+              "deletedAt",
+            ],
+          },
+          {
+            table: "Purchase",
+            match: { vendorId: "id" },
+            columns: [
+              "vendorId",
+              "date",
+              "itemizationExpectation",
+              "deletedAt",
+            ],
+          },
+          {
+            table: "Product",
+            match: { brandId: "id" },
+            columns: ["brandId", "categoryId", "deletedAt"],
+          },
+          {
+            table: "Expense",
+            match: { productId: "id" },
+            columns: ["productId", "purchaseId", "cost", "deletedAt"],
+            path: [{ table: "Product", from: "id", to: "brandId" }],
+          },
+          {
+            table: "EntityAttachment",
+            match: { entityId: "id" },
+            where: { entityKind: "purchase" },
+            columns: ["documentKind", "deletedAt"],
+            path: [{ table: "Purchase", from: "id", to: "vendorId" }],
+          },
+          {
+            table: "EntityLink",
+            match: { fromEntityId: "id" },
+            where: { kind: "purchaseProduct" },
+            columns: ["deletedAt"],
+            path: [{ table: "Purchase", from: "id", to: "vendorId" }],
+          },
+          {
+            table: "SourceOrderObservation",
+            match: { purchaseId: "id" },
+            columns: ["purchaseId", "sourceKind", "deletedAt"],
+            path: [{ table: "Purchase", from: "id", to: "vendorId" }],
+          },
+          {
+            table: "EmailPurchaseLink",
+            match: { purchaseId: "id" },
+            columns: ["purchaseId", "kind", "ownerEligible"],
+            path: [{ table: "Purchase", from: "id", to: "vendorId" }],
+          },
+          {
+            table: "ProductCategory",
+            match: { id: "id" },
+            columns: ["deletedAt"],
+            path: [{ table: "Product", from: "categoryId", to: "brandId" }],
+          },
+        ],
+      },
+    },
     sort: {
       fields: [
         "spend",

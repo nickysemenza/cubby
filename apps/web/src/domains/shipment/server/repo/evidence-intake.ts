@@ -86,6 +86,7 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { textArrayParam } from "~/server/db/helpers/query";
 import { requested, requestedRows } from "~/server/db/helpers/requested";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
@@ -206,9 +207,46 @@ const withinIdentityPeriod = (days: readonly (string | null)[]) => {
 const sourcePackageSpelling = (key: string) =>
   key.toLowerCase().replaceAll(/[^\p{L}\p{N}]/gu, "") || key;
 
-// Intake and explicit corrections share the money and shipment advisory locks:
-// replay cannot race a package merge.
-export async function lockShipmentWrites(db: Database) {
+// Intake and explicit corrections use two-tier shipment advisory locks:
+// per-tracking-key intakes take shared coarse + lexicographically sorted fine
+// keys so unrelated packages run concurrently; whole-graph merges take the
+// exclusive coarse lock.
+export async function lockShipmentWrites(
+  db: Database,
+  trackingKeys?: readonly string[],
+) {
+  if (trackingKeys && trackingKeys.length > 0) {
+    const normalized = [
+      ...new Set(
+        trackingKeys
+          .map((value) => normalizeTrackingNumber(value))
+          .filter((value) => value.length > 0),
+      ),
+    ].sort();
+    if (normalized.length > 0) {
+      await getDb(db).execute(
+        sql`SELECT pg_advisory_xact_lock_shared(hashtextextended('shipment-evidence-intake', 0))`,
+      );
+      await getDb(db).execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended('shipment-tracking-key:' || sorted.tk, 0))
+            FROM (
+              SELECT DISTINCT tk
+              FROM (
+                SELECT shipment_tracking_key(k) AS tk
+                FROM unnest(${textArrayParam(normalized)}) AS t(k)
+                UNION
+                SELECT sibling."trackingKey" AS tk
+                FROM unnest(${textArrayParam(normalized)}) AS t(k)
+                JOIN "ShipmentTrackingKey" hit ON hit."trackingKey" = shipment_tracking_key(k)
+                JOIN "ShipmentTrackingKey" sibling ON sibling."shipmentId" = hit."shipmentId"
+              ) all_keys
+              WHERE tk IS NOT NULL AND tk <> ''
+              ORDER BY tk
+            ) sorted`,
+      );
+      return;
+    }
+  }
   await acquireMoneyLock(getDb(db));
   await getDb(db).execute(
     sql`SELECT pg_advisory_xact_lock(hashtextextended('shipment-evidence-intake', 0))`,

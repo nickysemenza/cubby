@@ -30,19 +30,17 @@ import {
 } from "drizzle-orm";
 
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
-import {
-  householdLocalDate,
-  householdDateTime,
-  shiftPlainDate,
-} from "~/lib/household-date";
+import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { oauthConsent } from "~/server/db/auth.schema";
+import { arrayElement, textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   householdDaySql,
   householdDayRangeConditions,
+  uuidArrayParam,
 } from "~/server/db/helpers/query";
 import {
   device,
@@ -50,8 +48,10 @@ import {
   coachingCheckIn,
   coachingDailyState,
   coachingDiaryDay,
+  coachingReplayState,
   healthConnection as connection,
   healthCoverage as coverage,
+  healthDay,
   healthOrigin as origin,
   healthReading as reading,
   healthReadingPart as part,
@@ -243,7 +243,7 @@ async function ensureStream(
   if (known) return known.id;
   const [created] = await client
     .insert(stream)
-    .values({ memberId, type })
+    .values({ memberId, type, daysRolledUp: true })
     .returning({ id: stream.id });
   return created!.id;
 }
@@ -344,16 +344,44 @@ export function connectHealth(
       .where(eq(coverage.memberId, memberId));
   });
 }
-async function invalidateCoachingReplay(db: Database, memberId: LedgerPartyId) {
+async function invalidateCoachingReplay(
+  db: Database,
+  memberId: LedgerPartyId,
+  earliestDate?: string,
+) {
   const client = getDb(db);
-  // Advance the tuple revision while ownerWrite holds this member's row.
+  // Advance the tuple revision while ownerWrite holds this member's advisory lock.
   await client
     .update(ledgerParty)
     .set({ updatedAt: sql`${ledgerParty.updatedAt}` })
     .where(eq(ledgerParty.id, memberId));
   await client
     .delete(coachingDailyState)
-    .where(eq(coachingDailyState.memberId, memberId));
+    .where(
+      earliestDate
+        ? and(
+            eq(coachingDailyState.memberId, memberId),
+            gte(coachingDailyState.date, earliestDate),
+          )
+        : eq(coachingDailyState.memberId, memberId),
+    );
+  await client
+    .insert(coachingReplayState)
+    .values({
+      memberId,
+      algorithmVersion: "",
+      earliestDirtyDate: earliestDate ?? "0001-01-01",
+      updatedAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: coachingReplayState.memberId,
+      set: {
+        earliestDirtyDate: earliestDate
+          ? sql`CASE WHEN ${coachingReplayState.earliestDirtyDate} IS NULL THEN ${earliestDate} ELSE LEAST(${coachingReplayState.earliestDirtyDate}, ${earliestDate}) END`
+          : "0001-01-01",
+        updatedAt: sql`GREATEST(clock_timestamp(), ${coachingReplayState.updatedAt} + interval '1 microsecond')`,
+      },
+    });
 }
 
 // Keep the member's decision and accepted budget, but remove observations and
@@ -396,6 +424,9 @@ export function disconnectHealth(
         .delete(coachingDiaryDay)
         .where(eq(coachingDiaryDay.memberId, id));
       const streams = memberStreams(db, id);
+      await client
+        .delete(healthDay)
+        .where(inArray(healthDay.streamId, streams));
       await client.delete(part).where(inArray(part.streamId, streams));
       await client.delete(reading).where(inArray(reading.streamId, streams));
       await client.delete(origin).where(inArray(origin.streamId, streams));
@@ -437,7 +468,283 @@ export function authorizeClient(
       });
   });
 }
-const identity = [reading.streamId, reading.uuid];
+const orderedArrayLiteral = (
+  values: readonly (string | number | Date | null | undefined)[],
+) =>
+  `{${values
+    .map((v) =>
+      v === null || v === undefined
+        ? "NULL"
+        : arrayElement(
+            v instanceof Date ? v.toISOString().replace("Z", "") : String(v),
+          ),
+    )
+    .join(",")}}`;
+
+const isRollupStreamType = (type: string) =>
+  type.startsWith(QUANTITY_PREFIX) || type === ACTIVITY_SUMMARY;
+
+/**
+ * Recompute `"HealthDay"` rows for one stream, either for a specific set of
+ * affected household dates (upload path), a bounded `[from, to]` date range
+ * (chunked background backfill), or the entire stream.
+ */
+async function upsertHealthDays(
+  db: Database,
+  streamId: number,
+  type: string,
+  dates?: readonly string[],
+  dateRange?: { from: string; to: string },
+) {
+  if (!isRollupStreamType(type)) return;
+  const client = getDb(db);
+  const name = type.startsWith(QUANTITY_PREFIX)
+    ? type.slice(QUANTITY_PREFIX.length)
+    : type;
+  const isCumulative = cumulative.test(name);
+  const isBodyMass = type === "HKQuantityTypeIdentifierBodyMass";
+  const uniqueDates = dates ? [...new Set(dates)].sort() : null;
+  if (uniqueDates && uniqueDates.length === 0) return;
+
+  const rangeFilter = uniqueDates
+    ? sql`AND ${and(
+        ...householdDayRangeConditions(
+          reading.start,
+          uniqueDates[0]!,
+          uniqueDates[uniqueDates.length - 1]!,
+        ),
+      )} AND to_char(${householdDaySql(reading.start)}, 'YYYY-MM-DD') = ANY(${textArrayParam(uniqueDates)})`
+    : dateRange
+      ? sql`AND ${and(
+          ...householdDayRangeConditions(
+            reading.start,
+            dateRange.from,
+            dateRange.to,
+          ),
+        )} AND to_char(${householdDaySql(reading.start)}, 'YYYY-MM-DD') >= ${dateRange.from}
+        AND to_char(${householdDaySql(reading.start)}, 'YYYY-MM-DD') <= ${dateRange.to}`
+      : sql``;
+
+  const upserted = await client.execute<{ date: string }>(sql`
+    WITH base AS (
+      SELECT
+        to_char(${householdDaySql(reading.start)}, 'YYYY-MM-DD') AS day,
+        ${reading.start} AS start,
+        ${reading.uuid} AS uuid,
+        ${reading.value} AS value,
+        ${origin.unit} AS unit,
+        ${origin.source} AS source
+      FROM ${reading}
+      JOIN ${origin} ON ${origin.id} = ${reading.originId}
+      WHERE ${reading.streamId} = ${streamId}
+        AND ${reading.start} IS NOT NULL
+        AND ${reading.value} IS NOT NULL
+        ${rangeFilter}
+    ),
+    by_source AS (
+      SELECT
+        day,
+        ${isCumulative ? sql`source` : sql`''::text`} AS source,
+        unit,
+        sum(value) AS sum,
+        count(*)::int AS count
+      FROM base
+      GROUP BY 1, 2, 3
+    ),
+    source_agg AS (
+      SELECT
+        day,
+        jsonb_agg(
+          jsonb_build_object('source', source, 'unit', unit, 'sum', sum, 'count', count)
+          ORDER BY sum DESC, unit ASC NULLS LAST, source ASC
+        ) AS by_source_unit
+      FROM by_source
+      GROUP BY day
+    ),
+    day_totals AS (
+      SELECT
+        day,
+        sum(value) AS sum,
+        min(value) AS min,
+        max(value) AS max,
+        count(*)::int AS count
+      FROM base
+      GROUP BY day
+    ),
+    preferred_weight AS (
+      SELECT DISTINCT ON (day)
+        day,
+        value AS weight_kg
+      FROM base
+      WHERE ${isBodyMass} AND unit = 'kg' AND value > 0
+      ORDER BY day, (lower(source) LIKE '%inbody%') DESC, start ASC, uuid ASC
+    )
+    INSERT INTO "HealthDay" ("streamId", date, sum, min, max, count, stages, "updatedAt")
+    SELECT
+      ${streamId},
+      t.day,
+      t.sum,
+      t.min,
+      t.max,
+      t.count,
+      jsonb_strip_nulls(jsonb_build_object(
+        'bySourceUnit', s.by_source_unit,
+        'preferredWeightKg', pw.weight_kg
+      )),
+      now()
+    FROM day_totals t
+    JOIN source_agg s ON s.day = t.day
+    LEFT JOIN preferred_weight pw ON pw.day = t.day
+    ON CONFLICT ("streamId", date) DO UPDATE SET
+      sum = excluded.sum,
+      min = excluded.min,
+      max = excluded.max,
+      count = excluded.count,
+      stages = excluded.stages,
+      "updatedAt" = excluded."updatedAt"
+    RETURNING date
+  `);
+
+  if (uniqueDates) {
+    const present = new Set(upserted.rows.map((row) => row.date));
+    const empty = uniqueDates.filter((date) => !present.has(date));
+    if (empty.length > 0) {
+      await client
+        .delete(healthDay)
+        .where(
+          and(eq(healthDay.streamId, streamId), inArray(healthDay.date, empty)),
+        );
+    }
+  }
+}
+
+const HEALTH_DAY_BACKFILL_CHUNK_DAYS = 90;
+
+/**
+ * Background backfill for legacy `"HealthStream"` rows with `daysRolledUp = false`.
+ * Processes one stream per call in bounded 90-day chunks under the per-stream
+ * advisory lock so concurrent `uploadHealth` batches remain linearizable without
+ * blocking HTTP reads or locking a stream for minutes.
+ */
+export async function backfillPendingHealthDays(
+  db: Database,
+): Promise<{ processedStreams: number; more: boolean }> {
+  const client = getDb(db);
+  const pending = await client
+    .select({
+      id: stream.id,
+      memberId: stream.memberId,
+      type: stream.type,
+    })
+    .from(stream)
+    .where(
+      and(
+        eq(stream.daysRolledUp, false),
+        or(
+          sql`${stream.type} LIKE ${`${QUANTITY_PREFIX}%`}`,
+          eq(stream.type, ACTIVITY_SUMMARY),
+        ),
+      ),
+    )
+    .orderBy(asc(stream.id))
+    .limit(2);
+
+  const target = pending[0];
+  if (!target) return { processedStreams: 0, more: false };
+
+  const [minRow] = await client
+    .select({ start: reading.start })
+    .from(reading)
+    .where(
+      and(
+        eq(reading.streamId, target.id),
+        isNotNull(reading.start),
+        isNotNull(reading.value),
+      ),
+    )
+    .orderBy(asc(reading.start))
+    .limit(1);
+  const [maxRow] = await client
+    .select({ start: reading.start })
+    .from(reading)
+    .where(
+      and(
+        eq(reading.streamId, target.id),
+        isNotNull(reading.start),
+        isNotNull(reading.value),
+      ),
+    )
+    .orderBy(desc(reading.start))
+    .limit(1);
+
+  if (!minRow?.start || !maxRow?.start) {
+    await withTransactionDatabase(db, async (tx) => {
+      const txClient = getDb(tx);
+      await advisoryXactLock(
+        txClient,
+        "health-type",
+        `${target.memberId}/${target.type}`,
+      );
+      await txClient
+        .update(stream)
+        .set({ daysRolledUp: true })
+        .where(eq(stream.id, target.id));
+    });
+    return { processedStreams: 1, more: pending.length > 1 };
+  }
+
+  let chunkStart = householdLocalDate(minRow.start);
+  const maxDate = householdLocalDate(maxRow.start);
+  while (chunkStart <= maxDate) {
+    const candidateEnd = shiftPlainDate(
+      chunkStart,
+      HEALTH_DAY_BACKFILL_CHUNK_DAYS - 1,
+    );
+    const chunkEnd = candidateEnd < maxDate ? candidateEnd : maxDate;
+    const isFinalChunk = chunkEnd >= maxDate;
+    await withTransactionDatabase(db, async (tx) => {
+      const txClient = getDb(tx);
+      await advisoryXactLock(
+        txClient,
+        "health-type",
+        `${target.memberId}/${target.type}`,
+      );
+      const [rechecked] = await txClient
+        .select({ daysRolledUp: stream.daysRolledUp })
+        .from(stream)
+        .where(eq(stream.id, target.id))
+        .limit(1);
+      if (!rechecked || rechecked.daysRolledUp) return;
+      await upsertHealthDays(tx, target.id, target.type, undefined, {
+        from: chunkStart,
+        to: chunkEnd,
+      });
+      if (isFinalChunk) {
+        await txClient
+          .update(stream)
+          .set({ daysRolledUp: true })
+          .where(eq(stream.id, target.id));
+      }
+    });
+    chunkStart = shiftPlainDate(chunkEnd, 1);
+  }
+
+  return { processedStreams: 1, more: pending.length > 1 };
+}
+
+async function lookupStreamRollupState(
+  db: Database,
+  memberId: LedgerPartyId,
+  type: string,
+): Promise<{ id: number; daysRolledUp: boolean } | null> {
+  const [found] = await getDb(db)
+    .select({ id: stream.id, daysRolledUp: stream.daysRolledUp })
+    .from(stream)
+    .where(and(eq(stream.memberId, memberId), eq(stream.type, type)))
+    .limit(1);
+  return found ?? null;
+}
+
 export function uploadHealth(
   context: AuthenticatedOperationContext,
   input: HealthBatch | HealthPart | HealthProgress,
@@ -517,56 +824,40 @@ export function uploadHealth(
         return;
       }
       const deleted = new Set(input.deleted.map((id) => id.toLowerCase()));
-      // Owner writes hold the member row lock. Count transitions for the affected keys
-      // only, so opening Health never scans an entire multi-year archive.
-      const incoming = new Set(
-        input.samples.map((row) => row.uuid.toLowerCase()),
-      );
-      const keys = [...new Set([...incoming, ...deleted])];
-      const prior = keys.length
-        ? await client
-            .select({ uuid: reading.uuid, start: reading.start })
-            .from(reading)
-            .where(and(scope, inArray(reading.uuid, keys)))
-        : [];
       let delta = 0;
-      for (const row of prior) {
-        incoming.delete(row.uuid);
-        if (row.start && deleted.has(row.uuid)) delta--;
-      }
-      for (const uuid of incoming) if (!deleted.has(uuid)) delta++;
-      if (type === "HKQuantityTypeIdentifierBodyMass" && keys.length) {
-        const removed = prior
-          .flatMap((row) =>
-            row.start && deleted.has(row.uuid)
-              ? [householdLocalDate(row.start)]
-              : [],
-          )
-          .sort();
-        if (removed[0]) await forgetWeightEvidence(db, memberId, removed[0]);
-        // A changed weigh-in can affect every later adaptive estimate.
-        await invalidateCoachingReplay(db, memberId);
-      }
-      if (deleted.size) {
-        await client
-          .insert(reading)
-          .values([...deleted].map((uuid) => ({ streamId, uuid })))
-          .onConflictDoUpdate({
-            target: identity,
-            set: {
-              start: null,
-              end: null,
-              value: null,
-              originId: null,
-              parts: 0,
-              flags: 0,
-              label: null,
-              extra: null,
-            },
-          });
+      const affectedDates = new Set<string>();
+      const removedDates: string[] = [];
+      if (deleted.size > 0) {
+        const deletedIds = [...deleted];
+        const priorDeleted = await client
+          .select({ uuid: reading.uuid, start: reading.start })
+          .from(reading)
+          .where(and(scope, inArray(reading.uuid, deletedIds)));
+        for (const row of priorDeleted) {
+          if (row.start) {
+            delta--;
+            const day = householdLocalDate(row.start);
+            affectedDates.add(day);
+            removedDates.push(day);
+          }
+        }
+        await client.execute(sql`
+          INSERT INTO "HealthReading" ("streamId", uuid)
+          SELECT ${streamId}, u.uuid
+          FROM unnest(${uuidArrayParam(deletedIds)}) AS u(uuid)
+          ON CONFLICT ("streamId", uuid) DO UPDATE SET
+            start = NULL,
+            "end" = NULL,
+            value = NULL,
+            "originId" = NULL,
+            parts = 0,
+            flags = 0,
+            label = NULL,
+            extra = NULL
+        `);
         await client
           .delete(part)
-          .where(and(parts, inArray(part.uuid, [...deleted])));
+          .where(and(parts, inArray(part.uuid, deletedIds)));
       }
       const rows = [
         ...new Map(
@@ -589,46 +880,108 @@ export function uploadHealth(
           return {
             origin: from,
             hash: originHash(from),
-            row: { ...row, ...time, ...stored, label, streamId },
+            row: {
+              ...row,
+              uuid: row.uuid.toLowerCase(),
+              ...time,
+              ...stored,
+              label,
+              streamId,
+            },
           };
         });
+      let changedSamples = 0;
       if (rows.length) {
         const origins = await ensureOrigins(
           db,
           streamId,
           new Map(rows.map((entry) => [entry.hash, entry.origin])),
         );
-        // Snapshot queries (activity summaries, characteristics, medications) return revised
-        // values under a stable key. An explicit deletion always wins, even on a replay.
-        const inserted = await client
-          .insert(reading)
-          .values(
-            rows.map((entry) => ({
-              ...entry.row,
-              originId: origins.get(entry.hash)!,
-            })),
-          )
-          .onConflictDoUpdate({
-            target: identity,
-            set: {
-              start: sql`excluded."start"`,
-              end: sql`excluded."end"`,
-              value: sql`excluded."value"`,
-              originId: sql`excluded."originId"`,
-              flags: sql`excluded."flags"`,
-              label: sql`excluded."label"`,
-              extra: sql`excluded."extra"`,
-            },
-            setWhere: and(
-              isNotNull(reading.start),
-              eq(reading.parts, 0),
-              sql`excluded."parts" = 0`,
-              sql`(${reading.label},${reading.extra},${reading.flags},${reading.value},${reading.originId},${reading.start},${reading.end})
-              IS DISTINCT FROM (excluded."label",excluded."extra",excluded."flags",excluded."value",excluded."originId",excluded."start",excluded."end")`,
+        // Capture pre-upsert dates for incoming UUIDs so moved readings recompute
+        // both old and new HealthDay rows and invalidate coaching from the earlier day.
+        const priorRows = await client
+          .select({ uuid: reading.uuid, start: reading.start })
+          .from(reading)
+          .where(
+            and(
+              scope,
+              inArray(
+                reading.uuid,
+                rows.map((entry) => entry.row.uuid),
+              ),
             ),
-          })
-          .returning({ uuid: reading.uuid, parts: reading.parts });
-        const segmented = inserted.filter((row) => row.parts > 0);
+          );
+        const priorStartByUuid = new Map<string, Date>();
+        for (const prior of priorRows) {
+          if (prior.start) priorStartByUuid.set(prior.uuid, prior.start);
+        }
+        // Single-statement unnest upsert avoids a separate full-row read and skips
+        // unchanged rows (`IS DISTINCT FROM`). `xmax = 0` identifies net-new inserts.
+        const upserted = await client.execute<{
+          uuid: string;
+          parts: number;
+          inserted: boolean;
+          start: string | Date | null;
+        }>(sql`
+          INSERT INTO "HealthReading" (
+            "streamId", uuid, start, "end", value, "originId", parts, flags, label, extra
+          )
+          SELECT
+            ${streamId}, u.uuid, u.start, u."end", u.value, u."originId",
+            u.parts, u.flags, u.label, u.extra
+          FROM unnest(
+            ${orderedArrayLiteral(rows.map((e) => e.row.uuid))}::uuid[],
+            ${orderedArrayLiteral(rows.map((e) => e.row.start))}::timestamp[],
+            ${orderedArrayLiteral(rows.map((e) => e.row.end))}::timestamp[],
+            ${orderedArrayLiteral(rows.map((e) => e.row.value))}::double precision[],
+            ${orderedArrayLiteral(rows.map((e) => origins.get(e.hash)!))}::integer[],
+            ${orderedArrayLiteral(rows.map((e) => e.row.parts))}::smallint[],
+            ${orderedArrayLiteral(rows.map((e) => e.row.flags))}::smallint[],
+            ${orderedArrayLiteral(rows.map((e) => e.row.label))}::text[],
+            ${orderedArrayLiteral(rows.map((e) => e.row.extra))}::text[]
+          ) AS u(uuid, start, "end", value, "originId", parts, flags, label, extra)
+          ON CONFLICT ("streamId", uuid) DO UPDATE SET
+            start = excluded.start,
+            "end" = excluded."end",
+            value = excluded.value,
+            "originId" = excluded."originId",
+            flags = excluded.flags,
+            label = excluded.label,
+            extra = excluded.extra
+          WHERE "HealthReading".start IS NOT NULL
+            AND "HealthReading".parts = 0
+            AND excluded.parts = 0
+            AND (
+              "HealthReading".label, "HealthReading".extra, "HealthReading".flags,
+              "HealthReading".value, "HealthReading"."originId",
+              "HealthReading".start, "HealthReading"."end"
+            ) IS DISTINCT FROM (
+              excluded.label, excluded.extra, excluded.flags,
+              excluded.value, excluded."originId",
+              excluded.start, excluded."end"
+            )
+          RETURNING uuid::text AS uuid, parts, (xmax = 0) AS inserted, start
+        `);
+        changedSamples = upserted.rows.length;
+        for (const row of upserted.rows) {
+          if (row.inserted) delta++;
+          const priorStart = priorStartByUuid.get(row.uuid);
+          if (priorStart) affectedDates.add(householdLocalDate(priorStart));
+          if (row.start) {
+            const d =
+              row.start instanceof Date
+                ? row.start
+                : new Date(
+                    row.start.includes("T")
+                      ? row.start.endsWith("Z")
+                        ? row.start
+                        : `${row.start}Z`
+                      : `${row.start.replace(" ", "T")}Z`,
+                  );
+            affectedDates.add(householdLocalDate(d));
+          }
+        }
+        const segmented = upserted.rows.filter((row) => row.parts > 0);
         if (segmented.length) {
           const sums = await client
             .select({ uuid: part.uuid, n: count(), last: max(part.index) })
@@ -659,6 +1012,19 @@ export function uploadHealth(
               "Incomplete Health sample. Retry all parts.",
             );
         }
+      }
+      if (affectedDates.size > 0) {
+        await upsertHealthDays(db, streamId, type, [...affectedDates]);
+      }
+      if (
+        type === "HKQuantityTypeIdentifierBodyMass" &&
+        (removedDates.length > 0 || changedSamples > 0)
+      ) {
+        removedDates.sort();
+        if (removedDates[0])
+          await forgetWeightEvidence(db, memberId, removedDates[0]);
+        const earliestAffected = [...affectedDates].sort()[0];
+        await invalidateCoachingReplay(db, memberId, earliestAffected);
       }
       const status = { checkedAt: new Date(), complete: input.complete };
       await client
@@ -882,30 +1248,54 @@ export async function getHealthWeights(
   from: string,
   to: string,
 ) {
-  // Prefer an original scale reading over a mirrored weigh-in, then the first reading of the household day.
-  const rows = await getDb(db)
-    .select({ start: reading.start, value: reading.value })
-    .from(reading)
-    .innerJoin(origin, eq(origin.id, reading.originId))
-    .where(
-      and(
-        inStream(db, memberId, "HKQuantityTypeIdentifierBodyMass"),
-        eq(origin.unit, "kg"),
-        isNotNull(reading.value),
-        gte(reading.start, householdDateTime(from)),
-        lt(reading.start, householdDateTime(shiftPlainDate(to, 1))),
-      ),
-    )
-    .orderBy(
-      desc(sql`lower(${origin.source}) like '%inbody%'`),
-      asc(reading.start),
-      asc(reading.uuid),
-    );
+  const found = await lookupStreamRollupState(
+    db,
+    memberId,
+    "HKQuantityTypeIdentifierBodyMass",
+  );
   const weights = new Map<string, number>();
-  for (const row of rows) {
-    if (!row.start || !row.value || row.value <= 0) continue;
-    const day = householdLocalDate(row.start);
-    if (!weights.has(day)) weights.set(day, row.value);
+  if (!found) return weights;
+  if (found.daysRolledUp) {
+    const rows = await getDb(db)
+      .select({ date: healthDay.date, stages: healthDay.stages })
+      .from(healthDay)
+      .where(
+        and(
+          eq(healthDay.streamId, found.id),
+          gte(healthDay.date, from),
+          lte(healthDay.date, to),
+        ),
+      )
+      .orderBy(asc(healthDay.date));
+    for (const row of rows) {
+      const kg = row.stages?.preferredWeightKg;
+      if (kg != null && kg > 0) weights.set(row.date, kg);
+    }
+    return weights;
+  }
+
+  // Legacy un-rolled stream fallback: range-scoped direct read (never blocks HTTP
+  // requests with a full-stream backfill; background catch-up rolls up the stream).
+  const dayExpr = sql`to_char(${householdDaySql(reading.start)}, 'YYYY-MM-DD')`;
+  const res = await getDb(db).execute<{ day: string; weight_kg: number }>(sql`
+    SELECT DISTINCT ON (day)
+      ${dayExpr} AS day,
+      ${reading.value} AS weight_kg
+    FROM ${reading}
+    JOIN ${origin} ON ${origin.id} = ${reading.originId}
+    WHERE ${reading.streamId} = ${found.id}
+      AND ${reading.start} IS NOT NULL
+      AND ${reading.value} IS NOT NULL
+      AND ${origin.unit} = 'kg'
+      AND ${reading.value} > 0
+      AND ${and(...householdDayRangeConditions(reading.start, from, to))}
+      AND ${dayExpr} >= ${from}
+      AND ${dayExpr} <= ${to}
+    ORDER BY day, (lower(${origin.source}) LIKE '%inbody%') DESC, ${reading.start} ASC, ${reading.uuid} ASC
+  `);
+  for (const row of res.rows) {
+    const kg = Number(row.weight_kg);
+    if (Number.isFinite(kg) && kg > 0) weights.set(row.day, kg);
   }
   return weights;
 }
@@ -965,8 +1355,8 @@ function quantityNormalizer(name: string) {
   }
 }
 
-/** Read household days from the archive and normalize compatible source units
- * before combining them. Cumulative streams keep the highest source per day. */
+/** Read household days from the materialized `"HealthDay"` rollup and normalize
+ * compatible source units before combining them. Cumulative streams keep the highest source per day. */
 export async function readDailyHealthQuantity(
   db: Database,
   memberId: LedgerPartyId,
@@ -979,32 +1369,82 @@ export async function readDailyHealthQuantity(
     : type;
   const sum = cumulative.test(name);
   const normalizer = quantityNormalizer(name);
-  const rows = await getDb(db)
-    .select({
-      day: sql<string>`to_char(${householdDaySql(reading.start)}, 'YYYY-MM-DD')`,
-      unit: origin.unit,
-      source: sum ? sql<string>`${origin.source}` : sql<string>`''::text`,
-      sum: sql<number>`sum(${reading.value})`.mapWith(Number),
-      count: sql<number>`count(${reading.value})::int`.mapWith(Number),
-    })
-    .from(reading)
-    .innerJoin(origin, eq(origin.id, reading.originId))
-    .where(
-      and(
-        inStream(db, memberId, type),
-        ...householdDayRangeConditions(reading.start, dateFrom, dateTo),
-        isNotNull(reading.value),
-      ),
-    )
-    .groupBy(sql`1, 2, 3`)
-    .orderBy(
-      sql`1 asc, ${sum ? sql`4` : sql`avg(${reading.value})`} desc, 2 asc`,
+  const found = await lookupStreamRollupState(db, memberId, type);
+  if (!found)
+    return { byDay: new Map<string, number>(), unit: null, cumulative: sum };
+
+  let flatRows: Array<{
+    day: string;
+    unit: string | null;
+    source: string;
+    sum: number;
+    count: number;
+  }>;
+
+  if (found.daysRolledUp) {
+    const dayRows = await getDb(db)
+      .select({ date: healthDay.date, stages: healthDay.stages })
+      .from(healthDay)
+      .where(
+        and(
+          eq(healthDay.streamId, found.id),
+          gte(healthDay.date, dateFrom),
+          lte(healthDay.date, dateTo),
+        ),
+      )
+      .orderBy(asc(healthDay.date));
+
+    flatRows = dayRows.flatMap((dayRow) =>
+      (dayRow.stages?.bySourceUnit ?? []).map((entry) => ({
+        day: dayRow.date,
+        unit: entry.unit,
+        source: entry.source,
+        sum: entry.sum,
+        count: entry.count,
+      })),
     );
+  } else {
+    // Legacy un-rolled stream fallback: range-scoped direct read off request path.
+    const dayExpr = sql`to_char(${householdDaySql(reading.start)}, 'YYYY-MM-DD')`;
+    const res = await getDb(db).execute<{
+      day: string;
+      unit: string | null;
+      source: string;
+      sum: number;
+      count: number;
+    }>(sql`
+      SELECT
+        ${dayExpr} AS day,
+        ${origin.unit} AS unit,
+        ${sum ? sql`${origin.source}` : sql`''::text`} AS source,
+        sum(${reading.value})::double precision AS sum,
+        count(*)::int AS count
+      FROM ${reading}
+      JOIN ${origin} ON ${origin.id} = ${reading.originId}
+      WHERE ${reading.streamId} = ${found.id}
+        AND ${reading.start} IS NOT NULL
+        AND ${reading.value} IS NOT NULL
+        AND ${and(...householdDayRangeConditions(reading.start, dateFrom, dateTo))}
+        AND ${dayExpr} >= ${dateFrom}
+        AND ${dayExpr} <= ${dateTo}
+      GROUP BY 1, 2, 3
+      ORDER BY 1 ASC, 4 DESC, 2 ASC NULLS LAST, 3 ASC
+    `);
+    flatRows = res.rows.map((row) => ({
+      day: row.day,
+      unit: row.unit,
+      source: row.source,
+      sum: Number(row.sum),
+      count: Number(row.count),
+    }));
+  }
 
   // For streams with no known conversion, use a single unit as the archive did.
-  const unit = rows.length ? (normalizer?.unit ?? rows.at(-1)!.unit) : null;
+  const unit = flatRows.length
+    ? (normalizer?.unit ?? flatRows.at(-1)!.unit)
+    : null;
   const totals = new Map<string, Map<string, { sum: number; count: number }>>();
-  for (const row of rows) {
+  for (const row of flatRows) {
     if (!normalizer && row.unit !== unit) continue;
     const value = sum ? row.sum : row.sum / row.count;
     const normalized = normalizer?.normalize(value, row.unit) ?? value;

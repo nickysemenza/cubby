@@ -13,7 +13,7 @@ it("links only complete unambiguous cancelled purchases from the preceding schem
     for (const folder of readdirSync(root)) {
       if (
         /^\d+_/.test(folder) &&
-        folder < "20261217041037_expense_cancellation_origin"
+        folder < "20261217045453_expense_cancellation_origin"
       )
         cpSync(join(root, folder), join(previous, folder), { recursive: true });
     }

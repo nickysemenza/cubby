@@ -41,7 +41,6 @@ import {
   cleanSnippet,
   dualSearchVector,
   fuzzyEntityKindSql,
-  lexicalTierSql,
   matchSnippetSql,
   photoCaptionOnlySql,
   snippetTextSql,
@@ -216,6 +215,11 @@ async function findGroupedLexicalCandidates(
     3,
     Math.min(6, Math.floor(input.limit / 6)),
   );
+  const ftsLimit = Math.min(Math.max(candidateLimit * 20, 800), 2000);
+  const fuzzyLimit = Math.min(Math.max(input.limit * 2, 24), 60);
+  const titlePrefixMatch = /[%_\\]/u.test(normalized)
+    ? sql`(lower(sd.title) = ${normalized} OR lower(sd.title) LIKE ${`${normalized}%`})`
+    : sql`lower(sd.title) LIKE ${`${normalized}%`}`;
 
   const batch = await withTrace(
     TraceNames.service("search", "groupedLexical"),
@@ -225,22 +229,58 @@ async function findGroupedLexicalCandidates(
         groupedLexicalBatchSchema,
         sql`
     WITH q AS (SELECT ${buildLexicalTsQuerySql(input.query)} AS query, to_tsquery('simple', ${tsQuery}) AS prefix),
-    direct AS MATERIALIZED (
-      SELECT sd.id, sd."entityKind"
+    -- Single-pass index-driven UNION arms: project ranking columns directly from
+    -- each SearchDocument index scan and join Entity only for the final top-N rows.
+    prefix_hits AS MATERIALIZED (
+      SELECT sd.id, sd."entityId", sd."entityKind", sd."groupProductId", sd."groupRole", sd."updatedAt",
+        0::double precision AS tier,
+        ts_rank_cd(sd."searchVector", q.query)::double precision AS text_rank
       FROM "SearchDocument" sd CROSS JOIN q
       WHERE ${liveAliasSql("sd")}
         AND ${searchDocumentKindsSql("sd", entityKinds)}
-        AND (
-          ${exactCodeMatch(normalized)}
-          OR lower(sd.title) = ${normalized}
-          OR lower(sd.title) LIKE ${`${normalized}%`}
-          OR sd."searchVector" @@ q.query
-        )
-      UNION
-      SELECT sd.id, sd."entityKind" FROM "SearchDocument" sd
+        AND ${exactCodeMatch(normalized)}
+      UNION ALL
+      SELECT sd.id, sd."entityId", sd."entityKind", sd."groupProductId", sd."groupRole", sd."updatedAt",
+        CASE WHEN lower(sd.title) = ${normalized} THEN 1::double precision ELSE 3::double precision END AS tier,
+        ts_rank_cd(sd."searchVector", q.query)::double precision AS text_rank
+      FROM "SearchDocument" sd CROSS JOIN q
+      WHERE ${liveAliasSql("sd")}
+        AND ${searchDocumentKindsSql("sd", entityKinds)}
+        AND ${titlePrefixMatch}
+      UNION ALL
+      SELECT sd.id, sd."entityId", sd."entityKind", sd."groupProductId", sd."groupRole", sd."updatedAt",
+        CASE
+          WHEN ${textArrayMatchSql({ values: sql`sd.aliases || sd.keywords`, query: normalized, match: "exact" })} THEN 2::double precision
+          ELSE 3::double precision
+        END AS tier,
+        ts_rank_cd(sd."searchVector", q.query)::double precision AS text_rank
+      FROM "SearchDocument" sd CROSS JOIN q
       WHERE ${liveAliasSql("sd")}
         AND ${searchDocumentKindsSql("sd", entityKinds)}
         AND ${indexedSearchArrayMatch(sql`sd.aliases || sd.keywords`, normalized)}
+    ),
+    fts_hits AS MATERIALIZED (
+      SELECT sd.id, sd."entityId", sd."entityKind", sd."groupProductId", sd."groupRole", sd."updatedAt",
+        (4::double precision
+          + CASE WHEN ${photoCaptionOnlySql} THEN 0.2 ELSE 0 END
+          + CASE WHEN sd."searchVector" @@ q.prefix THEN 0 ELSE 0.1 END) AS tier,
+        ts_rank_cd(sd."searchVector", q.query)::double precision AS text_rank
+      FROM "SearchDocument" sd CROSS JOIN q
+      WHERE ${liveAliasSql("sd")}
+        AND ${searchDocumentKindsSql("sd", entityKinds)}
+        AND sd."searchVector" @@ q.query
+      ORDER BY tier ASC, text_rank DESC, sd."updatedAt" DESC
+      LIMIT ${ftsLimit}
+    ),
+    direct AS MATERIALIZED (
+      SELECT DISTINCT ON (id)
+        id, "entityId", "entityKind", "groupProductId", "groupRole", "updatedAt", tier, text_rank
+      FROM (
+        SELECT * FROM prefix_hits
+        UNION ALL
+        SELECT * FROM fts_hits
+      ) all_direct
+      ORDER BY id, tier ASC
     ),
     direct_counts AS (
       SELECT "entityKind", count(*) AS count FROM direct GROUP BY "entityKind"
@@ -251,7 +291,11 @@ async function findGroupedLexicalCandidates(
       FROM direct_counts
     ),
     fuzzy AS (
-      SELECT sd.id, sd."normalizedText" <-> ${normalized} AS distance
+      SELECT sd.id, sd."entityId", sd."entityKind", sd."groupProductId", sd."groupRole", sd."updatedAt",
+        5::double precision AS tier,
+        0::double precision AS text_rank,
+        similarity(sd."normalizedText", ${normalized})::real AS sim_rank,
+        sd."normalizedText" <-> ${normalized} AS distance
       FROM "SearchDocument" sd
       WHERE (SELECT "directCount" FROM facets) < ${Math.min(input.limit, 12)}
         AND ${liveAliasSql("sd")}
@@ -260,31 +304,32 @@ async function findGroupedLexicalCandidates(
         AND ${typoMatch(normalized)}
     ),
     fuzzy_candidates AS (
-      SELECT id FROM fuzzy ORDER BY distance
-      LIMIT ${Math.min(Math.max(input.limit * 2, 24), 60)}
-    ),
-    candidates AS (
-      SELECT id FROM direct
-      UNION
-      SELECT id FROM fuzzy_candidates
+      SELECT id, "entityId", "entityKind", "groupProductId", "groupRole", "updatedAt", tier, text_rank, sim_rank
+      FROM fuzzy
+      ORDER BY distance
+      LIMIT ${fuzzyLimit}
     ),
     scored AS (
-      SELECT sd.id, sd."entityId", sd."entityKind", e."shortcode",
-        sd."groupProductId", sd."groupRole",
-        score.tier,
+      SELECT DISTINCT ON (c.id)
+        c.id, c."entityId", c."entityKind",
+        c."groupProductId", c."groupRole",
+        c.tier,
         CASE
-          WHEN ${groupingEnabled ? sql`sd."entityKind" = ${sourceTxEntitySql}` : sql`FALSE`} THEN 2
-          WHEN ${groupingEnabled ? sql`sd."entityKind" = ${financialTxEntitySql}` : sql`FALSE`} THEN 1
+          WHEN ${groupingEnabled ? sql`c."entityKind" = ${sourceTxEntitySql}` : sql`FALSE`} THEN 2
+          WHEN ${groupingEnabled ? sql`c."entityKind" = ${financialTxEntitySql}` : sql`FALSE`} THEN 1
           ELSE 0
         END AS kind_priority,
-        ts_rank_cd(sd."searchVector", q.query) AS text_rank,
-        CASE WHEN score.tier = 5 THEN similarity(sd."normalizedText", ${normalized}) ELSE 0::real END AS sim_rank,
-        sd."updatedAt"
-      FROM candidates
-      JOIN "SearchDocument" sd ON sd.id = candidates.id
-      JOIN "Entity" e ON e."id" = sd."entityId"
-      CROSS JOIN q
-      CROSS JOIN LATERAL (SELECT ${lexicalTierSql(normalized)} AS tier) score
+        c.text_rank,
+        c.sim_rank,
+        c."updatedAt"
+      FROM (
+        SELECT id, "entityId", "entityKind", "groupProductId", "groupRole", "updatedAt", tier, text_rank, 0::real AS sim_rank
+        FROM direct
+        UNION ALL
+        SELECT id, "entityId", "entityKind", "groupProductId", "groupRole", "updatedAt", tier, text_rank, sim_rank
+        FROM fuzzy_candidates
+      ) c
+      ORDER BY c.id, c.tier ASC
     ),
     deduped AS (
       SELECT s.*,
@@ -299,7 +344,7 @@ async function findGroupedLexicalCandidates(
                       THEN 'activity:' || s."groupProductId"::text
                     ELSE s.id::text
                   END
-                ORDER BY s.tier, s.kind_priority, s.text_rank DESC, s.sim_rank DESC, s."updatedAt" DESC, s."shortcode" ASC
+                ORDER BY s.tier, s.kind_priority, s.text_rank DESC, s.sim_rank DESC, s."updatedAt" DESC, s.id ASC
               )`
             : sql`1`
         } AS family_rn,
@@ -307,7 +352,7 @@ async function findGroupedLexicalCandidates(
           groupingEnabled
             ? sql`row_number() OVER (
                 PARTITION BY s."entityKind"
-                ORDER BY s.tier, s.text_rank DESC, s.sim_rank DESC, s."updatedAt" DESC, s."shortcode" ASC
+                ORDER BY s.tier, s.text_rank DESC, s.sim_rank DESC, s."updatedAt" DESC, s.id ASC
               )`
             : sql`1`
         } AS kind_rn
@@ -334,11 +379,11 @@ async function findGroupedLexicalCandidates(
             : sql`TRUE`
         }
       )
-      ORDER BY tier, kind_priority, text_rank DESC, sim_rank DESC, "updatedAt" DESC, "shortcode" ASC
+      ORDER BY tier, kind_priority, text_rank DESC, sim_rank DESC, "updatedAt" DESC, id ASC
       LIMIT ${candidateLimit}
     ),
     classified AS (
-      SELECT sd."entityId"::text AS "entityId", r."shortcode" AS id, sd."entityKind",
+      SELECT sd."entityId"::text AS "entityId", e."shortcode" AS id, sd."entityKind",
         sd.title, sd.subtitle, sd."typeHint",
         sd.emoji, sd."coverImageKey", sd.facts, sd."fieldFacts",
         sd."groupProductId"::text AS "groupProductId", sd."groupRole", sd."placementSummary",
@@ -385,9 +430,10 @@ async function findGroupedLexicalCandidates(
           WHEN sd."searchVector" @@ q.query THEN 'Body text match'
           ELSE 'Title typo match'
         END AS "matchReason",
-        r.tier, r.kind_priority, r.text_rank, r.sim_rank, r."updatedAt", r."shortcode"
+        r.tier, r.kind_priority, r.text_rank, r.sim_rank, r."updatedAt", e."shortcode"
       FROM ranked r
       JOIN "SearchDocument" sd ON sd.id = r.id
+      JOIN "Entity" e ON e."id" = sd."entityId"
       LEFT JOIN "SearchDocument" prod_sd
         ON prod_sd."entityKind" = ${productEntitySql}
         AND prod_sd."entityId" = sd."groupProductId"

@@ -1,6 +1,6 @@
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import type { PlotMetricId, PlotSemanticTone } from "@cubby/schemas/plot";
-import { and, eq, gte, isNotNull, lt } from "drizzle-orm";
+import { and, eq, isNotNull, lte, sql } from "drizzle-orm";
 
 import {
   archiveMember,
@@ -72,6 +72,22 @@ async function querySleepRange(
   const queryStart = householdDateTime(shiftPlainDate(dateFrom, -2));
   const queryEnd = householdDateTime(shiftPlainDate(dateTo, 2));
 
+  const [sleepStream] = await getDb(db)
+    .select({ id: stream.id })
+    .from(stream)
+    .where(
+      and(
+        eq(stream.memberId, memberId),
+        eq(stream.type, "HKCategoryTypeIdentifierSleepAnalysis"),
+      ),
+    )
+    .limit(1);
+  if (!sleepStream) return aggregateSleepByWakeDate([], { dateFrom, dateTo });
+
+  // Uses HealthReading_stream_range_gist_idx (`(streamId, tsrange(start, end, '[]'))`)
+  // with exact boundary parity (`end >= queryStart AND start < queryEnd`, including zero-length intervals).
+  const startUtcIso = queryStart.toISOString();
+  const endUtcIso = queryEnd.toISOString();
   const rows = await getDb(db)
     .select({
       start: reading.start,
@@ -79,15 +95,13 @@ async function querySleepRange(
       label: reading.label,
     })
     .from(reading)
-    .innerJoin(stream, eq(stream.id, reading.streamId))
     .where(
       and(
-        eq(stream.memberId, memberId),
-        eq(stream.type, "HKCategoryTypeIdentifierSleepAnalysis"),
+        eq(reading.streamId, sleepStream.id),
         isNotNull(reading.start),
         isNotNull(reading.end),
-        gte(reading.end, queryStart),
-        lt(reading.start, queryEnd),
+        lte(reading.start, reading.end),
+        sql`tsrange(${reading.start}, ${reading.end}, '[]') && tsrange((${startUtcIso}::timestamptz AT TIME ZONE 'UTC'), (${endUtcIso}::timestamptz AT TIME ZONE 'UTC'), '[)')`,
       ),
     );
 
