@@ -1893,6 +1893,7 @@ export const productAuditFields = [
   "externalIds",
 ] as const;
 
+/** What an identity or photo-relevant edit schedules, for one save or a whole batch. */
 export async function followUpProductUpdates(
   tx: DrizzleTransaction,
   actor: ActorContext,
@@ -1931,6 +1932,8 @@ export async function followUpProductUpdates(
     )
       lookup.add(id);
     if (identity || addedExternalId) reconsider.add(id);
+    // Open photo proposals pre-bound to a Product stage only the fields it
+    // lacks, so any identity or missing-only field change re-stages them.
     if (
       identity ||
       identifiersRequested ||
