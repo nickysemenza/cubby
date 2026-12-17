@@ -282,11 +282,11 @@ test("revocation after claim blocks the first external request", async () => {
       .toBe(true);
     expect(
       await page.evaluate(async () =>
-        Object.keys(await chrome.storage.local.get(null)).filter((k) =>
-          k.startsWith("lastTracking:"),
+        chrome.storage.local.get(
+          "lastTracking:00000000-0000-4000-8000-000000000001",
         ),
       ),
-    ).toEqual([]);
+    ).toEqual({});
     expect(fixture.visits()).toBe(0);
     expect(fixture.results).toEqual([]);
   } finally {
@@ -625,6 +625,21 @@ for (const interactive of [false, true]) {
             }),
           )
           .toBe(interactive ? "ups" : null);
+        const key = "parcelReview:00000000-0000-4000-8000-000000000001";
+        expect(
+          await page.evaluate(
+            async (k) => (await chrome.storage.local.get(k))[k],
+            key,
+          ),
+        ).toEqual(["ups"]);
+        await page.reload();
+        await page.locator("#settings > summary").click();
+        await expect(
+          page.getByRole("checkbox", { name: "UPS", exact: true }),
+        ).toBeChecked();
+        await expect(
+          page.getByRole("button", { name: "Resume ups.com" }),
+        ).toHaveCount(interactive ? 1 : 0);
       } finally {
         await fixture.harness.cleanup();
       }
@@ -798,18 +813,33 @@ test("an automatic history challenge stops further checks on that profile", asyn
           key,
         ),
       )
-      .toBeUndefined();
+      .toBe(digest);
     await page.reload();
+    await expect(page.locator("#amazon-toggle")).toHaveText(
+      "Verify this account",
+    );
     const handoff = page.locator("#open-handoff button");
     await expect(handoff).toHaveText("Open amazon.com");
     const challenge = fixture.harness.context
       .pages()
       .find((p) => p.url().startsWith("https://www.amazon.com/"));
     expect(challenge).toBeDefined();
-    await handoff.evaluate((b) => (b as HTMLButtonElement).click());
+    await page.locator("#settings > summary").click();
+    await handoff.click();
     await expect
       .poll(() => challenge?.evaluate(() => document.visibilityState))
       .toBe("visible");
+    await expect
+      .poll(() =>
+        page.evaluate(
+          async () =>
+            (await chrome.storage.session.get("evidenceHandoff"))
+              .evidenceHandoff,
+        ),
+      )
+      .toEqual([]);
+    await page.reload();
+    await expect(page.locator("#open-handoff button")).toHaveCount(0);
     expect(fixture.visits()).toBe(1);
   } finally {
     await fixture.harness.cleanup();

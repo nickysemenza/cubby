@@ -32,6 +32,7 @@ import {
 import {
   BROAD_ORIGINS,
   hasBroadAccess,
+  hasHostPermission,
   isConfigFresh,
   isDenied,
   isKnownUrlOffline,
@@ -51,6 +52,9 @@ import {
   type ExtensionState,
   type SessionState,
   verificationTabs,
+  evidencePaused,
+  evidencePauseKey,
+  consumeVerificationTab,
   orderProfile,
   carrierSites,
   enabledCarriers,
@@ -877,7 +881,9 @@ async function renderHandoff(grantId: string | null, signal: AbortSignal) {
             const tab = await chrome.tabs
               .update(live.tabId, { active: true })
               .catch(() => null);
-            if (tab?.windowId !== undefined)
+            if (!tab) return;
+            await consumeVerificationTab(live);
+            if (tab.windowId !== undefined)
               await chrome.windows
                 .update(tab.windowId, { focused: true })
                 .catch(() => null);
@@ -909,12 +915,38 @@ async function renderEvidenceControls(
     section.hidden = !currentGrantId;
     if (currentGrantId) {
       const enrolled = await orderProfile(currentGrantId, site);
+      const paused =
+        enrolled && (await evidencePaused(currentGrantId, enrolled));
       if (version !== revision) return;
       const toggle = byId<HTMLButtonElement>(site + "-toggle");
       toggle.disabled = !enrolled && !liveReady;
-      toggle.textContent = enrolled
-        ? "Stop checking " + (site === "amazon" ? "Amazon" : "eBay")
-        : "Use this account";
+      section.querySelector("[data-stop-paused]")?.remove();
+      if (paused && enrolled) {
+        const stop = element("button", {
+          className: "secondary",
+          text: "Stop checking",
+        });
+        stop.type = "button";
+        stop.dataset.stopPaused = "true";
+        stop.addEventListener(
+          "click",
+          () => {
+            void chrome.storage.local
+              .remove([
+                site + ":" + currentGrantId,
+                evidencePauseKey(currentGrantId, enrolled),
+              ])
+              .then(() => render());
+          },
+          { signal },
+        );
+        toggle.after(stop);
+      }
+      toggle.textContent = paused
+        ? "Verify this account"
+        : enrolled
+          ? "Stop checking " + (site === "amazon" ? "Amazon" : "eBay")
+          : "Use this account";
       toggle.addEventListener(
         "click",
         () => {
@@ -922,7 +954,7 @@ async function renderEvidenceControls(
             const message = byId(site + "-message");
             message.textContent = "";
             const key = site + ":" + currentGrantId;
-            if (enrolled) {
+            if (enrolled && !paused) {
               await chrome.storage.local.remove(key);
               await render();
               return;
@@ -953,7 +985,15 @@ async function renderEvidenceControls(
                 "Couldn’t verify the signed-in profile. No checks enabled.";
               return;
             }
-            await chrome.storage.local.set({ [key]: read.result.identity });
+            if (paused && enrolled !== read.result.identity) {
+              message.textContent =
+                "This is a different account. Open the original account to resume.";
+              return;
+            }
+            await chrome.storage.local.set({
+              [key]: read.result.identity,
+              [evidencePauseKey(currentGrantId, read.result.identity)]: false,
+            });
             await render();
           })().catch(() => {
             byId(site + "-message").textContent =
@@ -1007,16 +1047,63 @@ async function renderEvidenceControls(
     const enabled = await enabledCarriers(currentGrantId);
     if (version !== revision) return;
     const boxes = Array.from(tracking.querySelectorAll("input"));
+    for (const button of tracking.querySelectorAll("[data-resume]"))
+      button.remove();
+    for (const site of enabled) {
+      const origin = browserCarrierOrigins[site];
+      const paused = await evidencePaused(currentGrantId, origin);
+      const denied = isDenied(origin, state);
+      const permitted = await hasHostPermission(origin);
+      if (signal.aborted || version !== revision) return;
+      if (!paused && permitted && !denied) continue;
+      const host = displayDomain(origin);
+      const resume = element("button", {
+        className: "secondary",
+        text: denied
+          ? host + " blocked"
+          : permitted
+            ? "Resume " + host
+            : "Allow " + host,
+      });
+      resume.type = "button";
+      resume.dataset.resume = "true";
+      resume.disabled = denied;
+      resume.addEventListener(
+        "click",
+        () => {
+          void (async () => {
+            if (
+              !permitted &&
+              !(await chrome.permissions.request({ origins: [origin + "/*"] }))
+            )
+              return;
+            if (
+              isDenied(origin, await readState()) ||
+              !(await hasHostPermission(origin))
+            )
+              return;
+            await chrome.storage.local.remove(
+              evidencePauseKey(currentGrantId, origin),
+            );
+            await render();
+          })();
+        },
+        { signal },
+      );
+      tracking.append(resume);
+    }
     for (const box of boxes) {
       box.checked = enabled.some((site) => site === box.value);
       box.addEventListener(
         "change",
         () => {
-          void chrome.storage.local.set({
-            ["parcelReview:" + currentGrantId]: boxes
-              .filter((item) => item.checked)
-              .map((item) => item.value),
-          });
+          void chrome.storage.local
+            .set({
+              ["parcelReview:" + currentGrantId]: boxes
+                .filter((item) => item.checked)
+                .map((item) => item.value),
+            })
+            .then(() => render());
         },
         { signal },
       );

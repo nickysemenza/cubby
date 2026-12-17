@@ -63,6 +63,8 @@ import { stageEachImage } from "./media-upload.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
   orderProfile,
+  evidencePauseKey,
+  evidencePaused,
   enabledCarriers,
   appendActivity,
   readSession,
@@ -2211,9 +2213,14 @@ async function executeEvidenceClaim(
     run: claim.run,
     lease: claim.lease,
   };
+  const scope =
+    claim.target.kind === "missing_order"
+      ? claim.target.accountIdentityDigest
+      : new URL(url).origin;
   const localGrant = async () => {
     const state = await readState();
     return (
+      (!claim.automatic || !(await evidencePaused(grantId, scope))) &&
       (!claim.automatic ||
         (claim.target.kind === "missing_order" &&
           claim.target.accountIdentityDigest ===
@@ -2266,23 +2273,10 @@ async function executeEvidenceClaim(
       result.kind === "refused" &&
       (result.reason === "permission" || result.reason === "challenge") &&
       claim.automatic;
-    if (paused && claim.target.kind === "carrier_tracking") {
-      const carrier = claim.target.carrier;
+    if (paused)
       await chrome.storage.local.set({
-        ["parcelReview:" + grantId]: (await enabledCarriers(grantId)).filter(
-          (site) => site !== carrier,
-        ),
+        [evidencePauseKey(grantId, scope)]: true,
       });
-    }
-    if (
-      paused &&
-      retailer &&
-      claim.target.kind === "missing_order" &&
-      (await orderProfile(grantId, retailer)) ===
-        claim.target.accountIdentityDigest
-    ) {
-      await chrome.storage.local.remove(retailer + ":" + grantId);
-    }
     const detail =
       result.kind === "refused" && result.reason === "permission"
         ? "Check site access in Capture settings."
@@ -2291,7 +2285,7 @@ async function executeEvidenceClaim(
             "Couldn’t verify the current parcel status")
           : paused
             ? retailer
-              ? "Order checks paused. Open order history, then choose Use this account."
+              ? "Order checks paused. Open order history, then choose Verify this account."
               : "Tracking paused. " +
                 (explanation ?? "Check site access") +
                 ". Resume after verification."
@@ -2668,10 +2662,20 @@ async function evidenceScope(
   const carriers = [];
   for (const site of enabled) {
     const origin = browserCarrierOrigins[site];
-    if (!isDenied(origin, state) && (await hasHostPermission(origin)))
+    if (
+      !isDenied(origin, state) &&
+      !(await evidencePaused(grantId, origin)) &&
+      (await hasHostPermission(origin))
+    )
       carriers.push(site);
   }
-  return { carriers, amazonProfile: profile, ebayProfile };
+  const active = async (digest?: string) =>
+    digest && !(await evidencePaused(grantId, digest)) ? digest : undefined;
+  return {
+    carriers,
+    amazonProfile: await active(profile),
+    ebayProfile: await active(ebayProfile),
+  };
 }
 
 /**
@@ -2720,12 +2724,12 @@ export async function runAgentCommands(
             ? await evidenceScope(initiatingGrantId, current)
             : undefined;
         if (resumeParcel && !scope?.carriers.length) break;
-        const discover =
-          discoveryDue &&
+        const authorized =
           !!scope &&
           Boolean(
             scope.carriers.length || scope.amazonProfile || scope.ebayProfile,
           );
+        const discover = discoveryDue && authorized;
         const res = await cubby<AgentCommandClaimResponse>(
           connection,
           "commands/next",
@@ -2742,7 +2746,13 @@ export async function runAgentCommands(
                     action: "claim",
                     ...(resumeParcel
                       ? { resumeParcel, carriers: scope?.carriers }
-                      : { ...scope, ...(!discover && { pendingOnly: true }) }),
+                      : {
+                          ...(authorized && scope),
+                          ...(!discover &&
+                            (authorized || executed > 0) && {
+                              pendingOnly: true,
+                            }),
+                        }),
                   },
                 },
             expectedGrantId: initiatingGrantId,

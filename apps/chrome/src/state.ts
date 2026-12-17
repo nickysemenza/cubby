@@ -758,3 +758,24 @@ export function rememberVerificationTab(
     });
   });
 }
+
+/** A login challenge suspends a single enrollment without revoking the member's choice. */
+export function evidencePauseKey(grantId: string, scope: string) {
+  return "evidencePause:" + grantId + ":" + scope;
+}
+export async function evidencePaused(grantId: string, scope: string) {
+  const key = evidencePauseKey(grantId, scope);
+  return (await chrome.storage.local.get(key))[key] === true;
+}
+
+export function consumeVerificationTab(target: VerificationTab) {
+  return writeInOrder(async () => {
+    if (!isActiveGrant(await readState(), null, target.grantId)) return;
+    const live = await verificationTabs(target.grantId);
+    await chrome.storage.session.set({
+      evidenceHandoff: live.filter(
+        (t) => t.tabId !== target.tabId || t.page !== target.page,
+      ),
+    });
+  });
+}
