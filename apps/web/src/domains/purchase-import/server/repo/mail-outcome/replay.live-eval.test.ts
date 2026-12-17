@@ -1009,6 +1009,23 @@ describe("isolated Mail coordinator replay", () => {
                         calls.slice(-8).join(", "),
                     );
                 });
+                const claims = await getDb(ctx.db)
+                  .select({ result: runOperation.result })
+                  .from(runOperation)
+                  .where(
+                    and(
+                      eq(runOperation.runId, runId),
+                      eq(runOperation.kind, "claim_next_work"),
+                    ),
+                  );
+                const empty = z.strictObject({ kind: z.literal("none") });
+                const exhausted = claims.filter(
+                  (claim) => empty.safeParse(claim.result).success,
+                );
+                if (exhausted.length !== 1)
+                  throw new Error(
+                    `Expected one empty Mail claim, received ${exhausted.length}`,
+                  );
                 const violations = await scenario.violations();
                 if (violations.length)
                   throw new Error(

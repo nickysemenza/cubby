@@ -22,7 +22,11 @@ import { normalizeEvidenceText } from "~/lib/evidence-text";
 import { hasWriterVerdict, mailWriterOutcome } from "./cubby-mcp";
 import type { MailAttemptEvidence } from "./mail-attempts";
 import { CLAIM_IMPORT_WORK_TOOL } from "./tool-protocol";
-import { handedOffWork, workItemHandoff } from "./work-item-context";
+import {
+  handedOffWork,
+  mailContinuationControl,
+  workItemHandoff,
+} from "./work-item-context";
 
 const output = z.discriminatedUnion("kind", [
   z.object({
@@ -109,7 +113,7 @@ export function importExtractedOrderTool(
           isError:
             value.kind === "operation_error" || value.kind === "writer_refusal",
           diagnostics,
-          ...(handoff ? { control: { handoff } } : {}),
+          ...mailContinuationControl(nextWork, handoff),
         };
       };
       const parsed = extractedMailOrderInput.safeParse(raw);
