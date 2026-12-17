@@ -16,7 +16,7 @@ import { wrapAiGatewayError } from "~/server/ai/gateway-error";
 import { createAppError } from "~/server/errors/app-error";
 import { describeToolError } from "~/server/mcp/tools/tool-error";
 
-import { browserRepairExtension } from "./browser-tools";
+import { BrowserCommandSignal, browserRepairExtension } from "./browser-tools";
 import {
   loadPurchaseRepairMcpContext,
   cubbyMcpExtension,
@@ -694,6 +694,55 @@ it("rechecks a later saved listing before offering a member handoff", async () =
   await expect(
     tool.execute({ ...args, sourcePage }, api, BACKGROUND_CONTEXT),
   ).rejects.toThrow("Reached verified handoff");
+});
+
+it("parks on the shared browser command and its original deadline", async () => {
+  const commandId = crypto.randomUUID();
+  const url = "https://shop.example/lamp";
+  const expiresAt = new Date(Date.now() + 30_000);
+  const enqueueBrowserCommand = vi.fn().mockResolvedValue({
+    status: "queued",
+    commandId,
+    url,
+    expiresAt: expiresAt.toISOString(),
+    hasConnectedBrowser: true,
+  });
+  const tool = browserRepairExtension({
+    services: () => fromPartial({ enqueueBrowserCommand }),
+    generationFor: async () => "synthetic-generation",
+    loadContext: vi.fn(),
+  }).tools?.find((t) => t.name === "browser_read");
+  if (!tool) throw Error("Missing browser tool");
+  const api = fromPartial<ToolExecutionApi>({
+    taskId: "joined-read",
+    memo: vi.fn(async (name: string) =>
+      name === "browser-command-id"
+        ? { commandId: crypto.randomUUID() }
+        : undefined,
+    ),
+    commit: vi.fn(async (write: (tx: unknown) => Promise<unknown>) =>
+      write({ doc: async () => ({}) }),
+    ),
+    details: vi.fn(),
+    now: () => Date.now(),
+  });
+  const result = await tool.execute(
+    { url, reason: "Inspect lamp" },
+    api,
+    BACKGROUND_CONTEXT,
+  );
+  expect(result).toMatchObject({
+    kind: "sleep",
+    checkpoint: { commandId },
+    until: expiresAt.getTime(),
+  });
+  expect(result).toMatchObject({
+    signals: [BrowserCommandSignal.key(commandId)],
+  });
+  expect(api.details).toHaveBeenCalledWith(
+    expect.objectContaining({ commandId }),
+    BACKGROUND_CONTEXT,
+  );
 });
 
 it("replays a cached browser read from its authorized receipt without a second visit", async () => {

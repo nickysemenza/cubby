@@ -147,7 +147,8 @@ test("a Run rereads the loaded document and follows an observed link in its own 
     queue("follow", earlier, "RUN-AAAA");
     queue("follow", detail, "RUN-AAAA");
     queue("reread", detail, "RUN-BBBB");
-    await fireAlarm(harness, "cubby-tasks");
+    // The first command arrived via configuration refresh. Subsequent Pi turns
+    // should run before the next one-minute alarm without an explicit wake.
     await expect.poll(() => mock.results.length, { timeout: 25000 }).toBe(5);
     expect(
       mock.results.map((r) =>

@@ -192,6 +192,7 @@ import {
   parseVerifiedBrowserUrl,
   isOriginAllowedForRun,
   isForbiddenBrowserHost,
+  browserWaiters,
   deliverPurchaseRepairSignal,
   hasConnectedBrowserGrant,
   loadActivePurchaseRepairRun,
@@ -4636,7 +4637,7 @@ export async function listSettledPurchaseRepairSignals(
   }
   const generation = loaded.run.dispatchEventId;
   const q = repositoryQueries(db);
-  const [commands, proposals] = await Promise.all([
+  const [commands, proposals, recipients] = await Promise.all([
     q
       .select()
       .from(browserAgentCommand)
@@ -4659,6 +4660,7 @@ export async function listSettledPurchaseRepairSignals(
         ),
       )
       .orderBy(asc(browserRepairProposal.createdAt)),
+    browserWaiters(db, runId),
   ]);
 
   const signals: Array<{
@@ -4668,19 +4670,20 @@ export async function listSettledPurchaseRepairSignals(
     value: Record<string, unknown>;
   }> = [];
   for (const cmd of commands) {
-    signals.push({
-      signalKind: "browser_command",
-      taskId: cmd.piTaskId,
-      key: cmd.id,
-      value:
-        cmd.status === "completed"
-          ? { commandId: cmd.id, status: "completed" }
-          : {
-              commandId: cmd.id,
-              status: "failed",
-              ...(cmd.errorCode ? { errorCode: cmd.errorCode } : {}),
-            },
-    });
+    for (const taskId of recipients(cmd.id, cmd.piTaskId))
+      signals.push({
+        signalKind: "browser_command",
+        taskId,
+        key: cmd.id,
+        value:
+          cmd.status === "completed"
+            ? { commandId: cmd.id, status: "completed" }
+            : {
+                commandId: cmd.id,
+                status: "failed",
+                ...(cmd.errorCode ? { errorCode: cmd.errorCode } : {}),
+              },
+      });
   }
   for (const prop of proposals) {
     signals.push({

@@ -566,7 +566,7 @@ async function executeParkedBrowserCommand(args: {
       stage: "waiting_for_chrome",
       label: args.label,
       url: enqueued.url,
-      commandId,
+      commandId: enqueued.commandId,
     },
     context,
   );
@@ -575,9 +575,12 @@ async function executeParkedBrowserCommand(args: {
   // result (waking via `BrowserCommandSignal`) or the deadline arrives.
   return {
     kind: "sleep",
-    signals: [BrowserCommandSignal.key(commandId)],
-    until: api.now() + COMMAND_PARK_MS,
-    checkpoint: { commandId },
+    signals: [BrowserCommandSignal.key(enqueued.commandId)],
+    until: Math.min(
+      api.now() + COMMAND_PARK_MS,
+      Date.parse(enqueued.expiresAt),
+    ),
+    checkpoint: { commandId: enqueued.commandId },
   };
 }
 

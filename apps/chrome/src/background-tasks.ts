@@ -3014,6 +3014,7 @@ export async function runAgentCommands(
   maxCommands = BROWSER_TARGET === "safari" ? 1 : 5,
   requestedGrant?: string,
   resumeParcel?: string,
+  poll: "normal" | "continuation" = "normal",
 ): Promise<number> {
   await recoverEvidenceTabs();
   const limit =
@@ -3043,11 +3044,17 @@ export async function runAgentCommands(
           requestedGrant === grantId
             ? [INTERACTIVE_EVIDENCE_SLOT, ...BACKGROUND_EVIDENCE_SLOTS]
             : BACKGROUND_EVIDENCE_SLOTS;
-        const slot = supportsBrowserEvidence
-          ? availableSlots.find(
-              (candidate) => !busyEvidenceSlots.has(candidate),
-            )
-          : undefined;
+        if (
+          poll === "continuation" &&
+          isQuietHoursNow(current.config?.config.quietHours)
+        )
+          return;
+        const slot =
+          supportsBrowserEvidence && poll === "normal"
+            ? availableSlots.find(
+                (candidate) => !busyEvidenceSlots.has(candidate),
+              )
+            : undefined;
         const scope =
           slot !== undefined &&
           !isQuietHoursNow(current.config?.config.quietHours)
@@ -3142,7 +3149,14 @@ export async function runAgentCommands(
     );
     if (!next) break;
     if (next.kind === "command") {
-      if (next.acknowledged) reported += 1;
+      if (next.acknowledged) {
+        reported += 1;
+        // Commands started by MCP arrive via the alarm, without a web wake.
+        // Stay responsive while Pi interprets the page and chooses the next.
+        if (BROWSER_TARGET !== "safari" && burstUntil <= Date.now()) {
+          scheduleAgentBurst(30_000, "continuation");
+        }
+      }
       if (!next.more) break;
       continue;
     }
@@ -3165,6 +3179,13 @@ let burstUntil = 0;
  * the MV3 worker suspends).
  */
 export function wakeAgentCommandsBurst(durationMs = 90_000) {
+  scheduleAgentBurst(durationMs, "normal");
+}
+
+function scheduleAgentBurst(
+  durationMs: number,
+  poll: "normal" | "continuation",
+) {
   burstUntil = Math.max(burstUntil, Date.now() + durationMs);
   const tick = async () => {
     burstTimer = null;
@@ -3172,14 +3193,21 @@ export function wakeAgentCommandsBurst(durationMs = 90_000) {
       burstTimer = setTimeout(() => void tick(), 2_500);
     const ran = await runAgentCommands(
       BROWSER_TARGET === "safari" ? 1 : 3,
+      undefined,
+      undefined,
+      poll,
     ).catch(() => 0);
     if (ran > 0) {
-      burstUntil = Math.max(burstUntil, Date.now() + 60_000);
+      burstUntil = Math.max(
+        burstUntil,
+        Date.now() + (poll === "continuation" ? 30_000 : 60_000),
+      );
     }
     if (burstTimer === null && Date.now() < burstUntil) {
       burstTimer = setTimeout(() => void tick(), 2_500);
     }
   };
   if (burstTimer !== null) clearTimeout(burstTimer);
-  void tick();
+  if (poll === "continuation") burstTimer = setTimeout(() => void tick(), 2500);
+  else void tick();
 }
