@@ -760,7 +760,7 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
             ? reportSlots.data.slots
             : [];
         const readPolicy =
-          options.type !== "query"
+          options.type !== "query" || options.request.modelBacked
             ? "strong"
             : options.readPolicy === "strong"
               ? "strong"
