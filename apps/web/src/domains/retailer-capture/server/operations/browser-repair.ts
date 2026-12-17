@@ -166,6 +166,7 @@ import {
   effectiveDeniedDomains,
   isAllowedBrowserHost,
 } from "../policy/browser-policy";
+import { supportsOrderFinding } from "../policy/order-finding";
 import { type CaptureMember, fenceGrant, withGrantFence } from "../repo/grants";
 import {
   orderMemoryKey,
@@ -2295,6 +2296,7 @@ function containsBoundedToken(
 type RunObservedEvidence = {
   urls: Set<string>;
   pages: RunObservedPageEvidence[];
+  observations: BrowserCommandObservation[];
 };
 
 async function collectRunObservedEvidence(
@@ -2407,17 +2409,13 @@ async function collectRunObservedEvidence(
       segments,
     });
   }
-  return { urls, pages };
-}
-
-async function collectRunObservedUrls(
-  db: Database,
-  runId: RunId,
-  generation: string,
-  initialUrl?: string | null,
-): Promise<Set<string>> {
-  return (await collectRunObservedEvidence(db, runId, generation, initialUrl))
-    .urls;
+  return {
+    urls,
+    pages,
+    observations: rows.flatMap((row) =>
+      row.observation ? [row.observation] : [],
+    ),
+  };
 }
 
 function resolveProposalTerminalStatus(
@@ -3455,8 +3453,7 @@ export async function saveBrowserRepairProposal(
 
   await validateMissingOrderFindings(
     db,
-    runId,
-    input.generation,
+    observedEvidence.observations,
     loaded,
     input.proposal.findings,
   );
@@ -4295,8 +4292,7 @@ function requireOrderInWindow(
  */
 async function validateMissingOrderFindings(
   db: Database,
-  runId: RunId,
-  generation: string,
+  observations: readonly BrowserCommandObservation[],
   loaded: NonNullable<Awaited<ReturnType<typeof loadActivePurchaseRepairRun>>>,
   findings: readonly z.output<
     typeof saveBrowserRepairProposalInput
@@ -4313,92 +4309,89 @@ async function validateMissingOrderFindings(
     );
   }
 
-  const [observedUrls, existingOrderKeys] = await Promise.all([
-    collectRunObservedUrls(db, runId, generation),
-    (async () => {
-      const q = repositoryQueries(db);
-      const keys = new Set<string>();
-      if (runInput.targetKind === "vendor_account") {
-        const vendorAccountId = parseEntityId(
-          "vendorAccount",
-          runInput.vendorAccountId,
-        );
-        const vendorId = parseEntityId("vendor", runInput.vendorId);
-        const rows = await q
-          .select({ orderId: purchase.orderId })
-          .from(purchase)
-          .where(
-            and(
-              eq(purchase.vendorAccountId, vendorAccountId),
-              eq(purchase.vendorId, vendorId),
-              memberOwnsPurchase(loaded.member),
-              notDeleted(purchase),
-              isNotNull(purchase.orderId),
-            ),
-          );
-        for (const row of rows) {
-          const key = orderMemoryKey(row.orderId ?? "");
-          if (key) keys.add(key);
-        }
-        return keys;
-      }
-      const purchaseId = parseEntityId("purchase", runInput.purchaseId);
-      const [target] = await q
-        .select({
-          vendorId: purchase.vendorId,
-          vendorAccountId: purchase.vendorAccountId,
-          orderId: purchase.orderId,
-        })
+  const existingOrderKeys = await (async () => {
+    const q = repositoryQueries(db);
+    const keys = new Set<string>();
+    if (runInput.targetKind === "vendor_account") {
+      const vendorAccountId = parseEntityId(
+        "vendorAccount",
+        runInput.vendorAccountId,
+      );
+      const vendorId = parseEntityId("vendor", runInput.vendorId);
+      const rows = await q
+        .select({ orderId: purchase.orderId })
         .from(purchase)
         .where(
           and(
-            eq(purchase.id, purchaseId),
+            eq(purchase.vendorAccountId, vendorAccountId),
+            eq(purchase.vendorId, vendorId),
             memberOwnsPurchase(loaded.member),
             notDeleted(purchase),
+            isNotNull(purchase.orderId),
           ),
-        )
-        .limit(1);
-      if (target?.orderId) {
-        const key = orderMemoryKey(target.orderId);
+        );
+      for (const row of rows) {
+        const key = orderMemoryKey(row.orderId ?? "");
         if (key) keys.add(key);
       }
-      if (target?.vendorAccountId && target.vendorId) {
-        const rows = await q
-          .select({ orderId: purchase.orderId })
-          .from(purchase)
-          .where(
-            and(
-              eq(purchase.vendorAccountId, target.vendorAccountId),
-              eq(purchase.vendorId, target.vendorId),
-              memberOwnsPurchase(loaded.member),
-              notDeleted(purchase),
-              isNotNull(purchase.orderId),
-            ),
-          );
-        for (const row of rows) {
-          const key = orderMemoryKey(row.orderId ?? "");
-          if (key) keys.add(key);
-        }
-      } else if (target?.vendorId) {
-        const rows = await q
-          .select({ orderId: purchase.orderId })
-          .from(purchase)
-          .where(
-            and(
-              eq(purchase.vendorId, target.vendorId),
-              memberOwnsPurchase(loaded.member),
-              notDeleted(purchase),
-              isNotNull(purchase.orderId),
-            ),
-          );
-        for (const row of rows) {
-          const key = orderMemoryKey(row.orderId ?? "");
-          if (key) keys.add(key);
-        }
-      }
       return keys;
-    })(),
-  ]);
+    }
+    const purchaseId = parseEntityId("purchase", runInput.purchaseId);
+    const [target] = await q
+      .select({
+        vendorId: purchase.vendorId,
+        vendorAccountId: purchase.vendorAccountId,
+        orderId: purchase.orderId,
+      })
+      .from(purchase)
+      .where(
+        and(
+          eq(purchase.id, purchaseId),
+          memberOwnsPurchase(loaded.member),
+          notDeleted(purchase),
+        ),
+      )
+      .limit(1);
+    if (target?.orderId) {
+      const key = orderMemoryKey(target.orderId);
+      if (key) keys.add(key);
+    }
+    if (target?.vendorAccountId && target.vendorId) {
+      const rows = await q
+        .select({ orderId: purchase.orderId })
+        .from(purchase)
+        .where(
+          and(
+            eq(purchase.vendorAccountId, target.vendorAccountId),
+            eq(purchase.vendorId, target.vendorId),
+            memberOwnsPurchase(loaded.member),
+            notDeleted(purchase),
+            isNotNull(purchase.orderId),
+          ),
+        );
+      for (const row of rows) {
+        const key = orderMemoryKey(row.orderId ?? "");
+        if (key) keys.add(key);
+      }
+    } else if (target?.vendorId) {
+      const rows = await q
+        .select({ orderId: purchase.orderId })
+        .from(purchase)
+        .where(
+          and(
+            eq(purchase.vendorId, target.vendorId),
+            memberOwnsPurchase(loaded.member),
+            notDeleted(purchase),
+            isNotNull(purchase.orderId),
+          ),
+        );
+      for (const row of rows) {
+        const key = orderMemoryKey(row.orderId ?? "");
+        if (key) keys.add(key);
+      }
+    }
+    return keys;
+  })();
 
   for (const finding of missingFindings) {
     if (runInput.targetKind === "vendor_account")
@@ -4423,10 +4416,13 @@ async function validateMissingOrderFindings(
     const verifiedSource = parseVerifiedBrowserUrl(
       finding.sourceUrl,
     )?.toString();
-    if (!verifiedSource || !observedUrls.has(verifiedSource)) {
+    if (
+      !verifiedSource ||
+      !supportsOrderFinding(observations, verifiedSource, finding.missingOrder!)
+    ) {
       throw createAppError(
         "OPERATION_KIND_UNSUPPORTED",
-        `Finding ${finding.id} missingOrder must cite an observed order-detail sourceUrl from this Run.`,
+        `Finding ${finding.id} must match the observed order ID and detail URL. A date requires a labeled ISO order date on that detail page.`,
       );
     }
   }
