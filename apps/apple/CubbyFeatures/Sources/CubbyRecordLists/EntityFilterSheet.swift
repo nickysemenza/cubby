@@ -1,4 +1,5 @@
 import CubbyAppCore
+import CubbyAppServices
 import CubbyDesignSystem
 import CubbyKit
 import CubbyRecordUI
@@ -393,6 +394,195 @@ package extension RecordSelectionResolver {
     }
 }
 
+/// Live record counts for a filter state, read through the same list route the list uses: the
+/// total, what each single removal would show once nothing matches, and each choice's count under
+/// the other filters. The server counts; nothing here is inferred from loaded rows. A search or
+/// an unresolved-results view belongs to the list, not its filters, so neither is counted.
+@MainActor @Observable
+final class EntityFilterCounts {
+    struct Total: Hashable {
+        let filters: EntityFilterState
+        let known: Int
+        /// Records whose membership still waits on a derived result.
+        let unresolved: Int
+    }
+
+    /// One condition whose removal alone brings records back.
+    struct Recovery: Hashable, Identifiable {
+        let chipID: String
+        let count: Int
+        var id: String { chipID }
+    }
+
+    /// A choice filter the list can also group by, so one grouped read counts all its values.
+    struct ChoiceScope: Hashable {
+        let columnId: String
+        let grouping: String
+        /// Every other filter; picking values in this one never changes its own counts.
+        let filters: EntityFilterState
+
+        init?(_ filter: FilterDescriptor, in descriptor: EntityDescriptor, draft: EntityFilterDraft) {
+            // A subtree filter also matches descendants, which a group's own count leaves out.
+            guard filter.kind == .multiselect, filter.subtreeParam == nil,
+                let choice = descriptor.grouping.first(where: {
+                    $0.filter?.columnId == filter.columnId && $0.reason == nil && $0.buckets.isEmpty
+                })
+            else { return nil }
+            var others = draft
+            others.clear(filter)
+            columnId = filter.columnId
+            grouping = choice.id
+            filters = others.state
+        }
+    }
+
+    private(set) var total: Total?
+    private(set) var recoveries: [Recovery] = []
+    private(set) var failure: String?
+    private(set) var isLoading = false
+    private var choices: [ChoiceScope: [String: Int]] = [:]
+
+    static func supports(_ descriptor: EntityDescriptor) -> Bool {
+        descriptor.key.nativeReadKind == .kernel && descriptor.key.httpActions.contains(.list)
+    }
+
+    /// The total for exactly `filters`; nil while it is still being counted.
+    func total(for filters: EntityFilterState) -> Total? {
+        total.flatMap { $0.filters == filters ? $0 : nil }
+    }
+
+    /// How many records hold `value` under the other filters. Nil when the server did not count
+    /// it: a value absent from the groups is left unnumbered rather than claimed as zero.
+    func count(_ value: String, in scope: ChoiceScope?) -> Int? {
+        scope.flatMap { choices[$0]?[value] }
+    }
+
+    /// Runs inside `.task(id:)`, which cancels a superseded count; a cancelled load changes nothing.
+    func load(_ filters: EntityFilterState, of descriptor: EntityDescriptor, client: CubbyClient) async {
+        guard Self.supports(descriptor) else { return }
+        isLoading = true
+        failure = nil
+        if total != nil { try? await Task.sleep(for: .milliseconds(300)) }
+        guard !Task.isCancelled else { return }
+        do {
+            let meta = try await client.list(descriptor, page: 1, pageSize: 1, filters: filters).meta
+            guard !Task.isCancelled else { return }
+            guard let known = meta.totalCount else {
+                total = nil
+                recoveries = []
+                isLoading = false
+                return
+            }
+            recoveries = []
+            total = Total(filters: filters, known: known, unresolved: meta.unresolvedCount ?? 0)
+            if known == 0 {
+                let found = try await Self.recoveries(from: filters, of: descriptor, client: client)
+                guard !Task.isCancelled else { return }
+                recoveries = found
+            }
+            isLoading = false
+        } catch {
+            guard !Task.isCancelled else { return }
+            Diagnostics.report(error, context: "list.filterCount")
+            failure = error.userMessage
+            isLoading = false
+        }
+    }
+
+    /// Counts the list without each active condition in turn, largest first.
+    private static func recoveries(
+        from filters: EntityFilterState, of descriptor: EntityDescriptor, client: CubbyClient
+    ) async throws -> [Recovery] {
+        let chips = EntityFilterDraft.chips(in: descriptor, state: filters) { _, id in id }
+        let relaxed = chips.map { chip in
+            var draft = EntityFilterDraft(filters)
+            draft.remove(chip, in: descriptor)
+            return draft.state
+        }
+        let counts = try await withThrowingTaskGroup(of: (Int, Int).self) { group in
+            for (index, state) in relaxed.enumerated() {
+                group.addTask {
+                    let page = try await client.list(descriptor, page: 1, pageSize: 1, filters: state)
+                    return (index, page.meta.totalCount ?? 0)
+                }
+            }
+            var counts: [Int: Int] = [:]
+            for try await (index, count) in group { counts[index] = count }
+            return counts
+        }
+        return chips.enumerated()
+            .compactMap { index, chip in
+                counts[index].flatMap { $0 > 0 ? Recovery(chipID: chip.id, count: $0) : nil }
+            }
+            .sorted { $0.count > $1.count }
+    }
+
+    /// Counts the open choice filters not yet counted. A failed read leaves the choices
+    /// unnumbered and usable.
+    func loadChoices(_ scopes: [ChoiceScope], of descriptor: EntityDescriptor, client: CubbyClient) async {
+        guard Self.supports(descriptor) else { return }
+        for scope in scopes where choices[scope] == nil {
+            do {
+                let meta = try await client.list(
+                    descriptor, page: 1, pageSize: 1, filters: scope.filters,
+                    groupBy: [ListGroupDimension(key: scope.grouping)]
+                ).meta
+                guard !Task.isCancelled else { return }
+                choices[scope] = Dictionary(
+                    (meta.groups ?? []).compactMap { group in group.path.first.map { ($0, group.count) } },
+                    uniquingKeysWith: { first, _ in first })
+            } catch {
+                guard !Task.isCancelled else { return }
+                Diagnostics.report(error, context: "list.filterChoiceCounts")
+            }
+        }
+    }
+}
+
+/// When the filters together match nothing: one button per condition that alone brings records
+/// back, with how many. Rows only; the caller places them in a form or under the chips.
+struct EntityFilterRecoveryRows: View {
+    let descriptor: EntityDescriptor
+    let chips: [EntityFilterDraft.Chip]
+    let recoveries: [EntityFilterCounts.Recovery]
+    let remove: (EntityFilterDraft.Chip) -> Void
+
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    var body: some View {
+        // A recovery outlives its chip for one pass while new filters are counted.
+        ForEach(recoveries) { recovery in
+            if let chip = chips.first(where: { $0.id == recovery.chipID }) {
+                let count = EntityFilterRecoveryRows.countText(recovery.count, of: descriptor)
+                Button {
+                    remove(chip)
+                } label: {
+                    let layout =
+                        textSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                        : AnyLayout(
+                            HStackLayout(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm))
+                    layout {
+                        Label("Remove \(chip.label)", icon: .clear)
+                            .foregroundStyle(CubbyTokens.interaction)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(count).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    .frame(minHeight: CubbyTokens.hitTarget)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove \(chip.label), shows \(count)")
+                .accessibilityIdentifier("filter.recover.\(chip.id)")
+            }
+        }
+    }
+
+    static func countText(_ count: Int, of descriptor: EntityDescriptor) -> String {
+        "\(ValueFormat.count(count)) \((count == 1 ? descriptor.singular : descriptor.plural).lowercased())"
+    }
+}
+
 /// Every declared filter of one entity as a form, applied in one go. Each `EntityFilterKind`
 /// maps to a native control; a filter the sheet cannot edit (an id picker whose target has no
 /// descriptor) is left untouched rather than dropped.
@@ -400,7 +590,8 @@ package extension RecordSelectionResolver {
 /// The sheet leads with what is active, not with the schema: active conditions first as wrapping
 /// summaries with their own Remove, then the editor of each active (or just added) filter, then
 /// Add filter for the rest. Every include, exclude, presence, match and subtree control is still
-/// drawn for an opened filter; unknown wire keys stay in the draft untouched.
+/// drawn for an opened filter; unknown wire keys stay in the draft untouched. The first row
+/// counts the draft before it is applied, and offers a way back when it matches nothing.
 struct EntityFilterSheet: View {
     let descriptor: EntityDescriptor
     let onApply: (EntityFilterState) async -> Void
@@ -418,6 +609,8 @@ struct EntityFilterSheet: View {
     /// Filters whose editor is shown (by `columnId`): the active ones, plus any the member added.
     /// Clearing an opened filter keeps its editor in place rather than making it jump away.
     @State private var opened: Set<String>
+    @State private var counts = EntityFilterCounts()
+    @State private var countAttempt = 0
     private let initial: EntityFilterState
 
     init(
@@ -438,6 +631,7 @@ struct EntityFilterSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                matches
                 activeChips
                 ForEach(
                     EntityFilterDraft.sections(of: descriptor).filter { opened.contains($0.columnId) },
@@ -467,6 +661,19 @@ struct EntityFilterSheet: View {
             .formStyle(.grouped)
             .task(id: draft.state) {
                 await names.resolve(filters: draft.state, of: descriptor, client: appModel.client)
+            }
+            .task(id: CountKey(filters: draft.state, attempt: countAttempt)) {
+                await counts.load(draft.state, of: descriptor, client: appModel.client)
+            }
+            .task(id: choiceScopes) {
+                await counts.loadChoices(choiceScopes, of: descriptor, client: appModel.client)
+            }
+            .onChange(of: counts.total) { _, total in
+                if total?.known == 0 {
+                    AccessibilityNotification.Announcement(
+                        "No matching \(descriptor.plural.lowercased())"
+                    ).post()
+                }
             }
             .navigationTitle("Filters")
             #if os(iOS)
@@ -509,6 +716,67 @@ struct EntityFilterSheet: View {
             }
         }
         .nativeSheet(.editor)
+    }
+
+    private struct CountKey: Hashable {
+        let filters: EntityFilterState
+        let attempt: Int
+    }
+
+    private var choiceScopes: [EntityFilterCounts.ChoiceScope] {
+        EntityFilterDraft.sections(of: descriptor)
+            .filter { opened.contains($0.columnId) }
+            .compactMap { EntityFilterCounts.ChoiceScope($0, in: descriptor, draft: draft) }
+    }
+
+    /// What the draft would show before Apply. While a change is counted the last figure stays,
+    /// muted, so the row never jumps or shows an old number as current.
+    @ViewBuilder
+    private var matches: some View {
+        if EntityFilterCounts.supports(descriptor) {
+            let current = counts.total(for: draft.state)
+            Section {
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                    Text("Matches")
+                    Spacer(minLength: CubbyTokens.Space.sm)
+                    if counts.isLoading {
+                        ProgressView().controlSize(.small).accessibilityHidden(true)
+                    }
+                    Text(
+                        counts.total.map(matchText) ?? (counts.isLoading ? "Counting…" : "Count unavailable")
+                    )
+                    .monospacedDigit()
+                    .multilineTextAlignment(.trailing)
+                    .foregroundStyle(current == nil ? Color.secondary : CubbyTokens.foreground)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Matches")
+                .accessibilityValue(
+                    current.map(matchText) ?? (counts.isLoading ? "Counting" : "Count unavailable")
+                )
+                .accessibilityIdentifier("filter.matches")
+                if let failure = counts.failure {
+                    InlineLoadFailure(message: failure, isRetrying: counts.isLoading) { countAttempt += 1 }
+                }
+                if current?.known == 0, !draft.state.isEmpty {
+                    let chips = EntityFilterDraft.chips(
+                        in: descriptor, state: draft.state, recordName: names.name)
+                    EntityFilterRecoveryRows(
+                        descriptor: descriptor, chips: chips, recoveries: counts.recoveries
+                    ) { draft.remove($0, in: descriptor) }
+                    if chips.count > 1 {
+                        Button("Clear all filters") { draft = EntityFilterDraft() }
+                            .accessibilityIdentifier("filter.recover.all")
+                    }
+                }
+            }
+        }
+    }
+
+    private func matchText(_ total: EntityFilterCounts.Total) -> String {
+        let known = EntityFilterRecoveryRows.countText(total.known, of: descriptor)
+        return total.unresolved > 0
+            ? "\(known) · \(ValueFormat.count(total.unresolved)) unresolved" : known
     }
 
     /// The draft's active conditions, one wrapping row per "is" or "is not" side. The summary
@@ -708,6 +976,7 @@ struct EntityFilterSheet: View {
         let selected = Set(draft.values(filter, side: side))
         let pendingKey = "\(filter.columnId).\(side)"
         let options = EntityFilterDraft.options(for: filter, in: descriptor)
+        let scope = EntityFilterCounts.ChoiceScope(filter, in: descriptor, draft: draft)
         // The server supplies these choices to the web filter bar (distinct column values);
         // native has no such read, so an option-less multiselect takes typed values.
         if options.isEmpty {
@@ -741,6 +1010,7 @@ struct EntityFilterSheet: View {
         ForEach(options) { option in
             checkRow(
                 option.label, selected: selected.contains(option.value),
+                count: counts.count(option.value, in: scope),
                 identifier: "filter.\(filter.columnId).value.\(option.value)"
             ) {
                 draft.set(option.value, $0, for: filter, side: side)
@@ -805,7 +1075,8 @@ struct EntityFilterSheet: View {
     }
 
     private func checkRow(
-        _ label: String, selected: Bool, identifier: String, toggle: @escaping (Bool) -> Void
+        _ label: String, selected: Bool, count: Int? = nil, identifier: String,
+        toggle: @escaping (Bool) -> Void
     ) -> some View {
         Button {
             toggle(!selected)
@@ -813,9 +1084,17 @@ struct EntityFilterSheet: View {
             HStack {
                 Text(label).foregroundStyle(CubbyTokens.foreground)
                 Spacer()
-                if selected {
-                    Image(.check).foregroundStyle(CubbyTokens.interaction)
+                if let count {
+                    Text(ValueFormat.count(count))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel(EntityFilterRecoveryRows.countText(count, of: descriptor))
                 }
+                // Always laid out, so the counts stay one column.
+                Image(.check)
+                    .foregroundStyle(CubbyTokens.interaction)
+                    .opacity(selected ? 1 : 0)
+                    .accessibilityHidden(true)
             }
             .frame(minHeight: CubbyTokens.touchTarget)
             .contentShape(Rectangle())
