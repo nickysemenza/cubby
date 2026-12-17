@@ -1,6 +1,8 @@
-import type { ExecutionMetrics } from "@cubby/schemas/ai";
 import type { QualityOverview } from "@cubby/schemas/observability";
-import type { WorkStatus } from "@cubby/schemas/work-status";
+import type {
+  ProjectionFreshness,
+  WorkStatus,
+} from "@cubby/schemas/work-status";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -44,10 +46,13 @@ function makeDiagnostics(overrides: Record<string, unknown> = {}) {
       oldestPendingAgeMs: 0,
       runningSweeps: 0,
       waitingSweeps: 0,
+      queuedSweeps: 0,
+      sweepsKnown: true,
       oldestWaitingSweepAgeMs: 0,
       pendingTables: [],
       waitingSweepTargets: [],
     },
+    otherMemberStuckWork: false,
     groups: [],
     failures: [],
     lastFinishedAt: "2026-12-17T17:55:00.000Z",
@@ -65,7 +70,7 @@ function makeDiagnostics(overrides: Record<string, unknown> = {}) {
 }
 
 describe("A · Impact Ledger operator UI", () => {
-  it("distinguishes quiet hours, truly idle, and degraded states in HealthLine", async () => {
+  it("distinguishes truly idle, active work, quiet hours, and degraded states in HealthLine", async () => {
     const scenarios: Array<{
       name: string;
       status: WorkStatus;
@@ -77,6 +82,7 @@ describe("A · Impact Ledger operator UI", () => {
           readAt: NOW_ISO,
           lastFinishedAt: null,
           behind: false,
+          activeCount: 0,
           quietHoursActive: false,
           quietHoursUntil: null,
           stuckGroups: [],
@@ -86,7 +92,24 @@ describe("A · Impact Ledger operator UI", () => {
           needsYouCount: 0,
         },
         expected:
-          /No stuck Runs or blocked providers\. No observed completions yet\./,
+          /Idle · no active or stuck Runs\. No observed completions yet\./,
+      },
+      {
+        name: "healthy active work",
+        status: {
+          readAt: NOW_ISO,
+          lastFinishedAt: "2026-12-17T17:55:00.000Z",
+          behind: false,
+          activeCount: 2,
+          quietHoursActive: false,
+          quietHoursUntil: null,
+          stuckGroups: [],
+          stuckCount: 0,
+          sources: { runsAvailable: true, providersAvailable: true },
+          alertCount: 0,
+          needsYouCount: 0,
+        },
+        expected: /No stuck Runs or blocked providers \(2 active\)\./,
       },
       {
         name: "quiet hours",
@@ -94,6 +117,7 @@ describe("A · Impact Ledger operator UI", () => {
           readAt: NOW_ISO,
           lastFinishedAt: "2026-12-17T06:50:00.000Z",
           behind: false,
+          activeCount: 0,
           quietHoursActive: true,
           quietHoursUntil: "2026-12-17T15:00:00.000Z",
           stuckGroups: [],
@@ -140,9 +164,10 @@ describe("A · Impact Ledger operator UI", () => {
     }
   });
 
-  it("ranks impact items deterministically, opens detail in one click, handles uncertain outcomes & privacy, and supports deep links", async () => {
+  it("ranks impact items deterministically, labels auth_required and run_failed honestly, and surfaces coarse member-privacy notice", async () => {
     const focusChanges: Array<string | null> = [];
     const diagnostics = makeDiagnostics({
+      otherMemberStuckWork: true,
       groups: [
         {
           type: "integrity",
@@ -153,9 +178,9 @@ describe("A · Impact Ledger operator UI", () => {
         },
         {
           type: "pass",
-          kind: "mail_import",
-          reason: "attempt_limit",
-          count: 3,
+          kind: "account_sync",
+          reason: "auth_required",
+          count: 2,
           countAtLeast: false,
         },
         {
@@ -174,19 +199,19 @@ describe("A · Impact Ledger operator UI", () => {
           record: null,
           label: "openai provider",
           unknown: false,
-          failureClass: null,
+          failureClass: "rate_limited",
           error: "Rate limited (streak 3) until 2026-12-17T18:10:00.000Z",
           at: "2026-12-17T17:58:00.000Z",
         },
         {
-          target: { type: "pass", kind: "mail_import", key: "RUN-SYNTH1" },
-          kind: "mail_import",
-          reason: "attempt_limit",
-          record: { entity: "run", id: "RUN-SYNTH1" },
-          label: "mail import run",
-          unknown: true,
-          failureClass: "uncertain_publication",
-          error: "Upstream connection closed before acknowledgement",
+          target: { type: "pass", kind: "account_sync", key: "RUN-AUTH1" },
+          kind: "account_sync",
+          reason: "auth_required",
+          record: { entity: "run", id: "RUN-AUTH1" },
+          label: "account sync run",
+          unknown: false,
+          failureClass: "auth_required",
+          error: "Authorization required",
           at: "2026-12-17T17:40:00.000Z",
         },
       ],
@@ -199,6 +224,8 @@ describe("A · Impact Ledger operator UI", () => {
         oldestPendingAgeMs: 18 * 60_000,
         runningSweeps: 0,
         waitingSweeps: 1,
+        queuedSweeps: 1,
+        sweepsKnown: true,
         oldestWaitingSweepAgeMs: 130 * 60_000,
         pendingTables: [
           { table: "Purchase", rows: 12, oldestAgeMs: 18 * 60_000 },
@@ -233,26 +260,28 @@ describe("A · Impact Ledger operator UI", () => {
       name: "Operator impact ledger",
     });
     const buttons = within(list).getAllByRole("button");
-    // Severity ranking: provider_blocked (4) -> derived recompute error (3, 13 items) -> mail_import stuck (3, 3 items) -> integrity (2)
     expect(buttons[0]?.textContent ?? "").toMatch(/Provider openai · Blocked/);
     expect(buttons[1]?.textContent ?? "").toMatch(/Derived projections/);
     expect(buttons[2]?.textContent ?? "").toMatch(
-      /Mail import · Attempt limit/,
+      /Needs auth.*Account sync · Auth required/,
     );
     expect(buttons[3]?.textContent ?? "").toMatch(/DuplicateSettledMoney/i);
+    expect(
+      screen.getByText(/Another household member has stuck private work/),
+    ).toBeVisible();
 
     fireEvent.click(buttons[2]!);
-    expect(focusChanges).toEqual(["pass:mail_import:attempt_limit"]);
+    expect(focusChanges).toEqual(["pass:account_sync:auth_required"]);
   });
 
-  it("renders deep-linked detail with uncertain outcome warning, privacy scope notice, and safe invalid-focus handling", async () => {
+  it("moves keyboard focus into the inspector on open, restores it on close, and handles invalid focus safely", async () => {
     const diagnostics = makeDiagnostics({
       groups: [
         {
           type: "pass",
           kind: "mail_import",
-          reason: "attempt_limit",
-          count: 3,
+          reason: "unknown_outcome",
+          count: 1,
           countAtLeast: false,
         },
       ],
@@ -260,7 +289,7 @@ describe("A · Impact Ledger operator UI", () => {
         {
           target: { type: "pass", kind: "mail_import", key: "RUN-SYNTH1" },
           kind: "mail_import",
-          reason: "attempt_limit",
+          reason: "unknown_outcome",
           record: { entity: "run", id: "RUN-SYNTH1" },
           label: "mail import run",
           unknown: true,
@@ -277,22 +306,24 @@ describe("A · Impact Ledger operator UI", () => {
       data: diagnostics as OperationWireValue,
     }));
 
-    const { rerender } = render(
-      <StuckWork
-        now={NOW_MS}
-        focus="pass:mail_import:attempt_limit"
-        onFocusChange={() => {}}
-      />,
-      { wrapper: harness.wrapper },
-    );
+    const { rerender } = render(<StuckWork now={NOW_MS} />, {
+      wrapper: harness.wrapper,
+    });
 
-    expect(
-      await screen.findByText(/Showing 1 visible item of 3 household total/),
-    ).toBeVisible();
-    const runLink = screen.getByRole("link", { name: /mail import run/i });
+    const rowButton = await screen.findByRole("button", {
+      name: /Mail import · Unknown outcome/i,
+    });
+    fireEvent.click(rowButton);
+
+    const runLink = await screen.findByRole("link", {
+      name: /mail import run/i,
+    });
     expect(runLink).toBeVisible();
     expect(runLink.getAttribute("href")).toContain("RUN-SYNTH1");
     expect(screen.getByText("Outcome unknown")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close panel" }));
+    expect(document.activeElement).toBe(rowButton);
 
     rerender(
       <StuckWork
@@ -308,22 +339,37 @@ describe("A · Impact Ledger operator UI", () => {
     ).toBeVisible();
   });
 
-  it("renders wait-vs-SQL stage bars, error/refusal counts, and release sample-size warnings in DbMetrics", async () => {
+  it("renders three independent p95 stage bars, HTTP 429/503 labels, degraded release breakdown, and preserves last-good snapshot on null refresh", async () => {
+    let callCount = 0;
     harness = createBrowserTestHarness();
     restore = overrideOperationDispatch(async (operation) => {
       if (operation === "ai.dbMetrics") {
+        callCount += 1;
+        if (callCount > 1) {
+          return {
+            ok: true,
+            data: {
+              rows: null,
+              releasesAvailable: false,
+              observedAt: "2026-12-17T18:05:00.000Z",
+              windowStart: "2026-12-16T18:05:00.000Z",
+              windowEnd: "2026-12-17T18:05:00.000Z",
+            },
+          };
+        }
         return {
           ok: true,
           data: {
             observedAt: NOW_ISO,
             windowStart: "2026-12-16T18:00:00.000Z",
             windowEnd: NOW_ISO,
+            releasesAvailable: false,
             rows: [
               {
                 route: "POST /api/mcp",
                 workload: "mcp",
-                release: "aaaa1111bbbb2222",
-                releaseCount: 2,
+                release: "",
+                releaseCount: 0,
                 invocations: 1020,
                 durationMsP50: 45,
                 durationMsP95: 420,
@@ -339,44 +385,7 @@ describe("A · Impact Ledger operator UI", () => {
                 refusalCount: 7,
                 acquireCountP95: 2,
                 queryMaxDurationMsP95: 48,
-                releases: [
-                  {
-                    release: "aaaa1111bbbb2222",
-                    invocations: 20,
-                    durationMsP50: 50,
-                    durationMsP95: 500,
-                    queryCountP50: 4,
-                    queryCountP95: 10,
-                    queryActiveWallMsP50: 18,
-                    queryActiveWallMsP95: 95,
-                    acquireActiveWallMsP50: 14,
-                    acquireActiveWallMsP95: 280,
-                    clientQueueActiveWallMsP50: 2,
-                    clientQueueActiveWallMsP95: 30,
-                    errorCount: 1,
-                    refusalCount: 0,
-                    acquireCountP95: 2,
-                    queryMaxDurationMsP95: 55,
-                  },
-                  {
-                    release: "cccc3333dddd4444",
-                    invocations: 1000,
-                    durationMsP50: 44,
-                    durationMsP95: 410,
-                    queryCountP50: 4,
-                    queryCountP95: 12,
-                    queryActiveWallMsP50: 14,
-                    queryActiveWallMsP95: 88,
-                    acquireActiveWallMsP50: 11,
-                    acquireActiveWallMsP95: 255,
-                    clientQueueActiveWallMsP50: 2,
-                    clientQueueActiveWallMsP95: 35,
-                    errorCount: 2,
-                    refusalCount: 7,
-                    acquireCountP95: 2,
-                    queryMaxDurationMsP95: 45,
-                  },
-                ],
+                releases: [],
               },
             ],
           },
@@ -390,16 +399,30 @@ describe("A · Impact Ledger operator UI", () => {
       { wrapper: harness.wrapper },
     );
 
-    expect(await screen.findByText("Wait-dominated")).toBeVisible();
-    expect(screen.getByText("3 err · 7 ref")).toBeVisible();
+    expect(await screen.findByText("3 err · 7 429/503")).toBeVisible();
+    expect(screen.queryByText("Wait-dominated")).toBeNull();
+    expect(screen.getByText("Acq")).toBeVisible();
+    expect(screen.getByText("Queue")).toBeVisible();
+    expect(screen.getByText("SQL")).toBeVisible();
+    expect(
+      screen.getByText(
+        /Per-release breakdown is currently unavailable; aggregate route metrics above remain valid/,
+      ),
+    ).toBeVisible();
     expect(
       screen.getByText(
         /Stage p50\/p95 quantiles are measured independently and are not additive/,
       ),
     ).toBeVisible();
+
+    // Trigger a refresh that returns { rows: null }: last-good rows and original window stay visible.
+    await harness.queryClient.refetchQueries();
     expect(
-      screen.getByText(/Release sample volumes differ materially/),
+      await screen.findByText(
+        /Analytics Engine is currently unavailable — showing last good snapshot/,
+      ),
     ).toBeVisible();
+    expect(screen.getByText("3 err · 7 429/503")).toBeVisible();
   });
 
   it("provides an accessible keyboard-navigable Component list alongside SystemMap", async () => {
@@ -412,6 +435,7 @@ describe("A · Impact Ledger operator UI", () => {
             readAt: NOW_ISO,
             lastFinishedAt: NOW_ISO,
             behind: false,
+            activeCount: 0,
             stuckGroups: [],
             stuckCount: 0,
             sources: { runsAvailable: true, providersAvailable: true },
@@ -436,7 +460,6 @@ describe("A · Impact Ledger operator UI", () => {
           data: { items: [] },
         };
       }
-      // Deliberately degrade sourcesOverview independently to verify SystemMap keeps rendering.
       if (operation === "observability.sourcesOverview") {
         throw new Error("Sources overview timed out");
       }
@@ -445,15 +468,12 @@ describe("A · Impact Ledger operator UI", () => {
 
     render(<SystemMap />, { wrapper: harness.wrapper });
 
-    const listModeButton = await screen.findByRole("button", {
-      name: "Component list",
-    });
-    fireEvent.click(listModeButton);
-
-    const dbRow = await screen.findByRole("button", {
-      name: /Neon Postgres/i,
-    });
-    fireEvent.click(dbRow);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Component list" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Neon Postgres/i }),
+    );
 
     expect(
       await screen.findByRole("heading", { name: "Neon Postgres", level: 2 }),
@@ -464,56 +484,56 @@ describe("A · Impact Ledger operator UI", () => {
     expect(screen.getByText(/Source activity unavailable/)).toBeVisible();
   });
 
-  it("shows read-only derived projection freshness on Quality Lineage without waking during quiet hours", async () => {
-    const qualityOverview: QualityOverview = {
-      meta: {
-        computedAt: NOW_ISO,
-        fromCache: false,
-        nightMode: false,
-        quietHoursActive: false,
-        quietHoursUntil: null,
-      },
-      data: {
-        entityScorecard: [],
-        cohortTrend: [],
-        externalIdMatrix: [],
-        typedEvidence: [],
-        identityDisagreements: [],
-        provenanceMix: [],
-        standingAnswerImpact: [],
-        leverageRanking: [],
-      },
+  it("shows Queued (not Current) for healthy-age dirty writes on daytime Quality Lineage and issues zero live reads during quiet hours", async () => {
+    const baseData: QualityOverview["data"] = {
+      entityScorecard: [],
+      cohortTrend: [],
+      externalIdMatrix: [],
+      typedEvidence: [],
+      identityDisagreements: [],
+      provenanceMix: [],
+      standingAnswerImpact: [],
+      leverageRanking: [],
     };
-    const executionMetrics: ExecutionMetrics = {
-      passes: [],
-      wakes: [],
-      neonTimeline: [],
-      laneContention: [],
-      asks: [],
-      quietWakes: [],
-      queueWorkloads: [],
-      fundingPausedRuns: 0,
-      derivedRecompute: {
-        health: "warning",
-        summary: "5 captured writes waiting, oldest 4m",
-        draining: true,
-        pending: [{ table: "Expense", rows: 5, oldestAgeMs: 4 * 60_000 }],
-        sweeps: [],
-        drains: {
-          batches: 10,
-          rows: 40,
-          lagMsP50: 1200,
-          lagMsP95: 8500,
-          lagMsMax: 15000,
-          failures: 0,
-        },
+    const freshnessDay: ProjectionFreshness = {
+      observedAt: NOW_ISO,
+      skippedQuietHours: false,
+      quietHoursUntil: null,
+      recompute: {
+        available: true,
+        health: "ok",
+        summary: "5 captured writes waiting, oldest 30s",
+        draining: false,
+        pendingWrites: 5,
+        oldestPendingAgeMs: 30_000,
+        runningSweeps: 0,
+        waitingSweeps: 0,
+        queuedSweeps: 0,
+        sweepsKnown: true,
+        oldestWaitingSweepAgeMs: 0,
+        pendingTables: [{ table: "Expense", rows: 5, oldestAgeMs: 30_000 }],
+        waitingSweepTargets: [],
       },
     };
     const onViewChange = vi.fn();
+
+    // 1. Daytime Lineage: shows Queued + explicit Observed timestamp via narrow projectionFreshness read.
     harness = createBrowserTestHarness();
     restore = overrideOperationDispatch(async (operation) => {
       if (operation === "observability.qualityOverview") {
-        return { ok: true, data: qualityOverview as OperationWireValue };
+        return {
+          ok: true,
+          data: {
+            meta: {
+              computedAt: NOW_ISO,
+              fromCache: false,
+              nightMode: false,
+              quietHoursActive: false,
+              quietHoursUntil: null,
+            },
+            data: baseData,
+          } as OperationWireValue,
+        };
       }
       if (operation === "observability.recipeCoverage") {
         return {
@@ -531,10 +551,49 @@ describe("A · Impact Ledger operator UI", () => {
           },
         };
       }
-      if (operation === "ai.executionMetrics") {
-        return { ok: true, data: executionMetrics as OperationWireValue };
+      if (operation === "observability.projectionFreshness") {
+        return { ok: true, data: freshnessDay as OperationWireValue };
       }
       throw new Error(`Unexpected operation ${operation}`);
+    });
+
+    const dayView = render(
+      <QualityPage view="lineage" onViewChange={onViewChange} />,
+      { wrapper: harness.wrapper },
+    );
+
+    expect(await screen.findByText("Queued")).toBeVisible();
+    expect(screen.queryByText("Current")).toBeNull();
+    expect(
+      screen.getByText(
+        /Read-only observation · never triggers repair on navigation/,
+      ),
+    ).toBeVisible();
+    dayView.unmount();
+    restore();
+    harness.dispose();
+
+    // 2. Quiet-hours Lineage: issues ZERO projectionFreshness or recipeCoverage calls.
+    const called: string[] = [];
+    harness = createBrowserTestHarness();
+    restore = overrideOperationDispatch(async (operation) => {
+      called.push(operation);
+      if (operation === "observability.qualityOverview") {
+        return {
+          ok: true,
+          data: {
+            meta: {
+              computedAt: NOW_ISO,
+              fromCache: true,
+              nightMode: true,
+              quietHoursActive: true,
+              quietHoursUntil: "2026-12-17T15:00:00.000Z",
+            },
+            data: baseData,
+          } as OperationWireValue,
+        };
+      }
+      throw new Error(`Quiet hours must not call ${operation}`);
     });
 
     render(<QualityPage view="lineage" onViewChange={onViewChange} />, {
@@ -542,12 +601,15 @@ describe("A · Impact Ledger operator UI", () => {
     });
 
     expect(
-      await screen.findByText(/5 captured writes waiting, oldest 4m/),
+      await screen.findByText(
+        /Derived projection check skipped during quiet hours to keep Neon asleep/,
+      ),
     ).toBeVisible();
     expect(
       screen.getByText(
-        /Read-only observation · never triggers repair on navigation/,
+        /Live recipe coverage scan paused during quiet hours to keep Neon asleep/,
       ),
     ).toBeVisible();
+    expect(called).toEqual(["observability.qualityOverview"]);
   });
 });

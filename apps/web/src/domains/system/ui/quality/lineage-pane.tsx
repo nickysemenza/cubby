@@ -246,9 +246,16 @@ function RecipeResolutionCoverage({
   );
 }
 
-function RecipeCoverage({ revision }: { revision: string | null }) {
+function RecipeCoverage({
+  revision,
+  quietHours,
+}: {
+  revision: string | null;
+  quietHours: boolean;
+}) {
   const read = useQuery({
     queryKey: [...observability.recipeCoverage.queryKey({}), revision],
+    enabled: !quietHours,
     queryFn: async ({ signal }) => {
       const result = await observability.recipeCoverage.call({});
       const totals = { ...result.counts };
@@ -265,6 +272,13 @@ function RecipeCoverage({ revision }: { revision: string | null }) {
     },
     retry: false,
   });
+  if (quietHours) {
+    return (
+      <p className="text-xs text-muted-foreground">
+        Live recipe coverage scan paused during quiet hours to keep Neon asleep.
+      </p>
+    );
+  }
   if (read.isError)
     return (
       <ErrorDisplay
@@ -284,15 +298,17 @@ function RecipeCoverage({ revision }: { revision: string | null }) {
 export function LineagePane({
   data,
   revision,
+  quietHours = false,
 }: {
   data: QualityData;
   revision: string | null;
+  quietHours?: boolean;
 }) {
   return (
     <Stack gap="lg">
       <ProvenanceMix rows={data.provenanceMix} labelFor={entityLabels(data)} />
       <StandingAnswers rows={data.standingAnswerImpact} />
-      <RecipeCoverage revision={revision} />
+      <RecipeCoverage revision={revision} quietHours={quietHours} />
     </Stack>
   );
 }

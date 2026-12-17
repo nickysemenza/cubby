@@ -24,6 +24,7 @@ import {
   PARCEL_QUOTAS,
   readParcelMeta,
 } from "~/domains/shipment/server/service/parcel/client";
+import { readProjectionFreshness } from "~/domains/work/server/repo/kernel-diagnostics";
 import { externalAccountStub } from "~/server/generic/external-account/client";
 import type { ExternalAccountQuotaStatus } from "~/server/generic/external-account/rpc";
 import { readAllProviderGates } from "~/server/machinery/cron-gate/read-all";
@@ -121,5 +122,6 @@ export const observabilityHandlers = implementOperationDomain(
         input?.preferSnapshot || input?.forceRefresh,
         ctx.db,
       ),
+    projectionFreshness: (ctx) => readProjectionFreshness(ctx.db),
   },
 );

@@ -6,7 +6,7 @@ import {
 } from "@cubby/schemas/work-status";
 import { useMutation } from "@tanstack/react-query";
 import { cn } from "cn";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -107,6 +107,7 @@ function buildImpactLedgerItems(
       : null;
     const isProvider = group.reason === "provider_blocked";
     const isIntegrity = group.type === "integrity";
+    const isAuthRequired = group.reason === "auth_required";
     const isUnknown =
       group.reason === "unknown_outcome" ||
       failures.some((failure) => failure.unknown);
@@ -115,7 +116,7 @@ function buildImpactLedgerItems(
 
     const stage: RecordStage = isProvider
       ? "stuck"
-      : isIntegrity
+      : isIntegrity || isAuthRequired
         ? "needs_you"
         : "stuck";
 
@@ -123,9 +124,26 @@ function buildImpactLedgerItems(
       ? "Blocked"
       : isUnknown
         ? "Uncertain"
-        : isIntegrity
-          ? "Integrity"
-          : "Stuck";
+        : isAuthRequired
+          ? "Needs auth"
+          : isIntegrity
+            ? "Integrity"
+            : "Stuck";
+
+    const workState = isProvider
+      ? "Blocked at provider gate"
+      : isIntegrity
+        ? "Standing invariant violation"
+        : isUnknown
+          ? "Outcome uncertain"
+          : isAuthRequired
+            ? "Authorization required"
+            : group.reason === "attempt_limit" ||
+                group.reason === "attempt_limit_retrying"
+              ? "Stopped at attempt limit"
+              : group.reason === "run_failed"
+                ? "Run failed"
+                : kindLabel(group.reason);
 
     return {
       key,
@@ -134,14 +152,9 @@ function buildImpactLedgerItems(
       stage,
       phase: "active",
       statusLabel,
-      workState: isProvider
-        ? "Blocked at provider gate"
-        : isIntegrity
-          ? "Standing invariant violation"
-          : isUnknown
-            ? "Uncertain outcome"
-            : "Stopped at attempt limit",
-      healthLabel: isIntegrity ? "Needs review" : "Action needed",
+      workState,
+      healthLabel:
+        isIntegrity || isAuthRequired ? "Needs review" : "Action needed",
       title: `${kindLabel(group.kind)} · ${isProvider ? "Blocked" : kindLabel(group.reason)}`,
       subtitle: [
         TYPE_LABEL[group.type],
@@ -164,13 +177,17 @@ function buildImpactLedgerItems(
   });
 
   const recompute = data.derivedRecompute;
+  const queuedSweeps =
+    recompute?.queuedSweeps ??
+    (recompute ? recompute.runningSweeps + recompute.waitingSweeps : 0);
   if (
     recompute &&
     recompute.available &&
     (recompute.health !== "ok" ||
       recompute.pendingWrites > 0 ||
       recompute.waitingSweeps > 0 ||
-      recompute.runningSweeps > 0)
+      recompute.runningSweeps > 0 ||
+      queuedSweeps > 0)
   ) {
     const severity: ImpactSeverity =
       recompute.health === "error" ? 3 : recompute.health === "warning" ? 2 : 1;
@@ -186,10 +203,7 @@ function buildImpactLedgerItems(
       recompute.oldestPendingAgeMs,
       recompute.oldestWaitingSweepAgeMs,
     );
-    const affectedCount =
-      recompute.pendingWrites +
-      recompute.waitingSweeps +
-      recompute.runningSweeps;
+    const affectedCount = recompute.pendingWrites + queuedSweeps;
     items.push({
       key: "recompute:derived:backlog",
       category: "recompute",
@@ -488,6 +502,14 @@ function ImpactDetailPanel({
                 </ul>
               </Panel>
             ) : null}
+            {item.recompute.sweepsKnown === false &&
+            (item.recompute.queuedSweeps ?? 0) > 0 ? (
+              <p className="text-xs text-muted-foreground">
+                {formatCount(item.recompute.queuedSweeps ?? 0)} sweep requests
+                queued in Postgres; CronGate is unavailable so live sweep
+                activity cannot be verified.
+              </p>
+            ) : null}
             {item.recompute.waitingSweepTargets.length > 0 ? (
               <Panel tone="muted" caption="Overdue sweep targets">
                 <ul className="divide-y divide-hairline-soft">
@@ -519,8 +541,8 @@ function ImpactDetailPanel({
             {hiddenCount > 0 ? (
               <p className="text-xs text-muted-foreground">
                 {item.failures.length > 0
-                  ? `Showing ${formatCount(item.failures.length)} visible item${item.failures.length === 1 ? "" : "s"} of ${item.countAtLeast ? "at least " : ""}${formatCount(item.count)} household total (other items may belong to another member's private Runs or fall outside the 100-item sample cap).`
-                  : "Household aggregate includes items outside your visible Run scope or the 100 oldest sample cap; private details are withheld."}
+                  ? `Showing the ${formatCount(item.failures.length)} oldest visible item${item.failures.length === 1 ? "" : "s"} of ${item.countAtLeast ? "at least " : ""}${formatCount(item.count)} in this group (100-item sample cap).`
+                  : "Items in this group fall outside the 100 oldest visible sample cap."}
               </p>
             ) : null}
             {[...byError].map(([error, failures]) => (
@@ -569,6 +591,9 @@ export function ImpactLedger({
     if (onFocusChange) onFocusChange(next);
     else setLocalFocus(next);
   };
+  const rowButtonsRef = useRef(new Map<string, HTMLButtonElement>());
+  const panelFocusRef = useRef<HTMLDivElement>(null);
+  const prevSelectedKeyRef = useRef<string | null>(null);
 
   const items = buildImpactLedgerItems(data, now);
   const selectedIndex = selectedKey
@@ -576,6 +601,17 @@ export function ImpactLedger({
     : -1;
   const selectedItem = selectedIndex >= 0 ? items[selectedIndex]! : null;
   const invalidFocus = Boolean(selectedKey && !selectedItem);
+
+  useEffect(() => {
+    const prevKey = prevSelectedKeyRef.current;
+    const nextKey = selectedItem?.key ?? null;
+    prevSelectedKeyRef.current = nextKey;
+    if (nextKey && prevKey !== nextKey) {
+      panelFocusRef.current?.focus({ preventScroll: true });
+    } else if (!nextKey && prevKey) {
+      rowButtonsRef.current.get(prevKey)?.focus({ preventScroll: true });
+    }
+  }, [selectedItem?.key]);
 
   const { sources } = data;
   const unavailable = [
@@ -593,23 +629,30 @@ export function ImpactLedger({
   const lowerBound = partial || items.some((item) => item.countAtLeast);
 
   const panel = selectedItem ? (
-    <ImpactDetailPanel
-      item={selectedItem}
-      data={data}
-      now={now}
-      onClose={() => setSelectedKey(null)}
-      onPrev={
-        selectedIndex > 0
-          ? () => setSelectedKey(items[selectedIndex - 1]!.key)
-          : undefined
-      }
-      onNext={
-        selectedIndex >= 0 && selectedIndex < items.length - 1
-          ? () => setSelectedKey(items[selectedIndex + 1]!.key)
-          : undefined
-      }
-      onRetried={onRefetch}
-    />
+    <div
+      ref={panelFocusRef}
+      tabIndex={-1}
+      className="outline-none"
+      data-impact-inspector-focus=""
+    >
+      <ImpactDetailPanel
+        item={selectedItem}
+        data={data}
+        now={now}
+        onClose={() => setSelectedKey(null)}
+        onPrev={
+          selectedIndex > 0
+            ? () => setSelectedKey(items[selectedIndex - 1]!.key)
+            : undefined
+        }
+        onNext={
+          selectedIndex >= 0 && selectedIndex < items.length - 1
+            ? () => setSelectedKey(items[selectedIndex + 1]!.key)
+            : undefined
+        }
+        onRetried={onRefetch}
+      />
+    </div>
   ) : null;
 
   return (
@@ -677,6 +720,10 @@ export function ImpactLedger({
               return (
                 <li key={item.key}>
                   <button
+                    ref={(node) => {
+                      if (node) rowButtonsRef.current.set(item.key, node);
+                      else rowButtonsRef.current.delete(item.key);
+                    }}
                     type="button"
                     aria-current={active ? "true" : undefined}
                     onClick={() => setSelectedKey(active ? null : item.key)}
@@ -709,6 +756,12 @@ export function ImpactLedger({
               );
             })}
           </ul>
+        ) : null}
+        {data.otherMemberStuckWork ? (
+          <p className="text-xs text-muted-foreground">
+            Another household member has stuck private work (details hidden by
+            member scope).
+          </p>
         ) : null}
       </Section>
     </FloatingInspectorLayout>

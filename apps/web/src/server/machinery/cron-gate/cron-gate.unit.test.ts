@@ -277,4 +277,36 @@ describe("CronGateDurableObjectImpl", () => {
     ).toMatchObject({ acquired: true, activeCount: 1 });
     expect((await gate.status(now + 200_000)).activeSlots).toEqual({});
   });
+
+  it("executes zero write SQL when status() observes a cold or warm Durable Object", async () => {
+    const raw = createTestSqlStorage();
+    const statements: string[] = [];
+    const origExec = raw.exec.bind(raw);
+    raw.exec = ((query: string, ...bindings: unknown[]) => {
+      statements.push(query.trim());
+      return origExec(query, ...bindings);
+    }) as typeof raw.exec;
+    const gate = new CronGateDurableObjectImpl(raw);
+    const now = 1_700_000_000_000;
+
+    const cold = await gate.status(now);
+    expect(cold.gates).toEqual([]);
+    expect(cold.activeSlots).toEqual({});
+    expect(
+      statements.filter((s) => /^(CREATE|INSERT|UPDATE|DELETE)/iu.test(s)),
+    ).toEqual([]);
+
+    await gate.acquireSlot("mail", "run-1", "t1", {
+      maxSlots: 1,
+      leaseMs: 10_000,
+      nowMs: now,
+    });
+    statements.length = 0;
+
+    const warm = await gate.status(now + 20_000);
+    expect(warm.activeSlots).toEqual({});
+    expect(
+      statements.filter((s) => /^(CREATE|INSERT|UPDATE|DELETE)/iu.test(s)),
+    ).toEqual([]);
+  });
 });

@@ -189,6 +189,22 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
     this.initialized = true;
   }
 
+  /**
+   * Read-only schema check for `status()` so observing a cold Durable Object
+   * never writes DDL or deletes legacy rows.
+   */
+  private hasReadTables(): boolean {
+    if (this.initialized) return true;
+    const rows = [
+      ...this.sql.exec<{ count: number }>(
+        `SELECT count(*) AS count FROM sqlite_master
+         WHERE type = 'table'
+           AND name IN ('gate_state', 'cron_state', 'slot_lease', 'sweep_progress')`,
+      ),
+    ];
+    return (rows[0]?.count ?? 0) === 4;
+  }
+
   private getCronRow(key: string): CronRow | null {
     const rows = [
       ...this.sql.exec<CronRow>(
@@ -587,9 +603,25 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
   }
 
   async status(nowMs?: number): Promise<CronGateStatus> {
-    this.ensureSchema();
     const now = nowMs ?? Date.now();
-    this.sql.exec(`DELETE FROM slot_lease WHERE expires_at_ms <= ?`, now);
+    if (!this.hasReadTables()) {
+      return {
+        nowMs: now,
+        quietHoursUntilMs: quietHoursEndAt(now),
+        gates: [],
+        jobs: ALL_JOBS.map((jobKey) => ({
+          jobKey,
+          lastSlot: null,
+          lastStartedAtMs: null,
+          lastFinishedAtMs: null,
+          lastStatus: null,
+          lastError: null,
+          updatedAtMs: 0,
+        })),
+        activeSlots: {},
+        sweeps: [],
+      };
+    }
     const gates = [
       ...this.sql.exec<GateRow>(
         `SELECT provider, status, streak, blocked_until_ms, upstream_429_count, updated_at_ms
@@ -627,7 +659,8 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
 
     const activeSlots: Record<string, number> = {};
     for (const row of this.sql.exec<{ pool: string; count: number }>(
-      `SELECT pool, count(*) AS count FROM slot_lease GROUP BY pool`,
+      `SELECT pool, count(*) AS count FROM slot_lease WHERE expires_at_ms > ? GROUP BY pool`,
+      now,
     )) {
       activeSlots[row.pool] = row.count;
     }

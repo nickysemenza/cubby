@@ -1,8 +1,8 @@
+import type { ProjectionFreshness } from "@cubby/schemas/work-status";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { EntityIntegrityTab } from "~/entity/platform/entity-integrity-tab";
-import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
@@ -34,51 +34,92 @@ function Pane({
   view,
   data,
   revision,
+  quietHours,
 }: {
   view: QualityView;
   data: QualityData;
   revision: string | null;
+  quietHours: boolean;
 }) {
   switch (view) {
     case "external-ids":
       return <ExternalIdsPane data={data} />;
     case "lineage":
-      return <LineagePane data={data} revision={revision} />;
+      return (
+        <LineagePane data={data} revision={revision} quietHours={quietHours} />
+      );
     default:
       return <ScorecardPane data={data} />;
   }
 }
 
 function ProjectionFreshnessStrip({ enabled }: { enabled: boolean }) {
-  const exec = useQuery({
-    ...ai.executionMetrics.queryOptions(undefined),
+  const freshness = useQuery({
+    ...observability.projectionFreshness.queryOptions(undefined),
     enabled,
     retry: false,
   });
-  const recompute = exec.data?.derivedRecompute;
-  if (!enabled) return null;
-  if (exec.isError && !recompute) {
+  const [lastGood, setLastGood] = useState<ProjectionFreshness | null>(null);
+  useEffect(() => {
+    if (freshness.data?.recompute?.available) {
+      setLastGood(freshness.data);
+    }
+  }, [freshness.data]);
+
+  if (!enabled) {
     return (
       <p data-projection-freshness="" className="text-xs text-muted-foreground">
-        Derived projection backlog unavailable (Quality snapshot unaffected).
+        Derived projection check skipped during quiet hours to keep Neon asleep.
       </p>
     );
   }
-  if (!recompute) return null;
-  const pendingWrites = recompute.pending.reduce(
-    (sum, row) => sum + row.rows,
-    0,
-  );
-  const oldestDirtyMs = Math.max(
-    0,
-    ...recompute.pending.map((row) => row.oldestAgeMs),
-  );
+  if (freshness.data?.skippedQuietHours) {
+    return (
+      <p data-projection-freshness="" className="text-xs text-muted-foreground">
+        Derived projection check skipped during quiet hours
+        {freshness.data.quietHoursUntil
+          ? ` until ${formatInstant(freshness.data.quietHoursUntil, "clock")} PT`
+          : ""}{" "}
+        to keep Neon asleep.
+      </p>
+    );
+  }
+  const activeSnapshot = freshness.data?.recompute?.available
+    ? freshness.data
+    : lastGood;
+  const recompute = activeSnapshot?.recompute;
+  const refreshFailed =
+    activeSnapshot !== null &&
+    (freshness.isError ||
+      (freshness.data !== undefined && !freshness.data.recompute?.available));
+
+  if (!recompute) {
+    if (
+      freshness.isError ||
+      (freshness.data && !freshness.data.recompute?.available)
+    ) {
+      return (
+        <p
+          data-projection-freshness=""
+          className="text-xs text-muted-foreground"
+        >
+          Derived projection backlog unavailable (Quality snapshot unaffected).
+        </p>
+      );
+    }
+    return null;
+  }
+
+  const pendingWrites = recompute.pendingWrites;
+  const queuedSweeps =
+    recompute.queuedSweeps ?? recompute.runningSweeps + recompute.waitingSweeps;
+  const sweepsKnown = recompute.sweepsKnown ?? true;
   const stage =
     recompute.health === "error"
       ? ("stuck" as const)
       : recompute.health === "warning"
         ? ("needs_you" as const)
-        : recompute.draining || pendingWrites > 0
+        : recompute.draining || pendingWrites > 0 || queuedSweeps > 0
           ? ("working" as const)
           : ("done" as const);
   const label =
@@ -88,7 +129,11 @@ function ProjectionFreshnessStrip({ enabled }: { enabled: boolean }) {
         ? "Delayed"
         : recompute.draining
           ? "Draining"
-          : "Current";
+          : pendingWrites > 0 || queuedSweeps > 0
+            ? sweepsKnown
+              ? "Queued"
+              : "Queued (sweep state unknown)"
+            : "Current";
 
   return (
     <div
@@ -112,24 +157,35 @@ function ProjectionFreshnessStrip({ enabled }: { enabled: boolean }) {
             ? [
                 {
                   label: "Dirty writes",
-                  value: `${formatCount(pendingWrites)} (oldest ${formatDuration(oldestDirtyMs)})`,
+                  value: `${formatCount(pendingWrites)} (oldest ${formatDuration(recompute.oldestPendingAgeMs)})`,
                   className: "font-mono tabular-nums",
                 },
               ]
             : []),
-          ...(recompute.drains && recompute.drains.batches > 0
+          ...(queuedSweeps > 0
             ? [
                 {
-                  label: "Drain lag p50 / p95",
-                  value: `${formatDuration(recompute.drains.lagMsP50)} / ${formatDuration(recompute.drains.lagMsP95)}`,
+                  label: "Sweeps",
+                  value: sweepsKnown
+                    ? `${formatCount(recompute.runningSweeps)} running · ${formatCount(recompute.waitingSweeps)} waiting`
+                    : `${formatCount(queuedSweeps)} queued (live state unavailable)`,
                   className: "font-mono tabular-nums",
                 },
               ]
             : []),
+          {
+            label: "Observed",
+            value: formatInstant(activeSnapshot.observedAt, "timestampExact"),
+            className: "font-mono tabular-nums",
+          },
         ]}
       />
-      <span className="text-muted-foreground">
-        Read-only observation · never triggers repair on navigation
+      <span
+        className={refreshFailed ? "text-warning-ink" : "text-muted-foreground"}
+      >
+        {refreshFailed
+          ? "Refresh failed — showing last observed projection snapshot."
+          : "Read-only observation · never triggers repair on navigation"}
       </span>
     </div>
   );
@@ -238,6 +294,9 @@ export function QualityPage({
               view={view}
               data={overview.data}
               revision={overview.meta.computedAt}
+              quietHours={Boolean(
+                overview.meta.nightMode || overview.meta.quietHoursActive,
+              )}
             />
           ) : (
             <EmptyState

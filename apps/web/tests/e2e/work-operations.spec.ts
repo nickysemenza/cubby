@@ -126,14 +126,16 @@ test("navigate A · Impact Ledger, accessible SystemMap list, Infra Database, an
   await gotoAuthenticatedPage(page, "/system/quality?view=lineage");
   await expect(
     page.getByText(
-      /Read-only observation · never triggers repair on navigation/,
+      /Read-only observation · never triggers repair on navigation|Derived projection check skipped during quiet hours/,
     ),
   ).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await gotoAuthenticatedPage(page, "/system/pipelines");
+  await gotoAuthenticatedPage(page, "/system/pipelines?view=map");
+  await page.getByRole("button", { name: "Component list" }).click();
+  await page.getByRole("button", { name: /Neon Postgres/i }).click();
   await expect(
-    page.getByRole("heading", { name: "Impact ledger", level: 2 }),
+    page.getByRole("heading", { name: "Neon Postgres", level: 2 }),
   ).toBeVisible();
   const hasHorizontalOverflow = await page.evaluate(
     () =>

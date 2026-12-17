@@ -12,6 +12,7 @@ import {
   qualityComparison,
   qualityComparisonInput,
 } from "@cubby/schemas/observability";
+import { projectionFreshness } from "@cubby/schemas/work-status";
 import { z } from "zod";
 
 import { defineContract, query, mutation } from "~/contracts/define";
@@ -95,6 +96,14 @@ export const observabilityContract = defineContract(
       output: qualityOverview,
       description:
         "Quality cohorts, identity coverage, and provenance. Read recipe_coverage separately for recipe lines. Quiet hours serve the last retained snapshot.",
+      cache: { tags: [], profile: "live-status" },
+    }),
+    projectionFreshness: query({
+      readPolicy: "strong",
+      input: z.undefined(),
+      output: projectionFreshness,
+      description:
+        "Read-only derived projection backlog and sweep status. Skips database reads during quiet hours to keep Neon asleep.",
       cache: { tags: [], profile: "live-status" },
     }),
   },

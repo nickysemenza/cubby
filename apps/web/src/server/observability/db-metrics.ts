@@ -53,7 +53,7 @@ const QUANTILE_SELECT = `
       quantileExactWeighted(0.95)(double6, _sample_interval) AS acquireActiveWallMsP95,
       quantileExactWeighted(0.50)(double8, _sample_interval) AS clientQueueActiveWallMsP50,
       quantileExactWeighted(0.95)(double8, _sample_interval) AS clientQueueActiveWallMsP95,
-      SUM(IF(blob3 = 'error' OR double10 >= 500, _sample_interval, 0)) AS errorCount,
+      SUM(IF(blob3 = 'error' OR (double10 >= 500 AND double10 != 503), _sample_interval, 0)) AS errorCount,
       SUM(IF(double10 = 429 OR double10 = 503, _sample_interval, 0)) AS refusalCount,
       quantileExactWeighted(0.95)(double5, _sample_interval) AS acquireCountP95,
       quantileExactWeighted(0.95)(double4, _sample_interval) AS queryMaxDurationMsP95`;
@@ -91,15 +91,22 @@ export async function readDbMetrics(now = new Date()) {
     ),
   ]);
 
-  if (!workloads || !releaseRows) {
-    return { rows: null, observedAt, windowStart, windowEnd };
+  if (!workloads) {
+    return {
+      rows: null,
+      releasesAvailable: false,
+      observedAt,
+      windowStart,
+      windowEnd,
+    };
   }
 
+  const releasesAvailable = releaseRows !== null;
   const byKey = new Map<
     string,
     Array<z.infer<typeof dbMetricsReleaseRowSchema>>
   >();
-  for (const row of releaseRows) {
+  for (const row of releaseRows ?? []) {
     const key = `${row.route}\0${row.workload}`;
     const list = byKey.get(key) ?? [];
     const {
@@ -121,5 +128,5 @@ export async function readDbMetrics(now = new Date()) {
       releases,
     };
   });
-  return { rows, observedAt, windowStart, windowEnd };
+  return { rows, releasesAvailable, observedAt, windowStart, windowEnd };
 }

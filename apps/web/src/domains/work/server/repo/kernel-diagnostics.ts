@@ -1,9 +1,13 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { problemQuery } from "@cubby/schemas/entity-definitions/problems/problem-registry";
 import type { ProblemKey } from "@cubby/schemas/problems";
+import { agentFailureCode } from "@cubby/schemas/purchase-agent-services";
 import { runStatus } from "@cubby/schemas/run-fields";
 import {
+  projectionFreshness,
   workDiagnostics,
+  workFailureReason,
+  type ProjectionFreshness,
   type WorkDiagnosticsRecompute,
   type WorkStatus,
   type workRetryTarget,
@@ -12,6 +16,7 @@ import { sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 
 import { workRunVisibleTo } from "~/domains/run/server/repo/work-owners";
+import { sanitizeRunErrorText } from "~/domains/run/server/run-phrases";
 import {
   LIVE_DIAGNOSTIC_ROW_CAP,
   LIVE_DIAGNOSTIC_BUDGET_MS,
@@ -56,9 +61,32 @@ const ERROR_TEXT_MAX_CHARS = 16 * 1024;
 const isoText = (expression: SQL): SQL =>
   sql`to_char(${expression}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
-/** Credentials are scrubbed before the diagnostic length cap. */
-const errorText = (raw: string | null | undefined) =>
-  raw ? raw.slice(0, ERROR_TEXT_MAX_CHARS) : null;
+const SECRET_TOKEN_PATTERN =
+  /\b(?:Bearer\s+[A-Za-z0-9._~+/=-]{8,}|(?:api[_-]?key|token|secret|password|authorization)\s*[:=]\s*[^\s,;'"&]+)/giu;
+
+/** Strip SQL/params dumps and inline credentials before capping diagnostic length. */
+const errorText = (raw: string | null | undefined) => {
+  if (!raw) return null;
+  const sanitized = sanitizeRunErrorText(raw)
+    .replace(SECRET_TOKEN_PATTERN, "[redacted]")
+    .trim();
+  return sanitized ? sanitized.slice(0, ERROR_TEXT_MAX_CHARS) : null;
+};
+
+function runFailureReason(
+  status: string,
+  failureCode: string | null,
+): StuckGroup["reason"] {
+  if (status === runStatus.enum.paused_auth) return "auth_required";
+  if (
+    failureCode === "uncertain_publication" ||
+    failureCode === "unknown_outcome"
+  ) {
+    return "unknown_outcome";
+  }
+  if (failureCode === "coordinator_retry_exhausted") return "attempt_limit";
+  return "run_failed";
+}
 
 /**
  * A failed or auth-paused Run is Stuck until a retry successor carries it or a
@@ -102,16 +130,22 @@ function blockedGates(gate: CronGateStatus | null, nowMs: number) {
   );
 }
 
+type RunGroup = {
+  purpose: string;
+  reason: StuckGroup["reason"];
+  count: number;
+};
+
 function stuckGroupsOf(
-  runGroups: readonly { purpose: string; count: number }[],
+  runGroups: readonly RunGroup[],
   gate: CronGateStatus | null,
   nowMs: number,
 ): StuckGroup[] {
   return [
-    ...runGroups.map(({ purpose, count }): StuckGroup => ({
+    ...runGroups.map(({ purpose, reason, count }): StuckGroup => ({
       type: "pass",
       kind: purpose,
-      reason: "attempt_limit",
+      reason,
       count,
     })),
     ...blockedGates(gate, nowMs).map((entry): StuckGroup => ({
@@ -199,10 +233,17 @@ async function tryRunRead<T>(
   }
 }
 
-type RunGroup = { purpose: string; count: number };
+const runReasonSql = (alias: SQL) => sql`
+  CASE
+    WHEN ${alias}.status = ${runStatus.enum.paused_auth} THEN ${workFailureReason.enum.auth_required}
+    WHEN ${alias}."failureCode" IN ('uncertain_publication', ${workFailureReason.enum.unknown_outcome}) THEN ${workFailureReason.enum.unknown_outcome}
+    WHEN ${alias}."failureCode" = ${agentFailureCode.enum.coordinator_retry_exhausted} THEN ${workFailureReason.enum.attempt_limit}
+    ELSE ${workFailureReason.enum.run_failed}
+  END`;
+
 const runGroupsSql = (source: SQL) => sql`
-  coalesce((SELECT jsonb_agg(jsonb_build_object('purpose', purpose, 'count', count) ORDER BY purpose)
-    FROM (SELECT r.purpose, count(*)::int AS count FROM ${source} GROUP BY r.purpose) g), '[]'::jsonb)`;
+  coalesce((SELECT jsonb_agg(jsonb_build_object('purpose', purpose, 'reason', reason, 'count', count) ORDER BY purpose, reason)
+    FROM (SELECT r.purpose, ${runReasonSql(sql`r`)} AS reason, count(*)::int AS count FROM ${source} GROUP BY 1, 2) g), '[]'::jsonb)`;
 const lastCompletedRunSql = sql`
   (SELECT ${isoText(sql`max("endedAt")`)} FROM "Run" r
    WHERE ${notDeleted("r")} AND r.status = ${runStatus.enum.completed})`;
@@ -234,16 +275,24 @@ function summarizeDerivedRecompute(
       oldestPendingAgeMs: 0,
       runningSweeps: 0,
       waitingSweeps: 0,
+      queuedSweeps: 0,
+      sweepsKnown: gate !== null,
       oldestWaitingSweepAgeMs: 0,
       pendingTables: [],
       waitingSweepTargets: [],
     };
   }
+  const sweepsKnown = gate !== null;
+  const queuedSweeps = queue.sweeps.length;
   const activeSweeps = new Set((gate?.sweeps ?? []).map((sweep) => sweep.pool));
-  const waitingSweepTargets = queue.sweeps.filter(
-    (sweep) => !activeSweeps.has(`derived_target:${sweep.target}`),
-  );
-  const runningSweeps = queue.sweeps.length - waitingSweepTargets.length;
+  const waitingSweepTargets = sweepsKnown
+    ? queue.sweeps.filter(
+        (sweep) => !activeSweeps.has(`derived_target:${sweep.target}`),
+      )
+    : [];
+  const runningSweeps = sweepsKnown
+    ? queue.sweeps.length - waitingSweepTargets.length
+    : 0;
   const pendingWrites = queue.pending.reduce((sum, row) => sum + row.rows, 0);
   const oldestPendingAgeMs = Math.max(
     0,
@@ -269,23 +318,29 @@ function summarizeDerivedRecompute(
       `${pendingWrites} captured ${pendingWrites === 1 ? "write" : "writes"} waiting, oldest ${formatWait(oldestPendingAgeMs)}`,
     );
   }
-  if (runningSweeps > 0) {
+  if (!sweepsKnown && queuedSweeps > 0) {
     parts.push(
-      `${runningSweeps} ${runningSweeps === 1 ? "sweep" : "sweeps"} running`,
+      `${queuedSweeps} ${queuedSweeps === 1 ? "sweep" : "sweeps"} queued (live sweep activity unavailable)`,
     );
-  }
-  if (waitingSweepTargets.length > 0) {
-    health = worseRecomputeHealth(
-      health,
-      ageRecomputeHealth(
-        oldestWaitingSweepAgeMs,
-        SWEEP_WARNING_MS,
-        SWEEP_ERROR_MS,
-      ),
-    );
-    parts.push(
-      `${waitingSweepTargets.length} ${waitingSweepTargets.length === 1 ? "sweep" : "sweeps"} waiting, oldest ${formatWait(oldestWaitingSweepAgeMs)}`,
-    );
+  } else {
+    if (runningSweeps > 0) {
+      parts.push(
+        `${runningSweeps} ${runningSweeps === 1 ? "sweep" : "sweeps"} running`,
+      );
+    }
+    if (waitingSweepTargets.length > 0) {
+      health = worseRecomputeHealth(
+        health,
+        ageRecomputeHealth(
+          oldestWaitingSweepAgeMs,
+          SWEEP_WARNING_MS,
+          SWEEP_ERROR_MS,
+        ),
+      );
+      parts.push(
+        `${waitingSweepTargets.length} ${waitingSweepTargets.length === 1 ? "sweep" : "sweeps"} waiting, oldest ${formatWait(oldestWaitingSweepAgeMs)}`,
+      );
+    }
   }
   if (!parts.length) parts.push("Caught up");
 
@@ -298,6 +353,8 @@ function summarizeDerivedRecompute(
     oldestPendingAgeMs,
     runningSweeps,
     waitingSweeps: waitingSweepTargets.length,
+    queuedSweeps,
+    sweepsKnown,
     oldestWaitingSweepAgeMs,
     pendingTables: queue.pending.slice(0, 20).map((row) => ({
       table: row.table,
@@ -312,6 +369,35 @@ function summarizeDerivedRecompute(
   };
 }
 
+/**
+ * Lightweight, strictly read-only derived projection freshness snapshot for
+ * Quality Lineage. Checks quiet hours BEFORE touching Neon or CronGate.
+ */
+export async function readProjectionFreshness(
+  db: Database,
+  now = new Date(),
+): Promise<ProjectionFreshness> {
+  const quietUntil = quietHoursEnd(now);
+  if (quietUntil) {
+    return projectionFreshness.parse({
+      observedAt: now.toISOString(),
+      skippedQuietHours: true,
+      quietHoursUntil: quietUntil.toISOString(),
+      recompute: null,
+    });
+  }
+  const [queue, gate] = await Promise.all([
+    tryRunRead(db, (source) => readDerivedQueue(source)),
+    readCronGate(),
+  ]);
+  return projectionFreshness.parse({
+    observedAt: now.toISOString(),
+    skippedQuietHours: false,
+    quietHoursUntil: null,
+    recompute: summarizeDerivedRecompute(queue, gate),
+  });
+}
+
 /** Household totals contain aggregate metadata only, including for private or unlinked work. */
 export async function readKernelHealth(db: Database, now: Date) {
   const minute = new Date(Math.floor(now.getTime() / 60_000) * 60_000);
@@ -324,12 +410,15 @@ export async function readKernelHealth(db: Database, now: Date) {
         runGroups: RunGroup[];
         lastFinishedAt: string | null;
         behind: boolean;
+        activeCount: number;
       }>(sql`SELECT
         ${runGroupsSql(sql`"Run" r WHERE ${stuckRunWhere(now)}`)} AS "runGroups",
         ${lastCompletedRunSql} AS "lastFinishedAt",
         EXISTS (SELECT 1 FROM "Run" r WHERE ${notDeleted("r")} AND r."retiredAt" IS NULL
           AND r.status = ${runStatus.enum.running} AND (NOT r.routine OR ${routineOpen})
-          AND coalesce(r."heartbeatAt", r."updatedAt") <= ${behindCutoff}::timestamp) AS behind`);
+          AND coalesce(r."heartbeatAt", r."updatedAt") <= ${behindCutoff}::timestamp) AS behind,
+        (SELECT count(*)::int FROM "Run" r WHERE ${notDeleted("r")} AND r."retiredAt" IS NULL
+          AND r.status = ${runStatus.enum.running}) AS "activeCount"`);
       return result.rows[0] ?? null;
     }),
     readCronGate(),
@@ -344,6 +433,7 @@ export async function readKernelHealth(db: Database, now: Date) {
     lastFinishedAt: lastFinished(row?.lastFinishedAt ?? null, gate),
     stuckGroups,
     behind: row?.behind ?? null,
+    activeCount: row?.activeCount,
     quietHoursActive: Boolean(quietUntil),
     quietHoursUntil: quietUntil ? quietUntil.toISOString() : null,
     stuckCount: stuckGroups.reduce((total, group) => total + group.count, 0),
@@ -363,32 +453,44 @@ export async function readKernelDiagnostics(
   const runRead = tryRunRead(db, async (source) => {
     const result = await repositoryQueries(source).execute<{
       groups: RunGroup[];
+      otherMemberStuckWork: boolean;
       finishedAt: string | null;
       failures: {
         shortcode: string;
         purpose: string;
         status: string;
+        failureCode: string | null;
         error: string | null;
         at: string;
       }[];
     }>(sql`
       WITH stuck_runs AS MATERIALIZED (
-        SELECT r.id, r.shortcode, r.purpose, r.status, r."updatedAt",
+        SELECT r.id, r.shortcode, r.purpose, r.status, r."failureCode", r."updatedAt",
           r."ledgerPartyId", r."vendorAccountId", r."actorUserId"
         FROM "Run" r WHERE ${stuckRunWhere(now)}
-      ), visible AS (
-        SELECT r.id, r.shortcode, r.purpose, r.status, r."updatedAt"
+      ), visible_runs AS MATERIALIZED (
+        SELECT r.id, r.shortcode, r.purpose, r.status, r."failureCode", r."updatedAt"
         FROM stuck_runs r WHERE ${workRunVisibleTo(sql`r`, viewer.userId)}
-        ORDER BY r."updatedAt" LIMIT 100
+      ), visible_sample AS (
+        SELECT id, shortcode, purpose, status, "failureCode", "updatedAt"
+        FROM visible_runs
+        ORDER BY "updatedAt" LIMIT 100
       )
-      SELECT ${runGroupsSql(sql`stuck_runs r`)} AS groups,
+      SELECT ${runGroupsSql(sql`visible_runs r`)} AS groups,
+        EXISTS (
+          SELECT 1 FROM stuck_runs r
+          WHERE NOT (${workRunVisibleTo(sql`r`, viewer.userId)})
+        ) AS "otherMemberStuckWork",
         ${lastCompletedRunSql} AS "finishedAt",
         coalesce((SELECT jsonb_agg(jsonb_build_object(
-          'shortcode', v.shortcode, 'purpose', v.purpose, 'status', v.status,
-          'error', coalesce(r."dispatchError", r."failureCode"),
+          'shortcode', v.shortcode,
+          'purpose', v.purpose,
+          'status', v.status,
+          'failureCode', v."failureCode",
+          'error', r."dispatchError",
           'at', ${isoText(sql`v."updatedAt"`)}
         ) ORDER BY v."updatedAt")
-        FROM visible v JOIN "Run" r ON r.id = v.id), '[]'::jsonb) AS failures`);
+        FROM visible_sample v JOIN "Run" r ON r.id = v.id), '[]'::jsonb) AS failures`);
     return result.rows[0] ?? null;
   });
 
@@ -404,21 +506,33 @@ export async function readKernelDiagnostics(
     derivedRead,
   ]);
 
-  const runFailures = (runs?.failures ?? []).map((row): Failure => ({
-    target: { type: "pass", kind: row.purpose, key: row.shortcode },
-    kind: row.purpose,
-    reason: "attempt_limit",
-    record: { entity: "run", id: row.shortcode },
-    label: `${row.purpose.replaceAll("_", " ")} run`,
-    unknown: false,
-    failureClass: null,
-    error:
-      errorText(row.error) ??
+  const runFailures = (runs?.failures ?? []).map((row): Failure => {
+    const reason = runFailureReason(row.status, row.failureCode);
+    const failureClass =
+      row.failureCode ??
       (row.status === runStatus.enum.paused_auth
-        ? "Authorization required"
-        : "Run failed"),
-    at: row.at,
-  }));
+        ? "auth_required"
+        : row.status === runStatus.enum.dispatch_failed
+          ? "dispatch_failed"
+          : null);
+    return {
+      target: { type: "pass", kind: row.purpose, key: row.shortcode },
+      kind: row.purpose,
+      reason,
+      record: { entity: "run", id: row.shortcode },
+      label: `${row.purpose.replaceAll("_", " ")} run`,
+      unknown: reason === "unknown_outcome",
+      failureClass,
+      error:
+        errorText(row.error) ??
+        (row.status === runStatus.enum.paused_auth
+          ? "Authorization required"
+          : row.failureCode
+            ? `Run failed (${row.failureCode.replaceAll("_", " ")})`
+            : "Run failed (no diagnostic recorded)"),
+      at: row.at,
+    };
+  });
   const gateFailures = blockedGates(gate, nowMs).map((entry): Failure => ({
     target: {
       type: "pass",
@@ -430,13 +544,22 @@ export async function readKernelDiagnostics(
     record: null,
     label: `${entry.provider} provider`,
     unknown: false,
-    failureClass: null,
+    failureClass: entry.status === "funding" ? "funding_wait" : "rate_limited",
     error:
       entry.status === "funding"
         ? `Waiting for AI funding until ${new Date(entry.blockedUntilMs ?? nowMs).toISOString()}`
         : `Rate limited (streak ${entry.streak}) until ${new Date(entry.blockedUntilMs ?? nowMs).toISOString()}`,
     at: new Date(entry.updatedAtMs).toISOString(),
   }));
+
+  // Cap Run failures independently of provider gate failures so a flood of
+  // failed Runs can never evict blocked provider rows or their Clear block controls.
+  const sortedRunFailures = [...runFailures]
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+    .slice(0, 100);
+  const sortedGateFailures = [...gateFailures].sort(
+    (a, b) => Date.parse(a.at) - Date.parse(b.at),
+  );
 
   return workDiagnostics.parse({
     observedAt: now.toISOString(),
@@ -448,6 +571,7 @@ export async function readKernelDiagnostics(
       unavailableIntegrityChecks: integrity.unavailable,
     },
     derivedRecompute: summarizeDerivedRecompute(derivedQueue, gate),
+    otherMemberStuckWork: runs?.otherMemberStuckWork ?? false,
     groups: [
       ...stuckGroupsOf(runs?.groups ?? [], gate, nowMs),
       ...integrity.groups,
@@ -461,9 +585,7 @@ export async function readKernelDiagnostics(
       retainedRefusalCount: 0,
     },
     lastFinishedAt: lastFinished(runs?.finishedAt ?? null, gate),
-    failures: [...runFailures, ...gateFailures]
-      .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
-      .slice(0, 100),
+    failures: [...sortedGateFailures, ...sortedRunFailures],
     retainedWriteFailures: [],
   });
 }

@@ -352,14 +352,34 @@ const identityProofRow = z.object({
   spanDays: z.number().int().nullable(),
   activeObservations: z.number().int(),
   supersededObservations: z.number().int(),
+  expectedKeys: z.number().int(),
   indexedKeys: z.number().int(),
+  missingKeys: z.number().int(),
+  extraKeys: z.number().int(),
 });
 type IdentityProof = z.infer<typeof identityProofRow>;
 
 function identityProofBlock(
-  proof: IdentityProof | null,
+  proof: IdentityProof | "unavailable" | null,
   refCount: number,
 ): ReportBlock[] {
+  if (proof === "unavailable") {
+    return [
+      {
+        kind: "stats",
+        title: "Identity proof",
+        figures: [
+          {
+            label: "Status",
+            value: null,
+            format: "text",
+            text: "Unavailable",
+            tone: "warning",
+          },
+        ],
+      },
+    ];
+  }
   if (!proof) return [];
   const windowText =
     proof.firstDay && proof.lastDay
@@ -367,6 +387,10 @@ function identityProofBlock(
         ? proof.firstDay
         : `${proof.firstDay} → ${proof.lastDay}`
       : "No dated evidence";
+  const indexDrift = proof.missingKeys > 0 || proof.extraKeys > 0;
+  const keySummary = indexDrift
+    ? `${proof.indexedKeys} indexed · ${proof.expectedKeys} normalized (${proof.missingKeys} missing, ${proof.extraKeys} extra)`
+    : `${proof.indexedKeys} indexed · ${proof.expectedKeys} normalized (${refCount} raw)`;
   return [
     {
       kind: "stats",
@@ -377,7 +401,10 @@ function identityProofBlock(
           value: null,
           format: "text",
           text: windowText,
-          tone: refCount > 0 && proof.firstDay === null ? "warning" : undefined,
+          tone:
+            proof.expectedKeys > 0 && proof.firstDay === null
+              ? "warning"
+              : undefined,
         },
         {
           label: "Window span",
@@ -394,8 +421,8 @@ function identityProofBlock(
           label: "Indexed keys",
           value: null,
           format: "text",
-          text: `${proof.indexedKeys} indexed · ${refCount} refs`,
-          tone: refCount > 0 && proof.indexedKeys === 0 ? "warning" : undefined,
+          text: keySummary,
+          tone: indexDrift ? "warning" : undefined,
         },
         {
           label: "Observations",
@@ -692,7 +719,29 @@ export async function shipmentOperatorReport(
     operatorRows(
       db,
       identityProofRow,
-      sql`SELECT
+      sql`WITH expected AS (
+        SELECT DISTINCT shipment_tracking_key(raw.number) AS tk
+        FROM "Shipment" s
+        CROSS JOIN LATERAL (
+          SELECT s."trackingNumber" AS number
+          UNION ALL
+          SELECT ref->>'trackingNumber'
+          FROM jsonb_array_elements(
+            CASE WHEN jsonb_typeof(s."extraTrackingNumbers") = 'array'
+              THEN s."extraTrackingNumbers" ELSE '[]'::jsonb END
+          ) ref
+        ) raw
+        WHERE s.id = ${shipment.id}::uuid
+          AND ${notDeleted("s")}
+          AND nullif(regexp_replace(raw.number, '[[:space:]]', '', 'g'), '') IS NOT NULL
+      ), expected_clean AS (
+        SELECT tk FROM expected WHERE tk IS NOT NULL AND tk <> ''
+      ), stored AS (
+        SELECT k."trackingKey" AS tk
+        FROM "ShipmentTrackingKey" k
+        WHERE k."shipmentId" = ${shipment.id}::uuid
+      )
+      SELECT
         to_char(w.first_day, 'YYYY-MM-DD') AS "firstDay",
         to_char(w.last_day, 'YYYY-MM-DD') AS "lastDay",
         CASE WHEN w.first_day IS NOT NULL AND w.last_day IS NOT NULL
@@ -701,12 +750,17 @@ export async function shipmentOperatorReport(
           WHERE o."shipmentId" = ${shipment.id}::uuid AND o."supersededById" IS NULL), 0) AS "activeObservations",
         coalesce((SELECT count(*)::int FROM "ShipmentObservation" o
           WHERE o."shipmentId" = ${shipment.id}::uuid AND o."supersededById" IS NOT NULL), 0) AS "supersededObservations",
-        coalesce((SELECT count(*)::int FROM "ShipmentTrackingKey" k
-          WHERE k."shipmentId" = ${shipment.id}::uuid), 0) AS "indexedKeys"
+        (SELECT count(*)::int FROM expected_clean) AS "expectedKeys",
+        (SELECT count(*)::int FROM stored) AS "indexedKeys",
+        (SELECT count(*)::int FROM expected_clean e
+          WHERE NOT EXISTS (SELECT 1 FROM stored st WHERE st.tk = e.tk)) AS "missingKeys",
+        (SELECT count(*)::int FROM stored st
+          WHERE NOT EXISTS (SELECT 1 FROM expected_clean e WHERE e.tk = st.tk)) AS "extraKeys"
       FROM shipment_identity_window(${shipment.id}::uuid) w`,
-    ).catch(() => []),
+    ).catch(() => null),
   ]);
-  const identityProof = identityProofRows[0] ?? null;
+  const identityProof: IdentityProof | "unavailable" | null =
+    identityProofRows === null ? "unavailable" : (identityProofRows[0] ?? null);
   // Same predicate as tracking-page polling: an active registration on a
   // Shipment with its own number stands its public pages down to fallback.
   const coveredByParcel =

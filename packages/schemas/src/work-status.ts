@@ -5,17 +5,21 @@ import { z } from "zod";
  * Work that cannot finish on its own. `integrity` groups count standing
  * findings of a hard data-integrity invariant by its diagnostic `kind`.
  */
+export const workFailureReason = z.enum([
+  "unknown_outcome",
+  "attempt_limit",
+  "attempt_limit_retrying",
+  "auth_required",
+  "run_failed",
+  "provider_blocked",
+  "unregistered_reconciler",
+  "integrity_violation",
+]);
+
 const stuckGroup = z.object({
   type: z.enum(["scope", "ask", "pass", "integrity"]),
   kind: z.string(),
-  reason: z.enum([
-    "unknown_outcome",
-    "attempt_limit",
-    "attempt_limit_retrying",
-    "provider_blocked",
-    "unregistered_reconciler",
-    "integrity_violation",
-  ]),
+  reason: workFailureReason,
   count: z.number().int().positive(),
   /** A bounded detector reached its row limit. */
   countAtLeast: z.boolean().optional(),
@@ -32,6 +36,8 @@ export const workStatus = z.object({
   lastFinishedAt: z.iso.datetime().nullable(),
   /** Work has waited a while but is still finishing. */
   behind: z.boolean().nullable(),
+  /** Active queued or running Runs observed now. */
+  activeCount: z.number().int().nonnegative().optional(),
   quietHoursActive: z.boolean().optional(),
   quietHoursUntil: z.iso.datetime().nullable().optional(),
   stuckGroups: z.array(stuckGroup).default([]),
@@ -54,6 +60,10 @@ const workDiagnosticsRecompute = z.object({
   oldestPendingAgeMs: z.number().nonnegative(),
   runningSweeps: z.number().int().nonnegative(),
   waitingSweeps: z.number().int().nonnegative(),
+  /** Total sweep requests queued in Postgres, even when CronGate is unavailable. */
+  queuedSweeps: z.number().int().nonnegative().optional(),
+  /** Whether CronGate answered so running-vs-waiting sweep state is known. */
+  sweepsKnown: z.boolean().optional(),
   oldestWaitingSweepAgeMs: z.number().nonnegative(),
   pendingTables: z
     .array(
@@ -76,6 +86,15 @@ const workDiagnosticsRecompute = z.object({
 });
 export type WorkDiagnosticsRecompute = z.infer<typeof workDiagnosticsRecompute>;
 
+/** Lightweight quiet-hours-safe read of derived projection freshness. */
+export const projectionFreshness = z.object({
+  observedAt: z.iso.datetime(),
+  skippedQuietHours: z.boolean(),
+  quietHoursUntil: z.iso.datetime().nullable(),
+  recompute: workDiagnosticsRecompute.nullable(),
+});
+export type ProjectionFreshness = z.infer<typeof projectionFreshness>;
+
 /** A member may explicitly retry an Ask or Pass. */
 export const workRetryTarget = z.discriminatedUnion("type", [
   z.object({ type: z.literal("ask"), id: z.uuid() }),
@@ -93,6 +112,8 @@ export const workDiagnostics = z.object({
     unavailableIntegrityChecks: z.array(z.string()),
   }),
   derivedRecompute: workDiagnosticsRecompute.optional(),
+  /** Coarse indicator that another household member has stuck private Runs (no counts or purposes disclosed). */
+  otherMemberStuckWork: z.boolean().optional(),
   /** Latest retained write failure per open work item, grouped by class. */
   retainedWriteFailures: z
     .array(

@@ -142,10 +142,11 @@ export const aiContract = defineContract(
     dbMetrics: query({
       exposure: "capability",
       description:
-        "Read database request metrics by route, workload and release: invocations, error and refusal counts, plus independent p50/p95 duration, query count and query/acquire/queue wall time. rows is null when the metrics source is unavailable.",
+        "Read database request metrics by route, workload and release: invocations, error and HTTP 429/503 response counts, plus independent p50/p95 duration, query count and query/acquire/queue wall time. rows is null when the metrics source is unavailable.",
       input: zod.undefined(),
       output: zod.object({
         rows: zod.array(dbMetricsRowSchema).nullable(),
+        releasesAvailable: zod.boolean().optional(),
         observedAt: zod.iso.datetime().optional(),
         windowStart: zod.iso.datetime().optional(),
         windowEnd: zod.iso.datetime().optional(),

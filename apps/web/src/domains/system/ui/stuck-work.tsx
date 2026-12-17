@@ -54,7 +54,11 @@ function healthSentence(status: WorkStatus, now: number) {
       ? "Run or provider health unavailable."
       : status.behind
         ? "Catching up. Some totals and search results may lag for a while."
-        : "No stuck Runs or blocked providers.";
+        : status.activeCount && status.activeCount > 0
+          ? `No stuck Runs or blocked providers (${formatCount(status.activeCount)} active).`
+          : status.activeCount === 0
+            ? "Idle · no active or stuck Runs."
+            : "No stuck Runs or blocked providers.";
   const completion = status.lastFinishedAt
     ? ` Last observed completion ${ago(status.lastFinishedAt, now)}.`
     : partial
