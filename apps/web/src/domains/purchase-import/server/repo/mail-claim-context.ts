@@ -3,7 +3,18 @@ import {
   mailMessageRef,
   type MailMessageRef,
 } from "@cubby/schemas/mailbox-research";
-import { and, desc, eq, gte, inArray, lte, ne, or, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNull,
+  lte,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm";
 
 import { retainedMailJoin } from "~/domains/mail/server/repo/retained-mail";
 import { otherMemberPurchaseSql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
@@ -99,17 +110,21 @@ export async function readMailClaimContext(
         );
   // A number can repeat across sellers. Use a fresh key only to rank
   // research leads, never as sender proof or permission to link an order.
+  const retained = and(
+    eq(emailTable.classification, "related"),
+    ne(emailTable.status, "excluded"),
+    ne(emailTable.status, "deleted"),
+    isNull(emailTable.contentClearedAt),
+    eq(orderMail.rawChecksum, emailTable.checksum),
+    input.vendorId
+      ? sql`(${orderMail.vendorId} IS NULL OR ${orderMail.vendorId} = ${input.vendorId}::uuid)`
+      : undefined,
+  );
   const sharedKey =
     near && input.orderKeys.length
       ? and(
-          eq(emailTable.classification, "related"),
-          ne(emailTable.status, "excluded"),
-          ne(emailTable.status, "deleted"),
+          retained,
           eq(emailTable.mailKeysChecksum, emailTable.checksum),
-          eq(orderMail.rawChecksum, emailTable.checksum),
-          input.vendorId
-            ? sql`(${orderMail.vendorId} IS NULL OR ${orderMail.vendorId} = ${input.vendorId}::uuid)`
-            : undefined,
           sql`jsonb_typeof(${emailTable.orderKeys}) = 'array' AND ${emailTable.orderKeys} ?| ${textArrayParam([...input.orderKeys])}`,
         )
       : undefined;
@@ -132,6 +147,10 @@ export async function readMailClaimContext(
             status: emailTable.status,
             threadId: emailTable.threadId,
             sharedOrderKey: keyMatch,
+            readable:
+              !input.orderKeys.length && near
+                ? sql<boolean>`coalesce(${retained},false)`
+                : keyMatch,
           })
           .from(emailTable)
           .leftJoin(orderMail, retainedMailJoin)
@@ -147,6 +166,13 @@ export async function readMailClaimContext(
           )
           .orderBy(
             ...(sharedKey ? [desc(keyMatch)] : []),
+            // A delayed replay can have weeks of newer traffic. Keep
+            // nearby originals in view even when neither has an order key.
+            ...(at !== undefined && !sharedKey
+              ? [
+                  sql`abs(extract(epoch from ${emailTable.receivedAt}) - ${at / 1000}::numeric)`,
+                ]
+              : []),
             desc(emailTable.receivedAt),
             desc(emailTable.id),
           )
@@ -225,7 +251,7 @@ export async function readMailClaimContext(
   ];
   return {
     siblings: siblings.map((row) => {
-      const ref = row.sharedOrderKey
+      const ref = row.readable
         ? mailMessageRef.safeParse({
             mailboxId: input.mailboxId,
             messageId: row.messageId,
