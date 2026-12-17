@@ -384,99 +384,75 @@ export async function readEvidenceDocument(
         ...(receipt ? { receipt } : {}),
       };
     };
-    if (amazon) {
-      const history = document.querySelector(
-        "main, [role='main'], #ordersContainer, section.your-orders-content-container",
-      );
-      if (
-        !history ||
-        ![...history.querySelectorAll("h1,h2")].some(
-          (heading) =>
-            show(heading) &&
-            /^your orders$/iu.test(heading.textContent?.trim() ?? ""),
-        )
-      )
-        return { kind: "refused", reason: "unavailable" };
-      // Match inside the isolated world. Never navigate to a guessed order.
-      const matches = [
-        ...history.querySelectorAll<HTMLAnchorElement>("a[href]"),
-      ].filter((link) => {
-        const detail = URL.parse(link.href);
-        return (
-          show(link) &&
-          detail?.origin === expected.origin &&
-          detail.pathname === "/your-orders/order-details" &&
-          detail.searchParams.getAll("orderID").length === 1 &&
-          detail.searchParams.get("orderID") === target.orderNumber
-        );
-      });
-      const [match] = matches;
-      // The verified profile may have more orders than this page shows.
-      // A missing link proves neither an account mismatch nor a missing order.
-      if (!match) return { kind: "refused", reason: "unavailable" };
-      const detail = new URL(match.href);
-      const exact =
-        matches.every((link) => {
-          const u = new URL(link.href);
-          return (
-            !u.username &&
-            !u.password &&
-            !u.hash &&
-            [...u.searchParams.keys()].every(
-              (k) => k === "orderID" || k === "ref",
-            )
-          );
-        }) &&
-        !detail.username &&
-        !detail.password &&
-        !detail.hash;
-      return foundOrder(history, exact);
-    }
-
-    const main = document.querySelector("main, [role='main']");
+    const main = document.querySelector(
+      "main, [role='main'], #ordersContainer, section.your-orders-content-container",
+    );
     if (
       !main ||
-      ![...main.querySelectorAll("h1, h2")].some(
+      ![...main.querySelectorAll("h1,h2")].some(
         (heading) =>
           show(heading) &&
-          /^(?:purchase history|orders|purchases)$/iu.test(
+          /^(?:(?:my|your) )?(?:purchase history|order history|orders|purchases)$/iu.test(
             heading.textContent?.trim() ?? "",
           ),
       )
     )
       return { kind: "refused", reason: "unavailable" };
+
+    // Local proof only. Never visit a link or transmit its parameters.
+    // Match a single explicit order key. An action, duplicate alias or
+    // redirect parameter cannot establish the order even on a known route.
+    const detailReference = (link: HTMLAnchorElement) => {
+      if (!show(link)) return;
+      const url = URL.parse(link.href);
+      if (!url || url.username || url.password || url.hash || url.port) return;
+      // Previously enrolled histories can display a detail reference on
+      // a separate origin. This exception conveys no navigation authority.
+      const legacyReference =
+        expected.origin === "https://www.ebay.com" &&
+        url.origin === "https://vod.ebay.com" &&
+        url.pathname === "/vod/FetchOrderDetails";
+      if (!legacyReference && url.origin !== expected.origin) return;
+      const label = (link.getAttribute("aria-label") || link.innerText).trim();
+      if (
+        !/^(?:(?:view|see|show|open)\s+)?(?:(?:order|purchase)\s+)?(?:details?|summary|receipt)(?:\s+again)?$/iu.test(
+          label,
+        ) ||
+        !/^\/[a-z0-9/_-]+$/iu.test(url.pathname) ||
+        /(?:return|reorder|cancel|delete|refund|remove|checkout|redirect|paynow|buy|cart|login|signout)/iu.test(
+          url.pathname,
+        )
+      )
+        return;
+      let reference: string | undefined;
+      for (const [key, value] of url.searchParams) {
+        if (key === "ref" && /^[a-z0-9_-]{1,64}$/iu.test(value)) continue;
+        if (
+          reference !== undefined ||
+          !/^order_?(?:id|number)$/iu.test(key) ||
+          !/^[a-z0-9_.-]{1,100}$/iu.test(value)
+        )
+          return;
+        reference = value;
+      }
+      return reference;
+    };
     const orderLinks = [
       ...main.querySelectorAll<HTMLAnchorElement>("a[href]"),
-    ].filter((link) => {
-      const url = URL.parse(link.href);
-      return (
-        show(link) &&
-        url?.protocol === "https:" &&
-        ((url.hostname === "vod.ebay.com" &&
-          url.pathname === "/vod/FetchOrderDetails") ||
-          (url.hostname === "www.ebay.com" &&
-            url.pathname === "/mye/myebay/orderdetails")) &&
-        /^\d{2}-\d{5}-\d{5}$/u.test(url.searchParams.get("orderId") ?? "")
-      );
+    ].flatMap((link) => {
+      const reference = detailReference(link);
+      return reference ? [{ reference, href: link.href }] : [];
     });
-    const matches = orderLinks.filter(
-      (link) =>
-        new URL(link.href).searchParams.get("orderId") === target.orderNumber,
-    );
+    const matches = orderLinks.filter((link) => link.reference === orderNumber);
     const [match] = matches;
-    if (match) {
-      const detail = new URL(match.href);
+    if (match)
       return foundOrder(
         main,
-        expected.origin === "https://www.ebay.com" &&
-          matches.every((link) => link.href === match.href) &&
-          !detail.username &&
-          !detail.password &&
-          !detail.port &&
-          detail.searchParams.getAll("orderId").length === 1,
+        matches.every((link) => link.href === match.href),
       );
-    }
 
+    // A partial history view without continuation cannot prove absence.
+    if (amazon) return { kind: "refused", reason: "unavailable" };
     const next = main.querySelector<HTMLAnchorElement>(
       "a[rel='next'], a.pagination__next",
     );
