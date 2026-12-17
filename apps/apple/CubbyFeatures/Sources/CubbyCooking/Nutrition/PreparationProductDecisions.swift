@@ -86,18 +86,14 @@ struct PreparationProductDecisions: Hashable {
 
     func updateBody(current: Self?, decisions: [String: JSONValue]) throws -> JSONValue {
         guard current == self else { throw PreparationProductError.batchChanged }
-        return .object(["id": .string(occurrenceID), "decisions": .object(decisions)])
+        return .object([
+            "id": .string(occurrenceID), "decisions": .object(decisions),
+            "expectedBatch": .object(["scale": .number(scale), "decisions": .object(saved)]),
+        ])
     }
 
-    func previewBody(decisions: [String: JSONValue]) -> JSONValue {
-        .object(["id": .string(recipeID), "decisions": .object(decisions)])
-    }
-
-    func preview(from result: JSONValue) throws -> MacroRollup {
-        guard let totals = result["computed"]?["totals"], totals.objectValue != nil else {
-            throw PreparationProductError.missingPreview
-        }
-        return MacroRollup(json: totals).scaled(by: scale)
+    func preview(_ totals: MacroRollup) -> MacroRollup {
+        totals.scaled(by: scale)
     }
 }
 
@@ -105,7 +101,6 @@ enum PreparationProductError: LocalizedError {
     case invalidDecisions
     case recipeUnavailable
     case ingredientUnavailable
-    case missingPreview
     case batchChanged
 
     var errorDescription: String? {
@@ -113,7 +108,6 @@ enum PreparationProductError: LocalizedError {
         case .invalidDecisions: "Could not read the saved batch choices."
         case .recipeUnavailable: "Could not load this batch’s recipe ingredients."
         case .ingredientUnavailable: "Could not load linked products for this batch."
-        case .missingPreview: "Could not calculate the batch estimate."
         case .batchChanged: "This batch changed. Reopen it to review the latest choices before saving."
         }
     }

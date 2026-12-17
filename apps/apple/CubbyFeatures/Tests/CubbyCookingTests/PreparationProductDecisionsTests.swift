@@ -23,7 +23,9 @@ struct PreparationProductDecisionsTests {
         #expect(next.count == originals.count)
         #expect(batch.replacingProduct(at: "parent/child", with: nil)["parent/child"] == nil)
         let body = try batch.updateBody(current: batch, decisions: next)
-        #expect(body == .object(["id": .string("occurrence-a"), "decisions": .object(next)]))
+        #expect(body["id"] == .string("occurrence-a"))
+        #expect(body["decisions"] == .object(next))
+        #expect(body["expectedBatch"] == .object(["scale": .number(2), "decisions": .object(originals)]))
     }
 
     @Test func requiresFreshOccurrenceScaleAndEverySavedDecisionToMatch() throws {
@@ -96,11 +98,10 @@ struct PreparationProductDecisionsTests {
                 ])
             ])
         ])
-        let totals = try batch.preview(from: response)
+        let totals = batch.preview(MacroRollup(json: response["computed"]?["totals"]))
         #expect(totals.calories.bounds == MeasuredBounds(lower: 80, upper: 120))
         #expect(totals.protein.bounds == MeasuredBounds(lower: 6, upper: 10))
         #expect(totals.protein.isPartial)
-        #expect(throws: PreparationProductError.self) { try batch.preview(from: .null) }
     }
 
     private func snapshot(_ saved: JSONValue, scale: Double = 2, occurrenceID: String = "occurrence-a")

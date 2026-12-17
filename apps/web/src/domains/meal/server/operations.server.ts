@@ -226,6 +226,7 @@ export async function updateMealRecipeWorkflow(
       scale: input.scale,
       sortOrder: input.sortOrder,
       decisions: input.decisions,
+      expectedBatch: input.expectedBatch,
       cookNote: input.cookNote,
     },
     context.actorContext,

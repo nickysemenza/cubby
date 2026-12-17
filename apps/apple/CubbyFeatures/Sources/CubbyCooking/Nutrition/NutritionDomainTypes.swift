@@ -278,7 +278,7 @@ struct MacroRollup: Hashable, Sendable {
         hasEstimates = food.isEstimate
     }
 
-    private init(totals: MealTotals?) {
+    init(totals: MealTotals?) {
         for nutrient in DiaryNutrient.allCases {
             self[nutrient] = totals.map(nutrient.amount) ?? .missing
         }

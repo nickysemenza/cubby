@@ -9,6 +9,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { diary } from "~/integrations/tanstack-query/generated/domains/diary.gen";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
@@ -79,6 +80,34 @@ export function SharedPortionBalancer({
   );
 }
 
+function invalidPortions(
+  previews: readonly { raw: string; value: number }[],
+  sharedGramsText: string,
+) {
+  return (
+    previews.some(
+      ({ raw, value }) => raw !== "" && value === 0 && Number(raw) !== 0,
+    ) ||
+    !Number.isInteger(Number(sharedGramsText)) ||
+    Number(sharedGramsText) < 0
+  );
+}
+
+function needsPortionReview(
+  preparation: MealRecipePreparationOut | undefined,
+  targetMealId: MealShortcode | undefined,
+  usesGrams: boolean,
+) {
+  return preparation?.portions.some(
+    (portion) =>
+      portion.targetMeal.id === targetMealId &&
+      (portion.intakeState === "skipped" ||
+        (usesGrams
+          ? portion.grams == null
+          : portion.amount.unit !== "serving")),
+  );
+}
+
 function SharedPortionBalancerContent({
   targetMealId,
   targetSlot,
@@ -100,6 +129,10 @@ function SharedPortionBalancerContent({
   const usesGrams = batchGrams != null;
   const defaultUnit = usesGrams ? "g" : "serving";
 
+  const needsReview = needsPortionReview(preparation, targetMealId, usesGrams);
+  const [initialValues, setInitialValues] = useState<Record<string, string>>(
+    {},
+  );
   const [draftValues, setDraftValues] = useState<Record<string, string>>({});
   const [sharedGramsText, setSharedGramsText] = useState("");
   const [initialized, setInitialized] = useState(false);
@@ -115,7 +148,7 @@ function SharedPortionBalancerContent({
       );
       if (existing) {
         if (usesGrams && existing.grams != null) {
-          nextDrafts[budget.eater.id] = String(Math.round(existing.grams));
+          nextDrafts[budget.eater.id] = String(existing.grams);
         } else {
           nextDrafts[budget.eater.id] = String(existing.amount.value);
         }
@@ -123,6 +156,7 @@ function SharedPortionBalancerContent({
         nextDrafts[budget.eater.id] = "";
       }
     }
+    setInitialValues(nextDrafts);
     setDraftValues(nextDrafts);
     setSharedGramsText(
       preparation.sharedGrams > 0 ? String(preparation.sharedGrams) : "",
@@ -184,7 +218,11 @@ function SharedPortionBalancerContent({
   const otherMealAssignedGrams = useMemo(() => {
     if (!preparation) return 0;
     return preparation.portions
-      .filter((portion) => portion.targetMeal.id !== targetMealId)
+      .filter(
+        (portion) =>
+          portion.targetMeal.id !== targetMealId &&
+          portion.intakeState !== "skipped",
+      )
       .reduce((acc, portion) => acc + (portion.grams ?? 0), 0);
   }, [preparation, targetMealId]);
 
@@ -279,8 +317,10 @@ function SharedPortionBalancerContent({
     );
   };
 
+  const invalidDraft = invalidPortions(previews, sharedGramsText);
+  const canSave = initialized && !needsReview && !invalidDraft;
   const handleSubmit = () => {
-    if (!preparation) return;
+    if (!preparation || !canSave) return;
     const parsedShared =
       sharedGramsText.trim() === ""
         ? 0
@@ -307,6 +347,8 @@ function SharedPortionBalancerContent({
     }
     const changes: MealRecipePreparationChange[] = [];
     for (const row of previews) {
+      // Leave untouched entries in the unit originally logged, including servings.
+      if (row.raw === (initialValues[row.eater.id] ?? "")) continue;
       const hadExisting = preparation.portions.some(
         (portion) =>
           portion.targetMeal.id === targetMealId &&
@@ -350,7 +392,7 @@ function SharedPortionBalancerContent({
       primary={{
         label: "Save portions",
         pending: isSaving,
-        disabled: !preparation,
+        disabled: !canSave,
         onClick: handleSubmit,
       }}
       footer={
@@ -379,8 +421,19 @@ function SharedPortionBalancerContent({
         <Description>
           This recipe preparation could not be found on the meal.
         </Description>
+      ) : needsReview ? (
+        <Description>
+          Review skipped portions or amounts without a conversion in the{" "}
+          <EntityRefLink entity="meal" id={sourceMealId} name="original meal" />{" "}
+          before balancing.
+        </Description>
       ) : (
         <Stack gap="md">
+          {invalidDraft && (
+            <p role="alert">
+              Use nonnegative amounts and whole grams for shared food.
+            </p>
+          )}
           <Well className="flex flex-wrap items-center justify-between gap-2 border border-hairline-soft p-3">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
               <span className="font-medium text-foreground-strong">

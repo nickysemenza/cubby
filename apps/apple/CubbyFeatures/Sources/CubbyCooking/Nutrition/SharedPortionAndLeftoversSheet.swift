@@ -169,9 +169,11 @@ struct SharedPortionAndLeftoversSheet: View {
                             Section {
                                 if let snapshot = try? PreparationProductDecisions(details) {
                                     PreparationProductChoices(
-                                        snapshot: snapshot, before: details.batchNutrition.totals, client: model.client
+                                        snapshot: snapshot, before: details.batchNutrition.totals,
+                                        client: model.client
                                     ) { baseline, decisions in
-                                        try await saveBatchProducts(prep, baseline: baseline, decisions: decisions)
+                                        try await saveBatchProducts(
+                                            prep, baseline: baseline, decisions: decisions)
                                     }
                                     .id(prep.id)
                                 } else {

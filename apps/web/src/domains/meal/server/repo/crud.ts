@@ -20,6 +20,7 @@ import {
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { and, asc, eq, gte, inArray, lte, type SQL, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
+import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
 import { syncEntityImages } from "~/domains/image/server/repo/entity-image-sync";
@@ -658,6 +659,7 @@ const updateMealRecipe = async (
     scale?: number;
     sortOrder?: number | null;
     decisions?: RecipeDecisions;
+    expectedBatch?: { scale: number; decisions: RecipeDecisions };
     cookNote?: string | null;
   },
   actor: ActorContext,
@@ -674,10 +676,11 @@ const updateMealRecipe = async (
           : data.cookNote;
     }
     if (data.decisions !== undefined) {
-      if (hasRecipeProductChoices(data.decisions)) {
+      if (data.expectedBatch || hasRecipeProductChoices(data.decisions)) {
         const [current] = await tx
           .select({
             recipeId: mealRecipe.recipeId,
+            scale: mealRecipe.scale,
             decisions: mealRecipe.decisions,
           })
           .from(mealRecipe)
@@ -688,6 +691,16 @@ const updateMealRecipe = async (
             "MEAL_RECIPE_NOT_FOUND",
             "Meal recipe not found",
           );
+        if (
+          data.expectedBatch &&
+          (current.scale !== data.expectedBatch.scale ||
+            !isEqual(current.decisions ?? {}, data.expectedBatch.decisions))
+        ) {
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            "This batch changed. Reopen it to review the latest choices before saving.",
+          );
+        }
         await validateRecipeProductChoices(tx, [
           {
             recipeId: current.recipeId,
@@ -719,6 +732,7 @@ export const updateMealRecipeWithEntityId = async (
     scale?: number;
     sortOrder?: number | null;
     decisions?: RecipeDecisions;
+    expectedBatch?: { scale: number; decisions: RecipeDecisions };
     cookNote?: string | null;
   },
   actor: ActorContext,

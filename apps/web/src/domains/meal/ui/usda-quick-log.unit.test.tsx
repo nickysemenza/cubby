@@ -1,23 +1,21 @@
 import { usdaFoodListRow, type UsdaFoodListRow } from "@cubby/schemas/usda";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+
+import * as search from "~/entity/picker/with-usda-food-search";
 
 import { UsdaQuickLog } from "./usda-quick-log";
 
-const foods = vi.hoisted(() => ({ rows: [] as UsdaFoodListRow[] }));
-
-vi.mock("~/entity/picker/with-usda-food-search", () => ({
-  UsdaFoodSearchField: ({
-    onSelect,
-  }: {
-    onSelect: (food: UsdaFoodListRow) => void;
-  }) =>
-    foods.rows.map((food) => (
-      <button key={food.fdc_id} type="button" onClick={() => onSelect(food)}>
-        {food.foodInfo.description}
-      </button>
-    )),
-}));
+function offer(food: UsdaFoodListRow) {
+  vi.spyOn(search, "UsdaFoodSearchField").mockImplementation(({ onSelect }) => (
+    <button type="button" onClick={() => onSelect(food)}>
+      {food.foodInfo.description}
+    </button>
+  ));
+}
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 const common = {
   legacyFoodInfo: null,
@@ -67,7 +65,7 @@ async function chooseUnit(name: string) {
 
 describe("USDA Quick Log", () => {
   it("submits a named portion as grams and keeps its label and count", async () => {
-    foods.rows = [fruit];
+    offer(fruit);
     const log = vi.fn().mockResolvedValue(false);
     render(<UsdaQuickLog isSubmitting={false} onLog={log} />);
     fireEvent.click(screen.getByRole("button", { name: "Synthetic fruit" }));
@@ -90,7 +88,7 @@ describe("USDA Quick Log", () => {
   });
 
   it("resolves a supported branded serving in milliliters", async () => {
-    foods.rows = [drink];
+    offer(drink);
     const log = vi.fn().mockResolvedValue(false);
     render(<UsdaQuickLog isSubmitting={false} onLog={log} />);
     fireEvent.click(screen.getByRole("button", { name: "Synthetic drink" }));

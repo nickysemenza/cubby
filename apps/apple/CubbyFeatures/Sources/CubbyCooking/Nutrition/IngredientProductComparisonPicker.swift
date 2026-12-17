@@ -46,7 +46,7 @@ struct IngredientProductComparisonPicker: View {
             selectedID = isSelected ? nil : product.id
         } label: {
             HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                Image(isSelected ? CubbyIcon.success : CubbyIcon.incomplete)
                     .foregroundStyle(isSelected ? CubbyTokens.interaction : Color.secondary)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
@@ -58,7 +58,8 @@ struct IngredientProductComparisonPicker: View {
                         Text("1 serving weighs \(MeasuredText.label(weight, style: .grams))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                            .accessibilityLabel("One serving weighs \(MeasuredText.spoken(weight, style: .grams))")
+                            .accessibilityLabel(
+                                "One serving weighs \(MeasuredText.spoken(weight, style: .grams))")
                     }
                     metric("Calories", key: "kcal", style: .calories, product: product)
                     metric("Protein", key: "protein", style: .grams, product: product)
@@ -90,7 +91,8 @@ struct IngredientProductComparisonPicker: View {
     @ViewBuilder
     private func range(_ key: String, title: String, style: MeasureStyle) -> some View {
         if let evidence = comparison.evidence(key, quantity: quantity),
-            !evidence.bounds.isPoint, evidence.bounds.spread.isFinite {
+            !evidence.bounds.isPoint, evidence.bounds.spread.isFinite
+        {
             IngredientComparisonRangePlot(title: title, style: style, evidence: evidence)
         }
     }

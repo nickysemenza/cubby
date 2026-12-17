@@ -7,6 +7,7 @@ struct PreparationProductChoices: View {
     private struct Product: Identifiable {
         let id: String
         let name: String
+        let detail: String?
     }
 
     private struct Options: Identifiable {
@@ -97,7 +98,12 @@ struct PreparationProductChoices: View {
             Menu(productLabel) {
                 Button("Any linked product") { choose(nil, row: row, savedID: savedID) }
                 ForEach(row.products) { product in
-                    Button(product.name) { choose(product.id, row: row, savedID: savedID) }
+                    Button {
+                        choose(product.id, row: row, savedID: savedID)
+                    } label: {
+                        Text(product.name)
+                        if let detail = product.detail { Text(detail) }
+                    }
                 }
             }
             .disabled(conflict)
@@ -164,9 +170,17 @@ struct PreparationProductChoices: View {
                     ingredients[line.ingredientID] = ingredient
                 }
                 let ingredient = ingredients[line.ingredientID]
+                let comparison = IngredientNutritionComparison(ingredient?["nutritionComparison"])
                 let products = (ingredient?["product"]?.arrayValue ?? []).compactMap { raw -> Product? in
                     guard let id = raw["id"]?.stringValue else { return nil }
-                    return Product(id: id, name: raw.recordValue("name")?.stringValue ?? "Unnamed product")
+                    let candidate = comparison?.products.first { $0.id == id }
+                    let detail = candidate.flatMap { item in
+                        comparison.map { item.batchChoiceDetail(unit: $0.unit) }
+                    }
+                    return Product(
+                        id: id,
+                        name: candidate?.name ?? raw.recordValue("name")?.stringValue ?? "Unnamed product",
+                        detail: detail)
                 }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
                 if !products.isEmpty || snapshot.saved[line.id]?["productId"] != nil {
                     rows.append(
@@ -187,15 +201,13 @@ struct PreparationProductChoices: View {
         preview = nil
         previewError = nil
         do {
-            // Use the shared operation transport for this query, which has no typed native method.
-            let transport = CubbyDebugClient(baseURL: client.baseURL, credentials: client.credentials)
-            let input = try JSONEncoder().encode(
-                selection.snapshot.previewBody(decisions: selection.decisions))
-            let data = try await transport.call(operationID: "recipe.explainCosting", input: input)
-            let result = try JSONDecoder().decode(JSONValue.self, from: data)
+            let result = try await client.explainRecipeCosting(
+                .init(
+                    id: selection.snapshot.recipeID,
+                    decisions: JSONValue.object(selection.decisions).decoded()))
             try Task.checkCancellation()
             guard self.selection == selection else { return }
-            preview = try selection.snapshot.preview(from: result)
+            preview = selection.snapshot.preview(MacroRollup(totals: result.computed.totals))
         } catch {
             if !Task.isCancelled, self.selection == selection { previewError = error.userMessage }
         }
@@ -213,5 +225,24 @@ struct PreparationProductChoices: View {
             }
             saveError = error.userMessage
         }
+    }
+}
+
+extension IngredientNutritionComparison.Product {
+    func batchChoiceDetail(unit: String) -> String {
+        let basis = servingNutrition == nil ? unit : "serving"
+        let quantity = basis == "serving" ? 1.0 : 100.0
+        var parts = [basis == "serving" ? "Per serving" : "Per 100 " + (unit == "ml" ? "mL" : unit)]
+        if let weight = servingWeight, weight.bounds != nil {
+            parts.append(MeasuredText.label(weight, style: .grams))
+        }
+        for key in ["kcal", "protein"] {
+            let value = amount(key, quantity: quantity, unit: basis)
+            guard value.bounds != nil else { continue }
+            let label = MeasuredText.label(value, style: key == "kcal" ? .calories : .grams)
+            parts.append(key == "kcal" ? label : label + " protein")
+            if let source = source(for: key), !parts.contains(source) { parts.append(source) }
+        }
+        return parts.count > 1 ? parts.joined(separator: " · ") : "Nutrition unavailable"
     }
 }

@@ -340,10 +340,13 @@ export const recipeContract = defineContract(
       cache: { tags: [["recipe", "dryRun"]] },
     }),
     explainCosting: query({
-      input: recipeIdInput.extend({
-        decisions: recipeDecisions.optional(),
-      }),
-      output: recipeCostingExplain,
+      native: { method: "explainRecipeCosting" },
+      input: recipeIdInput
+        .extend({
+          decisions: recipeDecisions.optional(),
+        })
+        .meta({ id: "RecipeCostingExplainInput" }),
+      output: recipeCostingExplain.meta({ id: "RecipeCostingExplainOut" }),
       cache: { tags: [["recipe", "costing"]] },
     }),
     generateFlow: mutation({

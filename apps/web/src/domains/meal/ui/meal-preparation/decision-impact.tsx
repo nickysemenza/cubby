@@ -146,7 +146,7 @@ function ImpactRows({
 type DecisionImpactProps = {
   request: PreparationDecisionReview;
   onDismiss: () => void;
-  onSave: (request: PreparationDecisionReview) => Promise<void>;
+  onSave: (request: PreparationDecisionReview, scale: number) => Promise<void>;
 };
 
 export function PreparationDecisionImpact(props: DecisionImpactProps) {
@@ -272,7 +272,7 @@ function CostingImpact({
         );
         return;
       }
-      await onSave(request);
+      await onSave(request, batch.scale);
     } catch (error) {
       setSaveError(getErrorMessage(error));
     } finally {
