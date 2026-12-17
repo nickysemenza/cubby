@@ -77,6 +77,7 @@ import {
   projectBrowserLiveState,
   publicProductResearchExtension,
 } from "./browser-tools";
+import { saveCallDetail } from "./call-detail";
 import { createContextRecorder } from "./context-breakdown";
 import { projectConversation } from "./conversation";
 import {
@@ -1198,7 +1199,20 @@ export class PurchaseImportRunAgent
     this.registry.install(createToolSearchExtension());
     if (readCode && this.agentEnv.readCodeSandbox) {
       this.registry.install(
-        readCodeExtension(await this.agentEnv.readCodeSandbox(), purpose),
+        readCodeExtension(
+          await this.agentEnv.readCodeSandbox(),
+          purpose,
+          (ref, value) => {
+            try {
+              return saveCallDetail(this.ctx.storage.sql, ref, value)
+                ? "saved"
+                : "limit";
+            } catch (error) {
+              this.report(error);
+              return "unavailable";
+            }
+          },
+        ),
       );
     }
     checkpoint("tools.ready", { tools: mcpTools.length });

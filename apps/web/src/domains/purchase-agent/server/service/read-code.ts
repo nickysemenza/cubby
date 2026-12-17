@@ -48,6 +48,7 @@ const nestedCalls = z.object({
 export function readCodeExtension(
   sandbox: CodemodeSandboxBase,
   purpose: AgentImportRunPurpose,
+  save: SaveCallDetail,
 ) {
   const extension = createCodemodeExtension({
     sandbox,
@@ -59,7 +60,9 @@ export function readCodeExtension(
   return {
     ...extension,
     name: "cubby.read-code",
-    tools: extension.tools?.map((tool) => boundedReadCodeTool(tool, purpose)),
+    tools: extension.tools?.map((tool) =>
+      boundedReadCodeTool(tool, purpose, save),
+    ),
     wraps: [
       wrapSection("codemode", (section) => ({
         ...section,
@@ -83,9 +86,15 @@ export function readCodeExtension(
   };
 }
 
+type SaveCallDetail = (
+  ref: string,
+  value: unknown,
+) => "saved" | "limit" | "unavailable";
+
 function boundedReadCodeTool(
   tool: ToolRegistration,
   purpose: AgentImportRunPurpose,
+  save: SaveCallDetail,
 ): ToolRegistration {
   return {
     ...tool,
@@ -144,6 +153,10 @@ function boundedReadCodeTool(
           admission.deadline = Date.now() + options.timeout_ms;
         }
       }, context);
+      const saved = new Map<
+        string,
+        { detailRef: string } | { detailMissing: string }
+      >();
       let serial = Promise.resolve();
       let ended = false;
       function executeTool(
@@ -225,7 +238,23 @@ function boundedReadCodeTool(
               state.stopped = "script_result_limit";
             return state.stopped;
           }, ctx);
-          return overflow ? failNested(overflow) : result;
+          if (overflow) return failNested(overflow);
+          const ref = await sha256Hex(
+            JSON.stringify([api.taskId, key, fingerprint]),
+          );
+          const outcome = save(ref, {
+            name,
+            args,
+            result: result.structuredOutput ?? null,
+            diagnostics: result.diagnostics ?? [],
+          });
+          saved.set(
+            key,
+            outcome === "saved"
+              ? { detailRef: ref }
+              : { detailMissing: outcome },
+          );
+          return result;
         };
         const call = serial.then(execute);
         serial = call.then(
@@ -266,6 +295,20 @@ function boundedReadCodeTool(
       // Pi retains detailed call records outside the model-visible content.
       // The Run projection exposes them; the model only needs counts and errors.
       const state = await api.snapshot(ScriptAdmission, api.taskId, context);
+      const trace = z
+        .looseObject({ calls: z.array(z.looseObject({ id: z.number() })) })
+        .safeParse(result.details);
+      if (trace.success)
+        result = {
+          ...result,
+          details: {
+            ...trace.data,
+            calls: trace.data.calls.map((row) => ({
+              ...row,
+              ...saved.get("c" + row.id),
+            })),
+          },
+        };
       if (state?.stopped) return { ...result, ...failTool(state.stopped) };
       const details = nestedCalls.safeParse(result.details);
       return details.success
