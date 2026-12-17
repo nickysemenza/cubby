@@ -357,6 +357,41 @@ describe("non-agent host service authority", () => {
     expect(paused?.status).toBe("paused_auth");
   }, 60_000);
 
+  it("joins exact reconciliation repeats and keeps different selections independent", async () => {
+    const { env } = await services();
+    const first = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic first",
+    });
+    const second = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic second",
+    });
+    const bindings = {
+      ...env,
+      BACKGROUND_QUEUE: fromPartial<Env["BACKGROUND_QUEUE"]>({
+        send: vi.fn(async () => {}),
+      }),
+    };
+    const invoke = memberClient();
+    const start = async (id: string) => {
+      const result = await withCfEnv(bindings, () =>
+        invoke("run", {
+          action: "sweep",
+          input: {
+            families: [
+              { family: "reconciliation", records: [{ entity: "vendor", id }] },
+            ],
+          },
+        }),
+      );
+      expect(result.isError).not.toBe(true);
+      return z.object({ runId: z.string() }).parse(result.structuredContent)
+        .runId;
+    };
+    const id = await start(first.shortcode);
+    expect(await start(first.shortcode)).toBe(id);
+    expect(await start(second.shortcode)).not.toBe(id);
+  });
+
   it("drops account context when a repair target changes owners", async () => {
     const { party, env } = await services();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);

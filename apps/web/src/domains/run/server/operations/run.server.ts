@@ -19,6 +19,7 @@ import {
   startPurchaseRepairRun,
 } from "~/domains/retailer-capture/server/operations/browser-repair";
 import { runContract } from "~/domains/run/run.contract";
+import { joinActiveManualRun } from "~/domains/run/server/repo/active-manual-run";
 import {
   findActivePurchaseAgentGrant,
   PURCHASE_AGENT_OAUTH_CLIENT_ID,
@@ -385,8 +386,9 @@ export const runHandlers = implementOperationDomain(runContract, {
   control: controlRunOperation,
   sweep: async (context, input) => {
     let families: SweepFamilyScope[];
+    let party: Awaited<ReturnType<typeof memberParty>>;
     try {
-      await memberParty(context);
+      party = await memberParty(context);
       if (!context.actorContext.runId)
         requireMemberControl(context.actorContext);
       families = sweepScopes(input);
@@ -400,6 +402,17 @@ export const runHandlers = implementOperationDomain(runContract, {
       throw error;
     }
     return withTransactionDatabase(context.db, async (database) => {
+      if (
+        !context.actorContext.runId &&
+        families.some((f) => f.family === "reconciliation")
+      ) {
+        const active = await joinActiveManualRun(
+          getDb(database),
+          { userId: context.actorContext.userId, ledgerPartyId: party.id },
+          { kind: "sweep", families },
+        );
+        if (active) return { runId: active.runShortcode };
+      }
       const runId = await startSweep(database, context.actorContext, {
         trigger: context.actorContext.runId ? "scheduled" : "manual",
         parentRunId: context.actorContext.runId ?? undefined,

@@ -303,6 +303,7 @@ const reconcileRecords: StepDriversFor<"sweep">["reconcile_records"] = {
     const seen = new Set(checkpoint.seen);
     const errors: RunStepError[] = [];
     let index = checkpoint.index;
+    let skipped = 0;
     // Domain writes reconcile in their own transaction (ADR 0036), so a
     // record's remaining reconciliation is its `fields` job: queue it once
     // per record, checkpointing records already queued.
@@ -332,10 +333,15 @@ const reconcileRecords: StepDriversFor<"sweep">["reconcile_records"] = {
         if (
           ("kind" in item && item.kind !== "fields") ||
           !fieldsPlanOf(target.entity)
-        )
+        ) {
+          skipped++;
           continue;
+        }
         const id = JSON.stringify(["fields", `${target.entity}:${target.id}`]);
-        if (seen.has(id)) continue;
+        if (seen.has(id)) {
+          skipped++;
+          continue;
+        }
         const applied = seen.size - checkpoint.seen.length;
         if (applied >= 8 || (applied > 0 && performance.now() >= deadline))
           break page;
@@ -361,7 +367,8 @@ const reconcileRecords: StepDriversFor<"sweep">["reconcile_records"] = {
       kind: "progress",
       cursor: { index, seen: [...seen] },
       delta: {
-        done: index - checkpoint.index - errors.length,
+        done: seen.size - checkpoint.seen.length,
+        skipped,
         failed: errors.length,
       },
       errors,
