@@ -44,21 +44,22 @@ function fixture(
   rendered?: string[],
   finalUrl = url,
 ) {
-  const quickAction = vi.fn(async () =>
-    Response.json({
-      success: true,
-      result: {
-        accessibilityTree: {
-          role: "RootWebArea",
-          children: rendered?.map((text) =>
-            text.startsWith("# ")
-              ? { role: "heading", level: 1, name: text.slice(2) }
-              : { role: "StaticText", name: text },
-          ),
+  const quickAction = vi.fn(
+    async (_action: string, _options: { allowRequestPattern: string[] }) =>
+      Response.json({
+        success: true,
+        result: {
+          accessibilityTree: {
+            role: "RootWebArea",
+            children: rendered?.map((text) =>
+              text.startsWith("# ")
+                ? { role: "heading", level: 1, name: text.slice(2) }
+                : { role: "StaticText", name: text },
+            ),
+          },
         },
-      },
-      meta: { status: 200, finalUrl },
-    }),
+        meta: { status: 200, finalUrl },
+      }),
   );
   const target = {
     id: "product-1",
@@ -177,10 +178,17 @@ describe("public Product research", () => {
       preview: { sourceUrl: url, excerpt: quote },
     });
     expect(quickAction).toHaveBeenCalledTimes(1);
-    expect(quickAction).toHaveBeenCalledWith(
-      "accessibilityTree",
-      expect.objectContaining({ allowRequestPattern: expect.any(Array) }),
-    );
+    const [action, options] = quickAction.mock.calls[0]!;
+    expect(action).toBe("accessibilityTree");
+    const allowed = (path: string) =>
+      options.allowRequestPattern.some((pattern) =>
+        new RegExp(pattern, "u").test(new URL(path, url).href),
+      );
+    expect(allowed(url)).toBe(true);
+    expect(allowed("/assets/main.js?v=42")).toBe(true);
+    expect(allowed("/assets/main.js?token=secret")).toBe(false);
+    expect(allowed("/account")).toBe(false);
+    expect(allowed("https://other.example/assets/main.js")).toBe(false);
     expect(second).toEqual(first);
     expect(fetcher).toHaveBeenCalledTimes(1);
   });

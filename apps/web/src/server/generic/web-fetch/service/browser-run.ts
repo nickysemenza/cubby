@@ -186,7 +186,7 @@ export async function runBrowserQuickAction(
               "^" + escapeRegExp(validatedUrl.href) + "$",
               "^" +
                 escapeRegExp(validatedUrl.origin) +
-                String.raw`/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+\.(?:m?js|css)$`,
+                String.raw`/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+\.(?:m?js|css)(?:\?v=[a-zA-Z0-9._-]{1,64})?$`,
             ],
           })
         : action === "content"
