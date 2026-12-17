@@ -2048,7 +2048,7 @@ package struct EntityListView: View {
             {
                 if let model, let node { Task { await model.toggle(node: node.id) } }
             }
-            if key == .product { PaidPriceCell(id: row.id, prices: prices) }
+            if key == .product { PaidPriceCell(id: row.id, prices: prices, compact: true) }
         }
         #if os(iOS)
             .swipeActions(edge: .leading, allowsFullSwipe: true) {

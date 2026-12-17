@@ -14,6 +14,8 @@ package struct SpendingImpactReview: View {
     @State private var picker = false
     @State private var category: EntityPick?
     @State private var purchase: EntityRow?
+    @State private var refreshedExpense: EntityRow?
+    @State private var savedRevision = 0
     @State private var upstream = false
     @State private var review: SpendingClassificationReviewPreview?
     @State private var inverse: SpendingClassificationReviewApplyInputRequest?
@@ -35,7 +37,7 @@ package struct SpendingImpactReview: View {
     }
 
     private var canReset: Bool {
-        let target = upstream ? purchase : expense
+        let target = upstream ? purchase : (savedRevision == 0 ? expense : refreshedExpense)
         guard let target, let field = FieldEnvelope.of(target.raw, key: "spendingCategoryId"),
             case .value = field.assignment, case .editable(_, _, .available) = field.controls
         else { return false }
@@ -104,13 +106,27 @@ package struct SpendingImpactReview: View {
                 inspection?.categoryDraft = dirty
             }
             .onDisappear { inspection?.categoryDraft = false }
+            .task(id: savedRevision) {
+                guard savedRevision > 0 else { return }
+                do {
+                    let updated = try await appModel.client.row(EntityCatalog[.expense], id: expense.id)
+                    try Task.checkCancellation()
+                    refreshedExpense = updated
+                    if let id = purchase?.id {
+                        let updatedPurchase = try await appModel.client.row(EntityCatalog[.purchase], id: id)
+                        try Task.checkCancellation()
+                        purchase = updatedPurchase
+                    }
+                } catch { if !Task.isCancelled { failure = "Saved. Reopen to refresh the assignments." } }
+            }
             .task(id: open) {
                 guard open, purchase == nil, let id = expense.raw.recordValue("purchaseId")?.stringValue
                 else { return }
                 do {
                     let value = try await appModel.client.row(EntityCatalog[.purchase], id: id)
                     guard !Task.isCancelled, let value,
-                        value.raw.recordValue("spendingCategoryOrigin")?.stringValue == "manual",
+                        let origin = value.raw.recordValue("spendingCategoryOrigin")?.stringValue,
+                        origin == "manual" || origin == "legacy",
                         let field = FieldEnvelope.of(value.raw, key: "spendingCategoryId"),
                         case .editable = field.controls, field.unsupportedKinds.isEmpty
                     else { return }
@@ -148,6 +164,8 @@ package struct SpendingImpactReview: View {
             inverse = undo ? nil : result.undo.flatMap(Self.reverse)
             saved = result.applied ? (undo ? "Change undone" : "Saved") : "No changes"
             category = nil
+            refreshedExpense = nil
+            savedRevision += 1
             appModel.recordEntityMutation(keys: [
                 .expense, .purchase, .financialTransaction, .spendingCategory,
             ])
@@ -177,10 +195,17 @@ package struct SpendingImpactReview: View {
         Text("\(result.changedExpenseCount) of \(result.expenseCount) expenses change").monospacedDigit()
         if category == nil { Text("Clear the assignment and use eligible defaults.").font(.caption) }
         if result.unpricedExpenseCount > 0 { Text("\(result.unpricedExpenseCount) unpriced").font(.caption) }
+        if let counts = result.recordCounts, max(counts.changed, counts.preserved, counts.assignment) > 100 {
+            Text(
+                "Latest 100 per group · \(counts.changed) changed · \(counts.assignment) assigned · \(counts.preserved) preserved"
+            ).font(.caption)
+        }
         rows(records.filter { $0.outcome == .changed })
         rows(records.filter { $0.outcome != .changed && $0.outcome != .preserved })
         if !overrides.isEmpty {
-            DisclosureGroup("Preserved overrides (\(overrides.count))") { rows(overrides) }
+            DisclosureGroup("Preserved overrides (\(result.recordCounts?.preserved ?? overrides.count))") {
+                rows(overrides)
+            }
         }
         ForEach(result.categoryDeltas.filter { $0.deltaCents != "0" }, id: \.spendingCategoryId) { delta in
             if let before = Decimal(string: delta.beforeCents), let after = Decimal(string: delta.afterCents)

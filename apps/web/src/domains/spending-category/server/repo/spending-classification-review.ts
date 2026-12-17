@@ -235,9 +235,9 @@ async function draftFor(
       sql`SELECT "spendingCategoryOrigin" AS origin FROM "Purchase" WHERE id=${id}::uuid AND ${notDeleted("Purchase")}`,
       "objects",
     );
-    if (row?.origin !== "manual")
+    if (row?.origin !== "manual" && row?.origin !== "legacy")
       return constraintViolation(
-        "Only a manually managed purchase default can be changed here. The original source stays intact.",
+        "The purchase default comes from its source. Edit the expense instead.",
       );
     return { purchase: { id, spendingCategoryId } };
   }
@@ -406,6 +406,20 @@ async function householdAllocations(db: Database, scope: readonly ExpenseId[]) {
   };
 }
 
+// Use the same JSONB representation as householdAllocations. Driver rows
+// have different column order and numeric encodings in a direct SELECT.
+async function scopedAllocations(db: Database, scope: readonly ExpenseId[]) {
+  const [row] = await unwrapDb(db).execute(
+    sql`
+ WITH a AS (${expenseDerivedReadSql("shares", { expenseIds: scope })})
+ SELECT coalesce(jsonb_agg(to_jsonb(a)), '[]'::jsonb) AS scoped FROM a`,
+    "objects",
+  );
+  return parseExpenseJointAllocationRows(
+    householdRow.shape.scoped.parse(row?.scoped),
+  );
+}
+
 function categoriesByExpense(rows: ExpenseJointAllocationRow[]) {
   const categories = new Map<string, Set<string | null>>();
   for (const row of rows) {
@@ -426,7 +440,7 @@ async function recordImpact(
   before: ExpenseJointAllocationRow[],
   after: ExpenseJointAllocationRow[],
 ) {
-  if (!scope.length) return [];
+  if (!scope.length) return { records: [] };
   const selected = new Set(draft.expenses?.map((row) => row.id));
   const result = await unwrapDb(db).execute<{
     id: ExpenseId;
@@ -439,7 +453,8 @@ async function recordImpact(
     ORDER BY date DESC NULLS LAST, shortcode`);
   const prior = categoriesByExpense(before);
   const next = categoriesByExpense(after);
-  return result.rows.flatMap((row) => {
+  const recordCounts = { changed: 0, assignment: 0, preserved: 0 };
+  const records = result.rows.flatMap((row) => {
     const outcome = changed.has(row.id)
       ? "changed"
       : selected.has(row.id)
@@ -447,7 +462,7 @@ async function recordImpact(
         : row.assigned
           ? "preserved"
           : null;
-    return outcome
+    return outcome && ++recordCounts[outcome] <= 100
       ? [
           {
             expenseId: expenseShortcode.parse(row.shortcode),
@@ -459,6 +474,7 @@ async function recordImpact(
         ]
       : [];
   });
+  return { records, recordCounts };
 }
 
 // A single inverse is exact only for a common stored assignment. Never
@@ -469,12 +485,16 @@ async function classificationInverse(
 ) {
   if (request.action === "purchase") {
     const [previous] = await unwrapDb(db).execute(
-      sql`SELECT p."spendingCategoryId" AS id,c.shortcode FROM "Purchase" p
+      sql`SELECT p."spendingCategoryId" AS id,p."spendingCategoryOrigin" AS origin,c.shortcode FROM "Purchase" p
       LEFT JOIN "SpendingCategory" c ON p."spendingCategoryId"=c.id AND ${notDeleted("c")}
       WHERE p.shortcode=${request.purchaseId} AND ${notDeleted("p")}`,
       "objects",
     );
-    if (!previous || (previous.id !== null && !previous.shortcode)) return null;
+    if (
+      previous?.origin !== "manual" ||
+      (previous.id !== null && !previous.shortcode)
+    )
+      return null;
     const spendingCategoryId = spendingCategoryShortcode
       .nullable()
       .parse(previous.shortcode);
@@ -492,11 +512,11 @@ async function classificationInverse(
         ? sql`
       SELECT v."spendingProfile", c.shortcode AS "defaultSpendingCategoryId"
       FROM "Vendor" v LEFT JOIN "SpendingCategory" c ON v."defaultSpendingCategoryId"=c.id
-      WHERE v.shortcode=${request.vendorId} AND ${notDeleted("v")}`
+      WHERE v.shortcode=${request.vendorId} AND ${notDeleted("v")} AND (v."defaultSpendingCategoryId" IS NULL OR (c.id IS NOT NULL AND ${notDeleted("c")}))`
         : sql`
       SELECT p."spendingCategoryMode", c.shortcode AS "spendingCategoryId"
       FROM "ProductCategory" p LEFT JOIN "SpendingCategory" c ON p."spendingCategoryId"=c.id
-      WHERE p.shortcode=${request.productCategoryId} AND ${notDeleted("p")}`,
+      WHERE p.shortcode=${request.productCategoryId} AND ${notDeleted("p")} AND (p."spendingCategoryId" IS NULL OR (c.id IS NOT NULL AND ${notDeleted("c")}))`,
       "objects",
     );
     if (!row) return null;
@@ -567,9 +587,10 @@ async function scopedFacts(db: Database, expenseIds: readonly ExpenseId[]) {
  * household totals come from one aggregated pass, adjusted by the affected
  * Expenses' before/after allocations.
  */
-async function buildPreview(
+async function reviewBasis(
   db: Database,
   request: SpendingClassificationReviewInput,
+  includeTotals: boolean,
 ) {
   const draft = await draftFor(db, request);
   const policyRevision = await spendingClassificationRevision(db);
@@ -582,13 +603,53 @@ async function buildPreview(
     : [];
   const scope = await affectedExpenseIds(db, draft);
   const facts = await scopedFacts(db, scope);
-  const household = await householdAllocations(db, scope);
+  const household = includeTotals
+    ? await householdAllocations(db, scope)
+    : null;
   // Each affected Expense carries all of its allocations on both sides, so
   // the household figures below adjust exactly.
-  const before = household.scoped;
+  const before =
+    household?.scoped ??
+    (scope.length ? await scopedAllocations(db, scope) : []);
   const after = scope.length
     ? await loadExpenseJointAllocations(db, scope, draft)
     : [];
+  const fingerprint = digest(
+    JSON.stringify({
+      version: 2,
+      request,
+      policyRevision,
+      productFacts,
+      facts: facts.digest,
+      before: allocationSnapshot(before),
+      after: allocationSnapshot(after),
+    }),
+  );
+  return {
+    fingerprint,
+    draft,
+    policyRevision,
+    before,
+    after,
+    household,
+    scope,
+  };
+}
+
+async function buildPreview(
+  db: Database,
+  request: SpendingClassificationReviewInput,
+) {
+  const {
+    fingerprint,
+    draft,
+    policyRevision,
+    before,
+    after,
+    household,
+    scope,
+  } = await reviewBasis(db, request, true);
+  if (!household) throw new Error("Missing classification totals");
   const beforeByExpense = allocationsByExpense(before);
   const afterByExpense = allocationsByExpense(after);
   const changed = new Set<string>();
@@ -631,20 +692,10 @@ async function buildPreview(
     // Covers global policy plus the affected Expenses only: an edit to an
     // unaffected Expense moves household totals but not this review's
     // outcome (see affectedExpenseIds).
-    fingerprint: digest(
-      JSON.stringify({
-        version: 2,
-        request,
-        policyRevision,
-        productFacts,
-        facts: facts.digest,
-        before: allocationSnapshot(before),
-        after: allocationSnapshot(after),
-      }),
-    ),
+    fingerprint,
     expenseCount: household.expenseCount,
     changedExpenseCount: changed.size,
-    records: await recordImpact(db, scope, changed, draft, before, after),
+    ...(await recordImpact(db, scope, changed, draft, before, after)),
     unpricedExpenseCount: adjusted(household.unpricedCount, unpriced),
     beforeUncategorizedExpenseCount: household.uncategorizedCount,
     afterUncategorizedExpenseCount: adjusted(
@@ -819,7 +870,7 @@ export async function applySpendingClassificationReview(
     const undo = inverse
       ? {
           request: inverse,
-          fingerprint: (await buildPreview(db, inverse)).fingerprint,
+          fingerprint: (await reviewBasis(db, inverse, false)).fingerprint,
         }
       : undefined;
     return {

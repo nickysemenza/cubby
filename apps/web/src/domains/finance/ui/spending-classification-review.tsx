@@ -140,6 +140,15 @@ function ImpactRecords({
   const assigned = review.records.filter((row) => row.outcome === "assignment");
   return (
     <div className="space-y-2 text-sm">
+      {review.recordCounts &&
+        Object.values(review.recordCounts).some((n) => n > 100) && (
+          <Description>
+            Showing the latest 100 per group. All {review.recordCounts.changed}{" "}
+            changes, {review.recordCounts.assignment} assignments and{" "}
+            {review.recordCounts.preserved} preserved overrides are included in
+            the totals.
+          </Description>
+        )}
       {changed.length > 0 && <ImpactRows rows={changed} />}
       {assigned.length > 0 && (
         <Disclosure
@@ -152,7 +161,12 @@ function ImpactRecords({
       {preserved.length > 0 && (
         <Disclosure
           keepFolded
-          summary={<>Preserved overrides ({preserved.length})</>}
+          summary={
+            <>
+              Preserved overrides (
+              {review.recordCounts?.preserved ?? preserved.length})
+            </>
+          }
         >
           <ImpactRows rows={preserved} />
         </Disclosure>
@@ -195,15 +209,13 @@ function useReviewReceipt(request: SpendingClassificationReviewInput) {
       if (!result.success || reviewScope(result.data.impact.request) !== scope)
         return null;
       return {
-        fingerprint: result.data.impact.fingerprint,
+        reversed: mutation.meta?.classificationUndo === true,
         undo: result.data.undo,
       };
     },
   }).filter((receipt) => receipt !== null);
   const latest = receipts.at(-1);
-  return latest && latest.fingerprint !== receipts.at(-2)?.undo?.fingerprint
-    ? latest.undo
-    : undefined;
+  return latest && !latest.reversed ? latest.undo : undefined;
 }
 
 function reviewSummary(
@@ -263,7 +275,11 @@ function ClassificationReview({
       spendingClassification.preview.call({ request: input }),
   });
   const apply = useMutation(spendingClassification.apply.mutationOptions());
-  const undo = useMutation(spendingClassification.apply.mutationOptions());
+  const undoOptions = spendingClassification.apply.mutationOptions();
+  const undo = useMutation({
+    ...undoOptions,
+    meta: { ...undoOptions.meta, classificationUndo: true },
+  });
   const inverse = useReviewReceipt(initial);
   const busy = preview.isPending || apply.isPending || undo.isPending;
   const pendingReview = !apply.isSuccess && (dirty || review !== null);
@@ -593,7 +609,8 @@ export function PurchaseDefaultReview({
     <Stack gap="xs">
       <EntityRefLink entity="purchase" id={purchaseId} />
       {controls.kind === "editable" &&
-      record.spendingCategoryOrigin === "manual" ? (
+      (record.spendingCategoryOrigin === "manual" ||
+        record.spendingCategoryOrigin === "legacy") ? (
         <ClassificationReview
           key={purchaseId}
           canReset={
@@ -604,8 +621,7 @@ export function PurchaseDefaultReview({
         />
       ) : (
         <Description>
-          Only manually managed defaults can be changed here. The original
-          source stays intact.
+          This default comes from the purchase source. Edit the expense instead.
         </Description>
       )}
     </Stack>

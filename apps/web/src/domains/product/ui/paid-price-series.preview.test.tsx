@@ -39,7 +39,7 @@ it("locks on a real purchase and never substitutes a different date on a sparse 
       { wrapper: harness.wrapper },
     );
     const [chart] = await screen.findAllByRole("button", {
-      name: /Receipt prices per item/,
+      name: /Receipt prices per stock unit/,
     });
     if (!chart) throw new Error("Missing first product chart");
     chart.focus();

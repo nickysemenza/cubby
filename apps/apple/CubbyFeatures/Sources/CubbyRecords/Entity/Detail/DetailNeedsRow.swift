@@ -48,10 +48,16 @@ struct DetailNeedsRow: View {
             DisclosureGroup(isExpanded: $expanded) {
                 items
             } label: {
+                // A list flattens a disclosure group into separate rows. Anchor
+                // the presentation to the persistent label, not the group.
                 label
+                    #if os(iOS)
+                        .sheet(item: $opened) { FieldInspectorPanel(trail: $0) { opened = nil } }
+                    #else
+                        .popover(item: $opened) { FieldInspectorPanel(trail: $0) { opened = nil } }
+                    #endif
             }
             .accessibilityIdentifier("detail.needs")
-            .popover(item: $opened) { FieldInspectorPanel(trail: $0) { opened = nil } }
         }
     }
 

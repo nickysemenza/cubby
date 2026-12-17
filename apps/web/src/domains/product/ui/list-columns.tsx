@@ -451,7 +451,7 @@ export const productListOverride = defineListOverride<
               id: "paidPrices",
               header: () => (
                 <span className="flex items-center gap-2">
-                  Paid / item <PriceComparison />
+                  Paid / unit <PriceComparison />
                 </span>
               ),
               size: compactActions ? 156 : 192,

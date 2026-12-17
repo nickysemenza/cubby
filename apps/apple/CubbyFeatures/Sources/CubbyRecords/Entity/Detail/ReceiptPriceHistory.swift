@@ -30,7 +30,7 @@ struct ReceiptPriceHistory: View {
                 Button("Retry prices") { retry += 1 }
             }
             if let days, let day = focused {
-                LabeledContent("Paid per item", value: day.price.usdColumn + " · " + day.id)
+                LabeledContent("Paid per stock unit", value: day.price.usdColumn + " · " + day.id)
                     .monospacedDigit()
                 if days.count > 1 {
                     Chart {
@@ -44,7 +44,7 @@ struct ReceiptPriceHistory: View {
                     .environment(\.timeZone, HouseholdDay.timeZone)
                     .chartXSelection(value: $selection)
                     .frame(height: 112)
-                    .accessibilityLabel("Receipt prices per item")
+                    .accessibilityLabel("Receipt prices per stock unit")
                     HStack {
                         Button("Earlier") { step(-1, day: day, in: days) }.disabled(day.id == days.first?.id)
                         Button("Later") { step(1, day: day, in: days) }.disabled(day.id == days.last?.id)

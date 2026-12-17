@@ -4,16 +4,18 @@ import CubbyDesignSystem
 import CubbyKit
 import SwiftUI
 
-/// Keep the web shopping week's Sunday boundary even when the device uses Monday.
+/// Current stock is available from today forward. Historical plans keep their shopping week.
 extension ShoppingListInput {
-    static func throughMealDay(_ day: String) -> Self? {
+    static func throughMealDay(_ day: String, today: String = HouseholdDay.string(for: Date())) -> Self? {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = HouseholdDay.timeZone
         guard let date = HouseholdDay.date(from: day),
             let start = calendar.date(
                 byAdding: .day, value: 1 - calendar.component(.weekday, from: date), to: date)
         else { return nil }
-        return Self(from: PlainDate(start, in: calendar.timeZone), to: PlainDate(rawValue: day))
+        return Self(
+            from: day >= today ? PlainDate(rawValue: today) : PlainDate(start, in: calendar.timeZone),
+            to: PlainDate(rawValue: day))
     }
 }
 

@@ -609,67 +609,113 @@ describe("reviewed spending classification", () => {
     ).rejects.toThrow(/changed/i);
   });
 
-  it("previews and reverses a purchase default without replacing a line override", async () => {
+  it("repairs a deleted vendor default without offering an invalid inverse", async () => {
+    const retired = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "Retired policy",
+    });
     const category = await insertWithShortcode(ctx.db, "spendingCategory", {
-      name: "Fixture materials",
+      name: "Updated policy",
     });
-    const explicit = await insertWithShortcode(ctx.db, "spendingCategory", {
-      name: "Fixture project",
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Fixture workshop",
+      defaultSpendingCategoryId: retired.id,
+      spendingProfile: "restaurant",
     });
-    const purchase = await insertWithShortcode(ctx.db, "purchase", {
-      date: "2026-09-01",
-      vendorId: await findOrCreateVendor(ctx.db, "Synthetic vendor"),
-      spendingCategoryOrigin: "manual",
-    });
-    const line = (spendingCategoryId: typeof category.id | null) =>
-      insertWithShortcode(ctx.db, "expense", {
-        lineKind: "principal",
-        name: "Fixture part",
-        purchaseId: purchase.id,
-        spendingCategoryId,
-        date: "2026-09-01",
-        cost: 500n,
-        costType: "materials",
-        trade: "other",
-      });
-    const first = await line(null);
-    const second = await line(explicit.id);
+    await unwrapDb(ctx.db).execute(
+      sql`UPDATE "SpendingCategory" SET "deletedAt"=now() WHERE id=${retired.id}::uuid`,
+    );
     const request = {
-      action: "purchase" as const,
-      purchaseId: parseShortcodeFor("purchase", purchase.shortcode),
-      spendingCategoryId: parseShortcodeFor(
+      action: "vendor" as const,
+      vendorId: parseShortcodeFor("vendor", vendor.shortcode),
+      spendingProfile: "restaurant" as const,
+      defaultSpendingCategoryId: parseShortcodeFor(
         "spendingCategory",
         category.shortcode,
       ),
     };
     const review = await previewSpendingClassificationReview(ctx.db, request);
-    expect(review.records).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          expenseId: first.shortcode,
-          outcome: "changed",
-        }),
-        expect.objectContaining({
-          expenseId: second.shortcode,
-          outcome: "preserved",
-        }),
-      ]),
-    );
-    const read = () =>
-      unwrapDb(ctx.db).execute(
-        sql`SELECT ${effectiveExpenseSpendingCategorySql("e")} AS category FROM "Expense" e WHERE e.id=${first.id}`,
-        "objects",
-      );
-    expect((await read())[0]?.category).toBeNull();
     const saved = await applySpendingClassificationReview(context(), {
       request,
       fingerprint: review.fingerprint,
     });
-    expect((await read())[0]?.category).toBe(category.id);
-    if (!saved.undo) throw new Error("Missing purchase inverse");
-    await applySpendingClassificationReview(context(), saved.undo);
-    expect((await read())[0]?.category).toBeNull();
+    expect(saved.applied).toBe(true);
+    expect(saved.undo).toBeUndefined();
   });
+
+  it.each(["manual", "legacy"] as const)(
+    "reviews a %s purchase default without replacing a line override",
+    async (origin) => {
+      const category = await insertWithShortcode(ctx.db, "spendingCategory", {
+        name: "Fixture materials",
+      });
+      const explicit = await insertWithShortcode(ctx.db, "spendingCategory", {
+        name: "Fixture project",
+      });
+      const purchase = await insertWithShortcode(ctx.db, "purchase", {
+        date: "2026-09-01",
+        vendorId: await findOrCreateVendor(ctx.db, "Synthetic vendor"),
+        spendingCategoryOrigin: origin,
+      });
+      const line = (spendingCategoryId: typeof category.id | null) =>
+        insertWithShortcode(ctx.db, "expense", {
+          lineKind: "principal",
+          name: "Fixture part",
+          purchaseId: purchase.id,
+          spendingCategoryId,
+          date: "2026-09-01",
+          cost: 500n,
+          costType: "materials",
+          trade: "other",
+        });
+      const first = await line(null);
+      const second = await line(explicit.id);
+      const request = {
+        action: "purchase" as const,
+        purchaseId: parseShortcodeFor("purchase", purchase.shortcode),
+        spendingCategoryId: parseShortcodeFor(
+          "spendingCategory",
+          category.shortcode,
+        ),
+      };
+      const review = await previewSpendingClassificationReview(ctx.db, request);
+      expect(review.recordCounts).toEqual({
+        changed: 1,
+        assignment: 0,
+        preserved: 1,
+      });
+      expect(review.records).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            expenseId: first.shortcode,
+            outcome: "changed",
+          }),
+          expect.objectContaining({
+            expenseId: second.shortcode,
+            outcome: "preserved",
+          }),
+        ]),
+      );
+      const read = () =>
+        unwrapDb(ctx.db).execute(
+          sql`SELECT ${effectiveExpenseSpendingCategorySql("e")} AS category FROM "Expense" e WHERE e.id=${first.id}`,
+          "objects",
+        );
+      expect((await read())[0]?.category).toBeNull();
+      const saved = await applySpendingClassificationReview(context(), {
+        request,
+        fingerprint: review.fingerprint,
+      });
+      expect((await read())[0]?.category).toBe(category.id);
+      expect(Boolean(saved.undo)).toBe(origin === "manual");
+      if (origin === "legacy") {
+        // Clearing this assignment would leave a manual origin behind.
+        return;
+      }
+      if (!saved.undo) throw new Error("Missing purchase inverse");
+      await applySpendingClassificationReview(context(), saved.undo);
+      expect((await read())[0]?.category).toBeNull();
+    },
+  );
 
   it("restores inheritance and refuses stale undo after an affected edit", async () => {
     const category = await insertWithShortcode(ctx.db, "spendingCategory", {

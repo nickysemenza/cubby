@@ -335,6 +335,9 @@ test("reviews historical item classification and preserves explicit purpose", as
   await page
     .getByRole("button", { name: "Save reviewed change", exact: true })
     .click();
+  await expect(
+    page.getByRole("button", { name: "Undo", exact: true }),
+  ).toBeVisible();
   await expect
     .poll(async () => read(explicitExpense))
     .toMatchObject({

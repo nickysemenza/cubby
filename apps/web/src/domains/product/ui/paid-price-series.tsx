@@ -132,7 +132,7 @@ export function PaidPriceCell({ id }: { id: string }) {
   const describe = (index: number) => {
     const point = points[index];
     return point
-      ? point.date + " · " + formatUnitPrice(point.price) + " per item"
+      ? point.date + " · " + formatUnitPrice(point.price) + " per stock unit"
       : "No observation";
   };
   return (
@@ -143,7 +143,7 @@ export function PaidPriceCell({ id }: { id: string }) {
           selection={selection}
           positions={positions}
           date={date}
-          label="Receipt prices per item"
+          label="Receipt prices per stock unit"
           describe={describe}
           periods={periods}
         />
@@ -166,7 +166,7 @@ export function PaidPriceCell({ id }: { id: string }) {
                 date +
                 ", " +
                 formatUnitPrice(day.price) +
-                " per item"
+                " per stock unit"
               }
             >
               <span>{formatUnitPrice(day.price)}</span>
@@ -177,7 +177,7 @@ export function PaidPriceCell({ id }: { id: string }) {
           }
           content={() => (
             <div className="grid gap-2 text-sm">
-              <PopoverTitle>Paid per item · {date}</PopoverTitle>
+              <PopoverTitle>Paid per stock unit · {date}</PopoverTitle>
               {day.lines.map((line) => (
                 <div
                   className="flex items-center justify-between gap-2"
@@ -285,7 +285,8 @@ function CompareLoadedProducts() {
       />
       <p className="text-xs text-muted-foreground">
         Select a reference. Unit prices use current valuations. Paid is the
-        latest receipt per pack. {basis === "each" && "Pack sizes may differ."}
+        latest receipt per stock unit (a pack for packaged items).{" "}
+        {basis === "each" && "Pack sizes may differ."}
       </p>
       <div className="max-h-[50vh] overflow-auto text-xs tabular-nums">
         <div className="sticky top-0 grid grid-cols-[minmax(0,1.4fr)_1fr_1fr_1fr] gap-1 border-b border-border bg-sheet py-1 text-right font-medium">

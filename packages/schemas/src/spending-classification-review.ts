@@ -119,6 +119,14 @@ export const spendingClassificationReviewPreview = z.object({
   unpricedExpenseCount: z.number().int().nonnegative(),
   beforeUncategorizedExpenseCount: z.number().int().nonnegative(),
   afterUncategorizedExpenseCount: z.number().int().nonnegative(),
+  /** Up to 100 most recent records per outcome. Counts cover the whole review. */
+  recordCounts: z
+    .object({
+      changed: z.number().int().nonnegative(),
+      assignment: z.number().int().nonnegative(),
+      preserved: z.number().int().nonnegative(),
+    })
+    .optional(),
   records: z
     .array(
       z.object({

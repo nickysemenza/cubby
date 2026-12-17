@@ -22,6 +22,7 @@ import {
 import { computeDualCost } from "~/lib/quantity-presentation";
 
 import { shortText } from "./meal-format";
+import { mealAllocationStart } from "./meal-search";
 import {
   activeDecisionNodeOption,
   buildDecisionUpdateForExcluded,
@@ -915,4 +916,10 @@ describe("shopping membership and totals", () => {
       totalCount: 1,
     });
   });
+});
+
+it("allocates today's stock to future plans across Sunday, excluding earlier days", () => {
+  expect(mealAllocationStart("2026-03-11", "2026-03-10")).toBe("2026-03-10");
+  expect(mealAllocationStart("2026-03-15", "2026-03-10")).toBe("2026-03-10");
+  expect(mealAllocationStart("2026-03-07", "2026-03-10")).toBe("2026-03-01");
 });

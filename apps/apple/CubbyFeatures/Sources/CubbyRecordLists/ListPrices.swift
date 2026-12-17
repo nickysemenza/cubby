@@ -52,9 +52,12 @@ final class ListPrices {
 struct PaidPriceCell: View {
     let id: String
     @Bindable var prices: ListPrices
+    var compact = false
 
     var body: some View {
-        if let days = prices.rows[id], let last = days.last {
+        if let days = prices.rows[id], let last = days.last,
+            days.count > 1 || prices.reading.active != nil || !compact
+        {
             let active = prices.reading.active
             let selected = active == nil ? last : days.first { $0.id == active }
             HStack(spacing: CubbyTokens.Space.xs) {
@@ -65,12 +68,12 @@ struct PaidPriceCell: View {
                             PeriodPoint(
                                 id: day, label: day, value: values[day],
                                 valueText: values[day]?.usdColumn ?? "No purchase")
-                        }, mark: .bar, label: "Paid per pack", selection: $prices.reading
+                        }, mark: .bar, label: "Paid per stock unit", selection: $prices.reading
                     )
                     .frame(maxWidth: 100)
                 }
                 VStack(alignment: .trailing, spacing: 0) {
-                    Text(selected.map { $0.price.usdColumn + " / pack" } ?? "No purchase")
+                    Text(selected.map { $0.price.usdColumn + " / unit" } ?? "No purchase")
                     Text(active ?? last.id).foregroundStyle(.secondary)
                 }
                 if prices.reading.isLocked, let selected {
@@ -85,7 +88,7 @@ struct PaidPriceCell: View {
                         Label("Receipts", icon: .receipt)
                     }.labelStyle(.iconOnly)
                 }
-            }.font(.caption.monospacedDigit())
+            }.font(.caption.monospacedDigit()).frame(maxWidth: .infinity, alignment: .trailing)
         } else if prices.failed && prices.rows[id] == nil {
             Button("Retry prices") { prices.invalidate() }
         }
