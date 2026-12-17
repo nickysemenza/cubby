@@ -246,6 +246,59 @@ test("history scan limit leaves the missing order unresolved", async () => {
   }
 });
 
+test("scheduled update activates after its own evidence poll drains", async () => {
+  const harness = await launch("consented", { updater: true });
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let started = false;
+  try {
+    harness.mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    await connect(harness);
+    await harness.worker.evaluate(async () => {
+      await chrome.alarms.clear("cubby-tasks");
+      Object.defineProperty(chrome.runtime, "sendNativeMessage", {
+        value: (
+          _host: string,
+          request: { cmd: string },
+          done: (value: unknown) => void,
+        ) => {
+          if (request.cmd === "check") {
+            void chrome.storage.session
+              .set({ nativeAttempt: request.cmd })
+              .then(() => done({ ok: true, stagedVersion: "99.0.0.1" }));
+          } else {
+            void chrome.storage.session.set({ nativeAttempt: request.cmd });
+            done({ ok: false });
+          }
+        },
+      });
+    });
+    harness.mock.setEvidence(async (request) => {
+      if (request.action !== "claim") throw new Error("Unexpected request");
+      started = true;
+      await hold;
+      return { action: "claim", version: 1, claim: null };
+    });
+    await fireAlarm(harness, "cubby-config");
+    await expect.poll(() => started).toBe(true);
+    const attempted = () =>
+      harness.worker.evaluate(
+        async () =>
+          (await chrome.storage.session.get("nativeAttempt")).nativeAttempt,
+      );
+    await expect(attempted()).resolves.toBeUndefined();
+    release();
+    await expect.poll(attempted).toBe("activate");
+  } finally {
+    release();
+    await harness.cleanup();
+  }
+});
+
 test("defers updater activation during an evidence poll and observation", async () => {
   const harness = await launch("consented", { updater: true });
   let releasePoll!: () => void;

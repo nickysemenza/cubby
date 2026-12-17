@@ -48,7 +48,7 @@ import {
   wakeAgentCommandsBurst,
 } from "./background-tasks.ts";
 import { inspectEvidenceAccess } from "./background-evidence.ts";
-import { BROWSER_TARGET } from "./capture-origins.ts";
+import { BROWSER_TARGET, UPDATER_ENABLED } from "./capture-origins.ts";
 import {
   clipBundle,
   clipDirectMedia,
@@ -194,12 +194,15 @@ async function startup() {
   if (!(await chrome.alarms.get(TASKS_ALARM)))
     await chrome.alarms.create(TASKS_ALARM, { periodInMinutes: 1 });
   const state = await readState();
-  if (!isQuietHoursNow(state.config?.config.quietHours)) await refreshConfig();
+  if (!isQuietHoursNow(state.config?.config.quietHours))
+    await refreshConfig({ waitForCommands: UPDATER_ENABLED });
   connectNativeHost();
   void checkAndMaybeActivateUpdate(isUpdaterBusy).catch(() => {});
 }
 
-async function refreshConfig(): Promise<boolean> {
+async function refreshConfig({
+  waitForCommands = false,
+} = {}): Promise<boolean> {
   await runnerReady;
   const connection =
     (await readState()).connection ?? (await ensureDefaultConnection());
@@ -208,8 +211,12 @@ async function refreshConfig(): Promise<boolean> {
   if (sync.status !== "ok") return false;
   await sendHeartbeat(connection);
   const state = await readState();
-  if (!isQuietHoursNow(state.config?.config.quietHours))
-    void runAgentCommands().catch(() => {});
+  if (!isQuietHoursNow(state.config?.config.quietHours)) {
+    // Scheduled activation takes the same lock as the poll. Let this poll
+    // finish first, while keeping interactive refreshes responsive.
+    const poll = runAgentCommands().catch(() => {});
+    if (waitForCommands) await poll;
+  }
   return true;
 }
 
@@ -234,7 +241,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     // overnight polling never wakes Neon. Manual actions always run anytime.
     if (isQuietHoursNow(state.config?.config.quietHours)) return;
     if (alarm.name === CONFIG_ALARM) {
-      await refreshConfig();
+      await refreshConfig({ waitForCommands: UPDATER_ENABLED });
       await checkAndMaybeActivateUpdate(isUpdaterBusy);
     }
     if (alarm.name === TASKS_ALARM) {
