@@ -360,6 +360,7 @@ describe("one order from two source documents", () => {
       };
       const card = await createRepoIdentity(ctx, "financialAccount", {
         name: "Synthetic card",
+        ledgerPartyId: parseShortcodeFor("ledgerParty", party.shortcode),
         identity: { kind: "cash" },
       });
       const charge = await insertWithShortcode(ctx.db, "financialTransaction", {
@@ -449,6 +450,86 @@ describe("one order from two source documents", () => {
       ]);
     },
   );
+
+  it("retains the receipt's zero tax line when a subscription notice has no number", async () => {
+    const { vendor, notice, receipt } = await threadMails(
+      "subscription",
+      "receipt",
+    );
+    const book = async (
+      mail: typeof notice,
+      key: string,
+      distinctFromPurchases?: MemberImportOrder["distinctFromPurchases"],
+    ) => {
+      const proposed = candidate(mail === notice ? null : "R-5");
+      proposed.printedGrandTotal = 10;
+      proposed.lines = proposed.lines.slice(0, 1);
+      if (mail === receipt) {
+        proposed.orderedAt = "2026-10-04T12:00:00Z";
+        proposed.lines.push({
+          title: "Tax",
+          lineKind: "tax",
+          amount: 0,
+          quantity: 1,
+        });
+      }
+      const result = await memberImport(ctx.db, ctx.actor, {
+        key,
+        defaultTrade: "other",
+        orders: [
+          {
+            stableOrderId: key,
+            source: mailSource(mail),
+            vendorId: vendor.shortcode,
+            distinctFromPurchases,
+            extraction: { status: "ready", candidate: proposed },
+          },
+        ],
+      });
+      return result.committed.items[0]!.purchaseId!;
+    };
+    const duplicate = await book(notice, "notice");
+    const keepId = await book(receipt, "receipt", [duplicate]);
+    const [source] = await getDb(ctx.db)
+      .select()
+      .from(email)
+      .where(eq(email.id, notice.emailId));
+    const rows = await getDb(ctx.db)
+      .select({ code: expense.shortcode, owner: purchase.shortcode })
+      .from(expense)
+      .innerJoin(purchase, eq(expense.purchaseId, purchase.id))
+      .where(eq(expense.cost, 1000n));
+    const code = (id: string) =>
+      parseShortcodeFor("expense", rows.find((row) => row.owner === id)!.code);
+    await mergePurchases(
+      ctx.db,
+      {
+        keepId,
+        mergeIds: [duplicate],
+        sourceOrder: true,
+        reviewedDocuments: {
+          evidence: {
+            id: parseShortcodeFor("email", source!.shortcode),
+            expectedChecksum: source!.checksum,
+          },
+          reason: "Same subscription term",
+          keepOrderId: "R-5",
+          duplicateOrderId: null,
+          lines: [
+            {
+              duplicateId: code(duplicate),
+              keepId: code(keepId),
+              duplicateCents: 1000,
+              keepCents: 1000,
+            },
+          ],
+        },
+      },
+      ctx.actor,
+    );
+    expect(await liveCents()).toBe(1000);
+    expect(await livePurchases()).toHaveLength(1);
+  });
 
   it("converges an existing duplicate atomically and replays its source inertly", async () => {
     const { vendor, notice, receipt } = await threadMails(
