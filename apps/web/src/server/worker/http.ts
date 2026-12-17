@@ -38,6 +38,7 @@ import {
 } from "~/server/http/maintenance";
 import { withRequestMemo } from "~/server/http/request-memo";
 import { classifyHttpWorkload } from "~/server/http/workload";
+import { memoryCheckpoint } from "~/server/observability/isolate-activity";
 import {
   createLogger,
   originalLoggedError,
@@ -420,6 +421,14 @@ export async function handleHttpRequest(
                 withDatabaseRequestMetrics(
                   entrySpan,
                   async () => {
+                    const declaredBytes = Number(
+                      request.headers.get("content-length"),
+                    );
+                    if (
+                      Number.isSafeInteger(declaredBytes) &&
+                      declaredBytes >= 1024 * 1024
+                    )
+                      memoryCheckpoint("worker.http.large", { declaredBytes });
                     Sentry.setTags({
                       ...(requestId ? { request_id: requestId } : {}),
                       route: routeTemplate,

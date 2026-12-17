@@ -148,6 +148,8 @@ flowchart TD
 
 ## Telemetry, Agent Tracing, and MCP usage (`env.TELEMETRY`, `env.OTLP`)
 
+See [Investigate a Worker or Durable Object memory reset](../runbooks/worker-memory.md) for checkpoint fields, Cloudflare queries and local heap profiling.
+
 Request-level DB operation telemetry (`db_op`) and MCP tool invocations (`mcp_tool_call`) emit fire-and-forget data points to Workers Analytics Engine (`cubby_telemetry`), keeping analytics writes off Neon. Hosted Pi (`PurchaseImportRunAgent` via `agents/observability/pi`) and single-shot `pi-ai` completions (`tracePiCompletion` via `env.OTLP`) export full-content OpenTelemetry GenAI spans through the native `env.OTLP` binding to Cloudflare Agent Tracing (`cf o11y agents traces`), decoupled from the 5% Workers Traces sampling rate.
 
 ```mermaid

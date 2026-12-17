@@ -626,28 +626,28 @@ export class PurchaseImportRunAgent
   private async installRunExtensions(identity: RunIdentity): Promise<void> {
     if (this.installed === identity.runId) return;
     const { runId, purpose } = identity;
-    // Temporary #5075 probe. A memory reset can skip every finally block.
+    // A memory reset can skip every finally block.
     // Sample only the newest transcript row, without copying its body into JS.
     const startedAt = Date.now();
     const checkpoint = (stage: string, counts: Record<string, number> = {}) => {
-      if (purpose !== "mail_import") return;
+      const emit = this.agentEnv.memoryCheckpoint;
+      if (!emit) return;
+      let sample: Record<string, number>;
       try {
         const [latest] = this.ctx.storage.sql
           .exec<{ id: number; bytes: number }>(
             "SELECT id, length(CAST(record AS BLOB)) AS bytes FROM pi_entries ORDER BY id DESC LIMIT 1",
           )
           .toArray();
-        log.info("mail coordinator checkpoint", {
-          stage,
-          elapsedMs: Date.now() - startedAt,
+        sample = {
           entrySequence: latest?.id ?? 0,
           entryBytes: latest?.bytes ?? 0,
-          ...counts,
-        });
+        };
       } catch {
-        // SILENT: SQLite errors may contain payloads. Keep the stage even if sampling fails.
-        log.info("mail coordinator checkpoint", { stage, sampleFailed: true });
+        // SILENT: SQLite errors may contain payloads. Keep the stage if sampling fails.
+        sample = { sampleFailed: 1 };
       }
+      emit(stage, { elapsedMs: Date.now() - startedAt, ...sample, ...counts });
     };
     const manifest = importRunAgentManifest[purpose];
     const models = coordinatorModelsFor(

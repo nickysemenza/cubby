@@ -242,6 +242,7 @@ export interface PurchaseAgentEnvironment {
    * without waiting out production's interval.
    */
   settlementPollMs?: number;
+  memoryCheckpoint?: (stage: string, counts: Record<string, number>) => void;
   /** Cloudflare Agent Tracing OTLP sink (`env.OTLP`), absent in local dev/tests. */
   otlpExporter?: import("agents/observability/pi").OTLPSink;
 }
