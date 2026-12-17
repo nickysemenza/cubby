@@ -199,7 +199,7 @@ function ArrivalDetails({
         </span>
       ) : (
         <span className="truncate text-xs/5 text-muted-foreground">
-          Unlinked shipment
+          {arrival.purchaseShortcode ? "Contents unknown" : "Unlinked shipment"}
         </span>
       )}
       <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-tight text-muted-foreground">

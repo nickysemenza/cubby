@@ -2092,6 +2092,15 @@ describe("Shipment retained evidence", () => {
         .select()
         .from(shipmentItem)
         .where(eq(shipmentItem.shipmentId, attached.id));
+    const readParcel = async () =>
+      (
+        await shipmentScaffold.get(
+          ctx.db,
+          [input.shipmentId],
+          ["id", "purchaseId", "products", "displayName"],
+        )
+      ).data[0];
+    expect(await readParcel()).toMatchObject({ products: [{ id: item.id }] });
     const initialItems = await readItems();
     expect(initialItems).toMatchObject([
       { expenseId: savedLine!.id, productId: item.entityId, quantity: 1 },
@@ -2129,7 +2138,14 @@ describe("Shipment retained evidence", () => {
       }),
     ).toBe(0);
     expect(await readItems()).toEqual([]);
+    const removed = await readParcel();
+    expect(removed).toMatchObject({
+      purchaseId: input.purchaseId,
+      products: [],
+    });
+    expect(removed?.displayName).not.toContain("Synthetic parcel line product");
     await associateShipment(ctx.db, input, ctx.actor);
+    expect(await readParcel()).toMatchObject({ products: [{ id: item.id }] });
     const reattachedItems = await readItems();
     await db
       .update(expense)
