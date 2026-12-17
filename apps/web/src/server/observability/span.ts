@@ -8,6 +8,9 @@ export type SpanAttr = string | number | boolean | undefined;
 /** The subset of the `cloudflare:workers` `Span` used by Cubby. */
 export interface CfSpan {
   setAttribute(key: string, value?: SpanAttr): void;
+  addLink?(link: {
+    context: { traceId: string; spanId: string; traceFlags: number };
+  }): void;
   readonly isTraced: boolean;
   end(): void;
 }

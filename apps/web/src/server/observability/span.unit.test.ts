@@ -1,6 +1,7 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import * as nativeTracing from "./native-tracing";
 import { tracePiCompletion } from "./pi";
 import {
   type CfSpan,
@@ -97,24 +98,27 @@ describe("enterInvocationSpan", () => {
 });
 
 describe("tracePiCompletion outside workerd", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const syntheticReply: AssistantMessage = {
+    role: "assistant",
+    content: [{ type: "text", text: "synthetic answer" }],
+    api: "openai-responses",
+    provider: "openai",
+    model: "synthetic-model",
+    usage: {
+      input: 1,
+      output: 1,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 2,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: "stop",
+    timestamp: 1_700_000_000_000,
+  };
+
   it("no-ops without loading agents/observability when no OTLP exporter is set", async () => {
-    const expected: AssistantMessage = {
-      role: "assistant",
-      content: [{ type: "text", text: "synthetic answer" }],
-      api: "openai-responses",
-      provider: "openai",
-      model: "synthetic-model",
-      usage: {
-        input: 1,
-        output: 1,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 2,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
-      stopReason: "stop",
-      timestamp: 1_700_000_000_000,
-    };
     const reply = await tracePiCompletion(
       {
         exporter: undefined,
@@ -123,8 +127,66 @@ describe("tracePiCompletion outside workerd", () => {
         model: { id: "synthetic-model", provider: "openai" },
         context: { messages: [] },
       },
-      async () => expected,
+      async () => syntheticReply,
     );
-    expect(reply).toBe(expected);
+    expect(reply).toBe(syntheticReply);
+  });
+
+  it("links the active Workers trace anchor span to the exported OTLP run span", async () => {
+    const links: Array<{
+      context: { traceId: string; spanId: string; traceFlags: number };
+    }> = [];
+    const anchorSpan: CfSpan = {
+      isTraced: true,
+      setAttribute: () => {},
+      addLink: (link) => {
+        links.push(link);
+      },
+      end: () => {},
+    };
+    const anchorNames: string[] = [];
+    vi.spyOn(nativeTracing, "loadWorkerTracing").mockResolvedValue({
+      enterSpan: (_name, cb) => cb(anchorSpan),
+      startActiveSpan: (name, cb) => {
+        anchorNames.push(name);
+        return cb(anchorSpan);
+      },
+      getActiveSpan: () => anchorSpan,
+    });
+
+    const payloads: Array<{
+      resourceSpans: Array<{
+        scopeSpans: Array<{
+          spans: Array<{ traceId: string; spanId: string; name: string }>;
+        }>;
+      }>;
+    }> = [];
+    await tracePiCompletion(
+      {
+        exporter: {
+          ingest: async (payload) => {
+            payloads.push(payload as (typeof payloads)[number]);
+            return new Response(null);
+          },
+        },
+        agentName: "run-summary",
+        agentId: "summarize",
+        model: { id: "synthetic-model", provider: "openai" },
+        context: { messages: [] },
+      },
+      async () => syntheticReply,
+    );
+
+    const runSpan = payloads[0]?.resourceSpans[0]?.scopeSpans[0]?.spans[0];
+    expect(anchorNames).toEqual(["invoke_agent run-summary"]);
+    expect(links).toEqual([
+      {
+        context: {
+          traceId: runSpan?.traceId,
+          spanId: runSpan?.spanId,
+          traceFlags: 1,
+        },
+      },
+    ]);
   });
 });
