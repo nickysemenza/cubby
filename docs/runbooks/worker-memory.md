@@ -1,0 +1,58 @@
+# Investigate a Worker or Durable Object memory reset
+
+Start with a UTC interval, deployment version and affected Run. Keep the investigation private. Agent traces can contain complete prompts, tool arguments and responses. Use the personal Cloudflare profile and check the account before querying.
+
+## Find the failed invocation
+
+Use Workers Logs to look for `$workers.outcome = exceededMemory`. Check both the caller and the Durable Object. A queue consumer can report an RPC failure even if its own memory stayed low. A terminated isolate can lose its last spans and cleanup logs.
+
+This read-only query prints failure and checkpoint metadata. Set `FROM_MS` and `TO_MS` to Unix milliseconds and select the Cubby account with `CLOUDFLARE_ACCOUNT_ID`. Narrow the window if it reaches 2,000 events.
+
+```sh
+pnpm --dir apps/web exec cf o11y telemetry query --body "$(
+  jq -nc --argjson start "$FROM_MS" --argjson end "$TO_MS" \
+    '{queryId:"agent-diagnostic",view:"events",timeframe:{from:$start,to:$end},
+      limit:2000,parameters:{datasets:["cloudflare-workers"]}}'
+)" | jq '.events.events | sort_by(.timestamp)[] |
+  select(.["$workers"].outcome == "exceededMemory" or .source.scope == "isolate") |
+  {timestamp,outcome:.["$workers"].outcome,requestId:.["$workers"].requestId,
+   sample:(.source | {runId,isolateId,isolateInvocation,stage,activeAgents,
+     activeQueues,activeHttp,activeModelTurns,activeModelRequestBytes,
+     declaredBytes,entryBytes,requestBytes,responseBytes,answerBytes,
+     wasmKiB:.["wasm.memory.total_kb"]})}'
+```
+
+Join the Worker and coordinator by `runId`. Within each isolate, group by `isolateInvocation` and look for overlapping work on the same `isolateId`. These counters track instrumented handlers until they return. Streaming and background work may continue. A new isolate ID alone does not establish a reset.
+
+- `worker.http.large` records declared request lengths from 1 MiB up. Chunked requests may have no declared size.
+- `worker.queue.start` records background batch size. Compare `worker.coordinator.start` and `worker.coordinator.return` with the agent's page boundaries.
+- `model.ready` precedes provider request construction. `model.admission` measures the serialized request entering durable answer lookup. A stored answer can skip `model.send`, `model.headers` and `model.buffered`. A fresh answer passes those stages before `model.answer`. Check Agent Tracing for provider timing and retries.
+- Entry bytes describe the newest stored transcript row. Model bytes describe UTF-8 payloads. WASM KiB measure linear memory. These values can overlap and cannot be summed to calculate heap usage.
+
+## Compare with Cloudflare metrics
+
+Check [Workers memory and garbage collection](https://developers.cloudflare.com/workers/observability/metrics-and-analytics/). End-of-invocation samples include concurrent work in the isolate and can miss transient peaks. A zero error aggregate cannot rule out a reset recorded in Workers Logs.
+
+Use these GraphQL Analytics selections under `viewer.accounts`, with UTC ISO timestamps. Filter the object rows locally for the Run's object name. Shorten the interval when either set reaches the row limit.
+
+```graphql
+workersInvocationsAdaptive(limit: 500, filter: {scriptName: "cubby", datetime_geq: $from, datetime_lt: $to}) {
+  dimensions { datetimeMinute scriptVersion eventType status }
+  sum { requests errors fullGcCount gcTimeUs }
+  quantiles { memoryUsageBytesP50 memoryUsageBytesP99 }
+}
+durableObjectsPeriodicGroups(limit: 500, filter: {datetime_geq: $from, datetime_lt: $to}) {
+  dimensions { name datetimeMinute }
+  sum { exceededMemoryErrors activeTime cpuTime }
+  quantiles { memoryUsageBytesP50 memoryUsageBytesP99 }
+}
+```
+
+## Reproduce locally
+
+Build the same revision and run the disposable workload twice. Compare before-GC and retained heap separately. For allocation sites, use a local DevTools heap profile with synthetic data. Confirm the suspected phase with a controlled change to the input size or concurrency before assigning a cause.
+
+```sh
+pnpm --dir apps/web run build:cf
+node apps/web/tooling/workerd/memory-bench.ts --cases mail,mail-routing,mail-pair --runs 2
+```

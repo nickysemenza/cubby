@@ -14,6 +14,10 @@ import {
 import type { Database } from "~/server/db/database";
 import { withInvocationDbReleased } from "~/server/db/request-scope";
 import { WorkDeferredError } from "~/server/errors/work-errors";
+import {
+  memoryCheckpoint,
+  withModelActivity,
+} from "~/server/observability/isolate-activity";
 
 const agentTurnResponse = z.object({
   status: z.number().int(),
@@ -115,7 +119,13 @@ export async function runAgentTurn(
       let output: z.infer<typeof agentTurnResponse>;
       try {
         ({ ok, output } = await withInvocationDbReleased(async () => {
+          memoryCheckpoint("model.send");
           const response = await send();
+          memoryCheckpoint("model.headers", { status: response.status });
+          const body = await response.text();
+          memoryCheckpoint("model.buffered", {
+            responseBytes: Buffer.byteLength(body),
+          });
           return {
             ok: response.ok,
             output: {
@@ -123,7 +133,7 @@ export async function runAgentTurn(
               headers: Object.fromEntries(
                 [...response.headers].filter(([key]) => key !== "set-cookie"),
               ),
-              body: await response.text(),
+              body,
             },
           };
         }));
@@ -189,12 +199,24 @@ export async function runAgentTurn(
     },
   };
   try {
-    const answer = await withDirectAnswer(
-      db,
-      kind,
-      { runId, generation, request },
-      { runId: runEntityId.parse(runId) },
+    const bytes =
+      request &&
+      typeof request === "object" &&
+      "body" in request &&
+      typeof request.body === "string"
+        ? Buffer.byteLength(request.body)
+        : 0;
+    const answer = await withModelActivity(bytes, () =>
+      withDirectAnswer(
+        db,
+        kind,
+        { runId, generation, request },
+        { runId: runEntityId.parse(runId) },
+      ),
     );
+    memoryCheckpoint("model.answer", {
+      answerBytes: Buffer.byteLength(answer.body),
+    });
     return new Response(answer.body, {
       status: answer.status,
       headers: answer.headers,

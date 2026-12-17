@@ -39,6 +39,10 @@ import {
 import { withRequestMemo } from "~/server/http/request-memo";
 import { classifyHttpWorkload } from "~/server/http/workload";
 import {
+  memoryCheckpoint,
+  withWorkerInvocation,
+} from "~/server/observability/isolate-activity";
+import {
   createLogger,
   originalLoggedError,
   withLogContext,
@@ -46,7 +50,6 @@ import {
 import {
   type AppSpan,
   getRequestId,
-  withInvocationTrace,
   withManualTrace,
   withTrace,
 } from "~/server/observability/tracing";
@@ -414,12 +417,20 @@ export async function handleHttpRequest(
         runWithExecutionCtx(
           ctx,
           () =>
-            withInvocationTrace(
+            withWorkerInvocation(
               "cf.app.entry",
               (entrySpan) =>
                 withDatabaseRequestMetrics(
                   entrySpan,
                   async () => {
+                    const declaredBytes = Number(
+                      request.headers.get("content-length"),
+                    );
+                    if (
+                      Number.isSafeInteger(declaredBytes) &&
+                      declaredBytes >= 1024 * 1024
+                    )
+                      memoryCheckpoint("worker.http.large", { declaredBytes });
                     Sentry.setTags({
                       ...(requestId ? { request_id: requestId } : {}),
                       route: routeTemplate,

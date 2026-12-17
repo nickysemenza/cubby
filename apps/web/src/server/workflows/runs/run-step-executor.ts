@@ -93,6 +93,10 @@ import {
   type CronGateNamespaceLike,
 } from "~/server/machinery/cron-gate/client";
 import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
+import {
+  memoryCheckpoint,
+  memorySnapshot,
+} from "~/server/observability/isolate-activity";
 import { createLogger } from "~/server/observability/log";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
@@ -440,6 +444,7 @@ async function recordCoordinatorFailure(
   const failures = counted.failures;
   const memoryResets = counted.memoryResets ?? 0;
   log.warn("coordinator page failed", {
+    ...memorySnapshot(),
     runId: row.id,
     purpose,
     failures,
@@ -626,11 +631,13 @@ async function executeCoordinatorStep(
         await deliverPurchaseDispatch(event, hostEnv);
       }
 
+      memoryCheckpoint("worker.coordinator.start", {}, row.id);
       const agentId = importRunAgentIdentity(row.id, parsedPurpose);
       // A page can run for minutes: hold no Postgres pool across the RPC.
       outcome = await withInvocationDbReleased(() =>
         hostEnv.coordinator(agentId).work(hostedClaim),
       );
+      memoryCheckpoint("worker.coordinator.return", {}, row.id);
       await Promise.allSettled(pending);
     } catch (error) {
       if (isWorkflowInterrupted(error))

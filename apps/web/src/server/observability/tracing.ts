@@ -28,6 +28,14 @@ export function setWasmMemorySnapshotProvider(
   wasmMemorySnapshotProvider = provider;
 }
 
+export function wasmMemorySnapshot() {
+  try {
+    return wasmMemorySnapshotProvider?.() ?? {};
+  } catch {
+    return { wasmSampleFailed: true };
+  }
+}
+
 declare const __CF_WORKERS__: boolean | undefined;
 const isCloudflareWorkerBuild = (
   flag: boolean | undefined = typeof __CF_WORKERS__ === "undefined"
@@ -299,7 +307,7 @@ export const withInvocationTrace = async <T>(
             "wasm.methods": [...metrics.methods]
               .map(([method, count]) => `${method}:${count}`)
               .join(" "),
-            ...wasmMemorySnapshotProvider?.(),
+            ...wasmMemorySnapshot(),
           });
           end();
         });

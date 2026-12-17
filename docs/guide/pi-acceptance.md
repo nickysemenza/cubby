@@ -192,3 +192,15 @@ The [browser investigation suite](../../apps/web/tooling/ai/browser-investigatio
 With Pi Durable 1.10.0 and zero inline schema budget, the generated discovery section shrank from 759 to 142 characters for Mail and Photos. A namespace would grow the private repair section from 44 to 142, so it keeps its single tool name. These sizes exclude model-visible tool descriptions. Recheck on catalog changes. The retry clock uses Pi’s original schedule across reconnects. Verify it during the next live backoff.
 
 For each comparison append date, tested revision and client, gate IDs, cohort, baseline, sample size, verified/eligible, p50/p95, human effort, cost, regressions, proof location and next trigger. Link the [local replay instructions](import-journey.md#replay-synthetic-mail-locally) when reproducing coordinator behavior.
+
+### Worker memory checkpoints
+
+Baseline `be50802e01`. The [memory investigation](../runbooks/worker-memory.md) uses a fresh local workerd isolate for each synthetic trial. Two runs per case with a scripted provider and stubbed Run services yielded the following retained JS heap after forced GC.
+
+| Case         | Baseline MiB | With checkpoints MiB |
+| ------------ | -----------: | -------------------: |
+| Mail         |         78.3 |                 78.3 |
+| Mail routing |         78.2 |                 78.2 |
+| Paired mail  |         79.2 |                 79.2 |
+
+The retained heap stayed level at the displayed precision. The probe bypasses the hosted RPC and durable answer store. It cannot measure production peaks. Live acceptance requires correlating the caller with a coordinator page by Run, identifying the isolate and overlapping handlers, and distinguishing a new provider response from a stored answer. Keep the cause open until a controlled reproduction or equivalent trace isolates the allocation.

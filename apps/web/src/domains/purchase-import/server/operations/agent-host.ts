@@ -34,8 +34,11 @@ import {
   isMaintenanceMode,
   maintenanceResponse,
 } from "~/server/http/maintenance";
+import {
+  memoryCheckpoint,
+  withWorkerInvocation,
+} from "~/server/observability/isolate-activity";
 import { createLogger } from "~/server/observability/log";
-import { withInvocationTrace } from "~/server/observability/tracing";
 import { workerSentryOptions } from "~/server/observability/worker-sentry";
 import { testDurationOverrideMs } from "~/server/testing/test-duration-override";
 
@@ -250,6 +253,7 @@ function purchaseAgentEnvironment(
       }),
     unreportedReason,
     settlementPollMs: testDurationOverrideMs(env.CUBBY_TEST_SETTLEMENT_POLL_MS),
+    memoryCheckpoint,
     ...(env.OTLP && { otlpExporter: env.OTLP }),
   };
 }
@@ -791,9 +795,16 @@ class PurchaseImportRunAgentHost
     assertNotInMaintenance(this.env);
     // Checked and set with no await between, so concurrent RPCs cannot both pass.
     if (this.activeWork) return { state: "busy" };
-    const page = withInvocationTrace(
+    const page = withWorkerInvocation(
       "purchase-agent.work",
-      () => this.workPage(claim),
+      async () => {
+        memoryCheckpoint("agent.page.start");
+        try {
+          return await this.workPage(claim);
+        } finally {
+          memoryCheckpoint("agent.page.end");
+        }
+      },
       { "cubby.workload": "rpc", "cubby.run.id": this.runId() },
     );
     this.activeWork = page;
@@ -990,15 +1001,18 @@ class PurchaseImportRunAgentHost
   ): ReturnType<PurchaseImportRunAgentRpc["dispatch"]> {
     if (this.ctx.id.name?.startsWith("agent-work:")) return { accepted: false };
     assertNotInMaintenance(this.env);
-    return withInvocationTrace(
+    return withWorkerInvocation(
       "purchase-agent.dispatch",
       () =>
         this.runUnderClaim(
           claim,
           async () => {
+            memoryCheckpoint("agent.dispatch.start");
             const agent = await this.loaded();
             await agent.__unsafe_ensureInitialized();
+            memoryCheckpoint("agent.dispatch.initialized");
             const result = await agent.dispatch(input);
+            memoryCheckpoint("agent.dispatch.submitted");
             if (!result.accepted && !(await agent.working()))
               await this.clearAdmission(claim.token);
             this.ctx.waitUntil(agent.flushTracing());
