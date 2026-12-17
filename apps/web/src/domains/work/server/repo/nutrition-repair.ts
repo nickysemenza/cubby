@@ -1,4 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import type { ProductId } from "@cubby/schemas/identifiers";
 import { unitMappingInput } from "@cubby/schemas/unitmapping";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, eq, asc } from "drizzle-orm";
@@ -50,6 +51,7 @@ const stored = z.object({
   proposal: groupedNutritionRepair,
   stamp: z.string(),
   foodStamp: z.string().optional(),
+  listingGtins: z.record(z.string(), z.string().regex(/^\d{14}$/u)).optional(),
 });
 const stale = () =>
   createAppError(
@@ -58,7 +60,39 @@ const stale = () =>
   );
 const cluster = (id: string) => "nutrition-repair:" + id;
 
-async function inputs(db: Database, proposal: Repair, usda?: FoodLookup) {
+async function checkListingBarcodes(
+  db: Database,
+  listingGtins: Record<string, string>,
+  foods: ReadonlyArray<{ id: string; rowId: ProductId }>,
+  linked: Set<string>,
+  deliberate: Set<string>,
+) {
+  const listings = Object.entries(listingGtins);
+  if (listings.length) {
+    const gtins = await loadAllGtins(
+      db,
+      foods.map((f) => f.rowId),
+    );
+    for (const [id, code] of listings) {
+      const food = foods.find((f) => f.id === id);
+      if (
+        !food ||
+        !code ||
+        !gtins.get(food.rowId)?.includes(code) ||
+        linked.has(food.rowId)
+      )
+        throw stale();
+      deliberate.add(id);
+    }
+  }
+}
+
+async function inputs(
+  db: Database,
+  proposal: Repair,
+  usda?: FoodLookup,
+  listingGtins: Record<string, string> = {},
+) {
   const q = repositoryQueries(db);
   const [ing] = await q
     .select()
@@ -98,6 +132,13 @@ async function inputs(db: Database, proposal: Repair, usda?: FoodLookup) {
     NonNullable<(typeof foods)[number]["food"]>
   >();
   const deliberate = new Set<string>();
+  await checkListingBarcodes(
+    db,
+    listingGtins,
+    foods,
+    new Set(identities.filter((i) => i.fdc != null).map((i) => i.id)),
+    deliberate,
+  );
   const brandedEvidence = [];
   const verifiedBranded = links.filter((change) =>
     change.source.startsWith(BRANDED_REVIEW_PREFIX),
@@ -338,6 +379,7 @@ export async function stageNutritionRepair(
   db: Database,
   raw: Repair,
   usda?: FoodLookup,
+  listingGtins: Record<string, string> = {},
 ) {
   const requested = nutritionRepair.parse(raw);
   return withMoneyLock(db, async (tx) => {
@@ -372,7 +414,7 @@ export async function stageNutritionRepair(
     // A bounded scan says nothing about packages outside this page.
     // Never carry evidence across a change to the underlying foods.
     const incoming = { ...requested, products };
-    const current = await inputs(tx, incoming, usda);
+    const current = await inputs(tx, incoming, usda, listingGtins);
     const requestedFacts = JSON.stringify(products);
     if (
       openMetadata &&
@@ -382,6 +424,8 @@ export async function stageNutritionRepair(
         const next = products.find((item) => item.id === prior.id);
         if (!next) {
           products.push(prior);
+          const code = openMetadata.listingGtins?.[prior.id];
+          if (code) listingGtins = { ...listingGtins, [prior.id]: code };
         } else if (next.source === prior.source) {
           const merged = nutritionRepair.safeParse({
             ...requested,
@@ -405,7 +449,7 @@ export async function stageNutritionRepair(
       factKey(openMetadata.proposal) === factKey(proposal);
     const { ing, foods, stamp, foodStamp } =
       requestedFacts !== JSON.stringify(products)
-        ? await inputs(tx, proposal, usda)
+        ? await inputs(tx, proposal, usda, listingGtins)
         : current;
     if (
       proposal.products.some((change) => {
@@ -436,7 +480,12 @@ export async function stageNutritionRepair(
       primaryEntityId: ing.id,
       primaryShortcode: ing.shortcode,
       prompt: "Review package and nutrition details for " + ing.name,
-      metadata: { proposal, stamp, foodStamp },
+      metadata: {
+        proposal,
+        stamp,
+        foodStamp,
+        ...(Object.keys(listingGtins).length ? { listingGtins } : {}),
+      },
       actions: [
         {
           kind: "dismiss",
@@ -461,8 +510,8 @@ async function review(db: Database, choice: Choice, usda?: FoodLookup) {
       ),
     );
   if (!row || row.clusterKey !== cluster(row.primaryShortcode)) throw stale();
-  const { proposal, stamp } = stored.parse(row.metadata);
-  const current = await inputs(db, proposal, usda);
+  const { proposal, stamp, listingGtins } = stored.parse(row.metadata);
+  const current = await inputs(db, proposal, usda, listingGtins);
   if (current.stamp !== stamp || row.primaryEntityId !== current.ing.id)
     throw stale();
   const products = proposal.products.map((change) => {

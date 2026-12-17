@@ -944,3 +944,67 @@ test("webmail inbox with order id + unrelated price triggers zero passive upload
     await harness.cleanup();
   }
 });
+
+test("product capture keeps printed nutrition and ingredient evidence without account fields", async () => {
+  const harness = await launch("consented");
+  try {
+    const listing = {
+      "@type": "Product",
+      name: "Synthetic flakes",
+      gtin12: "012345678905",
+      ingredients: "Oats, salt",
+      weight: "350 g",
+      nutrition: {
+        servingSize: "35 g",
+        calories: "120 kcal",
+        proteinContent: "4 g",
+      },
+    };
+    await harness.serve(
+      PRODUCT_URL,
+      productPage(
+        `<script type="application/ld+json">${JSON.stringify({ ...listing, customer: "SECRET-CUSTOMER" })}</script>`,
+      ),
+    );
+    const options = await connect(harness);
+    await visit(harness, PRODUCT_URL);
+    expect(await clipFrom(options, PRODUCT_URL, "product")).toMatchObject({
+      ok: true,
+    });
+    const body = clipBody(harness);
+    expect(body["labelEvidenceComplete"]).toBe(true);
+    expect(body["jsonLd"]).toEqual([listing]);
+    expect(JSON.stringify(body)).not.toContain("SECRET-CUSTOMER");
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a clipped product graph cannot prove a label or upload contact details as ingredients", async () => {
+  const harness = await launch("consented");
+  try {
+    const listing = {
+      "@type": "Product",
+      name: "Synthetic flakes",
+      gtin12: "012345678905",
+      ingredients: "Oats, member@example.test",
+      nutrition: { servingSize: "35 g", calories: "120 kcal" },
+    };
+    const scripts = Array.from(
+      { length: 11 },
+      () =>
+        `<script type="application/ld+json">${JSON.stringify(listing)}</script>`,
+    ).join("");
+    await harness.serve(PRODUCT_URL, productPage(scripts));
+    const options = await connect(harness);
+    await visit(harness, PRODUCT_URL);
+    expect(await clipFrom(options, PRODUCT_URL, "product")).toMatchObject({
+      ok: true,
+    });
+    const body = clipBody(harness);
+    expect(body["labelEvidenceComplete"]).toBeUndefined();
+    expect(JSON.stringify(body)).not.toContain("member@example.test");
+  } finally {
+    await harness.cleanup();
+  }
+});

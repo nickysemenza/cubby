@@ -333,6 +333,10 @@ lazy_regex!(
     r"(?i-u)^(?:(?:my|your)\s+)?(?:purchases|orders|(?:order|purchase)\s+history)(?:\s*[-|:]|$)"
 );
 lazy_regex!(
+    DETAIL_LABEL,
+    r"(?i-u)^(?:view|see) (?:order|purchase) details?$"
+);
+lazy_regex!(
     IDENTITY_PARAM,
     r"(?i)^(?:id|order|orderid|order_id|ordernumber|order_number|number|code)$"
 );
@@ -1061,10 +1065,16 @@ pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
     let is_list = is_order_list(&visible_orders, page.as_ref(), strong.len())
         || (strong.len() > 1
             && HISTORY_TITLE.is_match(bundle.title.trim())
-            && bundle
+            && (bundle
                 .passive_context
                 .as_ref()
-                .is_some_and(|context| context.repeated_order_controls));
+                .is_some_and(|context| context.repeated_order_controls)
+                || bundle
+                    .compact_text
+                    .lines()
+                    .filter(|line| DETAIL_LABEL.is_match(line.trim()))
+                    .nth(1)
+                    .is_some()));
 
     // On a list every card names its own order; none of them is the page's.
     let strong_ids = if is_list { Vec::new() } else { strong };
@@ -1329,6 +1339,25 @@ mod tests {
         let conflict = inspect_page_bundle(&page);
         assert!(conflict.conflicting_order_ids);
         assert_eq!(conflict.kind, "order");
+    }
+
+    #[test]
+    fn repeated_printed_detail_labels_identify_a_collection_without_creating_links() {
+        let mut page = bundle(json!({
+            "pageUrl": "https://store.example/archive",
+            "title": "Purchases | Example",
+            "lines": ["Order #SYN-1001", "Order #SYN-1002"],
+            "compactText": "Orders\nView order details\nView order details\n",
+        }));
+        let result = inspect_page_bundle(&page);
+        assert_eq!(result.kind, "order_list");
+        assert!(result.visible_orders.is_empty());
+        assert!(result.order_id.is_none() && !result.receipt_signals);
+        page.compact_text = "View order details\n".into();
+        assert!(inspect_page_bundle(&page).conflicting_order_ids);
+        page.compact_text = "View order details\nView order details\n".into();
+        page.title = "Receipt".into();
+        assert!(inspect_page_bundle(&page).conflicting_order_ids);
     }
 
     #[test]

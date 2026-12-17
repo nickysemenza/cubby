@@ -93,6 +93,7 @@ import {
 import { captureInputFromExtraction } from "../policy/ai-receipt-extraction";
 import { effectiveDeniedDomains } from "../policy/browser-policy";
 import { handleBrowserEvidence } from "../repo/browser-evidence";
+import { stageCapturedLabel } from "../repo/captured-label";
 import {
   fenceGrant,
   lockCapture,
@@ -949,6 +950,10 @@ function clipPorts(
       );
       return { shortcode, name: input.name };
     },
+    reviewProductLabel: (shortcode, jsonLd) =>
+      withGrantFence(db, grant, (tx) =>
+        stageCapturedLabel(tx, shortcode, jsonLd),
+      ),
     recordProductEvidence: async ({ vendorId, productShortcode, url, sku }) =>
       withGrantFence(db, grant, async (tx) => {
         const [row] = await repositoryQueries(tx)
@@ -1088,6 +1093,7 @@ export function captureDepsForDatabase(
       ]);
       return {
         version: BROWSER_COMPANION_CONFIG_VERSION,
+        labelReview: true as const,
         member: { name: grant.memberName },
         grant: { id: grant.grantId, deviceLabel: grant.deviceLabel },
         settings,

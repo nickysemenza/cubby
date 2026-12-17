@@ -98,6 +98,7 @@ export const browserCommandObservation = z.object({
   text: z.string().max(BROWSER_COMMAND_MAX_TEXT_CHARS),
   tables: z.array(browserCommandTable).max(12),
   identifiers: z.record(z.string().max(64), z.string().max(240)),
+  labelEvidenceComplete: z.literal(true).optional(),
   jsonLdSummary: z.string().max(8_000).optional(),
   links: z.array(browserCommandLink).max(BROWSER_COMMAND_MAX_LINKS),
   images: z.array(browserCommandImage).max(BROWSER_COMMAND_MAX_IMAGES),

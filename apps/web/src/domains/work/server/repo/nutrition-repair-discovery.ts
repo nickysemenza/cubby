@@ -1,11 +1,17 @@
-import { type ProductId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  type ProductId,
+  parseShortcodeFor,
+  productShortcode,
+} from "@cubby/schemas/identifiers";
 import { mealIntakeIntent } from "@cubby/schemas/meal-shared";
+import { fdcId } from "@cubby/schemas/usda-food";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import {
   and,
   asc,
   eq,
   exists,
+  inArray,
   isNull,
   or,
   gte,
@@ -13,12 +19,9 @@ import {
   notExists,
   sql,
 } from "drizzle-orm";
+import { z } from "zod";
 
-import {
-  dismissNeedsYouByDedupeKey,
-  existingNeedsYouDedupeKeys,
-  upsertNeedsYouQuestion,
-} from "~/domains/needs-you/server/repo/needs-you";
+import { upsertNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
 import { loadStoredNutritionProducts } from "~/domains/product/server/repo/nutrition-facts";
 import { shiftPlainDate } from "~/lib/household-date";
 import { productServingGrams } from "~/lib/meal-food-nutrition";
@@ -28,6 +31,8 @@ import { toWFoodInput } from "~/lib/unit-mapping-utils";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { withMoneyLock } from "~/server/db/money-lock";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   ingredient,
   inventoryEntry,
@@ -36,6 +41,7 @@ import {
   mealFoodEntry,
   mealRecipe,
   mealRecipePortion,
+  needsYouQuestion,
   product,
   productUnitMappings,
   recipe,
@@ -539,6 +545,129 @@ export async function previewNutritionCatalogPage(
   };
 }
 
+type CatalogIngredient = Awaited<
+  ReturnType<typeof previewNutritionCatalogPage>
+>["ingredients"][number];
+
+const labelQuestionProduct = z.object({
+  id: productShortcode,
+  name: z.string(),
+  candidateFdcIds: z.array(fdcId).min(1),
+});
+const labelQuestionProducts = z.array(labelQuestionProduct);
+const labelPrompt = "Add the current package label for ";
+
+async function stagePackageLabelQuestion(
+  db: Database,
+  group: CatalogIngredient,
+) {
+  return withMoneyLock(db, async (tx) => {
+    const clusterKey = `nutrition-label-conflict:${group.ingredientId}`;
+    const existing = await repositoryQueries(tx)
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.clusterKey, clusterKey));
+    const grouped = existing.filter(
+      (row) => row.primaryEntity === "ingredient",
+    );
+    const open = grouped.find((row) => row.status === "open");
+    const reviewed = new Set<string>();
+    const pending = new Map<string, z.infer<typeof labelQuestionProduct>>();
+    const supersededKeys: string[] = [];
+    for (const row of existing) {
+      if (row.metadata?.superseded === true) continue;
+      if (row.primaryEntity === "ingredient") {
+        const products = labelQuestionProducts.safeParse(
+          row.metadata?.products,
+        );
+        for (const entry of products.data ?? []) {
+          if (row.status === "open") pending.set(entry.id, entry);
+          else reviewed.add(entry.id);
+        }
+      } else if (row.status !== "open") {
+        reviewed.add(row.primaryShortcode);
+      } else {
+        const entry = labelQuestionProduct.safeParse({
+          id: row.primaryShortcode,
+          name: row.prompt.replace(labelPrompt, ""),
+          candidateFdcIds: row.metadata?.candidateFdcIds,
+        });
+        if (!entry.success) continue;
+        pending.set(entry.data.id, entry.data);
+        supersededKeys.push(row.dedupeKey);
+      }
+    }
+    // Only the products on this page have fresh evidence. Keep other packages
+    // in the question until a later page can confirm their status.
+    for (const entry of group.products) {
+      pending.delete(entry.id);
+      if (entry.requestPackageLabel)
+        pending.set(entry.id, {
+          id: entry.id,
+          name: entry.name,
+          candidateFdcIds: entry.candidateFdcIds,
+        });
+    }
+    for (const id of reviewed) pending.delete(id);
+    const products = [...pending.values()].sort((a, b) =>
+      a.id.localeCompare(b.id),
+    );
+    const prompt =
+      (products.length === 1
+        ? labelPrompt
+        : "Add current package labels for ") +
+      products.map((entry) => entry.name).join(", ");
+    const openProducts = labelQuestionProducts.safeParse(
+      open?.metadata?.products,
+    );
+    let created = false;
+    if (!products.length) {
+      if (open) supersededKeys.push(open.dedupeKey);
+    } else if (
+      !open ||
+      open.prompt !== prompt ||
+      JSON.stringify(openProducts.data) !== JSON.stringify(products)
+    ) {
+      const result = await upsertNeedsYouQuestion(tx, {
+        clusterKey,
+        dedupeKey: open?.dedupeKey ?? `${clusterKey}:${grouped.length}`,
+        kind: "triage_decision",
+        primaryEntity: "ingredient",
+        primaryEntityId: group.ingredientRowId,
+        primaryShortcode: group.ingredientId,
+        prompt,
+        metadata: { products },
+        actions: [
+          {
+            kind: "dismiss",
+            label: "Dismiss question",
+            id:
+              "dismiss-" +
+              (await sha256Hex(JSON.stringify(products))).slice(0, 24),
+            payload: {},
+          },
+        ],
+      });
+      created = !open && Boolean(result);
+    }
+    if (supersededKeys.length)
+      await repositoryQueries(tx)
+        .update(needsYouQuestion)
+        .set({
+          status: "dismissed",
+          metadata: sql`coalesce(${needsYouQuestion.metadata}, '{}'::jsonb) || '{"superseded":true}'::jsonb`,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(needsYouQuestion.status, "open"),
+            inArray(needsYouQuestion.dedupeKey, supersededKeys),
+          ),
+        );
+    return created;
+  });
+}
+
 /** Explicitly open optional reviews from one freshly read catalog page. */
 export async function stageNutritionCatalogPage(
   db: Database,
@@ -571,42 +700,7 @@ export async function stageNutritionCatalogPage(
       ).staged
     )
       staged++;
-    const keyFor = (id: string) => `nutrition-label-conflict:${id}`;
-    const existing = await existingNeedsYouDedupeKeys(
-      db,
-      group.products.map((entry) => keyFor(entry.id)),
-    );
-    for (const entry of group.products) {
-      const key = keyFor(entry.id);
-      if (existing.has(key)) {
-        if (!entry.candidateFdcIds.length)
-          await dismissNeedsYouByDedupeKey(db, key);
-        continue;
-      }
-      if (!entry.requestPackageLabel) continue;
-      const result = await upsertNeedsYouQuestion(db, {
-        clusterKey: `nutrition-label-conflict:${group.ingredientId}`,
-        dedupeKey: key,
-        kind: "triage_decision",
-        primaryEntity: "product",
-        primaryEntityId: entry.rowId,
-        primaryShortcode: entry.id,
-        secondaryEntity: "ingredient",
-        secondaryEntityId: group.ingredientRowId,
-        secondaryShortcode: group.ingredientId,
-        prompt: "Add the current package label for " + entry.name,
-        metadata: { candidateFdcIds: entry.candidateFdcIds },
-        actions: [
-          {
-            kind: "dismiss",
-            label: "Dismiss question",
-            id: "dismiss",
-            payload: {},
-          },
-        ],
-      });
-      if (result) labelQuestions++;
-    }
+    if (await stagePackageLabelQuestion(db, group)) labelQuestions++;
   }
   return {
     considered: page.considered,

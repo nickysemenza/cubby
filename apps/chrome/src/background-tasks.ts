@@ -1456,6 +1456,7 @@ async function reportAgentCommandResult(
           text: string;
           tables: { caption?: string; rows: string[][] }[];
           identifiers: Record<string, string>;
+          labelEvidenceComplete?: true;
           jsonLdSummary?: string;
           links: {
             ref: string;
@@ -2079,6 +2080,9 @@ async function observeAgentPage(
           tables: (bundle.tables ?? []).slice(0, 12),
           identifiers: bundle.identifiers ?? {},
           ...(jsonLdSummary ? { jsonLdSummary } : {}),
+          ...(bundle.labelEvidenceComplete
+            ? { labelEvidenceComplete: true as const }
+            : {}),
           links,
           images,
           ...(visibleOrders.length ? { visibleOrders } : {}),
@@ -2154,6 +2158,7 @@ export type SeededTabObservation = {
   text: string;
   tables: { caption?: string; rows: string[][] }[];
   identifiers: Record<string, string>;
+  labelEvidenceComplete?: true;
   jsonLdSummary?: string;
   links: {
     ref: string;
@@ -2270,6 +2275,9 @@ export async function buildSeedObservationForTab(
     tables: (bundle.tables ?? []).slice(0, 12),
     identifiers: bundle.identifiers ?? {},
     ...(jsonLdSummary ? { jsonLdSummary } : {}),
+    ...(bundle.labelEvidenceComplete
+      ? { labelEvidenceComplete: true as const }
+      : {}),
     links,
     images,
     ...(visibleOrders.length ? { visibleOrders } : {}),

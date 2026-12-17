@@ -58,6 +58,14 @@ Identical requests join the active Run. You can start from saved evidence
 in Work without Capture on this browser. Site visits require a connected,
 unpaused browser with access. Product investigations have their own action.
 
+When you save a Product, Capture can send a printed serving weight, measured
+nutrients, ingredients and package weight from the listing to Work. Cubby
+requires one Product with a matching barcode and an existing Ingredient link.
+A private Product repair can use the same evidence from completed page reads.
+Investigations never open these reviews. Check the variant and serving on the
+package before selecting it. A listing cannot replace a saved label or USDA
+link. Missing nutrients stay unknown.
+
 Pi can request read-only browser commands for an active investigation
 scoped to a Purchase, Vendor Account or Product. A read needs an authorized
 starting URL. A reread needs a starting URL or a page already visited in the

@@ -166,7 +166,9 @@ import {
   effectiveDeniedDomains,
   isAllowedBrowserHost,
 } from "../policy/browser-policy";
+import { repairLabel } from "../policy/captured-label";
 import { supportsOrderFinding } from "../policy/order-finding";
+import { stageListingReview } from "../repo/captured-label";
 import { type CaptureMember, fenceGrant, withGrantFence } from "../repo/grants";
 import {
   orderMemoryKey,
@@ -3090,6 +3092,7 @@ async function classifyActionAutoTier(
   observedEvidence: RunObservedEvidence,
 ): Promise<1 | 2 | 3 | 4> {
   const observedUrls = observedEvidence.urls;
+
   if (action.kind === "note_financial_discrepancy") return 4;
 
   if (action.kind === "record_browser_evidence") {
@@ -3423,6 +3426,21 @@ export async function saveBrowserRepairProposal(
   ]);
   const observedUrls = observedEvidence.urls;
 
+  const listing = repairLabel(
+    loaded.input,
+    observedEvidence.observations,
+    (url) => {
+      const parsed = parseVerifiedBrowserUrl(url);
+      return (
+        !!parsed &&
+        isOriginAllowedForRun(
+          parsed.hostname,
+          loaded.input.allowedOrigins,
+          settings,
+        )
+      );
+    },
+  );
   validateProposalActionReferences(
     input.proposal.actions,
     loaded.input,
@@ -3573,6 +3591,8 @@ export async function saveBrowserRepairProposal(
         );
       }
 
+      if (listing)
+        await stageListingReview(txDb, listing.shortcode, listing.label);
       const now = new Date();
       if (isFindingsOnly) {
         await tx.insert(browserRepairProposal).values({

@@ -9,6 +9,7 @@ import {
   vi,
 } from "vite-plus/test";
 
+import { upsertNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
 import type { Database } from "~/server/db";
 import * as databaseCore from "~/server/db/helpers/core";
 
@@ -18,7 +19,9 @@ import {
   discoverNutritionRepairs,
   previewNutritionCatalogPage,
   singlePackageAmount,
+  stageNutritionCatalogPage,
 } from "./nutrition-repair-discovery";
+import { reviewBrandedFood } from "./nutrition-usda";
 
 vi.mock("./nutrition-usda", () => ({
   BRANDED_REVIEW_PREFIX: "USDA branded match",
@@ -38,10 +41,24 @@ vi.mock("./nutrition-repair", () => ({
   COUNT_UNITS: ["each"],
   stageNutritionRepair: vi.fn(),
 }));
+vi.mock("~/domains/needs-you/server/repo/needs-you", () => ({
+  upsertNeedsYouQuestion: vi.fn(),
+}));
+vi.mock("~/server/db/money-lock", () => ({
+  withMoneyLock: (db: Database, run: (db: Database) => unknown) => run(db),
+}));
+vi.mock("~/server/db/repository-access.boundary", () => ({
+  repositoryQueries: () => ({
+    select: () => ({ from: () => ({ where: readQuestions }) }),
+    update: () => ({ set: updateQuestions }),
+  }),
+}));
 
 const db = fromPartial<Database>({});
 const usda = { findFoodsBatch: vi.fn(), listFoods: vi.fn() };
 const limit = vi.fn();
+const readQuestions = vi.fn();
+const updateQuestions = vi.fn();
 
 beforeEach(() => {
   const query = {
@@ -62,9 +79,134 @@ beforeEach(() => {
     method.mockReturnValue(query);
   vi.spyOn(databaseCore, "getDb").mockReturnValue(fromPartial(query));
   limit.mockReset().mockResolvedValue([]);
+  readQuestions.mockReset().mockResolvedValue([]);
+  updateQuestions.mockReset().mockReturnValue({ where: vi.fn() });
+  vi.mocked(reviewBrandedFood).mockReset().mockResolvedValue(null);
+  vi.mocked(upsertNeedsYouQuestion)
+    .mockReset()
+    .mockImplementation(async (_db, { dedupeKey }) =>
+      fromPartial({ dedupeKey }),
+    );
   vi.mocked(stageNutritionRepair)
     .mockReset()
     .mockResolvedValue({ staged: true });
+});
+
+describe("catalog package-label questions", () => {
+  const ingredientId = testShortcode("ingredient", "catalog-cereal");
+  const clusterKey = `nutrition-label-conflict:${ingredientId}`;
+  const catalog = { ...usda, suggestForProduct: vi.fn() };
+  const row = (name: string, priority = 0) => ({
+    ingredientId,
+    ingredientRowId: "example-ingredient",
+    productId: testShortcode("product", name),
+    rowId: name,
+    name,
+    priority,
+    hasMapping: true,
+  });
+  const first = row("First cereal");
+  const second = row("Second cereal");
+  const inactive = row("Inactive cereal", 3);
+
+  const stagePage = async (
+    rows: ReturnType<typeof row>[],
+    options: Parameters<typeof previewNutritionCatalogPage>[2] = {},
+  ) => {
+    limit.mockResolvedValue(rows);
+    const page = await previewNutritionCatalogPage(db, catalog, options);
+    return stageNutritionCatalogPage(db, catalog, {
+      ...options,
+      revision: page.revision,
+    });
+  };
+
+  it("opens one ingredient question and retains each active product's candidates across pages", async () => {
+    vi.mocked(reviewBrandedFood).mockImplementation(async (_db, product) => ({
+      conflict: product.rowId === first.rowId ? [1, 2] : [3, 4],
+    }));
+    const firstPage = await stagePage([first, second], { batchSize: 1 });
+    expect(firstPage.labelQuestions).toBe(1);
+    const firstQuestion = vi.mocked(upsertNeedsYouQuestion).mock.calls[0]![1];
+    expect(firstQuestion).toMatchObject({
+      clusterKey,
+      primaryEntity: "ingredient",
+      primaryShortcode: ingredientId,
+      metadata: {
+        products: [
+          { id: first.productId, name: first.name, candidateFdcIds: [1, 2] },
+        ],
+      },
+    });
+    readQuestions.mockResolvedValue([{ ...firstQuestion, status: "open" }]);
+    const nextPage = await stagePage([second, inactive], {
+      after: firstPage.nextBatch!,
+    });
+    expect(nextPage.labelQuestions).toBe(0);
+    const mergedQuestion = vi.mocked(upsertNeedsYouQuestion).mock.calls[1]![1];
+    expect(mergedQuestion.dedupeKey).toBe(firstQuestion.dedupeKey);
+    expect(mergedQuestion.actions[0]?.id).not.toBe(
+      firstQuestion.actions[0]?.id,
+    );
+    expect(mergedQuestion.prompt).toContain(first.name);
+    expect(mergedQuestion.prompt).toContain(second.name);
+    expect(mergedQuestion.metadata?.products).toEqual(
+      expect.arrayContaining([
+        { id: first.productId, name: first.name, candidateFdcIds: [1, 2] },
+        { id: second.productId, name: second.name, candidateFdcIds: [3, 4] },
+      ]),
+    );
+    expect(mergedQuestion.metadata?.products).toHaveLength(2);
+
+    readQuestions.mockResolvedValue([{ ...mergedQuestion, status: "open" }]);
+    await stagePage([{ ...first, priority: 3 }]);
+    const remainingQuestion = vi.mocked(upsertNeedsYouQuestion).mock
+      .calls[2]![1];
+    expect(remainingQuestion.dedupeKey).toBe(mergedQuestion.dedupeKey);
+    expect(remainingQuestion.metadata?.products).toEqual([
+      { id: second.productId, name: second.name, candidateFdcIds: [3, 4] },
+    ]);
+  });
+
+  it("carries an off-page legacy question forward without reopening dismissed products", async () => {
+    vi.mocked(reviewBrandedFood).mockResolvedValue({ conflict: [3, 4] });
+    const legacy = {
+      dedupeKey: `nutrition-label-conflict:${first.productId}`,
+      primaryEntity: "product",
+      primaryShortcode: first.productId,
+      status: "open",
+      prompt: `Add the current package label for ${first.name}`,
+      metadata: { candidateFdcIds: [1, 2] },
+    };
+    readQuestions.mockResolvedValue([
+      legacy,
+      {
+        ...legacy,
+        dedupeKey: `nutrition-label-conflict:${second.productId}`,
+        primaryShortcode: second.productId,
+        status: "dismissed",
+      },
+    ]);
+    expect((await stagePage([second])).labelQuestions).toBe(1);
+    expect(updateQuestions).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "dismissed" }),
+    );
+    const grouped = vi.mocked(upsertNeedsYouQuestion).mock.calls[0]![1];
+    expect(grouped.metadata?.products).toEqual([
+      { id: first.productId, name: first.name, candidateFdcIds: [1, 2] },
+    ]);
+    readQuestions.mockResolvedValue([
+      { ...grouped, status: "open" },
+      { ...legacy, status: "dismissed", metadata: { superseded: true } },
+    ]);
+    await stagePage([inactive]);
+    expect(upsertNeedsYouQuestion).toHaveBeenCalledOnce();
+    expect(updateQuestions).toHaveBeenCalledOnce();
+
+    readQuestions.mockResolvedValue([{ ...grouped, status: "dismissed" }]);
+    await stagePage([first]);
+    expect(upsertNeedsYouQuestion).toHaveBeenCalledOnce();
+  });
 });
 
 afterEach(() => vi.restoreAllMocks());

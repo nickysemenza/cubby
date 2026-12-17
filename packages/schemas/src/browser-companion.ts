@@ -166,6 +166,7 @@ export type BrowserCompanionOverview = z.infer<typeof browserCompanionOverview>;
 
 /** `GET /api/capture/config` (ETag / If-None-Match). */
 export const browserCompanionConfig = z.object({
+  labelReview: z.literal(true).optional(),
   version: z.literal(BROWSER_COMPANION_CONFIG_VERSION),
   member: z.object({ name: z.string().nullable() }),
   grant: z.object({ id: z.uuid(), deviceLabel: z.string() }),
@@ -379,6 +380,7 @@ export const browserClipInput = z
       .max(20)
       .optional(),
     jsonLd: z.array(z.json()).max(20).optional(),
+    labelEvidenceComplete: z.literal(true).optional(),
     /** Preserved recipe markup for `recipe` clips. */
     recipeHtml: z.string().max(600_000).optional(),
     stagedMediaKeys: z.array(imageShortcode).max(10).optional(),
