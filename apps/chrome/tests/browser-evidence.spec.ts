@@ -438,58 +438,74 @@ test("Check now uses the saved carriers once inside the discovery interval", asy
   }
 });
 
-test("retrying a paused parcel targets its Run without waking order discovery", async () => {
-  const harness = await launch("consented");
-  try {
-    const requests: BrowserEvidenceRequest[] = [];
-    harness.mock.setEvidence((request) => {
-      requests.push(request);
-      return { action: "claim", version: 1, claim: null };
-    });
-    const page = await connect(harness);
-    await page.evaluate(async () =>
-      chrome.storage.local.set({
-        "amazon:00000000-0000-4000-8000-000000000001": "a".repeat(64),
-        activity: [
+for (const activity of [
+  {
+    title: "Tracking paused",
+    detail: "Tracking paused. Resume after verification.",
+    pausedCarrier: "ups",
+  },
+  {
+    title: "ups.com · Check stopped: History and facts are separated",
+    detail: "Check stopped: History and facts are separated",
+  },
+  {
+    title: "Updated explanation",
+    detail: "Different wording",
+    retryCarrier: "ups",
+  },
+])
+  test(`retry parcel targets only its Run for ${activity.title}`, async () => {
+    const harness = await launch("consented");
+    try {
+      const requests: BrowserEvidenceRequest[] = [];
+      harness.mock.setEvidence((request) => {
+        requests.push(request);
+        return { action: "claim", version: 1, claim: null };
+      });
+      const page = await connect(harness);
+      await page.evaluate(
+        async (entry) =>
+          chrome.storage.local.set({
+            "amazon:00000000-0000-4000-8000-000000000001": "a".repeat(64),
+            activity: [
+              {
+                key: "evidence:RUN-AAAA",
+                kind: "background",
+                at: new Date().toISOString(),
+                ...entry,
+                entityShortcode: "RUN-AAAA",
+                outcome: "needs_human",
+              },
+            ],
+          }),
+        activity,
+      );
+      await page.reload();
+      await page.locator("#history-heading").click();
+      await page.locator("#settings > summary").click();
+      const button = page.getByRole("button", { name: "Retry parcel" });
+      await button.click();
+      await expect(
+        page.getByText("Enable the carrier in settings after verification."),
+      ).toBeVisible();
+      await page.getByRole("checkbox", { name: "UPS", exact: true }).check();
+      await button.click();
+      await expect
+        .poll(() =>
+          requests.filter((r) => r.action === "claim" && r.resumeParcel),
+        )
+        .toEqual([
           {
-            key: "evidence:RUN-AAAA",
-            kind: "background",
-            at: new Date().toISOString(),
-            title: "Tracking paused",
-            entityShortcode: "RUN-AAAA",
-            outcome: "needs_human",
-            detail: "Tracking paused. Resume after verification.",
-            pausedCarrier: "ups",
+            action: "claim",
+            version: 1,
+            carriers: ["ups"],
+            resumeParcel: "RUN-AAAA",
           },
-        ],
-      }),
-    );
-    await page.reload();
-    await page.locator("#history-heading").click();
-    await page.locator("#settings > summary").click();
-    const button = page.getByRole("button", { name: "Retry parcel" });
-    await button.click();
-    await expect(
-      page.getByText("Enable the carrier in settings after verification."),
-    ).toBeVisible();
-    await page.getByRole("checkbox", { name: "UPS", exact: true }).check();
-    await button.click();
-    await expect
-      .poll(() =>
-        requests.filter((r) => r.action === "claim" && r.resumeParcel),
-      )
-      .toEqual([
-        {
-          action: "claim",
-          version: 1,
-          carriers: ["ups"],
-          resumeParcel: "RUN-AAAA",
-        },
-      ]);
-  } finally {
-    await harness.cleanup();
-  }
-});
+        ]);
+    } finally {
+      await harness.cleanup();
+    }
+  });
 
 for (const [issue, numbers] of [
   ["missing", []],
@@ -577,6 +593,16 @@ for (const interactive of [false, true]) {
                   excerpt: expect.stringContaining("Delivered"),
                 }),
           ]);
+        await expect
+          .poll(() =>
+            page.evaluate(async () => {
+              const { activity } = await chrome.storage.local.get("activity");
+              return Array.isArray(activity)
+                ? activity[0]?.retryCarrier
+                : undefined;
+            }),
+          )
+          .toBe(interactive ? "ups" : null);
       } finally {
         await fixture.harness.cleanup();
       }
