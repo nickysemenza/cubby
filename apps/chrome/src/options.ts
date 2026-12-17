@@ -1088,6 +1088,15 @@ async function renderOrderHistoryControls(
   const button = (label: string, action: () => Promise<void>) => {
     const control = element("button", { className: "secondary", text: label });
     control.type = "button";
+    // Refresh detaches listeners before the asynchronous profile read
+    // replaces these buttons. Don't leave a clickable control without a handler.
+    signal.addEventListener(
+      "abort",
+      () => {
+        control.disabled = true;
+      },
+      { once: true },
+    );
     control.addEventListener(
       "click",
       () => {
@@ -1098,7 +1107,7 @@ async function renderOrderHistoryControls(
               "Couldn’t update order checks. Try again.";
           })
           .finally(() => {
-            control.disabled = false;
+            control.disabled = signal.aborted;
           });
       },
       { signal },
