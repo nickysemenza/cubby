@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import type { NodePgQueryResultHKT } from "drizzle-orm/node-postgres";
 import type {
   PgAsyncDatabase,
@@ -15,6 +15,7 @@ import {
   runAfterCommit,
 } from "~/server/db/helpers/core";
 import {
+  MONEY_LOCK_WAIT_MS,
   activeMoneyLockOwner,
   instrumentTransactionForMoneyLock,
   MoneyLockUpgradeError,
@@ -26,6 +27,7 @@ import {
   type MoneyLockHold,
   type MoneyLockReservation,
 } from "~/server/db/money-lock-state";
+import { getRequestDbScope } from "~/server/db/request-scope";
 
 /** Native SQL builders without the assembled relational schema or pool ownership. */
 export type RepositoryQueryClient = Pick<
@@ -118,6 +120,21 @@ export function repositoryTransactionDatabase<T>(
 
 /** Exclusive for graph restructuring, shared beneath keyed money scopes. */
 export const MONEY_LOCK_KEY = "cubby:money";
+export { MONEY_LOCK_WAIT_MS };
+
+/** Force the volatile lock SELECT to finish between setting and restoring
+ * the local timeout. A failed acquisition rolls back the local setting. */
+export function moneyLockStatement(locks: SQL) {
+  if (getRequestDbScope()?.kind !== "http") return locks;
+  return sql`WITH prior AS MATERIALIZED (SELECT current_setting('lock_timeout') AS timeout)
+    SELECT CASE WHEN (CASE WHEN timeout = '0'
+      THEN set_config('lock_timeout',${String(MONEY_LOCK_WAIT_MS)},true)
+      ELSE timeout END) IS NOT NULL
+    THEN CASE WHEN (SELECT count(*) FROM (${locks}) acquired) > 0
+      THEN CASE WHEN timeout = '0' THEN set_config('lock_timeout',timeout,true)
+        ELSE timeout END
+    END END FROM prior`;
+}
 
 export {
   MoneyLockUpgradeError,
@@ -207,7 +224,9 @@ export async function repositoryAcquireExclusiveMoneyLock(
   try {
     // SAFETY: moneyLockClient returns a native client, which can execute SQL.
     await (client as Pick<RepositoryQueryClient, "execute">).execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${MONEY_LOCK_KEY}))`,
+      moneyLockStatement(
+        sql`SELECT pg_advisory_xact_lock(hashtext(${MONEY_LOCK_KEY}))`,
+      ),
     );
     reservation.commit();
     return "acquired";

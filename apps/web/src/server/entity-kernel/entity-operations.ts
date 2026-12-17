@@ -22,6 +22,7 @@ import {
 } from "@cubby/schemas/pagination";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
+import { uniqBy } from "es-toolkit";
 import { z } from "zod";
 
 import type { TimelineEntity } from "~/entity/generated/entity-timelines.gen";
@@ -1034,7 +1035,14 @@ const buildEntityOperations = <
                   );
                 }
                 offending = undefined;
-                return writeMany(setContext, updates);
+                // Two spellings of one id carry the same patch; write it once.
+                const distinct = uniqBy(updates, (update) => update.id);
+                const results = await writeMany(setContext, distinct);
+                if (distinct.length === updates.length) return results;
+                const byId = new Map(
+                  distinct.map((update, index) => [update.id, results[index]!]),
+                );
+                return updates.map((update) => byId.get(update.id)!);
               },
               writeRow: async (rowDb, id) => {
                 offending = id;
@@ -1051,7 +1059,7 @@ const buildEntityOperations = <
                 await updateRow(rowContext, { id, data: prepared.patch });
                 return {};
               },
-              replay: (error) => !isUnsettledWriteFailure(error),
+              replay: (error) => policyRefusalOf(error) !== null,
               isolate: (error) => policyRefusalOf(error) !== null,
             });
             for (const [index, outcome] of outcomes.entries()) {
@@ -1262,7 +1270,10 @@ const buildEntityOperations = <
               // savepoints; if a product set write refuses, return null from
               // updateMany so each item replays in its own transaction.
               replay: (error) =>
-                !isUnsettledWriteFailure(error) && binding.entity !== "product",
+                money
+                  ? policyRefusalOf(error) !== null
+                  : !isUnsettledWriteFailure(error) &&
+                    binding.entity !== "product",
               // Every row owns its savepoint; money refusals isolate here while
               // unexpected money failures fall back to per-item transactions.
               isolate: (error) =>

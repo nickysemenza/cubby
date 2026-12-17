@@ -18,7 +18,7 @@ import {
 import { loadShipmentDeliveryStates } from "~/domains/shipment/server/repo/delivery-state";
 import { editShipmentReferences } from "~/domains/shipment/server/repo/evidence";
 import { shipmentSearch } from "~/domains/shipment/server/repo/search-read-shipment";
-import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
+import { updateShipmentRows } from "~/domains/shipment/server/repo/shipment-mutations";
 import { shipmentSellerIdSql } from "~/domains/shipment/server/repo/shipment-vendor";
 import { loadEmailsByShipmentIds } from "~/domains/shop/server/repo/shop-order-emails";
 import {
@@ -27,11 +27,15 @@ import {
 } from "~/entity/generated/entity-schema-bindings.shipment.gen";
 import { formatCalendarDay } from "~/lib/date-format";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { textArrayParam } from "~/server/db/helpers/array-param";
+import {
+  columnArrayParam,
+  textArrayParam,
+} from "~/server/db/helpers/array-param";
 import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer, related } from "~/server/db/helpers/related";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
+import { withMoneyScope } from "~/server/db/money-lock";
 import { product, shipment, shipmentItem, vendor } from "~/server/db/schema";
 import {
   readMutationById,
@@ -254,6 +258,63 @@ const reader = createEntityCrud({
     buildPartialUpdateValues(data),
 });
 
+async function updateShipments(
+  db: Database,
+  updates: readonly {
+    id: ShortcodeFor<"shipment">;
+    data: ShipmentUpdateData;
+  }[],
+  actor: ActorContext,
+) {
+  const codes = new Set<string>();
+  for (const { id } of updates) {
+    if (codes.has(id))
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Shipment ${id} appears twice in one update batch.`,
+      );
+    codes.add(id);
+  }
+  return withTransactionDatabase(db, async (tx) => {
+    const references = updates.flatMap(
+      ({ id, data: { carrierId, extraTrackingNumbers } }) =>
+        carrierId !== undefined || extraTrackingNumbers !== undefined
+          ? [{ shipmentId: id, carrierId, extraTrackingNumbers }]
+          : [],
+    );
+    await editShipmentReferences(tx, references, actor);
+    return withMoneyScope(tx, [], async (locked) => {
+      const rows = await unwrapDb(locked)
+        .select()
+        .from(shipment)
+        .where(
+          and(
+            sql`${shipment.shortcode} = ANY(${columnArrayParam([...codes])})`,
+            notDeleted(shipment),
+          ),
+        );
+      const byCode = new Map(rows.map((row) => [row.shortcode, row]));
+      const edits = [];
+      const receipts = [];
+      for (const { id, data } of updates) {
+        const row = byCode.get(id);
+        if (!row) {
+          await resolveOrThrow(locked, "shipment", id);
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            `${id}: The Shipment is no longer available.`,
+          );
+        }
+        if (data.purpose !== undefined)
+          edits.push({ row, values: { purpose: data.purpose } });
+        receipts.push({ entityId: row.id, shortcode: id });
+      }
+      if (edits.length) await updateShipmentRows(locked, edits, actor);
+      return receipts;
+    });
+  });
+}
+
 const updateShipment = defineMutationWriter({
   entity: "shipment",
   read: async (
@@ -269,20 +330,10 @@ const updateShipment = defineMutationWriter({
     code: ShortcodeFor<"shipment">,
     data: ShipmentUpdateData,
     actor: ActorContext,
-  ) =>
-    withTransactionDatabase(db, async (tx) => {
-      const { carrierId, extraTrackingNumbers, ...otherFields } = data;
-      // Use the Shipment identity writer before ordinary CRUD locks the record.
-      if (carrierId !== undefined || extraTrackingNumbers !== undefined)
-        await editShipmentReferences(
-          tx,
-          { shipmentId: code, carrierId, extraTrackingNumbers },
-          actor,
-        );
-      const id = await resolveOrThrow(tx, "shipment", code);
-      await updateShipmentWhere(tx, otherFields, eq(shipment.id, id), actor);
-      return readOutput({ entityId: id });
-    }),
+  ) => {
+    const [receipt] = await updateShipments(db, [{ id: code, data }], actor);
+    return readOutput(receipt!);
+  },
 });
 
 export const shipmentRepository = defineRepository("shipment", {
@@ -297,6 +348,8 @@ export const shipmentRepository = defineRepository("shipment", {
     return policyDelete("shipment")(ctx.db, ids, ctx.actorContext);
   },
   update: asActor(updateShipment.read),
+  updateMany: (ctx, updates) =>
+    updateShipments(ctx.db, updates, ctx.actorContext),
   updatePolicy: {
     recordFields: ["carrierId", "extraTrackingNumbers", "purpose"],
   },

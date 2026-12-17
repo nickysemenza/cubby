@@ -39,10 +39,14 @@ import {
   deliveryFieldCodes,
 } from "~/domains/shipment/server/repo/carrier-evidence";
 import { trackingIdentityNumber } from "~/domains/shipment/server/repo/carrier-recognition";
-import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
+import {
+  updateShipmentRows,
+  updateShipmentWhere,
+} from "~/domains/shipment/server/repo/shipment-mutations";
 import { refreshShipmentSellers } from "~/domains/shipment/server/repo/shipment-vendor";
 import { mergeTrackingRegistrations } from "~/domains/shipment/server/repo/tracking-registrations";
 import type { Database } from "~/server/db";
+import { columnArrayParam } from "~/server/db/helpers/array-param";
 import {
   boundTransaction,
   getDb,
@@ -56,6 +60,7 @@ import {
   piPublicationCheck,
   PiCohortEvidenceWait,
 } from "~/server/db/pi-write-context";
+import { entityIdentity } from "~/server/db/retained-tables";
 import {
   shipment,
   shipmentObservation,
@@ -83,6 +88,7 @@ import { finalizeMerge, mergeNotes } from "~/server/generic/merge/repo/core";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import {
+  distinctTrackingReferences,
   deduplicateShipmentTrackingReferences,
   shipmentTrackingReferenceKey,
 } from "./carrier-references";
@@ -1222,74 +1228,136 @@ export async function reassignShipmentEvidence(
 /** Ordinary carrier and extra-reference edits share the Shipment identity writer and audit history. */
 export async function editShipmentReferences(
   db: Database,
-  input: {
+  inputs: readonly {
     shipmentId: ShortcodeFor<"shipment">;
     carrierId?: ShortcodeFor<"vendor"> | null;
     extraTrackingNumbers?: ShipmentExtraTrackingNumberRemovals;
-  },
+  }[],
   actor: ActorContext,
 ) {
+  if (!inputs.length) return;
   if (actor.runId || actor.channel === "system")
     return constraintViolation(
-      "Carrier and tracking reference edits require an interactive member request; automated changes use source intake.",
+      `${inputs[0]!.shipmentId}: Carrier and tracking reference edits require an interactive member request; automated changes use source intake.`,
     );
   return withMoneyLock(db, async (tdb) => {
     await lockShipmentWrites(tdb);
-    const row = await canonicalShipment(tdb, input.shipmentId);
-    const carrierId =
-      input.carrierId === undefined
-        ? row.carrierId
-        : (await carrierReference(tdb, input.carrierId, null)).id;
-    // Removal is a member decision; only source intake can establish a new reference
-    // and its identity checks. A carrier edit alone removes no distinct reference.
-    const current = new Set(
-      row.extraTrackingNumbers.map(shipmentTrackingReferenceKey),
-    );
-    const removed = new Set<string>();
-    for (const { key } of input.extraTrackingNumbers ?? []) {
-      const identity = shipmentTrackingReferenceKey(key);
-      if (!current.has(identity))
-        throw createAppError(
-          "COLLECTION_PATCH_PRECONDITION_FAILED",
-          `Shipment extraTrackingNumbers has no "${key.trackingNumber}" under carrier ${key.carrierId ?? "unknown"} to remove; nothing changed.`,
-        );
-      removed.add(identity);
-    }
-    // A reference the new primary covers is no longer a separate handoff, and the
-    // replaced carrier is not retained as one.
-    const extraTrackingNumbers = await deduplicateShipmentTrackingReferences(
-      tdb,
-      {
-        trackingNumber: row.trackingNumber,
-        carrierId,
-        extraTrackingNumbers: row.extraTrackingNumbers.filter(
-          (ref) => !removed.has(shipmentTrackingReferenceKey(ref)),
+    const q = getDb(tdb);
+    const identities = await q
+      .select({ id: entityIdentity.id, code: entityIdentity.shortcode })
+      .from(entityIdentity)
+      .where(
+        and(
+          sql`${entityIdentity.shortcode} = ANY(${columnArrayParam(inputs.map((input) => input.shipmentId))})`,
+          eq(entityIdentity.kind, "shipment"),
+          isNull(entityIdentity.deletedAt),
+          isNull(entityIdentity.mergedIntoId),
         ),
-      },
+      );
+    const ids = new Map(
+      identities.map((identity) => [identity.code, identity.id]),
     );
-    const changes = {
-      ...(carrierId === row.carrierId
-        ? {}
-        : { carrierId: { from: row.carrierId, to: carrierId } }),
-      ...(canonical(extraTrackingNumbers) ===
-      canonical(row.extraTrackingNumbers)
-        ? {}
-        : {
-            extraTrackingNumbers: {
-              from: row.extraTrackingNumbers,
-              to: extraTrackingNumbers,
-            },
-          }),
-    };
-    const shipmentId = parseShortcodeFor("shipment", row.shortcode);
-    if (!Object.keys(changes).length) return { shipmentId };
-    await updateShipmentWhere(
-      tdb,
-      { carrierId, extraTrackingNumbers },
-      eq(shipment.id, row.id),
-      actor,
+    for (const input of inputs)
+      if (!ids.has(input.shipmentId))
+        return constraintViolation(
+          `${input.shipmentId}: The Shipment is missing, deleted or merged; use its current SHIP reference for writes.`,
+        );
+    const rows = await q
+      .select()
+      .from(shipment)
+      .where(
+        and(
+          sql`${shipment.id} = ANY(${columnArrayParam([...ids.values()])})`,
+          notDeleted(shipment),
+        ),
+      )
+      .orderBy(shipment.id)
+      .for("update");
+    const byId = new Map<string, typeof shipment.$inferSelect>(
+      rows.map((row) => [row.id, row]),
     );
+    const carriers = new Map<
+      ShortcodeFor<"vendor"> | null,
+      Awaited<ReturnType<typeof carrierReference>>
+    >();
+    for (const input of inputs) {
+      if (input.carrierId === undefined || carriers.has(input.carrierId))
+        continue;
+      try {
+        carriers.set(
+          input.carrierId,
+          await carrierReference(tdb, input.carrierId, null),
+        );
+      } catch (error) {
+        if (!(error instanceof AppError)) throw error;
+        throw createAppError(
+          error.reason,
+          `${input.shipmentId}: ${error.message}`,
+          error,
+        );
+      }
+    }
+    const carrierIds = rows.flatMap((row) =>
+      row.carrierId ? [row.carrierId] : [],
+    );
+    const vendors = carrierIds.length
+      ? await q
+          .select({ id: vendor.id, code: vendor.shortcode })
+          .from(vendor)
+          .where(sql`${vendor.id} = ANY(${columnArrayParam(carrierIds)})`)
+      : [];
+    const codes = new Map(vendors.map((v) => [v.id, v.code]));
+    const edits = [];
+    for (const input of inputs) {
+      const row = byId.get(ids.get(input.shipmentId)!);
+      if (!row)
+        return constraintViolation(
+          `${input.shipmentId}: The Shipment is no longer available.`,
+        );
+      const carrier =
+        input.carrierId === undefined
+          ? undefined
+          : carriers.get(input.carrierId)!;
+      const carrierId = carrier ? carrier.id : row.carrierId;
+      const code = carrier
+        ? carrier.code
+        : carrierId
+          ? codes.get(carrierId)
+          : null;
+      // Removal is a member decision; only source intake can establish a new reference
+      // and its identity checks. A carrier edit alone removes no distinct reference.
+      const current = new Set(
+        row.extraTrackingNumbers.map(shipmentTrackingReferenceKey),
+      );
+      const removed = new Set<string>();
+      for (const { key } of input.extraTrackingNumbers ?? []) {
+        const identity = shipmentTrackingReferenceKey(key);
+        if (!current.has(identity))
+          throw createAppError(
+            "COLLECTION_PATCH_PRECONDITION_FAILED",
+            `${input.shipmentId}: Shipment extraTrackingNumbers has no "${key.trackingNumber}" under carrier ${key.carrierId ?? "unknown"} to remove; nothing changed.`,
+          );
+        removed.add(identity);
+      }
+      // A reference the new primary covers is no longer a separate handoff, and the
+      // replaced carrier is not retained as one.
+      const extraTrackingNumbers = distinctTrackingReferences(
+        {
+          trackingNumber: row.trackingNumber,
+          extraTrackingNumbers: row.extraTrackingNumbers.filter(
+            (ref) => !removed.has(shipmentTrackingReferenceKey(ref)),
+          ),
+        },
+        code ?? undefined,
+      );
+      if (
+        carrierId !== row.carrierId ||
+        canonical(extraTrackingNumbers) !== canonical(row.extraTrackingNumbers)
+      )
+        edits.push({ row, values: { carrierId, extraTrackingNumbers } });
+    }
+    if (!edits.length) return;
+    await updateShipmentRows(tdb, edits, actor);
     await recordChange(tdb, { kind: "source", categories: ["shipment"] });
-    return { shipmentId };
   });
 }

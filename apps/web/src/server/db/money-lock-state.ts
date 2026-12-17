@@ -9,6 +9,8 @@
  * `withTransaction`'s `afterCommit` ancestry.
  */
 
+export const MONEY_LOCK_WAIT_MS: number = 4_000;
+
 /**
  * What one transaction holds of the money lock: exclusive `cubby:money`, or
  * shared `cubby:money` plus the exclusive scope keys it took beneath it.

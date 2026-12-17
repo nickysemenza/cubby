@@ -3,6 +3,8 @@ import { sql } from "drizzle-orm";
 import type { Database } from "~/server/db/database";
 import {
   MONEY_LOCK_KEY,
+  MONEY_LOCK_WAIT_MS,
+  moneyLockStatement,
   MoneyLockUpgradeError,
   repositoryAcquireExclusiveMoneyLock,
   repositoryMoneyLockEntry,
@@ -112,7 +114,7 @@ export async function acquireMoneyScope(
     scopes: new Set(keys),
   });
   try {
-    await tx.execute(moneyScopeLockSql(keys));
+    await tx.execute(moneyLockStatement(moneyScopeLockSql(keys)));
     reservation.commit();
   } catch (error) {
     reservation.cancel(error);
@@ -125,7 +127,7 @@ const QUEUED_WRITE_MODE = "queued";
 /** Limits for a queued (agent) write: bounded lock waits and a fixed budget. */
 const QUEUED_WRITE_LIMITS = {
   // Background catch-up holds the lock in short chunks; 4 s outlasts one.
-  lock_timeout: 4_000,
+  lock_timeout: MONEY_LOCK_WAIT_MS,
   statement_timeout: 20_000,
   idle_in_transaction_session_timeout: 25_000,
   transaction_timeout: 25_000,
@@ -242,9 +244,11 @@ async function withMoneyHold<T>(
         const reservation = repositoryReserveMoneyLockHold(q, hold);
         try {
           await q.execute(
-            request.mode === "exclusive"
-              ? sql`SELECT pg_advisory_xact_lock(hashtext(${MONEY_LOCK_KEY}))`
-              : moneyScopeLockSql(request.keys),
+            moneyLockStatement(
+              request.mode === "exclusive"
+                ? sql`SELECT pg_advisory_xact_lock(hashtext(${MONEY_LOCK_KEY}))`
+                : moneyScopeLockSql(request.keys),
+            ),
           );
           reservation.commit();
         } catch (error) {

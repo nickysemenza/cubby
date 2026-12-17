@@ -117,7 +117,7 @@ import {
   defineRepository,
 } from "~/server/entity-kernel/repo/repository";
 import { WriteLayer } from "~/server/entity-kernel/repo/write-layer";
-import { createAppError } from "~/server/errors/app-error";
+import { AppError, createAppError } from "~/server/errors/app-error";
 import {
   computeChanges,
   logAuditEntries,
@@ -965,6 +965,33 @@ export const updateFinancialTransaction = defineMutationWriter({
 
 const transactionColumns = Object.keys(getTableColumns(financialTransaction));
 
+/** Run each record's checks in order; a refused batch names its record. */
+async function checkEachTransaction<T>(
+  updates: readonly {
+    shortcode: FinancialTransactionShortcode;
+    data: FinancialTransactionUpdateData;
+  }[],
+  check: (update: (typeof updates)[number], index: number) => T | Promise<T>,
+): Promise<T[]> {
+  const results: T[] = [];
+  for (const [index, update] of updates.entries()) {
+    try {
+      results.push(await check(update, index));
+    } catch (error) {
+      if (updates.length === 1 || !(error instanceof AppError)) throw error;
+      throw new AppError({
+        code: error.code,
+        reason: error.reason,
+        blockers: error.blockers,
+        blockersIncomplete: error.blockersIncomplete,
+        message: `${update.shortcode}: ${error.message}`,
+        cause: error,
+      });
+    }
+  }
+  return results;
+}
+
 /**
  * The update path for one or many transactions under one set of locks: each
  * lock, read and check takes one statement for the whole set, row updates
@@ -1073,7 +1100,7 @@ export async function updateFinancialTransactions(
         );
       return before;
     });
-    for (const [index, { shortcode, data }] of updates.entries()) {
+    await checkEachTransaction(updates, async ({ shortcode, data }, index) => {
       assertLedgerTransferUpdateAllowed(befores[index]!, data);
       if (
         data.kind !== undefined &&
@@ -1102,7 +1129,7 @@ export async function updateFinancialTransactions(
             "This transaction has booked Expenses. Review its spending correction before changing it to a non-spending kind.",
           );
       }
-    }
+    });
     const accountCodes = updates.flatMap(({ data }) =>
       data.accountId === undefined ? [] : [data.accountId],
     );
@@ -1148,12 +1175,14 @@ export async function updateFinancialTransactions(
     // The create input rejects a purchaseId/allocations pair that disagrees;
     // deriveUpdateData drops that refinement, so the same check belongs here
     // rather than silently letting one field win.
-    for (const { data } of updates) assertAllocationShorthandAgrees(data);
+    await checkEachTransaction(updates, ({ data }) =>
+      assertAllocationShorthandAgrees(data),
+    );
     const allocationCounts = await countLiveAllocations(
       tx,
       allocating.map(({ id }) => id),
     );
-    const states = updates.map(({ data }, index) =>
+    const states = await checkEachTransaction(updates, ({ data }, index) =>
       allocationStateFields.some((field) => data[field] !== undefined)
         ? deriveUpdatedTransactionState(
             allocationCounts.get(ids[index]!) ?? 0,

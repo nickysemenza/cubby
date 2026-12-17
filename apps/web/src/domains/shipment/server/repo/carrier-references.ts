@@ -34,6 +34,16 @@ export async function deduplicateShipmentTrackingReferences(
         .from(vendor)
         .where(eq(vendor.id, row.carrierId))
     : [];
+  return distinctTrackingReferences(row, carrier?.code);
+}
+
+export function distinctTrackingReferences(
+  row: Pick<
+    typeof shipment.$inferSelect,
+    "trackingNumber" | "extraTrackingNumbers"
+  >,
+  carrierCode: string | undefined,
+) {
   const primary = row.trackingNumber
     ? normalizeTrackingNumber(row.trackingNumber)
     : null;
@@ -46,10 +56,7 @@ export async function deduplicateShipmentTrackingReferences(
   for (const ref of row.extraTrackingNumbers) {
     const number = normalizeTrackingNumber(ref.trackingNumber);
     // Carrier wording is evidence, not a second reference.
-    if (
-      number === primary &&
-      (!ref.carrierId || ref.carrierId === carrier?.code)
-    )
+    if (number === primary && (!ref.carrierId || ref.carrierId === carrierCode))
       continue;
     if (!ref.carrierId && knownNumbers.has(number)) continue;
     const key = shipmentTrackingReferenceKey(ref);
