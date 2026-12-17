@@ -41,6 +41,9 @@ import {
   shoppingRowsToText,
   siblingSubRecipeLinePaths,
   unmetAcross,
+  mealShoppingItems,
+  shoppingTick,
+  tickCovers,
 } from "./shopping-model";
 
 const NONE: ReadonlySet<string> = new Set();
@@ -146,6 +149,33 @@ describe("stock by meal", () => {
       perMeal: [turn(300, 200), turn(100, 200)],
       ...over,
     });
+
+  it("keeps earlier meals' stock draws and reopens a larger shortfall", () => {
+    const first = testShortcode("meal", "first");
+    const last = testShortcode("meal", "last");
+    const shared = flour({
+      perMeal: [
+        { ...turn(300, 200), mealId: first },
+        { ...turn(100, 200), mealId: last },
+      ],
+    });
+    expect(mealShoppingItems([shared], first)[0]).toMatchObject({
+      haveValue: 300,
+      needValue: 200,
+      shortfall: 0,
+      membership: "covered",
+    });
+    expect(mealShoppingItems([shared], last)[0]).toMatchObject({
+      haveValue: 100,
+      needValue: 200,
+      shortfall: 100,
+      membership: "buy",
+    });
+    const tick = shoppingTick(shared);
+    expect(tickCovers(tick, { ...shared, shortfall: 90 })).toBe(true);
+    expect(tickCovers(tick, { ...shared, shortfallUpper: 110 })).toBe(false);
+    expect(tickCovers(tick, { ...shared, basisUnit: "oz" })).toBe(false);
+  });
 
   it("serves meals by day, then slot, then the order they were read in", () => {
     const meal = (

@@ -90,3 +90,8 @@ export const getDefaultShoppingRange = (
     to: shiftPlainDate(weekStart, 6),
   };
 };
+
+/** Use the same week boundary as the shopping page, up to the selected day. */
+export function mealAllocationStart(date: string) {
+  return getDefaultShoppingRange(parsePlainDate(date)).from;
+}

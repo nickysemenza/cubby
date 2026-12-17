@@ -18,6 +18,7 @@ import type {
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 
 import {
+  shoppingMembership,
   isAssumedTapWaterItem,
   shoppingPurchaseCostInputs,
 } from "~/lib/meal-shopping-rules";
@@ -55,6 +56,30 @@ export type ShoppingRow = {
 export const shoppingItemKey = (
   item: Pick<ShoppingListItem, "key" | "ingredientId" | "name">,
 ): string => item.key ?? item.ingredientId ?? item.name;
+
+/** Keep the original string ticks readable. New checks cover at most the
+ * reviewed shortfall, in the same unit. A larger need reopens the row. */
+export type ShoppingTick =
+  | string
+  | { key: string; unit: string | null; amount: number | null };
+export function shoppingTick(item: ShoppingListItem) {
+  return {
+    key: shoppingItemKey(item),
+    unit: item.basisUnit,
+    amount: item.shortfallUpper ?? item.shortfall,
+  };
+}
+export function tickCovers(tick: ShoppingTick, item: ShoppingListItem) {
+  const need = shoppingTick(item);
+  if (typeof tick === "string") return tick === need.key;
+  return (
+    tick.key === need.key &&
+    tick.unit === need.unit &&
+    (tick.amount === null || need.amount === null
+      ? tick.amount === need.amount
+      : tick.amount >= need.amount)
+  );
+}
 
 /** Cost inputs for a set of rows, leaving out purchases that are optional. */
 export const shoppingCostInputs = (rows: readonly ShoppingRow[]) =>
@@ -96,6 +121,59 @@ export const unmetAcross = (
   );
   return unmet.length > 0 ? sumRanges(unmet) : null;
 };
+
+/** Show the selected meal's share of the plan. Earlier meals have already
+ * taken their stock in the server's allocation. Never assign a whole plan's
+ * checkout price to one of its meals. */
+export function mealShoppingItems(
+  items: ShoppingListItem[],
+  mealId: MealShortcode,
+): ShoppingListItem[] {
+  return items.flatMap((item) => {
+    const perMeal = item.perMeal.filter((c) => c.mealId === mealId);
+    if (!perMeal.length) return [];
+    if (perMeal.length === item.perMeal.length) return [item];
+    const turns = perMeal.flatMap((c) => c.allocation ?? []);
+    const opening = turns[0]?.opening;
+    const unmet = unmetAcross(perMeal);
+    const demand = sumRanges(turns.map((turn) => turn.demand));
+    const partial = {
+      ...item,
+      perMeal,
+      stock: undefined,
+      estimatedCost: null,
+      checkoutCost: null,
+    };
+    if (
+      !opening ||
+      !unmet ||
+      perMeal.some((c) => !c.allocation && c.unallocatedReason !== "optional")
+    ) {
+      return [
+        {
+          ...partial,
+          needValue: null,
+          needUpperValue: null,
+          haveValue: null,
+          shortfall: null,
+          shortfallUpper: null,
+        },
+      ];
+    }
+    const covered = unmet.least === 0;
+    const scoped: ShoppingListItem = {
+      ...partial,
+      needValue: demand.least,
+      needUpperValue: demand.most > demand.least ? demand.most : null,
+      haveValue: opening.least === opening.most ? opening.least : null,
+      shortfall: unmet.least,
+      shortfallUpper: unmet.most > unmet.least ? unmet.most : null,
+      covered,
+      status: covered ? "ok" : opening.most > 0 ? "short" : "missing",
+    };
+    return [{ ...scoped, membership: shoppingMembership(scoped) }];
+  });
+}
 
 /** Stock reaches some of a row's need, so which meal goes short is worth saying. */
 export const isPartlyStocked = (item: ShoppingListItem): boolean => {

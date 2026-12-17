@@ -18,6 +18,7 @@ import {
   computeDualCost,
   useUnitSystemPreference,
 } from "~/lib/quantity-presentation";
+import { toggleInSet } from "~/lib/toggle-in-set";
 import { DualCostSummaryInline } from "~/ui/data-ink/dual-cost-display";
 import { UnitSystemSwitch } from "~/ui/data-ink/quantity-display";
 import { Picker } from "~/ui/forms/picker";
@@ -38,11 +39,13 @@ import { MealPreparationOverlays } from "./meal-preparation/preparation-overlays
 import { PreparedDishes } from "./meal-preparation/prepared-dishes";
 import { RecipeFoodDialog } from "./meal-preparation/recipe-food-dialog";
 import { useMealPreparationController } from "./meal-preparation/use-meal-preparation-controller";
+import { mealAllocationStart } from "./meal-search";
 import { buildMealDetailTree } from "./meal-tree-model";
 import { ShoppingMatrix } from "./shopping-matrix";
 import {
   buildShoppingColumns,
   buildShoppingRows,
+  mealShoppingItems,
   partitionShoppingRows,
   shoppingCostInputs,
 } from "./shopping-model";
@@ -66,8 +69,6 @@ const COMPOSITION_MODE_OPTIONS: readonly (PickerOption & {
   },
 ];
 
-const EMPTY_CHECKED: ReadonlySet<string> = new Set();
-
 /**
  * The meal's recipes as a recursive `Recipe -> Sub-recipe -> Ingredient` ledger
  * tree (or inline `Ingredient × Recipe` shopping matrix), with inline scale
@@ -81,6 +82,7 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
   const queryClient = useQueryClient();
   const invalidate = useInvalidateMeals();
   const mealKey = entityDetailFor("meal").queryKey(mealId);
+  const [have, setHave] = useState<ReadonlySet<string>>(new Set());
   const [mode, setMode] = useState<CompositionMode>("tree");
   const [unitPreference, setUnitPreference] = useUnitSystemPreference();
 
@@ -96,7 +98,7 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
 
   const shoppingQuery = useQuery({
     ...mealOperations.getShoppingList.queryOptions({
-      from: meal.date,
+      from: mealAllocationStart(meal.date),
       to: meal.date,
       excludedMealIds: [],
     }),
@@ -188,11 +190,9 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
 
   const matrixModel = useMemo(() => {
     if (!shoppingQuery.data) return null;
-    const mealItems = shoppingQuery.data.items.filter((item) =>
-      item.perMeal.some((c) => c.mealId === mealId),
-    );
+    const mealItems = mealShoppingItems(shoppingQuery.data.items, mealId);
     if (mealItems.length === 0) return null;
-    const allRows = buildShoppingRows(mealItems, EMPTY_CHECKED);
+    const allRows = buildShoppingRows(mealItems, have);
     const { buyRows, coveredRows } = partitionShoppingRows(allRows);
     const rows = [...buyRows, ...coveredRows];
     const { columns, groups } = buildShoppingColumns(
@@ -203,11 +203,13 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
       (u) => u.mealId === mealId,
     );
     return { rows, buyRows, columns, groups, unexpanded };
-  }, [shoppingQuery.data, mealId, excludedSiblingMeals]);
+  }, [shoppingQuery.data, mealId, excludedSiblingMeals, have]);
 
   const mealCostSummary = useMemo(() => {
     if (!matrixModel) return null;
-    return computeDualCost(shoppingCostInputs(matrixModel.buyRows));
+    return computeDualCost(
+      shoppingCostInputs(matrixModel.buyRows.filter((row) => !row.isChecked)),
+    );
   }, [matrixModel]);
 
   const leftoverPreparations = useMemo(
@@ -308,7 +310,9 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
           unexpanded={matrixModel.unexpanded}
           excluded={excludedSiblingMeals}
           preference={unitPreference}
-          onToggleCheck={() => {}}
+          onToggleCheck={(key) =>
+            setHave((previous) => toggleInSet(previous, key))
+          }
         />
       ) : (
         <MealDependencyTree

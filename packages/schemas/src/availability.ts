@@ -174,7 +174,7 @@ export const needRowLabel = (
 };
 
 /** A quantity in the row's `basisUnit`, known only between two bounds. They are equal when it is exact. */
-const stockRangeOut = z.object({
+export const stockRangeOut = z.object({
   least: z.number().nonnegative(),
   most: z.number().nonnegative(),
 });
