@@ -82,6 +82,8 @@ describe("repair evidence continuation", () => {
     const order = {
       id: crypto.randomUUID(),
       shortcode: "PUR-1234",
+      vendorShortcode: null,
+      vendorAccountShortcode: null,
       vendorName: "Synthetic",
       vendorWebsite: null,
       orderId: "SYN-1234",

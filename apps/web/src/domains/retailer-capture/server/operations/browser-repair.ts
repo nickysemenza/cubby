@@ -1427,7 +1427,11 @@ async function loadAccountRepairContextBranch(
   const vendorAccountId = parseEntityId("vendorAccount", input.vendorAccountId);
   const [[vendorRow], accountPage] = await Promise.all([
     q
-      .select({ name: vendor.name, ...accountSiteColumns })
+      .select({
+        shortcode: vendor.shortcode,
+        name: vendor.name,
+        ...accountSiteColumns,
+      })
       .from(vendor)
       .where(and(eq(vendor.id, vendorId), notDeleted(vendor)))
       .limit(1),
@@ -1502,6 +1506,8 @@ async function loadAccountRepairContextBranch(
     return {
       id: row.id,
       shortcode: row.shortcode,
+      vendorShortcode: vendorRow?.shortcode ?? null,
+      vendorAccountShortcode: input.vendorAccountShortcode,
       vendorName: vendorRow?.name ?? input.vendorName,
       vendorWebsite,
       orderId: row.orderId ?? null,
@@ -1582,7 +1588,6 @@ export async function loadPurchaseRepairContext(
       "RUN_CONTROL_REFUSED",
       "Only Vendor Account investigations have purchase pages.",
     );
-  const q = repositoryQueries(db);
   const hasConnectedBrowser = await hasConnectedBrowserGrant(db, member);
   const verifiedInitialUrl =
     parseVerifiedBrowserUrl(input.initialUrl)?.toString() ?? null;
@@ -1608,13 +1613,47 @@ export async function loadPurchaseRepairContext(
     );
   }
 
-  const purchaseId = parseEntityId("purchase", input.purchaseId);
+  return loadSavedOrderContext(
+    db,
+    member,
+    { id: parseEntityId("purchase", input.purchaseId) },
+    {
+      mode: input.mode,
+      reconciliation: input.reconciliation,
+      allowedOrigins: input.allowedOrigins,
+      initialUrl: verifiedInitialUrl,
+      hasConnectedBrowser,
+    },
+  );
+}
+
+export async function loadSavedOrderContext(
+  db: Database,
+  member: CaptureMember,
+  target: { id: PurchaseId } | { shortcode: PurchaseShortcode },
+  options: Pick<
+    PurchaseRepairContextResult,
+    | "mode"
+    | "reconciliation"
+    | "allowedOrigins"
+    | "initialUrl"
+    | "hasConnectedBrowser"
+  > = {
+    mode: "investigate",
+    allowedOrigins: [],
+    initialUrl: null,
+    hasConnectedBrowser: false,
+  },
+): Promise<PurchaseRepairContextResult> {
+  const q = repositoryQueries(db);
+  const { initialUrl: verifiedInitialUrl, hasConnectedBrowser } = options;
 
   const [purchaseRow] = await q
     .select({
       id: purchase.id,
       shortcode: purchase.shortcode,
       vendorId: purchase.vendorId,
+      vendorAccountShortcode: vendorAccount.shortcode,
       orderId: purchase.orderId,
       date: purchase.date,
       statedTotal: purchase.statedTotal,
@@ -1622,9 +1661,19 @@ export async function loadPurchaseRepairContext(
       notes: purchase.notes,
     })
     .from(purchase)
+    .leftJoin(
+      vendorAccount,
+      and(
+        eq(vendorAccount.id, purchase.vendorAccountId),
+        eq(vendorAccount.ledgerPartyId, member.ledgerPartyId),
+        notDeleted(vendorAccount),
+      ),
+    )
     .where(
       and(
-        eq(purchase.id, purchaseId),
+        "id" in target
+          ? eq(purchase.id, target.id)
+          : eq(purchase.shortcode, target.shortcode),
         memberOwnsPurchase(member),
         notDeleted(purchase),
       ),
@@ -1638,9 +1687,14 @@ export async function loadPurchaseRepairContext(
     );
   }
 
+  const purchaseId = purchaseRow.id;
   const [vendorRow] = purchaseRow.vendorId
     ? await q
-        .select({ name: vendor.name, website: vendor.website })
+        .select({
+          shortcode: vendor.shortcode,
+          name: vendor.name,
+          website: vendor.website,
+        })
         .from(vendor)
         .where(and(eq(vendor.id, purchaseRow.vendorId), notDeleted(vendor)))
         .limit(1)
@@ -1678,12 +1732,14 @@ export async function loadPurchaseRepairContext(
       : null;
   return {
     targetKind: "purchase",
-    mode: input.mode,
-    ...(input.reconciliation && { reconciliation: input.reconciliation }),
+    mode: options.mode,
+    ...(options.reconciliation && { reconciliation: options.reconciliation }),
     purchase: {
       id: purchaseRow.id,
       shortcode: purchaseRow.shortcode,
       vendorName: vendorRow?.name ?? null,
+      vendorShortcode: vendorRow?.shortcode ?? null,
+      vendorAccountShortcode: purchaseRow.vendorAccountShortcode,
       vendorWebsite:
         parseVerifiedBrowserUrl(vendorRow?.website)?.toString() ?? null,
       orderId: purchaseRow.orderId ?? null,
@@ -1708,7 +1764,7 @@ export async function loadPurchaseRepairContext(
     },
     vendorAccount: null,
     product: null,
-    allowedOrigins: input.allowedOrigins,
+    allowedOrigins: options.allowedOrigins,
     initialUrl: verifiedInitialUrl,
     hasConnectedBrowser,
   };

@@ -16,6 +16,7 @@ import {
 } from "~/domains/purchase-import/server/repo/undo-import";
 import {
   loadPurchaseRepairContext,
+  loadSavedOrderContext,
   startPurchaseRepairRun,
 } from "~/domains/retailer-capture/server/operations/browser-repair";
 import { runContract } from "~/domains/run/run.contract";
@@ -267,7 +268,12 @@ export const runHandlers = implementOperationDomain(runContract, {
   repairContext: async (context, input) => {
     const actor = context.actorContext;
     if (actor.agentId?.startsWith("pi:")) {
-      if (input.runId || !actor.runId || !actor.generation)
+      if (
+        input.runId ||
+        input.purchaseShortcode ||
+        !actor.runId ||
+        !actor.generation
+      )
         throw createAppError(
           "RUN_CONTROL_REFUSED",
           "A repair Run can read only its current target and accepts no Run selector.",
@@ -280,10 +286,32 @@ export const runHandlers = implementOperationDomain(runContract, {
         input.evidenceCursor,
       );
     }
+    if (input.purchaseShortcode) {
+      if (
+        input.runId ||
+        input.afterPurchase ||
+        !isDirectMember(actor) ||
+        (actor.channel !== "web" && actor.channel !== "mcp")
+      )
+        throw createAppError(
+          "RUN_CONTROL_REFUSED",
+          "Only a direct member can inspect a saved Purchase without a Run. Supply only its shortcode and optional evidence cursor.",
+        );
+      const party = await memberParty(context);
+      const shortcode = input.purchaseShortcode;
+      const result = await withTransactionDatabase(context.db, (tx) =>
+        loadSavedOrderContext(
+          tx,
+          { userId: actor.userId, ledgerPartyId: party.id },
+          { shortcode },
+        ),
+      );
+      return repairContextPage(result, input.evidenceCursor);
+    }
     if (!input.runId)
       throw createAppError(
         "RUN_CONTROL_REFUSED",
-        "Supply your repair Run shortcode.",
+        "Supply your repair Run or Purchase shortcode.",
       );
     return readPurchaseRepairRunContext(
       context,

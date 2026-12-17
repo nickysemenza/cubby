@@ -238,6 +238,9 @@ describe("non-agent host service authority", () => {
       targetKind: "product",
       product: { shortcode: target.shortcode },
     });
+    await expect(
+      invoke("run_read", { ...read, input: { purchaseShortcode: "PUR-2222" } }),
+    ).resolves.toMatchObject({ isError: true });
     const memberInvoke = memberClient();
     const memberRead = {
       action: "repair_context",
@@ -696,6 +699,45 @@ describe("non-agent host service authority", () => {
       }),
     };
     const invoke = memberClient();
+    const savedOrder = (code: string) =>
+      invoke("run_read", {
+        action: "repair_context",
+        input: { purchaseShortcode: code },
+      });
+    const beforeRuns = await getDb(ctx.db)
+      .select({ id: run.id })
+      .from(run)
+      .orderBy(run.id);
+    const saved = await savedOrder(target.shortcode);
+    expect(saved.structuredContent).toMatchObject({
+      targetKind: "purchase",
+      mode: "investigate",
+      allowedOrigins: [],
+      initialUrl: null,
+      purchase: {
+        shortcode: target.shortcode,
+        vendorShortcode: vendor.shortcode,
+        vendorAccountShortcode: account.shortcode,
+        shipments: [
+          {
+            trackingNumber,
+            items: expect.arrayContaining([
+              expect.objectContaining({
+                productShortcode: parcelOnly.shortcode,
+                quantity: 2,
+              }),
+            ]),
+          },
+        ],
+      },
+    });
+    expect(saved.structuredContent).not.toHaveProperty("purchase.id");
+    expect(await savedOrder(foreign.shortcode)).toMatchObject({
+      isError: true,
+    });
+    expect(
+      await getDb(ctx.db).select({ id: run.id }).from(run).orderBy(run.id),
+    ).toEqual(beforeRuns);
     const start = await withCfEnv(bindings, () =>
       invoke("run", {
         action: "start_repair",
@@ -713,6 +755,12 @@ describe("non-agent host service authority", () => {
           .runId,
       },
     };
+    expect(
+      await invoke("run_read", {
+        ...read,
+        input: { ...read.input, purchaseShortcode: target.shortcode },
+      }),
+    ).toMatchObject({ isError: true });
     expect((await invoke("run_read", read)).structuredContent).toMatchObject({
       vendorAccount: {
         shortcode: account.shortcode,

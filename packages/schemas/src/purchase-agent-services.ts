@@ -382,6 +382,8 @@ const repairCatalogCandidate = z.object({
 });
 
 const repairPurchaseSnapshot = z.object({
+  vendorShortcode: z.string().nullable(),
+  vendorAccountShortcode: z.string().nullable(),
   id: z.uuid(),
   shortcode: z.string(),
   vendorName: z.string().nullable(),
