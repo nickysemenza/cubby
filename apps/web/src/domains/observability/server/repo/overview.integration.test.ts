@@ -19,6 +19,7 @@ import {
 
 import { readQualityOverview } from "./quality";
 import { readQualityComparison } from "./quality-comparison";
+import { readRecipeWaterfall } from "./recipe";
 import { readSourcesOverview } from "./sources";
 
 describe("observability overview", () => {
@@ -214,8 +215,20 @@ describe("observability overview", () => {
       ctx.db,
       ctx.actor,
     );
+    for (let i = 0; i < 96; i++)
+      await insertFieldsFixture(ctx.db, "recipe", {
+        name: "Synthetic entry " + i,
+      });
     const first = await readQualityOverview(ctx.db);
-    expect(first.recipeWaterfall).toMatchObject({
+    expect(first).not.toHaveProperty("recipeWaterfall");
+    const page = await readRecipeWaterfall(ctx.db);
+    if (!page.nextAfter) throw new Error("Missing recipe cursor");
+    const end = await readRecipeWaterfall(ctx.db, page.nextAfter);
+    expect(end.nextAfter).toBeNull();
+    const counts = { ...page.counts };
+    for (const key of Object.keys(counts) as (keyof typeof counts)[])
+      counts[key] += end.counts[key];
+    expect(counts).toMatchObject({
       totalLines: 1,
       linkedIngredient: 1,
       linkedProduct: 0,
