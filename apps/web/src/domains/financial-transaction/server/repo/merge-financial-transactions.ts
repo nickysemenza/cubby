@@ -15,6 +15,7 @@ import {
 import { minorToMoney } from "@cubby/schemas/values/money";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
+import { validateTwinTransactionMerge } from "~/domains/financial-transaction/server/policy/bank-identity";
 import {
   applyAllocationChanges,
   readAllocations,
@@ -23,7 +24,6 @@ import {
   mergeTwinFinancialTransactions,
   runDownstreamConvergence,
   snapAllocatedForeignPurchasesAfterCommit,
-  validateTwinTransactionMerge,
 } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
 import { checkPurchaseMergeSet } from "~/domains/purchase-money/server/policy/order-identity";
 import { retireMatchingBankLumpBeforeFold } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
