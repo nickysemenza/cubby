@@ -1491,8 +1491,8 @@ describe("non-agent host service authority", () => {
   it("starts a browser-free public Product Run and shares its preview ledger across Runs", async () => {
     const { party, env, host: otherPurpose } = await services();
     const gtin = "00036000291452";
-    const title = "Synthetic Kettle 2 L";
-    const citation = "https://example.com/products/synthetic-kettle";
+    const title = "Synthetic Cereal 340 g";
+    const citation = "https://example.com/products/synthetic-cereal";
     const excerpt = `${title} — GTIN ${gtin}`;
     const target = await insertWithShortcode(ctx.db, "product", {
       name: "Private fixture text",
@@ -1627,6 +1627,11 @@ describe("non-agent host service authority", () => {
             "@type": "Product",
             name: title,
             gtin14: gtin,
+            nutrition: {
+              servingSize: "35 g",
+              calories: "120 kcal",
+              sodiumContent: "0 mg",
+            },
           })}</script></head><body><main><h1>${excerpt}</h1><p>Synthetic manufacturer specifications for the exact product shown on this public listing.</p></main></body></html>`,
           { headers: { "content-type": "text/html" } },
         ),
@@ -1656,6 +1661,7 @@ describe("non-agent host service authority", () => {
     expect(result).toMatchObject({
       status: "verified",
       sourceUrl: citation,
+      label: { servingGrams: 35, nutrients: { kcal: 120, sodium: 0 } },
       gtin,
       excerpt,
     });
@@ -1695,7 +1701,9 @@ describe("non-agent host service authority", () => {
     expect(
       await getRunHeaderByShortcode(ctx.db, replay.runShortcode),
     ).toMatchObject({
-      outcomeLine: "Listing (reused) · verified",
+      outcomeLine:
+        "Listing (reused) · verified · 35 g serving · 2 measured · " +
+        new URL(citation).hostname,
       progressMeter: { done: 1, total: 1, unit: "result" },
       aiSummary: null,
     });
@@ -1745,7 +1753,7 @@ describe("non-agent host service authority", () => {
     await db
       .update(runOperation)
       .set({
-        result: sql`jsonb_set(${runOperation.result}, '{result,preview}', '{"sourceUrl":"https://example.com/item","observedAt":"2026-01-01T00:00:00Z","excerpt":"Synthetic Kettle 00036000291452"}'::jsonb)`,
+        result: sql`jsonb_set(${runOperation.result}, '{result,preview}', '{"sourceUrl":"https://example.com/item","observedAt":"2026-01-01T00:00:00Z","excerpt":"Synthetic Cereal 00036000291452"}'::jsonb)`,
       })
       .where(
         and(

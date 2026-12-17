@@ -151,6 +151,7 @@ async function verifyPublicProductSources(
       {
         url,
         caller: "product_enrichment",
+        collectListingLabel: true,
         useBrowser: rendered ? false : "js_shell",
         onRedirect: (redirect) => {
           const allowed = citationUrl(redirect.href);
@@ -221,7 +222,19 @@ async function verifyPublicProductSources(
     )
       continue;
 
+    const panel =
+      page.status === 200 ? page.structured?.listingLabel : undefined;
     return {
+      ...(panel &&
+        panel.gtin === expected.gtin &&
+        panel.variant === candidate.name && {
+          label: {
+            servingGrams: panel.servingGrams,
+            nutrients: panel.nutrients,
+            ...(panel.ingredients && { ingredients: panel.ingredients }),
+            ...(panel.packageWeight && { packageWeight: panel.packageWeight }),
+          },
+        }),
       status: "verified",
       sourceUrl: final.href,
       observedAt: new Date().toISOString(),

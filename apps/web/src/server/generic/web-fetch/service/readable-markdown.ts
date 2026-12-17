@@ -3,6 +3,7 @@
  * real page from a JavaScript or bot-challenge shell.
  */
 
+import { capturedLabel } from "~/lib/listing-label";
 const MIN_DIRECT_HTML_TEXT_CHARS = 120;
 const CHALLENGE_CHECK_MAX_CHARS = 1_500;
 
@@ -151,6 +152,7 @@ export type HtmlStructuredMetadata = {
   ogImage: string | null;
   ogDescription: string | null;
   jsonLdProducts: JsonLdProduct[];
+  listingLabel?: ReturnType<typeof capturedLabel>;
 };
 
 const MAX_STRUCTURED_SCAN_CHARS = 2_000_000;
@@ -344,6 +346,7 @@ function collectJsonLdProducts(
 export function extractHtmlStructuredMetadata(
   html: string,
   baseUrl?: string,
+  collectListingLabel = false,
 ): HtmlStructuredMetadata {
   const source = html.slice(0, MAX_STRUCTURED_SCAN_CHARS);
 
@@ -372,26 +375,44 @@ export function extractHtmlStructuredMetadata(
   }
 
   const products: JsonLdProduct[] = [];
+  // Keep the graph only during parsing. A skipped block or truncated
+  // scan cannot establish that one package owns the panel.
+  const graphs: unknown[] = [];
+  let complete =
+    collectListingLabel &&
+    source.length === html.length &&
+    source.includes('"nutrition"');
   let blocks = 0;
   for (const match of source.matchAll(
     /<script\b[^>]*\btype\s*=\s*["']?application\/ld\+json["']?[^>]*>([\s\S]*?)<\/script>/giu,
   )) {
-    if (++blocks > MAX_JSON_LD_BLOCKS) break;
+    if (++blocks > MAX_JSON_LD_BLOCKS) {
+      complete = false;
+      break;
+    }
     const body = (match[1] ?? "")
       .trim()
       .replace(/^<!--|-->$/gu, "")
       .replace(/^\s*\/\/\s*<!\[CDATA\[|\/\/\s*\]\]>\s*$/gu, "")
       .trim();
-    if (!body || body.length > MAX_JSON_LD_BLOCK_CHARS) continue;
+    if (!body || body.length > MAX_JSON_LD_BLOCK_CHARS) {
+      complete = false;
+      continue;
+    }
     let parsed: unknown;
     try {
       parsed = JSON.parse(body);
+      if (complete) graphs.push(parsed);
     } catch {
       // SILENT: malformed JSON-LD is common publisher markup; the block is skipped.
+      complete = false;
       continue;
     }
     collectJsonLdProducts(parsed, baseUrl, products);
-    if (products.length >= MAX_JSON_LD_PRODUCTS) break;
+    if (products.length >= MAX_JSON_LD_PRODUCTS) {
+      complete = false;
+      break;
+    }
   }
 
   const seen = new Set<string>();
@@ -405,7 +426,14 @@ export function extractHtmlStructuredMetadata(
     })
     .slice(0, MAX_JSON_LD_PRODUCTS);
 
+  const listingLabel =
+    complete &&
+    products.length === 1 &&
+    blocks === (source.match(/application\/ld\+json/giu) ?? []).length
+      ? capturedLabel(graphs)
+      : undefined;
   return {
+    ...(listingLabel && { listingLabel }),
     canonicalUrl,
     ogTitle: boundedText(meta.get("og:title")) ?? null,
     ogImage:
