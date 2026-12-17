@@ -537,69 +537,121 @@ export async function readEvidenceDocument(
         matches.every((link) => link.href === match.href),
       );
 
-    // A live cursor or an unfinished render cannot establish the end of
-    // history. Only pass a link to the runner, which checks the exact route.
-    if (
-      main.matches('[aria-busy="true"]') ||
-      [...main.querySelectorAll('[aria-busy="true"]')].some(show)
-    )
-      return { kind: "refused", reason: "unavailable" };
-    const nextLabel =
-      /^(?:next(?: page)?|older (?:orders|purchases)|(?:load|show|view) more(?: orders| purchases)?|[›»→❯>])$/iu;
-    let nextPageUrl: string | null = null;
-    for (const control of main.querySelectorAll(
-      'a,button,[role="button"],[role="link"],input[type="button"],input[type="submit"]',
-    )) {
+    const readOrderMiss = (): DomRead => {
+      // A live cursor or an unfinished render cannot establish the end of
+      // history. Only pass a link to the runner, which checks the exact route.
       if (
-        !show(control) ||
-        control.closest(
-          '[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"],:disabled',
-        )
-      )
-        continue;
-      const visible = (
-        control instanceof HTMLInputElement
-          ? control.value
-          : control instanceof HTMLElement
-            ? control.innerText
-            : (control.textContent ?? "")
-      ).trim();
-      const label = control.getAttribute("aria-label")?.trim() ?? "";
-      const link = control instanceof HTMLAnchorElement ? control : null;
-      if (
-        !link?.relList.contains("next") &&
-        !nextLabel.test(visible) &&
-        !nextLabel.test(label)
-      )
-        continue;
-      if (
-        !link?.hasAttribute("href") ||
-        link.closest('form,[download],[role="button"],[contenteditable]') ||
-        (nextPageUrl && nextPageUrl !== link.href) ||
-        /\b(?:buy|cart|pay|cancel|return|refund|submit|send|message|edit|change|delete|checkout)\b/iu.test(
-          label + " " + visible,
-        )
+        main.matches('[aria-busy="true"]') ||
+        [...main.querySelectorAll('[aria-busy="true"]')].some(show)
       )
         return { kind: "refused", reason: "unavailable" };
-      nextPageUrl = link.href;
-    }
-    if (amazon && !(target.history && nextPageUrl))
-      return { kind: "refused", reason: "unavailable" };
-    const explicitEmpty = [...main.querySelectorAll("p, h2, h3")].some(
-      (element) =>
-        show(element) &&
-        /^(?:no orders found|you have no orders)(?:\.|$)/iu.test(
-          element.textContent?.trim() ?? "",
-        ),
-    );
-    if (!orderLinks.length && !explicitEmpty)
-      return { kind: "refused", reason: "unavailable" };
-    return {
-      kind: "order",
-      identity,
-      orderFound: false,
-      nextPageUrl,
+      const nextLabel =
+        /^(?:(?:go to )?next(?: page)?|older (?:orders|purchases)|(?:load|show|view) more(?: orders| purchases)?|[›»→❯>])$/iu;
+      const pageNumber = (text: string) => {
+        const number = /^(?:(?:go to )?page )?([1-9]\d*)$/iu.exec(text);
+        return number ? Number(number[1]) : undefined;
+      };
+      // A numbered pager can have no Next label. Never jump a gap or
+      // navigate a button. The runner still verifies the exact destination.
+      const pagers = new Map<Element, boolean>();
+      for (const nav of main.querySelectorAll('nav,[role="navigation"]')) {
+        const current = [
+          ...nav.querySelectorAll('[aria-current="page"]'),
+        ].filter(show);
+        if (
+          current.length ||
+          /\b(?:pages|pagination)\b/iu.test(
+            nav.getAttribute("aria-label") ?? "",
+          )
+        ) {
+          const active = pageNumber(current[0]?.textContent?.trim() ?? "");
+          if (
+            current.length > 1 ||
+            (active !== undefined && active !== target.page)
+          )
+            return { kind: "refused", reason: "unavailable" };
+          pagers.set(nav, active === target.page);
+        }
+      }
+      let laterPage = false;
+      let nextPageUrl: string | null = null;
+      for (const control of main.querySelectorAll(
+        'a,button,[role="button"],[role="link"],input[type="button"],input[type="submit"]',
+      )) {
+        if (
+          !show(control) ||
+          control.closest(
+            '[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"],:disabled',
+          )
+        )
+          continue;
+        const visible = (
+          control instanceof HTMLInputElement
+            ? control.value
+            : control instanceof HTMLElement
+              ? control.innerText
+              : (control.textContent ?? "")
+        ).trim();
+        const label = control.getAttribute("aria-label")?.trim() ?? "";
+        const title = control.getAttribute("title")?.trim() ?? "";
+        const link = control instanceof HTMLAnchorElement ? control : null;
+        const pager = control.closest('nav,[role="navigation"]');
+        let numberedNext = false;
+        if (pager && pagers.has(pager)) {
+          const numbers = new Set(
+            [visible, label, title]
+              .map(pageNumber)
+              .filter((n) => n !== undefined),
+          );
+          if (numbers.size > 1)
+            return { kind: "refused", reason: "unavailable" };
+          const [number] = numbers;
+          if (number !== undefined && number > target.page) {
+            laterPage = true;
+            numberedNext =
+              pagers.get(pager) === true && number === target.page + 1;
+          }
+        }
+        if (
+          !numberedNext &&
+          !nextLabel.test(title) &&
+          !link?.relList.contains("next") &&
+          !nextLabel.test(visible) &&
+          !nextLabel.test(label)
+        )
+          continue;
+        if (
+          !link?.hasAttribute("href") ||
+          link.closest('form,[download],[role="button"],[contenteditable]') ||
+          (nextPageUrl && nextPageUrl !== link.href) ||
+          /\b(?:buy|cart|pay|cancel|return|refund|submit|send|message|edit|change|delete|checkout)\b/iu.test(
+            label + " " + visible + " " + title,
+          )
+        )
+          return { kind: "refused", reason: "unavailable" };
+        nextPageUrl = link.href;
+      }
+      if (laterPage && !nextPageUrl)
+        return { kind: "refused", reason: "unavailable" };
+      if (amazon && !(target.history && nextPageUrl))
+        return { kind: "refused", reason: "unavailable" };
+      const explicitEmpty = [...main.querySelectorAll("p, h2, h3")].some(
+        (element) =>
+          show(element) &&
+          /^(?:no orders found|you have no orders)(?:\.|$)/iu.test(
+            element.textContent?.trim() ?? "",
+          ),
+      );
+      if (!orderLinks.length && !explicitEmpty)
+        return { kind: "refused", reason: "unavailable" };
+      return {
+        kind: "order",
+        identity,
+        orderFound: false,
+        nextPageUrl,
+      };
     };
+    return readOrderMiss();
   }
 
   const readParcel = (): DomRead => {

@@ -16,6 +16,7 @@ import {
   productResearchFocus,
   productResearchResult,
   type purchaseRepairContextMcpResult,
+  REPAIR_EVIDENCE_GUIDANCE,
   repairContextSelection,
   REPAIR_CONTEXT_MAX_BYTES,
 } from "@cubby/schemas/purchase-agent-services";
@@ -740,7 +741,8 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "inspect_target_purchase",
         description:
-          "Load the target Purchase, VendorAccount, or Product context in Cubby (including expenses, linked products, gaps, known order/listing URLs, allowed origins, and catalog candidates). Call first with {}. Repeat with evidenceCursor from nextEvidence before advancing afterPurchase from vendorAccount.nextAfterPurchase.",
+          "Load the target Purchase, Vendor Account or Product with saved evidence, gaps, allowed origins and catalog candidates. Call first with {}. " +
+          REPAIR_EVIDENCE_GUIDANCE,
         parameters: z.toJSONSchema(repairContextSelection),
         outputLimits: { maxBytes: REPAIR_CONTEXT_MAX_BYTES },
         replay: "safe",

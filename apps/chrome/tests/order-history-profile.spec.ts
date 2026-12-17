@@ -147,7 +147,7 @@ test("an enrolled store drains two verified pages without leaking the order into
            `
                : ""
            }
-           ${url === LIST_URL ? '<a class="pagination__next" href="?page=2">&rsaquo;</a>' : ""}
+           ${url === LIST_URL ? '<nav aria-label="Order pages"><span aria-current="page">1</span><a href="?page=2">2</a></nav>' : ""}
          </main>`,
       });
     });

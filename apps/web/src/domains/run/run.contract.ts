@@ -20,6 +20,7 @@ import {
 import { runTargetDeviceWorkState } from "@cubby/schemas/photo-import-run";
 import {
   purchaseRepairContextMcpResult,
+  REPAIR_EVIDENCE_GUIDANCE,
   repairContextSelection,
 } from "@cubby/schemas/purchase-agent-services";
 import {
@@ -331,7 +332,8 @@ export const runContract = defineContract(
     }),
     repairContext: query({
       description:
-        "Read saved evidence without starting a Run, opening a browser or spending credits. Direct members supply purchaseShortcode for one owned Purchase or runId for a private repair Run. Delegated repairs omit both. For Vendor Accounts pass each nextAfterPurchase as afterPurchase until null. remainingPurchases counts saved orders after this page within the authorized window. If nextEvidence is present, arrays are partial. Repeat the same page with evidenceCursor set to nextEvidence until absent. Combine by shortcode and append Product identifiers, shipment items and events before advancing afterPurchase.",
+        "Read saved evidence without starting a Run, opening a browser or spending credits. Direct members supply purchaseShortcode for one owned Purchase or runId for a private repair Run. Delegated repairs omit both. remainingPurchases counts saved orders after this page within the authorized window. " +
+        REPAIR_EVIDENCE_GUIDANCE,
       readPolicy: "strong",
       input: z.strictObject({
         runId: runShortcode.optional(),
