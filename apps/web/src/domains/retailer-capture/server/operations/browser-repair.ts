@@ -512,6 +512,54 @@ function validateResearch(
     );
   return publicResearch;
 }
+// Every caller fences its grant before joining. A fresh tab observation
+// needs its own seed receipt, and public research has a separate preview ledger.
+async function joinPrivateRepair(
+  tx: Parameters<Parameters<typeof withTransaction>[1]>[0],
+  member: CaptureMember,
+  input: PurchaseRepairRunInput,
+) {
+  const payload = canonicalJson(input);
+  const key = await sha256Hex(
+    canonicalJson([member.userId, member.ledgerPartyId, input]),
+  );
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${"cubby:repair:" + key},0))`,
+  );
+  const [active] = await tx
+    .select({ id: runTable.id, shortcode: runTable.shortcode })
+    .from(runTable)
+    .where(
+      and(
+        eq(runTable.purpose, runPurpose.enum.purchase_repair),
+        eq(runTable.trigger, runTrigger.enum.manual),
+        eq(runTable.actorUserId, member.userId),
+        eq(runTable.ledgerPartyId, member.ledgerPartyId),
+        isNull(runTable.deletedAt),
+        isNull(runTable.retiredAt),
+        isNull(runTable.endedAt),
+        inArray(runTable.status, [
+          "running",
+          "paused",
+          "paused_auth",
+          "paused_offline",
+          "needs_review",
+        ]),
+        sql`${runTable.input} = ${payload}::jsonb`,
+      ),
+    )
+    .orderBy(desc(runTable.createdAt), desc(runTable.id))
+    .limit(1)
+    .for("share");
+  return active
+    ? {
+        runId: active.id,
+        runShortcode: parseShortcodeFor("run", active.shortcode),
+        created: false,
+      }
+    : null;
+}
+
 export async function startPurchaseRepairRun(
   db: Database,
   actor: {
@@ -618,7 +666,7 @@ export async function startPurchaseRepairRun(
       member,
       accountRow.id,
       accountRow.vendorId,
-      input.focusOrderIds,
+      input.focusOrderNumbers,
       input.focusPurchaseShortcodes,
     );
     runNotes = `${input.mode === "repair" ? "Investigate & repair" : "Investigate"} ${accountRow.shortcode}${vendorRow?.name ? ` (${vendorRow.name})` : ""}`;
@@ -799,6 +847,13 @@ export async function startPurchaseRepairRun(
     const persistedRunInput: PurchaseRepairRunInput = options?.targetGrantId
       ? { ...runInput, targetGrantId: options.targetGrantId }
       : runInput;
+    if (
+      persistedRunInput.kind === "purchase_repair" &&
+      !options?.initialObservation
+    ) {
+      const active = await joinPrivateRepair(tx, member, persistedRunInput);
+      if (active) return active;
+    }
     const row = await insertWithShortcode(tx, "run", {
       id,
       ledgerPartyId: party.id,
@@ -7340,7 +7395,7 @@ export async function startBrowserInvestigateFromGrant(
             mode: rawInput.mode,
             ...(rawInput.url ? { url: rawInput.url } : {}),
             ...(rawInput.focusOrderIds?.length
-              ? { focusOrderIds: rawInput.focusOrderIds }
+              ? { focusOrderNumbers: rawInput.focusOrderIds }
               : {}),
             ...(rawInput.focusPurchaseShortcodes?.length
               ? { focusPurchaseShortcodes: rawInput.focusPurchaseShortcodes }

@@ -13,7 +13,9 @@ import type { CaptureMember } from "./grants";
  * names a Purchase (context lookup, product history, the order-list check and
  * clip attachments) authorizes through this one predicate.
  */
-export function memberOwnsPurchase(member: CaptureMember): SQL {
+export function memberOwnsPurchase(
+  member: CaptureMember | { ledgerPartyId: SQL },
+): SQL {
   return sql`(${purchase.purchaserOverrideId} = ${member.ledgerPartyId}
     OR (${purchase.purchaserOverrideId} IS NULL AND EXISTS (
       SELECT 1 FROM "VendorAccount" owner

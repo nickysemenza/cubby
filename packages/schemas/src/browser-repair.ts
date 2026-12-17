@@ -600,33 +600,23 @@ export type BrowserLiveState = z.infer<typeof browserLiveStateSchema>;
 // ---- Member HTTP actions -------------------------------------------------
 
 export const startPurchaseRepairInput = z.union([
-  z
-    .strictObject({
-      productShortcode,
-      mode: z.literal("public_product_research"),
-      includedOnly: z.literal(true).optional(),
-    })
-    .transform(({ productShortcode, includedOnly }) => ({
-      productShortcode,
-      ...(includedOnly && { includedOnly }),
-      mode: "investigate" as const,
-      publicResearch: true as const,
-      url: undefined,
-    })),
-  z.object({
+  z.strictObject({
     purchaseShortcode: purchaseShortcode,
     mode: purchaseRepairMode.default("repair"),
     url: z.string().url().max(2_048).optional(),
   }),
-  z.object({
+  z.strictObject({
     vendorAccountShortcode: vendorAccountShortcode,
     mode: purchaseRepairMode.default("repair"),
     url: z.string().url().max(2_048).optional(),
-    focusOrderIds: z.array(z.string().trim().min(1).max(64)).max(30).optional(),
+    focusOrderNumbers: z
+      .array(z.string().trim().min(1).max(64))
+      .max(30)
+      .optional(),
     focusPurchaseShortcodes: z.array(purchaseShortcode).max(20).optional(),
   }),
   z
-    .object({
+    .strictObject({
       productShortcode: productShortcode,
       mode: purchaseRepairMode.default("repair"),
       url: z.string().url().max(2_048).optional(),

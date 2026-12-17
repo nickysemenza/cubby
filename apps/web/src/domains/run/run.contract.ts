@@ -1,5 +1,6 @@
 import { agentConversationSchema } from "@cubby/schemas/agent-conversation";
 import { aiRunUsageInput, aiRunUsageOut } from "@cubby/schemas/ai";
+import { startPurchaseRepairInput } from "@cubby/schemas/browser-repair";
 import { mailReclassificationRead } from "@cubby/schemas/email-actions";
 import { mailImportGapCategory } from "@cubby/schemas/email-fields";
 import { runOut } from "@cubby/schemas/entities/run";
@@ -307,6 +308,15 @@ export const runContract = defineContract(
       output: agentConversationSchema.extend({
         nextCursor: z.number().int().nonnegative().nullable(),
       }),
+    }),
+    startRepair: mutation({
+      description:
+        "Start or join a private Chrome investigation by Purchase, Vendor Account or Product shortcode. Use investigate to inspect or repair for verified reversible corrections. For a public barcode search specify Product, investigate and publicResearch without a URL. Returns the Run shortcode for work_snapshot.",
+      openWorld: true,
+      nativeModels: { input: "json" },
+      input: startPurchaseRepairInput,
+      output: z.object({ runId: runShortcode, created: z.boolean() }),
+      invalidates: ["runOnly"],
     }),
     repairContext: query({
       description:

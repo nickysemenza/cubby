@@ -55,12 +55,15 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { outer } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   entityExternalId,
   purchase,
   run as runTable,
   vendor,
+  vendorAccount,
+  product,
 } from "~/server/db/schema";
 
 import {
@@ -317,6 +320,29 @@ export async function hasConnectedBrowserGrant(
   return Boolean(grant);
 }
 
+// Run inputs describe the requested target. They cannot carry ownership
+// forward after an account transfer, record retirement or purchaser change.
+function currentRepairTarget() {
+  const input = outer(runTable.input);
+  const ledgerPartyId = outer(runTable.ledgerPartyId);
+  return sql<boolean>`CASE ${input}->>'targetKind'
+   WHEN ${"vendor_account"} THEN EXISTS (
+     SELECT FROM ${vendorAccount} JOIN ${vendor} ON ${vendor.id}=${vendorAccount.vendorId}
+     WHERE ${vendorAccount.shortcode}=${input}->>'vendorAccountShortcode'
+       AND ${vendorAccount.id}::text=${input}->>'vendorAccountId'
+       AND ${vendor.id}::text=${input}->>'vendorId'
+       AND ${vendorAccount.ledgerPartyId}=${ledgerPartyId}
+       AND ${notDeleted("VendorAccount")} AND ${notDeleted("Vendor")})
+   WHEN ${"product"} THEN EXISTS (
+     SELECT FROM ${product} WHERE ${product.shortcode}=${input}->>'productShortcode'
+       AND ${product.id}::text=${input}->>'productId' AND ${notDeleted("Product")})
+   ELSE EXISTS (
+     SELECT FROM ${purchase} WHERE ${purchase.shortcode}=${input}->>'purchaseShortcode'
+       AND ${purchase.id}::text=${input}->>'purchaseId' AND ${notDeleted("Purchase")}
+       AND ${memberOwnsPurchase({ ledgerPartyId })})
+ END`;
+}
+
 export async function loadActivePurchaseRepairRun(db: Database, runId: RunId) {
   const [row] = await repositoryQueries(db)
     .select()
@@ -325,6 +351,7 @@ export async function loadActivePurchaseRepairRun(db: Database, runId: RunId) {
       and(
         eq(runTable.id, runId),
         eq(runTable.purpose, runPurpose.enum.purchase_repair),
+        currentRepairTarget(),
         isNull(runTable.deletedAt),
         isNull(runTable.retiredAt),
       ),
@@ -334,14 +361,12 @@ export async function loadActivePurchaseRepairRun(db: Database, runId: RunId) {
   const parsedInput = purchaseRepairRunInput.safeParse(row.input);
   if (!parsedInput.success) return null;
   if (!row.actorUserId || !row.ledgerPartyId) return null;
-  return {
-    run: row,
-    input: parsedInput.data,
-    member: {
-      userId: row.actorUserId,
-      ledgerPartyId: row.ledgerPartyId,
-    } satisfies CaptureMember,
-  };
+  const member = {
+    userId: row.actorUserId,
+    ledgerPartyId: row.ledgerPartyId,
+  } satisfies CaptureMember;
+
+  return { run: row, input: parsedInput.data, member };
 }
 
 // ---- Pi -> Server browser command queue ----------------------------------
@@ -718,6 +743,7 @@ export async function claimNextBrowserCommand(
         runStatus: runTable.status,
         runGeneration: runTable.dispatchEventId,
         runInput: runTable.input,
+        currentTarget: currentRepairTarget(),
       })
       .from(browserAgentCommand)
       .innerJoin(runTable, eq(runTable.id, browserAgentCommand.runId))
@@ -731,6 +757,9 @@ export async function claimNextBrowserCommand(
             isNull(browserAgentCommand.targetGrantId),
             eq(browserAgentCommand.targetGrantId, grant.grantId),
           ),
+          eq(runTable.purpose, runPurpose.enum.purchase_repair),
+          eq(runTable.actorUserId, grant.member.userId),
+          eq(runTable.ledgerPartyId, grant.member.ledgerPartyId),
           isNull(runTable.deletedAt),
           isNull(runTable.retiredAt),
         ),
@@ -744,6 +773,7 @@ export async function claimNextBrowserCommand(
       const parsedRunInput = purchaseRepairRunInput.safeParse(item.runInput);
       const parsedUrl = parseVerifiedBrowserUrl(item.command.url);
       const ok =
+        item.currentTarget &&
         item.runStatus === "running" &&
         item.runGeneration === item.command.generation &&
         parsedRunInput.success &&

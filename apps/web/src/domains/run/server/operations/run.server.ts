@@ -14,7 +14,10 @@ import {
   previewImportUndo,
   undoImport,
 } from "~/domains/purchase-import/server/repo/undo-import";
-import { loadPurchaseRepairContext } from "~/domains/retailer-capture/server/operations/browser-repair";
+import {
+  loadPurchaseRepairContext,
+  startPurchaseRepairRun,
+} from "~/domains/retailer-capture/server/operations/browser-repair";
 import { runContract } from "~/domains/run/run.contract";
 import {
   findActivePurchaseAgentGrant,
@@ -227,6 +230,17 @@ export const runHandlers = implementOperationDomain(runContract, {
           ? end
           : null,
     };
+  },
+  startRepair: async (context, input) => {
+    requireMemberControl(context.actorContext);
+    const party = await memberParty(context);
+    const result = await startPurchaseRepairRun(
+      context.db,
+      { userId: context.actorContext.userId, name: party.name, email: null },
+      party,
+      input,
+    );
+    return { runId: result.runShortcode, created: result.created };
   },
   repairContext: async (context, input) => {
     const actor = context.actorContext;

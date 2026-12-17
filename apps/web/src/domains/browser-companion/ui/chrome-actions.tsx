@@ -10,6 +10,7 @@ import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { PurchaseDetailActions } from "~/entity/entity-detail/report-slot";
 import { runHref } from "~/entity/routing/purchase-import-links";
 import { rippleFor } from "~/integrations/tanstack-query/cache-tags";
+import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { Button } from "~/ui/primitives/button";
 import {
@@ -89,38 +90,20 @@ function StartInvestigationButton({
   const handleInvestigate = async (includedOnly = false) => {
     setStarting(true);
     try {
-      const response = await fetch("/api/import/purchase-repair", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(
-          publicResearch && "productShortcode" in payload
-            ? {
-                productShortcode: payload.productShortcode,
-                mode: "public_product_research",
-                ...(includedOnly && { includedOnly: true }),
-              }
-            : payload,
-        ),
-      });
-      if (!response.ok) {
-        const body = (await response.json().catch(() => null)) as {
-          error?: string;
-        } | null;
-        toast.error(body?.error ?? errorMessage);
-        return;
-      }
-      const data = (await response.json()) as {
-        runId: string;
-        runShortcode: string;
-      };
+      const data = await run.startRepair.call(
+        publicResearch && includedOnly && "productShortcode" in payload
+          ? { ...payload, includedOnly: true }
+          : payload,
+      );
       if (!publicResearch) void wakeChromeAgentCommands();
       toast.success(
-        publicResearch
-          ? "Started public product research."
-          : "Started Chrome investigation.",
+        !data.created
+          ? "Opened the existing investigation."
+          : publicResearch
+            ? "Started public product research."
+            : "Started Chrome investigation.",
       );
-      void navigate({ to: runHref(data.runShortcode) });
+      void navigate({ to: runHref(data.runId) });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : errorMessage);
     } finally {

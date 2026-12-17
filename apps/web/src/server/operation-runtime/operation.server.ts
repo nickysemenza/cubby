@@ -879,10 +879,11 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
                   operation: definition.id,
                   operationId,
                   input,
-                  // A Sweep may later call a provider, but its start only files
+                  // Sweeps and repairs call providers later. Starting them only files
                   // database work. Its Run and replay receipt commit together.
                   external:
                     definition.id !== "run.sweep" &&
+                    definition.id !== "run.startRepair" &&
                     (!!options.external ||
                       /^(?:run|ai|calendar|image|maintenance|mailbox|purchaseImport|import|photoImport)[.]/u.test(
                         definition.id,

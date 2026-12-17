@@ -14,13 +14,19 @@ import {
   it,
   vi,
 } from "vite-plus/test";
+import { z } from "zod";
 
 import {
   loadPurchaseRepairMcpContext,
   runMcpClient,
 } from "~/domains/purchase-agent/server/service/cubby-mcp";
 import { researchPublicProduct } from "~/domains/purchase-agent/server/service/product-research";
-import { startPurchaseRepairRun } from "~/domains/retailer-capture/server/operations/browser-repair";
+import {
+  claimNextBrowserCommand,
+  enqueueBrowserCommand,
+  startPurchaseRepairRun,
+} from "~/domains/retailer-capture/server/operations/browser-repair";
+import { resolveBrowserInstance } from "~/domains/retailer-capture/server/repo/grants";
 import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
 import { summarizesRun } from "~/server/ai/fields/analysis";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
@@ -38,6 +44,7 @@ import {
   product,
   run,
   runOperation,
+  vendorAccount,
 } from "~/server/db/schema";
 import { requireActor } from "~/server/http/request-context";
 import { handleMcpRequest } from "~/server/mcp/server";
@@ -147,6 +154,28 @@ describe("non-agent host service authority", () => {
     expect(current).toEqual({ status: "running", endedAt: null });
   }, 60_000);
 
+  const memberClient = () =>
+    runMcpClient(
+      () =>
+        fromPartial({
+          mcpFetch: (request: Request) =>
+            handleMcpRequest(request, undefined, {
+              token: "",
+              clientId: "synthetic-member",
+              scopes: [],
+              extra: {
+                principal: mcpTestPrincipal(
+                  requireActor(
+                    createTestRequestContext(ctx.db, {
+                      auth: { userId: ctx.actor.userId },
+                    }),
+                  ),
+                ),
+              },
+            }),
+        }),
+      () => "synthetic-model",
+    );
   it("admits only current private repair context through the Run MCP transport", async () => {
     const { owned, host, party } = await services();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
@@ -192,27 +221,7 @@ describe("non-agent host service authority", () => {
       targetKind: "product",
       product: { shortcode: target.shortcode },
     });
-    const memberInvoke = runMcpClient(
-      () =>
-        fromPartial({
-          mcpFetch: (request: Request) =>
-            handleMcpRequest(request, undefined, {
-              token: "",
-              clientId: "synthetic-member",
-              scopes: [],
-              extra: {
-                principal: mcpTestPrincipal(
-                  requireActor(
-                    createTestRequestContext(ctx.db, {
-                      auth: { userId: ctx.actor.userId },
-                    }),
-                  ),
-                ),
-              },
-            }),
-        }),
-      () => "synthetic-model",
-    );
+    const memberInvoke = memberClient();
     const memberRead = {
       action: "repair_context",
       input: { runId: owned.shortcode },
@@ -273,6 +282,14 @@ describe("non-agent host service authority", () => {
           ...read,
           action: "fetch_page_markdown",
           input: { url: "https://example.test/product" },
+        },
+      },
+      {
+        name: "run",
+        arguments: {
+          ...read,
+          action: "start_repair",
+          input: { productShortcode: target.shortcode, mode: "repair" },
         },
       },
       {
@@ -340,6 +357,149 @@ describe("non-agent host service authority", () => {
     expect(paused?.status).toBe("paused_auth");
   }, 60_000);
 
+  it("drops account context when a repair target changes owners", async () => {
+    const { party, env } = await services();
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic account check",
+      website: "https://shop.example.com/orders",
+    });
+    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: party.id,
+    });
+    const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic other owner",
+    });
+    const bindings = {
+      ...env,
+      BACKGROUND_QUEUE: fromPartial<Env["BACKGROUND_QUEUE"]>({
+        send: vi.fn(async () => {}),
+      }),
+    };
+    const invoke = memberClient();
+    const start = await withCfEnv(bindings, () =>
+      invoke("run", {
+        action: "start_repair",
+        input: {
+          vendorAccountShortcode: account.shortcode,
+          mode: "repair",
+          focusOrderNumbers: ["SYN-42"],
+        },
+      }),
+    );
+    const read = {
+      action: "repair_context",
+      input: {
+        runId: z.object({ runId: z.string() }).parse(start.structuredContent)
+          .runId,
+      },
+    };
+    expect((await invoke("run_read", read)).structuredContent).toMatchObject({
+      vendorAccount: {
+        shortcode: account.shortcode,
+        focusOrderIds: ["SYN-42"],
+      },
+    });
+    const instance = await resolveBrowserInstance(
+      ctx.db,
+      ctx.actor.userId,
+      crypto.randomUUID(),
+      { autoRegister: true },
+    );
+    if (instance.kind !== "active")
+      throw new Error("Expected browser instance");
+    const grant = {
+      grantId: instance.grant.id,
+      deviceLabel: instance.grant.deviceLabel,
+      member: instance.member,
+      memberName: instance.memberName,
+    };
+    const [repair] = await getDb(ctx.db)
+      .select()
+      .from(run)
+      .where(eq(run.shortcode, read.input.runId));
+    if (!repair?.dispatchEventId) throw new Error("Expected active repair");
+    const enqueue = async () =>
+      enqueueBrowserCommand(ctx.db, repair.id, {
+        commandId: crypto.randomUUID(),
+        generation: repair.dispatchEventId!,
+        piTaskId: crypto.randomUUID(),
+        kind: "read",
+        url: "https://shop.example.com/orders",
+      });
+    const request = await enqueue();
+    expect(request).toMatchObject({ status: "queued" });
+    await getDb(ctx.db)
+      .update(vendorAccount)
+      .set({ ledgerPartyId: other.id })
+      .where(eq(vendorAccount.id, account.id));
+    expect(await invoke("run_read", read)).toMatchObject({ isError: true });
+    expect(await claimNextBrowserCommand(ctx.db, grant)).toMatchObject({
+      command: null,
+    });
+    expect(await enqueue()).toMatchObject({ status: "refused" });
+    const [cancelled] = await getDb(ctx.db)
+      .select()
+      .from(browserAgentCommand)
+      .where(eq(browserAgentCommand.runId, repair.id));
+    expect(cancelled?.status).toBe("cancelled");
+  });
+  it("joins a repeated private repair without starting another coordinator", async () => {
+    const { party, env } = await services();
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const target = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic private repair",
+    });
+    const queue = vi.fn(async (_event: { kind: string }) => {});
+    const bindings = {
+      ...env,
+      BACKGROUND_QUEUE: fromPartial<Env["BACKGROUND_QUEUE"]>({ send: queue }),
+    };
+    const start = (mode: "repair" | "investigate" = "repair") =>
+      withCfEnv(bindings, () =>
+        startPurchaseRepairRun(
+          ctx.db,
+          { userId: ctx.actor.userId, name: party.name, email: null },
+          {
+            ...party,
+            shortcode: parseShortcodeFor("ledgerParty", party.shortcode),
+          },
+          {
+            mode,
+            productShortcode: parseShortcodeFor("product", target.shortcode),
+          },
+        ),
+      );
+    const first = await start();
+    expect(first.created).toBe(true);
+    const joined = await withCfEnv(bindings, () =>
+      memberClient()("run", {
+        action: "start_repair",
+        input: { productShortcode: target.shortcode, mode: "repair" },
+      }),
+    );
+    expect(joined.structuredContent).toEqual({
+      runId: first.runShortcode,
+      created: false,
+    });
+    expect(await start()).toEqual({ ...first, created: false });
+    expect(
+      queue.mock.calls.filter(([event]) => event?.kind === "run_step"),
+    ).toHaveLength(1);
+    expect((await start("investigate")).runId).not.toBe(first.runId);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "paused_auth" })
+      .where(eq(run.id, parseEntityId("run", first.runId)));
+    expect(await start()).toEqual({ ...first, created: false });
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "cancelled", endedAt: new Date() })
+      .where(eq(run.id, parseEntityId("run", first.runId)));
+    expect((await start()).runId).not.toBe(first.runId);
+  });
   it("starts a browser-free public Product Run and shares its preview ledger across Runs", async () => {
     const { party, env, host: otherPurpose } = await services();
     const gtin = "00036000291452";
@@ -380,7 +540,8 @@ describe("non-agent host service authority", () => {
           },
           includedOnly
             ? startPurchaseRepairInput.parse({
-                mode: "public_product_research",
+                mode: "investigate",
+                publicResearch: true,
                 productShortcode: target.shortcode,
                 includedOnly: true,
               })
