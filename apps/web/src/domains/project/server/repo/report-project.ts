@@ -12,6 +12,7 @@ import {
   type ExpenseAnalyticsOut,
   type ExpenseProjectAggregate,
 } from "@cubby/schemas/project";
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import { cents, dollars } from "@cubby/schemas/values/money";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { rawTaskListItemOut } from "@cubby/schemas/work-raw-read";
@@ -147,12 +148,19 @@ export async function projectBudgetReport(
     spend.unpricedCount,
   );
   const figures: Extract<ReportBlock, { kind: "stats" }>["figures"] = [
-    { label: "Actual", value: spend.actual, format: "money", tone: "positive" },
-    { label: "Estimate", value: estimate, format: "money" },
+    {
+      label: "Actual",
+      value: spend.actual,
+      format: "money",
+      tone: "positive",
+      icon: "money",
+    },
+    { label: "Estimate", value: estimate, format: "money", icon: "target" },
   ];
   if (estimateUpper !== null)
     figures.push({
       label: "Upper estimate",
+      icon: "trend",
       value: estimateUpper,
       format: "money",
       tone: "muted",
@@ -163,6 +171,7 @@ export async function projectBudgetReport(
   if (spend.committed > 0) {
     figures.push({
       label: "Committed",
+      icon: "pending",
       value: spend.committed,
       format: "money",
       tone: "warning",
@@ -176,12 +185,14 @@ export async function projectBudgetReport(
   if (spend.credits > 0)
     figures.push({
       label: "Credits",
+      icon: "refund",
       value: -spend.credits,
       format: "money",
       tone: "muted",
     });
   figures.push({
     label: "Remaining",
+    icon: "wallet",
     value: remaining,
     format: "money",
     tone: remaining != null && remaining < 0 ? "destructive" : undefined,
@@ -230,26 +241,34 @@ export async function projectAnalyticsReport(
     {
       kind: "stats",
       figures: [
-        { label: "Net", value: summary.net, format: "money" },
+        { label: "Net", value: summary.net, format: "money", icon: "money" },
         {
           label: "Actual",
+          icon: "expense",
           value: summary.actual,
           format: "money",
           tone: "positive",
         },
         {
           label: "Committed",
+          icon: "pending",
           value: summary.committed,
           format: "money",
           tone: "warning",
         },
         {
           label: "Credits",
+          icon: "refund",
           value: -summary.credits,
           format: "money",
           tone: "muted",
         },
-        { label: "Expenses", value: summary.count, format: "count" },
+        {
+          label: "Expenses",
+          value: summary.count,
+          format: "count",
+          icon: "expense",
+        },
       ],
     },
     {
@@ -322,10 +341,15 @@ export async function projectContributionReport(
     }),
     { projectIds: context.projectIds },
   );
-  const figure = (label: string, value: number) => ({
+  const figure = (
+    label: string,
+    value: number,
+    icon: CrossPlatformIconName,
+  ) => ({
     label,
     value,
     format: "money" as const,
+    icon,
   });
   // A party row opens the party; its kind is a neutral chip, not a warning badge.
   const partyRow = (
@@ -346,15 +370,27 @@ export async function projectContributionReport(
     {
       kind: "stats",
       figures: [
-        figure("Whole-group cost", data.wholeGroupCost),
-        figure("Actual", data.actualSpend),
-        figure("Committed", data.committedSpend),
+        figure("Whole-group cost", data.wholeGroupCost, "money"),
+        figure("Actual", data.actualSpend, "expense"),
+        figure("Committed", data.committedSpend, "pending"),
         // A negative adjustment on every client; `0 -` keeps no credit at 0, not -0.
-        figure("Credits", 0 - data.creditsReceived),
-        figure("Household initial exposure", data.householdInitialExposure),
-        figure("Guest initial funding", data.guestInitialFunding),
-        figure("Unattributed consumption", data.unattributedConsumption),
-        figure("Unattributed funding", data.unattributedInitialFunding),
+        figure("Credits", 0 - data.creditsReceived, "refund"),
+        figure(
+          "Household initial exposure",
+          data.householdInitialExposure,
+          "household",
+        ),
+        figure("Guest initial funding", data.guestInitialFunding, "person"),
+        figure(
+          "Unattributed consumption",
+          data.unattributedConsumption,
+          "unknown",
+        ),
+        figure(
+          "Unattributed funding",
+          data.unattributedInitialFunding,
+          "unknown",
+        ),
       ],
     },
     {

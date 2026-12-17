@@ -58,6 +58,7 @@ export async function cookbookExtractionReport(
       figures: [
         {
           label: "Charged cost",
+          icon: "money",
           value: report.chargedCost,
           format: "text",
           text:
@@ -70,6 +71,7 @@ export async function cookbookExtractionReport(
         },
         {
           label: "Standard cost",
+          icon: "money",
           value: report.standardCost,
           format: "text",
           text:
@@ -82,12 +84,14 @@ export async function cookbookExtractionReport(
         },
         {
           label: "Wall time",
+          icon: "time",
           value: seconds,
           format: "text",
           text: `${Math.round(seconds)}s`,
         },
         {
           label: "Contents titles matched",
+          icon: "cookbook",
           value: report.crosscheck.matched,
           format: "text",
           text: `${report.crosscheck.matched}/${report.crosscheck.nav_titles}`,
@@ -97,6 +101,7 @@ export async function cookbookExtractionReport(
           : [
               {
                 label: "Recall",
+                icon: "target",
                 value: recall,
                 format: "text" as const,
                 text: `${Math.round(recall * 100)}%`,
@@ -218,6 +223,7 @@ export async function cookbookImportProgressReport(
       figures: [
         {
           label: "Imported",
+          icon: "recipe",
           value: importedCount,
           format: "text",
           text: `${importedCount} of ${all.length} source recipes imported`,

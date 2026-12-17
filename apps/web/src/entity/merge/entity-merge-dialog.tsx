@@ -1,6 +1,6 @@
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import type { productMergePreview } from "@cubby/schemas/recommendations";
-import { skipToken, useQuery } from "@tanstack/react-query";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 import type { z } from "zod";
 
@@ -8,9 +8,14 @@ import {
   type ImpactPreviewOperations,
   MergeImpactPreview,
 } from "~/entity/actions/entity-operation-impact-preview";
+import {
+  entityMetadataQueryOptions,
+  fieldAttributeIcon,
+} from "~/entity/metadata";
 import type { MergeDisplayRow, MergeableConfig } from "~/entity/types";
 import { product } from "~/integrations/tanstack-query/generated/domains/product.gen";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { ActionChip } from "~/ui/primitives/action-chip";
 import { Alert } from "~/ui/primitives/alert";
@@ -134,6 +139,17 @@ function ProductMergeDecisions({
   error: Error | null;
   isPending: boolean;
 }) {
+  const queryClient = useQueryClient();
+  // Decisions name Product fields by label; their icons need its metadata.
+  useQuery(entityMetadataQueryOptions("product"));
+  const fieldLabel = (field: string) => (
+    <span className="inline-flex min-w-0 items-center gap-1">
+      <AttributeIcon
+        name={fieldAttributeIcon(queryClient, "product", field) ?? "info"}
+      />
+      <span className="min-w-0 break-words">{field}</span>
+    </span>
+  );
   const visibleDecisions =
     data?.decisions.filter(
       (decision) =>
@@ -166,7 +182,9 @@ function ProductMergeDecisions({
             {visibleDecisions.map((decision) => (
               <div key={decision.field} className="space-y-1.5 p-2 text-xs">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold">{decision.field}</span>
+                  <span className="font-semibold">
+                    {fieldLabel(decision.field)}
+                  </span>
                   <MergeActionChip action={decision.action} />
                 </div>
                 <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-2 gap-y-1 break-words">
@@ -204,7 +222,7 @@ function ProductMergeDecisions({
                     scope: "row",
                     className: "sticky left-0 bg-card p-2 font-medium",
                   }),
-                  cell: (decision) => decision.field,
+                  cell: (decision) => fieldLabel(decision.field),
                 },
                 {
                   id: "column-1",

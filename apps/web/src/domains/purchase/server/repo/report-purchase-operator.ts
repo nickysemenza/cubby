@@ -213,24 +213,32 @@ export async function purchaseOperatorReport(
       figures: [
         {
           label: "Stated total",
+          icon: "receipt",
           value: detail.statedTotal,
           tone: linesOff ? "warning" : undefined,
           format: "money",
         },
         {
           label: "Net spending",
+          icon: "expense",
           value: detail.expenseTotal,
           format: "money",
         },
         {
           label: "Settled",
+          icon: "financialTransaction",
           value: financial.postedTransactionCount
             ? financial.postedTotal
             : null,
           format: "money",
           tone: settlementOff ? "warning" : undefined,
         },
-        { label: "Lines", value: detail.expenseCount, format: "count" },
+        {
+          label: "Lines",
+          value: detail.expenseCount,
+          format: "count",
+          icon: "list",
+        },
       ],
     },
     {

@@ -360,6 +360,7 @@ export function VirtualTableBody<TItem extends RowData>({
               <SectionHeader
                 bandHeight={dConfig.sectionHeader}
                 title={item.title}
+                icon={item.icon}
                 labelContent={item.labelContent}
                 count={item.count}
                 depth={item.depth}

@@ -214,6 +214,7 @@ export function buildProductStockSummaryBlocks({
       figures: [
         {
           label: "Estimated units on hand",
+          icon: "inventory",
           value: onHandUnits,
           format: "count",
         },
@@ -566,11 +567,27 @@ async function serviceChargesSummary(
     {
       kind: "stats",
       figures: [
-        { label: "Charges", value: totals.charges, format: "count" },
-        { label: "Credits", value: totals.credits, format: "count" },
-        { label: "Average charge", value: totals.average, format: "money" },
+        {
+          label: "Charges",
+          value: totals.charges,
+          format: "count",
+          icon: "expense",
+        },
+        {
+          label: "Credits",
+          value: totals.credits,
+          format: "count",
+          icon: "refund",
+        },
+        {
+          label: "Average charge",
+          value: totals.average,
+          format: "money",
+          icon: "breakdown",
+        },
         {
           label: "Total spent",
+          icon: "money",
           value: totals.count === 0 ? 0 : totals.spent,
           format: "money",
         },

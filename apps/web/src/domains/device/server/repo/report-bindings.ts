@@ -56,7 +56,13 @@ export const reportBindings = {
           kind: "stats",
           title: "Apple Health",
           figures: [
-            { label: "Sync", value: null, format: "text", text: message },
+            {
+              label: "Sync",
+              value: null,
+              format: "text",
+              text: message,
+              icon: "sync",
+            },
           ],
         },
       ],

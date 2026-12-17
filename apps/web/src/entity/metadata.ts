@@ -1,5 +1,6 @@
 import type { Entity } from "@cubby/schemas/entity";
 import type { GeneratedListFieldPresentation } from "@cubby/schemas/entity-projection-types";
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import {
   queryOptions,
   type QueryClient,
@@ -128,4 +129,24 @@ export function useEntityMetadata<E extends Entity>(
   const queryClient = useQueryClient();
   useSuspenseQuery(entityMetadataQueryOptions(entity));
   return entityMetadata(queryClient, entity);
+}
+
+/**
+ * A field's attribute icon by its key, else its label, when this document has
+ * admitted the entity's metadata; undefined otherwise. For surfaces that name
+ * fields outside a field-driven layout (merge decisions, audit diffs,
+ * suggestions), so each can fall back without loading metadata.
+ */
+export function fieldAttributeIcon(
+  queryClient: QueryClient,
+  entity: Entity,
+  keyOrLabel: string,
+): CrossPlatformIconName | undefined {
+  const fields = peekEntityMetadata(queryClient, entity)?.fields.fields;
+  if (!fields) return undefined;
+  const label = keyOrLabel.toLocaleLowerCase();
+  return (
+    fields.find((field) => field.key === keyOrLabel) ??
+    fields.find((field) => field.label.toLocaleLowerCase() === label)
+  )?.icon;
 }

@@ -260,6 +260,7 @@ export function UsdaFoodSearchField({
       {suggestion && (
         <AiProposalCard
           label="Suggested USDA food"
+          icon="usdaFood"
           confidence={suggestion.confidence}
           reasoning={suggestion.reasoning}
           provenance={<AiProvenance analyzedAt={suggestion.at} />}

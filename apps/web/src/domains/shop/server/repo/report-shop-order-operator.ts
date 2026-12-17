@@ -280,12 +280,14 @@ export async function shopOrderOperatorReport(
       figures: [
         {
           label: "Shop reports",
+          icon: "shopOrder",
           value: null,
           format: "text",
           text: order.deliveryStatus ?? "—",
         },
         {
           label: "Cubby derives",
+          icon: "shipment",
           value: null,
           format: "text",
           text: derived?.replaceAll("_", " ") ?? "—",
@@ -293,12 +295,14 @@ export async function shopOrderOperatorReport(
         },
         {
           label: "Order status",
+          icon: "purchase",
           value: null,
           format: "text",
           text: order.status ?? "—",
         },
         {
           label: "Promised",
+          icon: "date",
           value: null,
           format: "text",
           text: promisedText(estimate, !undelivered),

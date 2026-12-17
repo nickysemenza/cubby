@@ -4,6 +4,7 @@ import type {
   ListGroupMembership,
   ListGroupSummary,
 } from "@cubby/schemas/pagination";
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import type { ReactNode } from "react";
 
 /**
@@ -53,6 +54,8 @@ export interface GroupColumnTotal {
 export interface GroupSection<T> {
   key: string;
   label: string;
+  /** The grouping field's attribute icon, muted beside every section label. */
+  icon: CrossPlatformIconName;
   labelContent?: ReactNode;
   /** The section's rows in the whole filtered set, loaded or not. */
   count: number;
@@ -118,6 +121,7 @@ export function groupSections<T>(
     const section: GroupSection<T> = {
       key: group.key,
       label: group.label,
+      icon: config.choice.icon,
       count: group.count,
       depth: group.path.length - 1,
       collapsed: config.collapsed?.has(group.key) ?? false,

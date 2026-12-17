@@ -3,11 +3,13 @@ import {
   type AiCacheStatus,
   type Confidence,
 } from "@cubby/schemas/ai";
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import { cn } from "cn";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
 
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { badgeToneTextClass, statusTone } from "~/ui/data-ink/status-tone";
+import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { IridescentProposalFrame } from "~/ui/machinery/iridescent-proposal-frame";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -121,6 +123,7 @@ export function AiTextDiff({
  */
 export function AiProposalCard({
   label = "Suggested",
+  icon,
   confidence,
   reasoning,
   provenance,
@@ -134,6 +137,8 @@ export function AiProposalCard({
   probability = null,
 }: {
   label?: string;
+  /** The target field's muted attribute icon beside the label. */
+  icon?: CrossPlatformIconName;
   confidence: Confidence;
   /** A calibrated decision probability, when the answer has one. */
   probability?: number | null;
@@ -178,7 +183,10 @@ export function AiProposalCard({
     <IridescentProposalFrame innerClassName="p-2 text-sm">
       <Stack gap="xs">
         <Row align="center" gap="sm" wrap>
-          <span className="font-medium">{label}</span>
+          <span className="inline-flex items-center gap-1 font-medium">
+            {icon ? <AttributeIcon name={icon} /> : null}
+            {label}
+          </span>
           <span className={cn("tabular-nums", confidenceColor[confidence])}>
             {formatConfidence(probability, confidence)}
           </span>

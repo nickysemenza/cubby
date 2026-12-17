@@ -211,14 +211,21 @@ export async function vendorOperatorReport(
       kind: "stats",
       title: "Import identity",
       figures: [
-        { label: "Order senders", value: senders.length, format: "count" },
+        {
+          label: "Order senders",
+          value: senders.length,
+          format: "count",
+          icon: "email",
+        },
         {
           label: "Sender mail classified related",
+          icon: "verified",
           value: hits,
           format: "count",
         },
         {
           label: "Missed",
+          icon: "noMatch",
           value: misses,
           format: "count",
           tone: misses > hits ? "warning" : undefined,
@@ -227,20 +234,28 @@ export async function vendorOperatorReport(
           ? [
               {
                 label: "Email linked",
+                icon: "link",
                 value: emailFunnel.linked,
                 format: "count" as const,
               },
               {
                 label: "Email failed",
+                icon: "error",
                 value: emailFunnel.failed,
                 format: "count" as const,
                 tone: emailFunnel.failed > 0 ? ("warning" as const) : undefined,
               },
             ]
           : []),
-        { label: "Purchases", value: vendor.purchases, format: "count" },
+        {
+          label: "Purchases",
+          value: vendor.purchases,
+          format: "count",
+          icon: "purchase",
+        },
         {
           label: "Last purchase",
+          icon: "date",
           value: null,
           format: "text",
           text: vendor.lastPurchase?.slice(0, 10) ?? "—",

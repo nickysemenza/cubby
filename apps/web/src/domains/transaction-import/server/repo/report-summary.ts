@@ -98,16 +98,19 @@ export async function importReconciliationSummary(
       figures: [
         ...counts.map(({ state, count }) => ({
           label: state.charAt(0).toUpperCase() + state.slice(1),
+          icon: "financialTransaction",
           value: count,
           format: "count" as const,
         })),
         {
           label: "Held with historical links",
+          icon: "history",
           value: heldHistory[0]?.historical ?? 0,
           format: "count",
         },
         {
           label: "Held without historical links",
+          icon: "waiting",
           value: heldHistory[0]?.neverMatched ?? 0,
           format: "count",
         },
@@ -123,6 +126,7 @@ export async function importReconciliationSummary(
       figures: financialTransactionCoverage.shape.booking.options.map(
         (booking) => ({
           label: bookingLabels[booking],
+          icon: "account",
           value:
             bookingCounts.find((row) => row.booking === booking)?.count ?? 0,
           format: "count",

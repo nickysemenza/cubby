@@ -1,3 +1,4 @@
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import { cn } from "cn";
 import { type KeyboardEvent, useMemo, useRef, useState } from "react";
 
@@ -21,6 +22,7 @@ import {
   totalCell,
 } from "~/ui/data-ink/matrix-chrome";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
+import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { Picker } from "~/ui/forms/picker";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
@@ -70,6 +72,8 @@ export interface EntityPivotProps {
   }[];
   /** Dimension labels in groupBy order. */
   labels: readonly string[];
+  /** Each dimension's attribute icon, in the same order as `labels`. */
+  icons?: readonly CrossPlatformIconName[];
   /** Lowercase record nouns, for counts and announcements. */
   recordLabel: { one: string; other: string };
   summary: GroupSummaryModel | undefined;
@@ -92,6 +96,7 @@ export interface EntityPivotProps {
  */
 export function EntityPivot({
   labels,
+  icons = [],
   recordLabel,
   summary,
   isLoading,
@@ -169,6 +174,9 @@ export function EntityPivot({
         onRetry,
       });
   const [rowLabel = "Rows", columnLabel = "Columns", subLabel] = labels;
+  const [rowIcon, columnIcon, subIcon] = icons;
+  const axisIcon = (icon: CrossPlatformIconName | undefined) =>
+    icon ? <AttributeIcon name={icon} /> : null;
   const records = (count: number) =>
     `${formatCount(count)} ${count === 1 ? recordLabel.one : recordLabel.other}`;
 
@@ -372,9 +380,21 @@ export function EntityPivot({
       className="flex min-w-0 flex-col gap-2 px-2 py-2 md:px-4"
     >
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs text-muted-foreground">
-          {rowLabel} × {columnLabel}
-          {subLabel ? ` › ${subLabel}` : ""}
+        <span className="inline-flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+          {axisIcon(rowIcon)}
+          {rowLabel}
+          <span aria-hidden>×</span>
+          <span className="sr-only">by</span>
+          {axisIcon(columnIcon)}
+          {columnLabel}
+          {subLabel ? (
+            <>
+              <span aria-hidden>›</span>
+              <span className="sr-only">then</span>
+              {axisIcon(subIcon)}
+              {subLabel}
+            </>
+          ) : null}
         </span>
         {metricDefinitions.length > 0 && (
           <Picker
@@ -441,6 +461,7 @@ export function EntityPivot({
                   aria-label={sortLabel("label", rowLabel)}
                   onClick={() => toggleSort("label")}
                 >
+                  {axisIcon(rowIcon)}
                   {rowLabel}
                   {sortMark("label")}
                 </button>

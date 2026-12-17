@@ -25,21 +25,25 @@ export async function partyContributionSummary(
       figures: [
         {
           label: "Contribution position",
+          icon: "contributions",
           value: party.position,
           format: "money",
         },
         {
           label: "Net contribution",
+          icon: "money",
           value: party.netContribution,
           format: "money",
         },
         {
           label: "Attributed consumption",
+          icon: "expense",
           value: party.consumed,
           format: "money",
         },
         {
           label: "Initially outlaid",
+          icon: "wallet",
           value: party.initiallyOutlaid,
           format: "money",
         },

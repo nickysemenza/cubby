@@ -716,6 +716,7 @@ export async function shipmentOperatorReport(
       figures: [
         {
           label: "Status",
+          icon: "shipment",
           value: null,
           format: "text",
           text: statusWord,
@@ -723,18 +724,21 @@ export async function shipmentOperatorReport(
         },
         {
           label: "Lifecycle",
+          icon: "flow",
           value: null,
           format: "text",
           text: state?.lifecycle ?? "unknown",
         },
         {
           label: "Last status date",
+          icon: "date",
           value: null,
           format: "text",
           text: state?.lastEventDay ?? "—",
         },
         {
           label: "ETA",
+          icon: "scheduled",
           value: null,
           format: "text",
           text: eta ?? "—",

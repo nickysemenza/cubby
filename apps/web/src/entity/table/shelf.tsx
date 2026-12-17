@@ -380,6 +380,7 @@ export function ShelfGrid<T>({
               >
                 <SectionHeader
                   title={section.label}
+                  icon={section.icon}
                   labelContent={section.labelContent}
                   count={section.count}
                   depth={section.depth}
