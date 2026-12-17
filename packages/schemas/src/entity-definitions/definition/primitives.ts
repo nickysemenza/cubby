@@ -26,7 +26,7 @@ export type DerivedStoredInput = {
   path?: DerivedStoredPathStep[];
   /** Parallel paths contribute one union of dependent IDs. */
   paths?: DerivedStoredPathStep[][];
-  json?: { array?: string[]; key: string };
+  json?: { array?: string[]; key: string } | { elements: true };
   /** Fixed target rows selected during deferred fanout, never inside the source save. */
   targetWhere?: Record<string, string | null>;
   /** Canonical discovery plus references in this target's retained publication. */

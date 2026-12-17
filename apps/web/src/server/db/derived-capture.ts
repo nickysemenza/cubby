@@ -32,13 +32,15 @@ export type DerivedCaptureTable = {
  */
 export const previousKey = (input: StoredInput, column: string) =>
   input.json
-    ? [
-        column,
-        ...(input.json.array ?? []).map((key, index, keys) =>
-          index === keys.length - 1 ? `${key}[*]` : key,
-        ),
-        input.json.key,
-      ].join(".")
+    ? "elements" in input.json
+      ? `${column}[*]`
+      : [
+          column,
+          ...(input.json.array ?? []).map((key, index, keys) =>
+            index === keys.length - 1 ? `${key}[*]` : key,
+          ),
+          input.json.key,
+        ].join(".")
     : column;
 
 /** The single source → target column pair an input matches on. */
