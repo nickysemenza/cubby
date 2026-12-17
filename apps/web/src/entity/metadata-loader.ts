@@ -2,6 +2,8 @@ import type { Entity } from "@cubby/schemas/entity";
 import { entityMetadataDependencies } from "@cubby/schemas/entity-roster";
 import { ENTITY_KEYS } from "@cubby/schemas/values/entity-identities";
 
+import { CORE_ATTRIBUTE_ICONS } from "~/entity/generated/core-attribute-icons.gen";
+import { ENTITY_ICONS } from "~/entity/generated/entity-icon-data.gen";
 import { freezeMetadata } from "~/entity/immutable-metadata";
 import type {
   DependencyMetadataSlice,
@@ -9,11 +11,29 @@ import type {
   EntityMetadataSlice,
 } from "~/entity/model/metadata-types";
 import { ensureEntityWebPlugin } from "~/entity/plugin-registry";
+import { registerAttributeIcons } from "~/ui/domain/attribute-icon";
+import type { Icon } from "~/ui/icon";
 
 type MetadataModule = { metadata: EntityMetadataSlice };
 type DescriptorModule = { descriptor: EntityMetadataSlice["descriptor"] };
 type SummaryModule = { summary: EntityMetadataSlice["summary"] };
 type FieldsModule = { fields: EntityMetadataSlice["fields"] };
+type AttributeIconModule = { attributeIcons: Readonly<Record<string, Icon>> };
+
+// Core and entity glyphs are eager so cold and embedded surfaces draw at once.
+registerAttributeIcons(ENTITY_ICONS);
+registerAttributeIcons(CORE_ATTRIBUTE_ICONS);
+
+/**
+ * Registers the attribute glyphs one entity's compiled fields name. Each
+ * entity's chunk imports only its own leaves; core glyphs are already eager.
+ */
+export async function loadEntityAttributeIcons(entity: Entity): Promise<void> {
+  const { attributeIcons }: AttributeIconModule = await import(
+    `./generated/attribute-icon-data.${entity}.gen.ts`
+  );
+  registerAttributeIcons(attributeIcons);
+}
 
 // Relative template imports, not `import.meta.glob`: Playwright fixtures load
 // this module under Node, and Vite still splits one chunk per entity.
@@ -22,9 +42,13 @@ export const publicEntityMetadataLoaders = Object.fromEntries(
   ENTITY_KEYS.map((entity) => [
     entity,
     async () => {
-      const { metadata }: MetadataModule = await import(
+      const metadataPromise: Promise<MetadataModule> = import(
         `../../../../packages/schemas/src/generated/entity-metadata.${entity}.gen.ts`
       );
+      const [{ metadata }] = await Promise.all([
+        metadataPromise,
+        loadEntityAttributeIcons(entity),
+      ]);
       return freezeMetadata(metadata);
     },
   ]),

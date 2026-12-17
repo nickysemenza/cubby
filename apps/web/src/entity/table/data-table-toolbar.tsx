@@ -14,16 +14,14 @@ import {
   isLiveTableLayoutCustomized,
   isLockedColumn,
 } from "~/ui/data-ink/table/column-layout";
-import {
-  ColumnEntityMark,
-  ListFieldTypeMark,
-} from "~/ui/data-ink/table/column-presentation";
+import { FieldPresentationMark } from "~/ui/data-ink/table/column-presentation";
 import {
   ColumnVisibilityList,
   DataTableViewOptions,
 } from "~/ui/data-ink/table/data-table-view-options";
 import type { CubbyTable as Table } from "~/ui/data-ink/table/table-features";
 import { sortableFields } from "~/ui/data-ink/table/table-meta";
+import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
@@ -242,15 +240,9 @@ function SortMenu<TData extends RowData>({ table }: { table: Table<TData> }) {
                   ])
                 }
               >
-                {column.presentation?.target ? (
-                  <ColumnEntityMark
-                    meta={{ presentation: column.presentation }}
-                  />
-                ) : (
-                  <ListFieldTypeMark
-                    valueType={column.presentation?.valueType ?? "text"}
-                  />
-                )}
+                <FieldPresentationMark
+                  meta={{ presentation: column.presentation }}
+                />
                 <span className="flex min-w-0 flex-col">
                   <span>{column.label}</span>
                   {column.presentation?.sort.supported &&
@@ -328,6 +320,7 @@ function GroupMenu<TData extends RowData>({ table }: { table: Table<TData> }) {
             disabled={Boolean(choice.reason)}
             onClick={() => grouping.onChange(choice.key)}
           >
+            <AttributeIcon name={choice.icon ?? "choice"} />
             <span>
               {choice.label}
               {choice.reason && (

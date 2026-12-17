@@ -1005,7 +1005,7 @@ struct EntityDetailContent: View {
     private var propertiesFoot: some View {
         Section {
             DetailQualityFoot(descriptor: descriptor, row: row, quality: quality)
-            DetailSystemGroup(row: row)
+            DetailSystemGroup(descriptor: descriptor, row: row)
         }
     }
 

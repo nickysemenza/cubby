@@ -58,9 +58,16 @@ type BrowserFilterOption = {
 
 export type BrowserFilterDescriptor = Omit<
   EntityFilterDescriptorMetadata,
-  "kind" | "options" | "optionsRef" | "expandRef" | "brandRef" | "optionSource"
+  | "kind"
+  | "options"
+  | "optionsRef"
+  | "expandRef"
+  | "brandRef"
+  | "optionSource"
+  | "icon"
 > & {
   readonly kind: FilterKind;
+  readonly icon: CrossPlatformIconName;
   readonly options: readonly BrowserFilterOption[] | null;
   readonly expandRule: BrowserFilterExpandRule | null;
   readonly brand: {

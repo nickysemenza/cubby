@@ -59,7 +59,7 @@ package struct EntityFieldControl: View {
         let envelope = current ?? model.original.flatMap { FieldEnvelope.of($0, field: field) }
         let stale = current == nil
         if placement == .sources {
-            LabeledContent(field.label) {
+            LabeledContent {
                 HStack(spacing: 0) {
                     if let envelope {
                         Text(stale ? "Updates on save" : envelope.state(field: field).label)
@@ -68,6 +68,8 @@ package struct EntityFieldControl: View {
                     }
                     resolution(envelope, stale: stale, inline: true)
                 }
+            } label: {
+                AttributeLabel(field.label, icon: field.icon)
             }
         } else if field.controlKind == .specialized, field.valueSchema != nil {
             control
@@ -299,6 +301,14 @@ package struct EntityFieldControl: View {
         model.isRequired(field) ? "\(field.label) *" : field.label
     }
 
+    private var attributeTitle: some View {
+        AttributeLabel(label, icon: field.icon)
+    }
+
+    private func labeledField<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        LabeledContent(content: content) { attributeTitle }
+    }
+
     /// The prompt an empty input shows. "None" is reserved for a value that may stay empty; a
     /// required input says so, and a number never shows "0", which reads as a saved zero.
     private var emptyPrompt: String {
@@ -327,18 +337,24 @@ package struct EntityFieldControl: View {
             if key == model.descriptor.recordEmojiField {
                 emojiControl
             } else if placement == .form && key == model.descriptor.titleField {
-                TextField(label, text: stringBinding, prompt: Text(label), axis: .vertical)
-                    .font(.headline)
-                    .lineLimit(1...6)
-                    .labelsHidden()
-                    .accessibilityLabel(label)
-                    .padding(.vertical, CubbyTokens.Space.xs)
+                HStack(spacing: CubbyTokens.Space.xs) {
+                    Image(field.icon)
+                        .imageScale(.small)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    TextField(label, text: stringBinding, prompt: Text(label), axis: .vertical)
+                        .font(.headline)
+                        .lineLimit(1...6)
+                        .labelsHidden()
+                        .accessibilityLabel(label)
+                }
+                .padding(.vertical, CubbyTokens.Space.xs)
             } else {
                 textControl
             }
         case .textarea:
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                Text(label).font(.cubbyLabel).foregroundStyle(.secondary)
+                attributeTitle.font(.cubbyLabel).foregroundStyle(.secondary)
                 TextField(
                     label, text: stringBinding, prompt: Text(emptyPrompt), axis: .vertical
                 )
@@ -349,15 +365,19 @@ package struct EntityFieldControl: View {
             }
         case .checkbox:
             Toggle(
-                label, isOn: Binding(get: { value.boolValue ?? false }, set: { model.draft[key] = .bool($0) })
-            )
+                isOn: Binding(get: { value.boolValue ?? false }, set: { model.draft[key] = .bool($0) })
+            ) {
+                attributeTitle
+            }
         case .select:
-            Picker(label, selection: stringBinding) {
+            Picker(selection: stringBinding) {
                 // A non-nullable enum can only be unset before the record exists.
                 if field.nullable || (model.isCreate && value == .null) { Text("None").tag("") }
                 ForEach(selectOptions, id: \.value) { option in
                     Text(option.label).tag(option.value)
                 }
+            } label: {
+                attributeTitle
             }
         case .date:
             dateControl
@@ -476,7 +496,7 @@ package struct EntityFieldControl: View {
     ) -> some View {
         if stacked || textSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                Text(label)
+                attributeTitle
                     .font(.cubbyLabel)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -484,7 +504,7 @@ package struct EntityFieldControl: View {
                 content()
             }
         } else {
-            LabeledContent(label) {
+            labeledField {
                 content().multilineTextAlignment(.trailing)
             }
         }
@@ -493,7 +513,7 @@ package struct EntityFieldControl: View {
     /// The record emoji: one large glyph, keeping only the last character typed or picked, so a
     /// replacement needs no deleting first. Mac opens the system Emoji & Symbols palette.
     private var emojiControl: some View {
-        LabeledContent(label) {
+        labeledField {
             HStack(spacing: CubbyTokens.Space.sm) {
                 #if os(macOS)
                     Button("Emoji & Symbols", systemImage: CubbyIcon.emoji.systemName) {
@@ -520,7 +540,7 @@ package struct EntityFieldControl: View {
     }
 
     private var moneyControl: some View {
-        LabeledContent(label) {
+        labeledField {
             HStack(spacing: CubbyTokens.Space.xs) {
                 Text(verbatim: "$").foregroundStyle(.secondary).accessibilityHidden(true)
                 moneyField
@@ -552,7 +572,7 @@ package struct EntityFieldControl: View {
                 Button {
                     picking = true
                 } label: {
-                    LabeledContent(label) {
+                    labeledField {
                         if let id = value.stringValue, !id.isEmpty {
                             referenceIdentity(id, reference: reference)
                                 .foregroundStyle(CubbyTokens.foreground)
@@ -609,7 +629,7 @@ package struct EntityFieldControl: View {
             Button {
                 picking = true
             } label: {
-                LabeledContent(label) {
+                labeledField {
                     Text(ids.isEmpty ? "None" : "\(ids.count) selected").foregroundStyle(.secondary)
                 }
                 .frame(minHeight: CubbyTokens.touchTarget)
@@ -704,7 +724,7 @@ package struct EntityFieldControl: View {
     }
 
     private var amountControl: some View {
-        LabeledContent(label) {
+        labeledField {
             HStack {
                 TextField(
                     "0",
@@ -739,7 +759,7 @@ package struct EntityFieldControl: View {
 
     private var tokenControl: some View {
         TokenListRow(
-            title: label, singular: field.label.lowercased(),
+            title: label, icon: field.icon, singular: field.label.lowercased(),
             entryID: "editor.\(model.descriptor.key.rawValue).\(key).add",
             tokens: value.arrayValue?.compactMap(\.stringValue) ?? [],
             draft: $newToken, normalize: { $0.trimmingCharacters(in: .whitespaces) }
@@ -754,7 +774,7 @@ package struct EntityFieldControl: View {
             RedundantTokens.matches(values: tokens, restating: productTagRestating).map { ($0.value, $0) },
             uniquingKeysWith: { first, _ in first })
         return TokenListRow(
-            title: "Tags", singular: "tag",
+            title: "Tags", icon: field.icon, singular: "tag",
             entryID: "editor.\(model.descriptor.key.rawValue).\(key).add",
             tokens: tokens, draft: $newToken,
             normalize: { $0.trimmingCharacters(in: .whitespaces) },
@@ -811,17 +831,18 @@ package struct EntityFieldControl: View {
         let isSet = value.stringValue.map { !$0.isEmpty } ?? false
         if field.nullable {
             Toggle(
-                label,
                 isOn: Binding(
                     get: { isSet },
                     set: {
                         model.draft[key] = $0 ? encode(.now) : .null
                         model.markEdited(key)
-                    }))
+                    })
+            ) {
+                attributeTitle
+            }
         }
         if isSet || !field.nullable {
             DatePicker(
-                label,
                 selection: Binding(
                     get: { decode(value) ?? .now },
                     set: {
@@ -829,7 +850,9 @@ package struct EntityFieldControl: View {
                         model.markEdited(key)
                     }),
                 displayedComponents: field.kind == .timestamp ? [.date, .hourAndMinute] : .date
-            )
+            ) {
+                attributeTitle
+            }
             .labelsVisibility(field.nullable ? .hidden : .automatic)
         }
     }
@@ -841,7 +864,9 @@ package struct EntityFieldControl: View {
                     editingRange.toggle()
                 } label: {
                     HStack {
-                        LabeledContent(label, value: EntityFieldValue.text(value, field: field) ?? "None")
+                        labeledField {
+                            Text(EntityFieldValue.text(value, field: field) ?? "None")
+                        }
                         Image(editingRange ? .chevronDown : .chevronRight)
                             .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
                     }
@@ -857,7 +882,7 @@ package struct EntityFieldControl: View {
             }
         } else {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                Text(label).font(.cubbyLabel).foregroundStyle(.secondary)
+                attributeTitle.font(.cubbyLabel).foregroundStyle(.secondary)
                 dateRangeEndpoints
             }
         }
@@ -941,6 +966,7 @@ package struct EntityFieldControl: View {
 /// tokens and entry field, so it lines up with the editor's other `LabeledContent` rows.
 private struct TokenListRow: View {
     let title: String
+    let icon: CubbyIcon
     let singular: String
     let entryID: String
     let tokens: [String]

@@ -251,6 +251,7 @@ export const workQueueList = defineRelationList({
     relationGroupChoice({
       key: "recordType",
       label: "Type",
+      icon: "kind",
       column: "entity",
       noValueLabel: "Problem",
       filter: { columnId: "entity", noValue: true },
@@ -259,6 +260,7 @@ export const workQueueList = defineRelationList({
     relationGroupChoice({
       key: "owner",
       label: "Owner",
+      icon: "person",
       column: "owner_key",
       noValueLabel: "Unresolved",
       filter: null,
@@ -266,24 +268,29 @@ export const workQueueList = defineRelationList({
     relationGroupChoice({
       key: "family",
       label: "Family",
+      icon: "work",
       filter: { columnId: "family", noValue: false },
       options: workFamilyOptions,
     }),
     relationGroupChoice({
       key: "executor",
       label: "Executor",
+      icon: "agent",
       filter: { columnId: "executor", noValue: false },
       options: workExecutorOptions,
     }),
     relationGroupChoice({
       key: "reason",
       label: "Reason",
+      icon: "info",
       column: "primary_reason",
       filter: { columnId: "reason", noValue: false },
     }),
     unsupportedGroupChoice({
       key: "date",
       label: "Date",
+      icon: "date",
+      section: "dates",
       reason:
         "Work dates belong to different record types; sort by Date instead.",
     }),

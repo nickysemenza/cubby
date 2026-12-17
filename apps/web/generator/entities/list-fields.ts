@@ -1,6 +1,9 @@
 import { machineryColumnLabel } from "@cubby/schemas/field-envelope-presentation";
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
+import { assertCrossPlatformIcon, entityIconName } from "../icons.ts";
 import type { CompiledEntityListFields } from "./list-field-types.ts";
 import type {
+  AttributeSection,
   GeneratedListField,
   GeneratedRowSet,
   GeneratedGroupChoice,
@@ -1403,7 +1406,7 @@ const compileGroupChoice = (
       : bound?.shape === "rows" && bound.terminal.kind === "record"
         ? byKey.get(bound.terminal.target)?.inspector.singular
         : undefined) ??
-    humanize(key);
+    humanizeAttributeLabel(key);
   /**
    * The levels a section key can group at: a related record whose entity
    * declares `model.hierarchy` groups under its ancestor at a level.
@@ -1449,6 +1452,9 @@ const compileGroupChoice = (
         ((bound?.shape === "via" || bound?.shape === "rows") &&
           bound.terminal.kind === "record"),
       label,
+      // Stamped from `compileFieldPresentation` after all choices and filters are resolved.
+      icon: "choice",
+      section: "core",
       noValueLabel: field?.display.emptyLabel ?? "Unassigned",
       multiple:
         value?.kind !== "derived" &&
@@ -1693,6 +1699,333 @@ const chooseGroupingMenuEntries = (
   }
 };
 
+const ACRONYM_WORDS = new Set([
+  "ai",
+  "api",
+  "csv",
+  "gtin",
+  "html",
+  "id",
+  "iso",
+  "json",
+  "mcp",
+  "pdf",
+  "r2",
+  "sku",
+  "upc",
+  "url",
+  "usda",
+]);
+
+/** Sentence-case fallback for undeclared attribute labels, preserving acronyms. */
+const humanizeAttributeLabel = (key: string): string => {
+  const words = humanize(key).split(/\s+/u).filter(Boolean);
+  return words
+    .map((word, index) => {
+      const lower = word.toLowerCase();
+      if (ACRONYM_WORDS.has(lower)) return lower.toUpperCase();
+      return index === 0
+        ? `${lower.charAt(0).toUpperCase()}${lower.slice(1)}`
+        : lower;
+    })
+    .join(" ");
+};
+
+const VALUE_TYPE_ICON: Readonly<
+  Record<GeneratedListFieldPresentation["valueType"], CrossPlatformIconName>
+> = {
+  record: "link",
+  text: "text",
+  choice: "choice",
+  boolean: "boolean",
+  date: "date",
+  number: "number",
+  money: "money",
+  count: "number",
+  structured: "structured",
+  images: "image",
+};
+
+/**
+ * Compiler-synthesized kernel and well-known cross-entity attribute concepts.
+ * Explicit `display.icon` / `derived.icon` / `filter.icon` overrides take
+ * precedence, followed by entity target icons, then this table, then valueType.
+ */
+const KERNEL_ATTRIBUTE_ICON: Readonly<Record<string, CrossPlatformIconName>> = {
+  createdAt: "created",
+  updatedAt: "history",
+  lastSeenAt: "history",
+  deletedAt: "delete",
+  id: "identifier",
+  shortcode: "identifier",
+  externalId: "identifier",
+  messageId: "identifier",
+  threadId: "identifier",
+  historyId: "identifier",
+  checksum: "identifier",
+  orderId: "identifier",
+  fingerprint: "identifier",
+  importFingerprint: "identifier",
+  dataQuality: "quality",
+  dataStatus: "quality",
+  dataGaps: "warning",
+  dataGap: "warning",
+  dataScore: "breakdown",
+  dataScoreBand: "breakdown",
+  machineryStage: "automation",
+  machineryActor: "agent",
+  tags: "tags",
+  notes: "note",
+  description: "note",
+  summary: "note",
+  memo: "note",
+  whyLine: "note",
+  aliases: "alias",
+  status: "inProgress",
+  phase: "inProgress",
+  state: "inProgress",
+  reconciliation: "inProgress",
+  linkState: "inProgress",
+  valuationStatus: "inProgress",
+  renderStatus: "inProgress",
+  completion: "inProgress",
+  outcome: "inProgress",
+  verdict: "inProgress",
+  kind: "kind",
+  type: "kind",
+  role: "kind",
+  trade: "kind",
+  spendingProfile: "kind",
+  purpose: "kind",
+  dateKind: "kind",
+  identityKind: "kind",
+  bundle: "kind",
+  platform: "kind",
+  classification: "kind",
+  classificationStage: "kind",
+  placement: "kind",
+  images: "photos",
+  image: "photos",
+  photos: "photos",
+  hasImages: "photos",
+  url: "web",
+  website: "web",
+  href: "web",
+  domain: "web",
+  email: "email",
+  fromEmail: "email",
+  toEmail: "email",
+  mailboxId: "email",
+  emoji: "emoji",
+  priority: "flagged",
+  flagged: "flagged",
+  attention: "flagged",
+  primaryGtin: "scanBarcode",
+  upc: "scanBarcode",
+  upcPresence: "scanBarcode",
+  barcode: "scanBarcode",
+  priced: "money",
+  cost: "money",
+  amount: "money",
+  price: "money",
+  total: "money",
+  statedTotal: "money",
+  unitCost: "money",
+  subtotal: "money",
+  tax: "money",
+  shipping: "money",
+  weight: "weight",
+  weightGrams: "weight",
+  volume: "volume",
+  volumeMl: "volume",
+  calories: "calories",
+  kcal: "calories",
+  protein: "protein",
+  proteinGrams: "protein",
+  carbs: "carbs",
+  carbsGrams: "carbs",
+  fat: "fat",
+  fatGrams: "fat",
+  fiber: "fiber",
+  fiberGrams: "fiber",
+  source: "sources",
+  sources: "sources",
+  provider: "sources",
+  origin: "sources",
+  dueDate: "scheduled",
+  scheduledAt: "scheduled",
+  plannedDate: "scheduled",
+  dateRange: "scheduled",
+  completedAt: "approve",
+  completed: "approve",
+  verifiedAt: "verified",
+  verified: "verified",
+  q: "search",
+  searchQuery: "search",
+  duration: "time",
+  prepMinutes: "time",
+  cookMinutes: "time",
+  totalMinutes: "time",
+  quantityVarianceState: "adjust",
+  quantityVariance: "adjust",
+  acquisitionOrigin: "acquisitionOrigin",
+  packageForm: "packageForm",
+  commodity: "commodity",
+  stockTracked: "inventory",
+  stockTrackedSource: "inventory",
+  usdaUnavailable: "usdaFood",
+  usdaKey: "usdaFood",
+  usdaFdcId: "usdaFood",
+  categoryFeature: "productCategory",
+  linked: "link",
+  locationRole: "location",
+  spendingCategoryOrigin: "rules",
+  itemizationExpectation: "rules",
+  productExpectation: "rules",
+  completionYear: "date",
+  brandName: "brand",
+  sourceType: "sources",
+  isStaple: "primary",
+  meals: "meal",
+  usuallyOnHand: "inventory",
+  nutritionMode: "calories",
+  derivedPart: "branch",
+  ownershipMode: "person",
+  mealType: "food",
+  mealKind: "kind",
+  defaultTrade: "project",
+  estimateMode: "money",
+  orderEvidence: "evidence",
+  mailSearch: "email",
+  lifecycleDisposition: "handled",
+  disposition: "handled",
+  dispositionReason: "info",
+  retirementReason: "handled",
+  fxStatus: "money",
+  costType: "money",
+  economicRole: "money",
+  financialReconciliation: "equals",
+  matchState: "equals",
+  inventoryOwnerDefaultEnabled: "person",
+  standingMailPurchaser: "person",
+  proofTier: "security",
+  itemization: "receipt",
+  lineKind: "kind",
+  lineBasis: "kind",
+  feature: "kind",
+  future: "scheduled",
+  metadataOutcome: "fileImport",
+  importOutcome: "fileImport",
+  storageStatus: "server",
+  useOriginal: "camera",
+  captureAttribution: "camera",
+  spendingCategoryMode: "spendingCategory",
+  trigger: "automation",
+  automaticWork: "automation",
+  routine: "sync",
+  cause: "info",
+  stalled: "waiting",
+  displayStatus: "inProgress",
+  reviewState: "inProgress",
+  providerStatus: "inProgress",
+  remotePaused: "paused",
+  appleIntelligenceAvailable: "ai",
+  backgroundAlerts: "notification",
+  breeding: "plant",
+  reviewConflict: "warning",
+  current: "verified",
+  purchaseAssociationReviewed: "verified",
+};
+
+const QUALITY_SECTION_KEYS = new Set([
+  "dataQuality",
+  "dataStatus",
+  "dataGaps",
+  "dataGap",
+  "dataScore",
+  "dataScoreBand",
+  "machineryStage",
+  "machineryActor",
+  "deletedAt",
+]);
+
+const CORE_TARGET_KEYS = new Set([
+  "categoryId",
+  "category",
+  "brandId",
+  "spendingCategoryId",
+  "defaultSpendingCategoryId",
+  "parentId",
+  "cookbook",
+  "cookbookId",
+  "projectId",
+  "accountId",
+]);
+
+const resolveAttributeIcon = ({
+  entityKey,
+  key,
+  declaredIcon,
+  target,
+  valueType,
+  filter,
+  byKey,
+}: {
+  entityKey: string;
+  key: string;
+  declaredIcon: string | null | undefined;
+  target: string | null;
+  valueType: GeneratedListFieldPresentation["valueType"];
+  filter: FilterDescriptor | undefined;
+  byKey: ReadonlyMap<string, CompiledEntity>;
+}): CrossPlatformIconName => {
+  if (declaredIcon)
+    return assertCrossPlatformIcon(declaredIcon, `${entityKey}.${key}.icon`);
+  if (key.startsWith("includeSub") || key.endsWith("IncludeDescendants"))
+    return "hierarchy";
+  if (target !== null)
+    return assertCrossPlatformIcon(
+      entityIconName(target),
+      `${entityKey}.${key}.target`,
+    );
+  if (key.endsWith("PresenceFilter")) {
+    const prefix = key.slice(0, -"PresenceFilter".length);
+    if (filter?.brandRef?.entity)
+      return assertCrossPlatformIcon(
+        entityIconName(filter.brandRef.entity),
+        `${entityKey}.${key}.presence`,
+      );
+    if (byKey.has(prefix))
+      return assertCrossPlatformIcon(
+        entityIconName(prefix),
+        `${entityKey}.${key}.presence`,
+      );
+    return "valuePresent";
+  }
+  const semantic = KERNEL_ATTRIBUTE_ICON[key];
+  if (semantic) return semantic;
+  return VALUE_TYPE_ICON[valueType];
+};
+
+const resolveAttributeSection = ({
+  key,
+  target,
+  valueType,
+}: {
+  key: string;
+  target: string | null;
+  valueType: GeneratedListFieldPresentation["valueType"];
+}): AttributeSection => {
+  if (QUALITY_SECTION_KEYS.has(key)) return "quality";
+  if (valueType === "date" || key === "completionYear") return "dates";
+  if (
+    key.startsWith("related:") ||
+    (target !== null && !CORE_TARGET_KEYS.has(key))
+  )
+    return "related";
+  return "core";
+};
+
 const presentationValueType = ({
   field,
   filter,
@@ -1827,6 +2160,64 @@ const groupPresentation = ({
   };
 };
 
+const listFieldPresentationKind = (
+  field: CompiledEntity["fieldModel"]["fields"][number] | undefined,
+  value: CompiledListField | undefined,
+) => {
+  if (field?.kind) return field.kind;
+  if (value?.shape === "value") return value.type;
+  if (value?.shape === "via" && value.terminal.kind === "field")
+    return value.terminal.fieldKind;
+  return undefined;
+};
+
+const listFieldDeclaredIcon = ({
+  entity,
+  key,
+  field,
+  filter,
+}: {
+  entity: CompiledEntity;
+  key: string;
+  field: CompiledEntity["fieldModel"]["fields"][number] | undefined;
+  filter: FilterDescriptor | undefined;
+}): CrossPlatformIconName | undefined => {
+  if (field?.display.icon) return field.display.icon;
+  const declaredDerived = entity.fieldModel.derived[key];
+  if (declaredDerived && "icon" in declaredDerived && declaredDerived.icon)
+    return declaredDerived.icon;
+  return filter?.columnId === key ? filter.icon : undefined;
+};
+
+const listFieldPresentationLabel = ({
+  entity,
+  key,
+  field,
+  group,
+  relation,
+  filter,
+}: {
+  entity: CompiledEntity;
+  key: string;
+  field: CompiledEntity["fieldModel"]["fields"][number] | undefined;
+  group: CompiledGroupChoice | undefined;
+  relation: CompiledEntity["relations"][number] | undefined;
+  filter: FilterDescriptor | undefined;
+}): string => {
+  if (key === "machineryStage") return machineryColumnLabel("stage");
+  if (key === "machineryActor") return machineryColumnLabel("actor");
+  if (key === entity.inspector.titleField)
+    return `${entity.inspector.singular} name`;
+  return (
+    field?.label ??
+    group?.label ??
+    relation?.label ??
+    (filter?.columnId === key ? filterFieldLabel(filter) : undefined) ??
+    filter?.label ??
+    humanizeAttributeLabel(key)
+  );
+};
+
 const compileFieldPresentation = (
   entity: CompiledEntity,
   derived: Readonly<Record<string, CompiledListField>>,
@@ -1887,13 +2278,7 @@ const compileFieldPresentation = (
         throw new EntityDeclarationError(
           `${entity.key}.${key}.display.value names unknown entity ${target}.`,
         );
-      const kind =
-        field?.kind ??
-        (value?.shape === "value"
-          ? value.type
-          : value?.shape === "via" && value.terminal.kind === "field"
-            ? value.terminal.fieldKind
-            : undefined);
+      const kind = listFieldPresentationKind(field, value);
       const valueType = presentationValueType({ field, filter, kind, target });
       const groupFacts = groupPresentation({
         field,
@@ -1903,25 +2288,47 @@ const compileFieldPresentation = (
         value,
         cellValueType: valueType,
       });
-      const machineryLabel =
-        key === "machineryStage"
-          ? machineryColumnLabel("stage")
-          : key === "machineryActor"
-            ? machineryColumnLabel("actor")
-            : undefined;
+      const declaredIcon = listFieldDeclaredIcon({
+        entity,
+        key,
+        field,
+        filter,
+      });
+      const icon = resolveAttributeIcon({
+        entityKey: entity.key,
+        key,
+        declaredIcon,
+        target,
+        valueType,
+        filter,
+        byKey,
+      });
+      const groupIcon = resolveAttributeIcon({
+        entityKey: entity.key,
+        key,
+        declaredIcon,
+        target: groupFacts.target,
+        valueType: groupFacts.valueType,
+        filter,
+        byKey,
+      });
+      const section = resolveAttributeSection({
+        key,
+        target: groupFacts.target ?? target,
+        valueType: group?.reason === null ? groupFacts.valueType : valueType,
+      });
       const presentation: GeneratedListFieldPresentation<string> = {
-        label:
-          machineryLabel ??
-          (key === entity.inspector.titleField
-            ? `${entity.inspector.singular} name`
-            : undefined) ??
-          field?.label ??
-          group?.label ??
-          relation?.label ??
-          (filter?.columnId === key ? filterFieldLabel(filter) : undefined) ??
-          filter?.label ??
-          humanize(key),
+        label: listFieldPresentationLabel({
+          entity,
+          key,
+          field,
+          group,
+          relation,
+          filter,
+        }),
         description: field?.description ?? null,
+        icon,
+        section,
         target,
         valueType,
         cardinality: presentationCardinality({
@@ -1946,6 +2353,7 @@ const compileFieldPresentation = (
               "Grouping is unavailable for this field.",
             groupFacts.description,
           ),
+          icon: groupIcon,
           valueType: groupFacts.valueType,
           target: groupFacts.target,
         },
@@ -1957,7 +2365,7 @@ const compileFieldPresentation = (
           ),
           label: filter
             ? filterFieldLabel(filter)
-            : (field?.label ?? humanize(key)),
+            : (field?.label ?? humanizeAttributeLabel(key)),
         },
       };
       return [key, presentation];
@@ -2548,15 +2956,24 @@ export const compileListFields = (
     });
     validateEvidenceMetrics(entity, rows, grouping, metrics);
     validateSavedViewGrouping(entity, grouping, context);
+    const presentation = compileFieldPresentation(
+      entity,
+      derived,
+      grouping,
+      filterDescriptors,
+      byKey,
+    );
+    const resolvedGrouping: CompiledGroupChoice[] = grouping.map((choice) => {
+      const entry = presentation[choice.key];
+      return {
+        ...choice,
+        icon: entry?.group.icon ?? entry?.icon ?? choice.icon,
+        section: entry?.section ?? choice.section,
+      };
+    });
     const listFields: CompiledEntityListFields = {
       evidenceMetrics: entity.inspector.list.evidenceMetrics,
-      presentation: compileFieldPresentation(
-        entity,
-        derived,
-        grouping,
-        filterDescriptors,
-        byKey,
-      ),
+      presentation,
       derived,
       rows,
       terms,
@@ -2567,7 +2984,7 @@ export const compileListFields = (
           ? null
           : { ...hierarchy, column: parentColumn },
       subtree,
-      grouping,
+      grouping: resolvedGrouping,
       metrics,
       ...compileListScopes(entity, byKey, rows, urlKeys),
     };

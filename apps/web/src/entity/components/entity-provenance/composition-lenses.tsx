@@ -4,6 +4,7 @@ import type {
   FieldExplanationOutput,
   ProvenanceFactRow,
 } from "@cubby/schemas/field-explanation";
+import { useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { type ReactNode, useState } from "react";
 
@@ -16,7 +17,9 @@ import { useQualityAssessment } from "~/entity/entity-detail/record-quality";
 import { ImageChainPopover } from "~/entity/fields/explanation/image-chain";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { ExceptionControls } from "~/entity/fields/field-explanation-exception";
+import { peekEntityMetadata } from "~/entity/metadata";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
+import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import {
   PRECEDENCE_LAYERS,
   PRECEDENCE_ORDER,
@@ -293,6 +296,12 @@ function FactRow({
   dimmed?: boolean;
   note?: ReactNode;
 }) {
+  const queryClient = useQueryClient();
+  const fieldIcon = fact.whyField
+    ? peekEntityMetadata(queryClient, model.entity)?.fields.fields.find(
+        (field) => field.key === fact.whyField,
+      )?.icon
+    : undefined;
   const resolved = resolvePeeledFact(fact, model.peeled);
   const checks = checksForFact(fact, model.checks);
   const winner = resolved.effectiveCandidate;
@@ -305,7 +314,17 @@ function FactRow({
   return (
     <ContributionRow
       rowKey={fact.id}
-      label={<span data-fact-row={fact.id}>{fact.label}</span>}
+      label={
+        <span data-fact-row={fact.id}>
+          {fieldIcon ? (
+            <AttributeIcon
+              name={fieldIcon}
+              className="mr-1.5 inline-block align-[-2px]"
+            />
+          ) : null}
+          {fact.label}
+        </span>
+      }
       sublabel={
         note ??
         (checks.length > 0

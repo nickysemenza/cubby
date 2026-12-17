@@ -49,9 +49,10 @@ struct EntityBoardListView: View {
                     descriptor.grouping.filter { spec.groupings.contains($0.id) && $0.reason == nil },
                     id: \.id
                 ) { group in
-                    Text(group.label).tag(group.id)
+                    Label(group.label, icon: group.icon).tag(group.id)
                 }
             }
+            .labelStyle(.titleAndIcon)
             if let failure {
                 InlineLoadFailure(message: failure) { await load() }
             }

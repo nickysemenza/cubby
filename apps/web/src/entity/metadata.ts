@@ -12,7 +12,10 @@ import type {
   EntityMetadataSlice,
   EntityMetadataByEntity,
 } from "~/entity/generated/entity-metadata-types.gen";
-import { loadBrowserEntityMetadata } from "~/entity/metadata-loader";
+import {
+  loadBrowserEntityMetadata,
+  loadEntityAttributeIcons,
+} from "~/entity/metadata-loader";
 import type {
   DependencyMetadataSlice,
   EntityMetadataBundle,
@@ -24,6 +27,8 @@ const readEntityMetadata = createIsomorphicFn()
     const [{ loadEntityMetadata }] = await Promise.all([
       import("~/server/entity-kernel/metadata/read.boundary"),
       ensureEntityWebPlugin(entity),
+      // Server-rendered attribute glyphs must match the hydrated ones.
+      loadEntityAttributeIcons(entity),
     ]);
     return loadEntityMetadata(entity);
   })

@@ -19,7 +19,7 @@ import {
   isLockedColumn,
   isLiveTableLayoutCustomized,
 } from "./column-layout";
-import { ColumnEntityMark } from "./column-presentation";
+import { FieldPresentationMark } from "./column-presentation";
 import type {
   CubbyColumn as Column,
   CubbyTable as Table,
@@ -86,10 +86,7 @@ export function ColumnVisibilityList<TData extends RowData>({
                 }
                 aria-label={shown ? `Hide ${label}` : `Show ${label}`}
               />
-              <ColumnEntityMark
-                meta={column.columnDef.meta}
-                className="size-3.5 shrink-0 text-muted-foreground"
-              />
+              <FieldPresentationMark meta={column.columnDef.meta} />
               <span className="min-w-0 flex-1 truncate">{label}</span>
             </label>
           );

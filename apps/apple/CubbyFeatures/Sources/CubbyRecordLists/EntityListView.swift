@@ -559,7 +559,6 @@ package struct EntityListView: View {
             Menu("Columns", systemImage: CubbyIcon.table.systemName) {
                 ForEach(allTableFields, id: \.key) { field in
                     Toggle(
-                        field.label,
                         isOn: Binding(
                             get: {
                                 switch columnCustomization[visibility: field.key] {
@@ -569,10 +568,13 @@ package struct EntityListView: View {
                                 }
                             },
                             set: { columnCustomization[visibility: field.key] = $0 ? .visible : .hidden })
-                    )
+                    ) {
+                        Label(field.label, icon: field.icon)
+                    }
                     .accessibilityIdentifier("browse.\(key.rawValue).column.\(field.key)")
                 }
             }
+            .labelStyle(.titleAndIcon)
             .accessibilityLabel("Show or hide table columns")
             .accessibilityIdentifier("browse.\(key.rawValue).columns")
         }
@@ -591,65 +593,101 @@ package struct EntityListView: View {
         }
     }
 
-    /// Declared sortable fields; choosing the active field again flips its direction.
     private func sortMenu(_ model: GenericEntityListModel) -> some View {
-        Menu("Sort", systemImage: CubbyIcon.sort.systemName) {
-            if model.sort != nil {
-                Button("Clear sort") { Task { await model.apply(sort: nil) } }
-            }
-            ForEach(descriptor.sortFields, id: \.self) { fieldKey in
-                let active = model.sort == fieldKey || model.sort == "-\(fieldKey)"
-                let descending = model.sort == "-\(fieldKey)"
-                let label = descriptor.field(fieldKey)?.label ?? fieldKey
-                Button {
-                    let next = model.sort == fieldKey ? "-\(fieldKey)" : fieldKey
-                    Task { await model.apply(sort: next) }
-                } label: {
-                    if active {
-                        Label(
-                            "\(label) · \(descending ? "Descending" : "Ascending")",
-                            icon: .check)
-                    } else {
-                        Text(label)
-                    }
+        let active = model.sort.map { $0.hasPrefix("-") ? String($0.dropFirst()) : $0 }
+        return Menu("Sort", systemImage: CubbyIcon.sort.systemName) {
+            Picker(
+                "Sort field",
+                selection: Binding(
+                    get: { active },
+                    set: { field in Task { await model.apply(sort: field) } })
+            ) {
+                Text("Default").tag(String?.none)
+                ForEach(descriptor.sortFields, id: \.self) { fieldKey in
+                    Label(descriptor.sortLabel(fieldKey), icon: descriptor.sortIcon(fieldKey))
+                        .tag(Optional(fieldKey))
+                        .accessibilityIdentifier("browse.\(key.rawValue).sort-menu.\(fieldKey)")
                 }
-                .accessibilityIdentifier("browse.\(key.rawValue).sort-menu.\(fieldKey)")
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+            if let active {
+                Section("Order") {
+                    Picker(
+                        "Order",
+                        selection: Binding(
+                            get: { model.sort == "-\(active)" },
+                            set: { descending in
+                                Task { await model.apply(sort: descending ? "-\(active)" : active) }
+                            })
+                    ) {
+                        Text("Ascending").tag(false)
+                        Text("Descending").tag(true)
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                }
             }
         }
+        .labelStyle(.titleAndIcon)
         .accessibilityIdentifier("browse.\(key.rawValue).sort-menu")
     }
 
-    /// Every declared Group by choice; one that cannot group stays listed, disabled, with its
-    /// reason as the subtitle. While the list cannot group (Timeline, search), every choice
-    /// shows that reason. A list whose choices can nest adds the hierarchy levels beside them,
-    /// disabled with the reason when the active choice has none.
     private func groupByMenu(_ model: GenericEntityListModel) -> some View {
         let unavailable = model.groupByUnavailableReason
+        let choices = descriptor.visibleGroupChoices(activeKeys: model.groupDimensions.map(\.key))
+        let active = model.groupBy.map(descriptor.groupMenuKey)
         return Menu("Group by", systemImage: CubbyIcon.cards.systemName) {
-            Button {
-                Task { await model.apply(groupBy: nil) }
-            } label: {
-                if model.groupChoice == nil && unavailable == nil {
-                    Label("None", icon: .check)
-                } else {
-                    Text("None")
-                }
-            }
-            .accessibilityIdentifier("browse.\(key.rawValue).group.none")
-            ForEach(descriptor.grouping) { choice in
-                let reason = unavailable ?? choice.reason
+            if unavailable != nil || choices.contains(where: { $0.reason != nil }) {
                 Button {
-                    Task { await model.apply(groupBy: choice.id) }
+                    Task { await model.apply(groupBy: nil) }
                 } label: {
-                    if model.groupChoice?.id == choice.id {
-                        Label(choice.label, icon: .check)
+                    if active == nil && unavailable == nil {
+                        Label("None", icon: .check)
                     } else {
-                        Text(choice.label)
+                        Text("None")
                     }
-                    if let reason { Text(reason) }
                 }
-                .disabled(reason != nil)
-                .accessibilityIdentifier("browse.\(key.rawValue).group.\(choice.id)")
+                .accessibilityIdentifier("browse.\(key.rawValue).group.none")
+                groupChoiceSections(choices) { choice in
+                    if let reason = unavailable ?? choice.reason {
+                        Button {
+                        } label: {
+                            Label(choice.label, icon: choice.icon)
+                            Text(reason)
+                        }
+                        .disabled(true)
+                        .accessibilityIdentifier("browse.\(key.rawValue).group.\(choice.id)")
+                    } else {
+                        Toggle(
+                            isOn: Binding(
+                                get: { active == choice.id },
+                                set: { selected in
+                                    Task { await model.apply(groupBy: selected ? choice.id : nil) }
+                                })
+                        ) {
+                            Label(choice.label, icon: choice.icon)
+                        }
+                        .accessibilityIdentifier("browse.\(key.rawValue).group.\(choice.id)")
+                    }
+                }
+            } else {
+                Picker(
+                    "Group by field",
+                    selection: Binding(
+                        get: { active },
+                        set: { field in Task { await model.apply(groupBy: field) } })
+                ) {
+                    Text("None").tag(String?.none)
+                        .accessibilityIdentifier("browse.\(key.rawValue).group.none")
+                    groupChoiceSections(choices) { choice in
+                        Label(choice.label, icon: choice.icon)
+                            .tag(Optional(choice.id))
+                            .accessibilityIdentifier("browse.\(key.rawValue).group.\(choice.id)")
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
             }
             if descriptor.grouping.contains(where: { $0.levels > 0 }) {
                 groupLevelSection(model)
@@ -658,7 +696,29 @@ package struct EntityListView: View {
                 groupStackSection(model)
             }
         }
+        .labelStyle(.titleAndIcon)
         .accessibilityIdentifier("browse.\(key.rawValue).group-by")
+    }
+
+    @ViewBuilder
+    private func groupChoiceSections<Content: View>(
+        _ choices: [GroupChoice], @ViewBuilder content: @escaping (GroupChoice) -> Content
+    ) -> some View {
+        if choices.count <= 6 {
+            ForEach(choices, content: content)
+        } else {
+            let sections: [(section: AttributeSection, title: String)] = [
+                (.core, "Core"), (.related, "Related records"), (.dates, "Dates"), (.quality, "Quality"),
+            ]
+            ForEach(sections, id: \.section) { section, title in
+                let entries = choices.filter { $0.section == section }
+                if !entries.isEmpty {
+                    Section(title) {
+                        ForEach(entries, content: content)
+                    }
+                }
+            }
+        }
     }
 
     /// The grouping as a stack, as web's Display → Group shows it: each dimension's own submenu
@@ -667,6 +727,7 @@ package struct EntityListView: View {
     @ViewBuilder
     private func groupStackSection(_ model: GenericEntityListModel) -> some View {
         let dimensions = model.groupDimensions
+        let active = Set(dimensions.map { descriptor.groupMenuKey($0.key) })
         Section("Grouping") {
             ForEach(Array(dimensions.enumerated()), id: \.element.key) { index, dimension in
                 if let choice = descriptor.groupChoice(dimension.key) {
@@ -677,15 +738,19 @@ package struct EntityListView: View {
                 Menu("Then by", systemImage: CubbyIcon.add.systemName) {
                     ForEach(
                         descriptor.grouping.filter { choice in
-                            choice.reason == nil && !dimensions.contains { $0.key == choice.id }
+                            choice.listed && choice.reason == nil
+                                && !active.contains(descriptor.groupMenuKey(choice.id))
                         }
                     ) { choice in
-                        Button(choice.label) {
+                        Button {
                             Task { await model.addGroupDimension(choice.id) }
+                        } label: {
+                            Label(choice.label, icon: choice.icon)
                         }
                         .accessibilityIdentifier("browse.\(key.rawValue).group-then.\(choice.id)")
                     }
                 }
+                .labelStyle(.titleAndIcon)
                 .accessibilityIdentifier("browse.\(key.rawValue).group-then")
             }
         }
@@ -699,7 +764,7 @@ package struct EntityListView: View {
         let detail =
             dimension.bucket.map { " / \($0)" }
             ?? dimension.level.map { $0 == 1 ? " / Top level" : " / Level \($0)" } ?? ""
-        return Menu("\(index + 1). \(choice.label)\(detail)") {
+        return Menu {
             if !choice.buckets.isEmpty {
                 Section("Bucket") {
                     ForEach(choice.buckets, id: \.self) { bucket in
@@ -751,7 +816,10 @@ package struct EntityListView: View {
                     Task { await model.removeGroupDimension(at: index) }
                 }
             }
+        } label: {
+            Label("\(index + 1). \(choice.label)\(detail)", icon: choice.icon)
         }
+        .labelStyle(.titleAndIcon)
         .accessibilityIdentifier("browse.\(key.rawValue).group-dimension.\(index)")
     }
 
@@ -1160,6 +1228,7 @@ package struct EntityListView: View {
                     section: appModel.navigator.section,
                     usesColumn: usesBrowseSelection,
                     sections: model.visibleSections,
+                    sectionIcon: { groupIcon(for: $0, model: model) },
                     sectionActions: sectionActions(model))
                 loadMore(model).padding(CubbyTokens.Space.md)
             }
@@ -1359,7 +1428,8 @@ package struct EntityListView: View {
     }
 
     private func sortHeading(
-        _ title: String, accessibleTitle: String? = nil, key: String?, model: GenericEntityListModel
+        _ title: String, accessibleTitle: String? = nil, icon: CubbyIcon?, key: String?,
+        model: GenericEntityListModel
     ) -> some View {
         Button {
             guard let key else { return }
@@ -1368,7 +1438,7 @@ package struct EntityListView: View {
             Task { await model.apply(sort: nextSort) }
         } label: {
             HStack(spacing: CubbyTokens.Space.xs) {
-                Text(title)
+                AttributeLabel(title, icon: icon)
                 if let key, model.sort == key || model.sort == "-\(key)" {
                     Image(model.sort == key ? .moveUp : .moveDown)
                         .font(.caption2)
@@ -1584,7 +1654,9 @@ package struct EntityListView: View {
                                 ) { TableRow($0) }
                             } header: {
                                 EntityListSectionHeader(
-                                    section: section, entity: key, actions: actions(section),
+                                    section: section, entity: key,
+                                    icon: groupIcon(for: section, model: model),
+                                    actions: actions(section),
                                     totals: EntityRowPresentation.railTotals(
                                         descriptor: descriptor, sums: section.sums))
                             }
@@ -1663,13 +1735,14 @@ package struct EntityListView: View {
                         HStack(spacing: 0) {
                             sortHeading(
                                 tableTitleLabel,
+                                icon: descriptor.field(descriptor.titleField)?.icon,
                                 key: descriptor.sortFields.contains(descriptor.titleField)
                                     ? descriptor.titleField : nil, model: model
                             )
                             .frame(width: regularColumnWidth(nil), alignment: .leading)
                             ForEach(fields, id: \.key) { field in
                                 sortHeading(
-                                    field.columnHeader, accessibleTitle: field.label,
+                                    field.columnHeader, accessibleTitle: field.label, icon: field.icon,
                                     key: sortKey(for: field), model: model
                                 )
                                 .frame(width: regularColumnWidth(field), alignment: .leading)
@@ -1688,7 +1761,9 @@ package struct EntityListView: View {
                                     }
                                 } header: {
                                     EntityListSectionHeader(
-                                        section: section, entity: key, actions: actions(section),
+                                        section: section, entity: key,
+                                        icon: groupIcon(for: section, model: model),
+                                        actions: actions(section),
                                         totals: EntityRowPresentation.railTotals(
                                             descriptor: descriptor, sums: section.sums))
                                 }
@@ -1995,7 +2070,8 @@ package struct EntityListView: View {
                     }
                 } header: {
                     EntityListSectionHeader(
-                        section: section, entity: key, actions: actions(section),
+                        section: section, entity: key, icon: groupIcon(for: section, model: model),
+                        actions: actions(section),
                         totals: EntityRowPresentation.railTotals(descriptor: descriptor, sums: section.sums)
                     )
                     .listRowInsets(EdgeInsets())
@@ -2005,6 +2081,12 @@ package struct EntityListView: View {
             sectionRows(model, roots: model.visibleRows, batches: model.rootBatches(in: nil))
         }
         loadMore(model)
+    }
+
+    private func groupIcon(for section: EntityListSection, model: GenericEntityListModel) -> CubbyIcon? {
+        let dimensions = model.groupDimensions
+        guard dimensions.indices.contains(section.depth) else { return nil }
+        return descriptor.groupChoice(dimensions[section.depth].key)?.icon
     }
 
     /// A section's rows: flat, or nested under their declared parent with batch rows.

@@ -57,7 +57,7 @@ struct EntityFilterStateTests {
     /// The presence, match and subtree parameters and the `@me` flag travel on each descriptor.
     @Test func filterDescriptorDecodesItsModeParameters() throws {
         let json = #"""
-            {"columnId": "assigneeId", "urlKey": "assignee", "kind": "idMulti", "placeholder": "",
+            {"columnId": "assigneeId", "urlKey": "assignee", "kind": "idMulti", "icon": "person", "placeholder": "",
              "presenceParam": "assigneePresenceFilter", "matchParam": "assigneeMatch",
              "subtreeParam": "includeSubParties", "currentMember": true,
              "wire": {"param": {"name": "assigneeId"}}, "targetEntity": "ledgerParty"}

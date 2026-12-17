@@ -19,10 +19,12 @@ package struct InspectorFact: Identifiable, Hashable {
     package var id: String { label }
     package let label: String
     package let value: String
+    package let icon: CubbyIcon?
 
-    package init(label: String, value: String) {
+    package init(label: String, value: String, icon: CubbyIcon? = nil) {
         self.label = label
         self.value = value
+        self.icon = icon
     }
 }
 
@@ -181,8 +183,10 @@ package struct DataQualityInspectorRail<Header: View>: View {
         TrayContainer("Provenance", symbol: .inherited) {
             WellInset {
                 ForEach(provenance) { fact in
-                    LabeledContent(fact.label) {
+                    LabeledContent {
                         Text(fact.value).monospacedDigit().foregroundStyle(CubbyTokens.foreground)
+                    } label: {
+                        AttributeLabel(fact.label, icon: fact.icon)
                     }
                     .font(.caption)
                 }

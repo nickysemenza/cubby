@@ -14,6 +14,7 @@ package struct ReceiptLine: Identifiable, Hashable {
 
     package let id: String
     package let label: String
+    package let icon: CubbyIcon?
     package var detail: String?
     package let amount: String
     package var kind: Kind
@@ -21,10 +22,11 @@ package struct ReceiptLine: Identifiable, Hashable {
 
     package init(
         id: String? = nil, label: String, detail: String? = nil, amount: String, kind: Kind = .item,
-        isFloor: Bool = false
+        isFloor: Bool = false, icon: CubbyIcon? = nil
     ) {
         self.id = id ?? "\(label)|\(amount)"
         self.label = label
+        self.icon = icon
         self.detail = detail
         self.amount = amount
         self.kind = kind
@@ -103,7 +105,7 @@ private struct ReceiptLineRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(line.label)
+                AttributeLabel(line.label, icon: line.icon)
                     .font(labelFont)
                     .foregroundStyle(
                         line.kind == .adjustment ? CubbyTokens.foregroundSecondary : CubbyTokens.foreground

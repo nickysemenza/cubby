@@ -30,7 +30,8 @@ struct RecordHeaderFacts: View {
                 LabeledContent {
                     lineValue(line.field, text: line.text)
                 } label: {
-                    Text(line.label).font(.cubbyLabel).foregroundStyle(.secondary)
+                    AttributeLabel(line.label, icon: line.field.icon)
+                        .font(.cubbyLabel).foregroundStyle(.secondary)
                 }
                 .labeledContentStyle(HeaderLineStyle())
             }
@@ -44,7 +45,7 @@ struct RecordHeaderFacts: View {
                 .accessibilityElement(children: .combine)
             }
             if let field = presentation.detailNeeds.flatMap(descriptor.field), !needs.isEmpty {
-                DetailDisplayRows(label: field.label, rows: needs)
+                DetailDisplayRows(field: field, rows: needs)
             }
             if let (option, explanation) = kindExplanation {
                 KindExplanation(option: option, explanation: explanation)

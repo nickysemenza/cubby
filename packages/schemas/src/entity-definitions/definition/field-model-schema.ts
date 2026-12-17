@@ -375,6 +375,11 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
       optionColor: orNull(colorTokenSchema),
       optionGlyph: orNull(enumIconSchema),
       /**
+       * Optional explicit attribute icon (from `packages/schemas/src/values/icons.ts`)
+       * overriding target-entity, kernel, and value-type resolution.
+       */
+      icon: orNull(enumIconSchema),
+      /**
        * A fact on the entity's hover preview card. An entity that declares
        * any shows exactly those, in model order; one that declares none falls
        * back to its hero stats and first detail section.
@@ -919,6 +924,7 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
   const entityDerivedFieldMetadataSchema = z.union([
     z.strictObject({
       via: nonEmptyString(),
+      icon: enumIconSchema.optional(),
       /** An unmatched row set is unresolved until this result is available. */
       requiresResult: derivedKey.optional(),
     }),
@@ -939,6 +945,7 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
         z.literal("max"),
       ]),
       via: nonEmptyString(),
+      icon: enumIconSchema.optional(),
       absent: z.array(nonEmptyString()).min(1).optional(),
       stored: derivedStoreSchema.optional(),
     }),
@@ -951,6 +958,7 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
         "boolean",
         "enum",
       ]),
+      icon: enumIconSchema.optional(),
       options: z.array(nonEmptyString()).min(1).optional(),
       stored: derivedStoreSchema.optional(),
       /** A scalar projection of one atomically published typed result. */
@@ -974,6 +982,7 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
         "presence",
         "range",
       ]),
+      icon: enumIconSchema.optional(),
       options: z.array(nonEmptyString()).min(1).optional(),
       reason: nonEmptyString(),
       /** The predicate returns SQL NULL while its required result is unavailable. */

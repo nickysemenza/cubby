@@ -31,6 +31,7 @@ package struct EntityListSectionHeader: View {
 
     package let section: EntityListSection
     package let entity: EntityKey
+    package var icon: CubbyIcon? = nil
     package var actions = Actions()
     /// One cell per rail column; a column without a server total keeps its width blank.
     package var totals: [RecordRailCell] = []
@@ -94,7 +95,7 @@ package struct EntityListSectionHeader: View {
                     .frame(width: chevronWidth)
                     .accessibilityHidden(true)
             }
-            Text(section.label)
+            AttributeLabel(section.label, icon: icon)
                 .font(
                     section.isParentGroup
                         ? .subheadline.weight(.bold)

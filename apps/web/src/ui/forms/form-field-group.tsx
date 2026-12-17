@@ -1,4 +1,4 @@
-import { type ReactNode, useId } from "react";
+import { createContext, type ReactNode, useContext, useId } from "react";
 import type { FieldError as RHFFieldError } from "react-hook-form";
 
 import { Field, FieldError, FieldLabel } from "~/ui/primitives/field";
@@ -13,6 +13,13 @@ export type FormFieldIds = {
   describedBy: string | undefined;
   invalid: boolean;
 };
+
+/**
+ * A muted, decorative glyph the next `FormFieldGroup` label leads with (an
+ * entity field's attribute icon). Only the nearest group draws it; nested
+ * groups inside its control do not inherit it.
+ */
+export const FormFieldLabelIcon = createContext<ReactNode>(null);
 
 /**
  * Standardized labeled-field block: `<Field>` wrapper + optional `<FieldLabel>`,
@@ -58,6 +65,7 @@ export function FormFieldGroup({
   errorId?: string;
   children: ReactNode | ((ids: FormFieldIds) => ReactNode);
 }) {
+  const labelIcon = useContext(FormFieldLabelIcon);
   const autoId = useId();
   const controlId = htmlFor ?? `${autoId}-control`;
   const descriptionId = descriptionIdProp ?? `${autoId}-description`;
@@ -81,6 +89,15 @@ export function FormFieldGroup({
           htmlFor={typeof children === "function" ? controlId : htmlFor}
           className={hideLabel ? "sr-only" : undefined}
         >
+          {labelIcon ? (
+            <span
+              aria-hidden="true"
+              data-slot="field-label-icon"
+              className="-me-0.5 inline-flex items-center text-muted-foreground"
+            >
+              {labelIcon}
+            </span>
+          ) : null}
           {label}
           {required ? (
             <>
@@ -92,7 +109,9 @@ export function FormFieldGroup({
           ) : null}
         </FieldLabel>
       )}
-      {typeof children === "function" ? children(ids) : children}
+      <FormFieldLabelIcon value={null}>
+        {typeof children === "function" ? children(ids) : children}
+      </FormFieldLabelIcon>
       {description && (
         <p id={descriptionId} className="text-xs text-muted-foreground">
           {description}

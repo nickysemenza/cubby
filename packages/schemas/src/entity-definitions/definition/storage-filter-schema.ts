@@ -52,6 +52,8 @@ export const buildStorageFilterSchemas = (p: SchemaPrimitives) => {
       })
       .optional(),
     label: optText(),
+    /** Optional explicit attribute icon for non-field or specialized filters. */
+    icon: enumIconSchema.optional(),
     schemaDescription: optText(),
     deriveSchema: bool().optional(),
     schemaFromRead: bool().optional(),

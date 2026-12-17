@@ -22,8 +22,8 @@ import {
   useColumnLayoutDndProps,
 } from "~/ui/data-ink/table/column-layout";
 import {
-  ColumnEntityMark,
   columnEntityTarget,
+  FieldPresentationMark,
 } from "~/ui/data-ink/table/column-presentation";
 import { ColumnResizeHandle } from "~/ui/data-ink/table/column-resize-handle";
 import type {
@@ -123,8 +123,8 @@ function paintedShort<TData extends RowData>(
 /**
  * What a header paints for its label: the counted entity's icon and "#"
  * when it is the only visible count column (two would read "# #"), else its
- * short label, led by the linked entity's icon when every cell links to one
- * entity. A short label another visible column also paints ("Products" for
+ * short label, led by the field's muted attribute icon (the linked entity's
+ * when every cell links to one entity). A short label another visible column also paints ("Products" for
  * both a count and a relation) falls back to the full label.
  */
 function headerContent<TData extends RowData>(
@@ -155,11 +155,16 @@ function headerContent<TData extends RowData>(
     short !== undefined && !clashes
       ? short
       : flexRender(header.column.columnDef.header, header.getContext());
-  if (!columnEntityTarget(meta)) return label;
+  const entityTarget = columnEntityTarget(meta);
+  if (!entityTarget && !meta?.presentation?.icon) return label;
   return (
     <>
-      <span data-header-entity="" className="mr-1 inline-flex align-[-2px]">
-        <ColumnEntityMark meta={meta} />
+      <span
+        data-header-icon=""
+        data-header-entity={entityTarget ? "" : undefined}
+        className="mr-1 inline-flex align-[-2px] text-muted-foreground"
+      >
+        <FieldPresentationMark meta={meta} />
       </span>
       {label}
     </>
