@@ -79,11 +79,7 @@ import {
   emptySpendingCategorySummary,
   loadPurchaseSpendingCategorySummaries,
 } from "~/domains/expense/server/repo/expense-category-summary";
-import {
-  effectiveExpenseProjectSql,
-  effectiveExpenseTradeSql,
-  validateExpenseInheritance,
-} from "~/domains/expense/server/repo/expense-inheritance";
+import { validateExpenseInheritance } from "~/domains/expense/server/repo/expense-inheritance";
 import { assertQuantitySignMatchesCost } from "~/domains/expense/server/repo/helpers";
 import {
   validateProductPolicy,
@@ -117,7 +113,6 @@ import {
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import {
   rejectPurchaseEventWhere,
-  updatePurchaseEventRecords,
   updatePurchaseEventWhere,
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
@@ -144,12 +139,9 @@ import {
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import {
   assertBookingFolds,
-  fxFoldSettledSide,
   planBookingFolds,
   readPurchaseBookings,
-  type BookingFoldCarriedDefaults,
 } from "~/domains/purchase/server/repo/booking-fold";
-import type { BookingLineCarry } from "~/domains/purchase/server/repo/booking-fold-lines";
 import {
   purchaseCoverageSql,
   purchaseEvidenceFieldResolutionsSql,
@@ -158,6 +150,7 @@ import {
   emptyPurchaseFinancialAggregate,
   loadPurchaseFinancialAggregates,
 } from "~/domains/purchase/server/repo/purchase-financial-aggregates";
+import { foldChargeInto } from "~/domains/purchase/server/repo/purchase-fold";
 import {
   loadProductsByPurchaseIds,
   loadShipmentsByPurchaseIds,
@@ -202,9 +195,7 @@ import { lockAndValidateForDelete } from "~/server/db/helpers/query";
 import { outer, related } from "~/server/db/helpers/related";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { acquireMoneyLock, acquireMoneyScope } from "~/server/db/money-lock";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
-  emailPurchaseLink,
   entityAttachment,
   expense,
   expenseAttribution,
@@ -220,7 +211,6 @@ import {
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
-import { decision } from "~/server/db/tables/field-provenance";
 import {
   readMutationById,
   type MutationReceipt,
@@ -228,10 +218,7 @@ import {
   defineMutationWriter,
 } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
-import {
-  DECLARED_EDGE_MERGE_HOOKS,
-  DECLARED_EDGE_DELETE_HOOKS,
-} from "~/server/generated/declared-edges.gen";
+import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import {
   type AuditEntryInput,
   computeChanges,
@@ -250,23 +237,18 @@ import {
   settlementLabel,
 } from "~/server/generic/list/repo/list-display-labels";
 import {
-  finalizeMerge,
   mergeNotes,
   repointEdge,
   resolveMergeTargets,
 } from "~/server/generic/merge/repo/core";
 import { cascadeRemoval } from "~/server/generic/removal/repo/core";
 /** Purchase repository: one vendor event per row; Expense is the authoritative spend ledger. */
-import {
-  applyMergePolicy,
-  deleteByPolicy,
-} from "~/server/generic/removal/repo/dispositions";
+import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
 import {
   resolveAllOrThrow,
   resolveOrThrow,
   resolveShortcodes,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { sha256CanonicalJson } from "~/server/lib/canonical-json";
 
 import { pendingShipmentEvidence } from "./pending-shipment";
 
@@ -2053,301 +2035,6 @@ const validatePurchaseItemInheritance = async (
   for (const row of rows) await validateExpenseInheritance(tx, row);
 };
 
-/** Moving a purchase source must not silently reattribute principal items. */
-const preservePurchaseItemAttribution = async (
-  tx: DrizzleTransaction,
-  from: PurchaseId[],
-  to: PurchaseId,
-) => {
-  const rows = await tx
-    .select({
-      id: expense.id,
-      shortcode: expense.shortcode,
-      lineKind: expense.lineKind,
-      productId: expense.productId,
-      projectId: expense.projectId,
-      trade: expense.trade,
-      effectiveProjectId: effectiveExpenseProjectSql(),
-      effectiveTrade: effectiveExpenseTradeSql(),
-    })
-    .from(expense)
-    .where(and(inArray(expense.purchaseId, from), notDeleted(expense)));
-  for (const row of rows) {
-    if (row.lineKind === "unclassified") {
-      await validateExpenseInheritance(tx, { ...row, purchaseId: to });
-      continue;
-    }
-    if (row.lineKind !== "principal") {
-      await validateExpenseInheritance(tx, { ...row, purchaseId: to });
-      continue;
-    }
-
-    // A legacy principal recorded before trades were required has no trade
-    // to preserve: it takes the destination's, and validation still refuses
-    // a destination that supplies none. Its project is preserved as usual.
-    const untraded = row.effectiveTrade === null;
-    const projectProbe = await validateExpenseInheritance(tx, {
-      ...row,
-      purchaseId: to,
-      trade: row.effectiveTrade ?? row.trade,
-    });
-    let projectId = row.projectId;
-    if (projectProbe.effectiveProjectId !== row.effectiveProjectId) {
-      if (row.effectiveProjectId === null) {
-        throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          `Cannot preserve the unassigned project of ${row.shortcode} under the destination purchase default.`,
-        );
-      }
-      projectId = row.effectiveProjectId;
-    }
-
-    let trade = row.trade;
-    if (!untraded)
-      try {
-        const tradeProbe = await validateExpenseInheritance(tx, {
-          ...row,
-          projectId,
-          purchaseId: to,
-        });
-        if (tradeProbe.effectiveTrade !== row.effectiveTrade) {
-          trade = row.effectiveTrade;
-        }
-      } catch {
-        // SILENT: this probe is exploratory — it only decides whether to pin
-        // `trade` explicit. The authoritative check runs right below on
-        // whatever `trade` ends up being and throws CONSTRAINT_VIOLATION if
-        // the final effective values still don't match the original, so a
-        // probe failure can't let a real mismatch through silently.
-        trade = row.effectiveTrade;
-      }
-
-    const next = await validateExpenseInheritance(tx, {
-      ...row,
-      projectId,
-      purchaseId: to,
-      trade,
-    });
-    if (next.effectiveProjectId !== row.effectiveProjectId) {
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        `Cannot preserve the unassigned project of ${row.shortcode} under the destination purchase default.`,
-      );
-    }
-    if (!untraded && next.effectiveTrade !== row.effectiveTrade) {
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        `Cannot preserve the effective trade of ${row.shortcode} under the destination purchase defaults.`,
-      );
-    }
-    if (projectId !== row.projectId || trade !== row.trade) {
-      await updatePurchaseEventWhere(
-        tx,
-        "expense",
-        { projectId, trade },
-        eq(expense.id, row.id),
-      );
-    }
-  }
-};
-
-const carryMissing = <T>(
-  current: T | null | undefined,
-  incoming: T | null | undefined,
-) => (current == null && incoming != null ? incoming : undefined);
-
-const discardedStatedTotalOf = (
-  survivor: number | null | undefined,
-  dead: number | null | undefined,
-) => (survivor != null && dead != null && survivor !== dead ? dead : undefined);
-
-type SourceCurrencyGroup = {
-  sourceCurrency: string | null;
-  sourceStatedTotalMinor: number | null;
-  fxStatus: "estimated" | "settled" | "manual" | null;
-  fxRate: number | null;
-  fxRateDate: string | null;
-};
-
-/**
- * The foreign-currency fields move as one group so every Purchase CHECK that
- * ties them to `sourceCurrency` holds: a USD survivor takes the whole group
- * from a foreign loser; a survivor in the same currency fills only its gaps.
- */
-const carrySourceCurrency = (
-  survivor: SourceCurrencyGroup,
-  dead: SourceCurrencyGroup,
-): Partial<SourceCurrencyGroup> => {
-  if (dead.sourceCurrency == null) return {};
-  if (survivor.sourceCurrency == null)
-    return {
-      sourceCurrency: dead.sourceCurrency,
-      sourceStatedTotalMinor: dead.sourceStatedTotalMinor ?? undefined,
-      fxStatus: dead.fxStatus ?? undefined,
-      fxRate: dead.fxRate ?? undefined,
-      fxRateDate: dead.fxRateDate ?? undefined,
-    };
-  return {
-    sourceStatedTotalMinor: carryMissing(
-      survivor.sourceStatedTotalMinor,
-      dead.sourceStatedTotalMinor,
-    ),
-    fxStatus: carryMissing(survivor.fxStatus, dead.fxStatus),
-    fxRate: carryMissing(survivor.fxRate, dead.fxRate),
-    fxRateDate: carryMissing(survivor.fxRateDate, dead.fxRateDate),
-  };
-};
-
-const carryChargeMetadata = async (
-  tx: DrizzleTransaction,
-  deadId: PurchaseId,
-  survivorId: PurchaseId,
-  options: {
-    notes?: string | null;
-    carriedDefaults?: BookingFoldCarriedDefaults;
-  },
-) => {
-  const selection = {
-    purchaserOverrideId: purchase.purchaserOverrideId,
-    defaultProjectId: purchase.defaultProjectId,
-    defaultTrade: purchase.defaultTrade,
-    spendingCategoryId: purchase.spendingCategoryId,
-    spendingCategoryOrigin: purchase.spendingCategoryOrigin,
-    itemizationExpectation: purchase.itemizationExpectation,
-    shortcode: purchase.shortcode,
-    statedTotal: sql<
-      number | null
-    >`${minorToDollarsSql(purchase.statedTotal, "numeric")}`.mapWith(Number),
-    displayLabel: purchase.displayLabel,
-    notes: purchase.notes,
-    date: purchase.date,
-    sourceCurrency: purchase.sourceCurrency,
-    sourceStatedTotalMinor: purchase.sourceStatedTotalMinor,
-    fxStatus: purchase.fxStatus,
-    fxRate: purchase.fxRate,
-    fxRateDate: purchase.fxRateDate,
-  };
-  const [dead] = await tx
-    .select(selection)
-    .from(purchase)
-    .where(eq(purchase.id, deadId))
-    .limit(1);
-  const [survivor] = await tx
-    .select(selection)
-    .from(purchase)
-    .where(eq(purchase.id, survivorId))
-    .limit(1);
-  if (!dead || !survivor)
-    throw new Error("Both Purchases must exist before merging their metadata.");
-  if (
-    survivor.itemizationExpectation != null &&
-    dead.itemizationExpectation != null &&
-    survivor.itemizationExpectation !== dead.itemizationExpectation
-  )
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "These Purchases have conflicting itemization expectations. Review their expectations before merging.",
-    );
-  if (
-    survivor.spendingCategoryId != null &&
-    dead.spendingCategoryId != null &&
-    survivor.spendingCategoryId !== dead.spendingCategoryId
-  )
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "These Purchases have conflicting spending categories. Preserve item overrides and review their defaults before merging.",
-    );
-  if (
-    survivor.purchaserOverrideId !== null &&
-    dead.purchaserOverrideId !== null &&
-    survivor.purchaserOverrideId !== dead.purchaserOverrideId
-  )
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "These Purchases have conflicting purchaser overrides. Reconcile them before merging.",
-    );
-  if (
-    survivor.sourceCurrency != null &&
-    dead.sourceCurrency != null &&
-    survivor.sourceCurrency !== dead.sourceCurrency
-  )
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      `These Purchases were stated in different currencies (${survivor.sourceCurrency} and ${dead.sourceCurrency}). Reconcile them before merging.`,
-    );
-  const notes =
-    options.notes === undefined
-      ? mergeNotes(survivor.notes, dead.notes)
-      : options.notes;
-  // An FX fold keeps the settled charge's USD total over a foreign estimate.
-  const fxHeader = (row: typeof survivor) => ({
-    ...row,
-    statedTotal: row.statedTotal == null ? null : moneyToMinor(row.statedTotal),
-  });
-  const settledFromDead =
-    fxFoldSettledSide(fxHeader(survivor), fxHeader(dead))?.shortcode ===
-      dead.shortcode &&
-    dead.statedTotal != null &&
-    dead.statedTotal !== survivor.statedTotal;
-  const carried = buildPartialUpdateValues({
-    ...carrySourceCurrency(survivor, dead),
-    purchaserOverrideId: carryMissing(
-      survivor.purchaserOverrideId,
-      dead.purchaserOverrideId,
-    ),
-    defaultProjectId: carryMissing(
-      survivor.defaultProjectId,
-      options.carriedDefaults?.defaultProjectId ?? null,
-    ),
-    defaultTrade: carryMissing(
-      survivor.defaultTrade,
-      options.carriedDefaults?.defaultTrade ?? null,
-    ),
-    spendingCategoryId: carryMissing(
-      survivor.spendingCategoryId,
-      dead.spendingCategoryId,
-    ),
-    spendingCategoryOrigin:
-      survivor.spendingCategoryId == null && dead.spendingCategoryId != null
-        ? dead.spendingCategoryOrigin
-        : undefined,
-    itemizationExpectation: carryMissing(
-      survivor.itemizationExpectation,
-      dead.itemizationExpectation,
-    ),
-
-    statedTotal: settledFromDead
-      ? dead.statedTotal
-      : carryMissing(survivor.statedTotal, dead.statedTotal),
-    displayLabel: carryMissing(survivor.displayLabel, dead.displayLabel),
-    notes: notes !== survivor.notes ? notes : undefined,
-    date: carryMissing(survivor.date, dead.date),
-  });
-  if (Object.keys(carried).length > 0) {
-    await updatePurchaseEventWhere(
-      tx,
-      "purchase",
-      {
-        ...carried,
-        statedTotal:
-          carried.statedTotal == null
-            ? carried.statedTotal
-            : moneyToMinor(carried.statedTotal),
-      },
-      eq(purchase.id, survivorId),
-    );
-  }
-  return {
-    carried,
-    discardedStatedTotal: settledFromDead
-      ? discardedStatedTotalOf(dead.statedTotal, survivor.statedTotal)
-      : discardedStatedTotalOf(survivor.statedTotal, dead.statedTotal),
-    survivorStatedTotal: settledFromDead
-      ? dead.statedTotal
-      : survivor.statedTotal,
-  };
-};
-
 const moveChargeAllocations = async (
   tx: DrizzleTransaction,
   deadId: PurchaseId,
@@ -2464,207 +2151,6 @@ const moveChargeImages = async (
     .where(
       and(eq(entityAttachment.entityId, deadId), notDeleted(entityAttachment)),
     );
-};
-
-type PurchaseFoldOptions = {
-  notes?: string | null;
-  lineCarries?: BookingLineCarry[];
-  carriedDefaults?: BookingFoldCarriedDefaults;
-};
-
-/**
- * Fold charge contents with audited expense re-pointing; callers own index
- * ordering and validate the Product policy once the whole write lands (a
- * Vendor merge folds before repointing to the keeper, whose context decides).
- */
-export const foldChargeInto = async (
-  tx: DrizzleTransaction,
-  deadId: PurchaseId,
-  survivorId: PurchaseId,
-  actor: ActorContext,
-  options: PurchaseFoldOptions = {},
-): Promise<void> => {
-  const live = await tx
-    .select({ id: purchase.id })
-    .from(purchase)
-    .where(
-      and(inArray(purchase.id, [deadId, survivorId]), notDeleted(purchase)),
-    );
-  if (live.length !== 2)
-    throw new Error("Purchase fold requires two live records");
-  await foldChargeContents(tx, deadId, survivorId, actor, options);
-};
-
-const foldChargeContents = async (
-  tx: DrizzleTransaction,
-  deadId: PurchaseId,
-  survivorId: PurchaseId,
-  actor: ActorContext,
-  options: PurchaseFoldOptions = {},
-): Promise<void> => {
-  await acquireMoneyLock(tx);
-  // Implicit folds from Expense corrections must read notes after concurrent edits commit.
-  await lockAndValidateForDelete(
-    tx,
-    purchase,
-    [deadId, survivorId],
-    "Purchase",
-  );
-  // Purchase-level vendor truth has to come along, not just the lines and documents.
-  // `statedTotal` especially: it is the reconciliation cue the whole `Purchase`
-  // table exists to hold, and dropping it here meant a vendor typo-fix on a
-  // single-line charge silently destroyed it (the fold is reached from
-  // `resolveCharge`, not only from an explicit merge).
-  //
-  // Notes preserve both original texts; other metadata fills gaps. When both
-  // carry a `statedTotal` and they disagree, the survivor's stands and the
-  // discarded one is named in the audit row rather than vanishing: two different
-  // stated totals is a real conflict and picking silently would be the worse
-  // failure.
-  if (options.lineCarries?.length) {
-    const database = databaseForTransaction(tx);
-    await updatePurchaseEventRecords(
-      database,
-      "expense",
-      options.lineCarries
-        .filter(({ values }) => Object.keys(values).length > 0)
-        .map(({ to, values }) => ({ id: to.id, values })),
-      actor,
-    );
-    const vetoRows = await Promise.all(
-      options.lineCarries.flatMap(({ to, vetoes }) =>
-        vetoes.map(async ({ field, value }) => ({
-          channel: "veto" as const,
-          kind: "veto" as const,
-          subject: `expense:${to.id}`,
-          slot: `${field}\u001f${await sha256CanonicalJson(value ?? null)}`,
-          field,
-          value: value ?? null,
-          other: null,
-          actorKind:
-            actor.channel === "system"
-              ? ("system" as const)
-              : actor.agentId
-                ? ("agent" as const)
-                : ("member" as const),
-          actorId: actor.agentId ?? actor.userId,
-        })),
-      ),
-    );
-    if (vetoRows.length) {
-      await repositoryQueries(database).insert(decision).values(vetoRows);
-    }
-    await createPurchaseEventRecords(
-      tx,
-      "ExpenseAttribution",
-      options.lineCarries.flatMap(({ to, shares }) =>
-        shares.map((share) => ({ ...share, expenseId: to.id })),
-      ),
-      actor,
-    );
-    await rejectPurchaseEventWhere(
-      tx,
-      "expense",
-      inArray(expense.id, uniq(options.lineCarries.map(({ from }) => from.id))),
-      actor,
-    );
-  }
-  const { carried, discardedStatedTotal, survivorStatedTotal } =
-    await carryChargeMetadata(tx, deadId, survivorId, options);
-
-  await preservePurchaseItemAttribution(tx, [deadId], survivorId);
-
-  // Settlement allocations move onto the survivor, and where BOTH purchases held
-  // a slice of the SAME transaction the two slices are SUMMED into one row.
-  //
-  // ⚠️ `onConflictDoNothing` — what the images below correctly use — is exactly
-  // wrong for allocations and must never be copied onto that edge. An
-  // allocation carries an amount, so skipping the duplicate would destroy that
-  // money-shaped evidence and leave the transaction's allocations no longer
-  // summing to its amount. The mirror column is re-derived from the surviving
-  // allocations rather than repointed: a transaction holding a slice of both
-  // purchases collapses to a single slice and becomes singly linked again.
-  //
-  // Everything else follows the declared `DECLARED_EDGE_MERGE_POLICIES.purchase`; these
-  // overrides are the edges whose move is not a plain column write.
-  let moved: string[] = [];
-  await applyMergePolicy(tx, {
-    entity: "purchase",
-    keepId: survivorId,
-    loserIds: [deadId],
-    liveOnly: true,
-    overrides: (
-      await DECLARED_EDGE_MERGE_HOOKS.purchase({
-        tx,
-        deadId,
-        survivorId,
-        actor,
-        onMoved: (values) => {
-          moved = values;
-        },
-      })
-    ).overrides,
-  });
-
-  // Moved Expenses and documents change current quality inputs. The source
-  // registration below enrolls the broad family; retained waivers stay durable.
-  // Touch affected records for cache freshness, not quality invalidation.
-  const movedExpenseProducts =
-    moved.length > 0
-      ? await tx
-          .select({ productId: expense.productId })
-          .from(expense)
-          .where(
-            inArray(
-              expense.id,
-              moved.map((id) => parseEntityId("expense", id)),
-            ),
-          )
-      : [];
-  await touchUpdatedAt(tx, purchase, [survivorId]);
-  await touchUpdatedAt(
-    tx,
-    product,
-    movedExpenseProducts.flatMap((row) =>
-      row.productId ? [row.productId] : [],
-    ),
-  );
-
-  type PurchaseMergeSurvivorChanges = {
-    foldedIn: { from: null; to: PurchaseId };
-    carriedOver?: { from: null; to: typeof carried };
-    discardedStatedTotal?: {
-      from: number;
-      to: number | null;
-    };
-  };
-  const survivorChanges: PurchaseMergeSurvivorChanges = {
-    foldedIn: { from: null, to: deadId },
-  };
-  if (Object.keys(carried).length > 0) {
-    survivorChanges.carriedOver = { from: null, to: carried };
-  }
-  if (discardedStatedTotal !== undefined) {
-    survivorChanges.discardedStatedTotal = {
-      from: discardedStatedTotal,
-      to: survivorStatedTotal ?? null,
-    };
-  }
-
-  await tx
-    .update(emailPurchaseLink)
-    .set({ purchaseId: survivorId, updatedAt: new Date() })
-    .where(eq(emailPurchaseLink.purchaseId, deadId));
-
-  await finalizeMerge(tx, {
-    entity: "purchase",
-    table: purchase,
-    keepId: survivorId,
-    loserIds: [deadId],
-    removal: "soft",
-    actor,
-    survivorChanges,
-  });
 };
 
 /**

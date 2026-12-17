@@ -70,12 +70,12 @@ import {
   type BookingFold,
 } from "~/domains/purchase/server/repo/booking-fold";
 import { receiptLineBlocker } from "~/domains/purchase/server/repo/booking-fold-lines";
-import { foldChargeInto } from "~/domains/purchase/server/repo/purchase";
 import {
   purchaseMissingItemizationSql,
   purchaseHasPrimaryDocumentSql,
 } from "~/domains/purchase/server/repo/purchase-evidence-policy";
 import { vendorEvidenceFieldResolutionsSql } from "~/domains/purchase/server/repo/purchase-evidence-policy";
+import { foldChargeInto } from "~/domains/purchase/server/repo/purchase-fold";
 import type { DuplicateSourceOrderPlan } from "~/domains/purchase/server/repo/source-order-fold";
 import {
   planDuplicateSourceOrder,

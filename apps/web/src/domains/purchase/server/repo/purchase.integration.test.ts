@@ -22,6 +22,7 @@ import {
   linkExpensesToPurchaseWorkflow,
   splitExpenseWorkflow,
 } from "~/domains/purchase/server/operations/purchase.server";
+import { foldChargeInto } from "~/domains/purchase/server/repo/purchase-fold";
 import {
   findOrCreateVendor,
   readVendorById,
@@ -52,7 +53,6 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 
 import {
   deletePurchases,
-  foldChargeInto,
   readPurchaseById,
   readPurchase,
   getPurchaseExpenses,
