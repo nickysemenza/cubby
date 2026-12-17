@@ -87,6 +87,11 @@ test("popup uses the local index, offers a useful action, and lets Pi start with
     ).toBe(true);
     await expect(ask.getByRole("button")).toBeInViewport({ ratio: 1 });
     await expect(attachment).not.toBeChecked();
+    // The order visit also records a passive clip. Let it reach the popup
+    // before asserting that the subsequent Pi request is the newest event.
+    await expect(popup.locator("#latest-activity")).toContainText(
+      await order.title(),
+    );
     await order.bringToFront();
     await ask.getByRole("button", { name: "Repair with Pi" }).click();
     await expect.poll(() => harness.mock.investigations.length).toBe(1);
