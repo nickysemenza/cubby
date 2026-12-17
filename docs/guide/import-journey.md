@@ -11,6 +11,67 @@ purchase, payment, transfer or exact Product, however the evidence arrives.
 Useful work happens automatically; unresolved facts remain visible through
 the [shared work model](work-queue.md).
 
+## Follow one order
+
+Start with what the household still needs to know. Several Emails can describe
+one Purchase. One Purchase can have a complete receipt, an unidentified Product
+and a payment that has yet to post.
+
+```mermaid
+flowchart TD
+  Mail["Confirmation email"] -->|Order number| Match{"Same seller<br/>and order?"}
+  Page["Signed-in receipt"] -->|Account and order| Match
+  Match -->|Conflict| Ask["One question in Work"]
+  Match -->|Verified| Order["One Purchase<br/>Buyer from account"]
+  Notice["Shipping notice"] -->|Same verified order| Order
+  Order --> Lines["Receipt complete<br/>18 + 12 + 3 tax"]
+  Order --> Product["One variant missing"]
+  Order --> Parcel["Delivery unknown"]
+  Lines --> Spend["33 spent once"]
+  Product -->|Exact size and model| Linked["Both products linked"]
+  Parcel -->|Matching parcel scan| Delivered["Delivery verified"]
+  Spend -->|Proven split| Balance["18 posted · 15 left"]
+  Balance -->|Final 15 posts| Paid["Settled · 0 left"]
+
+  classDef complete fill:#edf8ef,stroke:#47865b,color:darkgreen
+  classDef pending fill:#fff6e7,stroke:#b87326,color:maroon
+  class Lines,Spend,Linked,Delivered,Paid complete
+  class Ask,Product,Parcel,Balance pending
+```
+
+In this example the receipt proves $33 of spending. An $18 debit settles part
+of it only if the evidence identifies a unique split. A later $15 debit closes
+the balance. Neither debit adds to spending. If two packages could explain the
+same debit, leave the allocation open.
+
+### What should change when evidence arrives?
+
+| New evidence                                      | Use it for                                                                             | Leave alone                                                         |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| A card charge arrives first                       | Prioritize a receipt search in the permitted mailbox                                   | The order number and parcel identity remain unknown                 |
+| A confirmation matches the seller and exact order | Link the original to the Purchase. Derive the buyer from the verified retailer account | Keep any explicit purchaser decision                                |
+| A shipping notice repeats that order              | Link the notice. Update a parcel only when the evidence identifies it                  | A repeated order number alone cannot identify one box among several |
+| A product page proves the variant                 | Fill the missing [Product identity](product-identity-journey.md)                       | The receipt total and delivery state stay the same                  |
+| A carrier check finds a milestone                 | Keep the verified result on the Run for the matching parcel                            | A browser observation alone does not edit the Shipment              |
+| An original arrives again                         | Reuse its result. Revisit a decision only when the evidence changes the answer         | Preserve later edits and avoid duplicate expenses                   |
+
+### Where the time goes
+
+Today separate mail Runs can each load the same order, discover available
+tools and try a parcel update before linking a notice. The target is to share
+the order context across those Runs. Keep each original and its outcome so
+one failed lookup can resume without replaying a completed import.
+
+For example, if a notice has no tracking number and no supported parcel match,
+Pi should link the proven order directly and skip the parcel write. If a
+later scan identifies the parcel, resume there. Show a single question in
+[Work](work-queue.md) if a member must resolve conflicting evidence.
+
+Measure elapsed time from the first usable evidence to each verified outcome.
+Track waiting for a bank posting separately. Compare the same orders before
+and after a change, including unresolved cases, member interventions, retries,
+duplicate records and provider cost. A completed Run alone proves none of these.
+
 ## Discover from financial history
 
 Cubby resolves financial merchant descriptions to Vendors before creating
@@ -133,26 +194,40 @@ sequenceDiagram
   participant API as Cubby Worker
   participant Pi as Hosted Pi
 
-  Note over Store,Pi: Save a receipt
+  Note over Store,Pi: Save a receipt directly
   Ext->>Store: Read order details
   Store-->>Ext: Items, totals and photos
   Ext->>API: Send clip and staged photo keys
-  API->>API: Match order to Purchase
+  API->>API: Match seller and order, reuse prior evidence
   API-->>Ext: Return status and record link
 
-  Note over Store,Pi: Investigate an existing Purchase
-  API->>Pi: Start Run with purchase context
-  loop Each page Pi needs
+  Note over Store,Pi: Investigate a missing product photo
+  API->>Pi: Start Run with existing evidence
+  opt A page read can fill the gap
     Pi->>API: Queue a browser read
     Ext->>API: Poll for work
     API-->>Ext: Return an eligible command
     Ext->>Store: Read approved page
-    Store-->>Ext: Page contents
-    Ext->>API: Post sanitized observation
-    API-->>Pi: Resume Run with result
+    alt Store requires sign-in
+      Store-->>Ext: Verification prompt
+      Ext->>API: Report the interruption
+      Note over Store,Ext: Member signs in before retry
+    else Evidence available
+      Store-->>Ext: Product details and photo
+      Ext->>API: Post sanitized observation
+      API-->>Pi: Resume Run with result
+    end
   end
-  Pi->>API: Cite evidence and propose changes
-  API->>API: Check Run mode and each action
+  opt Pi has evidence to cite
+    Pi->>API: Cite the source and propose a photo
+    alt Investigate
+      API->>API: Keep findings on the Run
+    else Repair allowed and exact product verified
+      API->>API: Fill missing cover with Undo
+    else Conflicting evidence
+      API->>API: Keep existing photo for review
+    end
+  end
 ```
 
 **Save a receipt.** The popup, passive capture on approved stores and order
