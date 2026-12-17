@@ -33,6 +33,7 @@ import { orderCatalogChecks } from "~/server/generic/data-quality/repo/checks/pr
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 
 import type { CaptureMember } from "./grants";
+import { orderListings } from "./order-listings";
 import { memberOwnsPurchase } from "./purchase-scope";
 
 // Ownership of an order does not grant access to another member's bank
@@ -226,7 +227,7 @@ export async function repairPurchaseEvidence(
     memberOwnsPurchase(member),
     notDeleted(purchase),
   );
-  const [expenses, links, contents, sources] = await Promise.all([
+  const [expenses, links, contents, sources, listings] = await Promise.all([
     q
       .select({
         purchaseId: expense.purchaseId,
@@ -284,6 +285,7 @@ export async function repairPurchaseEvidence(
       )
       .orderBy(asc(shipmentItem.id)),
     repairSources(db, member, purchaseIds),
+    orderListings(db, member, inArray(purchase.id, purchaseIds)),
   ]);
   const ids = [
     ...new Set(
@@ -310,6 +312,7 @@ export async function repairPurchaseEvidence(
         q
           .select({
             id: entityExternalId.entityId,
+            identifierId: entityExternalId.id,
             source: entityExternalId.source,
             kind: entityExternalId.kind,
             externalId: entityExternalId.externalId,
@@ -402,11 +405,15 @@ export async function repairPurchaseEvidence(
                   explicitLink: direct.has(productId),
                   acquisitionConfirmed: direct.get(productId) ?? false,
                   identifiers: (identifiersByProduct[productId] ?? []).map(
-                    ({ source, kind, externalId }) => ({
-                      source,
-                      kind,
-                      externalId,
-                    }),
+                    ({ source, kind, externalId, identifierId }) => {
+                      const listing = listings.get(id + ":" + identifierId);
+                      return {
+                        source,
+                        kind,
+                        externalId,
+                        ...(listing && { listing }),
+                      };
+                    },
                   ),
                   gaps: Object.entries(checks).flatMap(([key, state]) =>
                     state === "gap" ? [key] : [],

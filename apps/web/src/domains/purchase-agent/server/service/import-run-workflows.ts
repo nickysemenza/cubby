@@ -75,6 +75,9 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
      \`captcha\`, call \`ask_member\` with \`kind: "sign_in"\` or \`"captcha"\` and
      \`openUrl\`, including \`sourcePage\` for a saved link from a later page.
      Call \`browser_reread\` once the member resumes.
+   - For missing Product details, read identifiers[].listing.url with \`browser_read\`
+     before requesting a URL. Cite its Expense reference and check the observed
+     variant independently. A saved link alone does not verify an image.
    - If the target has no URL, call \`ask_member\` with \`kind: "missing_url"\`.
    - Keep observations focused (budget: 8 max; 1–5 is usually plenty).
 4. Before proposing ANY staged cover image (\`attach_product_cover\` or
