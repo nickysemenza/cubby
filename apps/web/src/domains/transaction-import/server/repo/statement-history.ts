@@ -56,6 +56,11 @@ import { decision } from "~/server/db/tables/field-provenance";
 import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 
+import {
+  unbookedStatementOwner,
+  statementRejected,
+} from "./source-observation-state";
+
 /** Candidate heads per page. */
 const PAGE_SIZE = 100;
 /** Raw occurrences read per query while filling a page. */
@@ -323,7 +328,7 @@ async function selectStatementHistoryPage(
         WHEN o.disposition <> ${"open"} THEN o.disposition
         WHEN o."reviewState" <> ${"ready"} THEN o."reviewState"
         WHEN r.id IS NULL THEN 'no_current_observation'
-        WHEN (SELECT d.kind FROM "Decision" d WHERE d.subject='bank:' || o.id AND d.channel=${"rejection"} ORDER BY d.at DESC,d.id DESC LIMIT 1)=${"reject"} THEN ${"rejected"}
+        WHEN ${statementRejected} THEN ${"rejected"}
         WHEN ${sourceOccurrenceHasUnresolvedHistory(sql`o.id`, sql`o."acceptedTransactionId"`)} THEN ${"ownership_conflict"}
         END AS reason
     FROM page o
@@ -339,9 +344,7 @@ async function selectStatementHistoryPage(
   // Apply only books open, ready, unbooked occurrences; preview also counts the rest.
   const actionable = history.preview
     ? sql``
-    : sql`AND o."acceptedTransactionId" IS NULL AND o.disposition = ${"open"}
-        AND o."reviewState" = ${"ready"} AND o."withdrawnAt" IS NULL
-        AND o."supersededByEventId" IS NULL AND o."replacementObservationId" IS NULL`;
+    : sql`AND ${unbookedStatementOwner}`;
   const readBatch = async (after: string | null, limit: number) =>
     (
       await readRows(

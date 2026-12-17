@@ -3,17 +3,24 @@ import {
   type SourceTransactionRecordInput,
   type TransactionImportInput,
 } from "@cubby/schemas/source-transaction-record";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { readRecordWorkQueue } from "~/domains/work/server/service/work-queue-read";
+import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import {
+  readMemberWorkCauses,
+  readRecordWorkQueue,
+} from "~/domains/work/server/service/work-queue-read";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
   transactionImport,
   sourceTransactionRecord,
   transactionImportRecord,
   qualitySnapshot,
+  financialEvidenceAlias,
 } from "~/server/db/schema";
 import { transactionImportChecks } from "~/server/generic/data-quality/repo/checks/transaction-import";
 import { findIncompleteTransactionImports } from "~/server/generic/problems/repo/detectors-financial";
@@ -89,6 +96,114 @@ describe("incomplete transaction imports", () => {
         .from(qualitySnapshot)
         .where(eq(qualitySnapshot.entityId, id))
     )[0]?.checks;
+
+  it("routes a posted observation to its account owner and holds conflicting history", async () => {
+    const owner = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic owner",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const other = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic other",
+      kind: "member",
+    });
+    const account = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic tender",
+      identity: { kind: "bank_account", accountType: "checking" },
+      ledgerPartyId: owner.id,
+    });
+    await recordSourceTransactionRecords(
+      ctx.db,
+      batch("posted-work", [row("posted-work")]),
+      ctx.actor,
+    );
+    const db = getDb(ctx.db);
+    const [original] = await db.select().from(sourceTransactionRecord);
+    if (!original) throw new Error("Expected retained observation");
+    const work = async (member: typeof owner) =>
+      (
+        await readRecordWorkQueue(ctx.db, {
+          id: original.shortcode,
+          memberOnly: true,
+          memberPartyId: member.id,
+        })
+      ).items.filter((item) => item.key.startsWith("statement-posted:"));
+    expect(await work(owner)).toEqual([]);
+    await db
+      .update(sourceTransactionRecord)
+      .set({ accountId: account.id })
+      .where(eq(sourceTransactionRecord.id, original.id));
+    expect(await work(owner)).toMatchObject([
+      { executor: "agent", reasonKeys: ["statement-posted"] },
+    ]);
+    expect(await work(other)).toEqual([]);
+    const causes = async () =>
+      (await readMemberWorkCauses(ctx.db, owner.id, {})).causes.filter(
+        (cause) => cause.source === "statement-posted",
+      );
+    expect(await causes()).toMatchObject([{ count: 1 }]);
+    await recordSourceTransactionRecords(
+      ctx.db,
+      batch("pending-work", [
+        { ...row("pending-work"), providerStatus: "pending" },
+      ]),
+      ctx.actor,
+    );
+    await db
+      .update(sourceTransactionRecord)
+      .set({ accountId: account.id })
+      .where(eq(sourceTransactionRecord.providerTransactionId, "pending-work"));
+    expect(await causes()).toMatchObject([{ count: 1 }]);
+    const charge = await seedBankTransaction(ctx.db, {
+      accountId: account.id,
+      kind: "purchase",
+      status: "posted",
+      amount: moneyToMinor(12.5),
+      postedDate: "2026-05-04",
+      transactionDate: "2026-05-04",
+      merchant: "Synthetic merchant",
+    });
+    const [alias] = await db
+      .select()
+      .from(financialEvidenceAlias)
+      .where(eq(financialEvidenceAlias.eventId, original.id));
+    if (!alias) throw new Error("Expected retained identity");
+    await db.insert(financialEvidenceAlias).values({
+      source: alias.source,
+      kind: "transaction_ref",
+      value: alias.value,
+      historicalTransactionId: charge.id,
+      provenanceKey: "synthetic-posted-history",
+      provenance: { kind: "retained_legacy_binding" },
+      scopeEvidence: {},
+    });
+    expect(await work(owner)).toMatchObject([
+      { executor: "human", reasonKeys: ["statement-history-conflict"] },
+    ]);
+    expect(await work(other)).toEqual([]);
+    const otherAccount = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Other tender",
+      identity: { kind: "bank_account", accountType: "checking" },
+      ledgerPartyId: other.id,
+    });
+    await db
+      .update(sourceTransactionRecord)
+      .set({ accountId: otherAccount.id })
+      .where(eq(sourceTransactionRecord.id, original.id));
+    expect(await work(owner)).toEqual([]);
+    expect(await work(other)).toEqual([]);
+    await db
+      .update(sourceTransactionRecord)
+      .set({ accountId: account.id })
+      .where(eq(sourceTransactionRecord.id, original.id));
+    expect(await work(owner)).toHaveLength(1);
+    await db
+      .update(sourceTransactionRecord)
+      .set({ acceptedTransactionId: charge.id })
+      .where(eq(sourceTransactionRecord.id, original.id));
+    expect(await causes()).toEqual([]);
+    expect(await work(owner)).toEqual([]);
+  });
 
   it("detects a lost original membership without deleting the evidence or assigning an owner", async () => {
     await recordSourceTransactionRecords(
