@@ -116,7 +116,7 @@ struct DetailActivitySection: View {
         let isRecord = event.kind == .record
         let entity = EntityCatalog[event.entity]
         let title = isRecord ? event.title : changeVerb(event.title)
-        let subtitle = isRecord ? event.subtitle : changedFieldLabels(event)
+        let changedFields = isRecord ? [] : event.subtitle?.split(separator: ", ").map(String.init) ?? []
         return CompactEntityRow(
             title: title,
             imageURL: isRecord ? event.imageURL : nil,
@@ -124,9 +124,16 @@ struct DetailActivitySection: View {
             thumbnailSize: 22
         ) {
             if isRecord {
-                Text([entity.singular, subtitle].compactMap { $0 }.joined(separator: " · "))
+                Text([entity.singular, event.subtitle].compactMap { $0 }.joined(separator: " · "))
+            } else if changedFields.isEmpty {
+                Text(entity.singular)
             } else {
-                Text(subtitle ?? entity.singular)
+                WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                    ForEach(changedFields, id: \.self) { key in
+                        let field = entity.field(key)
+                        AttributeLabel(field?.label ?? key, icon: field?.icon ?? .info)
+                    }
+                }
             }
         } rail: {
             if let cents = event.amountCents {
@@ -148,12 +155,6 @@ struct DetailActivitySection: View {
         case "delete": "Deleted"
         default: action.capitalized
         }
-    }
-
-    private func changedFieldLabels(_ event: DetailActivityEvent) -> String? {
-        event.subtitle?.split(separator: ", ").map { key in
-            EntityCatalog[event.entity].field(String(key))?.label ?? String(key)
-        }.joined(separator: ", ")
     }
 }
 

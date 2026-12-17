@@ -18,6 +18,7 @@ import { formatRunWorkPhaseEstimate } from "@cubby/schemas/run-work-progress";
 import { TRADE_LABELS, tradeValues } from "@cubby/schemas/task-fields";
 import { AI_USAGE_TRANSPORT_LABELS } from "@cubby/schemas/telemetry";
 import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import { sentenceCase } from "@cubby/schemas/values/text-case";
 import { z } from "zod";
 
@@ -147,13 +148,16 @@ const records = (
 });
 
 const counts = (
-  figures: ReadonlyArray<readonly [label: string, value: number]>,
+  figures: ReadonlyArray<
+    readonly [label: string, value: number, icon: CrossPlatformIconName]
+  >,
 ): Block<"stats"> => ({
   kind: "stats",
-  figures: figures.map(([label, value]) => ({
+  figures: figures.map(([label, value, icon]) => ({
     label,
     value,
     format: "count" as const,
+    icon,
   })),
 });
 
@@ -239,19 +243,19 @@ const importStats = (run: RunDetail): ReportBlock[] => {
   if (!isResearchRun(run))
     return [
       counts([
-        ["Orders seen", run.ordersSeen],
-        ["Imported", run.imported],
-        ["Updated", run.updated],
-        ["Skipped", run.skipped],
+        ["Orders seen", run.ordersSeen, "shopOrder"],
+        ["Imported", run.imported, "fileImport"],
+        ["Updated", run.updated, "update"],
+        ["Skipped", run.skipped, "excluded"],
       ]),
     ];
   const tally = researchCounts(run);
   return [
     counts([
-      ["Targets", tally.total],
-      ["Verified", tally.verified],
-      ["With gaps", tally.gaps],
-      ["To go", tally.pending],
+      ["Targets", tally.total, "target"],
+      ["Verified", tally.verified, "verified"],
+      ["With gaps", tally.gaps, "warning"],
+      ["To go", tally.pending, "pending"],
     ]),
   ];
 };
@@ -1371,6 +1375,7 @@ export function aiUsageBlocks(usage: AiRunUsage): ReportBlock[] {
     value: null,
     format: "text" as const,
     text: value,
+    icon: "money" as const,
   });
   return [
     // A run that made no calls has no totals to state, only its empty copy.

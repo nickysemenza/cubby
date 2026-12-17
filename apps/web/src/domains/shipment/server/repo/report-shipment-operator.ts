@@ -346,6 +346,95 @@ function trackingApiSection(input: {
   };
 }
 
+const identityProofRow = z.object({
+  firstDay: z.string().nullable(),
+  lastDay: z.string().nullable(),
+  spanDays: z.number().int().nullable(),
+  activeObservations: z.number().int(),
+  supersededObservations: z.number().int(),
+  expectedKeys: z.number().int(),
+  indexedKeys: z.number().int(),
+  missingKeys: z.number().int(),
+  extraKeys: z.number().int(),
+});
+type IdentityProof = z.infer<typeof identityProofRow>;
+
+function identityProofBlock(
+  proof: IdentityProof | "unavailable" | null,
+  refCount: number,
+): ReportBlock[] {
+  if (proof === "unavailable") {
+    return [
+      {
+        kind: "stats",
+        title: "Identity proof",
+        figures: [
+          {
+            label: "Status",
+            value: null,
+            format: "text",
+            text: "Unavailable",
+            tone: "warning",
+          },
+        ],
+      },
+    ];
+  }
+  if (!proof) return [];
+  const windowText =
+    proof.firstDay && proof.lastDay
+      ? proof.firstDay === proof.lastDay
+        ? proof.firstDay
+        : `${proof.firstDay} → ${proof.lastDay}`
+      : "No dated evidence";
+  const indexDrift = proof.missingKeys > 0 || proof.extraKeys > 0;
+  const keySummary = indexDrift
+    ? `${proof.indexedKeys} indexed · ${proof.expectedKeys} normalized (${proof.missingKeys} missing, ${proof.extraKeys} extra)`
+    : `${proof.indexedKeys} indexed · ${proof.expectedKeys} normalized (${refCount} raw)`;
+  return [
+    {
+      kind: "stats",
+      title: "Identity proof",
+      figures: [
+        {
+          label: "Canonical window",
+          value: null,
+          format: "text",
+          text: windowText,
+          tone:
+            proof.expectedKeys > 0 && proof.firstDay === null
+              ? "warning"
+              : undefined,
+        },
+        {
+          label: "Window span",
+          value: null,
+          format: "text",
+          text:
+            proof.spanDays === null ? "—" : `${proof.spanDays}d / 60d limit`,
+          tone:
+            proof.spanDays !== null && proof.spanDays > 60
+              ? "warning"
+              : undefined,
+        },
+        {
+          label: "Indexed keys",
+          value: null,
+          format: "text",
+          text: keySummary,
+          tone: indexDrift ? "warning" : undefined,
+        },
+        {
+          label: "Observations",
+          value: null,
+          format: "text",
+          text: `${proof.activeObservations} active · ${proof.supersededObservations} superseded`,
+        },
+      ],
+    },
+  ];
+}
+
 const sourceRow = z.object({
   kind: z.string(),
   observations: z.number(),
@@ -566,6 +655,7 @@ export async function shipmentOperatorReport(
     shopOrders,
     registrations,
     parcelMembers,
+    identityProofRows,
   ] = await Promise.all([
     loadShipmentDeliveryStates(db, [shipment.id]),
     operatorRows(
@@ -626,7 +716,51 @@ export async function shipmentOperatorReport(
     shipmentTrackingRegistrations(db, shipment.id),
     // "Register" is worth offering only while a Parcel account is connected now.
     (ports.connectedParcelMembers ?? liveParcelMembers)(db),
+    operatorRows(
+      db,
+      identityProofRow,
+      sql`WITH expected AS (
+        SELECT DISTINCT shipment_tracking_key(raw.number) AS tk
+        FROM "Shipment" s
+        CROSS JOIN LATERAL (
+          SELECT s."trackingNumber" AS number
+          UNION ALL
+          SELECT ref->>'trackingNumber'
+          FROM jsonb_array_elements(
+            CASE WHEN jsonb_typeof(s."extraTrackingNumbers") = 'array'
+              THEN s."extraTrackingNumbers" ELSE '[]'::jsonb END
+          ) ref
+        ) raw
+        WHERE s.id = ${shipment.id}::uuid
+          AND ${notDeleted("s")}
+          AND nullif(regexp_replace(raw.number, '[[:space:]]', '', 'g'), '') IS NOT NULL
+      ), expected_clean AS (
+        SELECT tk FROM expected WHERE tk IS NOT NULL AND tk <> ''
+      ), stored AS (
+        SELECT k."trackingKey" AS tk
+        FROM "ShipmentTrackingKey" k
+        WHERE k."shipmentId" = ${shipment.id}::uuid
+      )
+      SELECT
+        to_char(w.first_day, 'YYYY-MM-DD') AS "firstDay",
+        to_char(w.last_day, 'YYYY-MM-DD') AS "lastDay",
+        CASE WHEN w.first_day IS NOT NULL AND w.last_day IS NOT NULL
+          THEN (w.last_day - w.first_day)::int ELSE NULL END AS "spanDays",
+        coalesce((SELECT count(*)::int FROM "ShipmentObservation" o
+          WHERE o."shipmentId" = ${shipment.id}::uuid AND o."supersededById" IS NULL), 0) AS "activeObservations",
+        coalesce((SELECT count(*)::int FROM "ShipmentObservation" o
+          WHERE o."shipmentId" = ${shipment.id}::uuid AND o."supersededById" IS NOT NULL), 0) AS "supersededObservations",
+        (SELECT count(*)::int FROM expected_clean) AS "expectedKeys",
+        (SELECT count(*)::int FROM stored) AS "indexedKeys",
+        (SELECT count(*)::int FROM expected_clean e
+          WHERE NOT EXISTS (SELECT 1 FROM stored st WHERE st.tk = e.tk)) AS "missingKeys",
+        (SELECT count(*)::int FROM stored st
+          WHERE NOT EXISTS (SELECT 1 FROM expected_clean e WHERE e.tk = st.tk)) AS "extraKeys"
+      FROM shipment_identity_window(${shipment.id}::uuid) w`,
+    ).catch(() => null),
   ]);
+  const identityProof: IdentityProof | "unavailable" | null =
+    identityProofRows === null ? "unavailable" : (identityProofRows[0] ?? null);
   // Same predicate as tracking-page polling: an active registration on a
   // Shipment with its own number stands its public pages down to fallback.
   const coveredByParcel =
@@ -716,6 +850,7 @@ export async function shipmentOperatorReport(
       figures: [
         {
           label: "Status",
+          icon: "shipment",
           value: null,
           format: "text",
           text: statusWord,
@@ -723,18 +858,21 @@ export async function shipmentOperatorReport(
         },
         {
           label: "Lifecycle",
+          icon: "flow",
           value: null,
           format: "text",
           text: state?.lifecycle ?? "unknown",
         },
         {
           label: "Last status date",
+          icon: "date",
           value: null,
           format: "text",
           text: state?.lastEventDay ?? "—",
         },
         {
           label: "ETA",
+          icon: "scheduled",
           value: null,
           format: "text",
           text: eta ?? "—",
@@ -791,6 +929,7 @@ export async function shipmentOperatorReport(
         },
       ],
     },
+    ...identityProofBlock(identityProof, numbers.length),
     {
       kind: "records",
       key: "operator:links",

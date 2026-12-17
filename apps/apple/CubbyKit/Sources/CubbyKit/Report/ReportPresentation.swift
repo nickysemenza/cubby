@@ -27,6 +27,7 @@ public struct ReportPresentation: Hashable, Sendable {
         /// A stable name for a figure a client acts on instead of printing (`weightGrams`).
         public let key: String?
         public let label: String
+        public let icon: CubbyIcon
         public let text: String
         /// The number behind the text, for a figure a client acts on.
         public let value: Double?
@@ -328,6 +329,7 @@ public struct ReportPresentation: Hashable, Sendable {
     public struct Glance: Hashable, Sendable {
         public let figure: String
         public let context: String?
+        public let icon: CubbyIcon?
     }
 
     public init(_ report: EntityReportOut) {
@@ -336,8 +338,26 @@ public struct ReportPresentation: Hashable, Sendable {
         status = report.status
         nextCursor = report.nextCursor
         // A report without a figure reads as its whole digest line.
-        glance = (report.figure ?? report.digest).map { Glance(figure: $0, context: report.context) }
+        if let figure = report.figure ?? report.digest {
+            glance = Glance(
+                figure: figure, context: report.context,
+                icon: Self.glanceIcon(in: blocks, figure: report.figure, digest: report.digest))
+        } else {
+            glance = nil
+        }
         operatorSummary = report.operator
+    }
+
+    private static func glanceIcon(in blocks: [Block], figure: String?, digest: String?) -> CubbyIcon? {
+        guard let figure, let digest else { return nil }
+        // A stats digest starts with the leading figure's label and wire-formatted value.
+        // Checking both identifies the statistic even when two values are the same.
+        for case .stats(_, let figures) in blocks {
+            guard let lead = figures.first else { continue }
+            let prefix = "\(lead.label) \(figure)"
+            if digest == prefix || digest.hasPrefix("\(prefix) · ") { return lead.icon }
+        }
+        return nil
     }
 
     private init(
@@ -382,8 +402,15 @@ public struct ReportPresentation: Hashable, Sendable {
             return .stats(
                 title: stats.title,
                 figures: stats.figures.map {
-                    Figure(
+                    let fallback: CubbyIcon =
+                        switch $0.format {
+                        case .money: .money
+                        case .count: .number
+                        case .text, .unrecognized: .info
+                        }
+                    return Figure(
                         key: $0.id, label: $0.label,
+                        icon: $0.icon.flatMap(CubbyIcon.init(rawValue:)) ?? fallback,
                         text: $0.format == .text
                             ? ($0.text ?? "—") : text($0.value, money: $0.format == .money),
                         value: $0.value, tone: $0.tone.flatMap { Tone(rawValue: $0.rawValue) })

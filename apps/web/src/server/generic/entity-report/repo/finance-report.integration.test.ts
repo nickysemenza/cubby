@@ -264,11 +264,11 @@ describe("finance entity reports", () => {
       ),
     ).toMatchObject({
       figures: expect.arrayContaining([
-        { label: "Unbooked", value: 1, format: "count" },
-        { label: "Partly booked", value: 0, format: "count" },
-        { label: "Booked", value: 1, format: "count" },
-        { label: "Not required", value: 1, format: "count" },
-        { label: "Unclassified", value: 1, format: "count" },
+        { label: "Unbooked", icon: "account", value: 1, format: "count" },
+        { label: "Partly booked", icon: "account", value: 0, format: "count" },
+        { label: "Booked", icon: "account", value: 1, format: "count" },
+        { label: "Not required", icon: "account", value: 1, format: "count" },
+        { label: "Unclassified", icon: "account", value: 1, format: "count" },
       ]),
     });
     expect(blocks.filter((block) => block.kind === "stats").at(1)).toEqual(

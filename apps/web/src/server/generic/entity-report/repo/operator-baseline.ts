@@ -634,24 +634,33 @@ export async function buildOperatorBaseline(
     kind: "stats",
     title: "Provenance",
     figures: [
-      { label: "Changes", value: provenance?.changes ?? 0, format: "count" },
+      {
+        label: "Changes",
+        value: provenance?.changes ?? 0,
+        format: "count",
+        icon: "history",
+      },
       {
         label: "By Cubby",
+        icon: "automation",
         value: provenance?.automaticChanges ?? 0,
         format: "count",
       },
       {
         label: "Field decisions",
+        icon: "approve",
         value: provenance?.decisions ?? 0,
         format: "count",
       },
       {
         label: "Decided fields",
+        icon: "verified",
         value: provenance?.decidedFields ?? 0,
         format: "count",
       },
       {
         label: "By members",
+        icon: "people",
         value: provenance?.memberDecisions ?? 0,
         format: "count",
       },

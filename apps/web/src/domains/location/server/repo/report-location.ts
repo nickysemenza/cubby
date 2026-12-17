@@ -87,6 +87,7 @@ export async function locationContentsValuationReport(
       figures: [
         {
           label: "Known contents value",
+          icon: "money",
           value: valuation
             ? knownStockValue(
                 valuation.totalValuation,

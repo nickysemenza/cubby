@@ -31,11 +31,13 @@ export function PipelinesPage({
   search,
   renderedAt,
   onViewChange,
+  onFocusChange,
 }: {
   search: WorkQueueSearch;
   /** The loader's clock, so SSR and hydration print the same ages. */
   renderedAt: number;
   onViewChange: (view: PipelinesView) => void;
+  onFocusChange?: (focus: string | null) => void;
 }) {
   const view: PipelinesView = search.view ?? "overview";
   const now = useDisplayNow() ?? renderedAt;
@@ -71,8 +73,12 @@ export function PipelinesPage({
         ) : (
           <>
             <HealthLine now={now} />
+            <StuckWork
+              now={now}
+              focus={search.focus}
+              onFocusChange={onFocusChange}
+            />
             <ScheduledJobsSection />
-            <StuckWork now={now} />
           </>
         )}
       </Stack>

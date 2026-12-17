@@ -127,7 +127,9 @@ struct EntityMergeSheet: View {
                                 }
                             } label: {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(conflict.label)
+                                    AttributeLabel(
+                                        conflict.label,
+                                        icon: model.descriptor.field(conflict.field)?.icon ?? .info)
                                     // Keeping the survivor's own value changes nothing.
                                     if let keep = model.keepID, model.chosen(conflict) != keep {
                                         ActionChip(

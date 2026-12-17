@@ -1,9 +1,11 @@
 import type { AiCacheMetadata, Confidence } from "@cubby/schemas/ai";
 import type { LocationShortcode } from "@cubby/schemas/identifiers";
+import { useQueryClient } from "@tanstack/react-query";
 import type { FC } from "react";
 
 import { VerbButton } from "~/entity/actions/action-verb-ui";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
+import { fieldAttributeIcon } from "~/entity/metadata";
 import {
   AiProposalCard,
   AiProvenance,
@@ -44,6 +46,7 @@ export const AiDescriptionSection: FC<AiDescriptionSectionProps> = ({
   locationId,
   hasImages,
 }) => {
+  const queryClient = useQueryClient();
   const describeMutation = useActionMutation({
     mutationFn: ai.describeLocation.mutationOptions,
     success: "Location analyzed.",
@@ -101,6 +104,10 @@ export const AiDescriptionSection: FC<AiDescriptionSectionProps> = ({
       {review && (
         <AiProposalCard
           label="Analyzed contents"
+          icon={
+            fieldAttributeIcon(queryClient, "location", "aiDescription") ??
+            "note"
+          }
           confidence={review.result.confidence}
           reasoning="Read from this location's photos."
           diff={

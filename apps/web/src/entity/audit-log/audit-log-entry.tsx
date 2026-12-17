@@ -3,6 +3,7 @@ import { writeSourceLabels } from "@cubby/schemas/context";
 import { storedDateRangeSchema } from "@cubby/schemas/date-range";
 import type { Entity } from "@cubby/schemas/entity";
 import { identifierEffects } from "@cubby/schemas/external-id";
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -15,6 +16,7 @@ import { EntityAuditLink } from "~/entity/components/entity-ref-link";
 import { MemberAvatar } from "~/entity/components/member-avatar";
 import { EntityIcon } from "~/entity/entities";
 import { peekEntityMetadata } from "~/entity/metadata";
+import { loadEntityAttributeIcons } from "~/entity/metadata-loader";
 import { categoryReference } from "~/entity/presentation/category-reference";
 import { formatCalendarDay, formatInstant } from "~/lib/date-format";
 import { dateSpanParts } from "~/lib/date-span";
@@ -22,6 +24,7 @@ import { formatCount } from "~/lib/number-format";
 import { wasm } from "~/lib/wasm";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { getStatusBadgeProps } from "~/ui/data-ink/status-tone";
+import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { RecordDot, RecordRow } from "~/ui/domain/record-list";
 import { AgentIcon } from "~/ui/icons/agent.gen";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
@@ -131,7 +134,12 @@ function isChangeFieldLabel(
   return Object.hasOwn(CHANGE_FIELD_LABELS, field);
 }
 
-type LabelField = { key: string; readKey: string | null; label: string };
+type LabelField = {
+  key: string;
+  readKey: string | null;
+  label: string;
+  icon: CrossPlatformIconName;
+};
 
 /** Load only the public field vocabulary for mixed-entity activity. */
 export function useAuditFieldLabels(
@@ -145,9 +153,13 @@ export function useAuditFieldLabels(
   const read = useQuery({
     queryKey: ["audit-field-labels", entity],
     queryFn: async (): Promise<readonly LabelField[]> => {
-      const { fields } = await import(
-        `../../../../../packages/schemas/src/generated/entity-metadata-fields.${entity}.gen.ts`
-      );
+      const [{ fields }] = await Promise.all([
+        import(
+          `../../../../../packages/schemas/src/generated/entity-metadata-fields.${entity}.gen.ts`
+        ),
+        // The diff labels draw the entity's attribute glyphs too.
+        entity ? loadEntityAttributeIcons(entity) : undefined,
+      ]);
       return fields.fields;
     },
     enabled: enabled && !!entity && !admitted,
@@ -297,6 +309,30 @@ function LedgerValueText({
   );
 }
 
+/**
+ * A changed field's muted attribute glyph once the entity's field vocabulary
+ * is known; a column outside it (a stored-only key) reads as information.
+ */
+function AuditFieldLabel({
+  field,
+  fields,
+}: {
+  field: string;
+  fields?: readonly LabelField[];
+}) {
+  const label = auditChangeFieldLabel(field, fields);
+  if (!fields) return label;
+  const icon =
+    fields.find(({ key, readKey }) => key === field || readKey === field)
+      ?.icon ?? "info";
+  return (
+    <span className="inline-flex items-center gap-1">
+      <AttributeIcon name={icon} />
+      {label}
+    </span>
+  );
+}
+
 function LedgerChangeSummary({
   shown,
   omitted,
@@ -313,7 +349,7 @@ function LedgerChangeSummary({
       {shown.map(({ field, from, to }) => (
         <Row key={field} align="baseline" gap="tight" className="min-w-0">
           <span className="shrink-0 text-muted-foreground">
-            {auditChangeFieldLabel(field, fields)}
+            <AuditFieldLabel field={field} fields={fields} />
           </span>
           {from && (
             <LedgerValueText
@@ -353,7 +389,7 @@ function ChangesList({
       {Object.entries(changes).map(([field, { from, to }]) => (
         <Row key={field} align="start" gap="xs" className="min-w-0 text-xs">
           <span className="font-medium text-muted-foreground">
-            {auditChangeFieldLabel(field, fields)}
+            <AuditFieldLabel field={field} fields={fields} />
           </span>
           {field === "externalIds" ? (
             <div className="min-w-0 break-all whitespace-pre-wrap">

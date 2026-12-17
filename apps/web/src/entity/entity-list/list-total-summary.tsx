@@ -2,6 +2,7 @@ import type { EntitySummary } from "@cubby/schemas/entity-summary";
 import type { ListGroupMetric } from "@cubby/schemas/pagination";
 
 import { ListMetricValue } from "~/entity/entity-list/list-evidence-summary";
+import { listTotalIcon } from "~/entity/report-figure-icon";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 
 type ListTotalDescriptor = Pick<
@@ -32,6 +33,7 @@ export function ListTotalSummary({
   const values = totals.map((total) => ({
     id: total.id,
     label: total.label,
+    icon: listTotalIcon(total),
     value: total.metricKey ? (
       metrics === undefined && !failed ? (
         "…"

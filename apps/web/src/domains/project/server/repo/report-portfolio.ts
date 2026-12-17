@@ -59,11 +59,13 @@ export async function projectPortfolioReport(
       figures: [
         {
           label: "Projects",
+          icon: "project",
           value: data.costVsEstimate.length,
           format: "count",
         },
         {
           label: "Estimate",
+          icon: "target",
           value: estimated.length
             ? totalOf(estimated, (row) => row.estimate)
             : null,
@@ -73,6 +75,7 @@ export async function projectPortfolioReport(
           ? [
               {
                 label: "Upper estimate",
+                icon: "trend",
                 value: totalOf(
                   estimated,
                   (row) => row.estimateUpper ?? row.estimate,
@@ -81,11 +84,27 @@ export async function projectPortfolioReport(
               },
             ]
           : []),
-        { label: "Actual", value: total("actual"), format: "money" },
-        { label: "Committed", value: total("committed"), format: "money" },
-        { label: "Credits", value: 0 - total("credits"), format: "money" },
+        {
+          label: "Actual",
+          value: total("actual"),
+          format: "money",
+          icon: "expense",
+        },
+        {
+          label: "Committed",
+          value: total("committed"),
+          format: "money",
+          icon: "pending",
+        },
+        {
+          label: "Credits",
+          value: 0 - total("credits"),
+          format: "money",
+          icon: "refund",
+        },
         {
           label: "Remaining",
+          icon: "wallet",
           value: balanceKnown ? total("budgetBalance") : null,
           format: "money",
         },

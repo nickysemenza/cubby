@@ -12,7 +12,7 @@ Cubby is built for our home and nobody else. There are no sign-ups, no tenants, 
 
 We develop and use Cubby. Optimize for our time using, maintaining and fixing it. Put evidence, correction and verification beside the record. Keep everyday screens quiet.
 
-Prefer one working setup. Justify each new service, build or setting with a household need. Test the installed client. Respect each member’s private sources and decisions.
+Prefer one working setup. Justify each new service, build or setting with a household need. Test the installed client. Respect each member’s private sources and decisions. Show raw errors and diagnostics to authorized household members rather than sanitizing or redacting them for multi-tenant threat models.
 
 ### Complete household outcomes
 

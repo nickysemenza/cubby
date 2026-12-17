@@ -171,6 +171,7 @@ struct AuditChangeLines: View {
     let entry: AuditLogEntryOut
 
     var body: some View {
+        let descriptor = EntityKey(rawValue: entry.entityKind.rawValue).map { EntityCatalog[$0] }
         let count = entry.changedFieldCount
         let effects = entry.identifierEffects
         let changes = Array(
@@ -180,11 +181,17 @@ struct AuditChangeLines: View {
         let omitted = count - changes.count - (effects.isEmpty ? 0 : 1)
         VStack(alignment: .leading, spacing: 2) {
             ForEach(changes, id: \.field) { change in
-                Text("\(change.label): \(change.from ?? "(empty)") → \(change.to ?? "(empty)")")
-                    .lineLimit(1)
+                let field = descriptor?.field(change.field)
+                AttributeLabel(
+                    "\(field?.label ?? change.label): \(change.from ?? "(empty)") → \(change.to ?? "(empty)")",
+                    icon: field?.icon ?? .info
+                )
+                .lineLimit(1)
             }
             ForEach(effects, id: \.self) { effect in
-                Text(effect).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                AttributeLabel(effect, icon: descriptor?.field("externalIds")?.icon ?? .identifier)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
             }
             if omitted > 0 {
                 Text("\(omitted) more \(omitted == 1 ? "field" : "fields")")
@@ -813,9 +820,9 @@ struct TodayContent: View {
         }
 
         /// The briefing's Overdue and Due this week figures beside the Next up header.
-        private var taskStats: String? {
-            guard case .loaded(let briefing) = tasks else { return nil }
-            return TodayBriefingPresentation(briefing).statsSummary
+        private var taskStats: [ReportPresentation.Figure] {
+            guard case .loaded(let briefing) = tasks else { return [] }
+            return TodayBriefingPresentation(briefing).statFigures
         }
     #endif
 
@@ -959,7 +966,7 @@ extension View {
     /// separated by hairlines, on the content surface a grouped Form uses.
     private struct MacTodayGroup<Content: View>: View {
         let title: String
-        var detail: String?
+        var detail: [ReportPresentation.Figure] = []
         @ViewBuilder let content: Content
 
         var body: some View {
@@ -968,8 +975,10 @@ extension View {
                     Text(title).font(.headline)
                         .accessibilityAddTraits(.isHeader)
                     Spacer(minLength: CubbyTokens.Space.sm)
-                    if let detail {
-                        Text(detail).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                    ForEach(detail) { figure in
+                        AttributeLabel("\(figure.label) \(figure.text)", icon: figure.icon)
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
                 }
                 VStack(alignment: .leading, spacing: 0) {

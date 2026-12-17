@@ -4,6 +4,7 @@ import {
 } from "@cubby/schemas/audit";
 import type { ReportBlock } from "@cubby/schemas/entity-report";
 import { parseEntityRef, type RunId } from "@cubby/schemas/identifiers";
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import { and, count, desc, eq, inArray, max, sql } from "drizzle-orm";
 
 import type { RunDetailStep } from "~/contracts/run-detail.contract";
@@ -74,20 +75,25 @@ export async function runResultsBlocks(
       })
       .from(changed),
   ]);
-  const figure = (label: string, value: number) => ({
+  const figure = (
+    label: string,
+    value: number,
+    icon: CrossPlatformIconName,
+  ) => ({
     label,
     value,
     format: "count" as const,
+    icon,
   });
   const blocks: ReportBlock[] = [
     {
       kind: "stats",
       title: "Changed by this Run",
       figures: [
-        figure("Records", totals?.records ?? 0),
-        figure("Created", totals?.created ?? 0),
-        figure("Edited", totals?.edited ?? 0),
-        figure("Deleted", totals?.deleted ?? 0),
+        figure("Records", totals?.records ?? 0, "records"),
+        figure("Created", totals?.created ?? 0, "created"),
+        figure("Edited", totals?.edited ?? 0, "update"),
+        figure("Deleted", totals?.deleted ?? 0, "delete"),
       ],
     },
     {

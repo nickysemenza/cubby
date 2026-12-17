@@ -47,12 +47,33 @@ function taskBriefingReport(data: TaskTodayBriefingOut): EntityReportOut {
       {
         kind: "stats",
         figures: [
-          { label: "Ready", value: data.nextCount, format: "count" },
-          { label: "Later", value: data.laterCount, format: "count" },
-          { label: "Blocked", value: data.blockedCount, format: "count" },
-          { label: "Overdue", value: data.overdueCount, format: "count" },
+          {
+            label: "Ready",
+            value: data.nextCount,
+            format: "count",
+            icon: "task",
+          },
+          {
+            label: "Later",
+            value: data.laterCount,
+            format: "count",
+            icon: "waiting",
+          },
+          {
+            label: "Blocked",
+            value: data.blockedCount,
+            format: "count",
+            icon: "blocked",
+          },
+          {
+            label: "Overdue",
+            value: data.overdueCount,
+            format: "count",
+            icon: "overdue",
+          },
           {
             label: "Due this week",
+            icon: "calendar",
             value: data.dueThisWeekCount,
             format: "count",
           },

@@ -202,27 +202,36 @@ export async function recipeOperatorReport(
       kind: "stats",
       title: "Ingredient line parse",
       figures: [
-        { label: "Lines", value: lines, format: "count" },
-        { label: "High confidence", value: stats?.high ?? 0, format: "count" },
+        { label: "Lines", icon: "list", value: lines, format: "count" },
+        {
+          label: "High confidence",
+          icon: "verified",
+          value: stats?.high ?? 0,
+          format: "count",
+        },
         {
           label: "Low confidence",
+          icon: "warning",
           value: stats?.low ?? 0,
           format: "count",
           tone: stats?.low ? "warning" : undefined,
         },
         {
           label: "Fell back",
+          icon: "risk",
           value: stats?.fellBack ?? 0,
           format: "count",
           tone: stats?.fellBack ? "warning" : undefined,
         },
         {
           label: "No quantity",
+          icon: "number",
           value: stats?.noQuantity ?? 0,
           format: "count",
         },
         {
           label: "Parser",
+          icon: "code",
           value: null,
           format: "text",
           text: stats?.parsers?.join(", ") || "—",

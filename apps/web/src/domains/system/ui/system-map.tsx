@@ -23,6 +23,7 @@ import { formatInstant } from "~/lib/date-format";
 import { useColorScheme } from "~/lib/hooks/use-appearance";
 import { useMediaQuery } from "~/lib/hooks/use-media-query";
 import { formatCount } from "~/lib/number-format";
+import { Picker } from "~/ui/forms/picker";
 import type { Icon } from "~/ui/icon";
 import { AgentIcon } from "~/ui/icons/agent.gen";
 import { AiIcon } from "~/ui/icons/ai.gen";
@@ -595,8 +596,15 @@ function edgesFor(active: Id) {
   });
 }
 
+const MAP_MODES = [
+  { value: "diagram", label: "Diagram" },
+  { value: "list", label: "Component list" },
+] as const;
+
 export default function SystemMap() {
   const narrow = useMediaQuery("(max-width: 900px)");
+  const colorScheme = useColorScheme();
+  const [mode, setMode] = useState<"diagram" | "list">("diagram");
   const [active, setActive] = useState<Id>("pi");
   const flow = useRef<ReactFlowInstance<SystemNode> | null>(null);
   const sources = useQuery(observability.sourcesOverview.queryOptions({}));
@@ -679,10 +687,23 @@ export default function SystemMap() {
     if (current && (focus || narrow || current.getZoom() < 0.75))
       void current.setCenter(x + 88, y + 30, { zoom: 1 });
   };
+  const activeEdges = links.filter(([a, b]) => a === active || b === active);
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-        <span>Solid → data　 Dashed ⇢ jobs　 ↔ request and reply</span>
+        <div className="flex flex-wrap items-center gap-3">
+          <Picker
+            mode="segmented"
+            label="System map presentation"
+            compact
+            options={MAP_MODES}
+            value={mode}
+            onValueChange={(value) => {
+              if (value === "diagram" || value === "list") setMode(value);
+            }}
+          />
+          <span>Solid → data　 Dashed ⇢ jobs　 ↔ request and reply</span>
+        </div>
         <Button
           variant="outline"
           size="sm"
@@ -702,39 +723,93 @@ export default function SystemMap() {
           Refresh activity
         </Button>
       </div>
-      <div className="h-[40dvh] min-h-72 overflow-hidden rounded-lg border border-border bg-muted/20 md:h-[clamp(420px,70dvh,880px)]">
-        <ReactFlow<SystemNode>
-          nodes={nodes}
-          edges={edgesFor(active)}
-          nodeTypes={nodeTypes}
-          colorMode={useColorScheme()}
-          onInit={(instance) => {
-            flow.current = instance;
-          }}
-          fitView
-          fitViewOptions={{
-            padding: 0.045,
-            maxZoom: narrow ? 1 : 1.15,
-            nodes: narrow ? [{ id: "pi" }] : undefined,
-          }}
-          minZoom={0.2}
-          maxZoom={2}
-          nodesDraggable={false}
-          nodesConnectable={false}
-          edgesFocusable={false}
-          deleteKeyCode={null}
-          zoomOnScroll={false}
-          preventScrolling={false}
-          connectionMode={ConnectionMode.Loose}
+      {mode === "diagram" ? (
+        <div className="h-[40dvh] min-h-72 overflow-hidden rounded-lg border border-border bg-muted/20 md:h-[clamp(420px,70dvh,880px)]">
+          <ReactFlow<SystemNode>
+            nodes={nodes}
+            edges={edgesFor(active)}
+            nodeTypes={nodeTypes}
+            colorMode={colorScheme}
+            onInit={(instance) => {
+              flow.current = instance;
+            }}
+            fitView
+            fitViewOptions={{
+              padding: 0.045,
+              maxZoom: narrow ? 1 : 1.15,
+              nodes: narrow ? [{ id: "pi" }] : undefined,
+            }}
+            minZoom={0.2}
+            maxZoom={2}
+            nodesDraggable={false}
+            nodesConnectable={false}
+            edgesFocusable={false}
+            deleteKeyCode={null}
+            zoomOnScroll={false}
+            preventScrolling={false}
+            connectionMode={ConnectionMode.Loose}
+          >
+            <Background />
+            <Controls showInteractive={false} />
+          </ReactFlow>
+        </div>
+      ) : (
+        <div
+          className="overflow-hidden rounded-lg border border-hairline-soft"
+          aria-label="System components and dependencies"
         >
-          <Background />
-          <Controls showInteractive={false} />
-        </ReactFlow>
-      </div>
+          <ul className="divide-y divide-hairline-soft">
+            {ids.map((id) => {
+              const [, , IconComponent, name, caption] = components[id];
+              const edgeCount = links.filter(
+                ([a, b]) => a === id || b === id,
+              ).length;
+              const isSelected = id === active;
+              const boundary = parentOf(id);
+              return (
+                <li key={id}>
+                  <button
+                    type="button"
+                    aria-current={isSelected ? "true" : undefined}
+                    onClick={() => select(id, true)}
+                    className={cn(
+                      "flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2 text-left text-sm transition-colors outline-none hover:bg-well focus-visible:ring-2 focus-visible:ring-ring",
+                      isSelected && "bg-well",
+                    )}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <IconComponent
+                        aria-hidden="true"
+                        className="size-4 shrink-0 text-primary"
+                      />
+                      <span className="font-medium text-foreground">
+                        {name}
+                      </span>
+                      {boundary ? (
+                        <span className="text-xs text-muted-foreground">
+                          {groups[boundary].label}
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="flex items-center gap-3 font-mono text-xs text-muted-foreground tabular-nums">
+                      <span>{metrics[id] ?? caption}</span>
+                      <span>
+                        {edgeCount} {edgeCount === 1 ? "edge" : "edges"}
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
       <section aria-live="polite" className="space-y-2">
         <div className="flex flex-wrap items-baseline gap-3">
           <h2 className="text-base font-semibold">{selected[3]}</h2>
-          <span className="text-sm tabular-nums">{metrics[active]}</span>
+          <span className="text-sm tabular-nums">
+            {metrics[active] ?? selected[4]}
+          </span>
         </div>
         <p className="text-sm">{selected[5]}</p>
         {active === "institutions" && data && (
@@ -757,23 +832,34 @@ export default function SystemMap() {
           </p>
         )}
 
-        <div className="flex flex-wrap gap-x-4 gap-y-1">
-          {links
-            .filter(([a, b]) => a === active || b === active)
-            .map(([a, b, label, kind]) => {
+        <div className="space-y-1">
+          <h3 className="text-xs font-medium text-muted-foreground">
+            Connected edges ({activeEdges.length})
+          </h3>
+          <ul className="flex flex-wrap gap-x-4 gap-y-1">
+            {activeEdges.map(([a, b, label, kind]) => {
               const other = a === active ? b : a;
+              const direction =
+                kind === "both" ? "↔" : a === active ? "→" : "←";
+              const edgeType =
+                kind === "job"
+                  ? "job"
+                  : kind === "both"
+                    ? "request/reply"
+                    : "data";
               return (
-                <Button
-                  key={other}
-                  variant="link"
-                  size="sm"
-                  onClick={() => select(other, true)}
-                >
-                  {kind === "both" ? "↔" : a === active ? "→" : "←"}{" "}
-                  {components[other][3]} · {label}
-                </Button>
+                <li key={`${a}-${b}-${label}`}>
+                  <Button
+                    variant="link"
+                    size="sm"
+                    onClick={() => select(other, true)}
+                  >
+                    {direction} {components[other][3]} · {label} ({edgeType})
+                  </Button>
+                </li>
               );
             })}
+          </ul>
         </div>
       </section>
       <p className="text-xs text-muted-foreground">

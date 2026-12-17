@@ -888,6 +888,10 @@ const dbMetricsQuantilesSchema = z.object({
   acquireActiveWallMsP95: z.number(),
   clientQueueActiveWallMsP50: z.number(),
   clientQueueActiveWallMsP95: z.number(),
+  errorCount: z.number().nonnegative().optional(),
+  refusalCount: z.number().nonnegative().optional(),
+  acquireCountP95: z.number().nonnegative().optional(),
+  queryMaxDurationMsP95: z.number().nonnegative().optional(),
 });
 
 export const dbMetricsReleaseRowSchema = dbMetricsQuantilesSchema.extend({
