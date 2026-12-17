@@ -1425,6 +1425,7 @@ type AgentCommandClaimResponse = {
   pendingCount: number;
   evidence?: unknown;
   receiptPreview?: boolean;
+  receiptCharges?: boolean;
   parcelReview?: boolean;
 };
 
@@ -2285,6 +2286,7 @@ async function executeEvidenceClaim(
   grantId: string,
   claim: BrowserEvidenceClaim,
   allowReceipt: boolean,
+  allowReceiptCharges: boolean,
   parcelReview: boolean,
   slot: EvidenceSlot,
 ) {
@@ -2349,7 +2351,7 @@ async function executeEvidenceClaim(
       stillOwnsTab()
     );
   };
-  let verified = false;
+  const outcome = { acknowledged: false, verified: false };
   const report = async (
     result: BrowserEvidenceResult,
     explanation?: string,
@@ -2360,11 +2362,12 @@ async function executeEvidenceClaim(
       action: "report",
       result,
     });
-    if (ack?.action !== "report" || !ack.accepted || !(await localGrant()))
-      return;
+    if (ack?.action !== "report" || !ack.accepted) return;
+    outcome.acknowledged = true;
+    if (!(await localGrant())) return;
     const receipt =
       result.kind === "missing_order" ? result.receipt : undefined;
-    verified =
+    outcome.verified =
       result.kind !== "refused" &&
       (result.kind !== "parcel_page" || !!ack.verifiedStatus);
     const paused =
@@ -2480,7 +2483,7 @@ async function executeEvidenceClaim(
 
   if (!(await localAccess()) || !(await hasHostPermission(url))) {
     await refuse("permission");
-    return;
+    return outcome;
   }
   // Only borrow a matching history document. Never navigate, register for
   // crash cleanup or close a member's tab. The reader checks account identity.
@@ -2503,11 +2506,11 @@ async function executeEvidenceClaim(
         !exactUrl(tab.url)
       )
         continue;
-      if ((await observe(tab)) !== "miss") return verified;
+      if ((await observe(tab)) !== "miss") return outcome;
     }
   }
   await observe();
-  return verified;
+  return outcome;
 
   function canTryFreshHistory(
     reason:
@@ -2768,7 +2771,10 @@ async function executeEvidenceClaim(
           finalUrl: url,
           accountIdentityDigest: observation.identity,
           orderFound: observation.orderFound,
-          ...(allowReceipt && observation.receipt
+          // A legacy preview cannot account for printed charges.
+          ...(allowReceipt &&
+          observation.receipt &&
+          (allowReceiptCharges || !observation.receipt.chargesMinor)
             ? { receipt: observation.receipt }
             : {}),
           hasNextPage: observation.nextPageUrl !== null,
@@ -2824,10 +2830,11 @@ function dispatchEvidence(
   grantId: string,
   claim: BrowserEvidenceClaim,
   allowReceipt: boolean,
+  allowReceiptCharges: boolean,
   parcelReview: boolean,
 ) {
   const origin = browserEvidenceDestination(claim.target)?.origin;
-  if (!origin) return Promise.resolve(false);
+  if (!origin) return Promise.resolve(undefined);
   const profile =
     claim.target.kind === "missing_order"
       ? claim.target.accountIdentityDigest
@@ -2835,7 +2842,7 @@ function dispatchEvidence(
   // A leased claim may arrive for a busy scope. Wait only while there is
   // time to observe it. The server can retry an unreported lease on expiry.
   const wait = Date.parse(claim.expiresAt) - Date.now() - LOAD_TIMEOUT;
-  if (!(wait > 0)) return Promise.resolve(false);
+  if (!(wait > 0)) return Promise.resolve(undefined);
   const signal = AbortSignal.timeout(wait);
   return navigator.locks
     .request(`cubby-evidence:${origin}:${profile}`, { signal }, () =>
@@ -2844,6 +2851,7 @@ function dispatchEvidence(
         grantId,
         claim,
         allowReceipt,
+        allowReceiptCharges,
         parcelReview,
         slot,
       ),
@@ -2851,7 +2859,7 @@ function dispatchEvidence(
     .catch((error: unknown) => {
       if (error !== signal.reason) throw error;
       console.debug("Browser evidence deferred", { reason: "scope_busy" });
-      return false;
+      return undefined;
     });
 }
 
@@ -2878,7 +2886,7 @@ export async function runAgentCommands(
   const last = Number((await chrome.storage.local.get(lastKey))[lastKey] ?? 0);
   let discoveryDue =
     requestedGrant === grantId || Date.now() - last >= 15 * 60_000;
-  let executed = 0;
+  let acknowledged = 0;
 
   for (let i = 0; i < limit; i += 1) {
     const next = await navigator.locks.request(
@@ -2913,6 +2921,15 @@ export async function runAgentCommands(
         if (slot !== undefined) busyEvidenceSlots.add(slot);
         let done: ReturnType<typeof dispatchEvidence> | undefined;
         try {
+          const evidenceRequest = {
+            version: BROWSER_EVIDENCE_VERSION,
+            action: "claim",
+            ...(resumeParcel
+              ? { resumeParcel, carriers: scope?.carriers }
+              : authorized && scope),
+          };
+          const pendingOnly =
+            !resumeParcel && !discover && (authorized || i > 0);
           const res = await cubby<AgentCommandClaimResponse>(
             connection,
             "commands/next",
@@ -2922,35 +2939,27 @@ export async function runAgentCommands(
                 slot === undefined
                   ? {}
                   : {
-                      // Outside strict v1 evidence so a rolled-back Worker ignores it.
                       canonicalTracking: true,
                       parcelReview: true,
-                      evidence: {
-                        version: BROWSER_EVIDENCE_VERSION,
-                        action: "claim",
-                        ...(resumeParcel
-                          ? { resumeParcel, carriers: scope?.carriers }
-                          : {
-                              ...(authorized && scope),
-                              ...(!discover &&
-                                (authorized || executed > 0) && {
-                                  pendingOnly: true,
-                                }),
-                            }),
-                      },
+                      receiptCharges: true,
+                      // A rolled-back Worker strips pendingEvidence and can still claim Pi commands.
+                      ...(pendingOnly
+                        ? { pendingEvidence: evidenceRequest }
+                        : { evidence: evidenceRequest }),
                     },
               expectedGrantId: grantId,
             },
           ).catch(() => null);
           if (!res?.ok) return;
           if (res.body.command) {
-            await executeClaimedAgentCommand(
+            const acknowledged = await executeClaimedAgentCommand(
               connection,
               res.body.command,
               grantId,
             );
             return {
               kind: "command" as const,
+              acknowledged,
               more: res.body.pendingCount > 0,
             };
           }
@@ -2969,6 +2978,7 @@ export async function runAgentCommands(
             grantId,
             claim,
             res.body.receiptPreview === true,
+            res.body.receiptCharges === true,
             res.body.parcelReview === true,
           ).finally(() => busyEvidenceSlots.delete(slot));
           return { kind: "evidence" as const, done, discover };
@@ -2978,17 +2988,19 @@ export async function runAgentCommands(
       },
     );
     if (!next) break;
-    executed += 1;
     if (next.kind === "command") {
+      if (next.acknowledged) acknowledged += 1;
       if (!next.more) break;
       continue;
     }
-    if (!(await next.done) || resumeParcel) break;
+    const outcome = await next.done;
+    if (outcome?.acknowledged) acknowledged += 1;
+    if (!outcome?.verified || resumeParcel) break;
     if (next.discover)
       await chrome.storage.local.set({ [lastKey]: Date.now() });
     discoveryDue = false;
   }
-  return executed;
+  return acknowledged;
 }
 
 let burstTimer: ReturnType<typeof setTimeout> | null = null;

@@ -24,6 +24,7 @@ async function setup(
   options: {
     receiptPreview?: boolean;
     parcelReview?: boolean;
+    legacy?: boolean;
     automatic?: boolean;
     revokedBeforeNavigation?: boolean;
     restricted?: boolean;
@@ -78,6 +79,7 @@ async function setup(
     },
     options.receiptPreview,
     options.parcelReview,
+    options.legacy,
   );
   return {
     harness,
@@ -558,6 +560,7 @@ test("checks a single Amazon order with an exact signed-in profile", async () =>
 for (const variant of [
   "legacy",
   "plain",
+  "rollback",
   "balanced",
   "mismatch",
   "currency",
@@ -616,7 +619,7 @@ for (const variant of [
       <a href="https://vod.ebay.com/vod/FetchOrderDetails?orderId=${orderNumber}">View order details</a>
       <p>Private note</p>
     </main>`,
-      { receiptPreview },
+      { receiptPreview, legacy: variant === "rollback" },
     );
     try {
       await fixture.start();
@@ -673,6 +676,129 @@ for (const variant of [
     }
   });
 }
+test("a pending-only poll still reaches Pi on Worker rollback", async () => {
+  const harness = await launch("consented");
+  try {
+    const { mock } = harness;
+    mock.setEvidence(
+      () => ({ action: "claim", version: 1, claim: null }),
+      false,
+      false,
+      true,
+    );
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    const page = await connect(harness);
+    await expect
+      .poll(() => mock.callsTo("commands/next").length)
+      .toBeGreaterThan(0);
+    await page.getByRole("checkbox", { name: "USPS" }).check();
+    await page.evaluate(() =>
+      chrome.storage.local.set({
+        "lastTracking:00000000-0000-4000-8000-000000000001": Date.now(),
+      }),
+    );
+    const id = crypto.randomUUID();
+    mock.commands.push({
+      id,
+      claimToken: crypto.randomUUID(),
+      claimExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+      runShortcode:
+        "RUN-AAAA" as (typeof mock.commands)[number]["runShortcode"],
+      kind: "read",
+      url: "https://example.test/",
+      expectedHost: "different.example.test",
+      sectionHint: null,
+    });
+    const polls = mock.callsTo("commands/next").length;
+    await fireAlarm(harness, "cubby-tasks");
+    await expect
+      .poll(() => mock.callsTo(`commands/${id}/result`).length)
+      .toBe(1);
+    const poll = mock.callsTo("commands/next")[polls]?.body;
+    expect(poll).toMatchObject({
+      pendingEvidence: { action: "claim", version: 1, carriers: ["usps"] },
+    });
+    expect(poll).not.toHaveProperty("evidence");
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+for (const accepted of [false, true]) {
+  test(`parcel retry counts an acknowledgement even without verification · ${accepted}`, async () => {
+    const target = {
+      kind: "carrier_tracking",
+      carrier: "ups",
+      trackingNumber: "1Z0000000000000000",
+    } as const;
+    const harness = await launch("consented");
+    try {
+      harness.mock.setConfig((config) => {
+        config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+      });
+      await harness.context.route(
+        browserEvidenceDestination(target)!.href,
+        (route) =>
+          route.fulfill({
+            contentType: "text/html",
+            body: `<title>Tracking</title><main><div>Tracking number: ${target.trackingNumber}</div><div>Delivered</div></main>`,
+          }),
+      );
+      const { mock } = harness;
+      let reported = false;
+      mock.setEvidence(
+        (request) => {
+          if (request.action === "claim")
+            return {
+              action: "claim",
+              version: 1,
+              claim: request.resumeParcel
+                ? {
+                    run: request.resumeParcel,
+                    lease: crypto.randomUUID(),
+                    expiresAt: new Date(Date.now() + 90_000).toISOString(),
+                    target,
+                  }
+                : null,
+            };
+          if (request.action === "check")
+            return { action: "check", version: 1, accepted: true };
+          expect(request).toMatchObject({
+            action: "report",
+            result: { kind: "parcel_page" },
+          });
+          reported = true;
+          return accepted
+            ? {
+                action: "report",
+                version: 1,
+                accepted: true,
+                verifiedStatus: null,
+              }
+            : null;
+        },
+        false,
+        true,
+      );
+      const page = await connect(harness);
+      await page.getByRole("checkbox", { name: "UPS", exact: true }).check();
+      const retry = await page.evaluate(() =>
+        chrome.runtime.sendMessage({
+          type: "check-now",
+          grantId: "00000000-0000-4000-8000-000000000001",
+          resumeParcel: "RUN-AAAA",
+        }),
+      );
+      expect(reported).toBe(true);
+      expect(retry).toBe(accepted ? 1 : 0);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+}
+
 test("Check now uses the saved carriers once inside the discovery interval", async () => {
   const harness = await launch("consented");
   try {
