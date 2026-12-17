@@ -9,7 +9,16 @@ import {
   type FinanceRuleOutcome,
   type StandingRuleDraft,
 } from "@cubby/schemas/standing-rule";
-import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  like,
+  sql,
+} from "drizzle-orm";
 import { z } from "zod";
 
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
@@ -145,6 +154,8 @@ export type AnswerNeedsYouResult = {
   kind: NeedsYouQuestionAction["kind"];
   notice?: string;
 };
+
+type AnswerTransactionResult = AnswerNeedsYouResult | { error: Error };
 
 async function recordMemberDecision(
   tx: Database,
@@ -581,6 +592,77 @@ export function mergesProductsDirectly(
   );
 }
 
+function purchaseSettlementReviews(tx: Database, purchaseId: string) {
+  const candidate = JSON.stringify({
+    candidates: [{ entity: "purchase", id: purchaseId }],
+  });
+  return repositoryQueries(tx)
+    .select({
+      transactionId: needsYouQuestion.primaryEntityId,
+      metadata: needsYouQuestion.metadata,
+    })
+    .from(needsYouQuestion)
+    .where(
+      and(
+        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+        eq(needsYouQuestion.primaryEntity, "financialTransaction"),
+        like(needsYouQuestion.dedupeKey, "settlement:purchase:%"),
+        sql`${needsYouQuestion.metadata} @> ${candidate}::jsonb`,
+      ),
+    );
+}
+
+/** The caller holds the money lock and has already allocated the chosen purchase. */
+async function reconcileSiblingSettlementReviews(
+  tx: Database,
+  actor: ActorContext,
+  settledPurchaseId: string,
+): Promise<void> {
+  const siblings = await purchaseSettlementReviews(tx, settledPurchaseId);
+  const recheck = (
+    transactionId: string,
+    allocateCandidateIds: string[] = [],
+  ) =>
+    reconcilePurchaseOrder(
+      tx,
+      { kind: "transaction", transactionId },
+      { actor, settlementReview: { allocateCandidateIds } },
+    );
+  for (const sibling of siblings) {
+    const current = await recheck(sibling.transactionId);
+    if (
+      current.kind !== "noop" ||
+      current.reason !== "settlement_review_unique" ||
+      !current.purchaseId ||
+      current.purchaseId === settledPurchaseId ||
+      !needsYouCandidates(sibling.metadata).some(
+        ({ entity, id }) => entity === "purchase" && id === current.purchaseId,
+      )
+    )
+      continue;
+
+    const candidateId = current.purchaseId;
+    // If two charges can still claim a purchase, the card processing order
+    // cannot establish which charge actually paid it.
+    let contested = false;
+    for (const other of await purchaseSettlementReviews(tx, candidateId)) {
+      if (other.transactionId === sibling.transactionId) continue;
+      const match = await recheck(other.transactionId);
+      if (
+        (match.kind === "ambiguous" &&
+          match.candidatePurchaseIds.includes(candidateId)) ||
+        (match.kind === "noop" &&
+          match.reason === "settlement_review_unique" &&
+          match.purchaseId === candidateId)
+      ) {
+        contested = true;
+        break;
+      }
+    }
+    if (!contested) await recheck(sibling.transactionId, [candidateId]);
+  }
+}
+
 async function applyPairAction(
   tx: Database,
   actor: ActorContext,
@@ -589,27 +671,6 @@ async function applyPairAction(
 ): Promise<string | undefined> {
   const parsed = pairPayloadSchema.parse(action.payload);
   const q = repositoryQueries(tx);
-
-  if (
-    question.primaryEntity === "financialTransaction" &&
-    question.metadata?.settlementReviewKey
-  ) {
-    // Recompute before recording the identity decision. A stale answer must
-    // roll back even if the charge now has one automatic match.
-    const current = await reconcilePurchaseOrder(
-      tx,
-      { kind: "transaction", transactionId: question.primaryEntityId },
-      { actor },
-    );
-    if (
-      current.kind !== "ambiguous" ||
-      current.settlementReviewKey !== question.metadata.settlementReviewKey
-    )
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "The settlement choices changed. Refresh the transaction before linking it.",
-      );
-  }
 
   if (action.kind === "keep_distinct") {
     const targets = keepDistinctTargets(question, parsed);
@@ -806,14 +867,17 @@ async function applyPairAction(
       { kind: "transaction", transactionId: row.primaryEntityId },
       { actor },
     );
-    if (
-      question.metadata?.settlementReviewKey &&
-      (result.kind !== "allocated_existing" || result.purchaseId !== target.id)
-    )
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "The selected Purchase could not accept this settlement.",
-      );
+    if (question.metadata?.settlementReviewKey) {
+      if (
+        result.kind !== "allocated_existing" ||
+        result.purchaseId !== target.id
+      )
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "The selected Purchase could not accept this settlement.",
+        );
+      await reconcileSiblingSettlementReviews(tx, actor, target.id);
+    }
   } else if (
     row.primaryEntity === "sourceOrderObservation" &&
     row.secondaryEntity === "purchase"
@@ -1020,92 +1084,122 @@ export async function answerNeedsYouQuestion(
     actionId: string;
   },
 ): Promise<AnswerNeedsYouResult> {
-  return withMoneyLock(db, async (tx) => {
-    const q = repositoryQueries(tx);
-    const [row] = await q
-      .select()
-      .from(needsYouQuestion)
-      .where(
-        and(
-          eq(needsYouQuestion.id, input.questionId),
-          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-        ),
-      )
-      .limit(1);
+  const result = await withMoneyLock<AnswerTransactionResult>(
+    db,
+    async (tx) => {
+      const q = repositoryQueries(tx);
+      const [row] = await q
+        .select()
+        .from(needsYouQuestion)
+        .where(
+          and(
+            eq(needsYouQuestion.id, input.questionId),
+            eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+          ),
+        )
+        .limit(1);
 
-    if (!row) {
-      throw createAppError(
-        "JOB_NOT_FOUND",
-        "This question has already been answered or dismissed.",
+      if (!row) {
+        throw createAppError(
+          "JOB_NOT_FOUND",
+          "This question has already been answered or dismissed.",
+        );
+      }
+
+      const action = row.actions.find(
+        (candidate) => candidate.id === input.actionId,
       );
-    }
+      if (!action) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "Selected action is no longer offered on this question.",
+        );
+      }
 
-    const action = row.actions.find(
-      (candidate) => candidate.id === input.actionId,
-    );
-    if (!action) {
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "Selected action is no longer offered on this question.",
-      );
-    }
+      if (action.kind === "dismiss") {
+        await dismissNeedsYouByDedupeKey(tx, row.dedupeKey);
+        return {
+          questionId: row.id,
+          actionId: action.id,
+          kind: action.kind,
+          notice: "Dismissed.",
+        };
+      }
 
-    if (action.kind === "dismiss") {
-      await dismissNeedsYouByDedupeKey(tx, row.dedupeKey);
+      if (
+        (action.kind === "merge_same" || action.kind === "keep_distinct") &&
+        row.primaryEntity === "financialTransaction" &&
+        row.metadata?.settlementReviewKey
+      ) {
+        const current = await reconcilePurchaseOrder(
+          tx,
+          { kind: "transaction", transactionId: row.primaryEntityId },
+          { actor, settlementReview: { allocateCandidateIds: [] } },
+        );
+        if (
+          current.kind !== "ambiguous" ||
+          current.settlementReviewKey !== row.metadata.settlementReviewKey
+        ) {
+          const error = createAppError(
+            "CONSTRAINT_VIOLATION",
+            "The settlement choices changed. Refresh the transaction before linking it.",
+          );
+          // Commit refreshed actions while refusing the submitted answer.
+          if (current.kind === "ambiguous" && current.settlementReviewKey)
+            return { error };
+          throw error;
+        }
+      }
+
+      // Mark answered inside the transaction before follow-up reconcilers can
+      // call dismissNeedsYouForRecord so answeredByUserId/answeredAt are preserved.
+      await markNeedsYouAnswered(tx, {
+        id: row.id,
+        actionId: action.id,
+        userId: actor.userId,
+      });
+
+      let notice: string | undefined;
+      switch (action.kind) {
+        case "map_account":
+          notice = await applyMapAccountAction(tx, actor, row, action);
+          break;
+        case "set_purchaser":
+          notice = await applySetPurchaserAction(tx, actor, row, action);
+          break;
+        case "merge_same":
+        case "keep_distinct":
+          notice = await applyPairAction(tx, actor, row, action);
+          break;
+        case "classify_kind":
+          notice = await applyClassifyKindAction(tx, actor, row, action);
+          break;
+        case "approve_rule":
+          notice = await applyApproveRuleAction(tx, actor, row, action);
+          break;
+        case "acknowledge_alert":
+          // The answered row records who acknowledged the alert and when.
+          notice = "Acknowledged.";
+          break;
+        case "upload_evidence":
+          notice = await applyUploadEvidenceAction(tx, actor, row);
+          break;
+        default: {
+          const unreachable: never = action.kind;
+          throw new Error(`Unhandled action kind: ${String(unreachable)}`);
+        }
+      }
+
       return {
         questionId: row.id,
         actionId: action.id,
         kind: action.kind,
-        notice: "Dismissed.",
+        notice,
       };
-    }
-
-    // Mark answered inside the transaction before follow-up reconcilers can
-    // call dismissNeedsYouForRecord so answeredByUserId/answeredAt are preserved.
-    await markNeedsYouAnswered(tx, {
-      id: row.id,
-      actionId: action.id,
-      userId: actor.userId,
-    });
-
-    let notice: string | undefined;
-    switch (action.kind) {
-      case "map_account":
-        notice = await applyMapAccountAction(tx, actor, row, action);
-        break;
-      case "set_purchaser":
-        notice = await applySetPurchaserAction(tx, actor, row, action);
-        break;
-      case "merge_same":
-      case "keep_distinct":
-        notice = await applyPairAction(tx, actor, row, action);
-        break;
-      case "classify_kind":
-        notice = await applyClassifyKindAction(tx, actor, row, action);
-        break;
-      case "approve_rule":
-        notice = await applyApproveRuleAction(tx, actor, row, action);
-        break;
-      case "acknowledge_alert":
-        // The answered row records who acknowledged the alert and when.
-        notice = "Acknowledged.";
-        break;
-      case "upload_evidence":
-        notice = await applyUploadEvidenceAction(tx, actor, row);
-        break;
-      default: {
-        const unreachable: never = action.kind;
-        throw new Error(`Unhandled action kind: ${String(unreachable)}`);
-      }
-    }
-
-    return {
-      questionId: row.id,
-      actionId: action.id,
-      kind: action.kind,
-      notice,
-    };
-  });
+    },
+  );
+  if ("error" in result) throw result.error;
+  return result;
 }
 
 /**

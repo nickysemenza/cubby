@@ -263,6 +263,19 @@ export type PurchaseCreateInput = z.infer<typeof purchaseCreateInput>;
  */
 export const purchaseUpdateData = z.object({
   ...generatedPurchaseFieldSchemas.update,
+  cancellationOffsets: z
+    .array(
+      z.strictObject({
+        originalId: expenseShortcode,
+        reversalId: expenseShortcode,
+      }),
+    )
+    .min(1)
+    .max(500)
+    .optional()
+    .describe(
+      "When marking an active order cancelled, identify its original lines and their exact signed reversals on the same purchase. Names are ignored.",
+    ),
   // Public `IMG-` codes — these name documents `get_purchase`/`getPurchaseByID`
   // already handed back through `PurchaseOut.images[].id`, so a client passes
   // one straight back. The repo resolves it to a uuid before it reaches the

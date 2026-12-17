@@ -69,7 +69,10 @@ import {
   planLineMatch,
   restatesRecordedLines,
 } from "~/domains/purchase-money/server/policy/accepted-source";
-import { hasCompleteCancellationOffsets } from "~/domains/purchase-money/server/policy/cancellation-offsets";
+import {
+  hasCompleteCancellationOffsets,
+  reversibleLine,
+} from "~/domains/purchase-money/server/policy/cancellation-offsets";
 import {
   originalItemFacts,
   sameLineTitle,
@@ -239,6 +242,9 @@ export type ReconcilePurchaseOrderOptions = {
   actor?: ActorContext;
   /** Override date window (days) for matching Purchases to bank transactions/orders. */
   windowDays?: number;
+  /** Re-evaluate an existing charge review without starting any unrelated work.
+   * An empty list refreshes choices only. */
+  settlementReview?: { allocateCandidateIds: readonly string[] };
 };
 
 /** The `noop` reason of an observation a member has not released yet. */
@@ -520,6 +526,7 @@ async function buildPurchaseCapacities(
   tx: Database,
   purchaseRows: readonly (typeof purchase.$inferSelect)[],
   targetAmountSign: -1 | 1,
+  projectReversals = false,
 ): Promise<Map<string, BankPurchaseMatchCandidate>> {
   const result = new Map<string, BankPurchaseMatchCandidate>();
   if (purchaseRows.length === 0) return result;
@@ -598,7 +605,16 @@ async function buildPurchaseCapacities(
   for (const row of purchaseRows) {
     const pExpenses = expenses.filter((e) => e.purchaseId === row.id);
     const pAllocs = allocations.filter((a) => a.purchaseId === row.id);
-    const lines = pExpenses.map((e) => ({
+    // Evaluate the hypothetical booking before mutating any cancelled order.
+    const canRestore =
+      projectReversals &&
+      row.lifecycleDisposition === "cancelled" &&
+      !pAllocs.length &&
+      hasCompleteCancellationOffsets(pExpenses);
+    const gross = canRestore
+      ? pExpenses.filter((e) => !e.offsetsExpenseId)
+      : pExpenses;
+    const lines = gross.map((e) => ({
       costMinor: e.cost,
       lineKind: e.lineKind,
       future: e.future,
@@ -639,7 +655,7 @@ async function buildPurchaseCapacities(
         (row.vendorAccountId
           ? (vaPartyById.get(row.vendorAccountId) ?? null)
           : null),
-      lifecycleDisposition: row.lifecycleDisposition,
+      lifecycleDisposition: canRestore ? "active" : row.lifecycleDisposition,
       direction: purchaseSettlementDirection(lines),
       capacity: { lines, settlements },
       previouslySettledSameDirectionMinor,
@@ -707,6 +723,7 @@ async function findPaymentEvidenceMatches(
   resolvedVendor: typeof vendor.$inferSelect | null,
 ): Promise<{
   purchaseIds: PurchaseId[];
+  provedPaymentId: string | null;
   unlinkedObservationIds: string[];
 }> {
   const minDate = new Date(
@@ -769,6 +786,7 @@ async function findPaymentEvidenceMatches(
   );
   const ids = new Set<PurchaseId>();
   const matchingObservationIds = new Set<string>();
+  const tenderMatches = new Set<string>();
   for (const row of rows) {
     if (
       row.observationExtraction &&
@@ -817,10 +835,21 @@ async function findPaymentEvidenceMatches(
     if (target.purchaseId) {
       const canonical = await resolveCanonicalEntityId(tx, target.purchaseId);
       ids.add(parseEntityId("purchase", canonical));
+      if (
+        merchant === "same" &&
+        payment.cardLastFour &&
+        payment.chargedAt &&
+        charge.cardLastFours.includes(payment.cardLastFour)
+      )
+        tenderMatches.add(canonical);
     }
   }
   return {
     purchaseIds: [...ids],
+    provedPaymentId:
+      ids.size === 1 && tenderMatches.size === 1 && !matchingObservationIds.size
+        ? [...tenderMatches][0]!
+        : null,
     unlinkedObservationIds: [...matchingObservationIds],
   };
 }
@@ -1759,6 +1788,7 @@ async function reconcileBankTransactionTarget(
   transactionId: string,
   actor: ActorContext,
   windowDays: number,
+  settlementReview?: ReconcilePurchaseOrderOptions["settlementReview"],
 ): Promise<ReconcilePurchaseOrderResult> {
   const q = repositoryQueries(tx);
   const txId = parseEntityId("financialTransaction", transactionId);
@@ -1833,7 +1863,8 @@ async function reconcileBankTransactionTarget(
         actualMinor: sumMinor(existingAllocs.map((a) => a.amountMinor)),
       };
     }
-    await dismissNeedsYouForRecord(tx, "financialTransaction", ft.id);
+    if (!settlementReview)
+      await dismissNeedsYouForRecord(tx, "financialTransaction", ft.id);
     return {
       kind: "noop",
       reason: "already_allocated",
@@ -1869,6 +1900,11 @@ async function reconcileBankTransactionTarget(
     identityDecisions;
   const orderRef =
     ft.kind === "purchase" ? statementOrderReference(ft.rawDescription) : null;
+  if (
+    settlementReview &&
+    (orderRef || samePurchaseIds.size || unlinkedObservationIds.length)
+  )
+    return { kind: "noop", reason: "settlement_context_changed" };
   if (orderRef)
     return reconcileAnchoredBankCharge(tx, {
       ft,
@@ -1885,12 +1921,14 @@ async function reconcileBankTransactionTarget(
   // If an unlinked revision observation's payment matches this bank charge,
   // try reconciling that observation first (it will apply the bank-proven
   // revision and allocate this transaction atomically if merchant & amount prove it).
-  const revAllocated = await tryReconcileUnlinkedObservationForBankTx(tx, {
-    unlinkedObservationIds,
-    ft,
-    actor,
-    windowDays,
-  });
+  const revAllocated =
+    !settlementReview &&
+    (await tryReconcileUnlinkedObservationForBankTx(tx, {
+      unlinkedObservationIds,
+      ft,
+      actor,
+      windowDays,
+    }));
   if (revAllocated) return revAllocated;
 
   const minDate = shiftPlainDate(txDate, -windowDays);
@@ -1925,30 +1963,35 @@ async function reconcileBankTransactionTarget(
           .where(and(notDeleted(purchase), or(...purchaseFilters)))
       : [];
 
-  // If a cancelled Purchase is proven by this live bank charge, restore it
-  // before computing settlement capacities.
-  for (let i = 0; i < candidateRows.length; i++) {
-    const row = candidateRows[i]!;
-    if (
-      row.lifecycleDisposition === "cancelled" &&
-      (await restoreCancelledPurchaseIfBankProven(tx, row, ft, actor))
-    ) {
-      const [refreshed] = await q
-        .select()
-        .from(purchase)
-        .where(eq(purchase.id, row.id))
-        .limit(1);
-      if (refreshed) candidateRows[i] = refreshed;
-    }
-  }
-
   const targetSign: -1 | 1 = ft.amount < 0n ? -1 : 1;
   const capacityMap = await buildPurchaseCapacities(
     tx,
     candidateRows,
     targetSign,
+    ft.amount > 0n,
   );
   const candidates = [...capacityMap.values()];
+
+  const allocateSelected = async (
+    target: BankPurchaseMatchCandidate,
+  ): Promise<ReconcilePurchaseOrderResult> => {
+    const row = candidateRows.find((r) => r.id === target.id);
+    if (!row) throw new Error("Selected settlement is missing its purchase");
+    if (row.lifecycleDisposition === "cancelled") {
+      if (
+        settlementReview ||
+        target.lifecycleDisposition === "cancelled" ||
+        !(await restoreCancelledPurchaseIfBankProven(tx, row, ft, actor))
+      )
+        return { kind: "noop", reason: "awaiting_restoration_proof" };
+    }
+    return allocateBankTransactionToPurchase(tx, {
+      ft,
+      targetPurchaseId: row.id,
+      targetShortcode: row.shortcode,
+      actor,
+    });
+  };
 
   const confirmedSameTargets =
     samePurchaseIds.size > 0
@@ -1964,14 +2007,10 @@ async function reconcileBankTransactionTarget(
         )
       : [];
 
-  if (confirmedSameTargets.length === 1) {
-    const target = confirmedSameTargets[0]!;
-    return allocateBankTransactionToPurchase(tx, {
-      ft,
-      targetPurchaseId: parseEntityId("purchase", target.id),
-      targetShortcode: target.shortcode,
-      actor,
-    });
+  if (samePurchaseIds.size) {
+    if (samePurchaseIds.size !== 1 || confirmedSameTargets.length !== 1)
+      return { kind: "noop", reason: "conflicting_settlement_choices" };
+    return allocateSelected(confirmedSameTargets[0]!);
   }
 
   const matchVendorId =
@@ -1988,6 +2027,7 @@ async function reconcileBankTransactionTarget(
         date: txDate,
         purchaserId,
         distinctPurchaseIds,
+        provedPaymentId: paymentEvidenceMatches.provedPaymentId,
       },
       candidates,
       windowDays,
@@ -2012,6 +2052,8 @@ async function reconcileBankTransactionTarget(
           row.purchaserId,
           row.date,
           row.statedTotal?.toString(),
+          candidateRows.find((candidate) => candidate.id === row.id)
+            ?.lifecycleDisposition,
         ]),
       });
       const key = `settlement:purchase:${ft.id}`;
@@ -2061,12 +2103,16 @@ async function reconcileBankTransactionTarget(
     }
     if (match.kind === "unique") {
       const target = match.purchase;
-      return allocateBankTransactionToPurchase(tx, {
-        ft,
-        targetPurchaseId: parseEntityId("purchase", target.id),
-        targetShortcode: target.shortcode,
-        actor,
-      });
+      if (
+        settlementReview &&
+        !settlementReview.allocateCandidateIds.includes(target.id)
+      )
+        return {
+          kind: "noop",
+          reason: "settlement_review_unique",
+          purchaseId: target.id,
+        };
+      return allocateSelected(target);
     }
   }
 
@@ -2083,6 +2129,7 @@ async function reconcileBankTransactionTarget(
   )
     return { kind: "noop", reason: "awaiting_complete_payment_proof" };
 
+  if (settlementReview) return { kind: "noop", reason: "settlement_no_match" };
   if (!resolvedVendor) {
     return { kind: "noop", reason: "unresolved_vendor" };
   }
@@ -4635,7 +4682,7 @@ async function handleOrderCancellation(
   if (
     invalidOffsets ||
     shipRows.length > 0 ||
-    existingExpenses.some((e) => e.economicRole === "reimbursement") ||
+    existingExpenses.some((e) => !reversibleLine(e)) ||
     blockingMemberDecision
   ) {
     await linkObservationToPurchase(
@@ -7806,6 +7853,7 @@ export async function reconcilePurchaseOrder(
         target.transactionId,
         actor,
         windowDays,
+        options?.settlementReview,
       );
     }
     return reconcileOrderObservationTarget(

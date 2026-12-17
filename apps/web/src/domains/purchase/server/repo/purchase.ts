@@ -113,6 +113,7 @@ import {
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import {
   rejectPurchaseEventWhere,
+  updatePurchaseEventRecords,
   updatePurchaseEventWhere,
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
@@ -1236,6 +1237,15 @@ export const updatePurchase = defineMutationWriter({
         ((nextStatedTotal !== null && nextStatedTotal !== before.statedTotal) ||
           (data.fxRate != null && data.fxRate !== before.fxRate));
 
+      if (
+        data.cancellationOffsets &&
+        (data.lifecycleDisposition !== "cancelled" ||
+          before.lifecycleDisposition !== "active")
+      )
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "Pair reversals only when cancelling an active purchase.",
+        );
       // A member may finish a documented cancellation after entering offsets.
       // Neither an unrelated credit nor a zero total proves the order was reversed.
       if (
@@ -1267,10 +1277,37 @@ export const updatePurchase = defineMutationWriter({
             ),
           )
           .limit(1);
+        const byCode = new Map(lines.map((line) => [line.shortcode, line]));
+        const changes = (data.cancellationOffsets ?? []).map(
+          ({ originalId, reversalId }) => {
+            const line = byCode.get(originalId);
+            const reversal = byCode.get(reversalId);
+            if (
+              !line ||
+              !reversal ||
+              line === reversal ||
+              line.offsetsExpenseId ||
+              reversal.offsetsExpenseId
+            )
+              throw createAppError(
+                "CONSTRAINT_VIOLATION",
+                "Each cancellation pair needs distinct unpaired lines from this purchase.",
+              );
+            reversal.offsetsExpenseId = line.id;
+            return { id: reversal.id, values: { offsetsExpenseId: line.id } };
+          },
+        );
         if (allocation || !hasCompleteCancellationOffsets(lines))
           throw createAppError(
             "CONSTRAINT_VIOLATION",
             "Cancellation requires matching signed offsets and no settlement allocations.",
+          );
+        if (changes.length)
+          await updatePurchaseEventRecords(
+            databaseForTransaction(tx),
+            "expense",
+            changes,
+            actor,
           );
       }
       const [after] = await updatePurchaseEventWhere(

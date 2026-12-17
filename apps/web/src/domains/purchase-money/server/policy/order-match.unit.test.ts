@@ -287,6 +287,18 @@ describe("matchBankTransactionToPurchases (bank-first convergence)", () => {
       "PUR-BBB02",
       { date: "2026-05-02" },
     );
+    expect(
+      matchBankTransactionToPurchases({ ...txInput, provedPaymentId: p2.id }, [
+        p1,
+        p2,
+      ]),
+    ).toEqual({ kind: "unique", purchase: p2 });
+    expect(
+      matchBankTransactionToPurchases(
+        { ...txInput, provedPaymentId: "outside" },
+        [p1, p2],
+      ).kind,
+    ).toBe("ambiguous");
     const tie = matchBankTransactionToPurchases(txInput, [p1, p2]);
     expect(tie).toEqual({ kind: "ambiguous", purchases: [p1, p2] });
     expect(matchBankTransactionToPurchases(txInput, [p2, p1])).toMatchObject({

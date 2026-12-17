@@ -44,6 +44,7 @@ export function arePurchasersCompatible(
 }
 
 export type BankTxMatchInput = {
+  provedPaymentId?: string | null;
   id: string;
   vendorId: string;
   kind: FinancialTransactionKind;
@@ -137,6 +138,8 @@ export function matchBankTransactionToPurchases(
     return { kind: "unique", purchase: eligible[0]! };
   }
   if (eligible.length > 1) {
+    const proved = eligible.find((row) => row.id === txInput.provedPaymentId);
+    if (proved) return { kind: "unique", purchase: proved };
     return { kind: "ambiguous", purchases: eligible };
   }
   return { kind: "none" };

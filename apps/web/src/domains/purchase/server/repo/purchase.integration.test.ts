@@ -124,16 +124,23 @@ describe("purchase list totals", () => {
     await expect(cancel()).rejects.toThrow(/matching signed offsets/);
     const offset = await add("Fare — cancelled", -25);
     await expect(cancel()).rejects.toThrow(/matching signed offsets/);
-    const db = getDb(ctx.db);
-    const [line] = await db
-      .select()
-      .from(expense)
-      .where(eq(expense.shortcode, original.output.id));
-    await db
-      .update(expense)
-      .set({ offsetsExpenseId: line!.id, name: "Reversed" })
-      .where(eq(expense.shortcode, offset.output.id));
-    expect((await cancel()).output).toMatchObject({
+    const pair = (originalId: ExpenseShortcode, reversalId: ExpenseShortcode) =>
+      updatePurchase(
+        ctx.db,
+        row.id,
+        {
+          statedTotal: 0,
+          lifecycleDisposition: "cancelled",
+          cancellationOffsets: [{ originalId, reversalId }],
+        },
+        ctx.actor,
+      );
+    await expect(pair(original.output.id, original.output.id)).rejects.toThrow(
+      /distinct unpaired/,
+    );
+    expect(
+      (await pair(original.output.id, offset.output.id)).output,
+    ).toMatchObject({
       lifecycleDisposition: "cancelled",
       statedTotal: 0,
     });

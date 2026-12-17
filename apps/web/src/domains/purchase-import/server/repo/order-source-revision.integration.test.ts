@@ -197,7 +197,7 @@ describe("order source retraction and revision", () => {
           { actor: ctx.actor },
         );
     };
-    return { mail, state, charge, converge, party, vendor };
+    return { mail, state, charge, converge, party, vendor, card };
   }
   // Ids differ between worlds; the booked money must not.
   const booked = (
@@ -262,6 +262,52 @@ describe("order source retraction and revision", () => {
     sourceEvent: "cancelled",
   };
 
+  it("waits for posting before restoring a cancelled purchase without creating a competing lump", async () => {
+    const w = await world(null);
+    await w.mail("confirm", confirmation);
+    await w.mail("cancel", cancellation);
+    const before = await w.state();
+    expect(before.purchases[0]?.lifecycleDisposition).toBe("cancelled");
+    const tx = await seedBankTransaction(ctx.db, {
+      accountId: w.card.id,
+      kind: "purchase",
+      status: "pending",
+      transactionDate: "2026-09-02",
+      amount: moneyToMinor(40),
+      merchant: "SYNTHETIC WORKSHOP",
+    });
+    const reconcile = () =>
+      reconcilePurchaseOrder(
+        ctx.db,
+        { kind: "transaction", transactionId: tx.id },
+        { actor: ctx.actor },
+      );
+    await reconcile();
+    expect(await w.state()).toEqual(before);
+    await getDb(ctx.db)
+      .update(financialTransaction)
+      .set({ status: "posted", postedDate: "2026-09-03" })
+      .where(eq(financialTransaction.id, tx.id));
+    await reconcile();
+    const after = await w.state();
+    expect(after.purchases).toHaveLength(1);
+    expect(after.purchases[0]?.lifecycleDisposition).toBe("active");
+    expect(after.allocations).toHaveLength(1);
+  });
+  it("keeps competing cancelled orders untouched until a charge is identified", async () => {
+    const w = await world(null);
+    for (const orderId of ["ORDER-A", "ORDER-B"]) {
+      await w.mail(orderId, { ...confirmation, orderId });
+      await w.mail("cancel-" + orderId, { ...cancellation, orderId });
+    }
+    const before = await w.state();
+    expect(before.purchases.map((row) => row.lifecycleDisposition)).toEqual([
+      "cancelled",
+      "cancelled",
+    ]);
+    await w.charge(40);
+    expect(await w.state()).toEqual(before);
+  });
   it("replays and restores a cancellation after truncation and a renamed offset", async () => {
     const w = await world(null);
     const lines = [
