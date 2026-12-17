@@ -2911,7 +2911,7 @@ export async function runAgentCommands(
           );
         const discover = discoveryDue && authorized;
         if (slot !== undefined) busyEvidenceSlots.add(slot);
-        let done: Promise<boolean> | undefined;
+        let done: ReturnType<typeof dispatchEvidence> | undefined;
         try {
           const res = await cubby<AgentCommandClaimResponse>(
             connection,
