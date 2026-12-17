@@ -279,9 +279,10 @@ struct EntityBulkEditSheet: View {
                     Picker("Field", selection: $model.fieldKey) {
                         Text("Choose…").tag(String?.none)
                         ForEach(model.fields, id: \.key) { field in
-                            Text(field.label).tag(Optional(field.key))
+                            Label(field.label, icon: field.icon).tag(Optional(field.key))
                         }
                     }
+                    .labelStyle(.titleAndIcon)
                     .accessibilityIdentifier("bulkEdit.field")
                     if model.canClear {
                         ChoiceStrip(

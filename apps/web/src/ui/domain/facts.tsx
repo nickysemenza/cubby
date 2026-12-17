@@ -23,6 +23,8 @@ export interface Fact {
   /** Stable key; defaults to `label`. A columnar `RecordList` places the fact by this id. */
   id?: string;
   label: string;
+  /** A muted, decorative attribute glyph leading the label. */
+  icon?: ReactNode;
   value: ReactNode;
   tone?: RecordTone;
   /** Full text for a value a column may truncate. */
@@ -191,6 +193,7 @@ export function Facts({ facts, layout, columnOf, className }: FactsProps) {
             style={factColumnStyle(columnOf?.(id))}
           >
             <dt className="whitespace-nowrap text-muted-foreground">
+              <FactLabelIcon icon={fact.icon} />
               {fact.label}
             </dt>
             <dd
@@ -210,6 +213,19 @@ export function Facts({ facts, layout, columnOf, className }: FactsProps) {
   );
 }
 
+function FactLabelIcon({ icon }: { icon: ReactNode }) {
+  if (!icon) return null;
+  return (
+    <span
+      aria-hidden="true"
+      data-slot="fact-icon"
+      className="mr-1.5 inline-flex align-[-2px] text-muted-foreground"
+    >
+      {icon}
+    </span>
+  );
+}
+
 function FactRow({ fact }: { fact: Fact }) {
   return (
     <LedgerRow as="div" id={fact.anchor} data-full-width={fact.fullWidth}>
@@ -219,6 +235,7 @@ function FactRow({ fact }: { fact: Fact }) {
         data-slot="fact-label"
         className={fact.labelHidden ? "sr-only" : "text-muted-foreground"}
       >
+        <FactLabelIcon icon={fact.icon} />
         {fact.label}
       </LedgerCell>
       <LedgerCell as="dd" slot="secondary" data-slot="fact-value">

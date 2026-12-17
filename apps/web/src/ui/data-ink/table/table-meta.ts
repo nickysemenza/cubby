@@ -2,6 +2,7 @@ import type { Entity, EntityRef } from "@cubby/schemas/entity";
 import type { EntityFieldProvenance } from "@cubby/schemas/entity-fields";
 import type { GeneratedListFieldPresentation } from "@cubby/schemas/entity-projection-types";
 import { type NumberRange } from "@cubby/schemas/values/filter";
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import type { CellData, RowData } from "@tanstack/react-table";
 import { type ReactNode, useEffect } from "react";
 
@@ -176,6 +177,8 @@ interface TableGroupChoice {
   /** The column the choice groups by; its header offers "Group by". */
   columnId: string;
   label: string;
+  /** The choice's cross-platform attribute icon. */
+  icon?: CrossPlatformIconName;
 }
 
 export interface ServerTotals {

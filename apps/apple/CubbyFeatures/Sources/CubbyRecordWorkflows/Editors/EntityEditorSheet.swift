@@ -447,8 +447,10 @@ package struct EntityEditorSheet: View {
                 ?? EntityFieldValue.text(value, field: field)
                 ?? (value == nil || value == .null || value?.arrayValue?.isEmpty == true
                     ? "None" : "Value saved")
-            LabeledContent(field.label) {
+            LabeledContent {
                 Text(summary).foregroundStyle(.secondary).textSelection(.enabled)
+            } label: {
+                AttributeLabel(field.label, icon: field.icon)
             }
             OpenOnWebButton(
                 target: model.recordID.map { handoff.target(key: key, id: $0) }

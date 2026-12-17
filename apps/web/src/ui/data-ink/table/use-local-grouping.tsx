@@ -1,7 +1,9 @@
 import type { ListGroupSummary } from "@cubby/schemas/pagination";
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import type { RowData } from "@tanstack/react-table";
 import { useCallback, useMemo, useState } from "react";
 
+import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { RowsIcon } from "~/ui/icons/rows.gen";
@@ -22,6 +24,8 @@ export interface LocalGroupOption<T> {
   key: string;
   /** Label shown in the Group by menu and GroupConfig choice. */
   label: string;
+  /** Optional cross-platform attribute icon for this grouping option. */
+  icon?: CrossPlatformIconName;
   /** Group bucket value for a row; rows sharing a value land in one section. */
   value: (row: T) => string;
   /** Human label for a group bucket (defaults to the bucket value). */
@@ -147,6 +151,8 @@ export function useLocalGrouping<T extends RowData>({
         dateKind: null,
         buckets: [],
         label: activeOption.label,
+        icon: activeOption.icon ?? "choice",
+        section: "core",
         noValueLabel: activeOption.noValueLabel ?? "Other",
         reason: null,
         value: { kind: "derived", options: null },
@@ -213,6 +219,7 @@ function LocalGroupByControl<T>({
             aria-current={option.key === value ? "true" : undefined}
             onClick={() => onChange(option.key)}
           >
+            <AttributeIcon name={option.icon ?? "choice"} />
             <span>{option.label}</span>
             {option.key === value ? (
               <CheckIcon

@@ -140,6 +140,7 @@ struct EntityFilterDraft: Hashable {
         let columnId: String
         let side: Side
         let label: String
+        let icon: CubbyIcon
         var id: String { "\(columnId).\(side)" }
     }
 
@@ -149,10 +150,10 @@ struct EntityFilterDraft: Hashable {
         sections(of: descriptor).flatMap { filter in
             [
                 includedSummary(filter, in: descriptor, state: state, recordName: recordName).map {
-                    Chip(columnId: filter.columnId, side: .include, label: $0)
+                    Chip(columnId: filter.columnId, side: .include, label: $0, icon: filter.icon)
                 },
                 excludedSummary(filter, in: descriptor, state: state, recordName: recordName).map {
-                    Chip(columnId: filter.columnId, side: .exclude, label: $0)
+                    Chip(columnId: filter.columnId, side: .exclude, label: $0, icon: filter.icon)
                 },
             ].compactMap(\.self)
         }
@@ -664,7 +665,8 @@ struct EntityFilterSheet: View {
                         control(for: filter)
                     } header: {
                         HStack {
-                            Text(EntityFilterDraft.label(for: filter, in: descriptor))
+                            AttributeLabel(
+                                EntityFilterDraft.label(for: filter, in: descriptor), icon: filter.icon)
                             Spacer()
                             if draft.isActive(filter) {
                                 Button("Clear") { draft.clear(filter) }
@@ -812,7 +814,7 @@ struct EntityFilterSheet: View {
             Section("Active") {
                 ForEach(chips) { chip in
                     HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                        Text(chip.label)
+                        AttributeLabel(chip.label, icon: chip.icon)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Button("Remove", systemImage: CubbyIcon.clear.systemName) {
@@ -847,9 +849,9 @@ struct EntityFilterSheet: View {
                         Button {
                             opened.insert(filter.columnId)
                         } label: {
-                            Label(
+                            AttributeLabel(
                                 EntityFilterDraft.label(for: filter, in: descriptor),
-                                icon: .add)
+                                icon: filter.icon)
                         }
                         .accessibilityIdentifier("filter.add.\(filter.columnId)")
                     }
@@ -858,14 +860,17 @@ struct EntityFilterSheet: View {
                 Section {
                     Menu {
                         ForEach(closed, id: \.columnId) { filter in
-                            Button(EntityFilterDraft.label(for: filter, in: descriptor)) {
+                            Button {
                                 opened.insert(filter.columnId)
+                            } label: {
+                                Label(EntityFilterDraft.label(for: filter, in: descriptor), icon: filter.icon)
                             }
                             .accessibilityIdentifier("filter.add.\(filter.columnId)")
                         }
                     } label: {
                         Label("Add filter", icon: .add)
                     }
+                    .labelStyle(.titleAndIcon)
                     .accessibilityIdentifier("filter.add")
                 }
             }

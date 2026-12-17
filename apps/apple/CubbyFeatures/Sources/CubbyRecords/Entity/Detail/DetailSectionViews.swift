@@ -723,16 +723,22 @@ struct FieldsSectionView: View {
     @ViewBuilder
     private func fieldRow(_ field: FieldDescriptor) -> some View {
         if let handoff = NativePresentationCoverage.detailHandoff(field) {
-            LabeledContent(field.label) {
+            LabeledContent {
                 OpenOnWebButton(target: handoff.target(key: descriptor.key, id: row.id), label: handoff.label)
+            } label: {
+                AttributeLabel(field.label, icon: field.icon)
             }
         } else if let reason = field.displayApplicabilityRefusal(in: row.raw) {
-            LabeledContent(field.label) { inapplicableValue(field, reason: reason) }
+            LabeledContent {
+                inapplicableValue(field, reason: reason)
+            } label: {
+                AttributeLabel(field.label, icon: field.icon)
+            }
         } else if field.reference?.multiple == true {
             RecordReferenceList(
                 field: field, row: row, subject: EntityRef(entity: descriptor.key, id: row.id))
         } else if field.itemsPath != nil {
-            DetailDisplayRows(label: field.label, rows: field.detailItems(in: row.raw))
+            DetailDisplayRows(field: field, rows: field.detailItems(in: row.raw))
         } else if field.detailRenderer == .productExternalIds {
             let identifiers = IdentifierPresentation.grouped(
                 field.surfaceValue(in: row.raw, surface: "detail") ?? .null)
@@ -752,12 +758,14 @@ struct FieldsSectionView: View {
                     SpendingCategorySummaryView(
                         summary: summary, contextOnly: descriptor.key == .financialTransaction)
                 } else {
-                    LabeledContent(field.label) {
+                    LabeledContent {
                         Text(
                             UnsupportedNativeResponse(context: "spending category summary", raw: value)
                                 .localizedDescription
                         )
                         .font(.caption).textSelection(.enabled)
+                    } label: {
+                        AttributeLabel(field.label, icon: field.icon)
                     }
                 }
             }
@@ -954,7 +962,8 @@ struct RelationSectionView: View {
                 // once per row.
                 loading(
                     RelationGroupHeading(
-                        title: model.title, count: model.list.meta?.totalCount.map(ValueFormat.count)))
+                        title: model.title, count: model.list.meta?.totalCount.map(ValueFormat.count),
+                        icon: model.relationIcon))
                 if fields.hasVisibleRows { fields }
                 content
             }
@@ -967,7 +976,8 @@ struct RelationSectionView: View {
                     if fields.hasVisibleRows { fields }
                     content
                 } header: {
-                    Text(model.countedTitle).detailContentsHeader(empty: false)
+                    AttributeLabel(model.countedTitle, icon: model.relationIcon)
+                        .detailContentsHeader(empty: false)
                 })
         }
     }
@@ -1123,6 +1133,7 @@ struct RelationSectionView: View {
 
 package extension RelationSectionModel {
     var title: String { section.title ?? target.plural }
+    var relationIcon: CubbyIcon { source.relation(spec.relation)?.icon ?? target.icon }
     /// "Photos · 12" once the first page reports the relation's total.
     var countedTitle: String {
         list.meta?.totalCount.map { "\(title) · \(ValueFormat.count($0))" } ?? title
@@ -1141,7 +1152,8 @@ struct EntityJournalSectionView: View {
         Section {
             journalContent
         } header: {
-            Text(model.section.title ?? "Journal").detailContentsHeader(empty: false)
+            AttributeLabel(model.section.title ?? "Journal", icon: model.relationIcon)
+                .detailContentsHeader(empty: false)
         }
         .task {
             await model.list.loadInitial()
@@ -1341,13 +1353,13 @@ private struct DetailFieldContentStyle: LabeledContentStyle {
 /// A field's server-composed display rows (`display.itemsPath`): the title, second line, and
 /// trailing figure are the server's words; a row that names a record opens it.
 struct DetailDisplayRows: View {
-    let label: String
+    let field: FieldDescriptor
     let rows: [DetailDisplayRow]
     @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            Text(label).font(.cubbyLabel)
+            AttributeLabel(field.label, icon: field.icon).font(.cubbyLabel)
             ForEach(Array(rows.enumerated()), id: \.offset) { _, item in
                 if let entity = item.entity, let id = item.id {
                     NavigationLink(value: Route.entityDetail(entity, id: id)) { content(item) }

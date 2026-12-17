@@ -928,6 +928,7 @@ Rules:
             suggest: { basis: ["name", "model", "notes"], apply: "review" },
           }),
           display: {
+            icon: "brand",
             columnGroup: "Catalog",
             labelPath: "brandName",
             width: "md",
@@ -2516,8 +2517,8 @@ Rules:
         stockLocation: { via: "inventory.location" },
         growsPlant: { via: "grows-plant" },
         servingAsLocations: { via: "locations" },
-        components: { via: "components" },
-        containingKits: { via: "containing-kits" },
+        components: { via: "components", icon: "stack" },
+        containingKits: { via: "containing-kits", icon: "item" },
         // Filter-only values. Kit accounting, ownership reconciliation and
         // unknown quantity lines are live ledger SQL.
         upcPresence: { type: "boolean" },

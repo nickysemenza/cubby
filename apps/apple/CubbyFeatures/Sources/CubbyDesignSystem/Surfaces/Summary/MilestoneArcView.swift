@@ -6,12 +6,14 @@ import SwiftUI
 package struct SummaryMilestone: Identifiable, Hashable {
     package let id: String
     package let label: String
+    package let icon: CubbyIcon?
     package let date: Date
     package let isDone: Bool
 
-    package init(id: String, label: String, date: Date, isDone: Bool) {
+    package init(id: String, label: String, date: Date, isDone: Bool, icon: CubbyIcon? = nil) {
         self.id = id
         self.label = label
+        self.icon = icon
         self.date = date
         self.isDone = isDone
     }
@@ -118,7 +120,7 @@ private struct MilestoneRow: View {
                 )
                 .font(.caption)
                 .accessibilityHidden(true)
-            Text(milestone.label)
+            AttributeLabel(milestone.label, icon: milestone.icon)
                 .font(.subheadline)
                 .foregroundStyle(milestone.isDone ? CubbyTokens.foregroundSecondary : CubbyTokens.foreground)
                 .lineLimit(2)

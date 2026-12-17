@@ -4,6 +4,7 @@ import type { GeneratedListFieldPresentation } from "@cubby/schemas/entity-proje
 import { filterFieldLabel } from "@cubby/schemas/filter-sentinel-fields";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { CURRENT_MEMBER_FILTER } from "@cubby/schemas/values/filter";
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import type { QueryClient } from "@tanstack/react-query";
 import { match } from "ts-pattern";
 
@@ -16,6 +17,7 @@ import {
   type FilterValueType,
 } from "~/ui/data-ink/table/filter-bar-core";
 import type { FilterConfig } from "~/ui/data-ink/table/table-meta";
+import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { OptionGlyph, optionGlyphName } from "~/ui/domain/option-glyph";
 import {
   deferredFilterOptionSource,
@@ -46,6 +48,8 @@ const optionGlyphIcon = (glyph: string | null | undefined) => {
 
 export interface FilterSpec extends FilterSpecCore {
   presentation?: GeneratedListFieldPresentation;
+  /** The descriptor's resolved attribute icon. */
+  icon?: CrossPlatformIconName;
   unsupportedReason?: string;
   group?: string;
   placeholder: string;
@@ -106,6 +110,7 @@ export const getEntityFilters = (
           descriptor.columnId,
         ),
         placeholder: descriptor.placeholder,
+        icon: descriptor.icon,
         ...(descriptor.optionSource
           ? { optionSource: descriptor.optionSource }
           : {}),
@@ -302,6 +307,23 @@ const filterGroup = (
         : "Other";
 };
 
+/** A filter's leading glyph: its attribute icon, else its reference entity's. */
+const filterIcon = (spec: FilterSpec) => {
+  const name = spec.presentation?.icon ?? spec.icon;
+  if (name)
+    return (
+      <AttributeIcon name={name} className="size-3.5 text-muted-foreground" />
+    );
+  if (spec.referenceEntity)
+    return (
+      <EntityIcon
+        entity={spec.referenceEntity}
+        className="size-3.5 text-muted-foreground"
+      />
+    );
+  return undefined;
+};
+
 const specFilterConfig = (
   spec: FilterSpec,
   specs: readonly FilterSpec[],
@@ -319,12 +341,8 @@ const specFilterConfig = (
     filterType: filterTypeForSpec(spec),
     kind: spec.kind,
     valueType: filterValueType(spec),
-    ...(reference
-      ? {
-          referenceEntity: reference,
-          icon: <EntityIcon entity={reference} className="size-3.5" />,
-        }
-      : {}),
+    ...(reference ? { referenceEntity: reference } : {}),
+    icon: filterIcon(spec),
     group: spec.group ?? filterGroup(spec),
     ...(isFreeText(spec, runtimeOptions) ? { freeText: true } : {}),
     ...(spec.exclusiveGroup ? { exclusiveGroup: spec.exclusiveGroup } : {}),

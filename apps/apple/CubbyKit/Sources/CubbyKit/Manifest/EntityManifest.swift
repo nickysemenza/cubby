@@ -53,6 +53,25 @@ extension EntityDescriptor {
     public func field(_ key: String) -> FieldDescriptor? { fields.first { $0.key == key } }
     public func filter(_ columnId: String) -> FilterDescriptor? { filters.first { $0.columnId == columnId } }
     public func relation(_ key: String) -> RelationDescriptor? { relations.first { $0.key == key } }
+
+    public func sortLabel(_ key: String) -> String {
+        sortPresentation[key]?.label ?? field(key)?.label ?? key
+    }
+
+    public func sortIcon(_ key: String) -> CubbyIcon {
+        sortPresentation[key]?.icon ?? field(key)?.icon ?? .text
+    }
+
+    public func groupMenuKey(_ key: String) -> String {
+        groupChoice(key)?.menuKey ?? key
+    }
+
+    public func visibleGroupChoices(activeKeys: [String]) -> [GroupChoice] {
+        let active = Set(activeKeys)
+        return grouping.filter { choice in
+            choice.listed || (active.contains(choice.id) && groupMenuKey(choice.id) == choice.id)
+        }
+    }
 }
 
 extension EntityKey {

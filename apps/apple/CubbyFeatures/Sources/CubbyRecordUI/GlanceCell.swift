@@ -19,16 +19,18 @@ package struct GlanceCellWide: PreferenceKey {
 /// The glance cell frame: a quiet label over its content.
 package struct GlanceCell<Content: View>: View {
     let label: String
+    let icon: CubbyIcon?
     @ViewBuilder let content: Content
 
-    package init(label: String, @ViewBuilder content: () -> Content) {
+    package init(label: String, icon: CubbyIcon? = nil, @ViewBuilder content: () -> Content) {
         self.label = label
+        self.icon = icon
         self.content = content()
     }
 
     package var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label)
+            AttributeLabel(label, icon: icon)
                 .font(.cubbyLabel)
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
                 .lineLimit(1)

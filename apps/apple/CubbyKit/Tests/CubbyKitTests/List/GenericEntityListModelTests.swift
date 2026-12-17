@@ -318,6 +318,24 @@ struct GenericEntityListModelTests {
         #expect(last.first?["bucket"] == "quarter")
     }
 
+    @Test func groupingKeepsSavedAliasAndExcludesItsCanonicalChoice() async throws {
+        defer { ListStub.handler.withLock { $0 = nil } }
+        let page = try productPage(id: "PRD-2345", name: "Base", page: 1, total: 1)
+        ListStub.handler.withLock { $0 = { _ in (200, page) } }
+        let model = GenericEntityListModel(
+            descriptor: EntityCatalog[.product], client: try makeClient(), groupBy: "ingredientId",
+            searchDebounceNanoseconds: 0)
+
+        await model.addGroupDimension("ingredient")
+        #expect(model.groupDimensions.map(\.key) == ["ingredientId"])
+        await model.apply(groupDimensions: [
+            .init(key: "ingredientId"), .init(key: "ingredient"), .init(key: "brandId"),
+        ])
+        #expect(model.groupDimensions.map(\.key) == ["ingredientId", "brandId"])
+        await model.apply(groupBy: "ingredient")
+        #expect(model.groupDimensions.map(\.key) == ["ingredientId"])
+    }
+
     @Test func loadsProductsIntoRows() async throws {
         defer { ListStub.handler.withLock { $0 = nil } }
         let payload = try Fixtures.data(named: "products-list.json")

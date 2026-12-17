@@ -7,6 +7,8 @@ const choice: GroupConfig["choice"] = {
   listed: true,
   key: "type",
   label: "Type",
+  icon: "kind",
+  section: "core",
   noValueLabel: "Unassigned",
   reason: null,
   value: { kind: "derived", options: null },

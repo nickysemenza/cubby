@@ -78,10 +78,10 @@ struct EntityInspectorRail: View {
 
     /// Where the record stands: its code, kind, and the server's own timestamps.
     private var provenance: [InspectorFact] {
-        var facts: [InspectorFact] = [.init(label: "Kind", value: descriptor.singular)]
+        var facts: [InspectorFact] = [.init(label: "Kind", value: descriptor.singular, icon: .kind)]
         for (key, label) in [("createdAt", "Created"), ("updatedAt", "Updated")] {
             if let text = row.raw.recordValue(key)?.stringValue {
-                facts.append(.init(label: label, value: Self.day(text)))
+                facts.append(.init(label: label, value: Self.day(text), icon: descriptor.field(key)?.icon))
             }
         }
         return facts

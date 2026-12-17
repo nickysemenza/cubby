@@ -39,6 +39,45 @@ struct EntityManifestTests {
         #expect(EntityCatalog[.product].groupChoice("tags") != nil)
     }
 
+    @Test func productGroupingMenuShowsCanonicalChoicesAndKeepsUnlistedActiveKeys() {
+        let product = EntityCatalog[.product]
+        let listed = product.visibleGroupChoices(activeKeys: [])
+        #expect(listed.count == 26)
+        #expect(product.grouping.filter(\.listed).count == 26)
+        #expect(listed.filter { $0.label == "Ingredient" }.map(\.id) == ["ingredient"])
+        #expect(listed.filter { $0.label == "Grows plant" }.map(\.id) == ["growsPlant"])
+        #expect(product.groupMenuKey("ingredientId") == "ingredient")
+        #expect(product.groupMenuKey("growsPlantId") == "growsPlant")
+        #expect(product.visibleGroupChoices(activeKeys: ["ingredientId", "growsPlantId"]) == listed)
+
+        let active = product.visibleGroupChoices(activeKeys: ["ingredientId", "deletedAt"])
+        #expect(active.filter { !$0.listed }.map(\.id) == ["deletedAt"])
+    }
+
+    @Test func sortPresentationCoversVirtualKeysAndOverrides() {
+        let product = EntityCatalog[.product]
+        #expect(product.sortFields.contains("location"))
+        #expect(product.field("location") == nil)
+        #expect(product.sortLabel("location") == "Locations")
+        #expect(product.sortIcon("location") == .location)
+        #expect(product.sortLabel("machineryStage") == "Stage")
+        #expect(product.sortIcon("machineryStage") == .automation)
+        #expect(product.sortLabel("name") == "Product name")
+        #expect(product.sortLabel("createdAt") == "Created at")
+        #expect(product.sortIcon("createdAt") == .created)
+        #expect(product.sortLabel("synthetic") == "synthetic")
+        #expect(product.sortIcon("synthetic") == .text)
+    }
+
+    @Test func attributeIconsDecodeFromTheManifest() {
+        let product = EntityCatalog[.product]
+        #expect(product.field("tags")?.icon == .tags)
+        #expect(product.filter("tags")?.icon == .tags)
+        #expect(product.groupChoice("ingredient")?.icon == .ingredient)
+        #expect(product.groupChoice("ingredient")?.section == .related)
+        #expect(product.relation("grows-plant")?.icon == .plant)
+    }
+
     // Native dropped option roles and glyphs at the catalog, and relation sections lost their
     // declared grouping, so Project Tasks rendered flat, uncoloured chips.
     @Test func relationGroupingAndOptionRolesArriveOnTheWire() throws {
@@ -112,14 +151,14 @@ struct EntityManifestTests {
         let field = try JSONDecoder().decode(
             FieldDescriptor.self,
             from: Data(
-                #"{"key":"itemizationExpectation","label":"Receipt expectation","kind":"enum","nullable":true,"suggestion":{"basis":["name","notes"],"mode":"fill"},"inCreate":true,"requiredOnCreate":false,"inUpdate":true,"showInList":false,"showInDetail":true,"listHidden":false,"mobileInteractive":false}"#
+                #"{"key":"itemizationExpectation","label":"Receipt expectation","icon":"choice","kind":"enum","nullable":true,"suggestion":{"basis":["name","notes"],"mode":"fill"},"inCreate":true,"requiredOnCreate":false,"inUpdate":true,"showInList":false,"showInDetail":true,"listHidden":false,"mobileInteractive":false}"#
                     .utf8))
         #expect(field.suggestion?.basis == ["name", "notes"])
         #expect(field.suggestion?.mode == "fill")
         let old = try JSONDecoder().decode(
             FieldDescriptor.self,
             from: Data(
-                #"{"key":"name","label":"Name","kind":"text","nullable":false,"inCreate":true,"requiredOnCreate":true,"inUpdate":true,"showInList":true,"showInDetail":true,"listHidden":false,"mobileInteractive":false}"#
+                #"{"key":"name","label":"Name","icon":"text","kind":"text","nullable":false,"inCreate":true,"requiredOnCreate":true,"inUpdate":true,"showInList":true,"showInDetail":true,"listHidden":false,"mobileInteractive":false}"#
                     .utf8))
         #expect(old.suggestion == nil)
     }

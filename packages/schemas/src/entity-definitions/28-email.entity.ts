@@ -655,7 +655,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "identifier",
         nullable: true,
         reference: { entity: "run" },
-        label: "Processing Run",
+        label: "Processing run",
         display: { list: false },
         validation: readOnly(runShortcode.nullable()),
       },

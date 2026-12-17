@@ -115,6 +115,10 @@ struct EntityFilterChipBar: View {
             apply(draft.state)
         } label: {
             HStack(spacing: CubbyTokens.Space.xs) {
+                Image(chip.icon)
+                    .imageScale(.small)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
                 Text(shortLabel(chip))
                     .lineLimit(1)
                     .truncationMode(.tail)

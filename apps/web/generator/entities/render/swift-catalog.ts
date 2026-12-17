@@ -278,12 +278,17 @@ const options = (
 
 const filterJSON = (
   filter: CompiledEntity["filterDescriptors"][number],
+  presentation: CompiledEntity["listFields"]["presentation"],
   entityKey: EntityKeyLookup,
   context: string,
 ) => ({
   columnId: filter.columnId,
   urlKey: filter.urlKey,
   kind: filter.kind,
+  icon: assertCrossPlatformIcon(
+    presentation[filter.columnId]?.icon ?? "choice",
+    `${context}.filters.${filter.columnId}.icon`,
+  ),
   placeholder: filter.placeholder,
   label: filter.label ?? null,
   options: options(filter.options),
@@ -415,6 +420,7 @@ const fieldDisplayJSON = (display: Field["display"]) => ({
 const fieldJSON = (
   field: Field,
   fieldModel: CompiledEntity["fieldModel"],
+  presentation: CompiledEntity["listFields"]["presentation"],
   classificationPolicies: CompiledEntity["classificationPolicies"],
   entityKey: EntityKeyLookup,
   entityForPrefix: EntityForPrefix,
@@ -428,6 +434,10 @@ const fieldJSON = (
     valueOptions: options(field.display.valueOptions ?? null),
     label: field.label,
     columnLabel: field.display.columnLabel ?? null,
+    icon: assertCrossPlatformIcon(
+      presentation[field.key]?.icon ?? "text",
+      `${where}.icon`,
+    ),
     kind: field.kind,
     dateRangeSemantics: field.dateRange?.semantics ?? null,
     nullable: field.nullable,
@@ -869,6 +879,38 @@ const entityJSON = (
           placeholder: `Search ${plural.toLowerCase()} or shortcode`,
         }
       : null;
+  const presentation = entity.listFields.presentation;
+  const fieldKeySet = new Set(entity.fieldModel.fields.map(({ key }) => key));
+  const sortFields = [...(entity.fieldModel.sort?.fields ?? [])];
+  const sortPresentation = Object.fromEntries(
+    sortFields.flatMap((fieldKey) => {
+      const entry = presentation[fieldKey];
+      if (!entry) return [];
+      // Emit for virtual sort keys lacking a FieldDescriptor, or when the
+      // compiled sort label/icon differs from the stored field.
+      const backing = fieldKeySet.has(fieldKey)
+        ? entity.fieldModel.fields.find(({ key }) => key === fieldKey)
+        : undefined;
+      if (
+        backing &&
+        backing.label === entry.label &&
+        entry.icon === (presentation[backing.key]?.icon ?? "text")
+      )
+        return [];
+      return [
+        [
+          fieldKey,
+          {
+            label: entry.label,
+            icon: assertCrossPlatformIcon(
+              entry.icon,
+              `${context}.sortPresentation.${fieldKey}.icon`,
+            ),
+          },
+        ] as const,
+      ];
+    }),
+  );
   return {
     key: entityKey(entity.key, context),
     singular: entity.inspector.singular,
@@ -876,18 +918,35 @@ const entityJSON = (
     basePath: entity.route.basePath,
     shortcodePrefix: entity.shortcode ?? null,
     titleField: entity.inspector.titleField,
-    sortFields: [...(entity.fieldModel.sort?.fields ?? [])],
-    grouping: entity.listFields.grouping.map((choice) => ({
-      id: choice.key,
-      label: choice.label,
-      noValueLabel: choice.noValueLabel,
-      reason: choice.reason,
-      filter: choice.filter === null ? null : { ...choice.filter },
-      levels: choice.levels,
-      levelReason: choice.levelReason,
-      // A date choice's calendar buckets (day … year); empty otherwise.
-      buckets: [...choice.buckets],
-    })),
+    sortFields,
+    sortPresentation,
+    grouping: entity.listFields.grouping.map((choice) => {
+      const entry = presentation[choice.key];
+      const canonical =
+        !choice.listed &&
+        entry?.group.supported &&
+        entry.group.key !== choice.key
+          ? entry.group.key
+          : undefined;
+      return {
+        id: choice.key,
+        listed: choice.listed,
+        ...(canonical ? { menuKey: canonical } : {}),
+        label: choice.label,
+        icon: assertCrossPlatformIcon(
+          choice.icon,
+          `${context}.grouping.${choice.key}.icon`,
+        ),
+        section: choice.section,
+        noValueLabel: choice.noValueLabel,
+        reason: choice.reason,
+        filter: choice.filter === null ? null : { ...choice.filter },
+        levels: choice.levels,
+        levelReason: choice.levelReason,
+        // A date choice's calendar buckets (day … year); empty otherwise.
+        buckets: [...choice.buckets],
+      };
+    }),
     domain: entity.inspector.domain,
     icon: assertCrossPlatformIcon(
       entityIconName(entity.key),
@@ -918,6 +977,7 @@ const entityJSON = (
       fieldJSON(
         field,
         entity.fieldModel,
+        presentation,
         entity.classificationPolicies,
         entityKey,
         entityForPrefix,
@@ -940,13 +1000,17 @@ const entityJSON = (
               owner.subtreeDefault !== false,
           ),
       )
-      .map((filter) => filterJSON(filter, entityKey, context)),
+      .map((filter) => filterJSON(filter, presentation, entityKey, context)),
     relations: entity.relations.map((relation) => ({
       key: relation.key,
       label: relation.label,
       target: entityKey(
         relation.target,
         `${context}.relations.${relation.key}`,
+      ),
+      icon: assertCrossPlatformIcon(
+        entityIconName(relation.target),
+        `${context}.relations.${relation.key}.icon`,
       ),
       cardinality: relation.cardinality,
     })),

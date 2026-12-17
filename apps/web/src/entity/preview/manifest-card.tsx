@@ -56,7 +56,13 @@ export type BodyBlock =
   | { kind: "nutrients"; nutrients: Record<string, number>; label?: string }
   | {
       kind: "stats";
-      stats: { label: string; value: ReactNode; caption?: string }[];
+      stats: {
+        label: string;
+        /** A muted, decorative attribute glyph leading the label. */
+        icon?: ReactNode;
+        value: ReactNode;
+        caption?: string;
+      }[];
       layout?: "grid" | "list";
     }
   | {
@@ -226,7 +232,10 @@ function BodyBlockView({ block }: { block: BodyBlock }) {
               key={s.label}
               className="flex items-baseline justify-between gap-3 py-1.5"
             >
-              <dt className="shrink-0 text-muted-foreground">{s.label}</dt>
+              <dt className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
+                {s.icon}
+                {s.label}
+              </dt>
               <dd className="min-w-0 text-right font-medium text-foreground tabular-nums">
                 {s.value}
                 {s.caption && (

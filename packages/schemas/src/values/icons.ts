@@ -352,7 +352,11 @@ export const ICONS = {
     sameGlyphAs: "overdue",
   },
   emptySlot: { phosphor: "SelectionSlash", sfSymbol: "square.dashed" },
-  valuePresent: { sfSymbol: "circle.fill" },
+  valuePresent: {
+    phosphor: "Circle",
+    sfSymbol: "circle.fill",
+    sameGlyphAs: "incomplete",
+  },
 
   // ── Concepts ───────────────────────────────────────────────────────────
   ai: {
@@ -457,6 +461,19 @@ export const ICONS = {
   text: { phosphor: "TextT", sfSymbol: "textformat" },
   number: { phosphor: "Hash", sfSymbol: "number" },
   boolean: { phosphor: "ToggleLeft", sfSymbol: "switch.2" },
+  choice: { phosphor: "ListBullets", sfSymbol: "list.bullet.circle" },
+  structured: { phosphor: "BracketsCurly", sfSymbol: "curlybraces" },
+  tags: { phosphor: "TagChevron", sfSymbol: "tag.square" },
+  identifier: { phosphor: "Fingerprint", sfSymbol: "number.square" },
+  alias: { phosphor: "Quotes", sfSymbol: "quote.opening" },
+  brand: { phosphor: "Seal", sfSymbol: "seal" },
+  created: {
+    phosphor: "CalendarPlus",
+    sfSymbol: "calendar.badge.plus",
+    sameGlyphAs: "addToCalendar",
+  },
+  acquisitionOrigin: { phosphor: "Gift", sfSymbol: "gift" },
+  packageForm: { phosphor: "CubeFocus", sfSymbol: "shippingbox.circle" },
   date: {
     phosphor: "CalendarBlank",
     sfSymbol: "calendar",
@@ -706,6 +723,18 @@ export const ICONS = {
   },
   auto: { phosphor: "Car", sfSymbol: "car" },
   travel: { phosphor: "AirplaneTilt", sfSymbol: "airplane" },
+
+  // ── Shared attribute concepts (after entries they alias) ───────────────
+  kind: {
+    phosphor: "Shapes",
+    sfSymbol: "square.on.circle",
+    sameGlyphAs: "shapes",
+  },
+  commodity: {
+    phosphor: "Grains",
+    sfSymbol: "circle.grid.2x2",
+    sameGlyphAs: "carbs",
+  },
 } as const satisfies Record<string, IconSpec>;
 
 export type IconName = keyof typeof ICONS;

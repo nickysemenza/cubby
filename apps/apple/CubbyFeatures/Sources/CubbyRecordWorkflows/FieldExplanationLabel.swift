@@ -35,7 +35,7 @@ package struct FieldExplanationLabel: View {
 
     package var body: some View {
         let displayed = raw.flatMap { FieldEnvelope.of($0, field: field) }
-        Text(iconOnly ? "" : (labelOverride ?? field.label))
+        AttributeLabel(iconOnly ? "" : (labelOverride ?? field.label), icon: iconOnly ? nil : field.icon)
             .foregroundStyle(emptyLabel ? .secondary : .primary)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier(

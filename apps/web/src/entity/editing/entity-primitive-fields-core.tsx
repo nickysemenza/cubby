@@ -45,7 +45,11 @@ import {
   ownedElsewhere,
   type PresentationCoverage,
 } from "~/entity/presentation-coverage";
-import { FormFieldGroup } from "~/ui/forms/form-field-group";
+import { AttributeIcon } from "~/ui/domain/attribute-icon";
+import {
+  FormFieldGroup,
+  FormFieldLabelIcon,
+} from "~/ui/forms/form-field-group";
 import {
   NullableNumericField,
   PlainDateField,
@@ -607,18 +611,25 @@ export function EntityPrimitiveFieldsCore({
         );
         const fieldOptions = options[field.key] ?? {};
         const name = paths[field.key] ?? field.key;
-        return renderPrimitiveField({
-          entity,
-          field,
-          presentation,
-          form,
-          idPrefix,
-          fieldOptions,
-          name,
-          costName: paths.cost ?? "cost",
-          mode,
-          extensions,
-        });
+        return (
+          <FormFieldLabelIcon
+            key={field.key}
+            value={<AttributeIcon name={field.icon} />}
+          >
+            {renderPrimitiveField({
+              entity,
+              field,
+              presentation,
+              form,
+              idPrefix,
+              fieldOptions,
+              name,
+              costName: paths.cost ?? "cost",
+              mode,
+              extensions,
+            })}
+          </FormFieldLabelIcon>
+        );
       })}
     </>
   );
@@ -845,7 +856,23 @@ function renderSingularReference({
 }
 
 /** One rendered intent field, in `EntityIntentFields`' own dispatch order. */
-export function renderIntentFieldCore({
+export function renderIntentFieldCore(
+  props: Parameters<typeof renderIntentFieldBody>[0],
+): ReactNode {
+  const node = renderIntentFieldBody(props);
+  if (node === null) return null;
+  // Every label this field's editor draws leads with its attribute icon.
+  return (
+    <FormFieldLabelIcon
+      key={props.field.key}
+      value={<AttributeIcon name={props.field.icon} />}
+    >
+      {node}
+    </FormFieldLabelIcon>
+  );
+}
+
+function renderIntentFieldBody({
   queryClient,
   entity,
   field,

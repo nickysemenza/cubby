@@ -95,7 +95,7 @@ private struct SummaryMetaItem: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(figure.label).cubbyEyebrow().lineLimit(1)
+            AttributeLabel(figure.label, icon: figure.icon).cubbyEyebrow().lineLimit(1)
             HStack(spacing: 3) {
                 Text(figure.value)
                     .font(.cubbyData)

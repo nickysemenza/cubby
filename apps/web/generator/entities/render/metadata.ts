@@ -104,6 +104,8 @@ const browserFilterDescriptors = (entity: CompiledEntity) =>
         );
       return {
         ...descriptor,
+        icon:
+          entity.listFields.presentation[descriptor.columnId]?.icon ?? "choice",
         options: options ?? null,
         expandRule: expandRef ? filterExpandRule(expandRef.export) : null,
         brand: brandRef,
@@ -255,7 +257,7 @@ export const renderEntityMetadataArtifacts = (
     };
   };
   const fieldModels = Object.fromEntries(
-    entities.map(({ key, fieldModel }) => {
+    entities.map(({ key, fieldModel, listFields }) => {
       // `derived`/`rows`/`hierarchy`/`grouping` are emitted compiled, in
       // entity-list-fields.gen.ts; `stored` in entity-stored-derived.gen.ts.
       const {
@@ -283,6 +285,7 @@ export const renderEntityMetadataArtifacts = (
           ),
           fields: fieldModel.fields.map(({ validation, ...field }) => ({
             ...field,
+            icon: listFields.presentation[field.key]?.icon ?? "text",
             storedKey: field.storedKey ?? null,
             storedPath: field.storedPath ?? null,
             // `resolution.inherit` is emitted compiled, as list fields' `inherit`.
@@ -1350,6 +1353,98 @@ export const renderEntityMetadataArtifacts = (
           ),
         },
       ],
+    }),
+    // Core type and kernel attribute icons load eagerly so cold/embedded surfaces
+    // never wait on a chunk; domain-specific attribute icons load per entity.
+    (() => {
+      const coreAttributeIcons = [
+        "agent",
+        "automation",
+        "boolean",
+        "breakdown",
+        "choice",
+        "created",
+        "date",
+        "delete",
+        "hierarchy",
+        "history",
+        "identifier",
+        "image",
+        "inProgress",
+        "info",
+        "kind",
+        "link",
+        "money",
+        "note",
+        "number",
+        "person",
+        "photos",
+        "quality",
+        "search",
+        "structured",
+        "tags",
+        "text",
+        "valuePresent",
+        "warning",
+        "work",
+      ] as const;
+      return artifact(
+        "apps/web/src/entity/generated/core-attribute-icons.gen.ts",
+        {
+          imports: [
+            { from: "~/ui/icon", names: ["Icon"], typeOnly: true },
+            ...coreAttributeIcons.map((name) => ({
+              from: phosphorModule(phosphorGlyph(name)),
+              names: [`${phosphorGlyph(name)}Icon as ${iconExportName(name)}`],
+            })),
+          ],
+          consts: [
+            {
+              name: "CORE_ATTRIBUTE_ICONS",
+              type: "Readonly<Record<string, Icon>>",
+              value: Object.fromEntries(
+                coreAttributeIcons.map((name) => [
+                  name,
+                  tsReference(iconExportName(name)),
+                ]),
+              ),
+            },
+          ],
+        },
+      );
+    })(),
+    // One attribute-icon chunk per entity, loaded in parallel with its metadata slice.
+    ...entities.map((entity) => {
+      const names = [
+        ...new Set([
+          ...Object.values(entity.listFields.presentation).flatMap((entry) => [
+            entry.icon,
+            entry.group.icon,
+          ]),
+          ...entity.listFields.grouping.map((choice) => choice.icon),
+        ]),
+      ].sort();
+      return artifact(
+        `apps/web/src/entity/generated/attribute-icon-data.${entity.key}.gen.ts`,
+        {
+          imports: [
+            { from: "~/ui/icon", names: ["Icon"], typeOnly: true },
+            ...names.map((name) => ({
+              from: phosphorModule(phosphorGlyph(name)),
+              names: [`${phosphorGlyph(name)}Icon as ${iconExportName(name)}`],
+            })),
+          ],
+          consts: [
+            {
+              name: "attributeIcons",
+              type: "Readonly<Record<string, Icon>>",
+              value: Object.fromEntries(
+                names.map((name) => [name, tsReference(iconExportName(name))]),
+              ),
+            },
+          ],
+        },
+      );
     }),
     artifact("apps/web/src/entity/generated/entity-routes.gen.ts", {
       consts: [

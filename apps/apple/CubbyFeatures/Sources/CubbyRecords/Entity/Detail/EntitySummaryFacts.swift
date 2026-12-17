@@ -41,7 +41,7 @@ struct EntitySummaryFacts {
             guard field.displayApplicabilityRefusal(in: row.raw) == nil,
                 let text = Self.text(field, row)
             else { return nil }
-            return SummaryFigure(title, value: text, id: field.key)
+            return SummaryFigure(title, value: text, id: field.key, icon: field.icon)
         }
         self.figures = figures
 
@@ -71,7 +71,7 @@ struct EntitySummaryFacts {
         }
         totalLine = totalField.flatMap { field in
             Self.text(field, row).map {
-                ReceiptLine(id: field.key, label: field.label, amount: $0, kind: .total)
+                ReceiptLine(id: field.key, label: field.label, amount: $0, kind: .total, icon: field.icon)
             }
         }
 
@@ -85,7 +85,7 @@ struct EntitySummaryFacts {
                 field.kind != .json, field.displayApplicabilityRefusal(in: row.raw) == nil,
                 let text = Self.text(field, row)
             else { return nil }
-            return ReceiptLine(id: key, label: field.label, amount: text)
+            return ReceiptLine(id: key, label: field.label, amount: text, icon: field.icon)
         }
 
         let gallery = DetailHeroMedia.gallery(descriptor: descriptor, row: row)
@@ -100,7 +100,8 @@ struct EntitySummaryFacts {
                 let string = EntityFieldValue.dateValue(in: row.raw, field: field, surface: "detail"),
                 let date = DatePresentation.parse(string)
             else { return nil }
-            return SummaryMilestone(id: field.key, label: field.label, date: date, isDone: date <= now)
+            return SummaryMilestone(
+                id: field.key, label: field.label, date: date, isDone: date <= now, icon: field.icon)
         }
 
         reports = presentation.summarySlots.compactMap { slot in

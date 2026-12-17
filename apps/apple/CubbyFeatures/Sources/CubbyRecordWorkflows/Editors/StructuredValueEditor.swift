@@ -20,6 +20,7 @@ struct StructuredValueControl: View {
 
     var body: some View {
         if field.collection?.primary != nil {
+            AttributeLabel(field.label, icon: field.icon).font(.cubbyLabel).foregroundStyle(.secondary)
             CollectionValueControl(field: field, schema: schema, model: model, pickedTitles: $pickedTitles)
         } else {
             StructuredSchemaView(
@@ -173,6 +174,8 @@ private struct StructuredSchemaView: View {
     let path: [String]
 
     private var value: JSONValue { context.value(path) }
+    private var icon: CubbyIcon? { path.isEmpty ? context.field.icon : nil }
+    private var attributeTitle: some View { AttributeLabel(title, icon: icon) }
     @State private var showsUpper = false
 
     var body: some View {
@@ -205,8 +208,10 @@ private struct StructuredSchemaView: View {
     @ViewBuilder
     private var nullableComposite: some View {
         if value == .null {
-            Button("Add \(addNoun)", systemImage: CubbyIcon.add.systemName) {
+            Button {
                 context.set(path, StructuredValue.blank(schema, populated: true))
+            } label: {
+                AttributeLabel("Add \(addNoun)", icon: icon ?? .add)
             }
             .accessibilityIdentifier(context.identifier(path + ["add"]))
         } else {
@@ -230,9 +235,11 @@ private struct StructuredSchemaView: View {
         case .number(let integer): numberRow(integer: integer)
         case .boolean:
             Toggle(
-                title,
                 isOn: Binding(
-                    get: { value.boolValue ?? false }, set: { context.set(path, .bool($0)) }))
+                    get: { value.boolValue ?? false }, set: { context.set(path, .bool($0)) })
+            ) {
+                attributeTitle
+            }
         case .enum(let options): enumRow(options)
         case .amount(let upper): amountRow(upper: upper)
         case .constant: EmptyView()
@@ -250,7 +257,7 @@ private struct StructuredSchemaView: View {
     // MARK: - Scalars
 
     private func textRow(format: String?) -> some View {
-        LabeledContent(title) {
+        LabeledContent {
             TextField(
                 title,
                 text: Binding(
@@ -267,6 +274,8 @@ private struct StructuredSchemaView: View {
                 .textInputAutocapitalization(.never)
                 .keyboardType(format == "uri" ? .URL : format == "email" ? .emailAddress : .default)
             #endif
+        } label: {
+            attributeTitle
         }
         .accessibilityIdentifier(context.identifier(path))
     }
@@ -274,7 +283,7 @@ private struct StructuredSchemaView: View {
     /// The field's own label names the input for VoiceOver; the visible label is the row's, so
     /// Mac never draws a second caption beside it. An empty number is null, so it never prompts 0.
     private func numberRow(integer: Bool) -> some View {
-        LabeledContent(title) {
+        LabeledContent {
             TextField(
                 title,
                 value: Binding(
@@ -288,13 +297,14 @@ private struct StructuredSchemaView: View {
             #if os(iOS)
                 .keyboardType(integer ? .numberPad : .decimalPad)
             #endif
+        } label: {
+            attributeTitle
         }
         .accessibilityIdentifier(context.identifier(path))
     }
 
     private func enumRow(_ options: [LabeledOption]) -> some View {
         Picker(
-            title,
             selection: Binding(
                 get: { value.stringValue ?? "" },
                 set: { context.set(path, $0.isEmpty ? .null : .string($0)) })
@@ -308,6 +318,8 @@ private struct StructuredSchemaView: View {
                         ? IdentifierKind(rawValue: option.value)?.label ?? option.label : option.label
                 ).tag(option.value)
             }
+        } label: {
+            attributeTitle
         }
         .accessibilityIdentifier(context.identifier(path))
     }
@@ -315,7 +327,7 @@ private struct StructuredSchemaView: View {
     @ViewBuilder
     private func amountRow(upper: Bool) -> some View {
         if !title.isEmpty {
-            Text(title).font(.cubbyLabel.weight(.semibold))
+            attributeTitle.font(.cubbyLabel.weight(.semibold))
         }
         LabeledContent("Amount") {
             TextField(
@@ -383,7 +395,7 @@ private struct StructuredSchemaView: View {
     @ViewBuilder
     private func fieldRows(_ fields: [ValueSchema.Field]) -> some View {
         if !title.isEmpty {
-            Text(title).font(.cubbyLabel).foregroundStyle(.secondary)
+            attributeTitle.font(.cubbyLabel).foregroundStyle(.secondary)
         }
         childRows(fields)
     }
@@ -406,7 +418,6 @@ private struct StructuredSchemaView: View {
         let selected = cases.first { $0.value == tag }
         let label = title.isEmpty ? discriminator : title
         Picker(
-            label,
             selection: Binding(
                 get: { selected?.value ?? "" },
                 set: { chosen in
@@ -424,6 +435,8 @@ private struct StructuredSchemaView: View {
             ForEach(cases, id: \.value) { option in
                 Text(option.label).tag(option.value)
             }
+        } label: {
+            AttributeLabel(label, icon: icon)
         }
         .disabled(schema.createOnly == true && !context.model.isCreate)
         .accessibilityIdentifier(context.identifier(path + [discriminator]))
@@ -439,7 +452,7 @@ private struct StructuredSchemaView: View {
     private func arrayRows(_ item: ValueSchema) -> some View {
         let items = value.arrayValue ?? []
         let rowTitle = title.replacingOccurrences(of: " *", with: "")
-        Text(title).font(.cubbyLabel).foregroundStyle(.secondary)
+        attributeTitle.font(.cubbyLabel).foregroundStyle(.secondary)
         ForEach(items.indices, id: \.self) { index in
             let itemTitle = "\(rowTitle) \(index + 1)"
             let remove = removeButton(
@@ -489,7 +502,7 @@ private struct StructuredSchemaView: View {
         let entries = value.objectValue ?? [:]
         let present = keys.filter { entries[$0.value] != nil }
         let absent = keys.filter { entries[$0.value] == nil }
-        Text(title).font(.cubbyLabel).foregroundStyle(.secondary)
+        attributeTitle.font(.cubbyLabel).foregroundStyle(.secondary)
         ForEach(present, id: \.value) { option in
             let remove = removeButton(
                 label: "Remove \(option.label)", identifier: path + [option.value, "remove"]
