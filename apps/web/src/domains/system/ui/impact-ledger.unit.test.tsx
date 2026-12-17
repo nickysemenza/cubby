@@ -274,7 +274,7 @@ describe("A · Impact Ledger operator UI", () => {
     expect(focusChanges).toEqual(["pass:account_sync:auth_required"]);
   });
 
-  it("moves keyboard focus into the inspector on open, restores it on close, and handles invalid focus safely", async () => {
+  it("moves keyboard focus into the inspector on open, restores it to the triggering row after navigating inside, and handles invalid focus safely", async () => {
     const diagnostics = makeDiagnostics({
       groups: [
         {
@@ -282,6 +282,13 @@ describe("A · Impact Ledger operator UI", () => {
           kind: "mail_import",
           reason: "unknown_outcome",
           count: 1,
+          countAtLeast: false,
+        },
+        {
+          type: "integrity",
+          kind: "duplicateSettledMoney",
+          reason: "integrity_violation",
+          count: 2,
           countAtLeast: false,
         },
       ],
@@ -310,10 +317,10 @@ describe("A · Impact Ledger operator UI", () => {
       wrapper: harness.wrapper,
     });
 
-    const rowButton = await screen.findByRole("button", {
+    const rowButtonA = await screen.findByRole("button", {
       name: /Mail import · Unknown outcome/i,
     });
-    fireEvent.click(rowButton);
+    fireEvent.click(rowButtonA);
 
     const runLink = await screen.findByRole("link", {
       name: /mail import run/i,
@@ -321,9 +328,21 @@ describe("A · Impact Ledger operator UI", () => {
     expect(runLink).toBeVisible();
     expect(runLink.getAttribute("href")).toContain("RUN-SYNTH1");
     expect(screen.getByText("Outcome unknown")).toBeVisible();
+    // Focus moved inside the inspector container (desktop card or phone sheet) on open.
+    expect(
+      document.activeElement?.closest(
+        "[data-impact-inspector-focus], [role='dialog']",
+      ) !== null,
+    ).toBe(true);
+
+    // Navigate to item B inside the inspector with J, then close: focus restores to triggering row A.
+    fireEvent.keyDown(document, { key: "j" });
+    expect(
+      await screen.findByText(/Standing data-integrity findings/),
+    ).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "Close panel" }));
-    expect(document.activeElement).toBe(rowButton);
+    expect(document.activeElement).toBe(rowButtonA);
 
     rerender(
       <StuckWork

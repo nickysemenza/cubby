@@ -88,7 +88,7 @@ export async function readDbMetrics(now = new Date()) {
       ORDER BY latestAt DESC, invocations DESC
       LIMIT 250`,
       releaseMetricRow,
-    ),
+    ).catch(() => null),
   ]);
 
   if (!workloads) {

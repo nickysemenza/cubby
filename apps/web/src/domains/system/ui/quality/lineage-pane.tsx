@@ -258,21 +258,27 @@ function RecipeCoverage({
     enabled: !quietHours,
     queryFn: async ({ signal }) => {
       const result = await observability.recipeCoverage.call({});
+      if (result.skippedQuietHours) {
+        return { skippedQuietHours: true as const, counts: null };
+      }
       const totals = { ...result.counts };
       let after = result.nextAfter;
       while (after) {
         signal.throwIfAborted();
         const page = await observability.recipeCoverage.call({ after });
+        if (page.skippedQuietHours) {
+          return { skippedQuietHours: true as const, counts: null };
+        }
         for (const [key] of RECIPE_STEPS) totals[key] += page.counts[key];
         if (page.nextAfter === after)
           throw new Error("Recipe coverage did not advance");
         after = page.nextAfter;
       }
-      return totals;
+      return { skippedQuietHours: false as const, counts: totals };
     },
     retry: false,
   });
-  if (quietHours) {
+  if (quietHours || read.data?.skippedQuietHours) {
     return (
       <p className="text-xs text-muted-foreground">
         Live recipe coverage scan paused during quiet hours to keep Neon asleep.
@@ -287,8 +293,8 @@ function RecipeCoverage({
         onRetry={() => void read.refetch()}
       />
     );
-  return read.data ? (
-    <RecipeResolutionCoverage waterfall={read.data} />
+  return read.data?.counts ? (
+    <RecipeResolutionCoverage waterfall={read.data.counts} />
   ) : (
     <output>Checking recipe lines…</output>
   );

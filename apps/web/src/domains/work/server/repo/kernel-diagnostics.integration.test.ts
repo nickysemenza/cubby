@@ -69,6 +69,8 @@ describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
       actorLedgerPartyShortcode: memberA.shortcode,
       actorLedgerPartyName: "Synthetic Member A",
       actorLedgerPartyKind: "member",
+      dispatchError:
+        'Upstream rejected Authorization: Bearer sk-live-raw-999 with {"api_key":"json-secret-888","token":"tok-777"}',
     });
 
     await requestDerivedRefresh(ctx.db, {
@@ -139,6 +141,16 @@ describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
     );
     expect(authFailure?.reason).toBe("auth_required");
     expect(authFailure?.failureClass).toBe("auth_required");
+    // Non-SQL error still scrubs Authorization Bearer tokens and JSON credential fields.
+    expect(authFailure?.error).not.toContain("sk-live-raw-999");
+    expect(authFailure?.error).not.toContain("json-secret-888");
+    expect(authFailure?.error).not.toContain("tok-777");
+    expect(authFailure?.error).toContain("[redacted]");
+
+    // Household status does NOT disclose private auth_required / unknown_outcome reasons.
+    expect(
+      healthDay.stuckGroups.every((g) => g.reason !== "auth_required"),
+    ).toBe(true);
 
     // Member B sees ZERO per-purpose groups or failure details for Member A's private Runs,
     // only the coarse privacy-preserving boolean.

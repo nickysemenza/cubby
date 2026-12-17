@@ -222,7 +222,13 @@ function buildImpactLedgerItems(
         ? "Drain lease active"
         : recompute.runningSweeps > 0
           ? "Sweep chain running"
-          : "Waiting for drain",
+          : recompute.sweepsKnown === false &&
+              queuedSweeps > 0 &&
+              recompute.pendingWrites === 0
+            ? "Sweep activity unknown"
+            : recompute.pendingWrites > 0
+              ? "Waiting for drain"
+              : "Sweeps queued",
       healthLabel:
         recompute.health === "error"
           ? "Overdue projection"
@@ -511,7 +517,10 @@ function ImpactDetailPanel({
               </p>
             ) : null}
             {item.recompute.waitingSweepTargets.length > 0 ? (
-              <Panel tone="muted" caption="Overdue sweep targets">
+              <Panel
+                tone="muted"
+                caption="Queued sweep targets awaiting pickup"
+              >
                 <ul className="divide-y divide-hairline-soft">
                   {item.recompute.waitingSweepTargets.map((sweep) => (
                     <li
@@ -594,6 +603,7 @@ export function ImpactLedger({
   const rowButtonsRef = useRef(new Map<string, HTMLButtonElement>());
   const panelFocusRef = useRef<HTMLDivElement>(null);
   const prevSelectedKeyRef = useRef<string | null>(null);
+  const openedFromKeyRef = useRef<string | null>(null);
 
   const items = buildImpactLedgerItems(data, now);
   const selectedIndex = selectedKey
@@ -606,10 +616,19 @@ export function ImpactLedger({
     const prevKey = prevSelectedKeyRef.current;
     const nextKey = selectedItem?.key ?? null;
     prevSelectedKeyRef.current = nextKey;
-    if (nextKey && prevKey !== nextKey) {
-      panelFocusRef.current?.focus({ preventScroll: true });
+    if (!prevKey && nextKey) {
+      openedFromKeyRef.current = nextKey;
+      queueMicrotask(() =>
+        panelFocusRef.current?.focus({ preventScroll: true }),
+      );
+    } else if (nextKey && prevKey !== nextKey) {
+      queueMicrotask(() =>
+        panelFocusRef.current?.focus({ preventScroll: true }),
+      );
     } else if (!nextKey && prevKey) {
-      rowButtonsRef.current.get(prevKey)?.focus({ preventScroll: true });
+      const returnKey = openedFromKeyRef.current ?? prevKey;
+      openedFromKeyRef.current = null;
+      rowButtonsRef.current.get(returnKey)?.focus({ preventScroll: true });
     }
   }, [selectedItem?.key]);
 

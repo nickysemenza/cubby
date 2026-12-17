@@ -131,6 +131,29 @@ test("navigate A · Impact Ledger, accessible SystemMap list, Infra Database, an
   ).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 844 });
+  const api = entityApi(page.request);
+  const mobileIng = await api.create(
+    "ingredient",
+    buildEntity("ingredient", {
+      name: `Synthetic mobile ledger ${Date.now()}`,
+    }),
+  );
+  expect(mobileIng.status(), await mobileIng.text()).toBe(200);
+  await gotoAuthenticatedPage(page, "/system/pipelines");
+  const ledgerRow = page
+    .getByRole("button", { name: /Derived projections/i })
+    .first();
+  await expect(ledgerRow).toBeVisible();
+  await ledgerRow.click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  const sheetOverflow = await page.evaluate(
+    () =>
+      document.documentElement.scrollWidth >
+      document.documentElement.clientWidth,
+  );
+  expect(sheetOverflow).toBe(false);
+  await page.getByRole("button", { name: "Close panel" }).click();
+
   await gotoAuthenticatedPage(page, "/system/pipelines?view=map");
   await page.getByRole("button", { name: "Component list" }).click();
   await page.getByRole("button", { name: /Neon Postgres/i }).click();

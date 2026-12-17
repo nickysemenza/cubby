@@ -62,7 +62,7 @@ const isoText = (expression: SQL): SQL =>
   sql`to_char(${expression}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
 const SECRET_TOKEN_PATTERN =
-  /\b(?:Bearer\s+[A-Za-z0-9._~+/=-]{8,}|(?:api[_-]?key|token|secret|password|authorization)\s*[:=]\s*[^\s,;'"&]+)/giu;
+  /["']?authorization["']?\s*[:=]\s*["']?(?:(?:Bearer|Basic|Token)\s+)?[^\s,;'"&}]+["']?|\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}|["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|token|secret|password)["']?\s*[:=]\s*["']?[^\s,;'"&}]+["']?/giu;
 
 /** Strip SQL/params dumps and inline credentials before capping diagnostic length. */
 const errorText = (raw: string | null | undefined) => {
@@ -241,6 +241,10 @@ const runReasonSql = (alias: SQL) => sql`
     ELSE ${workFailureReason.enum.run_failed}
   END`;
 
+const householdRunGroupsSql = (source: SQL) => sql`
+  coalesce((SELECT jsonb_agg(jsonb_build_object('purpose', purpose, 'count', count) ORDER BY purpose)
+    FROM (SELECT r.purpose, count(*)::int AS count FROM ${source} GROUP BY r.purpose) g), '[]'::jsonb)`;
+
 const runGroupsSql = (source: SQL) => sql`
   coalesce((SELECT jsonb_agg(jsonb_build_object('purpose', purpose, 'reason', reason, 'count', count) ORDER BY purpose, reason)
     FROM (SELECT r.purpose, ${runReasonSql(sql`r`)} AS reason, count(*)::int AS count FROM ${source} GROUP BY 1, 2) g), '[]'::jsonb)`;
@@ -412,7 +416,7 @@ export async function readKernelHealth(db: Database, now: Date) {
         behind: boolean;
         activeCount: number;
       }>(sql`SELECT
-        ${runGroupsSql(sql`"Run" r WHERE ${stuckRunWhere(now)}`)} AS "runGroups",
+        ${householdRunGroupsSql(sql`"Run" r WHERE ${stuckRunWhere(now)}`)} AS "runGroups",
         ${lastCompletedRunSql} AS "lastFinishedAt",
         EXISTS (SELECT 1 FROM "Run" r WHERE ${notDeleted("r")} AND r."retiredAt" IS NULL
           AND r.status = ${runStatus.enum.running} AND (NOT r.routine OR ${routineOpen})
@@ -424,7 +428,11 @@ export async function readKernelHealth(db: Database, now: Date) {
     readCronGate(),
   ]);
   const stuckGroups = stuckGroupsOf(
-    row?.runGroups ?? [],
+    (row?.runGroups ?? []).map((group) => ({
+      purpose: group.purpose,
+      reason: workFailureReason.enum.attempt_limit,
+      count: group.count,
+    })),
     gate,
     now.getTime(),
   ).sort(byGroupKey);
