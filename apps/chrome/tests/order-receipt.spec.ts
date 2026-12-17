@@ -349,6 +349,29 @@ test("reads an order path only with an independently printed matching number", a
       "cancel-123",
     ),
   ).toMatchObject({ kind: "refused" });
+  const other = '<a href="/orders/PO-4444">Order #PO-4444</a>';
+  for (const pending of [
+    "<button>Load more orders</button>",
+    '<div role="button" aria-label="Next page">›</div>',
+    '<button aria-label="Older purchases">More</button>',
+    '<a href="?page=2" aria-label="Buy now">Next</a>',
+    '<div aria-busy="true">Loading orders</div>',
+  ]) {
+    expect(await observe(other + pending), pending).toMatchObject({
+      kind: "refused",
+      reason: "unavailable",
+    });
+  }
+  expect(
+    await observe(other + "<button disabled>Next page</button>"),
+  ).toMatchObject({ kind: "order", orderFound: false, nextPageUrl: null });
+  expect(
+    await observe(other + '<a href="?page=2">Load more orders</a>'),
+  ).toMatchObject({
+    kind: "order",
+    orderFound: false,
+    nextPageUrl: url + "?page=2",
+  });
   for (const invalid of [
     '<a href="/orders/PO-8321">Order #PO-83210</a>',
     '<a href="/orders/PO-8321?orderId=PO-8321">Order #PO-8321</a>',

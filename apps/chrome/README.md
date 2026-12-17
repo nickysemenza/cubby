@@ -86,6 +86,8 @@ Chrome keeps the history path locally. The enrollment sent to Cubby contains
 the account reference, site origin and digests for the profile and address.
 Capture verifies the signed-in profile and checks it again on every page.
 It follows a visible link to the next numbered page on the same path.
+If the list is still loading or needs a button click to show more orders,
+Capture leaves the check unresolved. It never clicks that button.
 It never sends the sought order number as a search query.
 
 **Pause checks** keeps the enrollment. To resume, open the saved history
