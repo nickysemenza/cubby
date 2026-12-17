@@ -435,8 +435,8 @@ const strictSchemas = new WeakMap<z.core.$ZodType, z.ZodType>();
 
 /**
  * Refuse undeclared keys in every object an action accepts, at any depth.
- * Each schema is cloned from its own def, so refinements, defaults,
- * descriptions and discriminated unions survive; an explicit catchall
+ * Clone only paths to changed objects or lazy getters. Preserve refinements,
+ * defaults, descriptions and discriminated unions. An explicit catchall
  * (`z.looseObject`) stays open.
  */
 function strictSchema(name: string, schema: z.core.$ZodType): z.ZodType {
@@ -444,10 +444,18 @@ function strictSchema(name: string, schema: z.core.$ZodType): z.ZodType {
     throw new Error(`MCP action ${name}: unsupported input schema`);
   const cached = strictSchemas.get(schema);
   if (cached) return cached;
-  const children = strictChildren(schema, (inner) => strictSchema(name, inner));
-  const result = children
-    ? schema.clone({ ...schema.def, ...children }, { parent: true })
-    : schema;
+  // Objects may need a catchall and a lazy getter can reveal an object later.
+  // Other containers can reuse their original validator if no child changed.
+  let changed = schema instanceof z.ZodObject || schema instanceof z.ZodLazy;
+  const children = strictChildren(schema, (inner) => {
+    const strict = strictSchema(name, inner);
+    if (strict !== inner) changed = true;
+    return strict;
+  });
+  const result =
+    changed && children
+      ? schema.clone({ ...schema.def, ...children }, { parent: true })
+      : schema;
   strictSchemas.set(schema, result);
   return result;
 }

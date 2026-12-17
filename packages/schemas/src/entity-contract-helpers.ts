@@ -132,14 +132,20 @@ export const mergeAuditFilterFields = <
   ...derived,
 });
 
-const matchFilter = () =>
-  z.enum(["any", "all"]).optional().describe("all: every picked value");
+// Generated filters share validators. Apply field-specific descriptions only
+// after lookup so different fields keep their own published help.
+const booleanFilter = z.boolean().optional();
+const matchFilter = z
+  .enum(["any", "all"])
+  .optional()
+  .describe("all: every picked value");
 
 const enumOf = <const Values extends readonly [string, ...string[]]>(
   values: Values,
 ) => z.enum(values);
 
-const dateBoundSchema = () => dateRangeFields("d").dFrom;
+const dateBoundSchema = dateRangeFields("d").dFrom;
+const idFilters = new Map<ShortcodeEntity, z.ZodType>();
 
 export type DerivedFilterFieldSpec =
   | Readonly<{
@@ -222,7 +228,7 @@ type CompiledDerivedFilterField<
       : Spec extends Extract<DerivedFilterFieldSpec, { kind: "presence" }>
         ? typeof presenceFilter
         : Spec extends Extract<DerivedFilterFieldSpec, { kind: "match" }>
-          ? ReturnType<typeof matchFilter>
+          ? typeof matchFilter
           : Spec extends Extract<
                 DerivedFilterFieldSpec,
                 { kind: "multiselect" }
@@ -244,7 +250,7 @@ type CompiledDerivedFilterField<
                     DerivedFilterFieldSpec,
                     { kind: "dateBound" }
                   >
-                ? ReturnType<typeof dateBoundSchema>
+                ? typeof dateBoundSchema
                 : Spec extends Extract<
                       DerivedFilterFieldSpec,
                       { kind: "numericBound" }
@@ -284,7 +290,7 @@ export function compileDerivedFilterFields<
         break;
       }
       case "boolean": {
-        out[key] = withDescription(z.boolean().optional(), spec.description);
+        out[key] = withDescription(booleanFilter, spec.description);
         break;
       }
       case "presence": {
@@ -292,7 +298,7 @@ export function compileDerivedFilterFields<
         break;
       }
       case "match": {
-        out[key] = matchFilter();
+        out[key] = matchFilter;
         break;
       }
       case "multiselect": {
@@ -312,16 +318,26 @@ export function compileDerivedFilterFields<
         break;
       }
       case "idMulti": {
-        const code = shortcodeSchema(spec.target);
-        const list =
-          spec.tokens && spec.tokens.length > 0
-            ? tokenFilterList(code, spec.tokens)
-            : entityFilterList(code);
-        out[key] = withDescription(list.optional(), spec.description);
+        if (spec.tokens?.length) {
+          out[key] = withDescription(
+            tokenFilterList(
+              shortcodeSchema(spec.target),
+              spec.tokens,
+            ).optional(),
+            spec.description,
+          );
+          break;
+        }
+        let filter = idFilters.get(spec.target);
+        if (!filter) {
+          filter = entityFilterList(shortcodeSchema(spec.target)).optional();
+          idFilters.set(spec.target, filter);
+        }
+        out[key] = withDescription(filter, spec.description);
         break;
       }
       case "dateBound": {
-        out[key] = withDescription(dateBoundSchema(), spec.description);
+        out[key] = withDescription(dateBoundSchema, spec.description);
         break;
       }
       case "numericBound": {

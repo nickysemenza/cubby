@@ -556,6 +556,10 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
           sourcemap: previewBuild ? false : "hidden",
           rolldownOptions: {
             output: {
+              // The SSR manifest repeats each shared client URL across routes.
+              // Keep content hashes and Sentry maps without retaining the same
+              // descriptive filenames in every Worker isolate.
+              chunkFileNames: "assets/[hash:12].js",
               codeSplitting: { groups: clientCodeSplittingGroups },
             },
           },
