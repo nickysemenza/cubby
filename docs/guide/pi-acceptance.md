@@ -143,4 +143,12 @@ G3 and J5 · Disposable Chromium against a simulated Worker, based on `b7470610b
 
 The regression in `browser-reread.spec.ts` checks sequential pickup with no pending sibling at claim time. This sample measures browser scheduling only. No inference, household writes or paid calls ran. G3 stays open pending installed-client pickup, including commands that arrive after the early poll. Measure the extra requests on quiet Runs and the full time to a verified outcome.
 
+### Split parcel investigation
+
+J1, J2 and G3–G4 · Local subscription harness based on `32ca32b1b5`, with real inference and fictional records, browser and MCP responses. In the first pair the evaluator expected five product reads. Pi also visited the order page for parcel evidence, which the fixture refused. Both answers were correct but the request assertions failed.
+
+The revised cases provide a real choice of evidence. Pi must check five listings and an order page once each. Each case passed with one context read, two browser tool selections and three model turns. The forward and reversed orders took 13.15 and 13.56 seconds. Both left the undocumented parcel unknown. With a packing slip, Pi identified the item in 14.36 seconds. All three excluded the pending refund, distinguished an estimate from delivery and withheld the wrong variant's weight while preserving its recorded parcel membership.
+
+Reproduce with `pnpm --dir apps/web run test:pi-browser:subscription -t 'keeps split parcel'`. These cases score read-only answers. Persisted outcomes, unchanged replay, installed latency, costs and matched alternatives remain open.
+
 For each comparison append date, tested revision and client, gate IDs, cohort, baseline, sample size, verified/eligible, p50/p95, human effort, cost, regressions, proof location and next trigger. Link the [local replay instructions](import-journey.md#replay-synthetic-mail-locally) when reproducing coordinator behavior.

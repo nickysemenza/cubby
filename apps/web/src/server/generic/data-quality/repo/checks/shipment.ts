@@ -2,6 +2,7 @@ import {
   datedShipmentEventTime,
   type ShipmentObservationInput,
 } from "@cubby/schemas/shipment-evidence";
+import { expectsPurchaseItems } from "@cubby/schemas/shipment-fields";
 import { and, eq, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -14,7 +15,7 @@ import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const SHIPMENT_QUALITY_RULES_VERSION = 4;
+const SHIPMENT_QUALITY_RULES_VERSION = 5;
 
 type ShipmentQualityRecord = Awaited<
   ReturnType<typeof loadShipmentQualityRecords>
@@ -46,6 +47,11 @@ export const shipmentChecks = defineStoredEntityChecks({
       (r) =>
         r.events.some((event) => movement(event) && dated(event)) &&
         r.events.some((event) => event.kind === "delivered" && dated(event)),
+    ),
+    shipment_contents: qualityCheck.when(
+      (r: ShipmentQualityRecord) =>
+        r.livePurchaseId !== null && expectsPurchaseItems(r.purpose),
+      observed((r) => r.hasItems),
     ),
     shipment_item_integrity: observed((r) => !r.itemConflict),
     shipment_chronology: observed((r) => r.milestones.conflicts.length === 0),
@@ -85,6 +91,7 @@ async function loadShipmentQualityRecords(
       purchaseId: shipment.purchaseId,
       purchaseAssociationReviewed: shipment.purchaseAssociationReviewed,
       livePurchaseId: purchase.id,
+      hasItems: sql<boolean>`exists(select 1 from "ShipmentItem" i where i."shipmentId" = ${shipment.id})`,
       observation: shipmentObservation,
     })
     .from(shipment)
@@ -128,6 +135,7 @@ async function loadShipmentQualityRecords(
       .filter((event) => event.timeBasis !== "estimate");
     return {
       id: row.id,
+      hasItems: row.hasItems,
       itemConflict: problems.has(row.id),
       shortcode: row.shortcode,
       purpose: row.purpose,

@@ -67,6 +67,10 @@ import {
 } from "@cubby/schemas/purchase-agent-services";
 import { runPurpose, runTrigger } from "@cubby/schemas/run-fields";
 import {
+  expectsPurchaseItems,
+  type ShipmentPurpose,
+} from "@cubby/schemas/shipment-fields";
+import {
   FAST_VISION_DECISION_MODEL,
   VISION_DECISION_MODEL,
   type SupportedDecisionModel,
@@ -947,6 +951,7 @@ export async function startPurchaseRepairRun(
 // ---- Context loader for Pi `inspect_target_purchase` ---------------------
 
 function computePurchaseGaps(snapshot: {
+  shipments: Array<{ purpose: ShipmentPurpose; items: readonly unknown[] }>;
   orderId: string | null;
   orderUrl: string | null;
   expenses: Array<{
@@ -959,6 +964,14 @@ function computePurchaseGaps(snapshot: {
   financialAggregate: PurchaseFinancialAggregate;
 }): string[] {
   const gaps: string[] = [];
+  if (
+    snapshot.shipments.some(
+      (s) => expectsPurchaseItems(s.purpose) && !s.items.length,
+    )
+  )
+    gaps.push("shipment_contents");
+  if (snapshot.shipments.some((s) => s.purpose === "unknown"))
+    gaps.push("shipment_purpose");
   if (!snapshot.orderId) gaps.push("missing_order_id");
   if (!snapshot.orderUrl) gaps.push("missing_order_url");
   if (
@@ -1525,6 +1538,7 @@ async function loadAccountRepairContextBranch(
       gaps: computePurchaseGaps({
         orderId: row.orderId ?? null,
         orderUrl: locatorUrl,
+        shipments: lines.evidence.shipments,
         expenses: lines.forGaps,
         financialAggregate:
           financialAggregates.get(row.id) ?? emptyPurchaseFinancialAggregate(),
@@ -1757,6 +1771,7 @@ export async function loadSavedOrderContext(
       gaps: computePurchaseGaps({
         orderId: purchaseRow.orderId ?? null,
         orderUrl,
+        shipments: lines.evidence.shipments,
         expenses: lines.forGaps,
         financialAggregate:
           financialAggregates.get(purchaseId) ??

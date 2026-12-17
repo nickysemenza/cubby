@@ -130,6 +130,12 @@ export const shipmentPurpose = z.enum([
 ]);
 export type ShipmentPurpose = z.infer<typeof shipmentPurpose>;
 
+// Only apply to live, purchase-linked shipments. A return, a label bought
+// for someone else and an unresolved direction need different evidence.
+export function expectsPurchaseItems(purpose: ShipmentPurpose) {
+  return purpose === shipmentPurpose.enum.incoming;
+}
+
 const shipmentExtraTrackingNumber = z.object({
   carrierId: shortcodeSchema("vendor").nullable(),
   carrierName: z.string().nullable(),

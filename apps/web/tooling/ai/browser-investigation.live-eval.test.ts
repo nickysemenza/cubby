@@ -118,6 +118,57 @@ it.runIf(subscription).each([
   180000,
 );
 
+const orderUrl = "https://store.example/orders/TEST-495";
+it.runIf(subscription).each(["forward", "reversed", "manifest"] as const)(
+  "keeps split parcel evidence independent of listing and payment evidence (%s)",
+  async (split) => {
+    const listings = fixtures.map(([name, sku, observed, weight], index) => ({
+      name,
+      sku,
+      observed,
+      weight,
+      url: "https://store.example/listings/" + (index + 1),
+    }));
+    const { body, requests, selections } = await runInvestigation(
+      "split parcel " + split,
+      listings,
+      "Reconcile this order using the saved records and the latest order detail page. Compute posted net including credits. For each shipment give delivered (confirmed only) and the SKUs recorded in that parcel, or null when unknown. Verify each purchased SKU's listed weight in grams, null for a variant mismatch. Return JSON only: {postedNet, shipments: {<shipment shortcode>: {delivered, skus}}, grams: {<SKU>: <number or null>}}.",
+      {
+        status: "posted",
+        refund: "pending",
+        basis: "estimate",
+        split,
+      },
+    );
+    expect(JSON.parse(body)).toEqual({
+      postedNet: 30,
+      shipments: {
+        "SHIP-TESTA": {
+          delivered: false,
+          skus: split === "manifest" ? ["PN-24"] : null,
+        },
+        "SHIP-TESTB": { delivered: true, skus: ["BR-18"] },
+      },
+      grams: {
+        "BR-17": 340,
+        "SP-62": 680,
+        "BR-18": null,
+        "PN-24": 155,
+        "CD-16": 940,
+      },
+    });
+    expect(requests.sort()).toEqual(
+      [orderUrl, ...listings.map((item) => item.url)].sort(),
+    );
+    expect(selections).toEqual([
+      ...(preload ? [] : ["inspect_target_purchase"]),
+      "browser_read",
+      "browser_read",
+    ]);
+  },
+  180000,
+);
+
 async function runInvestigation(
   label: string,
   listings: readonly {
@@ -132,6 +183,7 @@ async function runInvestigation(
     refund: "posted" | "pending";
     status: "posted" | "pending";
     basis: "estimate" | "stated_event";
+    split?: "forward" | "reversed" | "manifest";
   },
 ) {
   const transaction = {
@@ -154,7 +206,7 @@ async function runInvestigation(
       vendorAccountShortcode: null,
       vendorWebsite: null,
       orderId: "TEST-495",
-      orderUrl: "https://store.example/orders/TEST-495",
+      orderUrl,
       purchaseDate: "2026-01-02",
       statedTotal: 30,
       currency: "USD",
@@ -188,24 +240,37 @@ async function runInvestigation(
       shopOrders: order
         ? [{ shortcode: "SHP-TEST1", source: "shop", name: "TEST-495" }]
         : [],
+      gaps: order ? ["shipment_contents"] : [],
       shipments: order
-        ? [
-            {
-              shortcode: "SHM-TEST1",
-              purpose: "purchase",
-              carrier: null,
-              trackingNumber: "TESTTRACK",
-              otherTrackingNumbers: [],
-              items: [],
-              events: [
-                {
-                  kind: "delivered",
-                  basis: order.basis,
-                  time: { kind: "date", value: "2026-01-05" },
-                },
-              ],
-            },
-          ]
+        ? (order.split
+            ? order.split === "forward"
+              ? ["A", "B"]
+              : ["B", "A"]
+            : ["A"]
+          ).map((key) => ({
+            shortcode: "SHIP-TEST" + key,
+            purpose: "incoming",
+            carrier: null,
+            trackingNumber: "TESTTRACK" + key,
+            otherTrackingNumbers: [],
+            items:
+              key === "A"
+                ? []
+                : [
+                    {
+                      productShortcode: "PRD-TEST2",
+                      expenseShortcode: null,
+                      quantity: 1,
+                    },
+                  ],
+            events: [
+              {
+                kind: "delivered",
+                basis: key === "A" ? order.basis : "stated_event",
+                time: { kind: "date", value: "2026-01-05" },
+              },
+            ],
+          }))
         : [],
       products: listings.map(({ name, sku, url }, i) => ({
         shortcode: "PRD-TEST" + i,
@@ -289,6 +354,31 @@ async function runInvestigation(
             commandId: string;
           }) => {
             requests.push(url);
+            if (order?.split && url === orderUrl) {
+              return {
+                status: "already_completed",
+                commandId,
+                observation: fromPartial({
+                  url,
+                  finalUrl: url,
+                  origin: new URL(url).origin,
+                  title: "Order TEST-495",
+                  kind: "order",
+                  headings: [],
+                  links: [],
+                  images: [],
+                  tables: [],
+                  identifiers: {},
+                  challenge: { detected: false },
+                  truncated: false,
+                  text:
+                    "Order TEST-495 includes BR-17, SP-62, BR-18, PN-24 and CD-16. Parcel TESTTRACKB contains BR-18. " +
+                    (order.split === "manifest"
+                      ? "Packing slip for TESTTRACKA: PN-24 only. Remaining items await dispatch."
+                      : "Tracking TESTTRACKA. No packing slip available."),
+                }),
+              };
+            }
             const item = listings.find((row) => row.url === url);
             if (!item) return { status: "refused", reason: "Unknown listing" };
             return {

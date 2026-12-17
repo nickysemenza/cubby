@@ -1085,6 +1085,15 @@ const { definition, readSchemas } = defineEntityModel({
           placement: { section: "tracking" },
         },
         {
+          id: "shipment_contents",
+          facet: "provenance",
+          label: "Missing parcel contents",
+          satisfiedLabel: "Parcel items recorded",
+          message:
+            "Find item evidence for this specific parcel in a shipping email, fulfillment or tracking page. An order alone cannot establish what was in the box.",
+          placement: { section: "tracking" },
+        },
+        {
           id: "shipment_item_integrity",
           facet: "integrity",
           kind: "defect",

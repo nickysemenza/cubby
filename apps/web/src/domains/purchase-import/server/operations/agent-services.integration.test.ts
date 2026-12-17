@@ -1126,6 +1126,17 @@ describe("non-agent host service authority", () => {
       },
       ctx.actor,
     );
+    const invoke = memberClient();
+    const savedOrder = (code: string) =>
+      invoke("run_read", {
+        action: "repair_context",
+        input: { purchaseShortcode: code },
+      });
+    expect(
+      (await savedOrder(target.shortcode)).structuredContent,
+    ).toMatchObject({
+      purchase: { gaps: expect.arrayContaining(["shipment_contents"]) },
+    });
     const parcelOnly = await insertWithShortcode(ctx.db, "product", {
       name: "Synthetic parcel extra",
     });
@@ -1266,17 +1277,14 @@ describe("non-agent host service authority", () => {
         send: vi.fn(async () => {}),
       }),
     };
-    const invoke = memberClient();
-    const savedOrder = (code: string) =>
-      invoke("run_read", {
-        action: "repair_context",
-        input: { purchaseShortcode: code },
-      });
     const beforeRuns = await getDb(ctx.db)
       .select({ id: run.id })
       .from(run)
       .orderBy(run.id);
     const saved = await savedOrder(target.shortcode);
+    expect(saved.structuredContent).toMatchObject({
+      purchase: { gaps: expect.not.arrayContaining(["shipment_contents"]) },
+    });
     expect(saved.structuredContent).toMatchObject({
       targetKind: "purchase",
       mode: "investigate",

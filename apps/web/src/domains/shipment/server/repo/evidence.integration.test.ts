@@ -2712,6 +2712,20 @@ describe("Shipment retained evidence", () => {
       { productId: cup.entityId, expenseId: linked!.id, quantity: 1 },
     ]);
     const code = parcel.shipmentIds[0]!;
+    const emptyCode = second.shipmentIds[0]!;
+    const missingContents = async () => {
+      const checks = await liveFailingChecks(
+        ctx.db,
+        [code, emptyCode].map((shortcode) => ({
+          entity: "shipment" as const,
+          shortcode,
+        })),
+      );
+      return [code, emptyCode].map((key) =>
+        checks.get(key)?.has("shipment_contents"),
+      );
+    };
+    expect(await missingContents()).toEqual([false, true]);
     const broken = async () =>
       (
         await liveFailingChecks(ctx.db, [
@@ -2776,9 +2790,15 @@ describe("Shipment retained evidence", () => {
         .select({ checks: qualitySnapshot.checks })
         .from(qualitySnapshot)
         .where(eq(qualitySnapshot.kind, "shipment"));
+      expect(
+        snapshots
+          .map((row) => row.checks.shipment_contents)
+          .sort((a, b) => String(a).localeCompare(String(b))),
+      ).toEqual(removed ? ["gap", "pass"] : ["pass", "pass"]);
       return snapshots.map((row) => row.checks.shipment_item_integrity);
     };
     expect(await refresh(false)).toEqual(["gap", "gap"]);
+    expect(await missingContents()).toEqual([false, false]);
     await db
       .update(shipmentItem)
       .set({ quantity: null })
@@ -2823,6 +2843,16 @@ describe("Shipment retained evidence", () => {
     expect(await broken()).toBe(true);
     await db.delete(shipmentItem).where(eq(shipmentItem.id, extra!.id));
     expect(await refresh(true)).toEqual(["pass", "pass"]);
+    expect(await missingContents()).toEqual([false, true]);
+    await db
+      .update(shipment)
+      .set({ purpose: "return" })
+      .where(eq(shipment.id, other!.id));
+    expect(await missingContents()).toEqual([false, false]);
+    await db
+      .update(shipment)
+      .set({ purpose: "incoming" })
+      .where(eq(shipment.id, other!.id));
     expect(await broken()).toBe(false);
     await db
       .update(shipmentItem)

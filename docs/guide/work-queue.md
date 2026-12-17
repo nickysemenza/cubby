@@ -118,6 +118,12 @@ Work groups the remaining checks by record for investigation. Seeing a gap
 grants no new permission to edit that record. For example, a missing vendor
 account can appear in Work while the evidence still leaves two accounts possible.
 
+An incoming parcel linked to a live purchase needs its own item evidence.
+Work flags a parcel with no recorded items even when a sibling parcel has them.
+An item link establishes that item's presence. It cannot prove the whole box
+is accounted for. Check quantity conflicts separately. Unknown direction
+requires classification before applying the incoming parcel check.
+
 When a search cannot establish a fact, the gap stays visible under Waiting.
 The list and record both exclude that check from repeat research until new
 evidence arrives. Other checks on the same record remain available.
