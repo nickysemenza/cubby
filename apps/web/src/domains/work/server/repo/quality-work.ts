@@ -59,6 +59,7 @@ const visibility = {
   shipment: "purchase",
   ledgerParty: "self",
   device: "owner",
+  shopOrder: "owner",
   ledgerTransfer: "parties",
 } as const satisfies Record<
   ScoredEntity,
@@ -71,7 +72,12 @@ function qualityRouting(entity: ScoredEntity, id: SQL) {
     return { shared: true, owners: sql`ARRAY[]::uuid[]` };
   if (authority === "self") return { owners: sql`ARRAY[${id}]` };
   if (authority === "owner")
-    return { owners: sql`ARRAY["Device"."ledgerPartyId"]` };
+    return {
+      owners:
+        entity === "shopOrder"
+          ? sql`ARRAY["ShopOrder"."ledgerPartyId"]`
+          : sql`ARRAY["Device"."ledgerPartyId"]`,
+    };
   if (authority === "parties")
     return {
       owners: sql`ARRAY["LedgerTransfer"."fromPartyId","LedgerTransfer"."toPartyId"]`,
@@ -115,7 +121,11 @@ export function qualityWorkSources(
     const columns = getTableColumns(table);
     const label = entitySummary[entity].singular;
     const name =
-      columns.name ?? columns.title ?? columns.displayLabel ?? columns.merchant;
+      columns.name ??
+      columns.title ??
+      columns.displayLabel ??
+      columns.displayName ??
+      columns.merchant;
     const id = sql`${table.shortcode}`;
     const facts =
       entity === "expense" ||

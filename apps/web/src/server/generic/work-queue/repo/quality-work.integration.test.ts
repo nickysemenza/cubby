@@ -9,9 +9,10 @@ import { describe, expect, it } from "vite-plus/test";
 import { workQueueComposition } from "~/domains/work/server/service/work-queue-composition";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
-import { qualitySnapshot } from "~/server/db/schema";
+import { purchase, qualitySnapshot } from "~/server/db/schema";
 import { qualityDerivedComputes } from "~/server/generic/data-quality/repo/derived";
 import { catchUpDerivedPage } from "~/server/generic/derived/service/catch-up";
+import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
 import {
   publishQualityFixtures,
   publishAllQualityFixtures,
@@ -75,6 +76,64 @@ describe("Work quality coverage", () => {
       expect(page.coverage.incompleteSources).toEqual([]);
       expect(page.partialReason).toBeFalsy();
     }
+  });
+
+  it("keeps Shop leads separate from complete orders and surfaces broken purchase links", async () => {
+    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic shopper",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic shop",
+    });
+    const order = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-09-02",
+    });
+    const mirror = (
+      source: "shipment" | "email" | "shopify",
+      linkedPurchaseId?: typeof order.id,
+    ) =>
+      insertFieldsFixture(ctx.db, "shopOrder", {
+        ledgerPartyId: member.id,
+        shopOrderId: "synthetic-" + source,
+        source,
+        displayName: "Synthetic " + source,
+        rawPayload: {},
+        linkedPurchaseId,
+      });
+    const parcel = await mirror("shipment");
+    const mail = await mirror("email", order.id);
+    const full = await mirror("shopify");
+    const composition = await workQueueComposition();
+    const scope = { memberPartyId: member.id, memberOnly: true };
+    const detail = async (id: string) =>
+      (
+        await readRecordWorkQueueWith(ctx.db, composition, { ...scope, id })
+      ).items.find((item) => item.key.startsWith("quality:shopOrder:"));
+    const count = async () =>
+      (
+        await readWorkCausesWith(ctx.db, composition, {
+          ...scope,
+          input: { reason: "shop_order_purchase" },
+        })
+      ).causes;
+    await publishQualityFixtures(ctx.db, "shopOrder");
+    expect(await detail(parcel.shortcode)).toBeUndefined();
+    expect((await detail(full.shortcode))?.reasonKeys).toEqual(
+      expect.arrayContaining(["shop_order_purchase", "shop_order_vendor"]),
+    );
+    expect(await count()).toMatchObject([{ count: 1 }]);
+    await getDb(ctx.db)
+      .update(purchase)
+      .set({ deletedAt: new Date() })
+      .where(eq(purchase.id, order.id));
+    await drainFixtureDerivedWrites(ctx.db);
+    expect((await detail(mail.shortcode))?.reasonKeys).toContain(
+      "shop_order_purchase",
+    );
+    expect(await count()).toMatchObject([{ count: 2 }]);
   });
 
   it("matches live gaps across pages, treating an old publication as unavailable", async () => {
