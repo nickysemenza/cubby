@@ -4,7 +4,15 @@ import type {
   AgentConversationSettlement,
 } from "@cubby/schemas/agent-conversation";
 import { contextBreakdownSchema } from "@cubby/schemas/context-breakdown";
-import { Fragment, useLayoutEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import {
+  createContext,
+  useContext,
+  Fragment,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { z } from "zod";
 
 import { displayToolAction } from "~/domains/run/ui/agent-tool-names";
@@ -39,6 +47,7 @@ import {
   TraceTitle,
 } from "~/ui/primitives/trace";
 
+import { agentUrl } from "./agent-observation";
 import {
   formatToolValue,
   toolRenderer,
@@ -49,6 +58,7 @@ import {
 type ToolPart = Extract<AgentConversationPart, { type: "tool" }>;
 
 /** Within this many pixels of the end, new rows keep the pane pinned. */
+const TranscriptRun = createContext<string | undefined>(undefined);
 const BOTTOM_SLACK_PX = 24;
 
 /**
@@ -57,10 +67,12 @@ const BOTTOM_SLACK_PX = 24;
  * `live` pins the pane to the newest row until the member scrolls away.
  */
 export function AgentTranscript({
+  runId,
   messages,
   settlements,
   live,
 }: {
+  runId?: string;
   messages: readonly AgentConversationMessage[];
   settlements: readonly AgentConversationSettlement[];
   live: boolean;
@@ -72,7 +84,13 @@ export function AgentTranscript({
   // is where rows grow, so its parts and their states are what move the tail.
   const tailKey = `${messages.length}:${lastMessage?.parts.length ?? 0}:${
     lastMessage?.parts
-      .map((part) => (part.type === "tool" ? part.state : ""))
+      .map((part) =>
+        part.type === "tool"
+          ? part.state
+          : part.type === "file"
+            ? ""
+            : part.text.length,
+      )
       .join() ?? ""
   }`;
   useLayoutEffect(() => {
@@ -86,56 +104,74 @@ export function AgentTranscript({
 
   const placed = placeSettlements(messages, settlements);
   return (
-    <div className="relative">
-      <div
-        ref={paneRef}
-        className="max-h-[70vh] overflow-auto border-y border-border py-1"
-        aria-label="Agent conversation transcript"
-        onScroll={(event) => {
-          const pane = event.currentTarget;
-          setPinned(
-            pane.scrollHeight - pane.scrollTop - pane.clientHeight <=
-              BOTTOM_SLACK_PX,
-          );
-        }}
-      >
-        {messages.map((message) => (
-          <TranscriptMessage
-            key={message.id}
-            message={message}
-            live={live}
-            settlementsAfter={placed.afterTool}
-          />
-        ))}
-        {placed.trailing.length ? (
-          <Trace className="py-1">
-            {placed.trailing.map((settlement) => (
-              <SettlementLine
-                key={settlement.operationId}
-                settlement={settlement}
-              />
-            ))}
-          </Trace>
-        ) : null}
-      </div>
-      {live && !pinned ? (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          className="absolute right-3 bottom-3"
-          onClick={() => {
-            const pane = paneRef.current;
-            if (pane) pane.scrollTop = pane.scrollHeight;
-            setPinned(true);
+    <TranscriptRun.Provider value={runId}>
+      <div className="relative">
+        <div className="flex items-center justify-between gap-2 py-2 text-xs text-muted-foreground">
+          <span className="font-medium text-foreground">Pi activity</span>
+          <output className="flex min-w-0 items-center gap-1.5">
+            {live ? <Spinner aria-hidden="true" /> : null}
+            {live ? currentActivity(lastMessage) : "History"}
+          </output>
+        </div>
+        <div
+          ref={paneRef}
+          className="max-h-[70vh] overflow-auto border-y border-border py-1"
+          aria-label="Agent conversation transcript"
+          onScroll={(event) => {
+            const pane = event.currentTarget;
+            setPinned(
+              pane.scrollHeight - pane.scrollTop - pane.clientHeight <=
+                BOTTOM_SLACK_PX,
+            );
           }}
         >
-          <MoveDownIcon aria-hidden="true" />
-          Jump to latest
-        </Button>
-      ) : null}
-    </div>
+          {messages.map((message) => (
+            <TranscriptMessage
+              key={message.id}
+              message={message}
+              live={live}
+              settlementsAfter={placed.afterTool}
+            />
+          ))}
+          {placed.trailing.length ? (
+            <Trace className="py-1">
+              {placed.trailing.map((settlement) => (
+                <SettlementLine
+                  key={settlement.operationId}
+                  settlement={settlement}
+                />
+              ))}
+            </Trace>
+          ) : null}
+        </div>
+        {live && !pinned ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="absolute right-3 bottom-3"
+            onClick={() => {
+              const pane = paneRef.current;
+              if (pane) pane.scrollTop = pane.scrollHeight;
+              setPinned(true);
+            }}
+          >
+            <MoveDownIcon aria-hidden="true" />
+            Jump to latest
+          </Button>
+        ) : null}
+      </div>
+    </TranscriptRun.Provider>
   );
+}
+
+function currentActivity(message: AgentConversationMessage | undefined) {
+  const part = message?.parts.at(-1);
+  if (part?.type === "tool" && part.state === "input-available")
+    return displayToolAction(part.toolName, part.input);
+  if (part?.type === "reasoning") return "Thinking";
+  if (part?.type === "text" && message?.role === "assistant") return "Writing";
+  return "Working";
 }
 
 /**
@@ -186,7 +222,11 @@ function TranscriptMessage({
   const member = message.role === "user";
   return (
     <article
-      className="grid min-w-0 gap-1 px-2 py-1.5"
+      className={
+        member
+          ? "my-2 ml-auto grid w-fit max-w-[92%] min-w-0 gap-1 rounded-well bg-well px-3 py-2"
+          : "grid min-w-0 gap-1 py-2"
+      }
       aria-label={`${message.purpose} · ${message.display}`}
     >
       {member ? (
@@ -230,17 +270,15 @@ function MessagePart({
   if (part.type === "text")
     return <MarkdownText className="py-0.5">{part.text}</MarkdownText>;
   if (part.type === "reasoning") {
-    const firstLine = part.text.trim().split("\n")[0] ?? "";
+    if (!part.text.trim()) return null;
     return (
-      <TraceCollapsible>
+      <TraceCollapsible defaultOpen>
         <TraceCollapsibleTrigger>
           <TraceLine>
             <TraceIcon>
               <ThinkingIcon />
             </TraceIcon>
-            <TraceTitle className="font-sans italic">
-              {firstLine || "Thinking"}
-            </TraceTitle>
+            <TraceTitle className="font-sans italic">Thinking</TraceTitle>
           </TraceLine>
         </TraceCollapsibleTrigger>
         <TraceCollapsibleContent>
@@ -270,6 +308,11 @@ const codeDetails = z.object({
       z.object({
         id: z.union([z.number(), z.string()]),
         name: z.string(),
+        detailRef: z
+          .string()
+          .regex(/^[a-f0-9]{64}$/u)
+          .optional(),
+        detailMissing: z.string().optional(),
         args: z.string().optional(),
         status: z.string(),
         durationMs: z.number().optional(),
@@ -368,7 +411,17 @@ function ToolStep({ part, live }: { part: ToolPart; live: boolean }) {
                 </TraceLine>
               </TraceCollapsibleTrigger>
               <TraceCollapsibleContent>
-                {row.args ? (
+                {row.detailRef ? (
+                  <CallDetail reference={row.detailRef} />
+                ) : null}
+                {row.detailMissing ? (
+                  <StatusText>
+                    {row.detailMissing === "limit"
+                      ? "Run detail storage limit reached (16 MiB)."
+                      : "Full call details were unavailable."}
+                  </StatusText>
+                ) : null}
+                {row.args && !row.detailRef ? (
                   <ToolPayload label="Argument preview" value={row.args} />
                 ) : null}
                 {row.error ? (
@@ -397,6 +450,49 @@ function ToolStep({ part, live }: { part: ToolPart; live: boolean }) {
         )}
       </TraceCollapsibleContent>
     </TraceCollapsible>
+  );
+}
+
+function CallDetail({ reference }: { reference: string }) {
+  const runId = useContext(TranscriptRun);
+  const detail = useQuery({
+    queryKey: ["pi-call", runId, reference],
+    enabled: Boolean(runId),
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+    queryFn: async ({ signal }) => {
+      if (!runId) throw new Error("Missing Run");
+      const response = await fetch(agentUrl(runId) + "/calls/" + reference, {
+        credentials: "same-origin",
+        cache: "no-store",
+        signal,
+      });
+      if (!response.ok) throw new Error("Unable to read call");
+      return z
+        .object({
+          args: z.json(),
+          result: z.json(),
+          diagnostics: z.array(z.json()),
+        })
+        .parse(await response.json());
+    },
+  });
+  if (detail.isError)
+    return (
+      <Button variant="outline" size="sm" onClick={() => void detail.refetch()}>
+        Retry loading call details
+      </Button>
+    );
+  if (!detail.data) return <StatusText>Loading call details…</StatusText>;
+  return (
+    <>
+      <ToolPayload label="Arguments" value={detail.data.args} />
+      <ToolPayload label="Result" value={detail.data.result} />
+      {detail.data.diagnostics.length ? (
+        <ToolPayload label="Diagnostics" value={detail.data.diagnostics} />
+      ) : null}
+    </>
   );
 }
 

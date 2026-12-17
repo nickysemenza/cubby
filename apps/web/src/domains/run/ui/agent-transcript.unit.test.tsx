@@ -1,5 +1,6 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, fireEvent } from "@testing-library/react";
-import { it, expect } from "vite-plus/test";
+import { vi, it, expect } from "vite-plus/test";
 
 import { AgentTranscript } from "./agent-transcript";
 
@@ -54,4 +55,78 @@ it("keeps nested Code Mode reads visible after a script error", async () => {
   expect(screen.getAllByText("Argument preview")).toHaveLength(2);
   expect(screen.getByText("Call error")).toBeTruthy();
   expect(screen.getByText("Recorded details")).toBeTruthy();
+});
+
+it("shows Pi notes immediately and loads one nested result only on expansion", async () => {
+  const ref = "b".repeat(64);
+  const read = vi.fn(async () =>
+    Response.json({
+      args: { order: "SYN-100" },
+      result: { title: "Exact synthetic product" },
+      diagnostics: [],
+    }),
+  );
+  vi.stubGlobal("fetch", read);
+  try {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <AgentTranscript
+          runId="RUN-TEST1"
+          live={false}
+          settlements={[]}
+          messages={[
+            {
+              id: "a",
+              role: "assistant",
+              purpose: "coordinator",
+              display: "Today",
+              createdAt: "2026-09-01T00:00:00Z",
+              parts: [
+                {
+                  type: "reasoning",
+                  text: "Comparing the receipt and shipment.",
+                },
+                {
+                  type: "tool",
+                  toolName: "codemode",
+                  toolCallId: "script",
+                  input: { code: "text(1)" },
+                  state: "output-available",
+                  output: {
+                    details: {
+                      calls: [
+                        {
+                          id: 1,
+                          name: "mcp__cubby__run_read",
+                          args: '{"action":"repair_context"}',
+                          status: "ok",
+                          detailRef: ref,
+                        },
+                      ],
+                    },
+                  },
+                },
+              ],
+            },
+          ]}
+        />
+      </QueryClientProvider>,
+    );
+    expect(
+      await screen.findByText("Comparing the receipt and shipment."),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByText("1 nested call"));
+    const nested = await screen.findByText("run_read.repair_context");
+    expect(read).not.toHaveBeenCalled();
+    fireEvent.click(nested);
+    expect(
+      (await screen.findAllByText(/Exact synthetic product/u)).length,
+    ).toBeGreaterThan(0);
+    expect(read).toHaveBeenCalledExactlyOnceWith(
+      "/api/import/runs/RUN-TEST1/agent/calls/" + ref,
+      expect.objectContaining({ cache: "no-store" }),
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
