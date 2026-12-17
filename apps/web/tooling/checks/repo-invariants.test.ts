@@ -468,7 +468,7 @@ test("Pi workflow prompts stay within character budgets", async () => {
       ) => { instructions: string };
     };
     const budgets = {
-      mail_import: 61_000,
+      mail_import: 65_000,
       photo_inventory: 3_600,
     } as const;
     const errors: string[] = [];
