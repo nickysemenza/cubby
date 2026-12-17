@@ -257,6 +257,16 @@ const SERVER_CLOSURE_BANS: readonly ClosureBan[] = [
     label: "browser repair executor or entity kernel runtime",
     test: /(?:^|\/)apps\/web\/src\/(?:domains\/retailer-capture\/server\/operations\/browser-repair|server\/generated\/entity-kernel-runtime\.gen)\.ts$/,
   },
+  {
+    scope: "coordinatorServices",
+    label: "HTTP authentication or request context",
+    test: /(?:^|\/)apps\/web\/src\/server\/http\/(?:auth|authenticate|request-context)\.ts$/,
+  },
+  {
+    scope: "coordinatorServices",
+    label: "Work claim or Run review handler",
+    test: /(?:^|\/)apps\/web\/src\/domains\/(?:purchase-import\/server\/operations\/(?:mail-import-claim|run-review)|photo-import\/server\/repo\/run\/photo-run)\.ts$/,
+  },
   // Each job family loads with its message kind.
   {
     scope: "backgroundDispatch",
