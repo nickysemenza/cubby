@@ -79,7 +79,10 @@ import {
   emptySpendingCategorySummary,
   loadPurchaseSpendingCategorySummaries,
 } from "~/domains/expense/server/repo/expense-category-summary";
-import { validateExpenseInheritance } from "~/domains/expense/server/repo/expense-inheritance";
+import {
+  validateExpenseInheritance,
+  validateExpenseInheritances,
+} from "~/domains/expense/server/repo/expense-inheritance";
 import { assertQuantitySignMatchesCost } from "~/domains/expense/server/repo/helpers";
 import {
   validateProductPolicy,
@@ -106,6 +109,10 @@ import {
   readAllocations,
   transactionIdsAllocatedTo,
 } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
+import {
+  distinctRuns,
+  rethrowMoneyRefusal,
+} from "~/domains/financial-transaction/server/repo/money-patches";
 import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import {
   createPurchaseEventRecord,
@@ -223,7 +230,12 @@ import {
   createEntityReader,
   defineMutationWriter,
 } from "~/server/entity-kernel/repo/repository";
-import { createAppError } from "~/server/errors/app-error";
+import {
+  appErrorFromUnknown,
+  createAppError,
+  isExpectedAppError,
+} from "~/server/errors/app-error";
+import { translateDatabaseError } from "~/server/errors/db-errors";
 import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import {
   type AuditEntryInput,
@@ -252,6 +264,7 @@ import { cascadeRemoval } from "~/server/generic/removal/repo/core";
 import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
 import {
   resolveAllOrThrow,
+  resolveRowsOrThrow,
   resolveOrThrow,
   resolveShortcodes,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -1228,6 +1241,68 @@ async function applyPurchaseCancellation(
   }
 }
 
+type PurchaseRow = typeof purchase.$inferSelect;
+
+function purchaseUpdateValues(
+  before: PurchaseRow,
+  data: PurchaseUpdateData,
+  references: Partial<PurchaseReferences>,
+  statedTotal: bigint | null | undefined,
+  sourceOrigin?: "source",
+) {
+  // A changed USD total or rate on a foreign order is the member's figure.
+  const fxOverridden =
+    data.fxStatus === undefined &&
+    (data.sourceCurrency === undefined
+      ? before.sourceCurrency
+      : data.sourceCurrency) !== null &&
+    ((statedTotal != null && statedTotal !== before.statedTotal) ||
+      (data.fxRate != null && data.fxRate !== before.fxRate));
+
+  return {
+    fxOverridden,
+    values: buildPartialUpdateValues({
+      ...references,
+      spendingCategoryOrigin: reviewedPurchaseCategoryOrigin(
+        data.spendingCategoryId,
+        sourceOrigin,
+      ),
+      itemizationExpectation: data.itemizationExpectation,
+      lifecycleDisposition: data.lifecycleDisposition,
+      defaultTrade: data.defaultTrade,
+      orderId:
+        data.orderId === undefined ? undefined : data.orderId?.trim() || null,
+      displayLabel:
+        data.displayLabel === undefined
+          ? undefined
+          : data.displayLabel?.trim() || null,
+      date: data.date,
+      statedTotal,
+      sourceCurrency: data.sourceCurrency,
+      sourceStatedTotalMinor: data.sourceStatedTotalMinor,
+      fxStatus: fxOverridden ? ("manual" as const) : data.fxStatus,
+      fxRate: data.fxRate,
+      fxRateDate: data.fxRateDate,
+      notes: data.notes,
+    }),
+  };
+}
+
+const validatesPurchaseInheritance = (data: PurchaseUpdateData) =>
+  ["vendorId", "defaultProjectId", "spendingCategoryId", "defaultTrade"].some(
+    (key) => key in data,
+  );
+
+const dollarSnapshot = (row: PurchaseRow) => ({
+  ...row,
+  statedTotal: row.statedTotal === null ? null : minorToMoney(row.statedTotal),
+});
+
+const purchaseUpdateChanges = (before: PurchaseRow, after: PurchaseRow) =>
+  computeChanges(dollarSnapshot(before), dollarSnapshot(after), [
+    ...entityFieldModels.purchase.audit,
+  ]);
+
 export const updatePurchase = defineMutationWriter({
   entity: "purchase",
   read: async (
@@ -1327,23 +1402,21 @@ export const updatePurchase = defineMutationWriter({
         data.imageOrder,
       );
 
-      // An explicit USD total or rate on a foreign Purchase is the member's
-      // figure; marking it manual keeps the FX snap from overwriting it.
-      const nextStatedTotal =
-        data.statedTotal == null ? null : moneyToMinor(data.statedTotal);
-      const fxOverridden =
-        data.fxStatus === undefined &&
-        (data.sourceCurrency === undefined
-          ? before.sourceCurrency
-          : data.sourceCurrency) !== null &&
-        ((nextStatedTotal !== null && nextStatedTotal !== before.statedTotal) ||
-          (data.fxRate != null && data.fxRate !== before.fxRate));
-
-      await applyPurchaseCancellation(tx, before, data, nextStatedTotal, actor);
-      const [after] = await updatePurchaseEventWhere(
+      const statedTotal =
+        data.statedTotal == null
+          ? data.statedTotal
+          : moneyToMinor(data.statedTotal);
+      await applyPurchaseCancellation(
         tx,
-        "purchase",
-        buildPartialUpdateValues({
+        before,
+        data,
+        statedTotal ?? null,
+        actor,
+      );
+      const { fxOverridden, values } = purchaseUpdateValues(
+        before,
+        data,
+        {
           vendorId: resolvedVendorId,
           vendorAccountId: resolvedVendorAccountId,
           purchaserOverrideId: await resolveMemberAssignee(
@@ -1358,33 +1431,14 @@ export const updatePurchase = defineMutationWriter({
             tx,
             data.spendingCategoryId,
           ),
-          spendingCategoryOrigin: reviewedPurchaseCategoryOrigin(
-            data.spendingCategoryId,
-            options.spendingCategoryOrigin,
-          ),
-          itemizationExpectation: data.itemizationExpectation,
-          lifecycleDisposition: data.lifecycleDisposition,
-          defaultTrade: data.defaultTrade,
-          orderId:
-            data.orderId === undefined
-              ? undefined
-              : data.orderId?.trim() || null,
-          displayLabel:
-            data.displayLabel === undefined
-              ? undefined
-              : data.displayLabel?.trim() || null,
-          date: data.date,
-          statedTotal:
-            data.statedTotal == null
-              ? data.statedTotal
-              : moneyToMinor(data.statedTotal),
-          sourceCurrency: data.sourceCurrency,
-          sourceStatedTotalMinor: data.sourceStatedTotalMinor,
-          fxStatus: fxOverridden ? "manual" : data.fxStatus,
-          fxRate: data.fxRate,
-          fxRateDate: data.fxRateDate,
-          notes: data.notes,
-        }),
+        },
+        statedTotal,
+        options.spendingCategoryOrigin,
+      );
+      const [after] = await updatePurchaseEventWhere(
+        tx,
+        "purchase",
+        values,
         eq(purchase.id, id),
         actor,
         { scopes },
@@ -1396,14 +1450,7 @@ export const updatePurchase = defineMutationWriter({
         );
       if (followsFx(after)) await snapForeignPurchasesFxAfterCommit(tx, [id]);
 
-      if (
-        [
-          "vendorId",
-          "defaultProjectId",
-          "spendingCategoryId",
-          "defaultTrade",
-        ].some((key) => key in data)
-      ) {
+      if (validatesPurchaseInheritance(data)) {
         await validatePurchaseItemInheritance(tx, [id]);
         await validateLiveInheritedPolicies(tx, {
           kind: "purchase",
@@ -1411,16 +1458,7 @@ export const updatePurchase = defineMutationWriter({
         });
       }
 
-      const dollarSnapshot = (row: typeof before) => ({
-        ...row,
-        statedTotal:
-          row.statedTotal === null ? null : minorToMoney(row.statedTotal),
-      });
-      const changes = computeChanges(
-        dollarSnapshot(before),
-        dollarSnapshot(after),
-        [...entityFieldModels.purchase.audit],
-      );
+      const changes = purchaseUpdateChanges(before, after);
       const manualCancellation = data.cancellationOffsets
         ? await manualCancellationReceipt(
             tx,
@@ -1456,6 +1494,208 @@ export const updatePurchase = defineMutationWriter({
     return readOutput({ entityId: id, detachedImageKeys });
   },
 });
+
+type PurchaseEdit = { id: PurchaseShortcode; data: PurchaseUpdateData };
+type PurchaseUpdateReceipt = MutationReceipt<"purchase"> & {
+  shortcode: PurchaseShortcode;
+};
+
+const requiresOrderedPurchaseUpdate = (data: PurchaseUpdateData) =>
+  [
+    data.vendorId,
+    data.orderId,
+    data.pendingImageIds,
+    data.removeImageIds,
+    data.imageOrder,
+    data.lifecycleDisposition,
+    data.cancellationOffsets,
+    data.undoCancellation,
+  ].some((value) => value !== undefined);
+
+async function writeIndependentPurchaseUpdates(
+  tx: DrizzleTransaction,
+  edits: readonly PurchaseEdit[],
+  actor: ActorContext,
+): Promise<PurchaseUpdateReceipt[]> {
+  const beforeByCode = await resolveRowsOrThrow(
+    tx,
+    "purchase",
+    edits.map(({ id }) => id),
+  );
+  const resolveReferences = async <
+    E extends "vendorAccount" | "project" | "spendingCategory",
+  >(
+    entity: E,
+    codes: readonly (string | null | undefined)[],
+  ) => {
+    const ids = await resolveAllOrThrow(
+      tx,
+      entity,
+      codes.filter((code) => code != null),
+    );
+    let index = 0;
+    return codes.map((code) => (code == null ? code : ids[index++]!));
+  };
+
+  const accounts = await resolveReferences(
+    "vendorAccount",
+    edits.map(({ data }) => data.vendorAccountId),
+  );
+  const purchasers = await resolveMemberAssignees(
+    tx,
+    edits.map(({ data }) => data.purchaserOverrideId),
+  );
+  const projects = await resolveReferences(
+    "project",
+    edits.map(({ data }) => data.defaultProjectId),
+  );
+  const categories = await resolveReferences(
+    "spendingCategory",
+    edits.map(({ data }) => data.spendingCategoryId),
+  );
+
+  const writes = edits.map(({ id, data }, index) => {
+    const before = beforeByCode.get(id)!;
+    const { values } = purchaseUpdateValues(
+      before,
+      data,
+      {
+        vendorAccountId: accounts[index],
+        purchaserOverrideId: purchasers[index],
+        defaultProjectId: projects[index],
+        spendingCategoryId: categories[index],
+      },
+      data.statedTotal == null
+        ? data.statedTotal
+        : moneyToMinor(data.statedTotal),
+    );
+    return { id: before.id, values, before };
+  });
+  await updatePurchaseEventRecords(
+    databaseForTransaction(tx),
+    "purchase",
+    writes,
+    actor,
+  );
+  const ids = writes.map(({ id }) => id);
+  const afterRows = await tx
+    .select()
+    .from(purchase)
+    .where(and(inArray(purchase.id, ids), notDeleted(purchase)));
+  const afterById = new Map(afterRows.map((row) => [row.id, row]));
+  const inheritanceIds = edits.flatMap(({ id, data }) =>
+    validatesPurchaseInheritance(data) ? [beforeByCode.get(id)!.id] : [],
+  );
+  if (inheritanceIds.length) {
+    await validatePurchaseItemInheritance(tx, inheritanceIds);
+    await validateLiveInheritedPolicies(tx, {
+      kind: "purchase",
+      ids: inheritanceIds,
+    });
+  }
+
+  const audits: AuditEntryInput[] = [];
+  const fxIds: PurchaseId[] = [];
+  for (const { id, before } of writes) {
+    const after = afterById.get(id);
+    if (!after)
+      throw createAppError(
+        "PURCHASE_NOT_FOUND",
+        "The Purchase no longer exists.",
+      );
+    if (followsFx(after)) fxIds.push(id);
+    const changes = purchaseUpdateChanges(before, after);
+    if (changes)
+      audits.push({
+        entityKind: "purchase",
+        entityId: id,
+        action: "update",
+        changes,
+      });
+  }
+  await logAuditEntries(tx, actor, audits);
+  await snapForeignPurchasesFxAfterCommit(tx, fxIds);
+  await refreshPurchaseReadSnapshots(tx, ids);
+  return edits.map(({ id }) => ({
+    entityId: beforeByCode.get(id)!.id,
+    shortcode: id,
+  }));
+}
+
+function purchaseUpdateRefusal(error: unknown) {
+  const refusal = appErrorFromUnknown(error) ?? translateDatabaseError(error);
+  return refusal && isExpectedAppError(refusal) ? refusal : null;
+}
+
+export async function updatePurchases(
+  db: Database,
+  edits: readonly PurchaseEdit[],
+  actor: ActorContext,
+): Promise<PurchaseUpdateReceipt[]> {
+  if (!edits.length) return [];
+  return withTransaction(db, async (tx) => {
+    await acquireMoneyLock(tx);
+    const locked = databaseForTransaction(tx);
+    const receipts: PurchaseUpdateReceipt[] = [];
+    let pending: PurchaseEdit[] = [];
+
+    const writeInOrder = async (ordered: readonly PurchaseEdit[]) => {
+      for (const { id, data } of ordered) {
+        try {
+          receipts.push(
+            await updatePurchase.withOutput(
+              async (receipt) => ({
+                ...receipt,
+                shortcode: parseShortcodeFor("purchase", id),
+              }),
+              locked,
+              id,
+              data,
+              actor,
+            ),
+          );
+        } catch (error) {
+          const refusal = purchaseUpdateRefusal(error);
+          if (!refusal) throw error;
+          rethrowMoneyRefusal(id, refusal, error);
+        }
+      }
+    };
+    const flushIndependent = async () => {
+      for (const run of distinctRuns(
+        pending.map((edit) => ({
+          ...edit,
+          id: parseShortcodeFor("purchase", edit.id),
+        })),
+      )) {
+        try {
+          receipts.push(
+            ...(await withTransaction(locked, (savepoint) =>
+              writeIndependentPurchaseUpdates(savepoint, run, actor),
+            )),
+          );
+        } catch (error) {
+          if (!purchaseUpdateRefusal(error)) throw error;
+          // The savepoint discards the set. Replay under the same money lock
+          // to identify the first refusal with the original reason and blockers.
+          await writeInOrder(run);
+        }
+      }
+      pending = [];
+    };
+
+    for (const edit of edits) {
+      if (requiresOrderedPurchaseUpdate(edit.data)) {
+        await flushIndependent();
+        await writeInOrder([edit]);
+      } else {
+        pending.push(edit);
+      }
+    }
+    await flushIndependent();
+    return receipts;
+  });
+}
 
 export const linkExpensesToPurchase = async (
   db: Database,
@@ -2118,7 +2358,7 @@ const validatePurchaseItemInheritance = async (
     .select()
     .from(expense)
     .where(and(inArray(expense.purchaseId, purchaseIds), notDeleted(expense)));
-  for (const row of rows) await validateExpenseInheritance(tx, row);
+  await validateExpenseInheritances(tx, rows);
 };
 
 const moveChargeAllocations = async (
