@@ -82,6 +82,60 @@ describe("web-fetch egress Durable Object", () => {
     );
   });
 
+  it("groups retained fetches by UTC day and keeps budget usage independent of attempts", async () => {
+    await runInDurableObject(
+      freshEgress(),
+      (egress: WebFetchEgressDurableObject) => {
+        const midnight = Date.parse("2026-03-04T00:00:00.000Z");
+        const yesterday = midnight - 1;
+        egress.recordAttempt(
+          attempt({ outcome: "error", httpStatus: 429, durationMs: 800 }),
+          { now: yesterday },
+        );
+        egress.recordAttempt(attempt({ durationMs: 100 }), { now: yesterday });
+        egress.checkAndReserveBrowserBudget({
+          bypassBudget: false,
+          now: yesterday,
+        });
+        egress.recordAttempt(attempt({ browserMsUsed: 240, durationMs: 30 }), {
+          now: midnight,
+        });
+        egress.recordAttempt(
+          attempt({ outcome: "timeout", httpStatus: null, durationMs: 250 }),
+          { now: midnight },
+        );
+
+        expect(egress.getSummary(NOW)).toMatchObject({
+          dailyOutcomes: [
+            {
+              day: "2026-03-03",
+              byOutcome: [{ key: "ok", count: 1 }],
+              rateLimitedCount: 1,
+              durationMsP50: 100,
+              durationMsP95: 800,
+              durationMsP99: 800,
+            },
+            {
+              day: "2026-03-04",
+              byOutcome: [
+                { key: "ok", count: 1 },
+                { key: "timeout", count: 1 },
+              ],
+              rateLimitedCount: 0,
+              durationMsP50: 30,
+              durationMsP95: 250,
+              durationMsP99: 250,
+            },
+          ],
+          dailyBudget: [
+            { day: "2026-03-03", calls: 1, browserMs: 0 },
+            { day: "2026-03-04", calls: 0, browserMs: 240 },
+          ],
+        });
+      },
+    );
+  });
+
   it("keeps the longest host cooldown and lets it lapse", async () => {
     await runInDurableObject(
       freshEgress(),

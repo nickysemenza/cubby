@@ -137,12 +137,28 @@ export type WebFetchHostCooldown = z.infer<typeof webFetchHostCooldown>;
 
 const webFetchCount = z.object({ key: z.string(), count: z.number().int() });
 
+const webFetchDailyOutcomes = z.object({
+  day: z.iso.date(),
+  /** One count per retained attempt, with a final HTTP 429 counted separately. */
+  byOutcome: z.array(webFetchCount),
+  rateLimitedCount: z.number().int().nonnegative(),
+  durationMsP50: z.number().nonnegative(),
+  durationMsP95: z.number().nonnegative(),
+  durationMsP99: z.number().nonnegative(),
+});
+
 export const webFetchSummary = z.object({
   /** False when the egress Durable Object is not bound (local tests). */
   available: z.boolean(),
   budget: webFetchBudget,
   cooldowns: z.array(webFetchHostCooldown),
-  /** Over the retained window (rolling 30 days, at most 1,000 attempts). */
+  /** UTC days with retained attempts in the rolling 30-day window. */
+  dailyOutcomes: z.array(webFetchDailyOutcomes).optional(),
+  /** UTC days with recorded browser budget usage, including today's budget. */
+  dailyBudget: z
+    .array(webFetchBudget.pick({ day: true, calls: true, browserMs: true }))
+    .optional(),
+  /** Over the retained window (rolling 30 days, at most 5,000 attempts). */
   total: z.number().int(),
   byOutcome: z.array(webFetchCount),
   byCaller: z.array(webFetchCount),

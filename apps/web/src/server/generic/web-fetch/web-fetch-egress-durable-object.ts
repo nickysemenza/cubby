@@ -14,7 +14,18 @@ import {
   webFetchCaller,
   webFetchOutcome,
 } from "@cubby/schemas/web-fetch";
-import { and, count, desc, eq, gt, lt, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  count,
+  desc,
+  eq,
+  gt,
+  gte,
+  lt,
+  lte,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { z } from "zod";
 
@@ -291,6 +302,67 @@ export class WebFetchEgressDurableObject
     };
   }
 
+  private dailyOutcomes(
+    now: number,
+  ): NonNullable<WebFetchSummary["dailyOutcomes"]> {
+    const rows = this.db
+      .select({
+        createdAt: webFetchAttempts.createdAt,
+        durationMs: webFetchAttempts.durationMs,
+        outcome: webFetchAttempts.outcome,
+        httpStatus: webFetchAttempts.httpStatus,
+      })
+      .from(webFetchAttempts)
+      .where(
+        and(
+          gte(webFetchAttempts.createdAt, now - RETENTION_MS),
+          lte(webFetchAttempts.createdAt, now),
+        ),
+      )
+      .orderBy(webFetchAttempts.durationMs)
+      .all();
+
+    const buckets = new Map<
+      string,
+      {
+        durations: number[];
+        outcomes: Map<string, number>;
+        rateLimitedCount: number;
+      }
+    >();
+    for (const row of rows) {
+      const day = utcDay(row.createdAt);
+      let bucket = buckets.get(day);
+      if (!bucket) {
+        bucket = { durations: [], outcomes: new Map(), rateLimitedCount: 0 };
+        buckets.set(day, bucket);
+      }
+      bucket.durations.push(row.durationMs);
+      if (row.httpStatus === 429) bucket.rateLimitedCount++;
+      else
+        bucket.outcomes.set(
+          row.outcome,
+          (bucket.outcomes.get(row.outcome) ?? 0) + 1,
+        );
+    }
+
+    return [...buckets.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([day, { durations, outcomes, rateLimitedCount }]) => {
+        // Rows arrive sorted by duration. Every emitted day has at least one.
+        const quantile = (p: number) =>
+          durations[Math.ceil(p * durations.length) - 1]!;
+        return {
+          day,
+          byOutcome: [...outcomes].map(([key, count]) => ({ key, count })),
+          rateLimitedCount,
+          durationMsP50: quantile(0.5),
+          durationMsP95: quantile(0.95),
+          durationMsP99: quantile(0.99),
+        };
+      });
+  }
+
   getSummary(now = Date.now()): Omit<WebFetchSummary, "available"> {
     const grouped = (
       column: typeof webFetchAttempts.caller,
@@ -307,8 +379,29 @@ export class WebFetchEgressDurableObject
       .select({ count: count() })
       .from(webFetchAttempts)
       .all();
+    const budget = this.budgetRow(now);
+    const dailyBudget = this.db
+      .select()
+      .from(webFetchDailyBudget)
+      .where(
+        and(
+          gte(webFetchDailyBudget.day, utcDay(now - RETENTION_MS)),
+          lt(webFetchDailyBudget.day, budget.day),
+        ),
+      )
+      .orderBy(webFetchDailyBudget.day)
+      .all();
     return {
-      budget: this.budgetRow(now),
+      budget,
+      dailyOutcomes: this.dailyOutcomes(now),
+      dailyBudget: [
+        ...dailyBudget,
+        {
+          day: budget.day,
+          calls: budget.calls,
+          browserMs: budget.browserMs,
+        },
+      ],
       cooldowns: this.db
         .select()
         .from(webFetchHostCooldowns)

@@ -84,7 +84,23 @@ const googleCalendarTimeline = z.object({
   lastSuccessAt: z.iso.datetime().nullable(),
   recentReceipts: z.array(googleCalendarTimelineReceipt),
 });
+const sourceReceiptDay = z.object({
+  day: z.iso.date(),
+  receipts: count,
+  /** Rate limits or deferrals carried by the receipts. Null if the source does not record the metric. */
+  upstream429Count: count.nullable(),
+  localDeferralCount: count.nullable(),
+});
 export const sourcesOverviewData = z.object({
+  /** Seven UTC days, including the current partial day. Only receipt-backed source rows are present. */
+  receiptHistory: z
+    .object({
+      shop: z.array(sourceReceiptDay),
+      parcel: z.array(sourceReceiptDay),
+      "google-calendar": z.array(sourceReceiptDay),
+      messages: z.array(sourceReceiptDay),
+    })
+    .optional(),
   globalEmailFunnel: funnel.extend({
     bodyDropped: count,
     previewSkipped: count,

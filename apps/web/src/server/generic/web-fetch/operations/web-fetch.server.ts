@@ -28,6 +28,8 @@ const emptySummary = (): WebFetchSummary => ({
     callLimit: WEB_FETCH_BROWSER_CALLS_PER_DAY,
     browserMsLimit: WEB_FETCH_BROWSER_MS_PER_DAY,
   },
+  dailyOutcomes: [],
+  dailyBudget: [],
   cooldowns: [],
   total: 0,
   byOutcome: [],

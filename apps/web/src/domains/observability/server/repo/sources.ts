@@ -4,10 +4,16 @@ import {
   type SourcesOverview,
 } from "@cubby/schemas/observability";
 import { PARCEL_CAP_WARNING_AT } from "@cubby/schemas/parcel";
-import type { ProviderGateState } from "@cubby/schemas/provider-gate";
-import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
+import {
+  providerGateProvider,
+  type ProviderGateState,
+} from "@cubby/schemas/provider-gate";
+import { and, desc, eq, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
 
-import { googleCalendarErrorMessage } from "~/domains/calendar/server/repo/google-calendar-client";
+import {
+  googleCalendarErrorMessage,
+  type GoogleCalendarErrorCode,
+} from "~/domains/calendar/server/repo/google-calendar-client";
 import { readMessageIntakeTimeline } from "~/domains/message-intake/server/repo/receipt-queries";
 import { hasGoogleCalendarReadonlyScope } from "~/lib/google-auth";
 import type { Database } from "~/server/db/database";
@@ -18,6 +24,7 @@ import {
   googleCalendarSync,
   googleCalendarSyncReceipt,
   ledgerParty,
+  messageIntakeReceipt,
   parcelSyncReceipt,
   run,
   shopSyncWindowReceipt,
@@ -300,6 +307,83 @@ async function googleCalendarTimeline(db: Database) {
   });
 }
 
+type SourceReceiptHistory = NonNullable<
+  NonNullable<SourcesOverview["data"]>["receiptHistory"]
+>;
+type SourceReceiptDay = SourceReceiptHistory["shop"][number];
+const DAY_MS = 86_400_000;
+
+async function readSourceReceiptHistory(
+  db: Database,
+  now = new Date(),
+): Promise<SourceReceiptHistory> {
+  const end = now.toISOString();
+  const today = Date.parse(`${end.slice(0, 10)}T00:00:00Z`);
+  const firstDay = today - 6 * DAY_MS;
+  const start = new Date(firstDay).toISOString();
+  const day = (at: SQL) => sql`to_char(${at} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`;
+  const inWindow = (at: SQL) =>
+    sql`${at} >= ${start}::timestamptz AND ${at} < ${end}::timestamptz`;
+  const shopAt = sql`${shopSyncWindowReceipt.completedAt}`;
+  const parcelAt = sql`${parcelSyncReceipt.completedAt}`;
+  const calendarAt = sql`${googleCalendarSyncReceipt.createdAt}`;
+  const messageAt = sql`${messageIntakeReceipt.createdAt}`;
+  const rateLimited: GoogleCalendarErrorCode = "rate_limited";
+  const { rows } = await repositoryQueries(db).execute<
+    SourceReceiptDay & { source: keyof SourceReceiptHistory }
+  >(sql`
+    SELECT ${providerGateProvider.enum.shop}::text AS source, ${day(shopAt)} AS day, count(*)::int AS receipts,
+      sum(${shopSyncWindowReceipt.upstream429Count})::int AS "upstream429Count",
+      sum(${shopSyncWindowReceipt.localDeferralCount})::int AS "localDeferralCount"
+    FROM ${shopSyncWindowReceipt}
+    INNER JOIN ${ledgerParty} ON ${ledgerParty.id} = ${shopSyncWindowReceipt.ledgerPartyId}
+    WHERE ${inWindow(shopAt)} GROUP BY day
+    UNION ALL
+    SELECT ${providerGateProvider.enum.parcel}::text, ${day(parcelAt)} AS day, count(*)::int,
+      sum(${parcelSyncReceipt.upstream429Count})::int, sum(${parcelSyncReceipt.localDeferralCount})::int
+    FROM ${parcelSyncReceipt}
+    INNER JOIN ${ledgerParty} ON ${ledgerParty.id} = ${parcelSyncReceipt.ledgerPartyId}
+    WHERE ${inWindow(parcelAt)} GROUP BY day
+    UNION ALL
+    SELECT 'google-calendar', ${day(calendarAt)} AS day, count(*)::int,
+      (count(*) FILTER (WHERE ${googleCalendarSyncReceipt.errorCode} = ${rateLimited}))::int, NULL::int
+    FROM ${googleCalendarSyncReceipt}
+    WHERE ${inWindow(calendarAt)} GROUP BY day
+    UNION ALL
+    SELECT 'messages', ${day(messageAt)} AS day, count(*)::int, NULL::int, NULL::int
+    FROM ${messageIntakeReceipt}
+    WHERE ${inWindow(messageAt)} GROUP BY day
+  `);
+
+  const counts = new Map(
+    rows.map(({ source, ...bucket }) => [`${source}/${bucket.day}`, bucket]),
+  );
+  const series = (
+    source: keyof SourceReceiptHistory,
+    has429: boolean,
+    hasDeferrals: boolean,
+  ) =>
+    Array.from({ length: 7 }, (_, index): SourceReceiptDay => {
+      const date = new Date(firstDay + index * DAY_MS)
+        .toISOString()
+        .slice(0, 10);
+      return (
+        counts.get(`${source}/${date}`) ?? {
+          day: date,
+          receipts: 0,
+          upstream429Count: has429 ? 0 : null,
+          localDeferralCount: hasDeferrals ? 0 : null,
+        }
+      );
+    });
+  return {
+    shop: series("shop", true, true),
+    parcel: series("parcel", true, true),
+    "google-calendar": series("google-calendar", true, false),
+    messages: series("messages", false, false),
+  };
+}
+
 export type SourcesOverviewPorts = {
   shopGate: (id: string) => ReturnType<ExternalAccountRpc["gateState"]>;
   parcelAccount: (id: string) => Promise<ParcelAccountSnapshot | null>;
@@ -327,6 +411,7 @@ export async function readSourcesOverview(
   const orderRecoveryInbox = await readRecovery(db);
   const bankBalanceSheet = await readBankBalanceSheet(db);
   const attachmentSearch = await readAttachmentSearch(db);
+  const receiptHistory = await readSourceReceiptHistory(db);
   const providerGates = await providerGatesPromise;
   return {
     ...email,
@@ -336,6 +421,7 @@ export async function readSourcesOverview(
     parcelTimeline: parcel,
     googleCalendarTimeline: googleCalendar,
     messageIntakeTimeline,
+    receiptHistory,
     providerGates,
     purchaseConvergence,
     orderRecoveryInbox,

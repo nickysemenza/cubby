@@ -7,6 +7,10 @@ import { listGmailSyncTargets } from "~/domains/purchase-import/server/repo/gmai
 import { upsertRecipe } from "~/domains/recipe/server/repo/crud";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
+import {
+  googleCalendarSyncReceipt,
+  shopSyncWindowReceipt,
+} from "~/server/db/retained-tables";
 import { qualitySnapshot } from "~/server/db/schema";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { loadPublishedQuality } from "~/server/generic/data-quality/repo/stored";
@@ -176,6 +180,33 @@ describe("observability overview", () => {
         startedAt: new Date(ended - seconds * 1000),
         endedAt: new Date(ended),
       });
+    const receiptAt = new Date(Date.now() - 86_400_000);
+    const receipt = {
+      ledgerPartyId: party.id,
+      mode: "incremental",
+      windowFrom: receiptAt,
+      windowTo: receiptAt,
+      nativeOrders: 0,
+      emailOrders: 0,
+      standaloneShipments: 0,
+      linkedPurchases: 0,
+      pagesFetched: 0,
+      upstream429Count: 2,
+      localDeferralCount: 3,
+      completedAt: receiptAt,
+    };
+    await getDb(ctx.db)
+      .insert(shopSyncWindowReceipt)
+      .values([
+        receipt,
+        { ...receipt, completedAt: new Date(Date.now() - 8 * 86_400_000) },
+      ]);
+    await getDb(ctx.db).insert(googleCalendarSyncReceipt).values({
+      trigger: "scheduled",
+      status: "error",
+      errorCode: "rate_limited",
+      createdAt: receiptAt,
+    });
     const data = await readSourcesOverview(ctx.db, {
       shopGate: async () => ({
         provider: "shop",
@@ -192,6 +223,28 @@ describe("observability overview", () => {
       parcelAccount: async () => {
         throw new Error("synthetic account object unavailable");
       },
+    });
+    const day = receiptAt.toISOString().slice(0, 10);
+    expect(data.receiptHistory?.shop).toHaveLength(7);
+    expect(
+      data.receiptHistory?.shop.filter((bucket) => bucket.receipts > 0),
+    ).toEqual([
+      { day, receipts: 1, upstream429Count: 2, localDeferralCount: 3 },
+    ]);
+    expect(
+      data.receiptHistory?.["google-calendar"].find(
+        (bucket) => bucket.day === day,
+      ),
+    ).toEqual({
+      day,
+      receipts: 1,
+      upstream429Count: 1,
+      localDeferralCount: null,
+    });
+    expect(data.receiptHistory?.messages.at(-1)).toMatchObject({
+      receipts: 0,
+      upstream429Count: null,
+      localDeferralCount: null,
     });
     expect(data.parcelTimeline).toMatchObject({
       connectedMembers: 0,

@@ -291,6 +291,46 @@ function projectCronJob(record: CronGateJobRecord): JobProjection {
   };
 }
 
+function jobHistory(
+  runs: readonly RecentRunRow[],
+  record: CronGateJobRecord | undefined,
+): ScheduledJob["history"] {
+  if (runs.length > 0) {
+    const samples: NonNullable<ScheduledJob["history"]>["samples"] = [];
+    for (const run of runs) {
+      if (run.failureCode === "user_cancelled") continue;
+      const outcome = runOutcome(run.status);
+      if (outcome !== "done" && outcome !== "failed") continue;
+      samples.push({ outcome, durationMs: run.durationMs });
+      if (samples.length === 10) break;
+    }
+    return samples.length > 0
+      ? {
+          basis: "run",
+          failed: samples.filter((sample) => sample.outcome === "failed")
+            .length,
+          settled: samples.length,
+          samples: samples.reverse(),
+        }
+      : null;
+  }
+  if (record?.lastStatus !== "ok" && record?.lastStatus !== "error")
+    return null;
+  const projected = projectCronJob(record);
+  const failed = record.lastStatus === "error";
+  return {
+    basis: "scheduler",
+    samples: [
+      {
+        outcome: failed ? "failed" : "done",
+        durationMs: projected.lastDurationMs,
+      },
+    ],
+    failed: Number(failed),
+    settled: 1,
+  };
+}
+
 export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
   const now = new Date();
   const day = householdLocalDate(now);
@@ -508,8 +548,16 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
       progress && projected.outcome !== "failed"
         ? "running"
         : projected.outcome;
+    const purpose =
+      job.carrier === "run"
+        ? runPurpose.enum.maintenance
+        : JOB_RUN_PURPOSES[job.key];
     return {
       key: job.key,
+      history: jobHistory(
+        purpose ? (runsByPurpose.get(purpose) ?? []) : [],
+        cronJobs.get(job.key),
+      ),
       label: job.label,
       description: job.description,
       cadence: job.cadence,

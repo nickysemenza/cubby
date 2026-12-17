@@ -39,7 +39,23 @@ const scheduledJobProgress = z.object({
 });
 export type ScheduledJobProgress = z.infer<typeof scheduledJobProgress>;
 
+const scheduledJobHistory = z.object({
+  /** A Run outcome or a scheduler invocation outcome (for sweeps, the trigger only). */
+  basis: z.enum(["run", "scheduler"]),
+  /** Most recent settled outcomes, oldest first. Cancelled and in-flight work is excluded. */
+  samples: z.array(
+    z.object({
+      outcome: z.enum(["done", "failed"]),
+      durationMs: z.number().nonnegative().nullable(),
+    }),
+  ),
+  failed: z.number().int().nonnegative(),
+  settled: z.number().int().nonnegative(),
+});
+
 const scheduledJob = z.object({
+  /** Null when no settled outcome was retained. */
+  history: scheduledJobHistory.nullable().optional(),
   /** Stable registry key, e.g. `mailbox-discovery`. */
   key: z.string().min(1),
   label: z.string().min(1),

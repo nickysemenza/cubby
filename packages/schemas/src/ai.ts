@@ -894,6 +894,20 @@ const dbMetricsQuantilesSchema = z.object({
   queryMaxDurationMsP95: z.number().nonnegative().optional(),
 });
 
+/** Hourly, sample-weighted metrics from invocations that recorded DB telemetry. */
+export const dbMetricsBucketSchema = z.object({
+  bucketStart: z.iso.datetime(),
+  invocations: z.number().int().nonnegative(),
+  durationMsP50: z.number().nonnegative(),
+  durationMsP95: z.number().nonnegative(),
+  durationMsP99: z.number().nonnegative(),
+  queryActiveWallMsP50: z.number().nonnegative(),
+  queryActiveWallMsP95: z.number().nonnegative(),
+  queryActiveWallMsP99: z.number().nonnegative(),
+  errorCount: z.number().int().nonnegative(),
+  rateLimitedCount: z.number().int().nonnegative(),
+});
+
 export const dbMetricsReleaseRowSchema = dbMetricsQuantilesSchema.extend({
   release: z.string(),
 });
