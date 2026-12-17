@@ -558,6 +558,7 @@ export async function discoverPurchases(
         const mailCursor: DiscoveryCursor = {
           phase: mail.pending.done ? "unsettled_emails" : "pending_emails",
           after: null,
+          financeAfter: null,
           pending: mail.pending,
           emailAfter: mail.after,
           retained: mail.resume,
