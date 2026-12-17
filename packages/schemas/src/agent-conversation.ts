@@ -29,9 +29,20 @@ const usageSchema = z.object({
   cacheWriteTokens: z.number().int().nonnegative(),
 });
 
+const agentConversationEntityRefSchema = z.object({
+  entity: z.string(),
+  id: z.string(),
+  label: z.string().optional(),
+});
+
 const agentConversationPartSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("text"), text: z.string() }),
-  z.object({ type: z.literal("reasoning"), text: z.string() }),
+  z.object({
+    type: z.literal("reasoning"),
+    text: z.string(),
+    startedAt: z.string().optional(),
+    durationMs: z.number().nonnegative().optional(),
+  }),
   /** Image content; the bytes stay in the agent's transcript. */
   z.object({
     type: z.literal("file"),
@@ -47,7 +58,9 @@ const agentConversationPartSchema = z.discriminatedUnion("type", [
     input: jsonValue,
     output: jsonValue.optional(),
     errorText: z.string().optional(),
+    startedAt: z.string().optional(),
     durationMs: z.number().nonnegative().optional(),
+    refs: z.array(agentConversationEntityRefSchema).optional(),
   }),
 ]);
 
@@ -71,6 +84,8 @@ const agentConversationMessageSchema = z.object({
     .object({
       model: z.string().optional(),
       usage: usageSchema.optional(),
+      costMicros: z.number().nonnegative().optional(),
+      contextWindow: z.number().int().positive().optional(),
       contextBreakdown: contextBreakdownSchema.optional(),
     })
     .optional(),
@@ -81,6 +96,7 @@ export const agentConversationSettlementSchema = z.object({
   operationId: z.string(),
   outcome: z.enum(["done", "unanswered"]),
   reason: z.string().optional(),
+  toolCallId: z.string().optional(),
 });
 
 export const agentConversationSchema = z.object({
@@ -91,6 +107,8 @@ export const agentConversationSchema = z.object({
    * a storage-only read does not prove that its execution is currently awake.
    */
   status: z.enum(["absent", "idle", "running"]),
+  /** True while an in-flight model generation partial is actively streaming. */
+  generating: z.boolean().optional(),
   messages: z.array(agentConversationMessageSchema),
   settlements: z.array(agentConversationSettlementSchema),
   /**
@@ -113,6 +131,9 @@ export const agentConversationSchema = z.object({
   browserState: browserLiveStateSchema.optional(),
 });
 
+export type AgentConversationEntityRef = z.infer<
+  typeof agentConversationEntityRefSchema
+>;
 export type AgentConversationPart = z.infer<typeof agentConversationPartSchema>;
 export type AgentConversationMessage = z.infer<
   typeof agentConversationMessageSchema

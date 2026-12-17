@@ -831,18 +831,18 @@ function JsonRendererSpecimen() {
 function TraceSpecimen() {
   return (
     <Trace>
-      <TraceLine>
-        <TraceIcon>
-          <ItemIcon />
-        </TraceIcon>
-        <TraceTitle>Read receipt</TraceTitle>
-        <TraceDescription>3 lines matched</TraceDescription>
-      </TraceLine>
       <TraceLine status="running">
         <TraceIcon>
           <Spinner size="sm" />
         </TraceIcon>
-        <TraceTitle>Matching products</TraceTitle>
+        <TraceTitle className="thinking-shimmer">Thinking 0:04</TraceTitle>
+      </TraceLine>
+      <TraceLine highlighted>
+        <TraceIcon>
+          <ItemIcon />
+        </TraceIcon>
+        <TraceTitle>Read 2 records</TraceTitle>
+        <TraceDescription>210ms · cross-highlighted</TraceDescription>
       </TraceLine>
       <TraceLine status="error">
         <TraceTitle>Price lookup failed</TraceTitle>
@@ -851,9 +851,12 @@ function TraceSpecimen() {
         <TraceTitle>Reconcile ledger</TraceTitle>
       </TraceLine>
       <TraceCollapsible defaultOpen>
-        <TraceCollapsibleTrigger>Raw steps</TraceCollapsibleTrigger>
+        <TraceCollapsibleTrigger>Thought for 3s</TraceCollapsibleTrigger>
         <TraceCollapsibleContent>
-          <p className="text-xs text-muted-foreground">step 1 → step 2</p>
+          <p className="text-xs text-muted-foreground">
+            Comparing receipt line totals against the existing purchase before
+            updating the shelf record.
+          </p>
         </TraceCollapsibleContent>
       </TraceCollapsible>
     </Trace>

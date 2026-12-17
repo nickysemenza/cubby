@@ -616,6 +616,7 @@ function TerminalAgentSurface({ run }: { run: RunDetail }) {
             messages={history.data.messages}
             settlements={history.data.settlements}
             live={history.data.status === "running"}
+            generating={Boolean(history.data.generating)}
           />
         </>
       ) : null}
@@ -716,8 +717,16 @@ function ActiveAgentSurface({ run }: { run: RunDetail }) {
           )}
         </p>
       ) : null}
+      <AgentOverview run={run} conversation={agent.conversation} />
+      <AgentTranscript
+        runId={run.publicId}
+        messages={messages}
+        settlements={agent.conversation?.settlements ?? []}
+        live={agent.conversation?.status === "running"}
+        generating={Boolean(agent.conversation?.generating)}
+      />
       <form
-        className="grid gap-2 md:grid-cols-[minmax(0,1fr)_auto_auto]"
+        className="grid gap-2 border-t border-border/70 pt-3 md:grid-cols-[minmax(0,1fr)_auto_auto]"
         onSubmit={(event) => {
           event.preventDefault();
           const value = prompt.trim();
@@ -766,13 +775,6 @@ function ActiveAgentSurface({ run }: { run: RunDetail }) {
           error={promptMutation.error ?? abortMutation.error ?? agent.error}
         />
       ) : null}
-      <AgentOverview run={run} conversation={agent.conversation} />
-      <AgentTranscript
-        runId={run.publicId}
-        messages={messages}
-        settlements={agent.conversation?.settlements ?? []}
-        live={agent.conversation?.status === "running"}
-      />
     </Section>
   );
 }
@@ -948,6 +950,7 @@ function BrowserRepairRunWorkspace({ run }: { run: RunDetail }) {
           messages={messages}
           settlements={settlements}
           live={active && conversation?.status === "running"}
+          generating={Boolean(conversation?.generating)}
         />
       ) : history.isError || liveSnapshot.error ? (
         <StatusText>Pi activity could not load.</StatusText>

@@ -119,7 +119,10 @@ import { QualitySectionChecks, RecordQualityProvider } from "./record-quality";
 import { connectionMapBand, similarBand } from "./record-relations";
 import { RecordGlance, RecordNeedsBar } from "./record-signals";
 import type { FullRecordBridgeItem } from "./summary-contract";
-import { resolveEntitySummaryComponent } from "./summary-registry";
+import {
+  resolveEntityRecordComponent,
+  resolveEntitySummaryComponent,
+} from "./summary-registry";
 
 /** What every detail read carries that the generic page reads by name. */
 const detailRecordSchema = z.looseObject({
@@ -1154,38 +1157,56 @@ function FullEntityDetail<E extends GenericDetailEntity>({
             onOpenFullRecord={(sectionId) => setLens("record", sectionId)}
           />
         ) : (
-          <RecordDetailBody
-            entity={entity}
-            record={record}
-            operations={operations}
-            onEdit={editable ? () => setEditing(true) : null}
-            compact={
-              <>
-                {emoji ? (
-                  <RecordEmoji
+          (() => {
+            const SpecializedRecord = resolveEntityRecordComponent(entity);
+            const fallbackRecordBody = (
+              <RecordDetailBody
+                entity={entity}
+                record={record}
+                operations={operations}
+                onEdit={editable ? () => setEditing(true) : null}
+                compact={
+                  <>
+                    {emoji ? (
+                      <RecordEmoji
+                        entity={entity}
+                        record={record}
+                        emoji={emoji}
+                        size={16}
+                      />
+                    ) : heroImages?.length || heroDisplayImage ? (
+                      <EntityCover
+                        images={
+                          heroImages?.length
+                            ? heroImages
+                            : heroDisplayImage
+                              ? [heroDisplayImage]
+                              : []
+                        }
+                        entity={entity}
+                        alt=""
+                        size={20}
+                      />
+                    ) : null}
+                    <span className="min-w-0 truncate">{title}</span>
+                  </>
+                }
+              />
+            );
+            if (!SpecializedRecord) return fallbackRecordBody;
+            return (
+              <div data-detail-lens="record">
+                <Suspense fallback={<BandPending />}>
+                  <SpecializedRecord
                     entity={entity}
                     record={record}
-                    emoji={emoji}
-                    size={16}
+                    onOpenSummary={() => setLens("summary")}
+                    fallbackRecordBody={fallbackRecordBody}
                   />
-                ) : heroImages?.length || heroDisplayImage ? (
-                  <EntityCover
-                    images={
-                      heroImages?.length
-                        ? heroImages
-                        : heroDisplayImage
-                          ? [heroDisplayImage]
-                          : []
-                    }
-                    entity={entity}
-                    alt=""
-                    size={20}
-                  />
-                ) : null}
-                <span className="min-w-0 truncate">{title}</span>
-              </>
-            }
-          />
+                </Suspense>
+              </div>
+            );
+          })()
         )}
         {editable && editing ? (
           EditOverride ? (
