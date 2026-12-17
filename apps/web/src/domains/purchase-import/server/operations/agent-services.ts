@@ -656,7 +656,7 @@ export function runServicesFor(
     },
     claimNextWork: (input) => {
       const ref = purchaseAgentOperationRef.parse(input);
-      return withAgentDatabase(async (db, _service, operation, scope) =>
+      return withAgentDatabase(async (db, service, operation, scope) =>
         operation.executeLeasedOperation(
           db,
           {
@@ -672,7 +672,21 @@ export function runServicesFor(
               case "mail_import": {
                 const { claimMailImportWork } =
                   await import("./mail-import-claim");
-                return claimMailImportWork(db, runId);
+                try {
+                  return await claimMailImportWork(db, runId);
+                } catch (error) {
+                  // PostgreSQL class 42 means invalid SQL or access rules. The
+                  // coordinator cannot fix either by spending another turn.
+                  const code = findPgError(error)?.code;
+                  if (!code?.startsWith("42")) throw error;
+                  await service.markRunFailed(db, {
+                    runId,
+                    dispatchEventId: scope.public.dispatchEventId,
+                    failureCode: "agent_failed",
+                    detail: `Mail claim failed with PostgreSQL ${code}. Retry after the query is fixed.`,
+                  });
+                  return { kind: "stopped" as const };
+                }
               }
               case "photo_inventory": {
                 const { claimPhotoInventoryWork } =
