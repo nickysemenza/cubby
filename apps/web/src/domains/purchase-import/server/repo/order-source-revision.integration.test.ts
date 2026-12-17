@@ -64,7 +64,10 @@ describe("order source retraction and revision", () => {
     payments: [{ amount: 35, chargedAt: "2026-09-02T12:00:00Z" }],
   };
 
-  async function world(charged: number | null) {
+  async function world(
+    charged: number | null,
+    receivedAt = "2026-09-03T12:00:00Z",
+  ) {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic revision member",
       kind: "member",
@@ -118,7 +121,7 @@ describe("order source retraction and revision", () => {
           checksum,
           sender: "orders@workshop.example",
           subject: `Synthetic ${message}`,
-          receivedAt: new Date("2026-09-03T12:00:00Z"),
+          receivedAt: new Date(receivedAt),
         }));
       if (!retained) throw new Error("Synthetic retained Email missing");
       retainedMail.set(message, retained);
@@ -213,6 +216,47 @@ describe("order source retraction and revision", () => {
       allocations: state.allocations.map((row) => row.amountMinor),
     };
   };
+  async function installment(anchor: "invoice" | "charge" | "email" | "none") {
+    const near = "2026-09-02T12:00:00Z";
+    const far = "2026-10-20T12:00:00Z";
+    const w = await world(15, anchor === "email" ? near : far);
+    await w.charge(25);
+    await w.mail("workshop", {
+      ...confirmation,
+      payments: [15, 25].map((amount) => ({
+        amount,
+        chargedAt: "2026-09-02T12:00:00Z",
+      })),
+    });
+    expect(booked(await w.state()).allocations).toContain(1500n);
+    const invoice = w.mail("installment", {
+      ...confirmation,
+      orderId: "INVOICE-123",
+      printedGrandTotal: 15,
+      orderedAt: anchor === "invoice" ? near : far,
+      payments: anchor === "charge" ? [{ amount: 15, chargedAt: near }] : [],
+      lines: [{ title: "Workshop deposit", amount: 15, lineKind: "principal" }],
+    });
+    return { invoice, w };
+  }
+
+  it("allows a different order outside the installment window", async () => {
+    const { invoice } = await installment("none");
+    expect((await invoice)?.outcome).toBe("created");
+  });
+
+  it.each(["invoice", "charge", "email"] as const)(
+    "checks a numbered installment against a larger order (matching date: %s)",
+    async (anchor) => {
+      const { invoice, w } = await installment(anchor);
+      await expect(invoice).rejects.toMatchObject({
+        reason: "ORDER_IDENTITY_CANDIDATE",
+        message: expect.stringContaining("posted payment"),
+      });
+      expect(booked(await w.state()).purchases).toEqual([4000n]);
+    },
+  );
+
   const printedCancellation: ExtractedOrderCandidate = {
     ...confirmation,
     sourceEvent: "cancelled",
