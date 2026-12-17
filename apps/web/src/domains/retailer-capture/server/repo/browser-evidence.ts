@@ -138,7 +138,8 @@ async function resolveTarget(
     if (!automatic || !accountCoversHistory(account, approval.history.origin))
       return null;
   } else {
-    if (!retailer || (retailer === "amazon" && nextPage !== 1)) return null;
+    // Both callers validate the resolved page with browserEvidenceDestination.
+    if (!retailer) return null;
     if (
       automatic &&
       legacyAccount(await memberAccounts(db, member), retailer)
@@ -313,7 +314,7 @@ function validHistoryContinuation(
     return (
       result.nextPage === undefined &&
       (!result.hasNextPage ||
-        browserEvidenceOrderRetailer(target.orderNumber) === "ebay")
+        browserEvidenceDestination({ ...target, page: 2 }) !== null)
     );
   return (
     result.nextPage ===
@@ -884,11 +885,7 @@ async function discoverOrders(
           parseEntityId("vendorAccount", account.vendorAccountId),
         ),
         sql`${purchase.date} >= current_date - 30`,
-        history
-          ? sql`${purchase.orderId} is not null`
-          : retailer === "amazon"
-            ? sql`${purchase.orderId} ~ '^[0-9]{3}-[0-9]{7}-[0-9]{7}$'`
-            : sql`${purchase.orderId} ~ '^[0-9]{2}-[0-9]{5}-[0-9]{5}$'`,
+        sql`${purchase.orderId} is not null`,
         sql`not exists (select 1 from ${run} where ${run.actorUserId}=${grant.member.userId}
         and ${run.ledgerPartyId}=${grant.member.ledgerPartyId}
         and ${run.input}->>'kind'='browser_evidence'
@@ -900,31 +897,27 @@ async function discoverOrders(
       ),
     )
     .orderBy(sql`${purchase.date} desc`, asc(purchase.id));
+  // A current enrollment takes its scope from the verified account.
+  // Only the previous wire format still infers a destination from the key.
+  const accepts = (number: string) =>
+    history
+      ? historyOrderNumber.safeParse(number).success
+      : browserEvidenceOrderRetailer(number) === retailer;
+  const eligible = candidates.flatMap(({ id, orderNumber }) =>
+    orderNumber && accepts(orderNumber) ? [{ id, orderNumber }] : [],
+  );
   const states = await readPurchaseStates(
     tx,
-    candidates.map((row) => row.id),
+    eligible.map(({ id }) => id),
   );
-  const incomplete = candidates.flatMap(({ id, orderNumber }) => {
+  const incomplete = eligible.flatMap(({ id, orderNumber }) => {
     const state = states.get(id);
-    return orderNumber &&
-      historyOrderNumber.safeParse(orderNumber).success &&
-      state &&
-      orderStatusOf(state) === "unitemized"
-      ? [orderNumber]
-      : [];
+    return state && orderStatusOf(state) === "unitemized" ? [orderNumber] : [];
   });
   const waits = await missingOrderWaits(tx, grant.member, account);
   const orders = await prioritizeShippedOrders(tx, [
     ...incomplete,
-    ...waits.flatMap(({ orderNumber }) =>
-      (
-        history
-          ? historyOrderNumber.safeParse(orderNumber).success
-          : browserEvidenceOrderRetailer(orderNumber) === retailer
-      )
-        ? [orderNumber]
-        : [],
-    ),
+    ...waits.map(({ orderNumber }) => orderNumber).filter(accepts),
   ]);
   for (const orderNumber of orders)
     if (await requestOrder(orderNumber)) return true;

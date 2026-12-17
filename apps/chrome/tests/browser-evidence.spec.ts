@@ -755,6 +755,42 @@ test("revocation after claim blocks the first external request", async () => {
   }
 });
 
+test("an older order enrollment without host access stays local and is not advertised", async () => {
+  const digest = await sha256Hex("ebay:fixture-buyer");
+  const fixture = await setup(
+    {
+      kind: "missing_order",
+      accountIdentityDigest: digest,
+      orderNumber,
+      page: 1,
+    },
+    "<main>Orders</main>",
+    { restricted: true, automatic: true },
+  );
+  try {
+    const key = "ebay:" + fixture.harness.mock.config.grant.id;
+    await fixture.harness.worker.evaluate(
+      async (values) => chrome.storage.local.set(values),
+      { [key]: digest },
+    );
+    await fixture.start();
+    await expect
+      .poll(() => fixture.requests.some((row) => row.action === "claim"))
+      .toBe(true);
+    const claims = fixture.requests.filter((row) => row.action === "claim");
+    expect(claims.every((row) => row.ebayProfile === undefined)).toBe(true);
+    expect(fixture.visits()).toBe(0);
+    expect(
+      await fixture.harness.worker.evaluate(
+        async (key) => (await chrome.storage.local.get(key))[key],
+        key,
+      ),
+    ).toBe(digest);
+  } finally {
+    await fixture.harness.cleanup();
+  }
+});
+
 test("missing Chrome permission returns a manual fallback without opening the tracker", async () => {
   const fixture = await setup(
     {
