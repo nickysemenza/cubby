@@ -112,7 +112,10 @@ import {
 import { WorkSupersededError } from "~/server/errors/work-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import {
+  findOrCreateWithShortcode,
+  insertManyWithShortcode,
+} from "~/server/generic/shortcode/repo/shortcode-utils";
 
 import {
   imageJobClaimable,
@@ -447,6 +450,127 @@ export async function createImageProcessingJob(
       runId: input.runId ?? null,
     });
     return job.id;
+  });
+}
+
+/**
+ * {@link createImageProcessingJob} for many jobs at once: one image lock, one
+ * supersede, one lookup and one multi-row insert however many images a write
+ * verified. An explicit Apple comparison keeps the single-job path, and a lost
+ * insert race falls back to it as well.
+ */
+export async function createImageProcessingJobs(
+  db: Database,
+  inputs: readonly JobIdentity[],
+): Promise<ImageJobId[]> {
+  if (inputs.length === 0) return [];
+  return withTransaction(db, async (tx) => {
+    const isComparison = (input: JobIdentity) =>
+      input.kind === "describe_image" &&
+      imageProcessingLane(input) === "device";
+    const imageIds = [...new Set(inputs.map((input) => input.imageId))].sort();
+    const live = await tx
+      .select({ id: image.id, status: image.status, sha256: image.sha256 })
+      .from(image)
+      .where(and(inArray(image.id, imageIds), notDeleted(image)))
+      .orderBy(asc(image.id))
+      .for("update");
+    const liveById = new Map(live.map((row) => [row.id, row]));
+    const current = inputs.filter((input) => {
+      const row = liveById.get(input.imageId);
+      return (
+        row?.status === "UPLOADED" && row.sha256 === input.sourceContentHash
+      );
+    });
+    const batched = current.filter((input) => !isComparison(input));
+    const jobIds: ImageJobId[] = [];
+    if (batched.length > 0) {
+      const wanted = batched.map((input) => ({
+        imageId: input.imageId,
+        kind: input.kind,
+        hash: input.sourceContentHash,
+      }));
+      await tx.execute(sql`
+        UPDATE "ImageProcessingJob" j SET "supersededAt" = now(), "leaseUntil" = NULL,
+          state = CASE WHEN j.state = ${imageProcessingJobState.enum.pending} THEN ${imageProcessingJobState.enum.skipped} ELSE j.state END,
+          "completedAt" = CASE WHEN j.state = ${imageProcessingJobState.enum.pending} THEN coalesce(j."completedAt", now()) ELSE j."completedAt" END,
+          "lastError" = CASE WHEN j.state = ${imageProcessingJobState.enum.pending} THEN coalesce(j."lastError", 'Image source content changed before processing') ELSE j."lastError" END
+        FROM jsonb_to_recordset(${JSON.stringify(wanted)}::jsonb) AS w("imageId" uuid, kind text, hash text)
+        WHERE j."imageId" = w."imageId" AND j.kind = w.kind
+          AND j."supersededAt" IS NULL AND j."sourceContentHash" <> w.hash`);
+      const existing = await tx
+        .select({
+          id: imageProcessingJob.id,
+          imageId: imageProcessingJob.imageId,
+          kind: imageProcessingJob.kind,
+          sourceContentHash: imageProcessingJob.sourceContentHash,
+          state: imageProcessingJob.state,
+          lane: imageProcessingJob.lane,
+        })
+        .from(imageProcessingJob)
+        .where(
+          and(
+            inArray(imageProcessingJob.imageId, imageIds),
+            isNull(imageProcessingJob.supersededAt),
+            notDeleted(imageProcessingJob),
+          ),
+        );
+      const identity = (row: {
+        imageId: string;
+        kind: string;
+        sourceContentHash: string;
+      }) => `${row.imageId}/${row.kind}/${row.sourceContentHash}`;
+      const found = new Map(existing.map((row) => [identity(row), row]));
+      const missing = batched.filter((input) => !found.has(identity(input)));
+      let created: Array<{ id: string; state: string; lane: string }> = [];
+      if (missing.length > 0) {
+        try {
+          created = await insertManyWithShortcode(
+            tx,
+            "imageJob",
+            missing.map((input) => ({
+              ...input,
+              id: parseEntityId("imageJob", crypto.randomUUID()),
+              derivativeId: null,
+              runId: input.runId ?? null,
+              lane: imageProcessingLane(input),
+              supersededAt: null,
+              state: "pending" as const,
+            })),
+          );
+        } catch (error) {
+          if (findPgError(error)?.code !== "23505") throw error;
+          // A concurrent creator won one of the rows: settle each job alone.
+          for (const input of missing) {
+            const id = await createImageProcessingJob(
+              databaseForTransaction(tx),
+              input,
+            );
+            if (id) jobIds.push(id);
+          }
+        }
+      }
+      const rows = [
+        ...batched.flatMap((input) => {
+          const row = found.get(identity(input));
+          return row ? [row] : [];
+        }),
+        ...created,
+      ];
+      jobIds.push(
+        ...rows.map((row) => parseEntityId("imageJob", String(row.id))),
+      );
+      if (rows.some((row) => row.state === "pending" && row.lane === "device"))
+        await ringImageProcessingCompanionsAfterCommit(tx);
+    }
+    for (const input of current.filter(isComparison)) {
+      const id = await createImageProcessingJob(
+        databaseForTransaction(tx),
+        input,
+      );
+      if (id) jobIds.push(id);
+    }
+    return jobIds;
   });
 }
 

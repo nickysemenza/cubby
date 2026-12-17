@@ -26,7 +26,10 @@ import {
   withPiWriteScope,
 } from "~/server/db/pi-write-context";
 import { run as runTable } from "~/server/db/schema";
-import { loadMcpPiControlHooks } from "~/server/entity-kernel/plugins";
+import {
+  loadMcpAttachFileBatch,
+  loadMcpPiControlHooks,
+} from "~/server/entity-kernel/plugins";
 import { createAppError } from "~/server/errors/app-error";
 import {
   translateDatabaseWriteFailure,
@@ -63,6 +66,7 @@ import {
 import type { McpToolSource, McpToolSources } from "~/server/mcp/tool-binding";
 import { dispatchOperation } from "~/server/operation-runtime/operation-dispatch.server";
 import {
+  type AuthenticatedOperationContext,
   type OperationStage,
   executeOperation,
   withinCompositeBudget,
@@ -755,6 +759,40 @@ function compileAction(
             mutation: kind === "mutation",
             run: (_item, principal, _detail, index) =>
               runMember(rawItems[index], { ...call, principal }),
+            // Attachments share one set-based write; the runner owns which
+            // items it can take and falls back per index for the rest.
+            ...(name === "image.attach_file" &&
+              kind === "mutation" && {
+                runMany: async (items, context) =>
+                  (await loadMcpAttachFileBatch())(items, {
+                    ...context,
+                    headers: call.headers,
+                    runOperation: async <T>(
+                      run: (
+                        context: AuthenticatedOperationContext,
+                      ) => Promise<T>,
+                    ) =>
+                      settled(
+                        await (
+                          call.runtime.executeOperation ?? executeOperation
+                        )({
+                          operation: { id: name, kind },
+                          type: kind,
+                          input: { items },
+                          inputSchema: z.unknown(),
+                          outputSchema: z.unknown(),
+                          request: {
+                            principal: context.principal,
+                            headers: call.headers ?? new Headers(),
+                            signal: call.signal,
+                            modelBacked: spec.modelBacked,
+                          },
+                          external: true,
+                          run,
+                        }),
+                      ) as T,
+                  }),
+              }),
           },
           {
             items: parsed.items,

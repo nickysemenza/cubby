@@ -57,6 +57,7 @@ import { oneOrManyValues } from "@cubby/schemas/pagination";
 import { photoRunImageState } from "@cubby/schemas/photo-import-run";
 import type { PurchaseDocumentKind } from "@cubby/schemas/purchase";
 import { searchableEntitySchema } from "@cubby/schemas/search";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { getColumnTable } from "drizzle-orm";
 import {
   and,
@@ -118,6 +119,7 @@ import {
   imageScopeEmpty,
   imageScopeSql,
 } from "~/server/db/computed/image-read-scope";
+import { entityIdentity } from "~/server/db/entity-identity-schema";
 import {
   edgeScopeWhere,
   INCOMING_EDGES,
@@ -141,7 +143,6 @@ import {
 } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
-  countWhere,
   isNotDeleted,
   shortcodeSetCondition,
   uuidArrayParam,
@@ -184,9 +185,13 @@ import {
   singularAttachmentImageIds,
 } from "~/server/entity-kernel/repo/singular-attachment";
 import { createAppError } from "~/server/errors/app-error";
+import { findPgError } from "~/server/errors/db-errors";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
-import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
+import {
+  logAuditEntries,
+  logAuditEntry,
+} from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { softDeleteEntitySearchArtifactsTx } from "~/server/generic/embedding/repo/entity-embedding-cleanup";
 import { shortcodeIdsSql } from "~/server/generic/list/repo/declared-filters";
@@ -202,7 +207,10 @@ import {
   SHORTCODE_TABLE,
   type ShortcodeTable,
 } from "~/server/generic/shortcode/repo/shortcode-tables";
-import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import {
+  insertManyWithShortcode,
+  insertWithShortcode,
+} from "~/server/generic/shortcode/repo/shortcode-utils";
 
 /** The attachment role already chose gallery storage for this target. */
 const galleryTarget = (entity: AttachableImageEntity): GalleryEntity => {
@@ -441,60 +449,67 @@ export const attachExistingImageToEntity = async (
   return { reused: attached.reused };
 };
 
-export const createPendingImageRecord = async (
+type PendingImageParams = {
+  key: string;
+  filename: string;
+  contentType: string;
+  size: number;
+  perceptualHash?: string;
+  sourceFingerprint?: { hash: string; aspectRatio: number };
+  width?: number;
+  height?: number;
+  source?: "own" | "catalog" | "unknown" | "screenshot";
+  sourcePageUrl?: string | null;
+  sourceAssetUrl?: string | null;
+  sourceName?: string | null;
+};
+
+/**
+ * Register PENDING rows for objects about to be written, in input order: one
+ * identity insert and one payload insert however many files a batch stages.
+ */
+export const createPendingImageRecords = async (
   db: Database,
-  {
-    key,
-    filename,
-    contentType,
-    size,
-    perceptualHash,
-    sourceFingerprint,
-    width,
-    height,
-    source,
-    sourcePageUrl,
-    sourceAssetUrl,
-    sourceName,
-  }: {
-    key: string;
-    filename: string;
-    contentType: string;
-    size: number;
-    perceptualHash?: string;
-    sourceFingerprint?: { hash: string; aspectRatio: number };
-    width?: number;
-    height?: number;
-    source?: "own" | "catalog" | "unknown" | "screenshot";
-    sourcePageUrl?: string | null;
-    sourceAssetUrl?: string | null;
-    sourceName?: string | null;
-  },
+  records: readonly PendingImageParams[],
 ) => {
+  if (records.length === 0) return [];
   // `insertWithShortcode`, not a bare insert: Image now carries a public `IMG-`
   // id, and minting is what turns a row into something addressable.
   return withTransaction(db, async (tx) => {
-    const created = await insertWithShortcode(tx, "image", {
-      key,
-      filename,
-      size,
-      contentType,
-      status: "PENDING",
-      perceptualHash,
-      sourceFingerprint,
-      width,
-      height,
-      source,
-      sourcePageUrl,
-      sourceAssetUrl,
-      sourceName,
-    });
+    const created = await insertManyWithShortcode(
+      tx,
+      "image",
+      records.map((record) => ({
+        key: record.key,
+        filename: record.filename,
+        size: record.size,
+        contentType: record.contentType,
+        status: "PENDING",
+        perceptualHash: record.perceptualHash,
+        sourceFingerprint: record.sourceFingerprint,
+        width: record.width,
+        height: record.height,
+        source: record.source,
+        sourcePageUrl: record.sourcePageUrl,
+        sourceAssetUrl: record.sourceAssetUrl,
+        sourceName: record.sourceName,
+      })),
+    );
     await recordChange(tx, {
       kind: "source",
       categories: ["image", "relatedData"],
     });
     return created;
   });
+};
+
+export const createPendingImageRecord = async (
+  db: Database,
+  record: PendingImageParams,
+) => {
+  const [created] = await createPendingImageRecords(db, [record]);
+  if (!created) throw new Error("Pending image was not persisted");
+  return created;
 };
 
 type UploadedImageParams = {
@@ -2303,56 +2318,6 @@ export const recipeIdsWithImages = async (
   return new Set(rows.map((row) => parseEntityId("recipe", row.entityId)));
 };
 
-/**
- * Assert an attach target exists (and isn't soft-deleted) before we upload +
- * associate, so a bad id fails cleanly instead of surfacing as a raw FK
- * violation after the object is already in R2.
- */
-export const assertAttachableEntityExists = async (
-  db: Database,
-  entity: AttachableImageRef,
-): Promise<void> => {
-  const table: ShortcodeTable = SHORTCODE_TABLE[entity.entity];
-  const count = await countWhere(
-    db,
-    table,
-    and(eq(table.id, entity.id), notDeleted(table)),
-  );
-  if (count === 0) {
-    throw createAppError(
-      "IMAGE_ATTACH_FAILED",
-      `${entity.entity} ${entity.id} not found`,
-    );
-  }
-};
-
-/**
- * Locate a previous MCP attachment retry. The key belongs to the association,
- * not the file (ADR 0006): it names a winner only while that exact attachment
- * is active, so a retry after detach performs a real upload.
- */
-export const findAttachmentByIdempotencyKey = async (
-  db: Database | DrizzleTransaction,
-  entity: AttachableImageRef,
-  idempotencyKey: string,
-): Promise<typeof image.$inferSelect | null> => {
-  const dbc = "query" in db ? db : getDb(db);
-  const [row] = await dbc
-    .select({ image })
-    .from(entityAttachment)
-    .innerJoin(image, eq(image.id, entityAttachment.imageId))
-    .where(
-      and(
-        eq(entityAttachment.entityId, entity.id),
-        eq(entityAttachment.idempotencyKey, idempotencyKey),
-        notDeleted(entityAttachment),
-        notDeleted(image),
-      ),
-    )
-    .limit(1);
-  return row?.image ?? null;
-};
-
 export const getImagesAttachedToEntity = async (
   db: Database,
   entity: AttachableImageRef,
@@ -2613,6 +2578,24 @@ export async function countImagesMissingSearchDocument(
 
 /** A single row's extraction inputs — the background task's freshness check
  * re-reads this by id rather than trusting the queue message's own age. */
+/** The ids among `imageIds` still awaiting metadata extraction, in one statement. */
+export async function selectImagesAwaitingMetadataExtraction(
+  db: Database,
+  imageIds: readonly ImageId[],
+): Promise<Set<ImageId>> {
+  if (imageIds.length === 0) return new Set();
+  const rows = await getDb(db)
+    .select({ id: image.id })
+    .from(image)
+    .where(
+      and(
+        inArray(image.id, [...new Set(imageIds)]),
+        metadataExtractionCandidateWhere,
+      ),
+    );
+  return new Set(rows.map((row) => parseEntityId("image", row.id)));
+}
+
 export async function getImageMetadataExtractionRow(
   db: Database,
   imageId: ImageId,
@@ -2651,17 +2634,38 @@ export async function setImageEmbeddedMetadata(
     .where(eq(image.id, imageId));
 }
 
+/** Lock every live target, in id order per table; the result names the live ones. */
+const lockAttachableEntities = async (
+  tx: DrizzleTransaction,
+  entities: readonly AttachableImageRef[],
+): Promise<Set<string>> => {
+  const idsByKind = new Map<AttachableImageEntity, Set<string>>();
+  for (const entity of entities)
+    idsByKind.set(
+      entity.entity,
+      (idsByKind.get(entity.entity) ?? new Set()).add(entity.id),
+    );
+  const live = new Set<string>();
+  for (const kind of [...idsByKind.keys()].sort()) {
+    const table: ShortcodeTable = SHORTCODE_TABLE[kind];
+    const rows = await tx
+      .select({ id: table.id })
+      .from(table)
+      .where(
+        and(inArray(table.id, [...idsByKind.get(kind)!]), notDeleted(table)),
+      )
+      .orderBy(asc(table.id))
+      .for("update");
+    for (const row of rows) live.add(String(row.id));
+  }
+  return live;
+};
+
 const lockAttachableEntity = async (
   tx: DrizzleTransaction,
   entity: AttachableImageRef,
 ): Promise<void> => {
-  const table: ShortcodeTable = SHORTCODE_TABLE[entity.entity];
-  const rows = await tx
-    .select({ id: table.id })
-    .from(table)
-    .where(and(eq(table.id, entity.id), notDeleted(table)))
-    .for("update");
-  if (rows.length === 0) {
+  if (!(await lockAttachableEntities(tx, [entity])).has(entity.id)) {
     throw createAppError(
       "IMAGE_ATTACH_FAILED",
       `${entity.entity} ${entity.id} not found`,
@@ -2676,141 +2680,232 @@ const touchAttachableEntity = (
 ): Promise<void> =>
   touchUpdatedAt(tx, SHORTCODE_TABLE[entity.entity], [entity.id], updatedAt);
 
-const countAttachmentPreconditionImages = async (
+/** Attachment precondition counts for each target, one statement per entity kind. */
+const countAttachmentPreconditionImagesByTarget = async (
   tx: DrizzleTransaction,
-  entity: AttachableImageRef,
-): Promise<number> => {
-  const [total] = await tx
-    .select({ total: count() })
+  entities: readonly AttachableImageRef[],
+): Promise<Map<string, number>> => {
+  const idsByKind = new Map<AttachableImageEntity, Set<string>>();
+  for (const entity of entities)
+    idsByKind.set(
+      entity.entity,
+      (idsByKind.get(entity.entity) ?? new Set()).add(entity.id),
+    );
+  const counts = new Map<string, number>();
+  for (const [kind, ids] of idsByKind) {
+    const rows = await tx
+      .select({ entityId: entityAttachment.entityId, total: count() })
+      .from(entityAttachment)
+      .innerJoin(image, eq(entityAttachment.imageId, image.id))
+      .where(
+        and(
+          inArray(entityAttachment.entityId, [...ids]),
+          eq(entityAttachment.role, attachmentRoleForEntity(kind)),
+          notDeleted(entityAttachment),
+          notDeleted(image),
+          kind === "product" || kind === "vendor" || kind === "cookbook"
+            ? undefined
+            : displayableImageWhere,
+        ),
+      )
+      .groupBy(entityAttachment.entityId);
+    for (const row of rows) counts.set(row.entityId, Number(row.total));
+  }
+  return counts;
+};
+
+const idempotencyLookupKey = (entityId: string, idempotencyKey: string) =>
+  `${entityId}\u0000${idempotencyKey}`;
+
+/**
+ * Previous MCP attachment retries for many targets in one statement. The key
+ * belongs to the association, not the file (ADR 0006): it names a winner only
+ * while that exact attachment is active.
+ */
+export const findAttachmentsByIdempotencyKeys = async (
+  db: Database | DrizzleTransaction,
+  lookups: readonly { entity: AttachableImageRef; idempotencyKey: string }[],
+): Promise<Map<string, typeof image.$inferSelect>> => {
+  const winners = new Map<string, typeof image.$inferSelect>();
+  if (lookups.length === 0) return winners;
+  const dbc = "query" in db ? db : getDb(db);
+  const rows = await dbc
+    .select({
+      entityId: entityAttachment.entityId,
+      idempotencyKey: entityAttachment.idempotencyKey,
+      image,
+    })
     .from(entityAttachment)
-    .innerJoin(image, eq(entityAttachment.imageId, image.id))
+    .innerJoin(image, eq(image.id, entityAttachment.imageId))
     .where(
       and(
-        eq(entityAttachment.entityId, entity.id),
-        eq(entityAttachment.role, attachmentRoleForEntity(entity.entity)),
+        inArray(entityAttachment.entityId, [
+          ...new Set(lookups.map((lookup) => lookup.entity.id)),
+        ]),
+        inArray(entityAttachment.idempotencyKey, [
+          ...new Set(lookups.map((lookup) => lookup.idempotencyKey)),
+        ]),
         notDeleted(entityAttachment),
         notDeleted(image),
-        entity.entity === "product" ||
-          entity.entity === "vendor" ||
-          entity.entity === "cookbook"
-          ? undefined
-          : displayableImageWhere,
       ),
-    );
-  return Number(total?.total ?? 0);
+    )
+    .orderBy(asc(entityAttachment.createdAt), asc(entityAttachment.id));
+  for (const row of rows) {
+    if (row.idempotencyKey === null) continue;
+    const key = idempotencyLookupKey(row.entityId, row.idempotencyKey);
+    if (!winners.has(key)) winners.set(key, row.image);
+  }
+  return winners;
 };
 
 /**
- * Append a gallery image or replace a declared singular attachment inside the
- * upload transaction. Returns the previous singular image for ownership-aware
- * cleanup; gallery writes return null.
+ * Locate a previous MCP attachment retry. The key belongs to the association,
+ * not the file (ADR 0006): it names a winner only while that exact attachment
+ * is active, so a retry after detach performs a real upload.
  */
-const associateImageWithEntity = async (
-  dbc: DrizzleTransaction,
+export const findAttachmentByIdempotencyKey = async (
+  db: Database | DrizzleTransaction,
   entity: AttachableImageRef,
-  imageId: ImageId,
-  documentKind?: PurchaseDocumentKind,
-  purpose?: ProductImagePurpose,
-): Promise<ImageId | null> => {
-  const role = attachmentRoleForEntity(entity.entity);
-  if (role !== "attachment") {
-    return (await replaceSingularAttachment(dbc, entity.id, role, imageId))
-      .previousImageId;
-  }
-  if (entity.entity === "product") {
-    const sortOrder = await nextImageSortOrder(
-      dbc,
-      galleryBinding("product"),
-      entity.id,
-    );
-    await dbc.insert(entityAttachment).values({
-      entityId: entity.id,
-      entityKind: "product",
-      role: "attachment",
-      imageId,
-      sortOrder,
-      purpose: purpose ?? "item",
-    });
-  } else if (entity.entity === "purchase") {
-    const sortOrder = await nextImageSortOrder(
-      dbc,
-      galleryBinding("purchase"),
-      entity.id,
-    );
-    await dbc.insert(entityAttachment).values({
-      entityId: entity.id,
-      entityKind: "purchase",
-      role: "attachment",
-      imageId,
-      sortOrder,
-      documentKind: documentKind ?? "other",
-    });
-    await dbc
-      .update(purchase)
-      .set({ updatedAt: new Date() })
-      .where(and(eq(purchase.id, entity.id), notDeleted(purchase)));
-  } else {
-    await associateUploadedImages(
-      dbc,
-      galleryBinding(galleryTarget(entity.entity)),
-      entity.id,
-      [imageId],
-    );
-  }
-  return null;
-};
+  idempotencyKey: string,
+): Promise<typeof image.$inferSelect | null> =>
+  (
+    await findAttachmentsByIdempotencyKeys(db, [{ entity, idempotencyKey }])
+  ).get(idempotencyLookupKey(entity.id, idempotencyKey)) ?? null;
 
-/**
- * Transactional half of MCP attachment. The subject row lock serializes
- * concurrent attaches, which makes both the gallery count precondition and the
- * idempotency lookup authoritative: a racing retry waits, then finds the
- * winner's keyed attachment.
- */
-export const createOrReuseAttachedImage = async (
-  db: Database,
+/** One verified file and the target it attaches to. */
+export type AttachedImagePublication = {
   params: UploadedImageParams & {
     expectedImageCount?: number;
     pendingImageId?: ImageId;
     purpose?: ProductImagePurpose;
-  },
-  entity: AttachableImageRef,
-  documentKind?: PurchaseDocumentKind,
+  };
+  entity: AttachableImageRef;
+  documentKind?: PurchaseDocumentKind;
+};
+
+export type AttachedImagePublicationOutcome =
+  | { ok: true; row: typeof image.$inferSelect; reused: boolean }
+  | { ok: false; error: unknown };
+
+/**
+ * Transactional half of MCP attachment for any number of files, in request
+ * order. Target row locks serialize concurrent attaches, which makes the
+ * gallery count precondition and the idempotency lookup authoritative: a
+ * racing retry waits, then finds the winner's keyed attachment.
+ *
+ * Each file keeps its own outcome: a missing target, a replayed key or a
+ * failed precondition refuses that file alone. Within one target, files land
+ * in request order — gallery sort order follows it, and a later cover or logo
+ * replaces an earlier one. A count precondition is checked against the target
+ * before this call's own files, so only a target's first file may carry one.
+ */
+export const publishAttachedImages = async (
+  db: Database,
+  publications: readonly AttachedImagePublication[],
   actor?: ActorContext,
 ): Promise<{
-  row: typeof image.$inferSelect;
-  reused: boolean;
-  detachedImageKeys?: string[];
+  outcomes: AttachedImagePublicationOutcome[];
+  detachedImageKeys: string[];
 }> => {
-  const attached = await withTransaction(db, async (tx) => {
-    await lockAttachableEntity(tx, entity);
-    if (params.idempotencyKey) {
-      const winner = await findAttachmentByIdempotencyKey(
-        tx,
-        entity,
-        params.idempotencyKey,
-      );
-      if (winner) return { row: winner, reused: true };
-    }
-    if (params.expectedImageCount !== undefined) {
-      const actual = await countAttachmentPreconditionImages(tx, entity);
-      if (actual !== params.expectedImageCount) {
-        throw createAppError(
-          "IMAGE_PRECONDITION_FAILED",
-          `Expected ${params.expectedImageCount} attached images, found ${actual}`,
-        );
+  if (publications.length === 0) return { outcomes: [], detachedImageKeys: [] };
+  return withTransaction(db, async (tx) => {
+    const live = await lockAttachableEntities(
+      tx,
+      publications.map((publication) => publication.entity),
+    );
+    const winners = await findAttachmentsByIdempotencyKeys(
+      tx,
+      publications.flatMap(({ entity, params }) =>
+        params.idempotencyKey && live.has(entity.id)
+          ? [{ entity, idempotencyKey: params.idempotencyKey }]
+          : [],
+      ),
+    );
+    const counts = await countAttachmentPreconditionImagesByTarget(
+      tx,
+      publications.flatMap(({ entity, params }) =>
+        params.expectedImageCount !== undefined && live.has(entity.id)
+          ? [entity]
+          : [],
+      ),
+    );
+
+    const outcomes: (AttachedImagePublicationOutcome | undefined)[] =
+      publications.map(() => undefined);
+    const replayOf = new Map<number, number>();
+    const plannedKeys = new Map<string, number>();
+    const attachedTargets = new Set<string>();
+    const attaching: number[] = [];
+    for (const [index, { entity, params }] of publications.entries()) {
+      if (!live.has(entity.id)) {
+        outcomes[index] = {
+          ok: false,
+          error: createAppError(
+            "IMAGE_ATTACH_FAILED",
+            `${entity.entity} ${entity.id} not found`,
+          ),
+        };
+        continue;
       }
+      const key = params.idempotencyKey
+        ? idempotencyLookupKey(entity.id, params.idempotencyKey)
+        : undefined;
+      if (key) {
+        const winner = winners.get(key);
+        if (winner) {
+          outcomes[index] = { ok: true, row: winner, reused: true };
+          continue;
+        }
+        const earlier = plannedKeys.get(key);
+        if (earlier !== undefined) {
+          replayOf.set(index, earlier);
+          continue;
+        }
+      }
+      if (params.expectedImageCount !== undefined) {
+        if (attachedTargets.has(entity.id))
+          throw new Error(
+            "A count precondition must lead its target's files in one publication",
+          );
+        const actual = counts.get(entity.id) ?? 0;
+        if (actual !== params.expectedImageCount) {
+          outcomes[index] = {
+            ok: false,
+            error: createAppError(
+              "IMAGE_PRECONDITION_FAILED",
+              `Expected ${params.expectedImageCount} attached images, found ${actual}`,
+            ),
+          };
+          continue;
+        }
+      }
+      attaching.push(index);
+      attachedTargets.add(entity.id);
+      if (key) plannedKeys.set(key, index);
     }
 
-    const {
-      expectedImageCount: _expectedImageCount,
-      idempotencyKey,
-      pendingImageId,
-      purpose,
-      ...record
-    } = params;
-    const [row] = pendingImageId
-      ? await persistVerifiedUpload(tx, async (writeTx) => [
-          await updateAndReturn(
+    const recordOf = (index: number) => {
+      const {
+        expectedImageCount: _expectedImageCount,
+        idempotencyKey: _idempotencyKey,
+        pendingImageId,
+        purpose: _purpose,
+        ...record
+      } = publications[index]!.params;
+      return { record, pendingImageId };
+    };
+    const rowsByIndex = new Map<number, typeof image.$inferSelect>();
+    if (attaching.length > 0)
+      await persistVerifiedUpload(tx, async (writeTx) => {
+        const promoted: (typeof image.$inferSelect)[] = [];
+        const inserted: number[] = [];
+        for (const index of attaching) {
+          const { record, pendingImageId } = recordOf(index);
+          if (!pendingImageId) {
+            inserted.push(index);
+            continue;
+          }
+          const row = await updateAndReturn(
             writeTx,
             image,
             { ...record, status: "UPLOADED" },
@@ -2820,54 +2915,326 @@ export const createOrReuseAttachedImage = async (
               eq(image.status, "PENDING"),
               notDeleted(image),
             ),
-          ),
-        ])
-      : [await insertUploadedImageRecord(tx, record)];
-    if (!row) throw new Error("Uploaded image was not persisted");
-    const imageId = parseEntityId("image", row.id);
-    const previousImageId = await associateImageWithEntity(
-      tx,
-      entity,
-      imageId,
-      documentKind,
-      purpose,
-    );
-    const detached = await reapUnreferencedImages(
-      tx,
-      previousImageId ? [previousImageId] : [],
-    );
-    await touchAttachableEntity(tx, entity, new Date());
-    if (idempotencyKey) {
-      await tx
-        .update(entityAttachment)
-        .set({ idempotencyKey })
+          );
+          if (row) {
+            rowsByIndex.set(index, row);
+            promoted.push(row);
+          }
+        }
+        const created = await insertManyWithShortcode(
+          writeTx,
+          "image",
+          inserted.map((index) => ({
+            ...recordOf(index).record,
+            status: "UPLOADED",
+          })),
+        );
+        for (const [position, index] of inserted.entries())
+          rowsByIndex.set(index, created[position]!);
+        return [...promoted, ...created];
+      });
+
+    // Associations, in request order within each target.
+    const previousImageIds: ImageId[] = [];
+    const keyedSingular: { entityId: string; imageId: ImageId; key: string }[] =
+      [];
+    const galleryRows: (typeof entityAttachment.$inferInsert)[] = [];
+    const galleryTargets = attaching.flatMap((index) => {
+      const { entity } = publications[index]!;
+      return rowsByIndex.has(index) &&
+        attachmentRoleForEntity(entity.entity) === "attachment"
+        ? [entity.id]
+        : [];
+    });
+    const nextSortOrder = new Map<string, number>();
+    if (galleryTargets.length > 0) {
+      const maxima = await tx
+        .select({
+          entityId: entityAttachment.entityId,
+          max: sql<number | null>`max(${entityAttachment.sortOrder})`,
+        })
+        .from(entityAttachment)
         .where(
           and(
-            eq(entityAttachment.entityId, entity.id),
-            eq(entityAttachment.imageId, imageId),
+            inArray(entityAttachment.entityId, [...new Set(galleryTargets)]),
             notDeleted(entityAttachment),
           ),
-        );
+        )
+        .groupBy(entityAttachment.entityId);
+      for (const row of maxima)
+        nextSortOrder.set(row.entityId, (row.max ?? -1) + 1);
     }
-    if (actor && (entity.entity === "product" || entity.entity === "vendor"))
-      await logAuditEntry(tx, actor, {
-        entityKind: entity.entity,
-        entityId: entity.id,
-        action: "update",
-        changes: {
-          images: {
-            from: previousImageId ? [previousImageId] : [],
-            to: [imageId],
+    const audit: Parameters<typeof logAuditEntries>[2] = [];
+    for (const index of attaching) {
+      const { entity, params, documentKind } = publications[index]!;
+      const row = rowsByIndex.get(index);
+      if (!row) {
+        outcomes[index] = {
+          ok: false,
+          error: new Error("Uploaded image was not persisted"),
+        };
+        continue;
+      }
+      const imageId = parseEntityId("image", row.id);
+      const role = attachmentRoleForEntity(entity.entity);
+      let previousImageId: ImageId | null = null;
+      if (role !== "attachment") {
+        previousImageId = (
+          await replaceSingularAttachment(tx, entity.id, role, imageId)
+        ).previousImageId;
+        if (previousImageId) previousImageIds.push(previousImageId);
+        if (params.idempotencyKey)
+          keyedSingular.push({
+            entityId: entity.id,
+            imageId,
+            key: params.idempotencyKey,
+          });
+      } else {
+        const sortOrder = nextSortOrder.get(entity.id) ?? 0;
+        nextSortOrder.set(entity.id, sortOrder + 1);
+        galleryRows.push({
+          ...(galleryBinding(galleryTarget(entity.entity)).insertRow(
+            entity.id,
+            imageId,
+            sortOrder,
+          ) as typeof entityAttachment.$inferInsert),
+          ...(entity.entity === "product" && {
+            purpose: params.purpose ?? "item",
+          }),
+          ...(entity.entity === "purchase" && {
+            documentKind: documentKind ?? "other",
+          }),
+          idempotencyKey: params.idempotencyKey ?? null,
+        });
+      }
+      if (actor && (entity.entity === "product" || entity.entity === "vendor"))
+        audit.push({
+          entityKind: entity.entity,
+          entityId: entity.id,
+          action: "update",
+          changes: {
+            images: {
+              from: previousImageId ? [previousImageId] : [],
+              to: [imageId],
+            },
           },
-        },
+        });
+      outcomes[index] = { ok: true, row, reused: false };
+    }
+    if (galleryRows.length > 0)
+      await tx.insert(entityAttachment).values(galleryRows);
+    if (keyedSingular.length > 0)
+      await tx.execute(sql`
+        UPDATE ${entityAttachment} SET "idempotencyKey" = keyed.key, "updatedAt" = now()
+        FROM jsonb_to_recordset(${JSON.stringify(keyedSingular)}::jsonb)
+          AS keyed("entityId" uuid, "imageId" uuid, key text)
+        WHERE ${entityAttachment.entityId} = keyed."entityId"
+          AND ${entityAttachment.imageId} = keyed."imageId"
+          AND ${entityAttachment.deletedAt} IS NULL`);
+    const detached = await reapUnreferencedImages(tx, previousImageIds);
+
+    const touched = new Map<AttachableImageEntity, string[]>();
+    for (const index of attaching) {
+      const { entity } = publications[index]!;
+      if (outcomes[index]?.ok)
+        touched.set(entity.entity, [
+          ...(touched.get(entity.entity) ?? []),
+          entity.id,
+        ]);
+    }
+    const now = new Date();
+    for (const [kind, ids] of touched)
+      await touchUpdatedAt(tx, SHORTCODE_TABLE[kind], ids, now);
+    if (actor) await logAuditEntries(tx, actor, audit);
+    if (touched.size > 0)
+      await recordChange(tx, {
+        kind: "source",
+        categories: ["image", "relatedData"],
       });
-    await recordChange(tx, {
-      kind: "source",
-      categories: ["image", "relatedData"],
-    });
-    return { row, reused: false, detachedImageKeys: detached.deletedKeys };
+
+    for (const [index, earlier] of replayOf) {
+      const first = outcomes[earlier];
+      outcomes[index] =
+        first?.ok === true
+          ? { ok: true, row: first.row, reused: true }
+          : (first ?? {
+              ok: false,
+              error: new Error("Replay lost its winner"),
+            });
+    }
+    return {
+      // SAFETY: every index was assigned above — refused, reused, attached or replayed.
+      outcomes: outcomes as AttachedImagePublicationOutcome[],
+      detachedImageKeys: detached.deletedKeys,
+    };
   });
-  return attached;
+};
+
+/**
+ * Transactional half of MCP attachment for one file: the single-file form of
+ * {@link publishAttachedImages}, throwing the file's refusal.
+ */
+export const createOrReuseAttachedImage = async (
+  db: Database,
+  params: AttachedImagePublication["params"],
+  entity: AttachableImageRef,
+  documentKind?: PurchaseDocumentKind,
+  actor?: ActorContext,
+): Promise<{
+  row: typeof image.$inferSelect;
+  reused: boolean;
+  detachedImageKeys?: string[];
+}> => {
+  const { outcomes, detachedImageKeys } = await publishAttachedImages(
+    db,
+    [{ params, entity, documentKind }],
+    actor,
+  );
+  const [outcome] = outcomes;
+  if (!outcome) throw new Error("Attachment publication returned no outcome");
+  if (!outcome.ok) throw outcome.error;
+  return { row: outcome.row, reused: outcome.reused, detachedImageKeys };
+};
+
+/** A staged upload as attachment checks it: identity, bytes, owners, reservation. */
+export type StagedUploadRow = {
+  id: ImageId;
+  key: string;
+  filename: string;
+  contentType: string;
+  status: string;
+  /** The first live owner's kind, when the row is already an attachment. */
+  attachedEntityKind: string | null;
+  reservation: {
+    userId: string;
+    ledgerPartyId: string;
+    grantId: string;
+    consumed: boolean;
+  } | null;
+};
+
+/**
+ * Staged uploads by their `IMG-` codes in one statement, keyed by the code as
+ * given. Missing, malformed and soft-deleted codes are absent.
+ */
+export const findStagedUploads = async (
+  db: Database,
+  uploadIds: readonly string[],
+): Promise<Map<string, StagedUploadRow>> => {
+  const codesByCanonical = new Map<string, string[]>();
+  for (const code of uploadIds) {
+    const parsed = parseShortcode(code);
+    if (parsed?.type !== "image") continue;
+    codesByCanonical.set(parsed.shortcode, [
+      ...(codesByCanonical.get(parsed.shortcode) ?? []),
+      code,
+    ]);
+  }
+  const staged = new Map<string, StagedUploadRow>();
+  if (codesByCanonical.size === 0) return staged;
+  const dbc = getDb(db);
+  // The first live owner's kind, when the row is already an attachment.
+  const attachedEntityKind = dbc
+    .select({ entityKind: entityAttachment.entityKind })
+    .from(entityAttachment)
+    .innerJoin(
+      entityIdentity,
+      and(
+        eq(entityIdentity.id, entityAttachment.entityId),
+        notDeleted(entityIdentity),
+      ),
+    )
+    .where(
+      and(eq(entityAttachment.imageId, image.id), notDeleted(entityAttachment)),
+    )
+    .orderBy(asc(entityAttachment.entityKind))
+    .limit(1);
+  const rows = await dbc
+    .select({
+      id: image.id,
+      shortcode: image.shortcode,
+      key: image.key,
+      filename: image.filename,
+      contentType: image.contentType,
+      status: image.status,
+      attachedEntityKind: sql<string | null>`(${attachedEntityKind})`,
+      reservationUserId: browserMediaReservation.userId,
+      reservationLedgerPartyId: browserMediaReservation.ledgerPartyId,
+      reservationGrantId: browserMediaReservation.grantId,
+      reservationConsumedAt: browserMediaReservation.consumedAt,
+    })
+    .from(image)
+    .leftJoin(
+      browserMediaReservation,
+      eq(browserMediaReservation.imageId, image.id),
+    )
+    .where(
+      and(
+        inArray(image.shortcode, [...codesByCanonical.keys()]),
+        notDeleted(image),
+      ),
+    );
+  for (const row of rows) {
+    const value: StagedUploadRow = {
+      id: parseEntityId("image", row.id),
+      key: row.key,
+      filename: row.filename,
+      contentType: row.contentType,
+      status: row.status,
+      attachedEntityKind: row.attachedEntityKind,
+      reservation:
+        row.reservationUserId &&
+        row.reservationLedgerPartyId &&
+        row.reservationGrantId
+          ? {
+              userId: row.reservationUserId,
+              ledgerPartyId: row.reservationLedgerPartyId,
+              grantId: row.reservationGrantId,
+              consumed: row.reservationConsumedAt !== null,
+            }
+          : null,
+    };
+    for (const code of codesByCanonical.get(row.shortcode) ?? [])
+      staged.set(code, value);
+  }
+  return staged;
+};
+
+/**
+ * Hard-delete staged uploads an attachment consumed. A staged row is PENDING
+ * and owned by nothing, so the general image cascade has nothing to clear: the
+ * row, its reservation, search document and identity go in one short
+ * transaction. Anything that came to reference the row meanwhile blocks the
+ * delete by foreign key, and the general cascade then decides instead.
+ */
+export const discardStagedUploads = async (
+  db: Database,
+  imageIds: readonly ImageId[],
+): Promise<void> => {
+  const ids = [...new Set(imageIds)];
+  if (ids.length === 0) return;
+  try {
+    await withTransaction(db, async (tx) => {
+      await tx
+        .delete(browserMediaReservation)
+        .where(inArray(browserMediaReservation.imageId, ids));
+      const removed = await tx
+        .delete(image)
+        .where(and(inArray(image.id, ids), eq(image.status, "PENDING")))
+        .returning({ id: image.id });
+      if (removed.length === 0) return;
+      const removedIds = removed.map((row) => row.id);
+      await softDeleteEntitySearchArtifactsTx(tx, "image", removedIds);
+      await tombstoneEntityIdentities(tx, removedIds);
+      await recordChange(tx, {
+        kind: "source",
+        categories: ["image", "relatedData"],
+      });
+    });
+  } catch (error) {
+    if (findPgError(error)?.code !== "23503") throw error;
+    await deleteImages(db, ids);
+  }
 };
 
 /**

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import {
   MAX_IMAGE_UPLOAD_BYTES,
   type McpAttachFileInput,
@@ -9,6 +10,7 @@ import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { ExternalFetchError } from "~/server/external-fetch";
 
+import type { StagedUploadRow } from "./image";
 import {
   createImageStorageService,
   type ImageStoragePorts,
@@ -26,6 +28,7 @@ const database: TestDatabase = { scope: "image-storage" };
 const stagedImageId = testEntityId("image", "staged-upload");
 const attachmentPendingImageId = testEntityId("image", "attachment-pending");
 const productId = testEntityId("product", "attachment-target");
+const otherProductId = testEntityId("product", "attachment-other");
 const stagedUploadCode = testShortcode("image", "IMG-2222");
 const existingImageCode = testShortcode("image", "IMG-3333");
 
@@ -94,7 +97,6 @@ class MemoryImageStorage {
   createAttachmentError: Error | null = null;
   deleteObjectError: Error | null = null;
   uploadError: Error | null = null;
-  attachableEntityError: Error | null = null;
   /** A Browser Companion reservation on the staged upload, if any. */
   uploadReservation: {
     userId: string;
@@ -111,33 +113,65 @@ class MemoryImageStorage {
   } | null = null;
   readonly attachments: Array<
     Parameters<
-      ImageStoragePorts<TestDatabase>["repository"]["createOrReuseAttachedImage"]
+      ImageStoragePorts<TestDatabase>["repository"]["publishAttachedImages"]
+    >[1][number]["params"]
+  > = [];
+  /** Each `publishAttachedImages` call's files, in the order given. */
+  readonly publications: Array<
+    Parameters<
+      ImageStoragePorts<TestDatabase>["repository"]["publishAttachedImages"]
     >[1]
   > = [];
+  /** Per-file refusals the next publication returns, by attachment filename. */
+  refusals = new Map<string, Error>();
+  detachedImageKeys: string[] = [];
   reuseAttachment = false;
   deletedImageIds: string[] = [];
   publishedMetadataExtractions: { imageId: string; contentType: string }[] = [];
+  metadataPublishCalls = 0;
+  pendingBatches: number[] = [];
+  /** Uploads in flight right now, and the most seen at once. */
+  activeUploads = 0;
+  peakUploads = 0;
+  uploadDelayMs = 0;
+  /** Lookups and staged reads, one entry per call. */
+  readonly repositoryCalls: string[] = [];
 
   readonly ports: ImageStoragePorts<TestDatabase> = {
     repository: {
-      assertAttachableEntityExists: async () => {
-        if (this.attachableEntityError) throw this.attachableEntityError;
-      },
-      createOrReuseAttachedImage: async (_database, params) => {
+      publishAttachedImages: async (_database, publications) => {
+        this.repositoryCalls.push("publishAttachedImages");
         if (this.createAttachmentError) throw this.createAttachmentError;
-        this.attachments.push(params);
-        const row = this.existingAttachment ?? {
-          shortcode: "IMG-9999",
-          key: params.key,
-          filename: params.filename,
-          contentType: params.contentType,
-          idempotencyKey: params.idempotencyKey ?? null,
-        };
-        return { row, reused: this.reuseAttachment };
+        this.publications.push(publications);
+        const outcomes = publications.map(({ params }) => {
+          const refusal = this.refusals.get(params.filename);
+          if (refusal) return { ok: false as const, error: refusal };
+          this.attachments.push(params);
+          const row = this.existingAttachment ?? {
+            shortcode: "IMG-9999",
+            key: params.key,
+            filename: params.filename,
+            contentType: params.contentType,
+            idempotencyKey: params.idempotencyKey ?? null,
+          };
+          return { ok: true as const, row, reused: this.reuseAttachment };
+        });
+        return { outcomes, detachedImageKeys: this.detachedImageKeys };
       },
       createPendingImageRecord: async (_database, params) => {
         this.createdPending.push(params);
         return { id: attachmentPendingImageId, shortcode: "IMG-2AAA" };
+      },
+      createPendingImageRecords: async (_database, records) => {
+        this.pendingBatches.push(records.length);
+        this.createdPending.push(...records);
+        return records.map((_record, position) => ({
+          id:
+            position === 0
+              ? attachmentPendingImageId
+              : testEntityId("image", `attachment-pending-${position}`),
+          shortcode: "IMG-2AAA",
+        }));
       },
       createUploadedImageRecord: async (_database, params) => {
         if (this.createUploadError) throw this.createUploadError;
@@ -160,13 +194,44 @@ class MemoryImageStorage {
           deletedKeys: ["cubby/images/staged.png"],
         };
       },
-      findAttachmentByIdempotencyKey: async () => this.existingAttachment,
-      readImageById: async () => {
+      discardStagedUploads: async (_database, imageIds) => {
+        this.deletedImageIds.push(...imageIds);
+      },
+      findAttachmentsByIdempotencyKeys: async (_database, lookups) => {
+        this.repositoryCalls.push("findAttachmentsByIdempotencyKeys");
+        const winners = new Map<
+          string,
+          NonNullable<MemoryImageStorage["existingAttachment"]>
+        >();
+        for (const { entity, idempotencyKey } of lookups)
+          if (this.existingAttachment?.idempotencyKey === idempotencyKey)
+            winners.set(
+              `${entity.id}\u0000${idempotencyKey}`,
+              this.existingAttachment,
+            );
+        return winners;
+      },
+      findStagedUploads: async (_database, uploadIds) => {
+        this.repositoryCalls.push("findStagedUploads");
         if (this.stagedRow instanceof Error) throw this.stagedRow;
-        return this.stagedRow;
+        const found = new Map<string, StagedUploadRow>();
+        for (const code of uploadIds) {
+          const id = this.resolvedCodes.get(code);
+          if (!id) continue;
+          found.set(code, {
+            id: parseEntityId("image", id),
+            key: this.stagedRow.key,
+            filename: this.stagedRow.filename,
+            contentType: this.stagedRow.contentType,
+            status: this.stagedRow.status,
+            attachedEntityKind:
+              this.stagedRow.associations[0]?.entityKind ?? null,
+            reservation: this.uploadReservation,
+          });
+        }
+        return found;
       },
       getImageByKey: async () => this.imageByKey,
-      readUploadReservation: async () => this.uploadReservation,
     },
     objectStorage: {
       contentTypeToExtension: (contentType) =>
@@ -185,8 +250,18 @@ class MemoryImageStorage {
       getPublicUrl: (key) => `https://images.example/${key}`,
       isOurBucketUrl: () => this.isOurBucket,
       upload: async ({ key, body, contentType }) => {
-        if (this.uploadError) throw this.uploadError;
-        this.uploaded.push({ key, contentType, size: body.length });
+        this.activeUploads += 1;
+        this.peakUploads = Math.max(this.peakUploads, this.activeUploads);
+        try {
+          if (this.uploadDelayMs > 0)
+            await new Promise((resolve) =>
+              setTimeout(resolve, this.uploadDelayMs),
+            );
+          if (this.uploadError) throw this.uploadError;
+          this.uploaded.push({ key, contentType, size: body.length });
+        } finally {
+          this.activeUploads -= 1;
+        }
       },
     },
     externalFetch: {
@@ -201,11 +276,16 @@ class MemoryImageStorage {
     },
     shortcode: {
       resolveLive: async (_database, code, entity) =>
-        entity === "image"
-          ? (this.resolvedCodes.get(code) ?? null)
-          : code === "PRD-TEST"
-            ? productId
-            : null,
+        this.resolve(code, entity),
+      resolveLiveMany: async (_database, codes, entity) => {
+        this.repositoryCalls.push("resolveLiveMany");
+        const found = new Map<string, string>();
+        for (const code of codes) {
+          const id = this.resolve(code, entity);
+          if (id) found.set(code, id);
+        }
+        return found;
+      },
     },
     backgroundTasks: {
       publishImageMetadataExtraction: async (
@@ -215,8 +295,21 @@ class MemoryImageStorage {
       ) => {
         this.publishedMetadataExtractions.push({ imageId, contentType });
       },
+      publishImageMetadataExtractions: async (_database, images) => {
+        this.metadataPublishCalls += 1;
+        this.publishedMetadataExtractions.push(...images);
+      },
     },
   };
+
+  private resolve(code: string, entity?: string) {
+    if (entity === "image") return this.resolvedCodes.get(code) ?? null;
+    return code === "PRD-TEST"
+      ? productId
+      : code === "PRD-OTHER"
+        ? otherProductId
+        : null;
+  }
 }
 
 function setup() {
@@ -636,6 +729,178 @@ describe("attachFileToEntity", () => {
       }),
     ).rejects.toThrow("gone");
     expect(storage.deletedKeys).toEqual(["cubby/images/attachment.png"]);
+  });
+});
+
+describe("attachFilesToEntities", () => {
+  let service: ReturnType<typeof setup>["service"];
+  let storage: MemoryImageStorage;
+  const file = (filename: string, extra: Partial<McpAttachFileInput> = {}) =>
+    ({
+      ...attachmentTarget,
+      data: PNG_BASE64,
+      contentType: "image/png",
+      filename,
+      ...extra,
+    }) satisfies McpAttachFileInput;
+
+  beforeEach(() => {
+    ({ service, storage } = setup());
+  });
+
+  it("publishes a batch in request order with one lookup, one write and one hand-off", async () => {
+    const outcomes = await service.attachFilesToEntities(database, [
+      file("first.png", { idempotencyKey: "first" }),
+      file("second.png", { idempotencyKey: "second" }),
+      file("third.png", { entityId: "PRD-OTHER" }),
+    ]);
+
+    expect(outcomes.map((outcome) => outcome.ok)).toEqual([true, true, true]);
+    expect(
+      storage.repositoryCalls.filter((call) => call !== "resolveLiveMany"),
+    ).toEqual(["findAttachmentsByIdempotencyKeys", "publishAttachedImages"]);
+    // One target lookup per entity kind, not per file.
+    expect(
+      storage.repositoryCalls.filter((call) => call === "resolveLiveMany"),
+    ).toHaveLength(1);
+    expect(storage.pendingBatches).toEqual([3]);
+    expect(
+      storage.publications[0]?.map(({ params, entity }) => [
+        params.filename,
+        entity.id,
+      ]),
+    ).toEqual([
+      ["first.png", productId],
+      ["second.png", productId],
+      ["third.png", otherProductId],
+    ]);
+    expect(storage.metadataPublishCalls).toBe(1);
+    expect(storage.publishedMetadataExtractions).toHaveLength(3);
+  });
+
+  it("refuses one file without failing the others", async () => {
+    const refusal = new Error("count changed");
+    storage.refusals.set("refused.png", refusal);
+
+    const outcomes = await service.attachFilesToEntities(database, [
+      file("kept.png"),
+      file("missing.png", { entityId: "PRD-MISSING" }),
+      file("refused.png"),
+      file("unreadable.png", { contentType: "image/avif" }),
+      file("also-kept.png"),
+    ]);
+
+    expect(outcomes.map((outcome) => outcome.ok)).toEqual([
+      true,
+      false,
+      false,
+      false,
+      true,
+    ]);
+    expect(outcomes[1]).toMatchObject({
+      ok: false,
+      error: expect.objectContaining({
+        message: "product PRD-MISSING not found",
+      }),
+    });
+    expect(outcomes[2]).toEqual({ ok: false, error: refusal });
+    expect(storage.attachments.map((params) => params.filename)).toEqual([
+      "kept.png",
+      "also-kept.png",
+    ]);
+    // The refused file's object and pending row go; nothing else does.
+    const refused = storage.publications[0]?.find(
+      ({ params }) => params.filename === "refused.png",
+    );
+    expect(storage.deletedKeys).toEqual([refused?.params.key]);
+    expect(storage.deletedImageIds).toEqual([refused?.params.pendingImageId]);
+    expect(storage.publishedMetadataExtractions).toHaveLength(2);
+  });
+
+  it("bounds concurrent uploads and splits a large batch into waves", async () => {
+    storage.uploadDelayMs = 5;
+
+    const outcomes = await service.attachFilesToEntities(
+      database,
+      Array.from({ length: 10 }, (_, index) => file(`photo-${index}.png`)),
+    );
+
+    expect(outcomes.every((outcome) => outcome.ok)).toBe(true);
+    expect(storage.peakUploads).toBeGreaterThan(1);
+    expect(storage.peakUploads).toBeLessThanOrEqual(4);
+    expect(storage.pendingBatches).toEqual([8, 2]);
+    expect(
+      storage.repositoryCalls.filter(
+        (call) => call === "publishAttachedImages",
+      ),
+    ).toHaveLength(1);
+    expect(
+      storage.publications[0]?.map(({ params }) => params.filename),
+    ).toEqual(Array.from({ length: 10 }, (_, index) => `photo-${index}.png`));
+  });
+
+  it("marks every file unpublished and removes its upload when the shared write rolls back", async () => {
+    storage.createAttachmentError = new Error("serialization failure");
+
+    const outcomes = await service.attachFilesToEntities(database, [
+      file("first.png"),
+      file("second.png"),
+    ]);
+
+    expect(outcomes).toEqual([
+      { ok: false, error: storage.createAttachmentError, unpublished: true },
+      { ok: false, error: storage.createAttachmentError, unpublished: true },
+    ]);
+    expect(storage.deletedKeys).toHaveLength(2);
+    expect(storage.deletedImageIds).toHaveLength(2);
+    expect(storage.publishedMetadataExtractions).toEqual([]);
+  });
+
+  it("reads every staged upload in one lookup and retires them together", async () => {
+    const secondUpload = testShortcode("image", "IMG-5555");
+    storage.resolvedCodes.set(
+      secondUpload,
+      testEntityId("image", "second-staged-upload"),
+    );
+    // Each staged object is read once; two uploads need two bodies.
+    const stagedObject = Buffer.from(PNG_BASE64, "base64");
+    storage.ports.objectStorage.getObject = async () =>
+      new Response(stagedObject);
+
+    const outcomes = await service.attachFilesToEntities(database, [
+      { ...attachmentTarget, uploadId: stagedUploadCode },
+      { ...attachmentTarget, uploadId: secondUpload },
+    ]);
+
+    expect(outcomes.map((outcome) => outcome.ok)).toEqual([true, true]);
+    expect(
+      storage.repositoryCalls.filter((call) => call === "findStagedUploads"),
+    ).toHaveLength(1);
+    expect(storage.deletedImageIds).toEqual([
+      stagedImageId,
+      testEntityId("image", "second-staged-upload"),
+    ]);
+  });
+
+  it("returns a replayed key's winner without uploading it", async () => {
+    storage.existingAttachment = {
+      shortcode: "IMG-7QRS",
+      key: "cubby/images/winner.png",
+      filename: "winner.png",
+      contentType: "image/png",
+      idempotencyKey: "stable-key",
+    };
+
+    const outcomes = await service.attachFilesToEntities(database, [
+      file("replayed.png", { idempotencyKey: "stable-key" }),
+      file("fresh.png"),
+    ]);
+
+    expect(outcomes[0]).toMatchObject({
+      ok: true,
+      response: { reused: true, imageId: "IMG-7QRS" },
+    });
+    expect(storage.uploaded).toHaveLength(1);
   });
 });
 
