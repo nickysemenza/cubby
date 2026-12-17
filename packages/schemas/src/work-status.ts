@@ -32,6 +32,8 @@ export const workStatus = z.object({
   lastFinishedAt: z.iso.datetime().nullable(),
   /** Work has waited a while but is still finishing. */
   behind: z.boolean().nullable(),
+  quietHoursActive: z.boolean().optional(),
+  quietHoursUntil: z.iso.datetime().nullable().optional(),
   stuckGroups: z.array(stuckGroup).default([]),
   stuckCount: z.number().int().nonnegative().default(0),
   sources: healthSources,
@@ -41,6 +43,38 @@ export const workStatus = z.object({
   needsYouCount: z.number().int().nonnegative().nullable(),
 });
 export type WorkStatus = z.infer<typeof workStatus>;
+
+/** Bounded read-only snapshot of derived projection backlog and sweep progress. */
+const workDiagnosticsRecompute = z.object({
+  available: z.boolean(),
+  health: z.enum(["ok", "warning", "error"]),
+  summary: z.string(),
+  draining: z.boolean(),
+  pendingWrites: z.number().int().nonnegative(),
+  oldestPendingAgeMs: z.number().nonnegative(),
+  runningSweeps: z.number().int().nonnegative(),
+  waitingSweeps: z.number().int().nonnegative(),
+  oldestWaitingSweepAgeMs: z.number().nonnegative(),
+  pendingTables: z
+    .array(
+      z.object({
+        table: z.string(),
+        rows: z.number().int().nonnegative(),
+        oldestAgeMs: z.number().nonnegative(),
+      }),
+    )
+    .default([]),
+  waitingSweepTargets: z
+    .array(
+      z.object({
+        target: z.string(),
+        requests: z.number().int().nonnegative(),
+        oldestAgeMs: z.number().nonnegative(),
+      }),
+    )
+    .default([]),
+});
+export type WorkDiagnosticsRecompute = z.infer<typeof workDiagnosticsRecompute>;
 
 /** A member may explicitly retry an Ask or Pass. */
 export const workRetryTarget = z.discriminatedUnion("type", [
@@ -53,9 +87,12 @@ const workDiagnosticTarget = z.discriminatedUnion("type", [
 ]);
 export const workDiagnostics = z.object({
   observedAt: z.iso.datetime(),
+  quietHoursActive: z.boolean().optional(),
+  quietHoursUntil: z.iso.datetime().nullable().optional(),
   sources: healthSources.extend({
     unavailableIntegrityChecks: z.array(z.string()),
   }),
+  derivedRecompute: workDiagnosticsRecompute.optional(),
   /** Latest retained write failure per open work item, grouped by class. */
   retainedWriteFailures: z
     .array(

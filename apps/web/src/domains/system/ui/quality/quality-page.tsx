@@ -2,8 +2,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 
 import { EntityIntegrityTab } from "~/entity/platform/entity-integrity-tab";
+import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatInstant } from "~/lib/date-format";
+import { formatDuration } from "~/lib/format-duration";
+import { formatCount } from "~/lib/number-format";
+import { Facts } from "~/ui/domain/facts";
+import { StateBadge } from "~/ui/domain/state-badge";
 import { Picker } from "~/ui/forms/picker";
 import { NightModeIcon } from "~/ui/icons/night-mode.gen";
 import { EmptyState } from "~/ui/primitives/empty-state";
@@ -42,6 +47,92 @@ function Pane({
     default:
       return <ScorecardPane data={data} />;
   }
+}
+
+function ProjectionFreshnessStrip({ enabled }: { enabled: boolean }) {
+  const exec = useQuery({
+    ...ai.executionMetrics.queryOptions(undefined),
+    enabled,
+    retry: false,
+  });
+  const recompute = exec.data?.derivedRecompute;
+  if (!enabled) return null;
+  if (exec.isError && !recompute) {
+    return (
+      <p data-projection-freshness="" className="text-xs text-muted-foreground">
+        Derived projection backlog unavailable (Quality snapshot unaffected).
+      </p>
+    );
+  }
+  if (!recompute) return null;
+  const pendingWrites = recompute.pending.reduce(
+    (sum, row) => sum + row.rows,
+    0,
+  );
+  const oldestDirtyMs = Math.max(
+    0,
+    ...recompute.pending.map((row) => row.oldestAgeMs),
+  );
+  const stage =
+    recompute.health === "error"
+      ? ("stuck" as const)
+      : recompute.health === "warning"
+        ? ("needs_you" as const)
+        : recompute.draining || pendingWrites > 0
+          ? ("working" as const)
+          : ("done" as const);
+  const label =
+    recompute.health === "error"
+      ? "Lagging"
+      : recompute.health === "warning"
+        ? "Delayed"
+        : recompute.draining
+          ? "Draining"
+          : "Current";
+
+  return (
+    <div
+      data-projection-freshness=""
+      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-hairline-soft pb-2 text-xs"
+    >
+      <Facts
+        layout="inline"
+        facts={[
+          {
+            label: "Projections",
+            value: (
+              <StateBadge
+                option={{ label, stage }}
+                phase={stage === "done" ? "finished" : "active"}
+                reason={recompute.summary}
+              />
+            ),
+          },
+          ...(pendingWrites > 0
+            ? [
+                {
+                  label: "Dirty writes",
+                  value: `${formatCount(pendingWrites)} (oldest ${formatDuration(oldestDirtyMs)})`,
+                  className: "font-mono tabular-nums",
+                },
+              ]
+            : []),
+          ...(recompute.drains && recompute.drains.batches > 0
+            ? [
+                {
+                  label: "Drain lag p50 / p95",
+                  value: `${formatDuration(recompute.drains.lagMsP50)} / ${formatDuration(recompute.drains.lagMsP95)}`,
+                  className: "font-mono tabular-nums",
+                },
+              ]
+            : []),
+        ]}
+      />
+      <span className="text-muted-foreground">
+        Read-only observation · never triggers repair on navigation
+      </span>
+    </div>
+  );
 }
 
 /**
@@ -125,6 +216,13 @@ export function QualityPage({
             refreshing={refresh.isPending}
             onRefresh={() => refresh.mutate()}
           />
+          {view === "lineage" ? (
+            <ProjectionFreshnessStrip
+              enabled={
+                !overview.meta.nightMode && !overview.meta.quietHoursActive
+              }
+            />
+          ) : null}
           {staleAt ? (
             <output className="text-sm text-warning-ink">
               {refresh.isPending

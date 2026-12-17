@@ -6,6 +6,7 @@ import type { z } from "zod";
 import { LatencyProbeCard } from "~/domains/system/ui/developer-diagnostics";
 import RTable from "~/entity/table/table";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
+import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
 import { MiddleTruncate } from "~/ui/data-ink/middle-truncate";
@@ -16,16 +17,70 @@ import {
 } from "~/ui/data-ink/table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
 import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
+import { Facts } from "~/ui/domain/facts";
 import { Badge } from "~/ui/primitives/badge";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
+import { Panel } from "~/ui/surfaces/panel";
 import { Section } from "~/ui/surfaces/section";
 import { SidePanel } from "~/ui/surfaces/side-panel";
 import { Stack } from "~/ui/surfaces/stack";
 
 type DbMetricRow = z.infer<typeof dbMetricsRowSchema>;
 
-const rowKeyOf = (row: DbMetricRow) => `${row.route}\0${row.workload}`;
+const rowKeyOf = (row: DbMetricRow) => `${row.route}::${row.workload}`;
+
+/**
+ * Compact non-additive stage meter comparing independent p95 wait stages
+ * (pool acquire, client queue) and SQL work (query active wall) against total
+ * duration p95. Quantiles are never summed.
+ */
+function StageBarCell({ row }: { row: DbMetricRow }) {
+  const denom = Math.max(
+    1,
+    row.durationMsP95,
+    row.acquireActiveWallMsP95,
+    row.clientQueueActiveWallMsP95,
+    row.queryActiveWallMsP95,
+  );
+  const pct = (ms: number) =>
+    `${Math.min(100, Math.max(ms > 0 ? 4 : 0, (ms / denom) * 100))}%`;
+  const waitHeavy =
+    row.acquireActiveWallMsP95 + row.clientQueueActiveWallMsP95 >
+    row.queryActiveWallMsP95;
+  return (
+    <div
+      className="flex min-w-28 flex-col gap-0.5 py-0.5"
+      title={`Independent p95 stages — Acquire wait: ${formatDuration(row.acquireActiveWallMsP95)}, Queue wait: ${formatDuration(row.clientQueueActiveWallMsP95)}, SQL wall: ${formatDuration(row.queryActiveWallMsP95)} (Total p95: ${formatDuration(row.durationMsP95)})`}
+    >
+      <div className="flex items-center gap-1.5">
+        <span className="h-1.5 flex-1 overflow-hidden rounded-[1.5px] bg-progress-track">
+          <span
+            className="block h-full bg-warning-ink/70"
+            style={{ width: pct(row.acquireActiveWallMsP95) }}
+          />
+        </span>
+        <span className="w-10 text-right font-mono text-2xs text-muted-foreground tabular-nums">
+          {formatDuration(row.acquireActiveWallMsP95)}
+        </span>
+      </div>
+      <div className="flex items-center gap-1.5">
+        <span className="h-1.5 flex-1 overflow-hidden rounded-[1.5px] bg-progress-track">
+          <span
+            className="block h-full bg-chart-1"
+            style={{ width: pct(row.queryActiveWallMsP95) }}
+          />
+        </span>
+        <span className="w-10 text-right font-mono text-2xs text-muted-foreground tabular-nums">
+          {formatDuration(row.queryActiveWallMsP95)}
+        </span>
+      </div>
+      <span className="text-2xs text-muted-foreground">
+        {waitHeavy ? "Wait-dominated" : "SQL-dominated"}
+      </span>
+    </div>
+  );
+}
 
 const dbHelper = createCubbyColumnHelper<DbMetricRow>();
 
@@ -51,7 +106,7 @@ const dbColumns = createCubbyColumnCollection<DbMetricRow>((add) => {
     dbHelper.accessor("workload", {
       id: "workload",
       header: "Workload",
-      size: 150,
+      size: 130,
       cell: ({ row }) => (
         <span className="font-mono text-xs text-muted-foreground">
           {row.original.workload}
@@ -63,7 +118,7 @@ const dbColumns = createCubbyColumnCollection<DbMetricRow>((add) => {
     dbHelper.accessor("release", {
       id: "release",
       header: "Latest release",
-      size: 130,
+      size: 120,
       cell: ({ row }) => {
         const count = row.original.releaseCount ?? 1;
         return (
@@ -84,12 +139,40 @@ const dbColumns = createCubbyColumnCollection<DbMetricRow>((add) => {
   add(
     dbHelper.accessor("invocations", {
       id: "invocations",
-      header: "Invocations",
-      size: 100,
+      header: "Calls",
+      size: 85,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<DbMetricRow>({ numeric: true }),
       cell: ({ getValue }) => formatCount(getValue()),
     }),
+  );
+  add(
+    dbHelper.accessor(
+      (row) => (row.errorCount ?? 0) + (row.refusalCount ?? 0),
+      {
+        id: "failures",
+        header: "Errors / refusals",
+        size: 125,
+        sortDescFirst: true,
+        meta: attachCubbyColumnMeta<DbMetricRow>({ numeric: true }),
+        cell: ({ row }) => {
+          const errors = row.original.errorCount ?? 0;
+          const refusals = row.original.refusalCount ?? 0;
+          if (errors === 0 && refusals === 0) {
+            return (
+              <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                0 / 0
+              </span>
+            );
+          }
+          return (
+            <span className="font-mono text-xs text-warning-ink tabular-nums">
+              {formatCount(errors)} err · {formatCount(refusals)} ref
+            </span>
+          );
+        },
+      },
+    ),
   );
   add(
     dbHelper.accessor("durationMsP95", {
@@ -104,6 +187,15 @@ const dbColumns = createCubbyColumnCollection<DbMetricRow>((add) => {
           {formatDuration(row.original.durationMsP95)}
         </span>
       ),
+    }),
+  );
+  add(
+    dbHelper.accessor("acquireActiveWallMsP95", {
+      id: "stageSplit",
+      header: "Wait vs SQL (p95)",
+      size: 155,
+      sortDescFirst: true,
+      cell: ({ row }) => <StageBarCell row={row.original} />,
     }),
   );
   add(
@@ -173,66 +265,230 @@ const dbSearch = {
   placeholder: "Filter route, workload or release…",
 };
 
+function StageBreakdownPanel({ row }: { row: DbMetricRow }) {
+  const stages = [
+    {
+      id: "acquire",
+      label: "Pool acquire (checkout wait)",
+      p50: row.acquireActiveWallMsP50,
+      p95: row.acquireActiveWallMsP95,
+      tone: "bg-warning-ink/70",
+    },
+    {
+      id: "queue",
+      label: "Client queue (connection wait)",
+      p50: row.clientQueueActiveWallMsP50,
+      p95: row.clientQueueActiveWallMsP95,
+      tone: "bg-chart-3",
+    },
+    {
+      id: "query",
+      label: "Query active wall (SQL work)",
+      p50: row.queryActiveWallMsP50,
+      p95: row.queryActiveWallMsP95,
+      tone: "bg-chart-1",
+    },
+    ...(row.queryMaxDurationMsP95 !== undefined
+      ? [
+          {
+            id: "singleQuery",
+            label: "Slowest single query (p95)",
+            p50: null as number | null,
+            p95: row.queryMaxDurationMsP95,
+            tone: "bg-chart-2",
+          },
+        ]
+      : []),
+  ];
+  const scale = Math.max(
+    1,
+    row.durationMsP95,
+    ...stages.map((stage) => stage.p95),
+  );
+  return (
+    <Panel tone="muted" caption="Wait vs SQL work (independent quantiles)">
+      <Stack gap="xs">
+        {stages.map((stage) => (
+          <div key={stage.id} className="space-y-0.5">
+            <div className="flex items-baseline justify-between gap-2 text-xs">
+              <span className="text-foreground">{stage.label}</span>
+              <span className="font-mono text-muted-foreground tabular-nums">
+                {stage.p50 === null
+                  ? `p95 ${formatDuration(stage.p95)}`
+                  : `${formatDuration(stage.p50)} / ${formatDuration(stage.p95)}`}
+              </span>
+            </div>
+            <div
+              aria-hidden
+              className="h-1.5 w-full overflow-hidden rounded-[1.5px] bg-progress-track"
+            >
+              <div
+                className={`h-full ${stage.tone}`}
+                style={{
+                  width: `${Math.min(100, Math.max(stage.p95 > 0 ? 3 : 0, (stage.p95 / scale) * 100))}%`,
+                }}
+              />
+            </div>
+          </div>
+        ))}
+        <p className="pt-1 text-2xs text-muted-foreground">
+          Each bar scales independently against duration p95 (
+          {formatDuration(row.durationMsP95)}). Stage p50/p95 quantiles are
+          measured independently and are not additive.
+        </p>
+      </Stack>
+    </Panel>
+  );
+}
+
 function ReleaseBreakdownPanel({
   row,
+  observedAt,
   onClose,
 }: {
   row: DbMetricRow;
+  observedAt?: string;
   onClose: () => void;
 }) {
   const releases = row.releases ?? [];
+  const maxReleaseCalls = Math.max(
+    0,
+    ...releases.map((item) => item.invocations),
+  );
+  const minReleaseCalls = releases.length
+    ? Math.min(...releases.map((item) => item.invocations))
+    : 0;
+  const unevenVolume =
+    releases.length > 1 &&
+    maxReleaseCalls > 0 &&
+    minReleaseCalls / maxReleaseCalls < 0.25;
+
   return (
     <SidePanel
-      label={`${row.route} releases`}
+      label={`${row.route} details`}
+      eyebrow={`Database · ${row.workload}`}
       title={row.route}
-      code={row.workload}
+      code={rowKeyOf(row)}
       onClose={onClose}
     >
       <Stack gap="md" className="p-3">
-        <p className="text-xs text-muted-foreground">
-          Last 24 hours across{" "}
-          {formatCount((row.releaseCount ?? releases.length) || 1)}{" "}
-          {(row.releaseCount ?? releases.length) === 1 ? "release" : "releases"}{" "}
-          · {formatCount(row.invocations)} total invocations.
-        </p>
-        <StaticTable
-          rows={releases}
-          rowKey={(item) => item.release}
-          emptyMessage="No per-release breakdown recorded."
-          columns={[
+        <Facts
+          layout="list"
+          facts={[
             {
-              id: "release",
-              header: "Release",
-              rowHeader: true,
-              cellClassName: "font-mono text-xs",
-              cell: (item) => (
-                <span title={item.release}>{item.release.slice(0, 8)}</span>
-              ),
+              label: "Invocations (24h)",
+              value: formatCount(row.invocations),
+              className: "font-mono tabular-nums",
             },
             {
-              id: "invocations",
-              header: "Calls",
-              headClassName: "text-right",
-              cellClassName: "font-mono text-right tabular-nums",
-              cell: (item) => formatCount(item.invocations),
+              label: "Errors / refusals",
+              value: `${formatCount(row.errorCount ?? 0)} errors · ${formatCount(row.refusalCount ?? 0)} refusals`,
+              className: "font-mono tabular-nums",
             },
             {
-              id: "duration",
-              header: "p50 / p95",
-              headClassName: "text-right",
-              cellClassName: "font-mono text-right tabular-nums",
-              cell: (item) =>
-                `${formatDuration(item.durationMsP50)} / ${formatDuration(item.durationMsP95)}`,
+              label: "Duration p50 / p95",
+              value: `${formatDuration(row.durationMsP50)} / ${formatDuration(row.durationMsP95)}`,
+              className: "font-mono tabular-nums",
             },
+            ...(row.acquireCountP95 !== undefined
+              ? [
+                  {
+                    label: "Pool checkouts (p95)",
+                    value: formatCount(Math.round(row.acquireCountP95)),
+                    className: "font-mono tabular-nums",
+                  },
+                ]
+              : []),
+            ...(observedAt
+              ? [
+                  {
+                    label: "Observed at",
+                    value: formatInstant(observedAt, "timestampExact"),
+                    className: "font-mono tabular-nums",
+                  },
+                ]
+              : []),
           ]}
         />
+        <StageBreakdownPanel row={row} />
+        <Stack gap="xs">
+          <p className="text-xs text-muted-foreground">
+            Per-release breakdown across{" "}
+            {formatCount((row.releaseCount ?? releases.length) || 1)}{" "}
+            {(row.releaseCount ?? releases.length) === 1
+              ? "release"
+              : "releases"}
+            .
+          </p>
+          {unevenVolume ? (
+            <p className="text-xs text-warning-ink">
+              Release sample volumes differ materially (
+              {formatCount(minReleaseCalls)} vs {formatCount(maxReleaseCalls)}{" "}
+              calls); compare tail quantiles with sample size in mind.
+            </p>
+          ) : null}
+          <StaticTable
+            rows={releases}
+            rowKey={(item) => item.release}
+            emptyMessage="No per-release breakdown recorded."
+            columns={[
+              {
+                id: "release",
+                header: "Release",
+                rowHeader: true,
+                cellClassName: "font-mono text-xs",
+                cell: (item) => (
+                  <span title={item.release}>{item.release.slice(0, 8)}</span>
+                ),
+              },
+              {
+                id: "invocations",
+                header: "Calls",
+                headClassName: "text-right",
+                cellClassName: "font-mono text-right tabular-nums",
+                cell: (item) => formatCount(item.invocations),
+              },
+              {
+                id: "errors",
+                header: "Err / Ref",
+                headClassName: "text-right",
+                cellClassName: "font-mono text-right tabular-nums",
+                cell: (item) =>
+                  `${formatCount(item.errorCount ?? 0)} / ${formatCount(item.refusalCount ?? 0)}`,
+              },
+              {
+                id: "duration",
+                header: "p50 / p95",
+                headClassName: "text-right",
+                cellClassName: "font-mono text-right tabular-nums",
+                cell: (item) =>
+                  `${formatDuration(item.durationMsP50)} / ${formatDuration(item.durationMsP95)}`,
+              },
+            ]}
+          />
+        </Stack>
       </Stack>
     </SidePanel>
   );
 }
 
-function DbMetricsTable({ rows }: { rows: readonly DbMetricRow[] }) {
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+function DbMetricsTable({
+  rows,
+  observedAt,
+  selectedOp,
+  onSelectOp,
+}: {
+  rows: readonly DbMetricRow[];
+  observedAt?: string;
+  selectedOp?: string;
+  onSelectOp?: (op: string | null) => void;
+}) {
+  const [localSelectedKey, setLocalSelectedKey] = useState<string | null>(null);
+  const selectedKey = onSelectOp ? (selectedOp ?? null) : localSelectedKey;
+  const setSelectedKey = (next: string | null) => {
+    if (onSelectOp) onSelectOp(next);
+    else setLocalSelectedKey(next);
+  };
   const selectedRow = useMemo(
     () => rows.find((row) => rowKeyOf(row) === selectedKey) ?? null,
     [rows, selectedKey],
@@ -246,32 +502,51 @@ function DbMetricsTable({ rows }: { rows: readonly DbMetricRow[] }) {
   });
 
   return (
-    <RTable
-      table={table}
-      embedded
-      showColumnMenu
-      ariaLabel="Database route metrics"
-      withoutImages="Rows summarize database query latency by route and workload."
-      currentRowId={selectedKey ?? undefined}
-      onRowClick={(row) =>
-        setSelectedKey((prev) => (prev === row.id ? null : row.id))
-      }
-      inspector={{
-        content: selectedRow ? (
-          <ReleaseBreakdownPanel
-            row={selectedRow}
-            onClose={() => setSelectedKey(null)}
-          />
-        ) : null,
-        title: "Release breakdown",
-        onClose: () => setSelectedKey(null),
-      }}
-    />
+    <Stack gap="xs">
+      {selectedKey && !selectedRow ? (
+        <p className="text-xs text-muted-foreground">
+          Selected operation is not present in the current 24-hour window.
+        </p>
+      ) : null}
+      <RTable
+        table={table}
+        embedded
+        showColumnMenu
+        ariaLabel="Database route metrics"
+        withoutImages="Rows summarize database query latency, wait stages, and failures by route and workload."
+        currentRowId={selectedRow ? rowKeyOf(selectedRow) : undefined}
+        onRowClick={(row) =>
+          setSelectedKey(selectedKey === row.id ? null : row.id)
+        }
+        inspector={{
+          content: selectedRow ? (
+            <ReleaseBreakdownPanel
+              row={selectedRow}
+              observedAt={observedAt}
+              onClose={() => setSelectedKey(null)}
+            />
+          ) : null,
+          title: "Database operation breakdown",
+          onClose: () => setSelectedKey(null),
+        }}
+      />
+    </Stack>
   );
 }
 
-export function DbMetrics() {
+export function DbMetrics({
+  selectedOp,
+  onSelectOp,
+}: {
+  selectedOp?: string;
+  onSelectOp?: (op: string | null) => void;
+} = {}) {
   const metrics = useQuery(ai.dbMetrics.queryOptions(undefined));
+  const observedAt = metrics.data?.observedAt;
+  const windowLabel =
+    metrics.data?.windowStart && metrics.data?.windowEnd
+      ? `Window ${formatInstant(metrics.data.windowStart, "dateShortTime")} → ${formatInstant(metrics.data.windowEnd, "dateShortTime")} PT`
+      : "Last 24 hours";
 
   return (
     <Stack gap="lg">
@@ -280,7 +555,7 @@ export function DbMetrics() {
         headingAs="h2"
         title="Database operations (24h)"
         count={metrics.data?.rows?.length}
-        caption="Grouped by route and workload. Click any row to inspect per-release p50 / p95 breakdowns."
+        caption={`${windowLabel} · Grouped by route and workload. Stage bars compare independent p95 acquire wait vs SQL work. Click any row for stage and release detail.`}
       >
         {metrics.isPending ? (
           <Stack
@@ -292,13 +567,13 @@ export function DbMetrics() {
             <Skeleton className="h-5.5 w-full" />
             <Skeleton className="h-5.5 w-2/3" />
           </Stack>
-        ) : metrics.isError ? (
+        ) : metrics.isError && !metrics.data ? (
           <ErrorDisplay
             title="database metrics"
             error={metrics.error}
             onRetry={() => void metrics.refetch()}
           />
-        ) : !metrics.data.rows ? (
+        ) : !metrics.data?.rows ? (
           <p className="text-sm text-muted-foreground">
             Analytics Engine is unavailable.
           </p>
@@ -307,7 +582,21 @@ export function DbMetrics() {
             No database operations recorded in the last 24 hours.
           </p>
         ) : (
-          <DbMetricsTable rows={metrics.data.rows} />
+          <Stack gap="xs">
+            {metrics.isError ? (
+              <ErrorDisplay
+                title="database metrics refresh"
+                error={metrics.error}
+                onRetry={() => void metrics.refetch()}
+              />
+            ) : null}
+            <DbMetricsTable
+              rows={metrics.data.rows}
+              observedAt={observedAt}
+              selectedOp={selectedOp}
+              onSelectOp={onSelectOp}
+            />
+          </Stack>
         )}
       </Section>
     </Stack>

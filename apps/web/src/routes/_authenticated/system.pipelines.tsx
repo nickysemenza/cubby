@@ -38,6 +38,15 @@ function PipelinesRoute() {
           search: view === "overview" ? {} : { view },
         })
       }
+      onFocusChange={(focus) =>
+        void navigate({
+          replace: true,
+          search: (previous) => ({
+            ...previous,
+            focus: focus ?? undefined,
+          }),
+        })
+      }
     />
   );
 }

@@ -346,6 +346,68 @@ function trackingApiSection(input: {
   };
 }
 
+const identityProofRow = z.object({
+  firstDay: z.string().nullable(),
+  lastDay: z.string().nullable(),
+  spanDays: z.number().int().nullable(),
+  activeObservations: z.number().int(),
+  supersededObservations: z.number().int(),
+  indexedKeys: z.number().int(),
+});
+type IdentityProof = z.infer<typeof identityProofRow>;
+
+function identityProofBlock(
+  proof: IdentityProof | null,
+  refCount: number,
+): ReportBlock[] {
+  if (!proof) return [];
+  const windowText =
+    proof.firstDay && proof.lastDay
+      ? proof.firstDay === proof.lastDay
+        ? proof.firstDay
+        : `${proof.firstDay} → ${proof.lastDay}`
+      : "No dated evidence";
+  return [
+    {
+      kind: "stats",
+      title: "Identity proof",
+      figures: [
+        {
+          label: "Canonical window",
+          value: null,
+          format: "text",
+          text: windowText,
+          tone: refCount > 0 && proof.firstDay === null ? "warning" : undefined,
+        },
+        {
+          label: "Window span",
+          value: null,
+          format: "text",
+          text:
+            proof.spanDays === null ? "—" : `${proof.spanDays}d / 60d limit`,
+          tone:
+            proof.spanDays !== null && proof.spanDays > 60
+              ? "warning"
+              : undefined,
+        },
+        {
+          label: "Indexed keys",
+          value: null,
+          format: "text",
+          text: `${proof.indexedKeys} indexed · ${refCount} refs`,
+          tone: refCount > 0 && proof.indexedKeys === 0 ? "warning" : undefined,
+        },
+        {
+          label: "Observations",
+          value: null,
+          format: "text",
+          text: `${proof.activeObservations} active · ${proof.supersededObservations} superseded`,
+        },
+      ],
+    },
+  ];
+}
+
 const sourceRow = z.object({
   kind: z.string(),
   observations: z.number(),
@@ -566,6 +628,7 @@ export async function shipmentOperatorReport(
     shopOrders,
     registrations,
     parcelMembers,
+    identityProofRows,
   ] = await Promise.all([
     loadShipmentDeliveryStates(db, [shipment.id]),
     operatorRows(
@@ -626,7 +689,24 @@ export async function shipmentOperatorReport(
     shipmentTrackingRegistrations(db, shipment.id),
     // "Register" is worth offering only while a Parcel account is connected now.
     (ports.connectedParcelMembers ?? liveParcelMembers)(db),
+    operatorRows(
+      db,
+      identityProofRow,
+      sql`SELECT
+        to_char(w.first_day, 'YYYY-MM-DD') AS "firstDay",
+        to_char(w.last_day, 'YYYY-MM-DD') AS "lastDay",
+        CASE WHEN w.first_day IS NOT NULL AND w.last_day IS NOT NULL
+          THEN (w.last_day - w.first_day)::int ELSE NULL END AS "spanDays",
+        coalesce((SELECT count(*)::int FROM "ShipmentObservation" o
+          WHERE o."shipmentId" = ${shipment.id}::uuid AND o."supersededById" IS NULL), 0) AS "activeObservations",
+        coalesce((SELECT count(*)::int FROM "ShipmentObservation" o
+          WHERE o."shipmentId" = ${shipment.id}::uuid AND o."supersededById" IS NOT NULL), 0) AS "supersededObservations",
+        coalesce((SELECT count(*)::int FROM "ShipmentTrackingKey" k
+          WHERE k."shipmentId" = ${shipment.id}::uuid), 0) AS "indexedKeys"
+      FROM shipment_identity_window(${shipment.id}::uuid) w`,
+    ).catch(() => []),
   ]);
+  const identityProof = identityProofRows[0] ?? null;
   // Same predicate as tracking-page polling: an active registration on a
   // Shipment with its own number stands its public pages down to fallback.
   const coveredByParcel =
@@ -791,6 +871,7 @@ export async function shipmentOperatorReport(
         },
       ],
     },
+    ...identityProofBlock(identityProof, numbers.length),
     {
       kind: "records",
       key: "operator:links",

@@ -142,9 +142,14 @@ export const aiContract = defineContract(
     dbMetrics: query({
       exposure: "capability",
       description:
-        "Read database request metrics by route, workload and release: invocations plus p50/p95 duration, query count and query/acquire wall time. rows is null when the metrics source is unavailable.",
+        "Read database request metrics by route, workload and release: invocations, error and refusal counts, plus independent p50/p95 duration, query count and query/acquire/queue wall time. rows is null when the metrics source is unavailable.",
       input: zod.undefined(),
-      output: zod.object({ rows: zod.array(dbMetricsRowSchema).nullable() }),
+      output: zod.object({
+        rows: zod.array(dbMetricsRowSchema).nullable(),
+        observedAt: zod.iso.datetime().optional(),
+        windowStart: zod.iso.datetime().optional(),
+        windowEnd: zod.iso.datetime().optional(),
+      }),
     }),
     decisionCatalog: query({
       note: "The /ai Decisions tab; agents replay decisions through suggest_fields",

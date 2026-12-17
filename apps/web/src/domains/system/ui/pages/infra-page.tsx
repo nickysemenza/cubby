@@ -60,7 +60,21 @@ export function InfraPage() {
           />
         </div>
         {activeView === "execution" ? <ExecutionMetricsSection /> : null}
-        {activeView === "database" ? <DbMetrics /> : null}
+        {activeView === "database" ? (
+          <DbMetrics
+            selectedOp={search.op}
+            onSelectOp={(op) =>
+              void navigate({
+                replace: true,
+                search: (previous) => ({
+                  ...previous,
+                  view: "database",
+                  op: op ?? undefined,
+                }),
+              })
+            }
+          />
+        ) : null}
         {activeView === "decisions" ? (
           <DecisionsCatalog
             selected={search.decision}

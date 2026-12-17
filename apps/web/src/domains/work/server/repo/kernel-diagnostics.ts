@@ -4,6 +4,7 @@ import type { ProblemKey } from "@cubby/schemas/problems";
 import { runStatus } from "@cubby/schemas/run-fields";
 import {
   workDiagnostics,
+  type WorkDiagnosticsRecompute,
   type WorkStatus,
   type workRetryTarget,
 } from "@cubby/schemas/work-status";
@@ -25,6 +26,14 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  DRAIN_LAG_ERROR_MS,
+  DRAIN_LAG_WARNING_MS,
+  formatWait,
+  SWEEP_ERROR_MS,
+  SWEEP_WARNING_MS,
+} from "~/server/generic/derived/repo/recompute-thresholds";
+import { readDerivedQueue } from "~/server/generic/derived/repo/write-capture";
 import { countReferentialLivenessViolations } from "~/server/generic/problems/repo/detectors-integrity";
 import {
   clearCronProviderGate,
@@ -198,10 +207,116 @@ const lastCompletedRunSql = sql`
   (SELECT ${isoText(sql`max("endedAt")`)} FROM "Run" r
    WHERE ${notDeleted("r")} AND r.status = ${runStatus.enum.completed})`;
 
+const RECOMPUTE_SEVERITY = { ok: 0, warning: 1, error: 2 } as const;
+const worseRecomputeHealth = (
+  a: WorkDiagnosticsRecompute["health"],
+  b: WorkDiagnosticsRecompute["health"],
+): WorkDiagnosticsRecompute["health"] =>
+  RECOMPUTE_SEVERITY[a] >= RECOMPUTE_SEVERITY[b] ? a : b;
+const ageRecomputeHealth = (
+  ms: number,
+  warning: number,
+  error: number,
+): WorkDiagnosticsRecompute["health"] =>
+  ms >= error ? "error" : ms >= warning ? "warning" : "ok";
+
+function summarizeDerivedRecompute(
+  queue: Awaited<ReturnType<typeof readDerivedQueue>> | null,
+  gate: CronGateStatus | null,
+): WorkDiagnosticsRecompute {
+  if (!queue) {
+    return {
+      available: false,
+      health: "warning",
+      summary: "Derived recompute queue unavailable",
+      draining: false,
+      pendingWrites: 0,
+      oldestPendingAgeMs: 0,
+      runningSweeps: 0,
+      waitingSweeps: 0,
+      oldestWaitingSweepAgeMs: 0,
+      pendingTables: [],
+      waitingSweepTargets: [],
+    };
+  }
+  const activeSweeps = new Set((gate?.sweeps ?? []).map((sweep) => sweep.pool));
+  const waitingSweepTargets = queue.sweeps.filter(
+    (sweep) => !activeSweeps.has(`derived_target:${sweep.target}`),
+  );
+  const runningSweeps = queue.sweeps.length - waitingSweepTargets.length;
+  const pendingWrites = queue.pending.reduce((sum, row) => sum + row.rows, 0);
+  const oldestPendingAgeMs = Math.max(
+    0,
+    ...queue.pending.map((row) => Math.max(0, row.oldestAgeMs)),
+  );
+  const oldestWaitingSweepAgeMs = Math.max(
+    0,
+    ...waitingSweepTargets.map((row) => Math.max(0, row.oldestAgeMs)),
+  );
+
+  let health: WorkDiagnosticsRecompute["health"] = "ok";
+  const parts: string[] = [];
+  if (pendingWrites > 0) {
+    health = worseRecomputeHealth(
+      health,
+      ageRecomputeHealth(
+        oldestPendingAgeMs,
+        DRAIN_LAG_WARNING_MS,
+        DRAIN_LAG_ERROR_MS,
+      ),
+    );
+    parts.push(
+      `${pendingWrites} captured ${pendingWrites === 1 ? "write" : "writes"} waiting, oldest ${formatWait(oldestPendingAgeMs)}`,
+    );
+  }
+  if (runningSweeps > 0) {
+    parts.push(
+      `${runningSweeps} ${runningSweeps === 1 ? "sweep" : "sweeps"} running`,
+    );
+  }
+  if (waitingSweepTargets.length > 0) {
+    health = worseRecomputeHealth(
+      health,
+      ageRecomputeHealth(
+        oldestWaitingSweepAgeMs,
+        SWEEP_WARNING_MS,
+        SWEEP_ERROR_MS,
+      ),
+    );
+    parts.push(
+      `${waitingSweepTargets.length} ${waitingSweepTargets.length === 1 ? "sweep" : "sweeps"} waiting, oldest ${formatWait(oldestWaitingSweepAgeMs)}`,
+    );
+  }
+  if (!parts.length) parts.push("Caught up");
+
+  return {
+    available: true,
+    health,
+    summary: parts.join(" · "),
+    draining: queue.draining,
+    pendingWrites,
+    oldestPendingAgeMs,
+    runningSweeps,
+    waitingSweeps: waitingSweepTargets.length,
+    oldestWaitingSweepAgeMs,
+    pendingTables: queue.pending.slice(0, 20).map((row) => ({
+      table: row.table,
+      rows: row.rows,
+      oldestAgeMs: Math.max(0, row.oldestAgeMs),
+    })),
+    waitingSweepTargets: waitingSweepTargets.slice(0, 20).map((row) => ({
+      target: row.target,
+      requests: row.requests,
+      oldestAgeMs: Math.max(0, row.oldestAgeMs),
+    })),
+  };
+}
+
 /** Household totals contain aggregate metadata only, including for private or unlinked work. */
 export async function readKernelHealth(db: Database, now: Date) {
   const minute = new Date(Math.floor(now.getTime() / 60_000) * 60_000);
-  const routineOpen = !quietHoursEnd(minute);
+  const quietUntil = quietHoursEnd(minute);
+  const routineOpen = !quietUntil;
   const behindCutoff = new Date(minute.getTime() - BEHIND_MS).toISOString();
   const [row, gate] = await Promise.all([
     tryRunRead(db, async (source) => {
@@ -229,18 +344,21 @@ export async function readKernelHealth(db: Database, now: Date) {
     lastFinishedAt: lastFinished(row?.lastFinishedAt ?? null, gate),
     stuckGroups,
     behind: row?.behind ?? null,
+    quietHoursActive: Boolean(quietUntil),
+    quietHoursUntil: quietUntil ? quietUntil.toISOString() : null,
     stuckCount: stuckGroups.reduce((total, group) => total + group.count, 0),
     sources: { runsAvailable: row !== null, providersAvailable: gate !== null },
   };
 }
 
-/** Stuck work diagnostics: failed Runs and blocked provider gates. */
+/** Stuck work diagnostics: failed Runs, blocked provider gates, integrity, and derived projection lag. */
 export async function readKernelDiagnostics(
   db: Database,
   viewer: ActorContext,
 ) {
   const now = new Date();
   const nowMs = now.getTime();
+  const quietUntil = quietHoursEnd(now);
   const gateRead = readCronGate();
   const runRead = tryRunRead(db, async (source) => {
     const result = await repositoryQueries(source).execute<{
@@ -277,10 +395,13 @@ export async function readKernelDiagnostics(
   // Keep one pooled connection available for the Run read. When already inside
   // a transaction, wait for its savepoint to release before integrity starts.
   if (boundTransaction(db)) await runRead;
-  const [runs, gate, integrity] = await Promise.all([
+  const derivedRead = tryRunRead(db, (source) => readDerivedQueue(source));
+  if (boundTransaction(db)) await derivedRead;
+  const [runs, gate, integrity, derivedQueue] = await Promise.all([
     runRead,
     gateRead,
     readIntegrityGroups(db, nowMs + LIVE_DIAGNOSTIC_BUDGET_MS),
+    derivedRead,
   ]);
 
   const runFailures = (runs?.failures ?? []).map((row): Failure => ({
@@ -319,11 +440,14 @@ export async function readKernelDiagnostics(
 
   return workDiagnostics.parse({
     observedAt: now.toISOString(),
+    quietHoursActive: Boolean(quietUntil),
+    quietHoursUntil: quietUntil ? quietUntil.toISOString() : null,
     sources: {
       runsAvailable: runs !== null,
       providersAvailable: gate !== null,
       unavailableIntegrityChecks: integrity.unavailable,
     },
+    derivedRecompute: summarizeDerivedRecompute(derivedQueue, gate),
     groups: [
       ...stuckGroupsOf(runs?.groups ?? [], gate, nowMs),
       ...integrity.groups,
