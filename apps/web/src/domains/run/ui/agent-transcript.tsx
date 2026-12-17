@@ -1,4 +1,5 @@
 import type {
+  AgentConversation,
   AgentConversationEntityRef,
   AgentConversationMessage,
   AgentConversationPart,
@@ -280,6 +281,7 @@ export function AgentTranscript({
   settlements,
   live,
   generating = false,
+  retry,
   staleHeartbeat = false,
   now,
   contained = false,
@@ -295,6 +297,7 @@ export function AgentTranscript({
   settlements: readonly AgentConversationSettlement[];
   live: boolean;
   generating?: boolean;
+  retry?: AgentConversation["retry"];
   staleHeartbeat?: boolean;
   now?: number;
   /** When true, constrains height and scrolls internally (Telemetry Deck). */
@@ -360,7 +363,8 @@ export function AgentTranscript({
     [messages, filter],
   );
 
-  if (messages.length === 0 && settlements.length === 0)
+  const backoff = live && retry && retry.at > retry.from ? retry : undefined;
+  if (!backoff && messages.length === 0 && settlements.length === 0)
     return <StatusText>No agent messages have been recorded yet.</StatusText>;
 
   const activityText = live
@@ -372,7 +376,24 @@ export function AgentTranscript({
   return (
     <TranscriptRun.Provider value={runId}>
       <div className="relative min-w-0">
-        {!hideHeader ? (
+        {backoff ? (
+          <output className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
+            {effectiveNow < backoff.at ? (
+              <>
+                <progress
+                  aria-label="Model retry delay"
+                  max={backoff.at - backoff.from}
+                  value={Math.max(0, effectiveNow - backoff.from)}
+                />
+                Model retry in {Math.ceil((backoff.at - effectiveNow) / 1000)}s
+              </>
+            ) : staleHeartbeat ? (
+              "Retry due · Waiting for heartbeat"
+            ) : (
+              "Retry due · Waiting for Pi"
+            )}
+          </output>
+        ) : !hideHeader ? (
           <div className="flex items-center justify-between gap-2 pb-2 text-xs text-muted-foreground">
             <span className="font-medium text-foreground">Agent trace</span>
             <output className="flex min-w-0 items-center gap-1.5">
@@ -408,9 +429,11 @@ export function AgentTranscript({
           }
         >
           {visibleMessages.length === 0 ? (
-            <StatusText className="py-3">
-              No trace entries match this filter.
-            </StatusText>
+            backoff ? null : (
+              <StatusText className="py-3">
+                No trace entries match this filter.
+              </StatusText>
+            )
           ) : (
             visibleMessages.map((message, idx) => {
               const isLatestAssistant =
@@ -423,6 +446,7 @@ export function AgentTranscript({
                   live={live}
                   isActivelyGenerating={
                     live &&
+                    !backoff &&
                     isLatestAssistant &&
                     (generating || message.id === "live")
                   }

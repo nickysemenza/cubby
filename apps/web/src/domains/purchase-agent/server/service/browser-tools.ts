@@ -653,7 +653,7 @@ const readInput = z.object({
     .max(BROWSER_COMMAND_MAX_OBSERVATIONS)
     .optional()
     .describe(
-      "Group independent approved pages, including the order and its listings, in one turn. Returns compact evidence in request order. Stops on a refusal or challenge.",
+      "Group only the approved pages needed for the task in one turn. Skip the order page for listing-only questions. Returns compact evidence in request order. Stops on a refusal or challenge.",
     ),
   compact: z
     .boolean()

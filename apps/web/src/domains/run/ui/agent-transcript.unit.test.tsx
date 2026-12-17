@@ -213,3 +213,19 @@ it("renders shimmering live Thinking timer when generating and groups consecutiv
     harness.dispose();
   }
 });
+
+it("shows durable backoff even before the first reply and clears it on completion", () => {
+  const props = {
+    messages: [],
+    settlements: [],
+    hideHeader: true,
+    retry: { from: 1000, at: 11000 },
+  };
+  const { rerender } = render(<AgentTranscript {...props} live now={5000} />);
+  expect(screen.getByText("Model retry in 6s")).toBeTruthy();
+  expect(screen.getByRole("progressbar").getAttribute("value")).toBe("4000");
+  rerender(<AgentTranscript {...props} live now={12000} />);
+  expect(screen.getByText("Retry due · Waiting for Pi")).toBeTruthy();
+  rerender(<AgentTranscript {...props} live={false} now={12000} />);
+  expect(screen.queryByText(/Retry due/u)).toBeNull();
+});

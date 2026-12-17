@@ -616,6 +616,7 @@ function TerminalAgentSurface({ run }: { run: RunDetail }) {
             messages={history.data.messages}
             settlements={history.data.settlements}
             live={history.data.status === "running"}
+            retry={history.data.retry}
             generating={Boolean(history.data.generating)}
           />
         </>
@@ -723,6 +724,7 @@ function ActiveAgentSurface({ run }: { run: RunDetail }) {
         messages={messages}
         settlements={agent.conversation?.settlements ?? []}
         live={agent.conversation?.status === "running"}
+        retry={agent.conversation?.retry}
         generating={Boolean(agent.conversation?.generating)}
       />
       <form
@@ -950,6 +952,7 @@ function BrowserRepairRunWorkspace({ run }: { run: RunDetail }) {
           messages={messages}
           settlements={settlements}
           live={active && conversation?.status === "running"}
+          retry={conversation?.retry}
           generating={Boolean(conversation?.generating)}
         />
       ) : history.isError || liveSnapshot.error ? (

@@ -76,7 +76,9 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
    webpage, never widen scope beyond the Run's target, and never fabricate
    prices, totals, SKUs, or product identities.
 3. If the task needs multiple independent approved pages, send one \`browser_read\`
-   with \`urls\` including the order detail AND its saved product listings together.
+   with \`urls\` for just the pages needed, within the remaining observation budget.
+   For product attributes alone use only the saved listings. When the task also
+   requires order evidence, include the order detail in that same call.
    Do not wait for a page to request other known pages unless they depend on it.
    Otherwise use \`browser_read\` to inspect the starting URL (order page, vendor website /
    orders history, or product listing). Inspect \`text\`, \`tables\`, \`identifiers\`,

@@ -468,6 +468,15 @@ export function cubbyMcpExtension(
     structuredResults || name === "purchase_import";
   return defineExtension({
     name: "cubby.mcp",
+    // The private repair catalog has one tool. Its name is shorter than a namespace.
+    ...(tools.length > 1
+      ? {
+          namespace: {
+            name: "cubby",
+            description: "Scoped Cubby reads for this Run.",
+          },
+        }
+      : {}),
     tools: tools.map((tool) =>
       defineTool({
         name: `${CUBBY_MCP_TOOL_PREFIX}${tool.name}`,
