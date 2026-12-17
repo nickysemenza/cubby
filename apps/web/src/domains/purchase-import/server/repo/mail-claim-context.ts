@@ -1,4 +1,8 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import {
+  mailMessageRef,
+  type MailMessageRef,
+} from "@cubby/schemas/mailbox-research";
 import { and, desc, eq, gte, inArray, lte, ne, or, sql } from "drizzle-orm";
 
 import { retainedMailJoin } from "~/domains/mail/server/repo/retained-mail";
@@ -43,6 +47,8 @@ export type MailClaimContext = {
     status: string;
     sameThread: boolean;
     sharedOrderKey: boolean;
+    /** Arguments for purchase_import_read.mail_read, independent of roster membership. */
+    mailRead?: MailMessageRef;
   }[];
   shopOrders: {
     id: string;
@@ -98,6 +104,7 @@ export async function readMailClaimContext(
       ? and(
           eq(emailTable.classification, "related"),
           ne(emailTable.status, "excluded"),
+          ne(emailTable.status, "deleted"),
           eq(emailTable.mailKeysChecksum, emailTable.checksum),
           eq(orderMail.rawChecksum, emailTable.checksum),
           input.vendorId
@@ -119,6 +126,7 @@ export async function readMailClaimContext(
       ? database
           .select({
             id: emailTable.shortcode,
+            messageId: emailTable.messageId,
             subject: emailTable.subject,
             receivedAt: emailTable.receivedAt,
             status: emailTable.status,
@@ -216,14 +224,23 @@ export async function readMailClaimContext(
     ...onOrder.filter((row) => !tracked.some((known) => known.id === row.id)),
   ];
   return {
-    siblings: siblings.map((row) => ({
-      id: row.id,
-      subject: row.subject,
-      receivedAt: row.receivedAt?.toISOString() ?? null,
-      status: row.status,
-      sharedOrderKey: row.sharedOrderKey,
-      sameThread: !!input.threadId && row.threadId === input.threadId,
-    })),
+    siblings: siblings.map((row) => {
+      const ref = row.sharedOrderKey
+        ? mailMessageRef.safeParse({
+            mailboxId: input.mailboxId,
+            messageId: row.messageId,
+          })
+        : null;
+      return {
+        ...(ref?.success ? { mailRead: ref.data } : {}),
+        id: row.id,
+        subject: row.subject,
+        receivedAt: row.receivedAt?.toISOString() ?? null,
+        status: row.status,
+        sharedOrderKey: row.sharedOrderKey,
+        sameThread: !!input.threadId && row.threadId === input.threadId,
+      };
+    }),
     shopOrders,
     shipments,
   };

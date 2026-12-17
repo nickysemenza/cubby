@@ -74,7 +74,7 @@ import { requeueRecentUnsettled } from "../repo/mail-tracking-recovery";
 import { MAIL_IMPORT_RULE_REVISION } from "../service/mail-import-rule";
 import { preparePurchaseImport } from "./import-orders";
 import { claimMailImportWork } from "./mail-import-claim";
-import { resolveMail, settleMail } from "./mail-tool";
+import { readMail, resolveMail, settleMail } from "./mail-tool";
 import { retainedMailFixture } from "./order-import.fixtures";
 
 const mailboxId = "synthetic-rule-mailbox";
@@ -266,6 +266,31 @@ describe("Mail import claim", () => {
         .slice(1)
         .every((row) => row.subject?.startsWith("Other delivery")),
     ).toBe(true);
+    const { pi } = await admit(party, [notice]);
+    const ref = context.siblings[0]?.mailRead;
+    expect(ref).toEqual({ mailboxId, messageId: proof.messageId });
+    if (!ref) throw new Error("Missing contextual mail read");
+    await expect(readMail(ctx.db, ref, pi)).resolves.toMatchObject({
+      boundToRun: false,
+      checksum: proof.rawChecksum,
+      content: { bodyText: "Order SYN-4900" },
+    });
+    await expect(
+      resolveMail(
+        ctx.db,
+        {
+          ...ref,
+          checksum: proof.rawChecksum,
+          disposition: {
+            kind: "unresolved",
+            category: "unknown",
+            reason: "Synthetic context",
+          },
+        },
+        pi,
+      ),
+    ).rejects.toThrow(/did not admit/);
+    expect(context.siblings.slice(1).every((row) => !row.mailRead)).toBe(true);
   });
 
   async function admit(
