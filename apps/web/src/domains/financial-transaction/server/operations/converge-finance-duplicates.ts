@@ -41,9 +41,9 @@ import {
   upsertNeedsYouQuestion,
   type UpsertNeedsYouQuestionInput,
 } from "~/domains/needs-you/server/repo/needs-you";
+import { isReplaceableBankLumpPurchase } from "~/domains/purchase-money/server/policy/order-enrichment";
 import { bookFinancialTransaction } from "~/domains/purchase-money/server/repo/financial-booking";
 import {
-  isReplaceableBankLumpPurchase,
   loadProtectedExpenseIds,
   retireMatchingBankLumpBeforeFold,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";

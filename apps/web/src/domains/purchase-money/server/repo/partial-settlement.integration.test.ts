@@ -11,16 +11,19 @@ import {
   updateSeedBankTransaction,
 } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
 import { readPurchaseById } from "~/domains/purchase/server/repo/purchase";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { appendDecisions } from "~/server/ai/fields/repo/append-decisions";
 import { getDb } from "~/server/db/helpers/core";
+import { financialTransactionAllocation } from "~/server/db/schema";
 import {
   decision,
   financialTransaction,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { needsYouQuestion } from "~/server/db/tables/needs-you";
 
 import { applyFinancialSettlementAllocation } from "./financial-settlement-allocation";
 import { reconcilePurchaseOrder } from "./reconcile-purchase-order";
@@ -199,8 +202,71 @@ describe("shipment settlement", () => {
         { kind: "order", observationId: id },
         { actor: ctx.actor },
       );
-    return { book, invoice, statement, reconcile, intake, account };
+    return { book, invoice, statement, reconcile, intake, account, vendor };
   }
+
+  it("holds one review for equally supported orders and links only the chosen one", async () => {
+    const { book, account, vendor, reconcile } = await fixture();
+    const firstOrder = await book();
+    const other = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      orderId: "SYNTHETIC-61002",
+      date,
+      statedTotal: 6000n,
+    });
+    await createPurchaseEventRecord(ctx.db, "expense", {
+      purchaseId: other.id,
+      name: "Other order",
+      cost: 6000n,
+      date,
+      costType: "materials",
+      trade: "other",
+      lineBasis: "item_line",
+      lineKind: "principal",
+      economicRole: "vendor",
+    });
+    const charge = await seedBankTransaction(ctx.db, {
+      accountId: account.id,
+      amount: 6000n,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: date,
+      postedDate: date,
+      merchant,
+      rawDescription: merchant,
+    });
+    for (let pass = 0; pass < 2; pass++)
+      expect(await reconcile(charge.id)).toMatchObject({
+        kind: "ambiguous",
+        candidatePurchaseIds: expect.arrayContaining([firstOrder.id, other.id]),
+      });
+    const db = getDb(ctx.db);
+    const allocations = () => db.select().from(financialTransactionAllocation);
+    expect(await allocations()).toHaveLength(0);
+    const cards = await db.select().from(needsYouQuestion);
+    expect(cards).toHaveLength(1);
+    const card = cards[0]!;
+    const action = card.actions.find((a) => a.label.includes(other.shortcode))!;
+    await updateSeedBankTransaction(ctx.db, charge.id, { status: "void" });
+    await expect(
+      answerNeedsYouQuestion(ctx.db, ctx.actor, {
+        questionId: card.id,
+        actionId: action.id,
+      }),
+    ).rejects.toThrow("settlement choices changed");
+    expect(await allocations()).toHaveLength(0);
+    expect(await db.select().from(needsYouQuestion)).toMatchObject([
+      { id: card.id, status: "open" },
+    ]);
+    await updateSeedBankTransaction(ctx.db, charge.id, { status: "posted" });
+    await answerNeedsYouQuestion(ctx.db, ctx.actor, {
+      questionId: card.id,
+      actionId: action.id,
+    });
+    expect(await allocations()).toMatchObject([
+      { purchaseId: other.id, transactionId: charge.id, amountMinor: 6000n },
+    ]);
+  });
 
   it("projects, allocates each posted leg once, and recomputes after undo", async () => {
     const { book, invoice, statement, reconcile, intake } = await fixture();

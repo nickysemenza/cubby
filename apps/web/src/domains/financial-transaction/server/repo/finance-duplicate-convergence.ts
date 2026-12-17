@@ -32,10 +32,8 @@ import {
   type TwinTransactionCandidate,
 } from "~/domains/financial-transaction/server/policy/finance-duplicate-convergence";
 import type { ProofTier } from "~/domains/financial-transaction/server/policy/fungible-dedup";
-import {
-  isReplaceableBankLumpPurchase,
-  loadProtectedExpenseIds,
-} from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
+import { isReplaceableBankLumpPurchase } from "~/domains/purchase-money/server/policy/order-enrichment";
+import { loadProtectedExpenseIds } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";

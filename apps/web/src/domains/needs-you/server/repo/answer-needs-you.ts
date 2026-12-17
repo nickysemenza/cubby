@@ -590,6 +590,27 @@ async function applyPairAction(
   const parsed = pairPayloadSchema.parse(action.payload);
   const q = repositoryQueries(tx);
 
+  if (
+    question.primaryEntity === "financialTransaction" &&
+    question.metadata?.settlementReviewKey
+  ) {
+    // Recompute before recording the identity decision. A stale answer must
+    // roll back even if the charge now has one automatic match.
+    const current = await reconcilePurchaseOrder(
+      tx,
+      { kind: "transaction", transactionId: question.primaryEntityId },
+      { actor },
+    );
+    if (
+      current.kind !== "ambiguous" ||
+      current.settlementReviewKey !== question.metadata.settlementReviewKey
+    )
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "The settlement choices changed. Refresh the transaction before linking it.",
+      );
+  }
+
   if (action.kind === "keep_distinct") {
     const targets = keepDistinctTargets(question, parsed);
     if (targets.length === 0)
@@ -780,11 +801,19 @@ async function applyPairAction(
     row.primaryEntity === "financialTransaction" &&
     row.secondaryEntity === "purchase"
   ) {
-    await reconcilePurchaseOrder(
+    const result = await reconcilePurchaseOrder(
       tx,
       { kind: "transaction", transactionId: row.primaryEntityId },
       { actor },
     );
+    if (
+      question.metadata?.settlementReviewKey &&
+      (result.kind !== "allocated_existing" || result.purchaseId !== target.id)
+    )
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "The selected Purchase could not accept this settlement.",
+      );
   } else if (
     row.primaryEntity === "sourceOrderObservation" &&
     row.secondaryEntity === "purchase"

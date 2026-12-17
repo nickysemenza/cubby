@@ -47,23 +47,17 @@ import {
   soleCardAccess,
 } from "~/domains/financial-account/server/policy/purchaser";
 import { allocationSetViolation } from "~/domains/financial-transaction/server/policy/allocation-set";
-import { bookingAction } from "~/domains/financial-transaction/server/policy/booking-action";
+import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { statementBookingRows } from "~/domains/financial-transaction/server/policy/booking-rows";
 import {
   availableSpendingMinor,
   capacityRefundPairs,
-  type CapacityRead,
 } from "~/domains/financial-transaction/server/policy/recorded-spending";
 import { isRefundPairedLine } from "~/domains/financial-transaction/server/policy/refund-paired";
-import {
-  opposesSettlementDirection,
-  purchaseSettlementDirection,
-  type SettlementDirection,
-} from "~/domains/financial-transaction/server/policy/settlement-direction";
+import { purchaseSettlementDirection } from "~/domains/financial-transaction/server/policy/settlement-direction";
 import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
 import { transactionSettlementConflicts } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
 import {
-  dismissNeedsYouByDedupeKey,
   dismissNeedsYouForRecord,
   upsertNeedsYouQuestion,
 } from "~/domains/needs-you/server/repo/needs-you";
@@ -81,12 +75,28 @@ import {
 } from "~/domains/purchase-money/server/policy/import-lines";
 import { orderBookingInput } from "~/domains/purchase-money/server/policy/order-booking";
 import {
+  type PurchaseEnrichmentIncoming,
+  planPurchaseEnrichment,
+  planAdjustmentRefinement,
+  isReplaceableBankLumpPurchase,
+  checkLumpReplacementConservation,
+} from "~/domains/purchase-money/server/policy/order-enrichment";
+import {
   canonicalOrderId,
-  checkPurchaseMergeSet,
   normalizeOrderKey,
-  ORDER_ID_REUSE_DAYS,
   receiptPhotoTargetField,
 } from "~/domains/purchase-money/server/policy/order-identity";
+import {
+  DEFAULT_MATCH_WINDOW_DAYS,
+  sumMinor,
+  arePurchasersCompatible,
+  type BankPurchaseMatchCandidate,
+  matchBankTransactionToPurchases,
+  type OrderMatchInput,
+  type OrderPurchaseMatchCandidate,
+  type OrderMatchDecision,
+  receiptTarget,
+} from "~/domains/purchase-money/server/policy/order-match";
 import {
   canRefineOrderPrincipals,
   orderAuthorityRank,
@@ -180,7 +190,6 @@ import {
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
 
-const DEFAULT_MATCH_WINDOW_DAYS = 14;
 const RECEIPT_DATE_NOTE =
   "Order date uses email receipt time because the confirmation supplies no order date.";
 const NON_MONEY_CANCELLATION_FIELDS = new Set([
@@ -287,6 +296,7 @@ export type ReconcilePurchaseOrderResult =
   | {
       kind: "ambiguous";
       candidatePurchaseIds: string[];
+      settlementReviewKey?: string;
       transactionId?: string;
       observationId?: string;
     }
@@ -309,725 +319,6 @@ export type ReconcilePurchaseOrderResult =
       transactionId?: string;
       observationId?: string;
     };
-
-export type PurchaseEnrichmentExisting = {
-  orderId: string | null;
-  statedTotal: bigint | null;
-  vendorAccountId: EntityId<"vendorAccount"> | null;
-  date: string | null;
-  purchaserOverrideId: LedgerPartyId | null;
-  sourceCurrency: string | null;
-  sourceStatedTotalMinor: number | null;
-};
-
-export type PurchaseEnrichmentIncoming = {
-  authority: "bank" | "order";
-  orderId?: string | null;
-  statedTotal?: bigint | null;
-  vendorAccountId?: EntityId<"vendorAccount"> | null;
-  date?: string | null;
-  purchaserOverrideId?: LedgerPartyId | null;
-  sourceCurrency?: string | null;
-  sourceStatedTotalMinor?: number | null;
-};
-
-export type PurchaseEnrichmentPatch = {
-  orderId?: string;
-  statedTotal?: bigint;
-  vendorAccountId?: EntityId<"vendorAccount">;
-  date?: string;
-  purchaserOverrideId?: LedgerPartyId;
-  sourceCurrency?: string;
-  sourceStatedTotalMinor?: number | null;
-  fxStatus?: "estimated";
-};
-
-/**
- * Computes the additive-only enrichment patch for an existing Purchase.
- * Enforces ADR 0036 immutable accepted history:
- * - Bank-authority updates NEVER modify `orderId`, `statedTotal`, or `vendorAccountId`.
- * - Non-null `orderId`, `statedTotal`, `vendorAccountId`, `date`, or `purchaserOverrideId`
- *   are NEVER overwritten with null or lower-authority values.
- */
-export function planPurchaseEnrichment(
-  existing: PurchaseEnrichmentExisting,
-  incoming: PurchaseEnrichmentIncoming,
-): PurchaseEnrichmentPatch {
-  const patch: PurchaseEnrichmentPatch = {};
-  if (incoming.authority === "order") {
-    const cleanOrderId = canonicalOrderId(incoming.orderId ?? null);
-    if (existing.orderId === null && cleanOrderId !== null) {
-      patch.orderId = cleanOrderId;
-    }
-    if (
-      existing.statedTotal === null &&
-      incoming.statedTotal !== null &&
-      incoming.statedTotal !== undefined
-    ) {
-      patch.statedTotal = incoming.statedTotal;
-    }
-    if (
-      existing.vendorAccountId === null &&
-      incoming.vendorAccountId !== null &&
-      incoming.vendorAccountId !== undefined
-    ) {
-      patch.vendorAccountId = incoming.vendorAccountId;
-    }
-    if (
-      existing.sourceCurrency === null &&
-      incoming.sourceCurrency !== null &&
-      incoming.sourceCurrency !== undefined
-    ) {
-      patch.sourceCurrency = incoming.sourceCurrency;
-      patch.sourceStatedTotalMinor = incoming.sourceStatedTotalMinor ?? null;
-      patch.fxStatus = "estimated";
-    }
-  }
-  if (
-    existing.date === null &&
-    incoming.date !== null &&
-    incoming.date !== undefined
-  ) {
-    patch.date = incoming.date;
-  }
-  if (
-    existing.purchaserOverrideId === null &&
-    incoming.purchaserOverrideId !== null &&
-    incoming.purchaserOverrideId !== undefined
-  ) {
-    patch.purchaserOverrideId = incoming.purchaserOverrideId;
-  }
-  return patch;
-}
-
-/**
- * Structural guard: NEVER insert a lump `lineBasis = 'allocation'` Expense
- * onto a Purchase that already has live `lineBasis = 'item_line'` Expenses.
- */
-export function canInsertAllocationExpense(
-  liveExpenses: readonly { lineBasis: string }[],
-): boolean {
-  return !liveExpenses.some((line) => line.lineBasis === "item_line");
-}
-
-/**
- * Reconciles recorded adjustment Expenses (tax, shipping, discounts) against
- * a refined source's adjustment lines. A recorded line with the same kind,
- * title and amount is kept as is, so re-running a refinement never deletes
- * and recreates an identical line (and never drops its booking code).
- */
-export function planAdjustmentRefinement<
-  Id extends string,
-  Line extends { title: string; amountMinor: bigint | null; lineKind: string },
->(
-  existing: readonly {
-    id: Id;
-    name: string;
-    cost: bigint | null;
-    lineKind: string;
-  }[],
-  refined: readonly Line[],
-) {
-  const used = new Set<Id>();
-  const kept: Array<{ expenseId: Id; line: Line }> = [];
-  const inserted: Line[] = [];
-  for (const line of refined) {
-    const match = existing.find(
-      (e) =>
-        !used.has(e.id) &&
-        e.lineKind === line.lineKind &&
-        e.cost === line.amountMinor &&
-        sameLineTitle(e.name, line.title),
-    );
-    if (match) {
-      used.add(match.id);
-      kept.push({ expenseId: match.id, line });
-    } else {
-      inserted.push(line);
-    }
-  }
-  return {
-    kept,
-    removedIds: existing.filter((e) => !used.has(e.id)).map((e) => e.id),
-    inserted,
-  };
-}
-
-export type BankLumpExpenseCheck = {
-  id: string;
-  cost: bigint | null;
-  lineBasis: string;
-  lineKind: string;
-  economicRole: string;
-  productId: string | null;
-  projectId: string | null;
-};
-
-/**
- * Whether a Purchase holds only a single un-edited lump bank allocation Expense
- * that may be replaced cleanly when an itemized order observation arrives.
- */
-export function isReplaceableBankLumpPurchase(
-  expenses: readonly BankLumpExpenseCheck[],
-  memberEditedExpenseIds: ReadonlySet<string>,
-): boolean {
-  if (expenses.length !== 1) return false;
-  const [lump] = expenses;
-  if (!lump) return false;
-  return (
-    lump.lineBasis === "allocation" &&
-    (lump.economicRole === "vendor" || lump.economicRole === "reimbursement") &&
-    lump.lineKind === "principal" &&
-    lump.productId === null &&
-    lump.projectId === null &&
-    !memberEditedExpenseIds.has(lump.id)
-  );
-}
-
-/**
- * Verifies exact money conservation before replacing a bank lump Expense with
- * itemized order Expenses. Hard contradictions return `{ ok: false }` so callers
- * surface them to Problems instead of silently overwriting accepted money.
- */
-export function checkLumpReplacementConservation(input: {
-  lumpCostMinor: bigint | null;
-  settledAllocationsMinor: bigint;
-  orderTotalMinor: bigint | null;
-  newLineAmountsMinor: readonly (bigint | null)[];
-}):
-  | { ok: true; totalMinor: bigint | null }
-  | {
-      ok: false;
-      reason: string;
-      expectedMinor: bigint | null;
-      actualMinor: bigint | null;
-    } {
-  if (input.newLineAmountsMinor.length === 0) {
-    return {
-      ok: false,
-      reason: "no_itemized_lines",
-      expectedMinor: input.lumpCostMinor,
-      actualMinor: null,
-    };
-  }
-  const allPriced = input.newLineAmountsMinor.every((amt) => amt !== null);
-  if (!allPriced) {
-    return {
-      ok: false,
-      reason: "unpriced_itemized_lines",
-      expectedMinor: input.lumpCostMinor,
-      actualMinor: null,
-    };
-  }
-  const linesSum = input.newLineAmountsMinor.reduce<bigint>(
-    (sum, amt) => sum + (amt ?? 0n),
-    0n,
-  );
-  if (input.orderTotalMinor !== null && linesSum !== input.orderTotalMinor) {
-    return {
-      ok: false,
-      reason: "lines_sum_differs_from_order_total",
-      expectedMinor: input.orderTotalMinor,
-      actualMinor: linesSum,
-    };
-  }
-  if (input.lumpCostMinor !== null && linesSum !== input.lumpCostMinor) {
-    return {
-      ok: false,
-      reason: "lines_sum_differs_from_lump_expense",
-      expectedMinor: input.lumpCostMinor,
-      actualMinor: linesSum,
-    };
-  }
-  if (
-    input.settledAllocationsMinor !== 0n &&
-    linesSum !== input.settledAllocationsMinor
-  ) {
-    return {
-      ok: false,
-      reason: "lines_sum_differs_from_settled_bank_charge",
-      expectedMinor: input.settledAllocationsMinor,
-      actualMinor: linesSum,
-    };
-  }
-  return { ok: true, totalMinor: linesSum };
-}
-
-/**
- * Purchasers are compatible when they match or when either side is unpinned
- * (for example, a shared household credit card with no sole cardholder).
- */
-export function arePurchasersCompatible(
-  leftPartyId: string | null,
-  rightPartyId: string | null,
-): boolean {
-  if (leftPartyId === null || rightPartyId === null) return true;
-  return leftPartyId === rightPartyId;
-}
-
-export type BankTxMatchInput = {
-  id: string;
-  vendorId: string;
-  kind: FinancialTransactionKind;
-  amountMinor: bigint;
-  date: string;
-  purchaserId: string | null;
-  distinctPurchaseIds: ReadonlySet<string>;
-};
-
-export type BankPurchaseMatchCandidate = {
-  id: string;
-  shortcode: string;
-  vendorId: string;
-  date: string | null;
-  statedTotal: bigint | null;
-  purchaserId: string | null;
-  lifecycleDisposition: string;
-  direction: SettlementDirection;
-  capacity: CapacityRead;
-  previouslySettledSameDirectionMinor: bigint;
-};
-
-/**
- * Pure bank-first matcher: finds un-settled order Purchases matching a bank
- * transaction by `(vendorId, date ± window, exact amountMinor)` and compatible
- * purchaser while respecting direction, `availableSpendingMinor`, `bookingAction`,
- * and `allocationSetViolation`.
- */
-export function matchBankTransactionToPurchases(
-  txInput: BankTxMatchInput,
-  candidates: readonly BankPurchaseMatchCandidate[],
-  windowDays = DEFAULT_MATCH_WINDOW_DAYS,
-):
-  | { kind: "unique"; purchase: BankPurchaseMatchCandidate }
-  | { kind: "ambiguous"; purchases: BankPurchaseMatchCandidate[] }
-  | { kind: "none" } {
-  const eligible = candidates.filter((candidate) => {
-    if (txInput.distinctPurchaseIds.has(candidate.id)) return false;
-    if (candidate.vendorId !== txInput.vendorId) return false;
-    if (candidate.lifecycleDisposition === "cancelled") return false;
-    if (!candidate.date) return false;
-    if (
-      Math.abs(plainDateDaysBetween(candidate.date, txInput.date)) > windowDays
-    ) {
-      return false;
-    }
-    if (!arePurchasersCompatible(txInput.purchaserId, candidate.purchaserId)) {
-      return false;
-    }
-    if (
-      opposesSettlementDirection(candidate.direction, {
-        amountMinor: txInput.amountMinor,
-        kind: txInput.kind,
-      })
-    ) {
-      return false;
-    }
-    if (
-      allocationSetViolation({
-        transactionAmountMinor: txInput.amountMinor,
-        kind: txInput.kind,
-        next: [{ purchaseId: candidate.id, amountMinor: txInput.amountMinor }],
-      }) !== null
-    ) {
-      return false;
-    }
-    const available = availableSpendingMinor(
-      candidate.capacity,
-      txInput.amountMinor,
-      txInput.id,
-    );
-    if (available !== txInput.amountMinor) return false;
-    const refundPairs = capacityRefundPairs(candidate.capacity);
-    const action = bookingAction({
-      economicRole: "vendor",
-      transactionAmountMinor: txInput.amountMinor,
-      expenses: candidate.capacity.lines.map((line) => ({
-        costMinor: line.costMinor,
-        future: line.future,
-        economicRole: line.economicRole,
-        lineKind: line.lineKind,
-        carriedElsewhere: false,
-        refundPaired: isRefundPairedLine(line, refundPairs),
-      })),
-      previouslySettledMinor: candidate.previouslySettledSameDirectionMinor,
-    });
-    return action.kind === "ready" && action.action === "link_existing";
-  });
-
-  if (eligible.length === 1) {
-    return { kind: "unique", purchase: eligible[0]! };
-  }
-  if (eligible.length > 1) {
-    return { kind: "ambiguous", purchases: eligible };
-  }
-  return { kind: "none" };
-}
-
-export type OrderMatchInput = {
-  vendorId: string;
-  /**
-   * Known sibling retailers of `vendorId` (Amazon and Whole Foods Market).
-   * Their Purchases match only by the exact order id, for a compatible
-   * purchaser, and only when this Vendor has no such Purchase.
-   */
-  siblingVendorIds?: readonly string[];
-  canonicalOrderId: string | null;
-  date: string | null;
-  totalMinor: bigint | null;
-  purchaserId: string | null;
-  linkedPurchaseId: string | null;
-  distinctPurchaseIds: ReadonlySet<string>;
-};
-
-export type OrderPurchaseMatchCandidate = {
-  id: string;
-  shortcode: string;
-  vendorId: string;
-  vendorAccountId: EntityId<"vendorAccount"> | null;
-  orderId: string | null;
-  date: string | null;
-  statedTotal: bigint | null;
-  purchaserId: string | null;
-  hasItemizedLines: boolean;
-  isReplaceableLump: boolean;
-  lumpCostMinor: bigint | null;
-  itemizedTotalMinor: bigint | null;
-  settledMinor: bigint;
-  allocationTransactionIds: readonly string[];
-  /** Each live allocation's paying account, and whether it is stored value. */
-  allocationAccounts: readonly {
-    accountId: string;
-    storedValue: boolean;
-    amountMinor: bigint;
-  }[];
-};
-
-export type OrderMatchDecision =
-  | {
-      kind: "merge_bank_into_itemized";
-      survivor: OrderPurchaseMatchCandidate;
-      bankDuplicate: OrderPurchaseMatchCandidate;
-    }
-  | { kind: "existing_order"; purchase: OrderPurchaseMatchCandidate }
-  | { kind: "enrich_bank_purchase"; purchase: OrderPurchaseMatchCandidate }
-  | {
-      kind: "ambiguous";
-      candidates: OrderPurchaseMatchCandidate[];
-      reason: OrderMatchTieReason;
-    }
-  | { kind: "create_new" };
-
-type OrderMatchTieReason =
-  | "multiple_order_id_matches"
-  | "multiple_itemized_matches"
-  | "bank_duplicate_requires_review"
-  | "multiple_bank_duplicates"
-  | "multiple_bank_purchases";
-
-/** An order match with every tie already broken: what reconcile executes. */
-export type ResolvedOrderMatchDecision = Exclude<
-  OrderMatchDecision,
-  { kind: "ambiguous" }
->;
-
-function withinDateWindow(
-  left: string | null,
-  right: string | null,
-  windowDays: number,
-): boolean {
-  if (!left || !right) return false;
-  return Math.abs(plainDateDaysBetween(left, right)) <= windowDays;
-}
-
-function candidateMatchesBankLump(
-  orderInput: OrderMatchInput,
-  candidate: OrderPurchaseMatchCandidate,
-  windowDays: number,
-): boolean {
-  if (candidate.orderId !== null) return false;
-  if (!candidate.isReplaceableLump) return false;
-  if (orderInput.totalMinor === null) return false;
-  const bankAmount = candidate.lumpCostMinor ?? candidate.statedTotal;
-  if (bankAmount !== orderInput.totalMinor) return false;
-  if (!withinDateWindow(orderInput.date, candidate.date, windowDays)) {
-    return false;
-  }
-  return arePurchasersCompatible(orderInput.purchaserId, candidate.purchaserId);
-}
-
-function candidateMatchesItemizedWithoutOrderId(
-  orderInput: OrderMatchInput,
-  candidate: OrderPurchaseMatchCandidate,
-  windowDays: number,
-): boolean {
-  if (!candidate.hasItemizedLines) return false;
-  if (orderInput.totalMinor === null) return false;
-  const candidateTotal = candidate.itemizedTotalMinor ?? candidate.statedTotal;
-  if (candidateTotal !== orderInput.totalMinor) return false;
-  if (!withinDateWindow(orderInput.date, candidate.date, windowDays)) {
-    return false;
-  }
-  return arePurchasersCompatible(orderInput.purchaserId, candidate.purchaserId);
-}
-
-function hasCompatibleMergeAllocations(
-  survivor: OrderPurchaseMatchCandidate,
-  bankDuplicate: OrderPurchaseMatchCandidate,
-): boolean {
-  if (bankDuplicate.allocationTransactionIds.length === 0) return false;
-  const survivorTxs = new Set(survivor.allocationTransactionIds);
-  if (
-    bankDuplicate.allocationTransactionIds.some((id) => survivorTxs.has(id))
-  ) {
-    return false;
-  }
-  return survivor.settledMinor === 0n;
-}
-
-/**
- * Pure order-matching policy covering order-first, order-after-bank, and
- * Duplicate convergence (bank lump Purchase + itemized order Purchase
- * sharing vendor, date window, exact total, and compatible purchaser).
- */
-export function matchOrderToExistingPurchases(
-  orderInput: OrderMatchInput,
-  candidates: readonly OrderPurchaseMatchCandidate[],
-  windowDays = DEFAULT_MATCH_WINDOW_DAYS,
-): OrderMatchDecision {
-  const live = candidates.filter(
-    (c) =>
-      c.vendorId === orderInput.vendorId &&
-      !orderInput.distinctPurchaseIds.has(c.id),
-  );
-  const normKey = orderInput.canonicalOrderId
-    ? normalizeOrderKey(orderInput.canonicalOrderId)
-    : null;
-  const exactOrder = (
-    c: OrderPurchaseMatchCandidate,
-    requireExplicitSameMember = false,
-  ) =>
-    normKey !== null &&
-    c.orderId !== null &&
-    normalizeOrderKey(c.orderId) === normKey &&
-    (!c.date ||
-      !orderInput.date ||
-      Math.abs(plainDateDaysBetween(c.date, orderInput.date)) <=
-        ORDER_ID_REUSE_DAYS) &&
-    (requireExplicitSameMember
-      ? orderInput.purchaserId !== null &&
-        c.purchaserId !== null &&
-        orderInput.purchaserId === c.purchaserId
-      : arePurchasersCompatible(orderInput.purchaserId, c.purchaserId));
-  // A sibling retailer's Purchase is reachable only through the exact order
-  // id with explicit matching member ownership; never via null wildcard,
-  // date/amount bank lumps, or orderless itemizations.
-  const siblingVendorIds = new Set(orderInput.siblingVendorIds ?? []);
-  const siblingOrders = candidates.filter(
-    (c) =>
-      siblingVendorIds.has(c.vendorId) &&
-      !orderInput.distinctPurchaseIds.has(c.id) &&
-      exactOrder(c, true),
-  );
-
-  const sameVendorOrderIdMatches = live.filter((c) => exactOrder(c, false));
-  const linked = orderInput.linkedPurchaseId
-    ? (live.find((c) => c.id === orderInput.linkedPurchaseId) ??
-      (sameVendorOrderIdMatches.length === 0
-        ? siblingOrders.find((c) => c.id === orderInput.linkedPurchaseId)
-        : undefined) ??
-      null)
-    : null;
-
-  const orderIdMatches =
-    sameVendorOrderIdMatches.length > 0
-      ? sameVendorOrderIdMatches
-      : siblingOrders;
-
-  if (!linked && orderIdMatches.length > 1) {
-    return {
-      kind: "ambiguous",
-      candidates: orderIdMatches,
-      reason: "multiple_order_id_matches",
-    };
-  }
-
-  const anchoredOrder =
-    linked ??
-    orderIdMatches[0] ??
-    (!normKey
-      ? (() => {
-          const itemizedMatches = live.filter(
-            (c) =>
-              c.orderId === null &&
-              candidateMatchesItemizedWithoutOrderId(orderInput, c, windowDays),
-          );
-          return itemizedMatches.length === 1 ? itemizedMatches[0]! : null;
-        })()
-      : null);
-
-  if (!anchoredOrder && !normKey) {
-    const itemizedMatches = live.filter((c) =>
-      candidateMatchesItemizedWithoutOrderId(orderInput, c, windowDays),
-    );
-    if (itemizedMatches.length > 1) {
-      return {
-        kind: "ambiguous",
-        candidates: itemizedMatches,
-        reason: "multiple_itemized_matches",
-      };
-    }
-  }
-
-  const bankLumpMatches = live.filter(
-    (c) =>
-      c.id !== anchoredOrder?.id &&
-      candidateMatchesBankLump(orderInput, c, windowDays),
-  );
-
-  if (anchoredOrder) {
-    if (anchoredOrder.hasItemizedLines && bankLumpMatches.length === 1) {
-      const bankDuplicate = bankLumpMatches[0]!;
-      const mergeViolations = checkPurchaseMergeSet(
-        [anchoredOrder, bankDuplicate],
-        anchoredOrder,
-      );
-      if (
-        mergeViolations.length === 0 &&
-        hasCompatibleMergeAllocations(anchoredOrder, bankDuplicate)
-      ) {
-        return {
-          kind: "merge_bank_into_itemized",
-          survivor: anchoredOrder,
-          bankDuplicate,
-        };
-      }
-      return {
-        kind: "ambiguous",
-        candidates: [anchoredOrder, bankDuplicate],
-        reason: "bank_duplicate_requires_review",
-      };
-    }
-    if (bankLumpMatches.length > 1) {
-      return {
-        kind: "ambiguous",
-        candidates: [anchoredOrder, ...bankLumpMatches],
-        reason: "multiple_bank_duplicates",
-      };
-    }
-    return { kind: "existing_order", purchase: anchoredOrder };
-  }
-
-  if (bankLumpMatches.length === 1) {
-    return { kind: "enrich_bank_purchase", purchase: bankLumpMatches[0]! };
-  }
-  if (bankLumpMatches.length > 1) {
-    return {
-      kind: "ambiguous",
-      candidates: bankLumpMatches,
-      reason: "multiple_bank_purchases",
-    };
-  }
-  return { kind: "create_new" };
-}
-
-/**
- * Deterministic tie-break among Purchases that equally fit one charge or
- * order: closest date to `targetDate`, then earliest date, then lowest id.
- * Purchase-to-charge and order-to-Purchase links are reversible and later
- * evidence can move them, so a tie is never a reason to stop and ask.
- */
-export function pickBestPurchaseCandidate<
-  T extends { id: string; date: string | null },
->(targetDate: string | null, candidates: readonly T[]): T | null {
-  const distance = (candidate: T): number =>
-    targetDate && candidate.date
-      ? Math.abs(plainDateDaysBetween(candidate.date, targetDate))
-      : Number.POSITIVE_INFINITY;
-  const byText = (left: string | null, right: string | null): number => {
-    if (left === right) return 0;
-    if (left === null) return 1;
-    if (right === null) return -1;
-    return left < right ? -1 : 1;
-  };
-  let best: T | null = null;
-  for (const candidate of candidates) {
-    if (
-      best === null ||
-      (distance(candidate) - distance(best) ||
-        byText(candidate.date, best.date) ||
-        byText(candidate.id, best.id)) < 0
-    ) {
-      best = candidate;
-    }
-  }
-  return best;
-}
-
-/**
- * Breaks an order-match tie into one concrete decision: a single winning
- * Purchase (via `pickBestPurchaseCandidate`) anchors the order, and a
- * contested bank duplicate leaves the order on its own Purchase rather than
- * blocking it. Non-ambiguous decisions pass through unchanged.
- */
-export function resolveOrderMatchTie(
-  orderInput: OrderMatchInput,
-  match: OrderMatchDecision,
-  candidates: readonly OrderPurchaseMatchCandidate[],
-  windowDays = DEFAULT_MATCH_WINDOW_DAYS,
-): ResolvedOrderMatchDecision {
-  if (match.kind !== "ambiguous") return match;
-  const [first, ...rest] = match.candidates;
-  if (!first) return { kind: "create_new" };
-  switch (match.reason) {
-    case "multiple_order_id_matches":
-    case "multiple_itemized_matches": {
-      const winner = pickBestPurchaseCandidate(
-        orderInput.date,
-        match.candidates,
-      )!;
-      // Anchoring on the winner leaves only bank-duplicate ties, below.
-      const anchoredInput = { ...orderInput, linkedPurchaseId: winner.id };
-      const anchored = matchOrderToExistingPurchases(
-        anchoredInput,
-        candidates,
-        windowDays,
-      );
-      return anchored.kind === "ambiguous" &&
-        (anchored.reason === "multiple_order_id_matches" ||
-          anchored.reason === "multiple_itemized_matches")
-        ? { kind: "existing_order", purchase: winner }
-        : resolveOrderMatchTie(anchoredInput, anchored, candidates, windowDays);
-    }
-    case "bank_duplicate_requires_review":
-      return { kind: "existing_order", purchase: first };
-    case "multiple_bank_duplicates": {
-      const bankDuplicate = pickBestPurchaseCandidate(orderInput.date, rest);
-      if (
-        bankDuplicate &&
-        first.hasItemizedLines &&
-        checkPurchaseMergeSet([first, bankDuplicate], first).length === 0 &&
-        hasCompatibleMergeAllocations(first, bankDuplicate)
-      ) {
-        return {
-          kind: "merge_bank_into_itemized",
-          survivor: first,
-          bankDuplicate,
-        };
-      }
-      return { kind: "existing_order", purchase: first };
-    }
-    case "multiple_bank_purchases":
-      return {
-        kind: "enrich_bank_purchase",
-        purchase: pickBestPurchaseCandidate(orderInput.date, match.candidates)!,
-      };
-  }
-}
-
-function sumMinor(values: readonly bigint[]): bigint {
-  return values.reduce((acc, v) => acc + v, 0n);
-}
 
 function txEffectiveDate(
   row: Pick<
@@ -2701,16 +1992,74 @@ async function reconcileBankTransactionTarget(
       windowDays,
     );
 
-    // A tie between equally fitting Purchases is reversible: link the best
-    // one now (allocation dismisses this charge's stale questions) and let
-    // later evidence move it, rather than holding the charge for review.
-    const target =
-      match.kind === "unique"
-        ? match.purchase
-        : match.kind === "ambiguous"
-          ? pickBestPurchaseCandidate(txDate, match.purchases)
-          : null;
-    if (target) {
+    if (match.kind === "ambiguous") {
+      const choices = match.purchases.toSorted((a, b) =>
+        a.id.localeCompare(b.id),
+      );
+      const candidatePurchaseIds = choices.map((row) => row.id);
+      const settlementReviewKey = digestValue({
+        transaction: ft.id,
+        account: ft.accountId,
+        amount: ft.amount.toString(),
+        date: txDate,
+        kind: ft.kind,
+        status: ft.status,
+        vendor: matchVendorId,
+        purchaserId,
+        choices: choices.map((row) => [
+          row.id,
+          row.purchaserId,
+          row.date,
+          row.statedTotal?.toString(),
+        ]),
+      });
+      const key = `settlement:purchase:${ft.id}`;
+      await upsertNeedsYouQuestion(tx, {
+        dedupeKey: key,
+        clusterKey: key,
+        kind: "duplicate_or_conflict",
+        primaryEntity: "financialTransaction",
+        primaryEntityId: ft.id,
+        primaryShortcode: ft.shortcode,
+        memberPartyId: purchaserId,
+        prompt: "Which purchase does this transaction settle?",
+        actions: [
+          ...choices.map((row) => ({
+            id: `link:${row.id}:${settlementReviewKey}`,
+            kind: "merge_same" as const,
+            label: `Link to ${row.shortcode}`,
+            payload: {
+              secondaryEntity: "purchase",
+              secondaryId: row.id,
+              secondaryShortcode: row.shortcode,
+            },
+          })),
+          {
+            id: `distinct:${settlementReviewKey}`,
+            kind: "keep_distinct",
+            label: "None of these",
+            payload: { candidateIds: candidatePurchaseIds },
+          },
+        ],
+        metadata: {
+          settlementReviewKey,
+          candidates: choices.map((row) => ({
+            entity: "purchase",
+            id: row.id,
+            shortcode: row.shortcode,
+            label: row.date,
+          })),
+        },
+      });
+      return {
+        kind: "ambiguous",
+        transactionId: ft.id,
+        candidatePurchaseIds,
+        settlementReviewKey,
+      };
+    }
+    if (match.kind === "unique") {
+      const target = match.purchase;
       return allocateBankTransactionToPurchase(tx, {
         ft,
         targetPurchaseId: parseEntityId("purchase", target.id),
@@ -7982,26 +7331,7 @@ function collectPriorAcceptedObservations(
   ];
 }
 
-/** Closes the pair cards an earlier reconcile opened for a now-broken tie. */
-async function dismissTiedPurchaseQuestions(
-  tx: Database,
-  candidates: readonly OrderPurchaseMatchCandidate[],
-): Promise<void> {
-  const ids = candidates.map((candidate) => candidate.id).sort();
-  await Promise.all(
-    ids.flatMap((left, index) =>
-      ids
-        .slice(index + 1)
-        .map((right) =>
-          dismissNeedsYouByDedupeKey(tx, `duplicate:purchase:${left}|${right}`),
-        ),
-    ),
-  );
-}
-
-function orderMatchPurchaseId(
-  match: ResolvedOrderMatchDecision,
-): string | null {
+function orderMatchPurchaseId(match: OrderMatchDecision): string | null {
   switch (match.kind) {
     case "existing_order":
     case "enrich_bank_purchase":
@@ -8027,181 +7357,6 @@ function outsideBankTriggerScope(
   return (
     cancelled ||
     (match.kind !== "existing_order" && match.kind !== "create_new")
-  );
-}
-
-export function matchOrderObservation(
-  input: OrderMatchInput,
-  candidates: readonly OrderPurchaseMatchCandidate[],
-  windowDays: number,
-  ownership: {
-    purchaserId: LedgerPartyId | null;
-    purchaserOverrideId: LedgerPartyId | null;
-    vendorAccountId: EntityId<"vendorAccount"> | null;
-  },
-  hasExplicitReceiptTarget: boolean,
-) {
-  if (hasExplicitReceiptTarget) {
-    // An explicitly attached receipt can describe this Purchase and its
-    // payments. It supplies neither new ownership nor a second Purchase.
-    // A sibling-vendor explicit target still requires exact order identity,
-    // reuse-window, explicit matching member ownership, and no exact
-    // same-vendor match for this order.
-    const normKey = input.canonicalOrderId
-      ? normalizeOrderKey(input.canonicalOrderId)
-      : null;
-    const sameVendorExactExists =
-      normKey !== null &&
-      candidates.some(
-        (row) =>
-          row.vendorId === input.vendorId &&
-          !input.distinctPurchaseIds.has(row.id) &&
-          row.orderId !== null &&
-          normalizeOrderKey(row.orderId) === normKey &&
-          (!row.date ||
-            !input.date ||
-            Math.abs(plainDateDaysBetween(row.date, input.date)) <=
-              ORDER_ID_REUSE_DAYS) &&
-          arePurchasersCompatible(input.purchaserId, row.purchaserId),
-      );
-    const target = candidates.find(
-      (row) =>
-        row.id === input.linkedPurchaseId &&
-        (row.vendorId === input.vendorId ||
-          (!sameVendorExactExists &&
-            (input.siblingVendorIds ?? []).includes(row.vendorId) &&
-            normKey !== null &&
-            row.orderId !== null &&
-            normalizeOrderKey(row.orderId) === normKey &&
-            (!row.date ||
-              !input.date ||
-              Math.abs(plainDateDaysBetween(row.date, input.date)) <=
-                ORDER_ID_REUSE_DAYS) &&
-            input.purchaserId !== null &&
-            row.purchaserId !== null &&
-            input.purchaserId === row.purchaserId)) &&
-        !input.distinctPurchaseIds.has(row.id),
-    );
-    if (!target) return null;
-    const match = { kind: "existing_order", purchase: target } as const;
-    return {
-      match,
-      rawMatch: match,
-      purchaserId: target.purchaserId
-        ? parseEntityId("ledgerParty", target.purchaserId)
-        : null,
-      purchaserOverrideId: null,
-      vendorAccountId: null,
-    };
-  }
-  const rawMatch = matchOrderToExistingPurchases(input, candidates, windowDays);
-  // Ties never hold the order for review: the best Purchase wins now and
-  // later evidence can move the link.
-  const match = resolveOrderMatchTie(input, rawMatch, candidates, windowDays);
-  return { match, rawMatch, ...ownership };
-}
-
-function receiptTarget(
-  input: OrderMatchInput,
-  candidates: readonly OrderPurchaseMatchCandidate[],
-  windowDays: number,
-  ownership: Parameters<typeof matchOrderObservation>[3],
-  explicit: boolean,
-  payments: readonly { tender?: string | null; amount: number }[],
-) {
-  const matched = matchOrderObservation(
-    input,
-    candidates,
-    windowDays,
-    ownership,
-    explicit,
-  );
-  if (!matched)
-    return {
-      reason: "The selected receipt Purchase is unavailable or distinct.",
-    };
-  if (hasBookedCardLeg(input, matched.match, candidates, payments, windowDays))
-    return {
-      reason:
-        "A statement Purchase may already cover this payment. Confirm the receipt target before booking.",
-    };
-  return matched;
-}
-
-/**
- * Whether a bank Purchase's allocations agree with a split receipt's tenders:
- * its stored-value allocations fit within the receipt's gift card tender, and
- * each card allocation is exactly one of the receipt's card charges. An
- * all-gift-card receipt agrees only with stored-value allocations, so it never
- * folds into a card-paid lump.
- */
-export function allocationsAgreeWithTenders(
-  allocations: OrderPurchaseMatchCandidate["allocationAccounts"],
-  payments: readonly { tender?: string | null; amount: number }[],
-): boolean {
-  const positive = allocations.filter((a) => a.amountMinor > 0n);
-  if (!positive.length) return false;
-  const storedMinor = sumMinor(
-    payments
-      .filter((p) => p.tender === "stored_value" && p.amount > 0)
-      .map((p) => moneyToMinor(p.amount)),
-  );
-  const cardCharges = payments
-    .filter((p) => p.tender !== "stored_value" && p.amount > 0)
-    .map((p) => moneyToMinor(p.amount));
-  const storedAllocated = sumMinor(
-    positive.filter((a) => a.storedValue).map((a) => a.amountMinor),
-  );
-  if (storedAllocated > storedMinor) return false;
-  for (const allocation of positive.filter((a) => !a.storedValue)) {
-    const index = cardCharges.indexOf(allocation.amountMinor);
-    if (index < 0) return false;
-    cardCharges.splice(index, 1);
-  }
-  return true;
-}
-
-// A date and amount alone cannot authorize folding a statement Purchase into
-// a split receipt: the statement's paying accounts must agree with the
-// receipt's tenders. Card-only receipts (including multi-charge mail and Shop
-// orders) are never held here.
-function hasBookedCardLeg(
-  input: OrderMatchInput,
-  match: ResolvedOrderMatchDecision,
-  candidates: readonly OrderPurchaseMatchCandidate[],
-  payments: readonly { tender?: string | null; amount: number }[],
-  windowDays: number,
-) {
-  if (!payments.some((p) => p.tender === "stored_value" && p.amount > 0))
-    return false;
-  if (match.kind === "enrich_bank_purchase")
-    return !allocationsAgreeWithTenders(
-      match.purchase.allocationAccounts,
-      payments,
-    );
-  if (match.kind === "merge_bank_into_itemized")
-    return !allocationsAgreeWithTenders(
-      match.bankDuplicate.allocationAccounts,
-      payments,
-    );
-  if (match.kind !== "create_new") return false;
-  // A statement lump already holding one card leg of this split must not be
-  // booked again by a new Purchase.
-  const residual = payments.filter(
-    (p) => p.tender !== "stored_value" && p.amount > 0,
-  );
-  return candidates.some(
-    (c) =>
-      c.vendorId === input.vendorId &&
-      !input.distinctPurchaseIds.has(c.id) &&
-      !c.allocationAccounts.some((a) => a.storedValue) &&
-      residual.some((p) =>
-        candidateMatchesBankLump(
-          { ...input, totalMinor: moneyToMinor(p.amount) },
-          c,
-          windowDays,
-        ),
-      ),
   );
 }
 
@@ -8467,8 +7622,13 @@ async function reconcileRegularOrderObservationTarget(
       gaps: [makeGap("decision", reason, "purchaseEvent.order.receipt-target")],
     };
   }
-  const { match, rawMatch, purchaserId, purchaserOverrideId, vendorAccountId } =
-    target;
+  const { match, purchaserId, purchaserOverrideId, vendorAccountId } = target;
+  if (match.kind === "ambiguous")
+    return {
+      kind: "ambiguous",
+      observationId: observation.id,
+      candidatePurchaseIds: match.candidates.map((row) => row.id),
+    };
 
   // Recompute booking once matched Purchase is known so existingPurchase.date
   // takes precedence over email receipt time fallback.
@@ -8491,10 +7651,6 @@ async function reconcileRegularOrderObservationTarget(
   if (outsideBankTriggerScope(bankTrigger, booking.cancelled, match)) {
     return { kind: "noop", reason: "outside_bank_trigger_scope" };
   }
-  if (rawMatch.kind === "ambiguous") {
-    await dismissTiedPurchaseQuestions(tx, rawMatch.candidates);
-  }
-
   const orderDate = booking.date;
   const orderTotalMinor = booking.totalMinor;
   const enrichment: PurchaseEnrichmentIncoming = {
