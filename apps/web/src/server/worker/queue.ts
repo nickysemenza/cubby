@@ -218,6 +218,7 @@ const QUIET_HOURS_ROUTINE_V4_KINDS = new Set<BackgroundJobMessage["kind"]>([
 /** Routine work quiet hours hold back; a member's Run now still runs. */
 function quietHoursRoutine(job: BackgroundJobMessage): boolean {
   if (job.kind === "scheduled_job" && job.manual) return false;
+  if (job.kind === "derived_snapshot" && job.reason === "manual") return false;
   return QUIET_HOURS_ROUTINE_V4_KINDS.has(job.kind);
 }
 

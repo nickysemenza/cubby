@@ -446,7 +446,7 @@ describe("Worker event composition", () => {
     expect(permitRetry).not.toHaveBeenCalled();
   });
 
-  it("forwards derived drains and target sweeps during quiet hours", async () => {
+  it("forwards manual rebuilds, drains and target sweeps during quiet hours", async () => {
     // 08:00 UTC is midnight Pacific (quiet hours).
     vi.useFakeTimers({
       toFake: ["Date"],
@@ -493,6 +493,17 @@ describe("Worker event composition", () => {
         },
       ],
       ["refresh-1", { version: 4, kind: "derived_drain" }],
+      ["manual-1", { version: 4, kind: "derived_snapshot", reason: "manual" }],
+      [
+        "manual-2",
+        {
+          version: 4,
+          kind: "derived_snapshot",
+          reason: "manual",
+          cursor: { pages: 1 },
+        },
+      ],
+      ["routine", { version: 4, kind: "derived_snapshot" }],
     ] as const) {
       const queued = message(id, body);
       await handleQueueInvocation(
@@ -507,7 +518,12 @@ describe("Worker event composition", () => {
       fetch.mock.calls.map(
         ([, init]) => JSON.parse(String(init?.body)).messages[0].body.kind,
       ),
-    ).toEqual(["derived_target_sweep", "derived_drain"]);
+    ).toEqual([
+      "derived_target_sweep",
+      "derived_drain",
+      "derived_snapshot",
+      "derived_snapshot",
+    ]);
   });
 
   it("correlates caller and placed callee receipts end-to-end with echoed forward ID and per-message IDs", async () => {

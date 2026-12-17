@@ -42,6 +42,35 @@ it("dispatches tracking-link polling with its own cron outcome and keeps the pol
   );
 });
 
+vi.mock("~/server/workflows/derived-computes", () => ({ derivedComputes: {} }));
+vi.mock("~/server/generic/derived/service/rebuild", () => ({
+  rebuildSnapshotPage: async () => ({ cursor: { pages: 1 }, done: false }),
+}));
+
+it.each(["manual", "write"])(
+  "preserves quiet-hours policy on %s rebuild continuations",
+  async (reason) => {
+    const send = vi.fn(async () => {});
+    const env = fromPartial<Env>({ BACKGROUND_QUEUE: { send } });
+    await withCfEnv(env, () =>
+      executeBackgroundJobV4(mockWhereDatabase(), {
+        version: 4,
+        kind: "derived_snapshot",
+        reason,
+      }),
+    );
+    expect(send).toHaveBeenCalledWith(
+      {
+        version: 4,
+        kind: "derived_snapshot",
+        cursor: { pages: 1 },
+        ...(reason === "manual" ? { reason } : {}),
+      },
+      undefined,
+    );
+  },
+);
+
 it("defers a fresh quality sweep when the active sweep may have passed a changed rule", async () => {
   const send = vi.fn(async () => {});
   const activeSlotCount = vi.fn(async () => 1);
