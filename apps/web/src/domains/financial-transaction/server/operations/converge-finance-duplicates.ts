@@ -34,6 +34,7 @@ import {
   loadTwinTransactionCandidates,
 } from "~/domains/financial-transaction/server/repo/finance-duplicate-convergence";
 import { mergeTwinFinancialTransactions } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
+import { splitOrderPayments } from "~/domains/financial-transaction/server/repo/split-order-payments";
 import {
   existingNeedsYouDedupeKeys,
   upsertNeedsYouQuestion,
@@ -44,6 +45,7 @@ import {
   isReplaceableBankLumpPurchase,
   loadMemberEditedExpenseIds,
   preparePurchasePairMerge,
+  retireMatchingBankLumpBeforeFold,
   reconcilePurchaseOrder,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { mergePurchases } from "~/domains/purchase/server/repo/purchase";
@@ -332,6 +334,57 @@ export async function convergeFinanceDuplicatesPage(
     ? options.claim.deadline.getTime() - CONVERGE_PAGE_HEADROOM_MS
     : null;
   await dismissStaleDuplicatePurchaseQuestions(db);
+  // Recheck under the same money lock as retirement and allocation moves.
+  // Run before twin detection so each ticket is covered by its reservation.
+  const actor = systemActor();
+  let merged = 0;
+  let skipped = 0;
+  let attempted = 0;
+  const splits = await splitOrderPayments(db);
+  for (const proposed of splits) {
+    if (attempted >= maxMerges || (stopAtMs !== null && Date.now() >= stopAtMs))
+      break;
+    attempted += 1;
+    const applied = await withMoneyLock(db, async (tx) => {
+      const group = (await splitOrderPayments(tx)).find(
+        (row) => row.id === proposed.id,
+      );
+      if (!group) return false;
+      for (const donor of group.donors) {
+        await retireMatchingBankLumpBeforeFold(tx, group.id, donor.id, actor, {
+          matchTotalMinor: donor.amount,
+        });
+      }
+      const remaining = await repositoryQueries(tx)
+        .select({ id: expense.id })
+        .from(expense)
+        .where(
+          and(
+            inArray(
+              expense.purchaseId,
+              group.donors.map((row) => row.id),
+            ),
+            notDeleted(expense),
+          ),
+        )
+        .limit(1);
+      if (remaining.length)
+        throw new Error("Split payment still has a live bank expense.");
+      await mergePurchases(
+        tx,
+        {
+          keepId: parseShortcodeFor("purchase", group.shortcode),
+          mergeIds: group.donors.map((row) =>
+            parseShortcodeFor("purchase", row.shortcode),
+          ),
+        },
+        actor,
+      );
+      return true;
+    });
+    if (applied) merged += 1;
+    else skipped += 1;
+  }
   const [distinctPairs, transactions, purchases] = await Promise.all([
     loadDistinctFinancePairs(db),
     loadTwinTransactionCandidates(db),
@@ -371,10 +424,6 @@ export async function convergeFinanceDuplicatesPage(
     (action) => !previouslyBlockedPurchases.has(purchaseMergeDedupeKey(action)),
   );
 
-  let merged = 0;
-  let skipped = 0;
-  let attempted = 0;
-  const actor = systemActor();
   for (const { keeperId, loserId } of twinMerges) {
     if (attempted >= maxMerges) break;
     if (attempted > 0 && stopAtMs !== null && Date.now() >= stopAtMs) break;
@@ -417,7 +466,8 @@ export async function convergeFinanceDuplicatesPage(
     if (await upsertNeedsYouQuestion(db, question)) questionsOpened += 1;
   }
 
-  const totalMerges = twinMerges.length + runnablePurchaseMerges.length;
+  const totalMerges =
+    splits.length + twinMerges.length + runnablePurchaseMerges.length;
   return {
     merged,
     questionsOpened,
