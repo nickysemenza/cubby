@@ -1,10 +1,15 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { desc, eq, inArray, type SQL } from "drizzle-orm";
+import { sql, desc, eq, inArray, type SQL } from "drizzle-orm";
 
 import { reconcileShipment } from "~/domains/shipment/server/repo/reconcile-shipment";
 import { refreshShipmentSellers } from "~/domains/shipment/server/repo/shipment-vendor";
+import {
+  appendDecisions,
+  type DirectDecision,
+} from "~/server/ai/fields/repo/append-decisions";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { columnArrayParam } from "~/server/db/helpers/array-param";
 import {
   databaseForTransaction,
   isTransaction,
@@ -15,7 +20,8 @@ import { shipment, shipmentPackageObservation } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import {
   computeChanges,
-  logAuditEntry,
+  logAuditEntries,
+  type AuditEntryInput,
 } from "~/server/generic/audit-log/repo/audit-log";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
@@ -134,12 +140,77 @@ export async function updateShipmentWhere(
   return withMoneyScope(source, [], async (tx) => {
     const q = repositoryQueries(tx);
     const rows = await q.select().from(shipment).where(where);
-    if (rows.length === 0) return [];
+    if (
+      rows.length === 0 ||
+      !Object.values(values).some((value) => value !== undefined)
+    )
+      return rows;
 
+    await updateShipmentRows(
+      tx,
+      rows.map((row) => ({ row, values })),
+      actor,
+    );
+    return q
+      .select()
+      .from(shipment)
+      .where(
+        sql`${shipment.id} = ANY(${columnArrayParam(rows.map((row) => row.id))})`,
+      );
+  });
+}
+
+type ShipmentRow = typeof shipment.$inferSelect;
+type ShipmentPatch = Partial<typeof shipment.$inferInsert>;
+
+/** Caller holds the money lock and supplies the current projection for each edit. */
+export async function updateShipmentRows(
+  tx: Database,
+  edits: readonly { row: ShipmentRow; values: ShipmentPatch }[],
+  actor: ActorContext,
+) {
+  const q = repositoryQueries(tx);
+  const decisions: DirectDecision[] = [];
+  const observations: (typeof shipmentPackageObservation.$inferInsert)[] = [];
+  const audits: AuditEntryInput[] = [];
+  const groups = new Map<
+    string,
+    { patch: ShipmentPatch; ids: ShipmentRow["id"][] }
+  >();
+  const system = isSystemActor(actor);
+
+  const decisionRows =
+    system &&
+    edits.some(({ values }) =>
+      Object.keys(values).some(isShipmentEditableColumn),
+    )
+      ? await q
+          .select()
+          .from(decision)
+          .where(
+            inArray(
+              decision.subject,
+              edits.map(({ row }) => `shipment:${row.id}`),
+            ),
+          )
+          .orderBy(desc(decision.at), desc(decision.id))
+      : [];
+
+  const latestBySubjectSlot = new Map<string, typeof decision.$inferSelect>();
+  for (const d of decisionRows) {
+    const slotKey = `${d.subject}|${d.channel}:${d.slot}`;
+    if (!latestBySubjectSlot.has(slotKey)) {
+      latestBySubjectSlot.set(slotKey, d);
+    }
+  }
+
+  const sellerRefreshIds: string[] = [];
+  const now = new Date();
+  for (const { row, values } of edits) {
     const definedEntries = Object.entries(values).filter(
       ([, value]) => value !== undefined,
     );
-    if (definedEntries.length === 0) return rows;
+    if (definedEntries.length === 0) continue;
 
     const editableEntries = definedEntries.filter(([field]) =>
       isShipmentEditableColumn(field),
@@ -147,129 +218,94 @@ export async function updateShipmentWhere(
     const otherEntries = definedEntries.filter(
       ([field]) => !isShipmentEditableColumn(field),
     );
-    const system = isSystemActor(actor);
 
-    const decisionRows =
-      system && editableEntries.length > 0
-        ? await q
-            .select()
-            .from(decision)
-            .where(
-              inArray(
-                decision.subject,
-                rows.map((row) => `shipment:${row.id}`),
-              ),
-            )
-            .orderBy(desc(decision.at), desc(decision.id))
-        : [];
+    const subject = `shipment:${row.id}`;
+    const rowMap = new Map<string, unknown>(Object.entries(row));
+    const patchMap: Record<string, unknown> = Object.fromEntries(otherEntries);
 
-    const latestBySubjectSlot = new Map<string, typeof decision.$inferSelect>();
-    for (const d of decisionRows) {
-      const slotKey = `${d.subject}|${d.channel}:${d.slot}`;
-      if (!latestBySubjectSlot.has(slotKey)) {
-        latestBySubjectSlot.set(slotKey, d);
-      }
-    }
-
-    const sellerRefreshIds: string[] = [];
-    const now = new Date();
-    for (const row of rows) {
-      const subject = `shipment:${row.id}`;
-      const rowMap = new Map<string, unknown>(Object.entries(row));
-      const patchMap: Record<string, unknown> =
-        Object.fromEntries(otherEntries);
-
-      if (system) {
-        const rejected =
-          latestBySubjectSlot.get(`${subject}|rejection:`)?.kind === "reject";
-        if (!rejected) {
-          const observed: Record<string, unknown> = {};
-          let hasObservationDiff = false;
-          for (const [field, value] of editableEntries) {
-            observed[field] = value;
-            if (
-              canonicalJson(jsonSnapshot.parse(rowMap.get(field))) !==
-              canonicalJson(jsonSnapshot.parse(value))
-            ) {
-              hasObservationDiff = true;
-            }
-            const override = latestBySubjectSlot.get(
-              `${subject}|assignment:${field}`,
-            );
-            if (!override) {
-              patchMap[field] = value;
-            }
+    if (system) {
+      const rejected =
+        latestBySubjectSlot.get(`${subject}|rejection:`)?.kind === "reject";
+      if (!rejected) {
+        const observed: Record<string, unknown> = {};
+        let hasObservationDiff = false;
+        for (const [field, value] of editableEntries) {
+          observed[field] = value;
+          if (
+            canonicalJson(jsonSnapshot.parse(rowMap.get(field))) !==
+            canonicalJson(jsonSnapshot.parse(value))
+          ) {
+            hasObservationDiff = true;
           }
-          if (hasObservationDiff) {
-            await q.insert(shipmentPackageObservation).values({
-              scopeKey: subject,
-              sourceKey: `projection:${subject}`,
-              packageKey: "header",
-              actorUserId: actor.userId,
-              values: jsonSnapshot.parse(observed),
-              manual: false,
-            });
+          const override = latestBySubjectSlot.get(
+            `${subject}|assignment:${field}`,
+          );
+          if (!override) {
+            patchMap[field] = value;
           }
         }
-      } else {
-        for (const [field, value] of editableEntries) {
-          patchMap[field] = value;
-          await q.insert(decision).values({
-            channel: "assignment",
-            subject,
-            slot: field,
-            field,
-            kind: value === null ? "none" : "set",
-            value: jsonSnapshot.parse(value),
-            actorKind: "member",
-            actorId: actor.userId,
+        if (hasObservationDiff) {
+          observations.push({
+            scopeKey: subject,
+            sourceKey: `projection:${subject}`,
+            packageKey: "header",
+            actorUserId: actor.userId,
+            values: jsonSnapshot.parse(observed),
+            manual: false,
           });
         }
       }
-
-      const patchKeys = Object.keys(patchMap);
-      if (patchKeys.length === 0) continue;
-
-      const beforeAudit: Record<string, unknown> = {};
-      for (const key of patchKeys) {
-        beforeAudit[key] = rowMap.get(key);
-      }
-      const changes = computeChanges(beforeAudit, patchMap, patchKeys);
-      if (!changes) continue;
-
-      // SAFETY: `patchMap` keys are strictly a subset of `values` (`Partial<typeof shipment.$inferInsert>`).
-      const patch = patchMap as Partial<typeof shipment.$inferInsert>;
-      await q
-        .update(shipment)
-        .set({ ...patch, updatedAt: now })
-        .where(eq(shipment.id, row.id));
-
-      await logAuditEntry(tx, actor, {
-        entityKind: "shipment",
-        entityId: row.id,
-        action: "update",
-        changes,
-      });
-
-      if (
-        Object.keys(changes).some((key) => SELLER_AFFECTING_COLUMNS.has(key))
-      ) {
-        sellerRefreshIds.push(row.id);
+    } else {
+      for (const [field, value] of editableEntries) {
+        patchMap[field] = value;
+        decisions.push({
+          channel: "assignment",
+          subject,
+          field,
+          kind: value === null ? "none" : "set",
+          value: jsonSnapshot.parse(value),
+        });
       }
     }
 
-    if (sellerRefreshIds.length > 0) {
-      await refreshShipmentSellers(tx, sellerRefreshIds);
-    }
+    const patchKeys = Object.keys(patchMap);
+    if (patchKeys.length === 0) continue;
 
-    return q
-      .select()
-      .from(shipment)
-      .where(
-        inArray(
-          shipment.id,
-          rows.map((row) => row.id),
-        ),
-      );
-  });
+    const beforeAudit: Record<string, unknown> = {};
+    for (const key of patchKeys) {
+      beforeAudit[key] = rowMap.get(key);
+    }
+    const changes = computeChanges(beforeAudit, patchMap, patchKeys);
+    if (!changes) continue;
+
+    // SAFETY: `patchMap` keys are strictly a subset of `values` (`Partial<typeof shipment.$inferInsert>`).
+    const patch = patchMap as Partial<typeof shipment.$inferInsert>;
+    const key = canonicalJson(jsonSnapshot.parse(patch));
+    const group = groups.get(key);
+    if (group) group.ids.push(row.id);
+    else groups.set(key, { patch, ids: [row.id] });
+    audits.push({
+      entityKind: "shipment",
+      entityId: row.id,
+      action: "update",
+      changes,
+    });
+
+    if (Object.keys(changes).some((key) => SELLER_AFFECTING_COLUMNS.has(key))) {
+      sellerRefreshIds.push(row.id);
+    }
+  }
+
+  // Member-session API keys retain the member's assignment authority.
+  await appendDecisions(tx, { ...actor, agentId: null }, decisions);
+  if (observations.length)
+    await q.insert(shipmentPackageObservation).values(observations);
+  for (const { patch, ids } of groups.values())
+    await q
+      .update(shipment)
+      .set({ ...patch, updatedAt: now })
+      .where(sql`${shipment.id} = ANY(${columnArrayParam(ids)})`);
+  await logAuditEntries(tx, actor, audits);
+  if (sellerRefreshIds.length)
+    await refreshShipmentSellers(tx, sellerRefreshIds);
 }
