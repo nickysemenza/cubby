@@ -22,7 +22,10 @@ import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { displayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
-import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
+import {
+  defineStoredEntityChecks,
+  type PurchaseVisibility,
+} from "~/server/generic/data-quality/repo/stored-registry";
 
 const logoRole = sqlEnumConstant(
   imageAssociationRole,
@@ -45,14 +48,17 @@ const individualKind = sqlEnumConstant(vendorKind, vendorKind.enum.individual);
 
 const VENDOR_QUALITY_RULES_VERSION = 3;
 
-const livePurchases = (t: typeof vendor) => sql`
+const livePurchases = (t: typeof vendor, visible?: PurchaseVisibility) => sql`
   SELECT 1 FROM "Purchase" dq_vendor_purchase
   WHERE dq_vendor_purchase."vendorId" = ${outer(t.id)}
-    AND ${notDeleted("dq_vendor_purchase")}
+    AND ${notDeleted("dq_vendor_purchase")} ${visible ? sql`AND ${visible.includes(sql`dq_vendor_purchase.id`)}` : sql``}
 `;
 
 // Logos and websites are business identity; an individual Vendor has neither.
-const catalogResearchApplies = (t: typeof vendor) => sql`
+const catalogResearchApplies = (
+  t: typeof vendor,
+  visible?: PurchaseVisibility,
+) => sql`
   ${t.systemKey} IS NULL AND ${t.kind} <> ${individualKind} AND (
     ${t.orderEvidence} IN (${availableOrderEvidence})
     OR EXISTS (
@@ -60,7 +66,7 @@ const catalogResearchApplies = (t: typeof vendor) => sql`
       WHERE dq_brand_product."brandId" = ${outer(t.id)}
         AND ${notDeleted("dq_brand_product")}
     )
-    OR EXISTS (${livePurchases(t)} OFFSET 2)
+    OR EXISTS (${livePurchases(t, visible)} OFFSET 2)
   )
 `;
 
@@ -75,21 +81,21 @@ const hasDisplayableLogo = (t: typeof vendor) => sql`EXISTS (
           AND ${displayableImageSql("dq_vendor_image")}
       )`;
 
-const liveChecks = (t: typeof vendor) => ({
+const liveChecks = (t: typeof vendor, visible?: PurchaseVisibility) => ({
   vendor_order_evidence: sql<
     Exclude<EntityQualityCheckState, "waived">
-  >`CASE WHEN NOT EXISTS (${livePurchases(t)}) THEN ${entityQualityCheckState.enum.not_applicable}::text
+  >`CASE WHEN NOT EXISTS (${livePurchases(t, visible)}) THEN ${entityQualityCheckState.enum.not_applicable}::text
     WHEN ${t.orderEvidence} IS NOT NULL THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
   vendor_order_evidence_conflict: sql<
     Exclude<EntityQualityCheckState, "waived">
   >`CASE WHEN ${t.orderEvidence} = ${notExpectedOrderEvidence} AND ${t.itemizationExpectation} = ${requiredItemization} THEN ${entityQualityCheckState.enum.gap}::text ELSE ${entityQualityCheckState.enum.pass}::text END`,
   vendor_logo: sql<
     Exclude<EntityQualityCheckState, "waived">
-  >`CASE WHEN (${catalogResearchApplies(t)}) IS NOT TRUE THEN ${entityQualityCheckState.enum.not_applicable}::text
+  >`CASE WHEN (${catalogResearchApplies(t, visible)}) IS NOT TRUE THEN ${entityQualityCheckState.enum.not_applicable}::text
     WHEN ${hasDisplayableLogo(t)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
   vendor_website: sql<
     Exclude<EntityQualityCheckState, "waived">
-  >`CASE WHEN (${catalogResearchApplies(t)}) IS NOT TRUE THEN ${entityQualityCheckState.enum.not_applicable}::text
+  >`CASE WHEN (${catalogResearchApplies(t, visible)}) IS NOT TRUE THEN ${entityQualityCheckState.enum.not_applicable}::text
     WHEN ${hasTextSql(sql`${t.website}`)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
 });
 

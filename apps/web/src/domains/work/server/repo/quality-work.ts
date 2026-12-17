@@ -300,14 +300,15 @@ export function qualityWorkSources(
         candidates: async (db, scope) => {
           if (scope.memberWorkOnly) return null;
           const active = waitingRecordChecks(scope);
-          const live = scope.record?.quality
-            ? keys.filter((check) => active.has(check))
-            : undefined;
+          const live =
+            scope.record?.quality && !scope.visiblePurchase
+              ? keys.filter((check) => active.has(check))
+              : undefined;
           if (live && !live.length) return null;
           // Live checks can reopen before the derived publisher runs. Use their
           // evidence fence here too or the same check appears in both states.
           const entry = storedEntryFor(entity);
-          const predicates = entry.liveChecks?.(table);
+          const predicates = entry.liveChecks?.(table, scope.visiblePurchase);
           const cases = keys.flatMap((check) => {
             const verdict = predicates?.[check];
             return verdict
@@ -319,7 +320,7 @@ export function qualityWorkSources(
           const published = sql`q."rulesVersion"=${entry.rulesVersion} AND q.checks->>"DataException"."check"=${entityQualityCheckState.enum.waived}`;
           const waitingNow = cases.length
             ? sql`CASE WHEN "DataException"."check"=ANY(${textArrayParam(keys.filter((check) => predicates?.[check]))})
-            THEN ${currentQualityException()} AND CASE "DataException"."check" ${sql.join(cases, sql` `)} ELSE false END
+            THEN ${currentQualityException(scope.visiblePurchase)} AND CASE "DataException"."check" ${sql.join(cases, sql` `)} ELSE false END
             ELSE ${published} END`
             : published;
           const receipts = sql`(

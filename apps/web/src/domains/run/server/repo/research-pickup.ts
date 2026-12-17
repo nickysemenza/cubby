@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { ActorContext } from "@cubby/schemas/context";
+import { runShortcode } from "@cubby/schemas/identifiers";
 import type {
   ProductShortcode,
   RunId,
@@ -328,23 +329,32 @@ export function queuePublicManualPickup(
   runner: PublicManualRunner,
   shortcode: ProductShortcode,
   confirmed: PublicManualIdentity,
-) {
-  if (actor.channel !== "web" || actor.runId || actor.agentId)
-    return Promise.resolve(false);
+): Promise<RunShortcode | null> {
+  if (
+    actor.runId ||
+    actor.generation ||
+    (actor.channel !== "web" && actor.channel !== "mcp")
+  )
+    return Promise.resolve(null);
   return withTransactionDatabase(db, async (tx) => {
     const database = getDb(tx);
     await advisoryXactLock(database, "public-manual-pickup", publicManualJob);
-    if (!(await activeMember(tx, actor.userId))) return false;
+    if (!(await activeMember(tx, actor.userId))) return null;
     const [setting] = await database
       .select()
       .from(grant)
       .where(eq(grant.userId, actor.userId));
-    if (setting?.runner !== runner.fingerprint) return false;
+    if (setting?.runner !== runner.fingerprint) return null;
     const target = await manualGap(tx, { shortcode });
-    if (!target || !samePublicManualIdentity(target, confirmed)) return false;
+    if (!target || !samePublicManualIdentity(target, confirmed)) return null;
     const [existing] = await database
-      .select({ userId: pickup.userId })
+      .select({
+        userId: pickup.userId,
+        shortcode: run.shortcode,
+        deletedAt: run.deletedAt,
+      })
       .from(pickup)
+      .innerJoin(run, eq(run.id, pickup.runId))
       .where(
         and(
           eq(pickup.productId, target.id),
@@ -361,7 +371,10 @@ export function queuePublicManualPickup(
       )
       .orderBy(desc(pickup.createdAt))
       .limit(1);
-    if (existing) return existing.userId === actor.userId;
+    if (existing)
+      return existing.userId === actor.userId && !existing.deletedAt
+        ? runShortcode.parse(existing.shortcode)
+        : null;
     const runId = await ensureRun(tx, actor, {
       purpose: "background",
       trigger: "manual",
@@ -376,7 +389,11 @@ export function queuePublicManualPickup(
       model: target.model,
       productUpdatedAt: target.revision,
     });
-    return true;
+    const [created] = await database
+      .select({ shortcode: run.shortcode })
+      .from(run)
+      .where(eq(run.id, runId));
+    return runShortcode.parse(created?.shortcode);
   });
 }
 

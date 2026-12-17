@@ -304,6 +304,7 @@ async function queryRecordWork(
   const scope: WorkScope = {
     record,
     memberPartyId: read.memberPartyId,
+    memberOnly: read.memberOnly,
     memberWorkOnly: read.memberWorkOnly,
   };
   const sources = composition.sources.filter(
@@ -357,7 +358,10 @@ async function queryRecordWork(
   });
   const preserved = new Set(
     items.filter(
-      (_, index) => byId.get(String(complete[index]?.source))?.preserveReason,
+      (item, index) =>
+        (read.memberOnly &&
+          (item.entity === "product" || item.entity === "vendor")) ||
+        byId.get(String(complete[index]?.source))?.preserveReason,
     ),
   );
   await stateRowQualities(
@@ -557,6 +561,7 @@ function causeScope(input: CauseInput, read: CauseRead): WorkScope {
     view: input.view,
     summarize: !input.cause,
     memberPartyId: read.memberPartyId,
+    memberOnly: read.memberOnly,
     reasons: oneOrManyValues(input.reason),
     reasonExclude: oneOrManyValues(input.reasonExclude),
     entityFilter: and(
@@ -1280,7 +1285,19 @@ async function hydrateCausePage(
       ),
     }),
   );
-  await attachAssessments(db, source, items);
+  // Household assessments can include evidence outside the member's scope.
+  // Catalog candidates already carry exactly the admitted check keys.
+  if (
+    memberOnly &&
+    source.carriesGaps &&
+    (source.entity === "product" || source.entity === "vendor")
+  ) {
+    for (const item of items)
+      item.assessments = item.gaps.map(({ check }) => ({
+        check,
+        state: source.id.startsWith("waiting:") ? "waiting" : "unresolved",
+      }));
+  } else await attachAssessments(db, source, items);
   if (!memberOnly) await attachDisplayImages(db, items);
   return items;
 }

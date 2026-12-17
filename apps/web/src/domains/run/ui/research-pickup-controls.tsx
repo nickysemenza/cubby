@@ -10,7 +10,6 @@ import { run as runOperations } from "~/integrations/tanstack-query/generated/do
 import {
   publicManualIdentity,
   publicManualRunnerPath,
-  type PublicManualIdentity,
 } from "~/lib/public-manual-pickup";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { Button } from "~/ui/primitives/button";
@@ -24,14 +23,6 @@ const pickupSettings = z.object({
   cases: z.array(publicManualCase),
 });
 const targetPreview = z.object({ identity: publicManualIdentity.nullable() });
-
-type MemberAction =
-  | { action: "set_enabled"; enabled: boolean }
-  | {
-      action: "queue";
-      product: ProductShortcode;
-      identity: PublicManualIdentity;
-    };
 
 async function requestPickupSettings(path: string, init?: RequestInit) {
   const response = await fetch(path, { ...init, credentials: "same-origin" });
@@ -75,21 +66,30 @@ export function ResearchPickupControls() {
       },
     }),
   );
+  const queueManual = useMutation(
+    runOperations.queueManual.mutationOptions({
+      onMutate: () => setShowError(false),
+      onError: () => setShowError(true),
+      onSuccess: async () => {
+        setSelection(null);
+        await settings.refetch();
+      },
+    }),
+  );
   const update = useMutation({
-    mutationFn: async (action: MemberAction) =>
+    mutationFn: async (enabled: boolean) =>
       requestPickupSettings(memberUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(action),
+        body: JSON.stringify({ action: "set_enabled", enabled }),
       }),
     onMutate: () => setShowError(false),
-    onSuccess: async (_, action) => {
-      if (action.action === "queue") setSelection(null);
+    onSuccess: async () => {
       await settings.refetch();
     },
     onError: () => setShowError(true),
   });
-  const busy = update.isPending || handBack.isPending;
+  const busy = update.isPending || handBack.isPending || queueManual.isPending;
   const data = settings.data;
   if (settings.isPending) return <output>Loading manual pickup…</output>;
   if (settings.isError || !data)
@@ -117,12 +117,7 @@ export function ResearchPickupControls() {
             variant="outline"
             type="button"
             disabled={busy}
-            onClick={() =>
-              update.mutate({
-                action: "set_enabled",
-                enabled: !data.hasSavedGrant,
-              })
-            }
+            onClick={() => update.mutate(!data.hasSavedGrant)}
           >
             {data.hasSavedGrant ? "Revoke permission" : "Allow manual pickup"}
           </Button>
@@ -168,8 +163,7 @@ export function ResearchPickupControls() {
                   disabled={busy}
                   onClick={() => {
                     if (preview.data?.identity)
-                      update.mutate({
-                        action: "queue",
+                      queueManual.mutate({
                         product: selection.id,
                         identity: preview.data.identity,
                       });

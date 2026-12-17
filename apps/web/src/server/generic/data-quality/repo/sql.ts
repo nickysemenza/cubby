@@ -35,6 +35,7 @@ import {
 import type { ScoredTable } from "~/server/generic/data-quality/repo/registry";
 
 import { storedEntryFor } from "./entry";
+import type { PurchaseVisibility } from "./stored-registry";
 import {
   heldHistoryChecks,
   storedCheckStateSql,
@@ -100,7 +101,7 @@ export const activeExceptionSql = (
     : null;
 
 /** The same evidence fence serves catalog admission and published quality. */
-export const currentQualityException = () => {
+export const currentQualityException = (visible?: PurchaseVisibility) => {
   const entityId = outer(dataExceptionRecord.entityId);
   const updatedAt = outer(dataExceptionRecord.updatedAt);
   // An optional batch Member session Run (`clientKey IS NULL`) suppresses its own writes until it completes or ends.
@@ -152,12 +153,12 @@ export const currentQualityException = () => {
   -- includes-deleted: a removed acquisition calls for fresh confirmation
   AND NOT EXISTS (
     SELECT FROM "Expense" line WHERE ${dataExceptionRecord.check}=${dataCheck.enum.product_unpurchased}
-      AND line."productId"=${entityId} AND line."createdAt" > ${updatedAt}
+      AND ${visible ? sql`${visible.expense(sql`line."purchaseId"`, sql`line."bookingTransactionCode"`)} AND` : sql``} line."productId"=${entityId} AND line."createdAt" > ${updatedAt}
   )
   -- includes-deleted: an unlinked purchase supersedes the original absence assertion
   AND NOT EXISTS (
     SELECT FROM "EntityLink" link WHERE ${dataExceptionRecord.check}=${dataCheck.enum.product_unpurchased}
-      AND link.kind=${"purchaseProduct"} AND ${entityId} IN (link."fromEntityId",link."toEntityId")
+      AND ${visible ? sql`${visible.includes(sql`link."fromEntityId"`)} AND` : sql``} link.kind=${"purchaseProduct"} AND ${entityId} IN (link."fromEntityId",link."toEntityId")
       AND link."createdAt" > ${updatedAt}
   )
   -- includes-deleted: a withdrawn bank record requires fresh transfer review
@@ -208,11 +209,11 @@ export const currentQualityException = () => {
               AND evidence."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
               AND ${notDeleted("evidence")} AND ${recordEvidence("evidence", ["externalIds"])})
           OR EXISTS (SELECT FROM "Expense" line
-            WHERE line."productId" = ${outer(dataExceptionRecord.entityId)}
+            WHERE ${visible ? sql`${visible.expense(sql`line."purchaseId"`, sql`line."bookingTransactionCode"`)} AND` : sql``} line."productId" = ${outer(dataExceptionRecord.entityId)}
               AND line."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
               AND ${notDeleted("line")})
           OR EXISTS (SELECT FROM "Purchase" source
-            WHERE source."vendorId" = ${outer(dataExceptionRecord.entityId)}
+            WHERE ${visible ? sql`${visible.includes(sql`source.id`)} AND` : sql``} source."vendorId" = ${outer(dataExceptionRecord.entityId)}
               AND ${notDeleted("source")}
               AND (source."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
                 OR EXISTS (SELECT FROM "AuditLog" change
@@ -221,7 +222,7 @@ export const currentQualityException = () => {
                     AND change.changes ? 'vendorId')))
           OR EXISTS (SELECT FROM "EntityLink" source
             WHERE ${outer(dataExceptionRecord.entityId)} IN (source."fromEntityId", source."toEntityId")
-              AND source.kind = ${"purchaseProduct"}
+              AND ${visible ? sql`${visible.includes(sql`source."fromEntityId"`)} AND` : sql``} source.kind = ${"purchaseProduct"}
               AND source."createdAt" > ${outer(dataExceptionRecord.updatedAt)}
               AND ${notDeleted("source")})
         ) ELSE true END`.inlineParams();
@@ -232,11 +233,12 @@ export function liveQualityGap(
   entity: ScoredEntity,
   check: DataCheck,
   t: ScoredTable,
+  visible?: PurchaseVisibility,
 ) {
-  const predicate = storedEntryFor(entity).liveChecks?.(t)[check];
+  const predicate = storedEntryFor(entity).liveChecks?.(t, visible)[check];
   if (!predicate) return undefined;
   return group(
-    sql`${predicate} = ${state("gap")} AND NOT ${liveWaiver(entity, check, t)}`,
+    sql`${predicate} = ${state("gap")} AND NOT ${liveWaiver(entity, check, t, visible)}`,
   );
 }
 
@@ -244,6 +246,7 @@ export function liveWaiver(
   entity: ScoredEntity,
   check: DataCheck,
   t: ScoredTable,
+  visible?: PurchaseVisibility,
 ) {
   if (!dataCheckExemptible[check]) return sql`false`;
   return sql`EXISTS (
@@ -251,7 +254,7 @@ export function liveWaiver(
     WHERE ${dataExceptionRecord.entityId} = ${outer(t.id)}
       AND ${dataExceptionRecord.entityKind} = ${entity}
       AND ${dataExceptionRecord.check} = ${check}
-      AND ${currentQualityException()}
+      AND ${currentQualityException(visible)}
   )`;
 }
 

@@ -32,7 +32,10 @@ import {
   readyCutoutWhere,
 } from "~/server/entity-kernel/repo/image-media-sql";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
-import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
+import {
+  defineStoredEntityChecks,
+  type PurchaseVisibility,
+} from "~/server/generic/data-quality/repo/stored-registry";
 
 import { isEnergyMapping, wholeMappingVerdict } from "./food-mapping-signals";
 
@@ -122,13 +125,16 @@ const hasCutout = (t: Product) =>
     )`,
   );
 
-const hasAmazonPurchase = (t: Product) => sql`EXISTS (
+const hasAmazonPurchase = (
+  t: Product,
+  visible?: PurchaseVisibility,
+) => sql`EXISTS (
   SELECT 1
   FROM "Expense" dq_ae
   JOIN "Purchase" dq_ap ON dq_ap."id" = dq_ae."purchaseId" AND ${notDeleted("dq_ap")}
   JOIN "Vendor" dq_av ON dq_av."id" = dq_ap."vendorId" AND ${notDeleted("dq_av")}
   WHERE dq_ae."productId" = ${outer(t.id)}
-    AND ${notDeleted("dq_ae")}
+    AND ${notDeleted("dq_ae")} ${visible ? sql`AND ${visible.expense(sql`dq_ae."purchaseId"`, sql`dq_ae."bookingTransactionCode"`)}` : sql``}
     AND lower(dq_av."name") LIKE 'amazon%'
 )`;
 
@@ -224,13 +230,16 @@ const catalogResearchDoesNotApply = (t: Product) =>
 const isStockedOrTracked = (t: Product) =>
   sql<boolean>`(${hasInventory(t)} OR ${t.stockTracked} IS TRUE)`;
 
-const isRecurringProduct = (t: Product) => sql<boolean>`coalesce((
+const isRecurringProduct = (
+  t: Product,
+  visible?: PurchaseVisibility,
+) => sql<boolean>`coalesce((
   SELECT count(DISTINCT dq_acq_src.source_id) > 1
   FROM (
     SELECT coalesce(dq_rec."purchaseId", dq_rec."id") AS source_id
     FROM "Expense" dq_rec
     WHERE dq_rec."productId" = ${outer(t.id)}
-      AND ${notDeleted("dq_rec")}
+      AND ${notDeleted("dq_rec")} ${visible ? sql`AND ${visible.expense(sql`dq_rec."purchaseId"`, sql`dq_rec."bookingTransactionCode"`)}` : sql``}
       AND ${sql.raw(actualExpenseSql("dq_rec"))}
       AND ${sql.raw(expenseAcquisitionSql("dq_rec"))}
     UNION
@@ -238,7 +247,7 @@ const isRecurringProduct = (t: Product) => sql<boolean>`coalesce((
     FROM "EntityLink" dq_rpp
     JOIN "Purchase" dq_rp ON dq_rp."id" = dq_rpp."fromEntityId" AND ${notDeleted("dq_rp")}
     WHERE dq_rpp."toEntityId" = ${outer(t.id)}
-      AND ${notDeleted("dq_rpp")}
+      AND ${notDeleted("dq_rpp")} ${visible ? sql`AND ${visible.includes(sql`dq_rpp."fromEntityId"`)}` : sql``}
       AND dq_rpp."kind" = 'purchaseProduct'
       AND dq_rpp."acquisitionConfirmed" = true
   ) dq_acq_src
@@ -253,7 +262,10 @@ const isConsumableProduct = (t: Product) =>
 // Active within 1 year: judged by latest acquiring Expense/Purchase date when
 // dated acquisition evidence exists, falling back to Product updatedAt/createdAt
 // for newly created records without dated acquisitions yet.
-const isActiveWithinYear = (t: Product) => sql<boolean>`coalesce(
+const isActiveWithinYear = (
+  t: Product,
+  visible?: PurchaseVisibility,
+) => sql<boolean>`coalesce(
   (
     SELECT max(dq_act_d.acq_date) >= (CURRENT_DATE - INTERVAL '1 year')
     FROM (
@@ -261,7 +273,7 @@ const isActiveWithinYear = (t: Product) => sql<boolean>`coalesce(
       FROM "Expense" dq_act_e
       LEFT JOIN "Purchase" dq_act_p ON dq_act_p."id" = dq_act_e."purchaseId" AND ${notDeleted("dq_act_p")}
       WHERE dq_act_e."productId" = ${outer(t.id)}
-        AND ${notDeleted("dq_act_e")}
+        AND ${notDeleted("dq_act_e")} ${visible ? sql`AND ${visible.expense(sql`dq_act_e."purchaseId"`, sql`dq_act_e."bookingTransactionCode"`)}` : sql``}
         AND ${sql.raw(actualExpenseSql("dq_act_e"))}
         AND ${sql.raw(expenseAcquisitionSql("dq_act_e"))}
         AND coalesce(dq_act_e."date", dq_act_p."date") IS NOT NULL
@@ -270,7 +282,7 @@ const isActiveWithinYear = (t: Product) => sql<boolean>`coalesce(
       FROM "EntityLink" dq_act_l
       JOIN "Purchase" dq_act_lp ON dq_act_lp."id" = dq_act_l."fromEntityId" AND ${notDeleted("dq_act_lp")}
       WHERE dq_act_l."toEntityId" = ${outer(t.id)}
-        AND ${notDeleted("dq_act_l")}
+        AND ${notDeleted("dq_act_l")} ${visible ? sql`AND ${visible.includes(sql`dq_act_l."fromEntityId"`)}` : sql``}
         AND dq_act_l."kind" = 'purchaseProduct'
         AND dq_act_l."acquisitionConfirmed" = true
         AND dq_act_lp."date" IS NOT NULL
@@ -281,8 +293,8 @@ const isActiveWithinYear = (t: Product) => sql<boolean>`coalesce(
 )`;
 
 /** Flag only active, stocked, recurring, or durable goods (skip one-off consumables and historical non-stocked items >1 year old). */
-const productResearchApplies = (t: Product) =>
-  sql<boolean>`coalesce(${isStockedOrTracked(t)} OR ${isRecurringProduct(t)} OR ${isDurableProduct(t)} OR (${isActiveWithinYear(t)} AND NOT ${isConsumableProduct(t)}), false)`;
+const productResearchApplies = (t: Product, visible?: PurchaseVisibility) =>
+  sql<boolean>`coalesce(${isStockedOrTracked(t)} OR ${isRecurringProduct(t, visible)} OR ${isDurableProduct(t)} OR (${isActiveWithinYear(t, visible)} AND NOT ${isConsumableProduct(t)}), false)`;
 
 const catalogChecks = (t: Product, applies: SQL) => ({
   product_brand: sql<
@@ -303,16 +315,44 @@ const catalogChecks = (t: Product, applies: SQL) => ({
     WHEN ${hasDisplayableImage(t)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
 });
 
-const liveChecks = (t: Product) => catalogChecks(t, productResearchApplies(t));
+const nutritionCheck = (t: Product) => sql<
+  Exclude<EntityQualityCheckState, "waived">
+>`CASE
+    WHEN ${catalogResearchDoesNotApply(t)} OR NOT ${hasLiveIngredient(t)} THEN ${entityQualityCheckState.enum.not_applicable}::text
+    WHEN ${hasNutrition(t)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`;
+const memberChecks = (t: Product, visible: PurchaseVisibility) => {
+  const priced = sql`(${t.price} IS NOT NULL OR ${visible.hasPrice(outer(t.id))})`;
+  // A member projection cannot prove household-wide absence of acquisition
+  // or retaining edges. The household evaluator still checks both.
+  const unavailable = sql<EntityQualityCheckState>`${entityQualityCheckState.enum.not_applicable}::text`;
+  return {
+    product_nutrition: nutritionCheck(t),
+    product_cutout: sql<EntityQualityCheckState>`CASE WHEN ${categoryFeatureInSql(outer(t.categoryId), ["apparel"])} IS NOT TRUE OR NOT ${hasInventory(t)} OR NOT ${hasDisplayableImage(t)} THEN ${entityQualityCheckState.enum.not_applicable}::text
+    WHEN ${hasCutout(t)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
+    product_orphaned: unavailable,
+    product_unpurchased: unavailable,
+    product_price: sql<EntityQualityCheckState>`CASE WHEN ${isService(t)} OR ${isMiscCollection(t)} OR NOT ${hasStock(t)} THEN ${entityQualityCheckState.enum.not_applicable}::text
+      WHEN ${priced} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
+    product_package_size: sql<EntityQualityCheckState>`CASE WHEN ${catalogResearchDoesNotApply(t)} OR NOT ${hasLiveIngredient(t)} OR NOT ${priced} THEN ${entityQualityCheckState.enum.not_applicable}::text
+      WHEN ${hasUnitMapping(t)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
+  };
+};
+const liveChecks = (t: Product, visible?: PurchaseVisibility) => ({
+  ...catalogChecks(t, productResearchApplies(t, visible)),
+  ...(visible && {
+    ...memberChecks(t, visible),
+    amazon_asin: sql<EntityQualityCheckState>`CASE
+      WHEN ${catalogResearchDoesNotApply(t)} OR NOT ${hasAmazonPurchase(t, visible)} THEN ${entityQualityCheckState.enum.not_applicable}::text
+      WHEN ${hasAmazonId(t)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
+  }),
+});
 
 // An explicitly requested Product is relevant to this order. The household
 // evaluator also uses other orders, pricing and acquisition history. Those
 // checks and their waiver revisions must stay outside a member repair Run.
 export const orderCatalogChecks = () => ({
   ...catalogChecks(product, sql`true`),
-  product_nutrition: sql<Exclude<EntityQualityCheckState, "waived">>`CASE
-    WHEN ${catalogResearchDoesNotApply(product)} OR NOT ${hasLiveIngredient(product)} THEN ${entityQualityCheckState.enum.not_applicable}::text
-    WHEN ${hasNutrition(product)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
+  product_nutrition: nutritionCheck(product),
 });
 
 const PRODUCT_QUALITY_RULES_VERSION = 8;

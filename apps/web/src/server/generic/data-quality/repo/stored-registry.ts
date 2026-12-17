@@ -14,6 +14,12 @@ import type {
 
 import type { QualityCheck } from "./builders";
 
+export interface PurchaseVisibility {
+  includes: (id: SQL) => SQL;
+  expense: (purchaseId: SQL, bookingCode: SQL) => SQL;
+  hasPrice: (id: SQL) => SQL;
+}
+
 type QualityRecord = { id: string; shortcode: string };
 export type QualityEvaluation = QualityRecord & {
   checks: Readonly<Partial<Record<DataCheck, EntityQualityCheckState>>>;
@@ -37,6 +43,7 @@ export interface StoredEntityChecks<
   ): Promise<QualityEvaluation[]>;
   liveChecks?(
     table: T,
+    visible?: PurchaseVisibility,
   ): Partial<Record<DataCheck, SQL<EntityQualityCheckState>>>;
   related?: RelatedQualityLinks;
 }
@@ -54,6 +61,7 @@ export function defineStoredEntityChecks<
   checks: { readonly [C in DataCheckOf<E>]: QualityCheck<R> };
   liveChecks?(
     table: T,
+    visible?: PurchaseVisibility,
   ): Partial<Record<DataCheck, SQL<EntityQualityCheckState>>>;
   related?: RelatedQualityLinks;
 }): StoredEntityChecks<E, T> {

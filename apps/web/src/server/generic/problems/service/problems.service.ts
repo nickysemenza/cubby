@@ -183,12 +183,20 @@ export async function prepareProductConversionCoverage(
   );
   return {
     projection,
-    async publish(tx: Database, ids: readonly string[]) {
+    async publish(
+      tx: Database,
+      ids: readonly string[],
+      renewalStartedAt?: Date,
+    ) {
       const keep = new Set(ids);
       const current = projection.filter((row) => keep.has(row.productId));
       const { writeProductConversionCoverageProjection } =
         await loadConversionCoverageHooks();
-      await writeProductConversionCoverageProjection(tx, current);
+      await writeProductConversionCoverageProjection(
+        tx,
+        current,
+        renewalStartedAt,
+      );
       return current.map((row) => row.productId);
     },
   };

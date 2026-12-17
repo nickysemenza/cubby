@@ -313,6 +313,16 @@ export const runContract = defineContract(
         nextCursor: z.number().int().nonnegative().nullable(),
       }),
     }),
+    queueManual: mutation({
+      description:
+        "Queue a public manual search through the member's approved runner. Use only on member request with an explicit Product shortcode and confirmed public brand and model. Requires an open manual gap and a current runner grant. Returns the Run shortcode, including for a matching existing case. Read run_read.work_snapshot to check its status.",
+      input: z.strictObject({
+        product: productShortcode,
+        identity: publicManualCase.pick({ brand: true, model: true }),
+      }),
+      output: z.object({ runId: runShortcode }),
+      invalidates: ["runOnly"],
+    }),
     handBackManual: mutation({
       description:
         "Continue a pending public manual search yourself. Ends only your selected Run's pickup and rejects late results. The runner stays enabled. Check run_read.work_snapshot first and use only on member request.",

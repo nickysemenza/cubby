@@ -40,8 +40,10 @@ export const maintenanceContract = defineContract(
     }),
     refreshQuality: mutation({
       description:
-        "Queue only missing and outdated quality scores. This uses the daily quality pass and leaves current scores, source records and all other maintenance alone. Queued does not mean complete.",
-      input: z.strictObject({}),
+        "Queue missing and outdated quality scores by default. Select conversions explicitly to renew only missing, unavailable, outdated or six-day-old unit coverage instead. Neither changes source records. Queued does not mean complete.",
+      input: z.strictObject({
+        target: z.enum(["scores", "conversions"]).optional(),
+      }),
       output: z.object({ queued: z.boolean() }),
     }),
     rebuildDerived: mutation({

@@ -15,6 +15,7 @@ import { mapConcurrently } from "~/lib/concurrency-limiter";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
 import { repositoryReadBinding } from "~/server/entity-kernel/read.boundary";
 import { entityFieldEnvelopeProjectors } from "~/server/generated/entity-field-envelope-projectors.gen";
+import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { presentPublishedQuality } from "~/server/generic/data-quality/repo/presentation";
 import { buildFieldEnvelopeRow } from "~/server/generic/derived/repo/envelope";
 import {
@@ -31,6 +32,7 @@ const rowArray = z.array(z.unknown());
 type ReadRow = z.output<typeof rowRecord>;
 type ReadContainer = ReadRow | z.output<typeof rowArray>;
 const publicIdentity = z.object({ id: z.string() });
+const publicationVersion = z.object({ rulesVersion: z.number().int() });
 const scoredEntitySchema = z.enum(scoredEntities);
 const canonicalCode = (code: string) => parseShortcode(code)?.shortcode ?? code;
 
@@ -281,8 +283,14 @@ export function publicFieldEnvelopeRow(
       quality.value,
       dataQuality.parse(row.dataQuality),
     );
+    // A deploy can change the required checks without a source write.
+    const revision = publicationVersion.safeParse(quality.value);
     stored.set("dataQuality", {
       ...quality,
+      stale:
+        quality.stale ||
+        revision.data?.rulesVersion !==
+          storedEntryFor(scored.data).rulesVersion,
       value: presented,
       ...(quality.decision?.outcome.kind === "value"
         ? {
