@@ -10,6 +10,7 @@ import { researchChecks } from "@cubby/schemas/work-queue-policy";
 import { and, getTableColumns, sql, type SQL } from "drizzle-orm";
 
 import { workAcceptedOrderOwners } from "~/domains/purchase/server/repo/work-owners";
+import { vendorAccountLabelSql } from "~/server/db/computed/vendor-account-label";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { waitingQualityReasons } from "~/server/generic/data-quality/repo/exception-reasons";
@@ -41,6 +42,7 @@ const visibility = {
   project: "shared",
   task: "shared",
   vendor: "shared",
+  vendorAccount: "vendorAccount",
   planting: "shared",
   gardenEntry: "shared",
   productCategory: "shared",
@@ -139,9 +141,12 @@ export function qualityWorkSources(
     const fields = {
       entity,
       id,
-      name: name
-        ? sql`coalesce(nullif(${name}::text,''),${label})`
-        : sql`${label}::text`,
+      name:
+        entity === "vendorAccount"
+          ? vendorAccountLabelSql
+          : name
+            ? sql`coalesce(nullif(${name}::text,''),${label})`
+            : sql`${label}::text`,
       ...qualityRouting(entity, sql`${table.id}`),
       amount: facts?.amount,
       date: facts?.date,
