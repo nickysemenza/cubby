@@ -322,7 +322,11 @@ package struct EntityListView: View {
         #endif
         .sheet(isPresented: $showingFilters) {
             if let model {
-                EntityFilterSheet(descriptor: descriptor, filters: model.filters) { filters in
+                EntityFilterSheet(
+                    descriptor: descriptor, filters: model.filters,
+                    query: model.isSearching ? model.searchModel?.query : nil,
+                    unresolved: model.resultMembership == .unresolved
+                ) { filters in
                     await model.apply(filters: filters)
                 }
                 .environment(appModel)
@@ -966,7 +970,10 @@ package struct EntityListView: View {
 
     private func filterChipBar(_ model: GenericEntityListModel) -> some View {
         EntityFilterChipBar(
-            descriptor: descriptor, filters: model.filters, onEdit: { showingFilters = true }
+            descriptor: descriptor, filters: model.filters,
+            query: model.isSearching ? model.searchModel?.query : nil,
+            empty: model.resultMembership == .known && model.visibleSummary?.totalCount == 0
+                && model.visibleSummary?.unresolvedCount ?? 0 == 0, onEdit: { showingFilters = true }
         ) { filters in
             Task { await model.apply(filters: filters) }
         }

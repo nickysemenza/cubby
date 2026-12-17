@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import { EChart, type EChartProps } from "./echarts";
 import { useSeriesCursor } from "./series-cursor";
@@ -14,10 +14,11 @@ export function PeriodChart({
 }: Pick<EChartProps, "option" | "ariaLabel"> & {
   periods: readonly string[];
   describe: (index: number, period: string) => string;
-  source?: (period: string) => ReactNode;
+  source?: (period: string, series?: string) => ReactNode;
   initial?: string;
 }) {
   const selection = useSeriesCursor();
+  const [mark, setMark] = useState<{ period: string; series?: string }>();
   const selected = selection.cursor
     ? periods.indexOf(selection.cursor.period)
     : -1;
@@ -48,7 +49,10 @@ export function PeriodChart({
           }}
           onClick={(event) => {
             const key = periods[event.dataIndex];
-            if (key) toggle(key);
+            if (key) {
+              setMark({ period: key, series: event.seriesId });
+              toggle(key);
+            }
           }}
         />
       </div>
@@ -63,7 +67,10 @@ export function PeriodChart({
           className="min-h-6 w-20 shrink-0 cursor-pointer accent-current pointer-coarse:min-h-11"
           onChange={(event) => {
             const key = periods[event.currentTarget.valueAsNumber];
-            if (key) selection.lock(key);
+            if (key) {
+              setMark(undefined);
+              selection.lock(key);
+            }
           }}
           onKeyDown={(event) => {
             if (event.key === "Escape" && selection.cursor) {
@@ -73,11 +80,15 @@ export function PeriodChart({
           }}
         />
         <span className="min-w-0 flex-1">{text}</span>
-        {locked && source?.(period)}
+        {locked &&
+          source?.(period, mark?.period === period ? mark.series : undefined)}
         <button
           type="button"
           className="min-h-6 text-link hover:underline pointer-coarse:min-h-11"
-          onClick={() => toggle(period)}
+          onClick={() => {
+            setMark(undefined);
+            toggle(period);
+          }}
         >
           {locked ? "Unlock" : "Lock"}
         </button>

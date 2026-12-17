@@ -396,8 +396,8 @@ package extension RecordSelectionResolver {
 
 /// Live record counts for a filter state, read through the same list route the list uses: the
 /// total, what each single removal would show once nothing matches, and each choice's count under
-/// the other filters. The server counts; nothing here is inferred from loaded rows. A search or
-/// an unresolved-results view belongs to the list, not its filters, so neither is counted.
+/// the other filters. The server counts; nothing here is inferred from loaded rows. The search query
+/// scopes every read, but never becomes a removable chip.
 @MainActor @Observable
 final class EntityFilterCounts {
     struct Total: Hashable {
@@ -458,14 +458,28 @@ final class EntityFilterCounts {
     }
 
     /// Runs inside `.task(id:)`, which cancels a superseded count; a cancelled load changes nothing.
-    func load(_ filters: EntityFilterState, of descriptor: EntityDescriptor, client: CubbyClient) async {
+    private static func scoped(_ filters: EntityFilterState, descriptor: EntityDescriptor, query: String?)
+        -> EntityFilterState
+    {
+        guard let query, !query.isEmpty, let search = descriptor.primarySearch else { return filters }
+        var result = filters
+        result.set([query], for: search.key)
+        return result
+    }
+
+    func load(
+        _ filters: EntityFilterState, of descriptor: EntityDescriptor, query: String?, client: CubbyClient
+    ) async {
         guard Self.supports(descriptor) else { return }
         isLoading = true
         failure = nil
         if total != nil { try? await Task.sleep(for: .milliseconds(300)) }
         guard !Task.isCancelled else { return }
         do {
-            let meta = try await client.list(descriptor, page: 1, pageSize: 1, filters: filters).meta
+            let meta = try await client.list(
+                descriptor, page: 1, pageSize: 1,
+                filters: Self.scoped(filters, descriptor: descriptor, query: query)
+            ).meta
             guard !Task.isCancelled else { return }
             guard let known = meta.totalCount else {
                 total = nil
@@ -476,7 +490,8 @@ final class EntityFilterCounts {
             recoveries = []
             total = Total(filters: filters, known: known, unresolved: meta.unresolvedCount ?? 0)
             if known == 0 {
-                let found = try await Self.recoveries(from: filters, of: descriptor, client: client)
+                let found = try await Self.recoveries(
+                    from: filters, of: descriptor, query: query, client: client)
                 guard !Task.isCancelled else { return }
                 recoveries = found
             }
@@ -491,13 +506,13 @@ final class EntityFilterCounts {
 
     /// Counts the list without each active condition in turn, largest first.
     private static func recoveries(
-        from filters: EntityFilterState, of descriptor: EntityDescriptor, client: CubbyClient
+        from filters: EntityFilterState, of descriptor: EntityDescriptor, query: String?, client: CubbyClient
     ) async throws -> [Recovery] {
         let chips = EntityFilterDraft.chips(in: descriptor, state: filters) { _, id in id }
         let relaxed = chips.map { chip in
             var draft = EntityFilterDraft(filters)
             draft.remove(chip, in: descriptor)
-            return draft.state
+            return scoped(draft.state, descriptor: descriptor, query: query)
         }
         let counts = try await withThrowingTaskGroup(of: (Int, Int).self) { group in
             for (index, state) in relaxed.enumerated() {
@@ -519,12 +534,15 @@ final class EntityFilterCounts {
 
     /// Counts the open choice filters not yet counted. A failed read leaves the choices
     /// unnumbered and usable.
-    func loadChoices(_ scopes: [ChoiceScope], of descriptor: EntityDescriptor, client: CubbyClient) async {
+    func loadChoices(
+        _ scopes: [ChoiceScope], of descriptor: EntityDescriptor, query: String?, client: CubbyClient
+    ) async {
         guard Self.supports(descriptor) else { return }
         for scope in scopes where choices[scope] == nil {
             do {
                 let meta = try await client.list(
-                    descriptor, page: 1, pageSize: 1, filters: scope.filters,
+                    descriptor, page: 1, pageSize: 1,
+                    filters: Self.scoped(scope.filters, descriptor: descriptor, query: query),
                     groupBy: [ListGroupDimension(key: scope.grouping)]
                 ).meta
                 guard !Task.isCancelled else { return }
@@ -611,14 +629,19 @@ struct EntityFilterSheet: View {
     @State private var opened: Set<String>
     @State private var counts = EntityFilterCounts()
     @State private var countAttempt = 0
+    private let query: String?
+    private let unresolved: Bool
     private let initial: EntityFilterState
 
     init(
-        descriptor: EntityDescriptor, filters: EntityFilterState,
+        descriptor: EntityDescriptor, filters: EntityFilterState, query: String? = nil,
+        unresolved: Bool = false,
         onApply: @escaping (EntityFilterState) async -> Void
     ) {
         self.descriptor = descriptor
         self.onApply = onApply
+        self.query = query
+        self.unresolved = unresolved
         self.initial = filters
         // Presented via `.sheet(isPresented:)` at a fixed call site (`EntityListView`) —
         // dismissing tears the subtree down, so re-presenting rebuilds this seed fresh.
@@ -663,10 +686,10 @@ struct EntityFilterSheet: View {
                 await names.resolve(filters: draft.state, of: descriptor, client: appModel.client)
             }
             .task(id: CountKey(filters: draft.state, attempt: countAttempt)) {
-                await counts.load(draft.state, of: descriptor, client: appModel.client)
+                await counts.load(draft.state, of: descriptor, query: query, client: appModel.client)
             }
             .task(id: choiceScopes) {
-                await counts.loadChoices(choiceScopes, of: descriptor, client: appModel.client)
+                await counts.loadChoices(choiceScopes, of: descriptor, query: query, client: appModel.client)
             }
             .onChange(of: counts.total) { _, total in
                 if total?.known == 0 {
@@ -737,7 +760,7 @@ struct EntityFilterSheet: View {
             let current = counts.total(for: draft.state)
             Section {
                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                    Text("Matches")
+                    Text(unresolved ? "Known matches" : query == nil ? "Matches" : "Search matches")
                     Spacer(minLength: CubbyTokens.Space.sm)
                     if counts.isLoading {
                         ProgressView().controlSize(.small).accessibilityHidden(true)
@@ -775,7 +798,7 @@ struct EntityFilterSheet: View {
 
     private func matchText(_ total: EntityFilterCounts.Total) -> String {
         let known = EntityFilterRecoveryRows.countText(total.known, of: descriptor)
-        return total.unresolved > 0
+        return unresolved || total.unresolved > 0
             ? "\(known) · \(ValueFormat.count(total.unresolved)) unresolved" : known
     }
 

@@ -13,6 +13,8 @@ import SwiftUI
 struct EntityFilterChipBar: View {
     let descriptor: EntityDescriptor
     let filters: EntityFilterState
+    let query: String?
+    let empty: Bool
     var onEdit: (() -> Void)? = nil
     let apply: (EntityFilterState) -> Void
 
@@ -54,14 +56,15 @@ struct EntityFilterChipBar: View {
             }
             .task(id: countKey(chips)) {
                 // With one filter, its own chip and the list's Clear filters are the recovery.
-                guard chips.count > 1 else { return }
-                await counts.load(filters, of: descriptor, client: appModel.client)
+                guard empty, chips.count > 1 else { return }
+                await counts.load(filters, of: descriptor, query: query, client: appModel.client)
             }
         }
     }
 
     private struct CountKey: Hashable {
         let filters: EntityFilterState
+        let query: String?
         let counted: Bool
         let revision: Int
     }
@@ -69,7 +72,7 @@ struct EntityFilterChipBar: View {
     /// Recounts when the filters change or a record of this entity was written.
     private func countKey(_ chips: [EntityFilterDraft.Chip]) -> CountKey {
         CountKey(
-            filters: filters, counted: chips.count > 1,
+            filters: filters, query: query, counted: empty && chips.count > 1,
             revision: appModel.entityMutationKeys.contains(descriptor.key)
                 ? appModel.entityMutationRevision : 0)
     }
@@ -77,7 +80,7 @@ struct EntityFilterChipBar: View {
     @ViewBuilder
     private func recovery(_ chips: [EntityFilterDraft.Chip]) -> some View {
         // Records still waiting on a derived result might match, so they are not claimed as none.
-        if chips.count > 1, let total = counts.total(for: filters), total.known == 0,
+        if empty, chips.count > 1, let total = counts.total(for: filters), total.known == 0,
             total.unresolved == 0, !counts.recoveries.isEmpty
         {
             VStack(alignment: .leading, spacing: 0) {
