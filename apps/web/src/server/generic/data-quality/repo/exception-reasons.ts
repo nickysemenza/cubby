@@ -1,4 +1,9 @@
 import {
+  isResearchWaitReason,
+  isWaitingQualityReason,
+  researchDuplicateReason,
+  researchWaitReasons,
+  waitingQualityReasons,
   type DataCheck,
   type DataExceptionReason,
   dataCheckEntity,
@@ -6,23 +11,16 @@ import {
   dataQualityExceptionEntities,
 } from "@cubby/schemas/data-quality";
 import { researchChecks } from "@cubby/schemas/work-queue-policy";
+import { sql, type SQL } from "drizzle-orm";
 
-export const researchWaitReasons = [
-  "research_no_public_source",
-  "research_not_identifiable",
-] as const satisfies readonly DataExceptionReason[];
+import { textArrayParam } from "~/server/db/helpers/array-param";
 
-export const isResearchWaitReason = (reason: string) =>
-  researchWaitReasons.some((candidate) => candidate === reason);
-
-export const researchDuplicateReason = "research_duplicate_pending";
-export const waitingQualityReasons = [
-  ...researchWaitReasons,
+export {
+  isResearchWaitReason,
+  isWaitingQualityReason,
   researchDuplicateReason,
-] as const satisfies readonly DataExceptionReason[];
-export const isWaitingQualityReason = (reason: string) =>
-  waitingQualityReasons.some((candidate) => candidate === reason);
-
+  researchWaitReasons,
+};
 export const researchDistinctReason = "research_duplicate_distinct";
 
 export const isResearchOutcome = (reason: string) =>
@@ -118,3 +116,12 @@ export const exceptionReasonsFor = (
           : []),
       ]
     : [];
+
+export const canWaitForEvidence = (check: DataCheck) =>
+  researchChecks.has(check) ||
+  exceptionReasonsFor(check).some((reason) =>
+    isWaitingQualityReason(reason, check),
+  );
+
+export const waitingQualitySql = (alias: SQL) =>
+  sql`(${alias}."check" <> ${"email_original_missing"} AND ${alias}.reason=ANY(${textArrayParam([...waitingQualityReasons])}))`;

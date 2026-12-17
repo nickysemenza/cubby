@@ -190,7 +190,7 @@ describe("observability overview", () => {
     });
   });
 
-  it("keeps all 27 entity kinds visible before assessment and upserts one daily cohort", async () => {
+  it("keeps all scored entity kinds visible before assessment and upserts one daily cohort", async () => {
     await memberImportWorld(ctx.db, ctx.actor);
     const [ingredient] = await createIngredients(
       ctx.db,
@@ -221,7 +221,9 @@ describe("observability overview", () => {
       linkedProduct: 0,
       hasUsablePrice: 0,
     });
-    expect(first.entityScorecard).toHaveLength(27);
+    expect(first.entityScorecard.map((row) => row.entityType).sort()).toEqual(
+      [...scoredEntities].sort(),
+    );
     expect(
       first.entityScorecard.find((r) => r.entityType === "ledgerParty")
         ?.unassessed,

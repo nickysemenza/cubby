@@ -41,6 +41,8 @@ import {
   inspectUrlInBackground,
   recoverInterruptedWork,
   releaseFinishedRun,
+  hasBusyEvidenceSlots,
+  isEvidenceRunnerTab,
   runAgentCommands,
   wakeAgentCommandsBurst,
 } from "./background-tasks.ts";
@@ -183,7 +185,7 @@ async function reinjectBridgeIntoCubbyTabs() {
 }
 
 async function startup() {
-  await prepareStorage();
+  await runnerReady;
   setupContextMenus();
   await reinjectBridgeIntoCubbyTabs();
   if (!(await chrome.alarms.get(CONFIG_ALARM)))
@@ -197,6 +199,7 @@ async function startup() {
 }
 
 async function refreshConfig(): Promise<boolean> {
+  await runnerReady;
   const connection =
     (await readState()).connection ?? (await ensureDefaultConnection());
   if (!connection || connection.refusedAt) return false;
@@ -216,8 +219,8 @@ chrome.runtime.onStartup.addListener(() => {
   void startup().catch(() => {});
 });
 // Every worker start, not only install and browser start.
-void prepareStorage()
-  .then(recoverInterruptedWork)
+const runnerReady = prepareStorage().then(recoverInterruptedWork);
+void runnerReady
   .then(() => {
     connectNativeHost();
   })
@@ -234,6 +237,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
       await checkAndMaybeActivateUpdate(isUpdaterBusy);
     }
     if (alarm.name === TASKS_ALARM) {
+      await runnerReady;
       await runAgentCommands();
     }
   })().catch(() => {});
@@ -341,7 +345,8 @@ async function applyTabBadge(
 /** Fingerprints in flight in this worker, so one receipt is sent once. */
 const passiveInFlight = new Set<string>();
 let activeManualClips = 0;
-const isUpdaterBusy = () => activeManualClips > 0 || passiveInFlight.size > 0;
+const isUpdaterBusy = () =>
+  activeManualClips > 0 || passiveInFlight.size > 0 || hasBusyEvidenceSlots();
 
 /** Whether passive capture sent this receipt recently; records it if not. */
 async function claimFingerprint(fingerprint: string) {
@@ -448,13 +453,14 @@ async function onPageSettled(
   tabId: number,
   expectedUrl?: string,
 ): Promise<{ url: string; domSignature?: string } | null> {
+  await runnerReady;
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const url = tab?.url;
   if (!url || tab.incognito || tab.status !== "complete" || tab.pendingUrl)
     return null;
   if (expectedUrl !== undefined && url !== expectedUrl) return null;
   const { runner } = await readSession();
-  if (runner?.tabId === tabId) return null;
+  if (runner?.tabId === tabId || isEvidenceRunnerTab(tabId)) return null;
 
   const isKnown = await refreshOfflineBadge(tabId, url);
   let cached = await readState();
@@ -748,7 +754,11 @@ async function inspectDebug(tabId: number): Promise<DebugSnapshot | null> {
   const bundle = await readBundle(tabId, false).catch(() => null);
   if (!bundle) return null;
   const inspection = await inspectBundle(bundle);
-  const evidenceAccess = await inspectEvidenceAccess(tabId, tab.url);
+  const evidenceAccess = await inspectEvidenceAccess(
+    tabId,
+    tab.url,
+    inspection.kind === "order_list" || inspection.kind === "order",
+  );
   const blocks = bundle.evidenceDoc?.blocks ?? [];
   const links = bundle.evidenceDoc?.links ?? [];
   const docImages = bundle.evidenceDoc?.images ?? [];
@@ -1110,17 +1120,9 @@ async function resolvePopupGrant(
   return { ok: true, grantId, state };
 }
 
-async function startPopupInvestigate(request: {
-  targetKind: "purchase" | "vendor_account" | "product";
-  shortcode: string;
-  url?: string;
-  tabId?: number;
-  focusOrderIds?: string[];
-  focusPurchaseShortcodes?: string[];
-  targetLabel: string;
-  imageUrl?: string;
-  expectedGrantId?: string;
-}): Promise<
+async function startPopupInvestigate(
+  request: Extract<WorkerRequest, { type: "investigate" }>,
+): Promise<
   { ok: true; run: InvestigateResponse } | { ok: false; message: string }
 > {
   const connection = await usableConnection();
@@ -1146,6 +1148,7 @@ async function startPopupInvestigate(request: {
   const body = {
     targetKind: request.targetKind,
     shortcode: request.shortcode,
+    ...(request.reconciliation && { reconciliation: request.reconciliation }),
     ...(safeUrl ? { url: safeUrl } : {}),
     ...(request.targetKind === "vendor_account" && request.focusOrderIds?.length
       ? { focusOrderIds: request.focusOrderIds.slice(0, 30) }
@@ -1720,6 +1723,7 @@ async function handle(
       await selectActiveRun(request.runShortcode);
       return true;
     case "check-now":
+      await runnerReady;
       return request.grantId
         ? runAgentCommands(1, request.grantId, request.resumeParcel)
         : null;

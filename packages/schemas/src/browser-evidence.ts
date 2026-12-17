@@ -90,6 +90,16 @@ const receiptPreview = z.strictObject({
   orderNumber,
   currency: z.literal("USD"),
   totalMinor: receiptMinor,
+  // Printed magnitudes only. Sign is derived from the charge kind.
+  chargesMinor: z
+    .strictObject({
+      tax: receiptMinor.optional(),
+      shipping: receiptMinor.optional(),
+      fee: receiptMinor.optional(),
+      discount: receiptMinor.optional(),
+      tip: receiptMinor.optional(),
+    })
+    .optional(),
   lines: z
     .array(
       z.strictObject({
@@ -107,6 +117,19 @@ const receiptPreview = z.strictObject({
     .max(20),
 });
 export type BrowserReceiptPreview = z.infer<typeof receiptPreview>;
+
+export function browserReceiptCharges(receipt: BrowserReceiptPreview) {
+  return (["tax", "shipping", "fee", "tip", "discount"] as const).flatMap(
+    (kind) => {
+      const magnitude = receipt.chargesMinor?.[kind];
+      if (!magnitude) return [];
+      const amount = (kind === "discount" ? -magnitude : magnitude) / 100;
+      return [
+        { kind, label: kind.charAt(0).toUpperCase() + kind.slice(1), amount },
+      ];
+    },
+  );
+}
 
 export const browserEvidenceRefusal = z.enum([
   "permission",
@@ -158,6 +181,11 @@ export function verifiedParcelStatus(
   // innerText separates table cells with tabs. Only accept the entire
   // delivery cell, never a clipped prediction within it.
   const text = result.excerpt.replace(/\t/gu, "\n");
+  // Older clients can include a whole progress indicator. A bare future
+  // step beside other milestones cannot establish delivery.
+  const otherStep =
+    /^(?:on the way|in transit|out for delivery|label created|shipped|not|not yet)[.!]?$/iu;
+  if (text.split("\n").some((part) => otherStep.test(part.trim()))) return null;
   const end = text.indexOf("\n", start);
   const line = text
     .slice(text.lastIndexOf("\n", start) + 1, end < 0 ? undefined : end)
@@ -205,6 +233,8 @@ const protocol = z.literal(BROWSER_EVIDENCE_VERSION);
 export const evidenceClaimRequest = z.strictObject({
   action: z.literal("claim"),
   version: protocol,
+  /** Lease previously approved work only. Discovery has its own cadence. */
+  pendingOnly: z.literal(true).optional(),
   amazonProfile: identityDigest.optional(),
   ebayProfile: identityDigest.optional(),
   carriers: z.array(browserEvidenceCarrier).max(3).optional(),

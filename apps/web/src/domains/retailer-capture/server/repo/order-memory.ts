@@ -4,13 +4,13 @@ import {
   type PurchaseShortcode,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 
 import {
   normalizeOrderKey,
   vendorOrderIdsSql,
 } from "~/domains/purchase-money/server/repo/order-identity";
-import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
 import type { Database } from "~/server/db";
 import { browserOrderLocator } from "~/server/db/browser-companion-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";

@@ -170,6 +170,16 @@ const mutateException = async (
       "RECORD_WORK_STALE",
       "Research outcomes require the evidence read time (checkedAt) or a Run.",
     );
+  const absence =
+    "reason" in input && input.reason === "not_issued"
+      ? {
+          check: input.check,
+          reason: input.reason,
+          citation: input.note.trim(),
+          rulesVersion: storedEntryFor(entityKind).rulesVersion,
+          reviewOn: "identity_or_fact_change",
+        }
+      : null;
   const researchAssignment = researchWait ? runId : null;
   const moneyCheck =
     entityKind === "purchase" &&
@@ -348,13 +358,17 @@ const mutateException = async (
       { dataExceptions: next },
       ["dataExceptions"],
     );
-    if ((changes || researchAssignment) && isAuditableEntity(entityKind)) {
+    if (
+      (changes || researchAssignment || absence) &&
+      isAuditableEntity(entityKind)
+    ) {
       await logAuditEntry(tx, actor, {
         entityKind,
         entityId: id,
         action: "update",
         changes: {
           ...(changes ?? { dataExceptions: { from: current, to: next } }),
+          ...(absence && { absence: { from: null, to: absence } }),
           ...(researchAssignment && {
             researchAssignment: { from: null, to: researchAssignment },
           }),

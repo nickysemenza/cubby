@@ -303,7 +303,7 @@ const liveChecks = (t: Product) => ({
     WHEN ${hasDisplayableImage(t)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
 });
 
-const PRODUCT_QUALITY_RULES_VERSION = 7;
+const PRODUCT_QUALITY_RULES_VERSION = 8;
 
 type ProductQualityRecord = Awaited<
   ReturnType<typeof loadProductQualityRecords>

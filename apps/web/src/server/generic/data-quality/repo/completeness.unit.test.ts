@@ -71,6 +71,40 @@ describe("record completeness", () => {
     expect(
       breakdown.checks.find((c) => c.check === "product_brand")?.stateLabel,
     ).toBe("Waiting for evidence");
+    expect(
+      breakdown.checks.find((c) => c.check === "product_external_id")
+        ?.stateLabel,
+    ).toBe("Confirmed absent");
+  });
+  it("keeps evidence waits, accepted exemptions and stale absence distinct", () => {
+    const exceptions = [
+      "not_applicable",
+      "not_issued",
+      "history_expired",
+    ] as const;
+    const checks = [
+      "settlement_reference",
+      "order_id",
+      "purchase_itemization",
+    ] as const;
+    const breakdown = buildQualityBreakdown(
+      checks,
+      ["order_id"],
+      ["settlement_reference", "purchase_itemization"],
+      checks.map((check, index) => ({
+        check,
+        reason: exceptions[index]!,
+        note: "Synthetic evidence",
+        state: check === "order_id" ? "stale" : "active",
+        targetId: "PUR-AAAAA",
+        targetType: "purchase",
+      })),
+    );
+    expect(breakdown.checks.map((c) => c.stateLabel)).toEqual([
+      "Not applicable",
+      "Missing data",
+      "Waiting for evidence",
+    ]);
   });
   it("does not hide an unresolved diagnostic defect at full completeness", () => {
     expect(

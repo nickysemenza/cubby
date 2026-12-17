@@ -2,9 +2,8 @@ import {
   browserClipInput,
   DEFAULT_BROWSER_COMPANION_SETTINGS,
 } from "@cubby/schemas/browser-companion";
+import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { describe, expect, it } from "vite-plus/test";
-
-import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
 
 import { isAllowedBrowserHost, resolveBrowserSettings } from "./browser-policy";
 
@@ -25,6 +24,14 @@ describe("safe page URL verifier", () => {
     "https://shop.example.test/orders/view?%69d=1&token=x",
     "https://shop.example.test/orders/view?id=%2Fcancel%2F1",
     "https://shop.example.test/orders/view?id=https%3A%2F%2Fother.test",
+    "https://shop.example.test/history?page=2&Page=4",
+    "https://shop.example.test/history?page=next",
+    "https://shop.example.test/history?page=0",
+    "https://shop.example.test/history?page=2%26action%3Dcancel",
+    "https://shop.example.test/history?id=1&id=2",
+    "https://shop.example.test/history/approve",
+    "https://shop.example.test/history/%2563onfirm",
+    "https://shop.example.test/history?id=submit",
     "https://shop.example.test/signin",
     "https://shop.example.test/auth/callback?id=1",
   ])("refuses %s", (url) => {
@@ -36,6 +43,7 @@ describe("safe page URL verifier", () => {
     "https://shop.example.test/orders/view?id=5550001",
     "https://shop.example.test/products/blue%20widget?variant=9",
     "https://shop.example.test/authors/synthetic",
+    "https://shop.example.test/history?page=22",
   ])("keeps %s", (url) => {
     expect(verifiedPageUrl(url)).toBe(url);
   });

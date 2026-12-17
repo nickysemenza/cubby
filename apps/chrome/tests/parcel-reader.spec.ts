@@ -21,7 +21,7 @@ const target = {
   carrier: "fedex",
   trackingNumber: "999000000001",
 } as const;
-const read = `(${readEvidenceDocument.toString()})(location.href,${JSON.stringify(target)},false,true,true)`;
+const read = `(${readEvidenceDocument.toString()})(location.href,${JSON.stringify(target)},false,true)`;
 test("parcel disclosures stay with the progress indicator", async ({
   page,
 }) => {
@@ -116,6 +116,7 @@ test("replay the visible parcel through the report contract and quote verificati
       "delivered",
       "delivered",
     ],
+    ["<a>Not</a> delivered", "delivered", "delivered", null],
     ["Not <b>delivered</b>", "delivered", "delivered", null],
     [
       'Not <span style="display:inline-block">delivered</span>',
@@ -309,4 +310,71 @@ test("horizontal rules separate sections without adding evidence", async ({
       disclosureIssue: "History and facts are separated",
     });
   }
+});
+
+test("only the active progress step can supply a parcel status on a new site", async ({
+  page,
+}) => {
+  const id = target.trackingNumber;
+  const controls = "<button>Change delivery</button>";
+  const status = '<li aria-current="step">On the way</li>';
+  const markup = (steps: string) =>
+    "<main><p>Tracking number: " +
+    id +
+    "</p><ol>" +
+    steps +
+    "</ol>" +
+    controls +
+    "</main>";
+  await page.setContent(
+    markup("<li>Label created</li>" + status + "<li>Delivered</li>"),
+  );
+  const result =
+    await page.evaluate<ReturnType<typeof readEvidenceDocument>>(read);
+  if (result.kind !== "parcel_page") throw new Error("Missing status evidence");
+  expect(
+    verifiedParcelStatus(result, {
+      numberQuote: id,
+      statusQuote: "Delivered",
+      status: "delivered",
+    }),
+  ).toBeNull();
+  expect(
+    verifiedParcelStatus(result, {
+      numberQuote: id,
+      statusQuote: "On the way",
+      status: "in_transit",
+    }),
+  ).toBe("in_transit");
+  expect(result.excerpt).not.toMatch(/Change delivery|Label created|Delivered/);
+  for (const steps of [
+    status + '<li aria-current="step">Delivered</li>',
+    "<li>On the way</li><li>Delivered</li>",
+  ]) {
+    await page.setContent(markup(steps));
+    const ambiguous =
+      await page.evaluate<ReturnType<typeof readEvidenceDocument>>(read);
+    if (ambiguous.kind === "parcel_page")
+      expect(
+        verifiedParcelStatus(ambiguous, {
+          numberQuote: id,
+          statusQuote: "Delivered",
+          status: "delivered",
+        }),
+      ).toBeNull();
+  }
+});
+
+test("an older client cannot verify a future milestone from a progress list", () => {
+  const trackingNumber = target.trackingNumber;
+  expect(
+    verifiedParcelStatus(
+      { trackingNumber, excerpt: trackingNumber + "\nOn the way\nDelivered" },
+      {
+        numberQuote: trackingNumber,
+        statusQuote: "Delivered",
+        status: "delivered",
+      },
+    ),
+  ).toBeNull();
 });

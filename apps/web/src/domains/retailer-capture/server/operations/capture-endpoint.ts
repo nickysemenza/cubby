@@ -800,6 +800,10 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     z
       .object({
         evidence: evidenceClaimRequest.optional(),
+        pendingEvidence: evidenceClaimRequest
+          .omit({ pendingOnly: true, resumeParcel: true })
+          .optional(),
+        receiptCharges: z.literal(true).optional(),
         canonicalTracking: z.literal(true).optional(),
         parcelReview: z.literal(true).optional(),
       })
@@ -807,10 +811,16 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     browserAgentCommandClaimOut.extend({
       evidence: browserEvidenceResponse.optional(),
       receiptPreview: z.literal(true).optional(),
+      receiptCharges: z.literal(true).optional(),
       parcelReview: z.literal(true).optional(),
     }),
     async (grant, input, request, headers) => {
-      const evidence = input?.evidence;
+      const evidence =
+        input?.evidence ??
+        (input?.pendingEvidence && {
+          ...input.pendingEvidence,
+          pendingOnly: true as const,
+        });
       if (
         evidence &&
         request.headers.get(BROWSER_GRANT_HEADER) !== grant.grantId
@@ -849,7 +859,10 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         // Keep the strict v1 claim intact for installed clients.
         ...(response.action === "claim" &&
         response.claim?.target.kind === "missing_order"
-          ? { receiptPreview: true as const }
+          ? {
+              receiptPreview: true as const,
+              ...(input?.receiptCharges && { receiptCharges: true as const }),
+            }
           : {}),
       };
     },

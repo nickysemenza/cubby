@@ -1,5 +1,6 @@
 import {
   dataCheck,
+  qualityCheckStateLabel,
   dataCheckPresentation,
   dataCheckAssessed,
   dataCheckKind,
@@ -65,11 +66,9 @@ export function QualityResult({
         ? "text-destructive"
         : "text-warning-ink";
   const state =
-    check.state === "excepted"
-      ? "Accepted exception"
-      : check.state === "gap"
-        ? check.stateLabel
-        : null;
+    check.state === "excepted" || check.state === "gap"
+      ? check.stateLabel
+      : null;
   return (
     <span
       data-quality-state={check.state}
@@ -245,12 +244,12 @@ function AssessedRecordQuality({
   // of applicable checks and their controls belongs to the explanation.
   const gaps = new Set(quality?.gaps.map((gap) => gap.check));
   const allChecks: RecordQualityCheck[] = [];
-  for (const raw of new Set([
-    ...gaps,
-    ...(quality?.exceptions
-      .filter((exception) => exception.state === "active")
-      .map((exception) => exception.check) ?? []),
-  ])) {
+  const reasons = new Map(
+    quality?.exceptions
+      .filter((e) => e.state === "active")
+      .map((e) => [e.check, e.reason]),
+  );
+  for (const raw of new Set([...gaps, ...reasons.keys()])) {
     const parsed = dataCheck.safeParse(raw);
     if (!parsed.success) continue;
     const check = parsed.data;
@@ -262,11 +261,11 @@ function AssessedRecordQuality({
       label: dataCheckLabel[check],
       weight: dataCheckAssessed[check] ? 1 : 0,
       state: gap ? "gap" : "excepted",
-      stateLabel: gap
-        ? kind === "defect"
-          ? "Defect"
-          : "Missing data"
-        : "Accepted exception",
+      stateLabel: qualityCheckStateLabel(
+        check,
+        gap ? "gap" : "excepted",
+        reasons.get(check),
+      ),
     });
   }
   const placed = (check: RecordQualityCheck) => {

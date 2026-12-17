@@ -32,6 +32,7 @@ import {
 import {
   BROAD_ORIGINS,
   hasBroadAccess,
+  hasHostPermission,
   isConfigFresh,
   isDenied,
   isKnownUrlOffline,
@@ -51,6 +52,9 @@ import {
   type ExtensionState,
   type SessionState,
   verificationTabs,
+  evidencePaused,
+  evidencePauseKey,
+  consumeVerificationTab,
   orderProfile,
   carrierSites,
   enabledCarriers,
@@ -877,7 +881,9 @@ async function renderHandoff(grantId: string | null, signal: AbortSignal) {
             const tab = await chrome.tabs
               .update(live.tabId, { active: true })
               .catch(() => null);
-            if (tab?.windowId !== undefined)
+            if (!tab) return;
+            await consumeVerificationTab(live);
+            if (tab.windowId !== undefined)
               await chrome.windows
                 .update(tab.windowId, { focused: true })
                 .catch(() => null);
@@ -909,12 +915,38 @@ async function renderEvidenceControls(
     section.hidden = !currentGrantId;
     if (currentGrantId) {
       const enrolled = await orderProfile(currentGrantId, site);
+      const paused =
+        enrolled && (await evidencePaused(currentGrantId, enrolled));
       if (version !== revision) return;
       const toggle = byId<HTMLButtonElement>(site + "-toggle");
       toggle.disabled = !enrolled && !liveReady;
-      toggle.textContent = enrolled
-        ? "Stop checking " + (site === "amazon" ? "Amazon" : "eBay")
-        : "Use this account";
+      section.querySelector("[data-stop-paused]")?.remove();
+      if (paused && enrolled) {
+        const stop = element("button", {
+          className: "secondary",
+          text: "Stop checking",
+        });
+        stop.type = "button";
+        stop.dataset.stopPaused = "true";
+        stop.addEventListener(
+          "click",
+          () => {
+            void chrome.storage.local
+              .remove([
+                site + ":" + currentGrantId,
+                evidencePauseKey(currentGrantId, enrolled),
+              ])
+              .then(() => render());
+          },
+          { signal },
+        );
+        toggle.after(stop);
+      }
+      toggle.textContent = paused
+        ? "Verify this account"
+        : enrolled
+          ? "Stop checking " + (site === "amazon" ? "Amazon" : "eBay")
+          : "Use this account";
       toggle.addEventListener(
         "click",
         () => {
@@ -922,7 +954,7 @@ async function renderEvidenceControls(
             const message = byId(site + "-message");
             message.textContent = "";
             const key = site + ":" + currentGrantId;
-            if (enrolled) {
+            if (enrolled && !paused) {
               await chrome.storage.local.remove(key);
               await render();
               return;
@@ -953,7 +985,15 @@ async function renderEvidenceControls(
                 "Couldn’t verify the signed-in profile. No checks enabled.";
               return;
             }
-            await chrome.storage.local.set({ [key]: read.result.identity });
+            if (paused && enrolled !== read.result.identity) {
+              message.textContent =
+                "This is a different account. Open the original account to resume.";
+              return;
+            }
+            await chrome.storage.local.set({
+              [key]: read.result.identity,
+              [evidencePauseKey(currentGrantId, read.result.identity)]: false,
+            });
             await render();
           })().catch(() => {
             byId(site + "-message").textContent =
@@ -1007,16 +1047,63 @@ async function renderEvidenceControls(
     const enabled = await enabledCarriers(currentGrantId);
     if (version !== revision) return;
     const boxes = Array.from(tracking.querySelectorAll("input"));
+    for (const button of tracking.querySelectorAll("[data-resume]"))
+      button.remove();
+    for (const site of enabled) {
+      const origin = browserCarrierOrigins[site];
+      const paused = await evidencePaused(currentGrantId, origin);
+      const denied = isDenied(origin, state);
+      const permitted = await hasHostPermission(origin);
+      if (signal.aborted || version !== revision) return;
+      if (!paused && permitted && !denied) continue;
+      const host = displayDomain(origin);
+      const resume = element("button", {
+        className: "secondary",
+        text: denied
+          ? host + " blocked"
+          : permitted
+            ? "Resume " + host
+            : "Allow " + host,
+      });
+      resume.type = "button";
+      resume.dataset.resume = "true";
+      resume.disabled = denied;
+      resume.addEventListener(
+        "click",
+        () => {
+          void (async () => {
+            if (
+              !permitted &&
+              !(await chrome.permissions.request({ origins: [origin + "/*"] }))
+            )
+              return;
+            if (
+              isDenied(origin, await readState()) ||
+              !(await hasHostPermission(origin))
+            )
+              return;
+            await chrome.storage.local.remove(
+              evidencePauseKey(currentGrantId, origin),
+            );
+            await render();
+          })();
+        },
+        { signal },
+      );
+      tracking.append(resume);
+    }
     for (const box of boxes) {
       box.checked = enabled.some((site) => site === box.value);
       box.addEventListener(
         "change",
         () => {
-          void chrome.storage.local.set({
-            ["parcelReview:" + currentGrantId]: boxes
-              .filter((item) => item.checked)
-              .map((item) => item.value),
-          });
+          void chrome.storage.local
+            .set({
+              ["parcelReview:" + currentGrantId]: boxes
+                .filter((item) => item.checked)
+                .map((item) => item.value),
+            })
+            .then(() => render());
         },
         { signal },
       );
@@ -2704,7 +2791,11 @@ function isTargetRunActive(
 
 let attachmentChoice: { page: PageInfo; attach: boolean } | null = null;
 
-function piActions(button: HTMLButtonElement, info: PageInfo): HTMLElement {
+function piActions(
+  button: HTMLButtonElement,
+  info: PageInfo,
+  target: "purchase" | "vendor_account" | "product",
+): HTMLElement {
   const group = element("fieldset", { className: "pi-actions" });
   group.append(element("legend", { text: "Ask Pi" }));
   if (
@@ -2731,6 +2822,48 @@ function piActions(button: HTMLButtonElement, info: PageInfo): HTMLElement {
     );
     group.append(label);
   }
+  if (target !== "product") {
+    const label = element("label", {
+      className: "pi-scope",
+      text: "Reconcile now",
+    });
+    const mode = element("select");
+    mode.className = "pi-mode";
+    mode.add(new Option("Fill gaps", "fill_gaps"));
+    mode.add(new Option("Refresh all", "refresh_all"));
+    label.append(mode);
+    group.append(label);
+    if (target === "vendor_account") {
+      const dates = element("details", { className: "pi-dates" });
+      dates.append(element("summary", { text: "Limit order dates" }));
+      const field = (name: string) => {
+        const label = element("label", { text: name, className: "pi-scope" });
+        const date = element("input");
+        date.type = "date";
+        date.name = name.toLowerCase();
+        label.append(date);
+        dates.append(label);
+        return date;
+      };
+      const from = field("From"),
+        to = field("To");
+      dates.append(
+        element("p", {
+          text: "Includes both dates. A date limit excludes undated orders and detaches this page.",
+        }),
+      );
+      dates.addEventListener("input", () => {
+        to.min = from.value;
+        from.max = to.value;
+        const box = group.querySelector<HTMLInputElement>(".pi-attach-page");
+        if (box) {
+          box.disabled = !!(from.value || to.value);
+          if (box.disabled) box.checked = false;
+        }
+      });
+      group.append(dates);
+    }
+  }
   group.append(button);
   return group;
 }
@@ -2748,10 +2881,15 @@ async function launchInvestigate(options: {
 }) {
   const actionKey = `investigate:${options.targetKind}:${options.shortcode}`;
   if (busyActionKey === actionKey || page !== options.info) return;
+  const group = options.button.closest("fieldset");
+  const from = group?.querySelector<HTMLInputElement>('[name="from"]');
+  const to = group?.querySelector<HTMLInputElement>('[name="to"]');
+  if ((from && !from.reportValidity()) || (to && !to.reportValidity())) return;
+  const mode = group?.querySelector<HTMLSelectElement>(".pi-mode")?.value;
   const attach =
-    options.button
-      .closest("fieldset")
-      ?.querySelector<HTMLInputElement>(".pi-attach-page")?.checked === true;
+    !from?.value &&
+    !to?.value &&
+    group?.querySelector<HTMLInputElement>(".pi-attach-page")?.checked === true;
   // Open Chrome's Side Panel synchronously inside the user gesture so the
   // member watches Pi's live steps and approvals without switching tabs.
   openSidePanel(options.info.tab.windowId);
@@ -2792,6 +2930,13 @@ async function launchInvestigate(options: {
     { ok: true; run: InvestigateResponse } | { ok: false; message: string }
   >({
     type: "investigate",
+    ...(options.targetKind !== "product" && {
+      reconciliation: {
+        mode: mode === "refresh_all" ? "refresh_all" : "fill_gaps",
+        ...(from?.value && { from: from.value }),
+        ...(to?.value && { to: to.value }),
+      },
+    }),
     targetKind: options.targetKind,
     shortcode: options.shortcode,
     ...(attach && options.url ? { url: options.url } : {}),
@@ -3169,7 +3314,7 @@ function buildPurchaseActions(
       info,
     });
   });
-  actions.append(piActions(investigate, info));
+  actions.append(piActions(investigate, info, "purchase"));
   return { actions, linksPurchaseDirectly };
 }
 
@@ -3404,7 +3549,7 @@ function renderOrderListMemory(
         info,
       });
     });
-    actions.append(piActions(investigate, info));
+    actions.append(piActions(investigate, info, "vendor_account"));
     if (diff.heldCount > 0) {
       actions.append(
         link(
@@ -3567,7 +3712,7 @@ function renderProductMemory(
       info,
     });
   });
-  actions.append(piActions(investigate, info));
+  actions.append(piActions(investigate, info, "product"));
   if (!product.hasCover && info.detected?.image && info.tab.id !== undefined) {
     const addCover = element("button", {
       className: "secondary",
@@ -4169,7 +4314,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
 
   if (vendorAcct) {
     investigateBtn.hidden = false;
-    clipPi.replaceChildren(piActions(investigateBtn, info));
+    clipPi.replaceChildren(piActions(investigateBtn, info, "vendor_account"));
     investigateBtn.textContent =
       detected.kind === "order_list" ? "Review order history" : "Check with Pi";
     investigateBtn.disabled = false;

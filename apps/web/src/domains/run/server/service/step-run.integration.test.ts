@@ -144,7 +144,7 @@ describe("step-ledger Runs", () => {
   const readRun = async (id: RunId) =>
     (await getDb(ctx.db).select().from(run).where(eq(run.id, id)))[0];
 
-  it("checkpoints several records from a member Reconciliation Sweep in one page", async () => {
+  it("counts records without field jobs as skipped in one reconciliation page", async () => {
     const account = await createRepoIdentity(ctx, "financialAccount", {
       name: "Synthetic Sweep account",
       identity: { kind: "bank_account", accountType: "checking" },
@@ -179,7 +179,12 @@ describe("step-ledger Runs", () => {
       attempt: attemptOf(await readRun(id)),
     });
     expect(await readRunSteps(ctx.db, id)).toContainEqual(
-      expect.objectContaining({ key: "reconcile_records", pages: 1, done: 3 }),
+      expect.objectContaining({
+        key: "reconcile_records",
+        pages: 1,
+        done: 0,
+        skipped: 3,
+      }),
     );
   });
 

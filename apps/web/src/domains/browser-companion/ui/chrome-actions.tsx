@@ -1,24 +1,37 @@
 import type { StartPurchaseRepairInput } from "@cubby/schemas/browser-repair";
+import {
+  vendorShortcode,
+  vendorAccountShortcode,
+  purchaseShortcode,
+} from "@cubby/schemas/identifiers";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { toast } from "sonner";
+import { z } from "zod";
 
-import { VendorAccountMailHistory } from "~/domains/email/ui/import-mail-history";
+import {
+  VendorMailHistory,
+  VendorAccountMailHistory,
+} from "~/domains/email/ui/import-mail-history";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { PurchaseDetailActions } from "~/entity/entity-detail/report-slot";
 import { runHref } from "~/entity/routing/purchase-import-links";
 import { rippleFor } from "~/integrations/tanstack-query/cache-tags";
+import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { Button } from "~/ui/primitives/button";
+import { DialogTrigger } from "~/ui/primitives/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "~/ui/primitives/dropdown-menu";
+import { Input } from "~/ui/primitives/input";
 import { Spinner } from "~/ui/primitives/spinner";
+import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
 
 import {
@@ -64,9 +77,7 @@ function reportChromeFailure(
 }
 
 /**
- * Single unified Chrome entrypoint across Purchase, VendorAccount, and Product
- * pages: starts a Pi-durable `purchase_repair` Run, wakes Chrome, and navigates
- * straight to the live Run view.
+ * Product research and enrichment start a Run and open its live view.
  */
 function StartInvestigationButton({
   payload,
@@ -89,38 +100,20 @@ function StartInvestigationButton({
   const handleInvestigate = async (includedOnly = false) => {
     setStarting(true);
     try {
-      const response = await fetch("/api/import/purchase-repair", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(
-          publicResearch && "productShortcode" in payload
-            ? {
-                productShortcode: payload.productShortcode,
-                mode: "public_product_research",
-                ...(includedOnly && { includedOnly: true }),
-              }
-            : payload,
-        ),
-      });
-      if (!response.ok) {
-        const body = (await response.json().catch(() => null)) as {
-          error?: string;
-        } | null;
-        toast.error(body?.error ?? errorMessage);
-        return;
-      }
-      const data = (await response.json()) as {
-        runId: string;
-        runShortcode: string;
-      };
+      const data = await run.startRepair.call(
+        publicResearch && includedOnly && "productShortcode" in payload
+          ? { ...payload, includedOnly: true }
+          : payload,
+      );
       if (!publicResearch) void wakeChromeAgentCommands();
       toast.success(
-        publicResearch
-          ? "Started public product research."
-          : "Started Chrome investigation.",
+        !data.created
+          ? "Opened the existing investigation."
+          : publicResearch
+            ? "Started public product research."
+            : "Started Chrome investigation.",
       );
-      void navigate({ to: runHref(data.runShortcode) });
+      void navigate({ to: runHref(data.runId) });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : errorMessage);
     } finally {
@@ -161,7 +154,238 @@ function StartInvestigationButton({
   );
 }
 
-/** Header actions on a VendorAccount page: Chrome investigation + mail import. */
+type ReconciliationTarget =
+  | { vendorShortcode: DetailRecordOf<"vendor">["id"]; mode: "repair" }
+  | Extract<
+      StartPurchaseRepairInput,
+      { vendorAccountShortcode: string } | { purchaseShortcode: string }
+    >;
+
+const reconciliationDate = z.iso.date();
+
+function ReconcileNow({ target }: { target: ReconciliationTarget }) {
+  const { status } = useChromeBridgeStatus();
+  return (
+    <ReconciliationDialog
+      target={target}
+      browserAvailable={!!status?.connected && !status.paused}
+    />
+  );
+}
+
+// The Work list checks the extension once for the whole selection.
+export function ReconcileWorkRecord({
+  entity,
+  id,
+  browserAvailable,
+}: {
+  entity: string;
+  id: string;
+  browserAvailable: boolean;
+}) {
+  if (entity === "purchase")
+    return (
+      <ReconciliationDialog
+        browserAvailable={browserAvailable}
+        target={{
+          purchaseShortcode: purchaseShortcode.parse(id),
+          mode: "repair",
+        }}
+      />
+    );
+  if (entity === "vendorAccount")
+    return (
+      <ReconciliationDialog
+        browserAvailable={browserAvailable}
+        target={{
+          vendorAccountShortcode: vendorAccountShortcode.parse(id),
+          mode: "repair",
+        }}
+      />
+    );
+  if (entity === "vendor")
+    return (
+      <ReconciliationDialog
+        browserAvailable={browserAvailable}
+        target={{ vendorShortcode: vendorShortcode.parse(id), mode: "repair" }}
+      />
+    );
+  return null;
+}
+
+function ReconciliationDialog({
+  target,
+  browserAvailable,
+}: {
+  target: ReconciliationTarget;
+  browserAvailable: boolean;
+}) {
+  const navigate = useNavigate();
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState<"fill_gaps" | "refresh_all">("fill_gaps");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [starting, setStarting] = useState(false);
+  const account = !("purchaseShortcode" in target);
+
+  const start = async () => {
+    const startDate = account ? from.trim() : "";
+    const endDate = account ? to.trim() : "";
+    if (startDate && !reconciliationDate.safeParse(startDate).success) {
+      throw new Error("Enter a valid From date in YYYY-MM-DD format.");
+    }
+    if (endDate && !reconciliationDate.safeParse(endDate).success) {
+      throw new Error("Enter a valid To date in YYYY-MM-DD format.");
+    }
+    if (startDate && endDate && startDate > endDate) {
+      throw new Error("The From date must be on or before the To date.");
+    }
+
+    setStarting(true);
+    try {
+      const input = {
+        ...target,
+        reconciliation: {
+          mode,
+          ...(startDate ? { from: startDate } : {}),
+          ...(endDate ? { to: endDate } : {}),
+        },
+      };
+      const data = await run.startRepair.call(input);
+      if (browserAvailable) void wakeChromeAgentCommands();
+      setOpen(false);
+      toast.success(
+        data.created
+          ? "Started reconciliation."
+          : "Joined the existing reconciliation run.",
+      );
+      try {
+        await navigate({ to: runHref(data.runId) });
+      } catch (error) {
+        toast.error(
+          error instanceof Error
+            ? error.message
+            : "Could not open the reconciliation run.",
+        );
+      }
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  return (
+    <Overlay
+      open={open}
+      onOpenChange={(next) => {
+        if (next) {
+          setMode("fill_gaps");
+          setFrom("");
+          setTo("");
+        }
+        setOpen(next);
+      }}
+      title={
+        "vendorShortcode" in target
+          ? "Reconcile your vendor account"
+          : account
+            ? "Reconcile account"
+            : "Reconcile purchase"
+      }
+      trigger={
+        <DialogTrigger
+          disabled={starting}
+          render={<Button type="button" variant="outline" size="sm" />}
+        >
+          Reconcile now
+        </DialogTrigger>
+      }
+      primary={{
+        label: "Start reconciliation",
+        pendingLabel: "Starting…",
+        onClick: start,
+      }}
+    >
+      {!browserAvailable && (
+        <p className="text-sm text-muted-foreground">
+          Pi can start with saved evidence. Site visits need a connected,
+          unpaused browser.
+        </p>
+      )}
+      <fieldset disabled={starting} className="space-y-2">
+        <legend className="text-sm font-medium">Scope</legend>
+        <label className="flex min-h-8 items-center gap-2 text-sm max-sm:min-h-11">
+          <input
+            type="radio"
+            name={`${id}-mode`}
+            className="accent-primary"
+            checked={mode === "fill_gaps"}
+            onChange={() => setMode("fill_gaps")}
+          />
+          Fill gaps
+        </label>
+        <label className="flex min-h-8 items-center gap-2 text-sm max-sm:min-h-11">
+          <input
+            type="radio"
+            name={`${id}-mode`}
+            className="accent-primary"
+            checked={mode === "refresh_all"}
+            onChange={() => setMode("refresh_all")}
+          />
+          Refresh all
+        </label>
+      </fieldset>
+      {account && (
+        <fieldset
+          disabled={starting}
+          aria-describedby={`${id}-date-help`}
+          className="space-y-2"
+        >
+          <legend className="text-sm font-medium">
+            Order dates (optional)
+          </legend>
+          <p id={`${id}-date-help`} className="text-xs text-muted-foreground">
+            Enter dates as YYYY-MM-DD. Both dates are inclusive. Setting either
+            date excludes orders without a date.
+          </p>
+          <div className="grid grid-cols-2 gap-2">
+            <label htmlFor={`${id}-From`} className="space-y-1 text-sm">
+              <span>From</span>
+              <Input
+                id={`${id}-From`}
+                value={from}
+                onChange={(event) => setFrom(event.target.value)}
+              />
+            </label>
+            <label htmlFor={`${id}-To`} className="space-y-1 text-sm">
+              <span>To</span>
+              <Input
+                id={`${id}-To`}
+                value={to}
+                onChange={(event) => setTo(event.target.value)}
+              />
+            </label>
+          </div>
+        </fieldset>
+      )}
+    </Overlay>
+  );
+}
+
+export function VendorHeaderActions({
+  record,
+}: {
+  record: DetailRecordOf<"vendor">;
+}) {
+  return (
+    <Row gap="xs" wrap>
+      <ReconcileNow target={{ vendorShortcode: record.id, mode: "repair" }} />
+      <VendorMailHistory record={record} />
+    </Row>
+  );
+}
+
+/** Header actions on a VendorAccount page: reconciliation and mail import. */
 export function VendorAccountHeaderActions({
   record,
 }: {
@@ -169,15 +393,15 @@ export function VendorAccountHeaderActions({
 }) {
   return (
     <Row gap="xs" wrap>
-      <StartInvestigationButton
-        payload={{ vendorAccountShortcode: record.id, mode: "repair" }}
+      <ReconcileNow
+        target={{ vendorAccountShortcode: record.id, mode: "repair" }}
       />
       <VendorAccountMailHistory record={record} />
     </Row>
   );
 }
 
-/** Header actions on a Purchase page: Chrome investigation + report actions. */
+/** Header actions on a Purchase page: reconciliation and report actions. */
 export function PurchaseHeaderActions({
   record,
 }: {
@@ -186,8 +410,8 @@ export function PurchaseHeaderActions({
   const orderUrl = isHttps(record.orderUrl) ? record.orderUrl : null;
   return (
     <>
-      <StartInvestigationButton
-        payload={{
+      <ReconcileNow
+        target={{
           purchaseShortcode: record.id,
           mode: "repair",
           ...(orderUrl ? { url: orderUrl } : {}),

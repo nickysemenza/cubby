@@ -19,7 +19,6 @@ import {
   workCauseQueueInput,
   workCauseQueueOutput,
   workExecutor,
-  workQueueGapViews,
   workQueueInput,
   workQueueList,
   workQueueOutSchema,
@@ -31,7 +30,6 @@ import {
   type WorkQueueOut,
   type WorkQueueRow,
 } from "@cubby/schemas/work-queue";
-import { workQueueGapChecks } from "@cubby/schemas/work-queue-policy";
 import { and, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { z } from "zod";
 
@@ -104,16 +102,15 @@ type RecordRead = {
 };
 
 const workQueueRowFields = workQueueOutSchema.shape.items.element.shape;
-type WorkQualityRow = Pick<WorkQueueRow, "entity" | "id" | "family" | "reason">;
+type WorkQualityRow = Pick<
+  WorkQueueRow,
+  "entity" | "id" | "reason" | "reasonKeys"
+>;
 type SetRowQuality<Row> = (
   row: Row,
   quality: DataQuality,
   gaps: WorkQueueGap[] | undefined,
 ) => void;
-const rowGapView = (row: WorkQualityRow) =>
-  workQueueGapViews.find(
-    (view) => view.entity === row.entity && view.family === row.family,
-  );
 
 const column = (name: string): SQL => sql`${sql.identifier(name)}`;
 
@@ -337,7 +334,12 @@ async function queryRecordWork(
     const declared = byId.get(source);
     return workQueueOutSchema.shape.items.element.parse({
       ...values,
-      gaps: [],
+      gaps:
+        declared?.reasons.flatMap((reason) =>
+          reason.check && values.reasonKeys.includes(reason.key)
+            ? [{ check: reason.check, message: reason.label }]
+            : [],
+        ) ?? [],
       dataQuality: null,
       displayImages: [],
       link: declared?.link ?? { kind: "record" },
@@ -403,7 +405,7 @@ async function queryRecordWork(
 /** Each row carries its record's quality score, and a gap row states its own
  * gaps (an Email's missing original) as check ids with messages. */
 async function stateRowQuality<
-  E extends ScoredEntity & ShortcodeEntity,
+  E extends ScoredEntity,
   Row extends WorkQualityRow,
 >(
   db: Database,
@@ -433,12 +435,15 @@ async function stateRowQuality<
     const id = item.id ? ids.get(item.id) : undefined;
     const quality = id ? qualities.get(id) : undefined;
     if (!quality) continue;
-    const gapView = rowGapView(item);
-    if (!gapView) {
+    // Keep each source's own memberships. A specialist row and a quality
+    // row on the same record need not represent the same checks.
+    const relevantChecks = new Set(
+      item.reasonKeys.filter((key) => dataCheck.safeParse(key).success),
+    );
+    if (!relevantChecks.size) {
       setQuality(item, quality, undefined);
       continue;
     }
-    const relevantChecks = new Set(workQueueGapChecks(gapView));
     const gaps = new Map<string, WorkQueueGap>();
     for (const gap of [...quality.gaps, ...quality.relatedGaps]) {
       const check = dataCheck.safeParse(gap.check).data;

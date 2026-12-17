@@ -1,5 +1,5 @@
 import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
-import type { PurchaseId } from "@cubby/schemas/identifiers";
+import type { PurchaseId, LedgerPartyId } from "@cubby/schemas/identifiers";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { allocationIntegrityDefectSql } from "~/domains/financial-transaction/server/repo/financial-allocation-integrity";
@@ -14,6 +14,7 @@ import { liveSettlementAllocationWhere } from "~/domains/purchase/server/repo/se
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   financialTransaction,
   financialTransactionAllocation,
@@ -54,6 +55,7 @@ export const emptyPurchaseFinancialAggregate =
 export async function loadPurchaseFinancialAggregates(
   db: Database | DrizzleTransaction,
   purchaseIds: readonly PurchaseId[],
+  scope?: { tenderOwner: LedgerPartyId },
 ): Promise<Map<PurchaseId, PurchaseFinancialAggregate>> {
   if (purchaseIds.length === 0) return new Map();
 
@@ -87,7 +89,19 @@ export async function loadPurchaseFinancialAggregates(
         liveSettlementAllocationWhere,
       ),
     )
-    .groupBy(financialTransactionAllocation.purchaseId);
+    .groupBy(financialTransactionAllocation.purchaseId)
+    // Removing only the hidden rows would invent mismatches for split
+    // payments. Suppress the entire verdict unless every tender is visible.
+    .having(
+      scope
+        ? sql`bool_and(EXISTS (
+       SELECT FROM "FinancialAccount" tender
+       WHERE tender.id=${financialTransaction.accountId}
+       AND tender."ledgerPartyId"=${scope.tenderOwner}
+       AND ${notDeleted("tender")}
+    ))`
+        : undefined,
+    );
 
   return new Map(
     rows.flatMap((row) =>

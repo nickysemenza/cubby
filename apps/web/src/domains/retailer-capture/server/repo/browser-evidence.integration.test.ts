@@ -376,6 +376,81 @@ describe("browser evidence acquisition", () => {
     });
   });
 
+  it("drains an authorized lease without discovering new work or borrowing another profile", async () => {
+    const { send, request } = await missingOrder();
+    const drain = { ...request, pendingOnly: true } as const;
+    expect(await send(drain)).toMatchObject({ claim: null });
+    const first = await send(request);
+    if (first.action !== "claim" || !first.claim)
+      throw new Error("No initial claim");
+    const retryAt = at("2026-12-15T18:06:00Z");
+    expect(
+      await send({ ...drain, amazonProfile: "b".repeat(64) }, retryAt),
+    ).toMatchObject({ claim: null });
+    const next = await send(drain, retryAt);
+    expect(next).toMatchObject({
+      claim: { run: first.claim.run, automatic: true },
+    });
+    if (next.action !== "claim" || !next.claim) throw new Error("No retry");
+    expect(next.claim.lease).not.toBe(first.claim.lease);
+  });
+
+  it("leases only one job per scope across overlapping polls", async () => {
+    const { db, send, approval, now } = await setup();
+    const queued = [];
+    for (const [index, order] of [
+      orderNumber,
+      "12-34567-89013",
+      "12-34567-89014",
+    ].entries()) {
+      const approved = await send(
+        {
+          action: "approve",
+          version,
+          approval: {
+            ...approval,
+            orderNumber: order,
+            accountIdentityDigest:
+              index < 2 ? approval.accountIdentityDigest : "b".repeat(64),
+          },
+        },
+        new Date(now.getTime() + index),
+      );
+      if (approved.action !== "approve" || !approved.run)
+        throw new Error("Fixture approval failed");
+      queued.push(approved.run);
+    }
+    const poll = { action: "claim", version, pendingOnly: true } as const;
+    const pollTime = new Date(now.getTime() + 100);
+    const responses = await Promise.all(
+      Array.from({ length: 4 }, () => send(poll, pollTime)),
+    );
+    const leased = responses.flatMap((response) =>
+      response.action === "claim" && response.claim ? [response.claim.run] : [],
+    );
+    expect(leased).toHaveLength(2);
+    const sameScope = queued.slice(0, 2);
+    const active = sameScope.find((code) => leased.includes(code));
+    const blocked = sameScope.find((code) => !leased.includes(code));
+    if (!active || !blocked)
+      throw new Error("Expected exactly one shared lease");
+    expect(leased).toContain(queued[2]);
+    expect(await send(poll, pollTime)).toMatchObject({ claim: null });
+
+    const [row] = await repositoryQueries(db)
+      .select({ input: run.input })
+      .from(run)
+      .where(eq(run.shortcode, blocked));
+    expect(row?.input).toMatchObject({ attempts: 0, leaseUntil: null });
+
+    expect(
+      await send({ action: "cancel", version, run: active }, pollTime),
+    ).toMatchObject({ accepted: true });
+    expect(await send(poll, pollTime)).toMatchObject({
+      claim: { run: blocked },
+    });
+  });
+
   it("leaves unattended orders asleep on a manual overnight wake", async () => {
     const { send, request } = await missingOrder();
     const night = at("2026-12-16T07:00:00Z");
@@ -458,7 +533,8 @@ describe("browser evidence acquisition", () => {
     const receipt = {
       orderNumber: orderId,
       currency: "USD" as const,
-      totalMinor: 2470,
+      totalMinor: 2670,
+      chargesMinor: { tax: 100, shipping: 250, fee: 50, discount: 200 },
       lines: [{ title: "Fixture Kettle", quantity: 2, unitMinor: 1235 }],
     };
     const report = {
@@ -476,7 +552,8 @@ describe("browser evidence acquisition", () => {
       },
     } as const;
     for (const invalid of [
-      { ...receipt, totalMinor: 2469 },
+      { ...receipt, totalMinor: 2669 },
+      { ...receipt, totalMinor: 2470 },
       { ...receipt, orderNumber: "123-1111111-1111111" },
     ]) {
       expect(
@@ -536,6 +613,45 @@ describe("browser evidence acquisition", () => {
       await send({ action: "cancel", version, run: retry.run }),
     ).toMatchObject({ accepted: true });
     expect(await send(request)).toMatchObject({ claim: null });
+  });
+
+  it("retries an unavailable automatic history in the same case within its attempt budget", async () => {
+    const { send, request } = await missingOrder();
+    const first = await send(request);
+    if (first.action !== "claim" || !first.claim)
+      throw new Error("Missing history claim");
+    const code = first.claim.run;
+    const drain = { ...request, pendingOnly: true } as const;
+    let lease = first.claim.lease;
+    for (const [minute, next] of [
+      ["00", "05"],
+      ["05", "15"],
+      ["15", "30"],
+    ] as const) {
+      const now = at(`2026-12-15T18:${minute}:00Z`);
+      expect(
+        await send(
+          {
+            action: "report",
+            version,
+            run: code,
+            lease,
+            result: { kind: "refused", reason: "unavailable" },
+          },
+          now,
+        ),
+      ).toMatchObject({ accepted: true });
+      expect(await send(drain, now)).toMatchObject({ claim: null });
+      const retry = await send(drain, at(`2026-12-15T18:${next}:01Z`));
+      expect(retry).toMatchObject({
+        claim: next === "30" ? null : { run: code },
+      });
+      if (next === "30") break;
+      if (retry.action !== "claim" || !retry.claim)
+        throw new Error("Missing retry");
+      expect(retry.claim.lease).not.toBe(lease);
+      lease = retry.claim.lease;
+    }
   });
 
   it("does not retry a refused mail lookup by alternating enrolled profiles", async () => {

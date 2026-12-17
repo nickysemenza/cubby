@@ -27,6 +27,7 @@ import {
   type BrowserAgentCommandResultInput,
   browserEvidenceRequest,
   browserEvidenceResponse,
+  evidenceClaimRequest,
   type BrowserEvidenceRequest,
   type BrowserEvidenceResponse,
 } from "@cubby/schemas/browser-repair";
@@ -71,9 +72,15 @@ export type MockCubby = {
   commands: NonNullable<BrowserAgentCommandClaimOut["command"]>[];
   results: BrowserAgentCommandResultInput[];
   setEvidence(
-    handler: (request: BrowserEvidenceRequest) => BrowserEvidenceResponse,
+    handler: (
+      request: BrowserEvidenceRequest,
+    ) =>
+      | BrowserEvidenceResponse
+      | null
+      | Promise<BrowserEvidenceResponse | null>,
     receiptPreview?: boolean,
     parcelReview?: boolean,
+    legacy?: boolean,
   ): void;
   uploads: Map<string, { contentType: string; bytes: number }>;
   config: MockConfig;
@@ -174,11 +181,10 @@ export async function startMockCubby(): Promise<MockCubby> {
   let origin = "";
   let receiptPreview = false;
   let parcelReview = false;
+  let legacyEvidence = false;
   const commands: MockCubby["commands"] = [];
   const results: MockCubby["results"] = [];
-  let handleEvidence:
-    | ((request: BrowserEvidenceRequest) => BrowserEvidenceResponse)
-    | undefined;
+  let handleEvidence: Parameters<MockCubby["setEvidence"]>[0] | undefined;
   const etag = () =>
     `"cfg-${state.configVersion}-${createHash("sha256")
       .update(JSON.stringify(state.config))
@@ -358,7 +364,7 @@ export async function startMockCubby(): Promise<MockCubby> {
     );
   };
 
-  const answer = (
+  const answer = async (
     path: string,
     method: string,
     body: Record<string, unknown> | null,
@@ -458,7 +464,26 @@ export async function startMockCubby(): Promise<MockCubby> {
       );
     }
     if (path === "/api/capture/commands/next") {
-      const command = commands.shift();
+      const poll = body && typeof body === "object" ? body : {};
+      const pending = !legacyEvidence && "pendingEvidence" in poll;
+      const evidence = pending
+        ? poll.pendingEvidence
+        : "evidence" in poll
+          ? poll.evidence
+          : undefined;
+      const request =
+        evidence === undefined
+          ? undefined
+          : accept(
+              path,
+              legacyEvidence
+                ? evidenceClaimRequest.omit({ pendingOnly: true })
+                : evidenceClaimRequest,
+              evidence,
+              send,
+            );
+      if (evidence !== undefined && !request) return;
+      const command = request?.resumeParcel ? undefined : commands.shift();
       if (command)
         return reply(
           path,
@@ -467,32 +492,35 @@ export async function startMockCubby(): Promise<MockCubby> {
           send,
         );
       const manual = { command: null, pendingCount: 0 };
-      const evidence =
-        body && typeof body === "object" && "evidence" in body
-          ? body.evidence
-          : null;
-      if (!handleEvidence || !evidence) return send(200, manual);
-      const request = accept(path, browserEvidenceRequest, evidence, send);
-      if (!request) return;
-      const answer = handleEvidence(request);
+      if (!handleEvidence || !request) return send(200, manual);
+      const answer = await handleEvidence(
+        pending ? { ...request, pendingOnly: true } : request,
+      );
       return reply(path, browserEvidenceResponse, answer, (_status, result) =>
         send(200, {
           ...manual,
           evidence: result,
           ...(receiptPreview && { receiptPreview: true }),
-          ...(parcelReview && { parcelReview: true }),
+          ...(receiptPreview &&
+            !legacyEvidence &&
+            "receiptCharges" in poll &&
+            poll.receiptCharges === true && { receiptCharges: true }),
+          ...(parcelReview &&
+            "parcelReview" in poll &&
+            poll.parcelReview === true &&
+            answer?.action === "claim" &&
+            answer.claim?.target.kind === "carrier_tracking" && {
+              parcelReview: true,
+            }),
         }),
       );
     }
     if (path === "/api/capture/evidence" && handleEvidence) {
       const request = accept(path, browserEvidenceRequest, body, send);
       if (!request) return;
-      return reply(
-        path,
-        browserEvidenceResponse,
-        handleEvidence(request),
-        send,
-      );
+      const answer = await handleEvidence(request);
+      if (!answer) return send(503);
+      return reply(path, browserEvidenceResponse, answer, send);
     }
     return send(404, { error: "not_found", message: "Not found." });
   };
@@ -637,7 +665,8 @@ export async function startMockCubby(): Promise<MockCubby> {
       state.calls.filter((call) => call.path === "/api/capture/" + path),
     commands,
     results,
-    setEvidence(handler, support = false, review = false) {
+    setEvidence(handler, support = false, review = true, legacy = false) {
+      legacyEvidence = legacy;
       parcelReview = review;
       receiptPreview = support;
       handleEvidence = handler;

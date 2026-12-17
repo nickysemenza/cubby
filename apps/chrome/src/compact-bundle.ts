@@ -33,7 +33,7 @@ type BundleKind = "order" | "product" | "recipe" | "pdf" | "page";
 /** One visible table, as `browserClipInput.tables` takes it. */
 type BundleTable = { caption?: string; rows: string[][] };
 /** One same-site product, order or recipe link, as `browserClipInput.links` takes it. */
-type BundleLink = { href: string; text?: string };
+type BundleLink = { href: string; text?: string; navigation?: true };
 
 /** One order row the page printed, with the link and picture it carries. */
 type BundleLine = {
@@ -93,6 +93,7 @@ type BundlePassiveContext = {
   multiRecordView: boolean;
   coherentReceiptRegion: boolean;
   hasTransactionContext: boolean;
+  repeatedOrderControls?: boolean;
 };
 
 /** Primary-region hydration readiness measured locally in one pass. */
@@ -224,6 +225,7 @@ export function compactPageBundle(limits: {
         // with U+FFFD, so malformed or triple-encoded values are dropped
         // cleanly while legitimate multi-digit order IDs stay intact.
         const ALLOWLIST = new Set([
+          "page",
           "orderID",
           "orderId",
           "order_id",
@@ -254,6 +256,11 @@ export function compactPageBundle(limits: {
             const decodedName = nameForms.at(-1)!;
             if (!ALLOWLIST.has(decodedName)) continue;
             const decodedVal = valForms.at(-1)!;
+            if (
+              decodedName === "page" &&
+              !/^[1-9][0-9]{0,5}$/u.test(decodedVal)
+            )
+              continue;
             if (secretValue(decodedVal)) continue;
             kept.append(decodedName, decodedVal);
           }
@@ -771,35 +778,71 @@ export function compactPageBundle(limits: {
   const RECEIPT_LINK_TEXT =
     /\b(?:view|print|download|open)?\s*(?:receipt|invoice|order summary|packing slip)\b/iu;
 
+  // Only observed links can be followed. Keep navigation reachable even
+  // when a storefront renders a full product grid before its account menu.
+  const HISTORY_LABEL =
+    /^(?:(?:view|see|show) )?(?:(?:your|my|all|past|recent|earlier|older|more) )?(?:orders|purchases|(?:purchase|order) history|(?:order|purchase) details)$/iu;
+  const LINK_ACTION =
+    /\b(?:sign\s*(?:in|out)|log\s*(?:in|out)|cancel|return|refund|delete|remove|reorder|buy|add\s+to\s+cart|checkout|submit|confirm|approve|subscribe|pay|save\s+changes|send|message|edit|update|write|review|reset)\b/iu;
+  const inactiveLink = (anchor: HTMLAnchorElement) =>
+    !!anchor.closest(
+      '[inert],[aria-disabled="true"],[download],[role="button"],form',
+    ) || LINK_ACTION.test(anchor.getAttribute("aria-label") ?? "");
   const readLinks = (): BundleLink[] => {
-    const links: BundleLink[] = [];
+    const navigation = new Map<string, BundleLink>();
+    const pages = new Map<string, BundleLink>();
+    const links = new Map<string, BundleLink>();
+    const here = safeUrl(location.href);
     for (const anchor of document.querySelectorAll<HTMLAnchorElement>(
       "a[href]",
     )) {
-      if (links.length >= 50) break;
-      if (!visible(anchor)) continue;
+      if (navigation.size >= 10 && pages.size >= 10 && links.size >= 50) break;
+      const next =
+        anchor.relList.contains("next") || anchor.relList.contains("prev");
+      const menu = anchor.closest("nav,[role=navigation]");
+      if (links.size >= 50 && !next && !menu && !anchor.search) continue;
+      if (!visible(anchor) || inactiveLink(anchor)) continue;
       const rawHref = anchor.getAttribute("href");
       const href = safeUrl(rawHref);
       if (
         !href ||
+        href === here ||
         href.length > 2_000 ||
         lostNonTrackingQueryParam(rawHref, href)
       )
         continue;
       const parsed = new URL(href);
-      if (parsed.hostname !== location.hostname) continue;
-      if (links.some((link) => link.href === href)) continue;
-      const text = clean(
-        walkText(anchor) || anchor.getAttribute("aria-label") || "",
-      ).slice(0, 300);
-      if (
-        LINK_PATH_MATCH.test(parsed.pathname) ||
-        (text && !anchor.closest(SITE_CHROME) && RECEIPT_LINK_TEXT.test(text))
+      if (parsed.origin !== location.origin || navigation.has(href)) continue;
+      const printed = clean(walkText(anchor));
+      if (LINK_ACTION.test(printed)) continue;
+      const label = clean(anchor.getAttribute("aria-label"));
+      const text = sliceSafe(
+        printed && /\p{L}/u.test(printed) ? printed : label || printed,
+        300,
+      );
+      if (navigation.size < 10 && (next || HISTORY_LABEL.test(text)) && text) {
+        navigation.set(href, { href, text, navigation: true });
+        pages.delete(href);
+        links.delete(href);
+      } else if (pages.size < 10 && parsed.searchParams.has("page") && text) {
+        pages.set(href, { href, text, navigation: true });
+        links.delete(href);
+      } else if (
+        !pages.has(href) &&
+        links.size < 50 &&
+        !links.has(href) &&
+        (LINK_PATH_MATCH.test(parsed.pathname) ||
+          (text &&
+            !anchor.closest(SITE_CHROME) &&
+            RECEIPT_LINK_TEXT.test(text)))
       ) {
-        links.push({ href, ...(text ? { text } : {}) });
+        links.set(href, { href, ...(text ? { text } : {}) });
       }
     }
-    return links;
+    return [...navigation.values(), ...pages.values(), ...links.values()].slice(
+      0,
+      50,
+    );
   };
 
   const SVG_IMAGE_PATH = /\.svg$/iu;
@@ -2116,13 +2159,14 @@ export function compactPageBundle(limits: {
       groupId: string | undefined,
       isCollapsed: boolean,
     ): string | null => {
-      if (links.length >= MAX_LINKS) return null;
+      if (links.length >= MAX_LINKS || inactiveLink(anchor)) return null;
       const rawHref = anchor.getAttribute("href");
       if (!rawHref || RECOMMENDATION_LINK.test(rawHref)) return null;
       const href = productLink(rawHref);
       if (!href || lostNonTrackingQueryParam(rawHref, href)) return null;
       const label = sliceSafe(clean(walkText(anchor, isCollapsed)), 300);
-      if (label && ACTION_LINK.test(label)) return null;
+      if (label && (ACTION_LINK.test(label) || LINK_ACTION.test(label)))
+        return null;
       const dedupeKey = `${groupId ?? ""}\0${href}`;
       const existing = linkByKey.get(dedupeKey);
       if (existing) return existing;
@@ -2941,6 +2985,26 @@ export function compactPageBundle(limits: {
     pageKind === "product" || looksLikeProductPath ? extractPagePrice() : {};
 
   // Structural provenance for deterministic Rust PassiveDecision (zero blocklists).
+  // Some histories offer buttons instead of navigable links. Keep only
+  // this structural signal. Never click them or copy their labels.
+  const repeatedOrderControls = () => {
+    if (orderRows.length >= 2 || lines.length < 2) return false;
+    let count = 0;
+    for (const control of [
+      ...document.querySelectorAll("button, a, [role='button']"),
+    ].slice(0, 500)) {
+      if (
+        !/^(?:view|see) (?:order|purchase) details?$/iu.test(
+          clean(control.getAttribute("aria-label") || control.textContent),
+        ) ||
+        !toggleVisible(control)
+      )
+        continue;
+      if (++count === 2) return true;
+    }
+    return false;
+  };
+
   const computePassiveContext = (): BundlePassiveContext => {
     const primaryRoot =
       document.querySelector("main, [role='main'], article") ?? document.body;
@@ -3012,6 +3076,7 @@ export function compactPageBundle(limits: {
       primaryOrderIds,
       multiRecordView,
       coherentReceiptRegion,
+      repeatedOrderControls: repeatedOrderControls(),
       hasTransactionContext: hasTransactionCue || hasReceiptTotals,
     };
   };
@@ -3052,9 +3117,7 @@ export function compactPageBundle(limits: {
       ),
     );
     const isOrderHistoryPath =
-      /\/(?:orders?|order-history|purchases|purchase-history)(?:\/|$)/iu.test(
-        path,
-      );
+      /\/(?:orders?|order-history|purchases|purchase-history)\/?$/iu.test(path);
     const hasEmptyOrdersMessage =
       /\b(?:no\s+orders(?:\s+(?:yet|found))?|haven['’]t\s+placed\s+any\s+orders|0\s+orders|no\s+purchases(?:\s+yet)?)\b/iu.test(
         (primaryRoot?.textContent ?? "").slice(0, 4_000),
@@ -3229,7 +3292,7 @@ export function waitForStableDom(options: {
         ),
       );
       const isOrderHistory =
-        /\/(?:orders?|order-history|purchases|purchase-history)(?:\/|$)/iu.test(
+        /\/(?:orders?|order-history|purchases|purchase-history)\/?$/iu.test(
           location.pathname,
         );
       const hasOrderLinks =

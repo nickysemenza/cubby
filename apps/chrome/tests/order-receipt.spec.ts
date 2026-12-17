@@ -33,6 +33,8 @@ async function read(
     account?: string;
     retailer?: "amazon" | "ebay";
     linkQuery?: string;
+    href?: string;
+    label?: string;
     repeated?: boolean;
     checkpoint?: boolean;
   } = {},
@@ -54,7 +56,7 @@ async function read(
       <a href="${profile}${options.account ?? account}">Profile</a>
     </nav>
     <main><h1>${amazon ? "Your Orders" : "Purchase history"}</h1>
-      <a href="${detail}${options.linkQuery ?? ""}">Order details</a>
+      <a href="${options.href ?? detail}${options.linkQuery ?? ""}">${options.label ?? "Order details"}</a>
       ${options.repeated ? `<a href="${detail}">Details again</a>` : ""}
       <p>Fixture private notes</p>
     </main>`;
@@ -135,14 +137,58 @@ test("refuses an account mismatch", async ({ page }) => {
   expect(result).toEqual({ kind: "refused", reason: "identity" });
 });
 
-test("omits receipt for duplicated order ID query parameters", async ({
+for (const [label, href, found] of [
+  [
+    "a same-origin order summary",
+    "/account/order/summary?order_number=" + orderNumber,
+    true,
+  ],
+  [
+    "conflicting order keys",
+    "/mye/myebay/orderdetails?orderId=" + orderNumber + "&order_id=OTHER",
+    false,
+  ],
+  ["a return action", "/account/orders/return?orderId=" + orderNumber, false],
+  [
+    "a foreign link",
+    "https://store.example/orders/details?orderId=" + orderNumber,
+    false,
+  ],
+  [
+    "an action parameter",
+    "/mye/myebay/orderdetails?orderId=" + orderNumber + "&action=delete",
+    false,
+  ],
+] as const) {
+  test(
+    "order detail proof requires a unique read-only reference · " + label,
+    async ({ page }) => {
+      const response = await read(page, order, { href });
+      expect(response.result).toEqual(
+        found ? response.found : { kind: "refused", reason: "unavailable" },
+      );
+    },
+  );
+}
+
+test("refuses a misleading action label on an exact order link", async ({
   page,
 }) => {
-  const { result, found } = await read(page, order, {
+  const { result } = await read(page, order, {
+    label: "Buy again",
+    allowReceipt: true,
+  });
+  expect(result).toEqual({ kind: "refused", reason: "unavailable" });
+});
+
+test("refuses order proof for duplicated order ID query parameters", async ({
+  page,
+}) => {
+  const { result } = await read(page, order, {
     allowReceipt: true,
     linkQuery: "&orderId=00-00000-00000",
   });
-  expect(result).toEqual(found);
+  expect(result).toEqual({ kind: "refused", reason: "unavailable" });
 });
 
 const unsupported = {

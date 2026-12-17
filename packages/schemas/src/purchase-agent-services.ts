@@ -8,6 +8,7 @@
  * proposal is validated extraction data; it grants no additional write authority.
  */
 import { z } from "zod";
+import { shipmentObservationInput } from "./shipment-evidence";
 import { aiCallCostFields } from "./ai-cost";
 import {
   browserCommandKind,
@@ -17,6 +18,7 @@ import {
   browserRepairProposalPayload,
   browserRepairProposalStatus,
   purchaseRepairMode,
+  accountReconciliationRequest,
 } from "./browser-repair";
 import { runProgressStamp } from "./run-fields";
 
@@ -392,13 +394,48 @@ const repairPurchaseSnapshot = z.object({
   locatorDetailUrl: z.string().nullable(),
   gaps: z.array(z.string()).optional(),
   expenses: z.array(repairExpenseContext),
+  products: z.array(
+    z.object({
+      shortcode: z.string(),
+      name: z.string(),
+      brand: z.string().nullable(),
+      model: z.string().nullable(),
+      hasImage: z.boolean(),
+      explicitLink: z.boolean(),
+      acquisitionConfirmed: z.boolean(),
+      gaps: z.array(z.string()).nullable(),
+    }),
+  ),
   linkedTransactions: z.array(repairTransactionContext),
+  emails: z.array(
+    z.object({ shortcode: z.string(), subject: z.string().nullable() }),
+  ),
+  shopOrders: z.array(
+    z.object({ shortcode: z.string(), source: z.string(), name: z.string() }),
+  ),
+  shipments: z.array(
+    z.object({
+      shortcode: z.string(),
+      purpose: z.string(),
+      carrier: z.string().nullable(),
+      trackingNumber: z.string().nullable(),
+      otherTrackingNumbers: z.array(z.string()),
+      events: z.array(
+        z.object({
+          kind: shipmentObservationInput.shape.kind,
+          basis: shipmentObservationInput.shape.timeBasis,
+          time: shipmentObservationInput.shape.time,
+        }),
+      ),
+    }),
+  ),
   catalogCandidates: z.array(repairCatalogCandidate),
 });
 
 const purchaseRepairContextResult = z.object({
   targetKind: z.enum(["purchase", "vendor_account", "product"]),
   mode: purchaseRepairMode,
+  reconciliation: accountReconciliationRequest.optional(),
   purchase: repairPurchaseSnapshot.nullable(),
   vendorAccount: z
     .object({
@@ -408,6 +445,8 @@ const purchaseRepairContextResult = z.object({
       vendorWebsite: z.string().nullable(),
       savedOrderUrls: z.array(z.string()),
       knownOrderIds: z.array(z.string()),
+      nextAfterPurchase: z.string().nullable().optional(),
+      remainingPurchases: z.int().nonnegative().optional(),
       focusOrderIds: z.array(z.string()).optional(),
       focusPurchaseShortcodes: z.array(z.string()).optional(),
       purchases: z.array(
@@ -441,8 +480,13 @@ const purchaseRepairContextResult = z.object({
 
 const repairVendorAccount =
   purchaseRepairContextResult.shape.vendorAccount.unwrap();
+export const repairEvidenceCursor = z.object({
+  revision: z.string().regex(/^[a-f0-9]{64}$/u),
+  offset: z.int().positive(),
+});
 export const purchaseRepairContextMcpResult =
   purchaseRepairContextResult.extend({
+    nextEvidence: repairEvidenceCursor.optional(),
     purchase: repairPurchaseSnapshot.omit({ id: true }).nullable(),
     vendorAccount: repairVendorAccount
       .omit({ id: true })

@@ -80,9 +80,8 @@ export const qualityBreakdown = z.object({
         z.object({ reason: dataExceptionReason, label: z.string() }),
       ),
       /**
-       * The recorded exception that `clearException` removes. Waivers never
-       * reopen; `stale` marks only a recorded waiver on a check that no longer
-       * accepts waivers.
+       * The recorded exception that `clearException` removes. A stale receipt
+       * stays visible when its evidence or the applicable rule changes.
        */
       exception: z
         .object({

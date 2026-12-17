@@ -1,262 +1,153 @@
-# Cubby Capture (Chrome, private)
+# Cubby Capture
 
-Cubby Capture is a private Manifest V3 companion for Cubby, ready for
-a Chrome Web Store private trusted-testers listing. It keeps the name of
-earlier builds, so an installed extension upgrades in place. Automated tests
-use a disposable profile.
+Cubby Capture is the Chrome companion for clipping pages, capturing completed
+receipts as you browse, and supplying browser evidence to Cubby Runs.
 
-## What it does
+## Install and connect
 
-- **One reader for every store.** No store has its own code. A page is read
-  once by `compactPageBundle` (`compact-bundle.ts`) and ranked by
-  `inspectBundle` (`inspect.ts`) into a page kind (`pdf`, `recipe`, `order`,
-  `order_list`, `product` or `page`) and:
-  - **Order number.** The number comes from JSON-LD, a labeled heading
-    ("Order #501234"), the page title, or a query parameter the page also
-    shows. Up to five candidates are kept, and tracking numbers are never
-    candidates. Two different strong numbers on one page are a conflict, and
-    such a page is never sent on its own.
-  - **Order locator.** An opaque detail path such as
-    `/orders/9000001234567` is sent as `orderLocatorUrl`, never as the order
-    number.
-  - **Order lines.** Each line carries its title, variant, quantity, amount,
-    SKU and product link (origin and path, plus a `variant` or `sku`
-    parameter), at most 100 lines. Each line's thumbnail is staged and
-    referenced by its own `stagedMediaKey`.
-  - **Order lists.** List rows pair an order number with a same-origin
-    detail link in the same row. Action links ("Buy again", "Track
-    package") and rows that name two orders are skipped. One card on an
-    order list path (`/orders`) whose link leads to its detail page is
-    still a list, never an order.
-  - **Product identifiers** and a SHA-256 receipt fingerprint over the
-    store host, order number, lines (with their product links and photos),
-    total, and any refund, return, cancellation, adjustment or status line.
-    Order numbers compare as Cubby keys them: `#AB-123` is `AB-123`, never
-    `AB123`.
-- **One clip path.** Every clip goes through `clip.ts` to
-  `POST /api/capture/clip`: the popup, passive capture, order-list syncs and
-  background tasks, with `intent` (`save`, `itemize` or `enrich`),
-  `trigger`, and `taskId` where one applies. A caller that expects a store
-  or an order (`expectedHost`, `expectedOrderId`) sends nothing when the page
-  shows another. Activity records the shortcode, stage and an enrichment
-  summary such as "2 products enriched · 1 photo added".
-- **Missing orders.** Chrome handles background order and carrier checks.
-  Safari can still clip pages and poll for Pi commands. Its native bridge
-  cannot supply the Chrome extension origin required for evidence checks.
-  An authorized check reads the signed-in account's
-  history in an inactive tab. If Cubby requests receipt support, Chrome
-  looks for one delivered Amazon or eBay order with the exact order number.
-  Its structured data must give quantities and USD unit prices that add up
-  to the printed total. Chrome sends at most 20 item titles, quantities,
-  unit prices and the total with the matching order number. If the lines
-  are ambiguous, the check can still report **Order found**. Cubby keeps
-  an accepted preview on the Run. The check never sends a clip, books a
-  purchase or adds a bank transaction.
-- **Check incoming packages.** Enable each carrier in Capture settings on
-  this browser. Previous tracking preferences do not opt you into sharing
-  parcel details with Pi. Chrome follows redirects on the approved carrier
-  origin and sends the matching parcel text and tracking number to Cubby.
-  Pi uses the connected subscription. Cubby checks its quotes and records
-  the outcome on the Run. Shipment and financial records stay unchanged.
-  **Check now** asks for the next eligible job immediately. Open parcels
-  become eligible again after four hours, or one hour when out for delivery.
-  A transient failure waits one hour, then twelve on repeat. A challenge
-  or lost permission pauses that carrier. Restore access and enable it again.
-  Delivered parcels and shipments outside the 30-day window leave the queue.
-- **Passive capture.** On an approved store whose policy turns passive
-  capture on, an order page is sent once it settles (600 ms after load, an
-  in-page route change or a title change). A page that shows no order yet
-  is read once more 2 s later, unless it navigates or closes first. Three
-  things must hold: one strong unambiguous order number, receipt signals
-  (lines or a total), and no checkout form or challenge. Cubby's own pages
-  are never read. A revisit with the same receipt fingerprint sends nothing.
-- **Live Cubby memory.** When the popup opens on a page, it asks
-  `POST /api/capture/context` what Cubby already knows. It sends the page URL,
-  canonical URL, order number or candidates, order locator, identifiers and
-  title. A known Purchase shows its stage, completeness and gaps ("2 items
-  need Product links · 1 missing photo") with Cubby's recommended action:
-  **Itemize order**, **Enrich order**, **Review in Cubby** or **View in
-  Cubby** with **Refresh**. A known Product shows "Bought N× · last $X" and
-  links to open it in Cubby. A receipt Cubby holds for review with no
-  Purchase yet shows **Held for review** with **Review in Cubby**, never
-  **Save order**. The popup skips Cubby's own pages.
-- **Universal clipper.** An unseen page gets one primary action. Orders and
-  recipes save in one click. Products show a compact preview and a
-  searchable destination picker (create a Product or attach to a Project).
-  An order with no Purchase gets **Save order**. On a store Cubby hasn't
-  approved yet, **Remember <domain> for future captures** names the scope
-  Cubby suggests (`suggestedApprovalDomain`), or the page's own host before
-  Cubby answers or with live memory off. It sends `approveDomain: true` with
-  `approveDomainScope` set to exactly the scope shown, so Cubby never
-  approves more than the label says.
-- **Order-list sync.** On any store's order list, the popup sends the
-  visible order numbers with the page's origin and path to
-  `POST /api/capture/missing-orders`. It then offers **Sync N missing
-  orders** (missing and unitemized orders) and **Enrich N existing orders**
-  (orders whose lines lack Product links or photos). The sync re-reads the
-  list and opens each detail link in one reusable background tab. It checks
-  that the landed page is on the same store and shows the expected order.
-  After the line photos are staged, it checks again that the tab is still
-  on the origin and path it landed on and still shows that order; otherwise
-  nothing is sent. A sync is bound to the connection that started it: a
-  disconnect, account switch, revocation or pause stops it at once, and
-  nothing goes out under a replacement connection.
-  It pauses between orders and stops at a sign-in. On an approved store with
-  quiet backfill on, the sync starts when the page loads, within the rolling
-  daily cap. The extension never stores an order list or detail links.
-- **Background tasks.** When Cubby enables background order fetch or Product
-  enrichment, a one-minute alarm claims one task at a time from
-  `POST /api/capture/tasks/next`. A task runs only while its mode is on and
-  its store is approved and not denied, checked before the tab opens and
-  again before sending; otherwise it reports `skipped`. Each task opens at
-  most one quiet tab, waits up to 15 s and closes the tab. Tasks are spaced
-  3–5 s apart and capped by `backgroundDailyCap`. The landed page must stay
-  on the task's `expectedHost`, and an order page must show
-  `expectedOrderId`. Otherwise the task reports `failed` with
-  `identity_mismatch`, as it does when the page navigates while it is read.
-  What the tab read goes to `POST /api/capture/clip` (`trigger: "background"`)
-  first; then `POST /api/capture/tasks/:id/report` sends only the outcome and
-  a `browserTaskFailureReason`. A receipt Cubby holds for review reports
-  `failed` with `held_for_review`. A sign-in, CAPTCHA or Cloudflare challenge
-  page closes the tab immediately, reports `needs_human`, and puts that store
-  on a 6-hour cooldown. A worker that restarts mid-task closes the orphaned
-  tab and reports the task `skipped`.
-- **Checkout badge.** With `checkoutBadgeDetection` on and **Allow on all
-  sites** granted, an order-confirmation page on an unapproved store gets a
-  `+` badge. URL, title and `schema.org/Order` cues are checked on this Mac
-  only; nothing is sent until you click.
+Use Chrome 120 or later in a regular profile. On macOS, run
+`bash apps/chrome/updater/install.sh` from a trusted checkout to install the
+native updater and stage the release. In `chrome://extensions`, turn on
+**Developer mode** and **Load unpacked** from
+`~/Library/Application Support/Cubby Capture/Extension`. For a local build,
+load `apps/chrome/dist` instead.
 
-## Policy lives in Cubby
+Open the extension and sign in to Cubby in the same Chrome profile. Capture
+uses the existing Cubby session cookie and a non-secret installation ID. Use
+**Settings → Connections → Browser Companion** in Cubby to see connected
+browsers and manage excluded domains. The extension caches config with an
+ETag and reports its version and Chrome host permissions in a heartbeat.
 
-Open **Settings → Connections → Browser Companion** in Cubby to manage member
-defaults, approved and denied domains, and background limits. The Mac app opens
-the same section at `/settings/connections#browser-companion`. The extension
-syncs these policies from
-`GET /api/capture/config` with `If-None-Match`/`ETag` when it starts, when
-the popup opens, and every 15 minutes. Each sync is followed by
-`POST /api/capture/heartbeat` with the extension version and the Chrome host
-permissions this profile holds, so Cubby can show policy-versus-Chrome gaps
-per browser.
+The manifest requests HTTPS host access (`https://*/*`) for reading eligible
+pages and opening inactive evidence tabs. It also requests `activeTab`,
+`scripting`, `storage`, `alarms`, `tabGroups`, `contextMenus`,
+`nativeMessaging` and `sidePanel`. Chrome site access and Cubby's deny policy
+both apply. Cubby's own pages and sensitive sites such as bank, mail and
+sign-in pages are excluded. Development builds also allow local Cubby origins.
+Scripts and WebAssembly ship in the extension.
 
-An order page is captured passively only when all of these hold:
+## Clip and capture
 
-- The store is in Cubby's `approvedDomains` (approval comes from nowhere
-  else).
-- `passiveOrderCapture` is on in Cubby settings.
-- Chrome grants host access.
-- This browser isn't paused.
+Use the toolbar popup to see what Cubby already knows about a page and save,
+itemize or enrich it where offered. Clips use `POST /api/capture/clip`.
+The page reader collects bounded text and tables, selected metadata, links
+and image candidates. It excludes form values, cookies and arbitrary script
+state. Images can be staged through `/api/capture/media-upload`.
+The statement comparison action compares visible transactions with a
+selected Cubby account. It is read-only and follows the same deny policy.
 
-The extension requests `https://*/*` host permission up front so approved stores
-work without per-site prompts. If a profile restricts site access in Chrome, the
-popup lists any approved store that is missing Chrome access, with
-**Grant Chrome access**.
+With a connected, unpaused browser and host access, passive capture probes
+settled pages locally. It requires a coherent receipt for a single order
+with an unambiguous order number and corroborating transaction evidence.
+Checkout forms, challenges, conflicting IDs and order lists cannot trigger
+a passive clip. A qualifying receipt is rechecked before sending, and
+recent fingerprints suppress repeats. The checkmark badge uses a cached
+index of known URLs. A plus badge suggests a manual clip.
 
-Locally the extension keeps only:
+## Reconcile now and Pi browser reads
 
-- the connection: origin, key, device label and refusal;
-- the cached config and its `ETag`;
-- the **Pause this browser** switch;
-- up to 40 recent activity entries, including entity shortcodes, stages
-  and accepted receipt previews with item titles, quantities and amounts;
-- the rolling daily count of background tabs.
+Use **Reconcile now** on a Purchase, Vendor or Vendor Account in Cubby, or the
+reconciliation controls under **Ask Pi** when offered in the extension.
+**Fill gaps** reuses fresh evidence and investigates missing, stale or
+conflicting facts. **Refresh all** revisits original sources, including
+prior successes. Either date bound on an account is inclusive and excludes
+undated purchases. Setting a date also detaches the current page in the
+extension. On eligible pages, **Attach this page** supplies current page
+evidence and starts checked. Clear it to start without that attachment.
+Identical requests join the active Run. You can start from saved evidence
+in Work without Capture on this browser. Site visits require a connected,
+unpaused browser with access. Product investigations have their own action.
 
-In-flight work stays in `chrome.storage.session`, which Chrome clears when
-it quits: the runner's tab, sync progress counts and the receipt fingerprints
-passive capture already sent.
-Both storage areas are restricted to trusted extension contexts with
-`setAccessLevel("TRUSTED_CONTEXTS")`, so no page script can read the key.
+Pi can request read-only browser commands for an active investigation
+scoped to a Purchase, Vendor Account or Product. A read needs an authorized
+starting URL. A reread needs a starting URL or a page already visited in the
+Run. A follow needs a verified link from an earlier observation in that Run.
+Cubby checks the Run's allowed origins, and the browser checks HTTPS, host
+permission, deny policy and the landing page. The browser claims commands
+through `/api/capture/commands/next` and reports to
+`/api/capture/commands/:id/result`. Cubby allows up to eight command records
+per Run, including any observation attached at launch.
+Each can include up to 24,000 characters of text, 40 links and 12 images,
+along with parsed tables. An incomplete page can yield incomplete evidence.
+Commands have no general click, typing, form submission or arbitrary script
+action. Sign-in and challenges require the member.
 
-## Privacy and the deny list
+The Run records progress and any decisions or requests for help. Cubby can
+apply verified, reversible repairs under member policy and holds conflicts
+for review. Starting reconciliation does not authorize overriding member
+edits or decisions.
 
-Before any feature runs a script in a tab or sends a URL, it checks the deny
-list. The built-in list covers banks and brokerages, mail, sign-in and OAuth
-hosts and paths, work and internal tools, and healthcare portals. Non-https
-pages, IP addresses and `.local`/`.internal`/`.corp` hosts are denied too.
-Cubby's `effectiveDeniedDomains` adds to it. A denied page shows **Cubby
-doesn’t read this page.**, and nothing about it is sent.
+## Order and parcel evidence opt-ins
 
-Clips carry a compact bundle:
+Under **Capture settings** in Chrome, enroll Amazon or eBay separately with
+**Use this account** while the signed-in store page on `www.amazon.com` or
+`www.ebay.com` is the active tab. Checks are tied to the verified account in
+that browser. They look for an exact order in bounded history. A miss means
+the check did not find the order in the pages it read. If receipt preview is
+requested, a matching delivered order with
+one unambiguous structured USD receipt can supply up to 20 item lines.
+Quantities and unit prices, plus supported explicit charges or discounts,
+must reconcile to the total. An order match can be reported without a
+receipt preview.
 
-- JSON-LD and OpenGraph metadata;
-- visible text and tables, bounded in size;
-- the canonical URL, product and order links, and candidate image URLs;
-- for recipes, a cleaned copy of the recipe card markup;
-- for orders, the order number, locator, fingerprint and line evidence.
-  Product links lose tracking and signed query parameters. Thumbnails are
-  fetched by the worker from their full URL, but Cubby sees only the bare
-  image URL.
+Enable UPS, USPS or FedEx separately under **Check incoming packages**.
+A carrier check can submit the matching tracking number and parcel excerpt
+for Pi to interpret using the connected subscription. The dedicated carrier
+reader can open a recognized tracking-details disclosure. Cubby verifies the
+quoted evidence and records the outcome on the Run. These checks supply
+evidence and previews. They do not save clips, book a Purchase or update
+Shipment or financial records. Safari supports clipping and Run commands
+through the Cubby app's native bridge. These order and parcel checks
+require Chrome.
 
-The bundle never includes form fields, passwords, inline scripts, CSRF or
-token meta tags, hidden or editable regions, or cookies.
-Images go through `POST /api/capture/media-upload` and a direct `PUT` to the
-presigned URL.
+**Check now** asks for eligible work. It can return **No new check started**
+when nothing is available. Follow the verification prompt if a site requires
+sign-in or a challenge, then resume the affected account or carrier in
+**Capture settings**. Restore Chrome site access if permission was removed.
+Automatic checks respect quiet hours.
 
-## Connection and permissions
+## Diagnostics and recovery
 
-In Cubby, issue a connection code for this browser and paste it into the
-popup. The extension sends the key as `Authorization: CubbyCapture <token>`.
-**Disconnect and revoke key** calls `DELETE /api/capture/grant`. Revoking
-the key in Cubby stops the extension at its next request.
+- Use **Page diagnostics → Refresh** to inspect classification, order
+  candidates, parsed structure, image candidates and access clues.
+  **Copy JSON** also includes Cubby page context. Use synthetic pages for
+  shared diagnostics because the snapshot can contain page text and IDs.
+- If signed out, sign in to Cubby in the same profile. If config sync fails,
+  use **Retry sync**. Check **Chrome access** if the extension reports missing
+  site access. Use **Pause** to stop browser reads temporarily. Use **Disable
+  this browser** to revoke its Cubby grant and **Re-enable this browser** to
+  reconnect an explicitly disabled installation.
+- Local extension storage holds the installation ID, connection status,
+  cached config and index, pause setting, up to 40 recent activity entries,
+  and account and carrier enrollment and check state scoped to the grant.
+  Activity can include order IDs, totals and item previews. Session storage
+  holds runner state, active Runs, verification tabs and recent receipt
+  fingerprints. Chrome clears session storage on exit. Both areas are
+  restricted to trusted extension contexts.
 
-A connection code is accepted only for a Cubby origin this build allows:
-`localhost` and `127.0.0.1` always, plus the comma-separated `https://`
-origins in `CUBBY_CAPTURE_ORIGINS` at build time.
+## Native updates and development
 
-Install-time permissions are `storage`, `scripting`, `activeTab` and `alarms`,
-with `https://*/*` host access so approved stores work without prompts. A
-profile that restricts site access can grant a store's own origin from the
-popup. The extension ships no remote code, and its CSP is
-`script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'`.
+The macOS installer registers `com.cubby.capture.updater`. The host checks
+the release archive's size and SHA-256 against the `chrome-latest` metadata
+before staging it. The extension checks on startup and the config alarm.
+It activates and reloads when idle. Use **Capture settings → Check for
+updates** or **Reload now** when offered. This update path uses the installed
+unpacked directory. The separate `com.cubby.capture` native host is the local
+inspection and capture bridge.
 
-## Build, package and test
-
-Run `pnpm install` at the repository root with the Node version in `.nvmrc`.
-The build and typecheck commands restore the capture bindings through Nx.
-Install Rust and `wasm-pack` for a cold build. esbuild bundles the extension
-modules and the capture bindings. The extension loads the packaged WASM file
-from its own origin.
+Use the Node version in `.nvmrc` and run `pnpm install` at the root. A cold
+capture WebAssembly build needs Rust and `wasm-pack`.
 
 ```sh
 CUBBY_CAPTURE_ORIGINS=https://cubby.example pnpm --dir apps/chrome build
+CUBBY_CAPTURE_ORIGINS=https://cubby.example pnpm --dir apps/chrome package -- --release
 CUBBY_CAPTURE_ORIGINS=https://cubby.example pnpm --dir apps/chrome build:safari
-CUBBY_CAPTURE_ORIGINS=https://cubby.example pnpm --dir apps/chrome package
-pnpm --dir apps/chrome typecheck
-pnpm --dir apps/chrome test
+pnpm --dir apps/chrome sync
 ```
 
-The Safari target strips Chrome-only manifest keys (`sidePanel`, `tabGroups`, `key`, `minimum_chrome_version`, `incognito`), keeps `nativeMessaging` so `/api/capture/*` calls proxy through `SafariWebExtensionHandler` using the containing Cubby app's Keychain session token, reuses `apps/web/public/favicon.svg` as a single SVG extension icon, disables the Chrome native updater, and writes into `apps/apple/App/SafariExtension/dist` for embedding in both `Cubby-macOS` and `Cubby-iOS` (`CubbySafariExtension`).
-
-In `chrome://extensions`, enable Developer mode and choose **Load unpacked**
-with `apps/chrome/dist`. Packaging writes
-a versioned ZIP in `apps/chrome/out/`.
-
-For a Chrome Web Store upload, add `-- --release` to the package command. It
-refuses an empty or local `CUBBY_CAPTURE_ORIGINS`, checks the built files,
-and prints the zip path, SHA-256 and version. The private trusted-testers
-listing, submission copy and update flow are in
-[Chrome Web Store release](../../docs/guide/chrome-web-store-release.md).
-
-For a parcel reader change, reproduce the layout with synthetic HTML in
-`tests/parcel-reader.spec.ts`. Replay the injected reader, report schema and quote checks with synthetic model answers while iterating. Check the built extension once for navigation and reporting.
-
-```sh
-pnpm --dir apps/chrome exec playwright test tests/parcel-reader.spec.ts
-pnpm --dir apps/chrome test tests/browser-evidence.spec.ts --workers=1 -g 'parcel disclosure|repeated tracking'
-```
-
-Playwright uses synthetic pages and a local mock of every capture endpoint
-(`tests/mock-cubby.ts`). Every request is parsed with the server's own schema
-from `@cubby/schemas/browser-companion`, and every mock answer with the server's output schema, so contract drift fails
-the test that hit it. `src/api.ts` imports only types from that module. The store pages are a synthetic
-Shopify-style account (`tests/fixtures/shop-order*.html`). Some tests stand in for things Chrome for Testing can't do under
-automation:
-
-- **Accepting a host-permission prompt:** they load a copy of the manifest
-  with host access already granted.
-
-`tests/capture.spec.ts` covers passive capture (approval, SPA route changes,
-revisit dedup, conflicts) and the switches that stop it.
-`tests/companion.spec.ts` covers config sync, live memory with gaps and
-Enrich, the clipper, order-list sync and enrichment, the background runner
-and the deny list. `tests/hardening.spec.ts` covers landing checks, late
-navigation, the daily cap, sync recovery and what a bundle never carries.
+`package` writes a versioned ZIP under `apps/chrome/out`. Release packaging
+requires configured non-local HTTPS Cubby origins and disables local origins.
+`build:safari` writes the extension embedded by the Cubby Apple apps.
+On macOS, `sync` installs a developer build in the updater's shared
+`Extension` directory. Reload it in `chrome://extensions`. Use **Reset to
+release** to leave the local override.

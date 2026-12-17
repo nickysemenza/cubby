@@ -1,3 +1,4 @@
+import type { AccountReconciliationRequest } from "@cubby/schemas/browser-repair";
 /**
  * Requests the popup sends the worker. Only the extension's own pages may
  * send them; the worker checks the sender before acting.
@@ -99,6 +100,7 @@ export type WorkerRequest =
     }
   | {
       type: "investigate";
+      reconciliation?: AccountReconciliationRequest;
       targetKind: "purchase" | "vendor_account" | "product";
       shortcode: string;
       url?: string;

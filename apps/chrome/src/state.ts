@@ -473,8 +473,18 @@ export function appendActivity(
   });
 }
 
+/** Revalidate after MV3 suspension without storing page content or URLs. */
+export type IdleObservation = {
+  run: string;
+  documentId: string;
+  locationHash: string;
+  reportedHash: string;
+  linkHashes: string[];
+};
+
 /** The one background tab the runner may have open. */
-type RunnerTab = {
+export type RunnerTab = {
+  observation?: IdleObservation;
   tabId: number;
   taskId: string;
   claimToken?: string;
@@ -755,6 +765,27 @@ export function rememberVerificationTab(
           expires: Date.now() + 30 * 60_000,
         },
       ],
+    });
+  });
+}
+
+/** A login challenge suspends a single enrollment without revoking the member's choice. */
+export function evidencePauseKey(grantId: string, scope: string) {
+  return "evidencePause:" + grantId + ":" + scope;
+}
+export async function evidencePaused(grantId: string, scope: string) {
+  const key = evidencePauseKey(grantId, scope);
+  return (await chrome.storage.local.get(key))[key] === true;
+}
+
+export function consumeVerificationTab(target: VerificationTab) {
+  return writeInOrder(async () => {
+    if (!isActiveGrant(await readState(), null, target.grantId)) return;
+    const live = await verificationTabs(target.grantId);
+    await chrome.storage.session.set({
+      evidenceHandoff: live.filter(
+        (t) => t.tabId !== target.tabId || t.page !== target.page,
+      ),
     });
   });
 }

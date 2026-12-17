@@ -34,6 +34,7 @@ const MAX_RAW_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_FILES = 10;
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const FETCH_TIMEOUT = 12_000;
+const MAX_HERO_FETCHES_IN_FLIGHT = 3;
 
 type StagedFile = { blob: Blob; contentType: string; filename?: string };
 
@@ -320,14 +321,24 @@ export async function stageImages(
   expectedGrantId?: string | null,
 ): Promise<string[]> {
   const limit = Math.min(Math.max(0, max), MAX_FILES);
-  if (limit === 0) return [];
-  if (!(await connectionStillActive(connection, undefined, expectedGrantId)))
-    return [];
+  const candidates = urls.slice(0, limit + 2);
   const fetched: StagedFile[] = [];
-  for (const url of urls.slice(0, Math.min(urls.length, limit + 2))) {
-    if (fetched.length >= limit) break;
-    const file = await fetchImage(url);
-    if (file) fetched.push(file);
+  let next = 0;
+  while (next < candidates.length && fetched.length < limit) {
+    if (!(await connectionStillActive(connection, undefined, expectedGrantId)))
+      return [];
+    // Only try as many candidates as can still fit, then fill any gaps from
+    // the next batch. Promise.all preserves candidate rank within the batch.
+    const batchSize = Math.min(
+      MAX_HERO_FETCHES_IN_FLIGHT,
+      Math.ceil(limit - fetched.length),
+    );
+    const batch = candidates.slice(next, next + batchSize);
+    const files = await Promise.all(batch.map((url) => fetchImage(url)));
+    for (const file of files) {
+      if (file) fetched.push(file);
+    }
+    next += batch.length;
   }
   return stageFiles(connection, fetched, expectedGrantId);
 }

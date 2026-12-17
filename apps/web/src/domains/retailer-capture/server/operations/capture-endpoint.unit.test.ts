@@ -782,7 +782,7 @@ describe("capture browser evidence protocol", () => {
       undefined,
       true,
     );
-    browserEvidence.mockResolvedValueOnce({
+    const orderClaim = {
       action: "claim",
       version: 1,
       claim: {
@@ -796,7 +796,8 @@ describe("capture browser evidence protocol", () => {
           accountIdentityDigest: "1".repeat(64),
         },
       },
-    });
+    } as const;
+    browserEvidence.mockResolvedValueOnce(orderClaim);
     const order = await call(
       { canonicalTracking: true, evidence: { action: "claim", version: 1 } },
       { [BROWSER_GRANT_HEADER]: GRANT_ID },
@@ -823,6 +824,28 @@ describe("capture browser evidence protocol", () => {
         action: "claim",
         claim: { target: { kind: "missing_order" } },
       },
+    });
+    expect(order.body).not.toHaveProperty("receiptCharges");
+
+    browserEvidence.mockResolvedValueOnce(orderClaim);
+    const pending = {
+      action: "claim",
+      version: 1,
+      ebayProfile: "1".repeat(64),
+    };
+    const next = await call(
+      { pendingEvidence: pending, receiptCharges: true },
+      { [BROWSER_GRANT_HEADER]: GRANT_ID },
+    );
+    expect(browserEvidence).toHaveBeenLastCalledWith(
+      expect.objectContaining({ grantId: GRANT_ID }),
+      { ...pending, pendingOnly: true },
+      undefined,
+      undefined,
+    );
+    expect(next.body).toMatchObject({
+      receiptPreview: true,
+      receiptCharges: true,
     });
   });
 });

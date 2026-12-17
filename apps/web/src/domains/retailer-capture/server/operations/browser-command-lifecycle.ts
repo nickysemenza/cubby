@@ -25,6 +25,7 @@ import {
   isDeniedBrowserHost,
   normalizeBrowserDomain,
 } from "@cubby/schemas/values/browser-domains";
+import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import {
   and,
   asc,
@@ -41,7 +42,6 @@ import {
 import type { z } from "zod";
 
 import { scheduleCoordinatorExecution } from "~/domains/run/server/repo/run-control";
-import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
 import { getPurchaseImportRunAgentNamespace } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import {
@@ -55,12 +55,15 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { outer } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   entityExternalId,
   purchase,
   run as runTable,
   vendor,
+  vendorAccount,
+  product,
 } from "~/server/db/schema";
 
 import {
@@ -68,7 +71,7 @@ import {
   isAllowedBrowserHost,
 } from "../policy/browser-policy";
 import { type CaptureMember, withGrantFence } from "../repo/grants";
-import { memberOwnsPurchase } from "../repo/purchase-scope";
+import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
 import { readMemberSettings } from "../repo/settings";
 import type { ActiveGrant } from "./capture-endpoint";
 
@@ -120,24 +123,83 @@ export function isOriginAllowedForRun(
   );
 }
 
+type BrowserTarget = {
+  input: z.output<typeof purchaseRepairRunInput>;
+  member: CaptureMember;
+};
+
+// A detail URL seen on a history page can name an order outside the
+// requested dates. Revisit and redirect paths must honor that binding too.
+// A new link still needs its own origin and observation checks.
+async function orderBinding(
+  db: Database,
+  { input, member }: BrowserTarget,
+  url: string,
+) {
+  if (input.targetKind !== "vendor_account") return null;
+  const [binding] = await repositoryQueries(db)
+    .select({
+      allowed: sql<boolean | null>`bool_and(coalesce(${and(
+        eq(
+          browserOrderLocator.vendorId,
+          parseEntityId("vendor", input.vendorId),
+        ),
+        eq(
+          purchase.vendorAccountId,
+          parseEntityId("vendorAccount", input.vendorAccountId),
+        ),
+        eq(purchase.vendorId, parseEntityId("vendor", input.vendorId)),
+        purchaseWindow(input.reconciliation),
+        memberOwnsPurchase(member),
+        notDeleted(purchase),
+      )},false))`,
+    })
+    .from(browserOrderLocator)
+    .leftJoin(purchase, eq(purchase.id, browserOrderLocator.purchaseId))
+    .where(
+      and(
+        eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
+        isNotNull(browserOrderLocator.purchaseId),
+        eq(browserOrderLocator.detailUrl, url),
+      ),
+    );
+  return binding?.allowed ?? null;
+}
+
+async function commandStillAllowed(
+  db: Database,
+  target: BrowserTarget,
+  command: { kind: string; url: string },
+) {
+  if (target.input.targetKind !== "vendor_account") return true;
+  return command.kind === "read"
+    ? (await collectAuthorizedStartUrls(db, target, command.url)).has(
+        command.url,
+      )
+    : (await orderBinding(db, target, command.url)) !== false;
+}
+
 async function collectAuthorizedStartUrls(
   db: Database,
-  loaded: NonNullable<Awaited<ReturnType<typeof loadActivePurchaseRepairRun>>>,
+  loaded: BrowserTarget,
+  target: string,
 ): Promise<Set<string>> {
   const urls = new Set<string>();
   const add = (raw: string | null | undefined) => {
     const parsed = parseVerifiedBrowserUrl(raw);
     if (parsed) urls.add(parsed.toString());
   };
-  add(loaded.input.initialUrl);
+  if (
+    loaded.input.targetKind !== "vendor_account" ||
+    !(loaded.input.reconciliation?.from || loaded.input.reconciliation?.to)
+  )
+    add(loaded.input.initialUrl);
 
   const q = repositoryQueries(db);
   if (loaded.input.targetKind === "vendor_account") {
     const vendorId = parseEntityId("vendor", loaded.input.vendorId);
-    const vendorAccountId = parseEntityId(
-      "vendorAccount",
-      loaded.input.vendorAccountId,
-    );
+    const bound = await orderBinding(db, loaded, target);
+    if (bound !== null) return new Set(bound ? [target] : []);
     const [vendorRow] = await q
       .select({ website: vendor.website })
       .from(vendor)
@@ -145,23 +207,6 @@ async function collectAuthorizedStartUrls(
       .limit(1);
     add(vendorRow?.website);
 
-    const locators = await q
-      .select({ detailUrl: browserOrderLocator.detailUrl })
-      .from(browserOrderLocator)
-      .innerJoin(purchase, eq(purchase.id, browserOrderLocator.purchaseId))
-      .where(
-        and(
-          eq(browserOrderLocator.ledgerPartyId, loaded.member.ledgerPartyId),
-          eq(browserOrderLocator.vendorId, vendorId),
-          eq(purchase.vendorAccountId, vendorAccountId),
-          eq(purchase.vendorId, vendorId),
-          memberOwnsPurchase(loaded.member),
-          notDeleted(purchase),
-        ),
-      )
-      .orderBy(desc(browserOrderLocator.updatedAt))
-      .limit(20);
-    for (const loc of locators) add(loc.detailUrl);
     return urls;
   }
 
@@ -317,6 +362,29 @@ export async function hasConnectedBrowserGrant(
   return Boolean(grant);
 }
 
+// Run inputs describe the requested target. They cannot carry ownership
+// forward after an account transfer, record retirement or purchaser change.
+function currentRepairTarget() {
+  const input = outer(runTable.input);
+  const ledgerPartyId = outer(runTable.ledgerPartyId);
+  return sql<boolean>`CASE ${input}->>'targetKind'
+   WHEN ${"vendor_account"} THEN EXISTS (
+     SELECT FROM ${vendorAccount} JOIN ${vendor} ON ${vendor.id}=${vendorAccount.vendorId}
+     WHERE ${vendorAccount.shortcode}=${input}->>'vendorAccountShortcode'
+       AND ${vendorAccount.id}::text=${input}->>'vendorAccountId'
+       AND ${vendor.id}::text=${input}->>'vendorId'
+       AND ${vendorAccount.ledgerPartyId}=${ledgerPartyId}
+       AND ${notDeleted("VendorAccount")} AND ${notDeleted("Vendor")})
+   WHEN ${"product"} THEN EXISTS (
+     SELECT FROM ${product} WHERE ${product.shortcode}=${input}->>'productShortcode'
+       AND ${product.id}::text=${input}->>'productId' AND ${notDeleted("Product")})
+   ELSE EXISTS (
+     SELECT FROM ${purchase} WHERE ${purchase.shortcode}=${input}->>'purchaseShortcode'
+       AND ${purchase.id}::text=${input}->>'purchaseId' AND ${notDeleted("Purchase")}
+       AND ${memberOwnsPurchase({ ledgerPartyId })})
+ END`;
+}
+
 export async function loadActivePurchaseRepairRun(db: Database, runId: RunId) {
   const [row] = await repositoryQueries(db)
     .select()
@@ -325,6 +393,7 @@ export async function loadActivePurchaseRepairRun(db: Database, runId: RunId) {
       and(
         eq(runTable.id, runId),
         eq(runTable.purpose, runPurpose.enum.purchase_repair),
+        currentRepairTarget(),
         isNull(runTable.deletedAt),
         isNull(runTable.retiredAt),
       ),
@@ -334,14 +403,12 @@ export async function loadActivePurchaseRepairRun(db: Database, runId: RunId) {
   const parsedInput = purchaseRepairRunInput.safeParse(row.input);
   if (!parsedInput.success) return null;
   if (!row.actorUserId || !row.ledgerPartyId) return null;
-  return {
-    run: row,
-    input: parsedInput.data,
-    member: {
-      userId: row.actorUserId,
-      ledgerPartyId: row.ledgerPartyId,
-    } satisfies CaptureMember,
-  };
+  const member = {
+    userId: row.actorUserId,
+    ledgerPartyId: row.ledgerPartyId,
+  } satisfies CaptureMember;
+
+  return { run: row, input: parsedInput.data, member };
 }
 
 // ---- Pi -> Server browser command queue ----------------------------------
@@ -384,8 +451,20 @@ export async function enqueueBrowserCommand(
     };
   }
   const normalizedTarget = parsedUrl.toString();
+  if (
+    input.kind !== "read" &&
+    (await orderBinding(db, loaded, normalizedTarget)) === false
+  )
+    return {
+      status: "refused" as const,
+      reason: "This order is outside the current account selection.",
+    };
   if (input.kind === "read") {
-    const startUrls = await collectAuthorizedStartUrls(db, loaded);
+    const startUrls = await collectAuthorizedStartUrls(
+      db,
+      loaded,
+      normalizedTarget,
+    );
     if (!startUrls.has(normalizedTarget)) {
       return {
         status: "refused" as const,
@@ -419,7 +498,7 @@ export async function enqueueBrowserCommand(
     }
   } else {
     const [startUrls, priorRows] = await Promise.all([
-      collectAuthorizedStartUrls(db, loaded),
+      collectAuthorizedStartUrls(db, loaded, normalizedTarget),
       repositoryQueries(db)
         .select({
           url: browserAgentCommand.url,
@@ -718,6 +797,7 @@ export async function claimNextBrowserCommand(
         runStatus: runTable.status,
         runGeneration: runTable.dispatchEventId,
         runInput: runTable.input,
+        currentTarget: currentRepairTarget(),
       })
       .from(browserAgentCommand)
       .innerJoin(runTable, eq(runTable.id, browserAgentCommand.runId))
@@ -731,6 +811,9 @@ export async function claimNextBrowserCommand(
             isNull(browserAgentCommand.targetGrantId),
             eq(browserAgentCommand.targetGrantId, grant.grantId),
           ),
+          eq(runTable.purpose, runPurpose.enum.purchase_repair),
+          eq(runTable.actorUserId, grant.member.userId),
+          eq(runTable.ledgerPartyId, grant.member.ledgerPartyId),
           isNull(runTable.deletedAt),
           isNull(runTable.retiredAt),
         ),
@@ -744,6 +827,7 @@ export async function claimNextBrowserCommand(
       const parsedRunInput = purchaseRepairRunInput.safeParse(item.runInput);
       const parsedUrl = parseVerifiedBrowserUrl(item.command.url);
       const ok =
+        item.currentTarget &&
         item.runStatus === "running" &&
         item.runGeneration === item.command.generation &&
         parsedRunInput.success &&
@@ -753,7 +837,15 @@ export async function claimNextBrowserCommand(
           parsedRunInput.data.allowedOrigins,
           settings,
         );
-      if (ok) valid.push(item);
+      if (
+        ok &&
+        (await commandStillAllowed(
+          tx,
+          { input: parsedRunInput.data, member: grant.member },
+          item.command,
+        ))
+      )
+        valid.push(item);
       else staleIds.push(item.command.id);
     }
     if (staleIds.length > 0) {
@@ -873,7 +965,8 @@ export async function reportBrowserCommandResult(
     if (
       !loaded ||
       loaded.run.status !== "running" ||
-      loaded.run.dispatchEventId !== row.generation
+      loaded.run.dispatchEventId !== row.generation ||
+      !(await commandStillAllowed(tx, loaded, row))
     ) {
       await q
         .update(browserAgentCommand)
@@ -893,6 +986,8 @@ export async function reportBrowserCommandResult(
       const finalParsed = parseVerifiedBrowserUrl(input.observation.finalUrl);
       if (
         !finalParsed ||
+        (finalParsed.href !== row.url &&
+          (await orderBinding(tx, loaded, finalParsed.href)) === false) ||
         !isOriginAllowedForRun(
           finalParsed.hostname,
           loaded.input.allowedOrigins,

@@ -204,7 +204,7 @@ describe("financial Work sources", () => {
       memberOnly: false,
     });
 
-  it("excludes unactionable purchase research", async () => {
+  it("shows past purchase gaps without authorizing repairs or including planned orders", async () => {
     const vendor = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic Work facts vendor",
     });
@@ -231,7 +231,7 @@ describe("financial Work sources", () => {
       .update(expense)
       .set({ deletedAt: new Date() })
       .where(eq(expense.id, deleted.id));
-    await createPurchaseEventRecord(ctx.db, "purchase", {
+    const empty = await createPurchaseEventRecord(ctx.db, "purchase", {
       vendorId: vendor.id,
       date: "2026-09-01",
     });
@@ -242,8 +242,17 @@ describe("financial Work sources", () => {
     await publishAllQualityFixtures(ctx.db);
     await drainStoredDerived(ctx.db);
     const research = await read("purchase_vendor_account");
-    expect(research.items).toEqual([]);
-    expect(research.meta.totalCount).toBe(0);
+    expect(new Set(research.items.map((row) => row.id))).toEqual(
+      new Set([order.shortcode, empty.shortcode]),
+    );
+    expect(research.meta.totalCount).toBe(2);
+    for (const item of research.items) {
+      expect(item.actions).toEqual([]);
+      expect(item.reasonKeys).toContain("purchase_vendor_account");
+    }
+    expect(
+      research.items.find((row) => row.id === order.shortcode)?.amount,
+    ).toBe(23);
     expect(
       (
         await readRecordWorkQueue(ctx.db, {

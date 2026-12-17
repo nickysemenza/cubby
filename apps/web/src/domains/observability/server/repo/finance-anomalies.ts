@@ -13,6 +13,9 @@ import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 
+const MIN_BILL_CADENCE_DAYS = 7;
+const MAX_MISSED_CYCLES = 3;
+
 export async function readFinanceAnomalies(
   db: Database,
   now = new Date(),
@@ -75,7 +78,13 @@ export async function readFinanceAnomalies(
       ORDER BY "daysOpen" DESC,t.shortcode`,
   );
   return {
-    missingRecurringBills,
+    // Short runs of purchases can be regular during a trip. After several
+    // missed cycles, a formerly regular bill is less likely to still be due.
+    missingRecurringBills: missingRecurringBills.filter(
+      (bill) =>
+        bill.cadenceDays >= MIN_BILL_CADENCE_DAYS &&
+        bill.daysSinceLast <= bill.cadenceDays * MAX_MISSED_CYCLES,
+    ),
     categorySpikes,
     unsettledPurchases,
     unmatchedSettlements,

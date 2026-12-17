@@ -113,6 +113,20 @@ than one cause. Pivot compares Cause × Type. Selecting either opens Records in
 the same scope, ordered Valuable or Oldest. The URL keeps the layout, cause
 and order. Partial coverage names the unavailable inputs and omits totals.
 
+Each quality check has one Work source. Domain sources keep their actions.
+Work groups the remaining checks by record for investigation. Seeing a gap
+grants no new permission to edit that record. For example, a missing vendor
+account can appear in Work while the evidence still leaves two accounts possible.
+
+When a search cannot establish a fact, the gap stays visible under Waiting.
+The list and record both exclude that check from repeat research until new
+evidence arrives. Other checks on the same record remain available.
+
+Work uses published assessments from the current rules. An older or missing
+assessment makes coverage partial. Opening a record evaluates its checks
+directly. Daily maintenance revisits missing and outdated assessments after
+search indexing. The weekly rebuild still checks the full collection.
+
 Owner represents current source authority. Member sessions can work shared
 and ownerless records within that authority. Private originals, account work and writes follow their
 source access. Apply that fence before counts or paging. **Me** includes shared

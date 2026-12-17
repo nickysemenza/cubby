@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { dataExceptionReason } from "./data-quality-shape";
+import {
+  dataExceptionReason,
+  type DataExceptionReason,
+} from "./data-quality-shape";
 import {
   type DataCheck,
   dataCheck,
@@ -93,3 +96,43 @@ export const clearDataExceptionInput = z.object({
   check: dataCheck,
 });
 export type ClearDataExceptionInput = z.infer<typeof clearDataExceptionInput>;
+
+export const researchWaitReasons = [
+  "research_no_public_source",
+  "research_not_identifiable",
+] as const satisfies readonly DataExceptionReason[];
+
+export const isResearchWaitReason = (reason: string) =>
+  researchWaitReasons.some((candidate) => candidate === reason);
+
+export const researchDuplicateReason = "research_duplicate_pending";
+// A source being unavailable cannot establish that a fact was never issued.
+// Email is exceptional because its writer requires provider-confirmed deletion.
+export const waitingQualityReasons = [
+  ...researchWaitReasons,
+  researchDuplicateReason,
+  "unavailable",
+  "history_expired",
+  "insufficient_detail",
+] as const satisfies readonly DataExceptionReason[];
+export const isWaitingQualityReason = (reason: string, check: string) =>
+  check !== "email_original_missing" &&
+  waitingQualityReasons.some((candidate) => candidate === reason);
+
+/** Record badges and the full breakdown use the same active evidence. */
+export function qualityCheckStateLabel(
+  check: DataCheck,
+  state: "gap" | "excepted" | "satisfied" | "not_applicable",
+  reason?: DataExceptionReason,
+) {
+  if (state === "gap") {
+    if (reason && isWaitingQualityReason(reason, check))
+      return "Waiting for evidence";
+    return dataCheckKind[check] === "defect" ? "Defect" : "Missing data";
+  }
+  if (state === "not_applicable") return "Not applicable";
+  if (state === "satisfied") return "Satisfied";
+  if (reason === "not_issued") return "Confirmed absent";
+  if (reason === "not_applicable") return "Not applicable";
+  return "Accepted exception";
+}

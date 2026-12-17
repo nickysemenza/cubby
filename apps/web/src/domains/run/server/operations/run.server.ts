@@ -14,8 +14,12 @@ import {
   previewImportUndo,
   undoImport,
 } from "~/domains/purchase-import/server/repo/undo-import";
-import { loadPurchaseRepairContext } from "~/domains/retailer-capture/server/operations/browser-repair";
+import {
+  loadPurchaseRepairContext,
+  startPurchaseRepairRun,
+} from "~/domains/retailer-capture/server/operations/browser-repair";
 import { runContract } from "~/domains/run/run.contract";
+import { joinActiveManualRun } from "~/domains/run/server/repo/active-manual-run";
 import {
   findActivePurchaseAgentGrant,
   PURCHASE_AGENT_OAUTH_CLIENT_ID,
@@ -65,6 +69,7 @@ import {
 
 import { retryRunStep } from "../service/step-run";
 import { startSweep, estimateSweep } from "../service/sweep";
+import { repairContextPage } from "./repair-context-page";
 
 /** Import runs belong to a household member's ledger party. */
 async function memberParty(context: AuthenticatedRequestContext) {
@@ -78,8 +83,10 @@ async function readPurchaseRepairRunContext(
   context: AuthenticatedRequestContext,
   runId: RunId,
   generation?: string,
+  afterPurchase?: string,
+  evidenceCursor?: Parameters<typeof repairContextPage>[1],
 ) {
-  return withTransactionDatabase(context.db, async (tx) => {
+  const result = await withTransactionDatabase(context.db, async (tx) => {
     const auth = await loadAgentMcpAuth(
       tx,
       runId,
@@ -99,8 +106,9 @@ async function readPurchaseRepairRunContext(
         "RUN_CONTROL_REFUSED",
         "The private repair Run's authorization is no longer current.",
       );
-    return loadPurchaseRepairContext(tx, runId);
+    return loadPurchaseRepairContext(tx, runId, afterPurchase);
   });
+  return repairContextPage(result, evidenceCursor);
 }
 
 /** Store the public selection. The Run resolves it in bounded pages. */
@@ -228,6 +236,17 @@ export const runHandlers = implementOperationDomain(runContract, {
           : null,
     };
   },
+  startRepair: async (context, input) => {
+    requireMemberControl(context.actorContext);
+    const party = await memberParty(context);
+    const result = await startPurchaseRepairRun(
+      context.db,
+      { userId: context.actorContext.userId, name: party.name, email: null },
+      party,
+      input,
+    );
+    return { runId: result.runShortcode, created: result.created };
+  },
   repairContext: async (context, input) => {
     const actor = context.actorContext;
     if (actor.agentId?.startsWith("pi:")) {
@@ -240,6 +259,8 @@ export const runHandlers = implementOperationDomain(runContract, {
         context,
         actor.runId,
         actor.generation,
+        input.afterPurchase,
+        input.evidenceCursor,
       );
     }
     if (!input.runId)
@@ -250,6 +271,9 @@ export const runHandlers = implementOperationDomain(runContract, {
     return readPurchaseRepairRunContext(
       context,
       await resolveOrThrow(context.db, "run", input.runId),
+      undefined,
+      input.afterPurchase,
+      input.evidenceCursor,
     );
   },
   workSnapshot: async (context, input) => {
@@ -367,8 +391,9 @@ export const runHandlers = implementOperationDomain(runContract, {
   control: controlRunOperation,
   sweep: async (context, input) => {
     let families: SweepFamilyScope[];
+    let party: Awaited<ReturnType<typeof memberParty>>;
     try {
-      await memberParty(context);
+      party = await memberParty(context);
       if (!context.actorContext.runId)
         requireMemberControl(context.actorContext);
       families = sweepScopes(input);
@@ -382,6 +407,17 @@ export const runHandlers = implementOperationDomain(runContract, {
       throw error;
     }
     return withTransactionDatabase(context.db, async (database) => {
+      if (
+        !context.actorContext.runId &&
+        families.some((f) => f.family === "reconciliation")
+      ) {
+        const active = await joinActiveManualRun(
+          getDb(database),
+          { userId: context.actorContext.userId, ledgerPartyId: party.id },
+          { kind: "sweep", families },
+        );
+        if (active) return { runId: active.runShortcode };
+      }
       const runId = await startSweep(database, context.actorContext, {
         trigger: context.actorContext.runId ? "scheduled" : "manual",
         parentRunId: context.actorContext.runId ?? undefined,

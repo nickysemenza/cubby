@@ -4,7 +4,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
-import { derivedCaptureTables } from "~/server/db/derived-capture";
+import {
+  derivedCaptureTables,
+  membershipKey,
+} from "~/server/db/derived-capture";
 import { entityStoredDerivedDeclarations } from "~/server/db/derived-declarations";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { getDb } from "~/server/db/helpers/core";
@@ -340,16 +343,21 @@ describe("derived write capture", () => {
     ]);
   });
 
-  it("captures only tables keyed by a uuid id", async () => {
+  it("captures each table by its declared UUID key", async () => {
     const tables = [...derivedCaptureTables().keys()];
     const { rows } = await unwrapDb(ctx.db).execute<{
       table_name: string;
       data_type: string | null;
     }>(sql`
       SELECT t.name AS table_name, c.data_type
-      FROM unnest(${sql.raw(`ARRAY[${tables.map((t) => `'${t}'`).join(",")}]::text[]`)}) AS t(name)
+      FROM (VALUES ${sql.join(
+        tables.map(
+          (name) => sql`(${name}::text,${membershipKey(name) ?? "id"}::text)`,
+        ),
+        sql`, `,
+      )}) AS t(name, key_column)
       LEFT JOIN information_schema.columns c
-        ON c.table_schema = 'public' AND c.table_name = t.name AND c.column_name = 'id'
+        ON c.table_schema = 'public' AND c.table_name = t.name AND c.column_name = t.key_column
       WHERE c.data_type IS DISTINCT FROM 'uuid'
     `);
     expect(rows).toEqual([]);

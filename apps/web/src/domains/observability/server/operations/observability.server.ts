@@ -114,7 +114,9 @@ export const observabilityHandlers = implementOperationDomain(
         qualityOverviewData,
         () => readQualityOverview(ctx.db),
         input?.forceRefresh,
-        true,
+        // Only explicit snapshot consumers accept stale daytime data.
+        // A manual refresh still overrides quiet hours.
+        input?.preferSnapshot || input?.forceRefresh,
         ctx.db,
       ),
   },

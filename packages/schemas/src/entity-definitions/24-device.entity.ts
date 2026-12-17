@@ -1,6 +1,6 @@
 import { presenceOptions } from "./filter-helpers";
 import { fkEdge, unsupported } from "./edges";
-import { attachedImageInputs } from "./image-description-inputs";
+import { deviceImageInputs } from "./device-quality-inputs";
 import {
   entitySelect,
   optionalVal,
@@ -542,39 +542,7 @@ const { definition, readSchemas } = defineEntityModel({
     delete: { mode: "soft", bulk: true },
     merge: true,
     dataQuality: {
-      inputs: [
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [{ table: "Device", from: "productId", to: "id" }],
-        },
-        ...attachedImageInputs([
-          { table: "Product", from: "id", to: "id" },
-          { table: "Device", from: "productId", to: "id" },
-        ]),
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "brandId"],
-          path: [{ table: "Device", from: "productId", to: "id" }],
-        },
-        {
-          table: "Vendor",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
-            { table: "Product", from: "brandId", to: "id" },
-            { table: "Device", from: "productId", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "Vendor", from: "id", to: "id" },
-          { table: "Product", from: "brandId", to: "id" },
-          { table: "Device", from: "productId", to: "id" },
-        ]),
-      ],
-
+      inputs: deviceImageInputs(),
       checks: [
         {
           id: "device_owner_missing",

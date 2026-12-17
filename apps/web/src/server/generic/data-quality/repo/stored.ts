@@ -86,7 +86,7 @@ async function loadExceptions(
     );
 }
 
-/** Member waivers stay in force. Research outcomes apply until new evidence on the record. */
+/** Apply each receipt only while its evidence still holds. */
 export async function evaluateLiveQuality(
   db: ReaderDb,
   entry: StoredEntityChecks<ScoredEntity, ScoredTable>,
@@ -242,6 +242,7 @@ export async function publishQualitySnapshots(
         ).rows.map(({ id }) => id)
       : [],
   );
+  const { table } = storedEntryFor(kind);
   const covered = ids.filter((id) => !superseded.has(id));
   if (!covered.length) return [];
   // A batch can prepare before a session writes its research outcome.
@@ -291,7 +292,9 @@ export async function publishQualitySnapshots(
         AS r("entityId" uuid, kind text, "rulesVersion" integer, checks jsonb, "observedAt" timestamp)
     ), removed AS (
       DELETE FROM "QualitySnapshot" q WHERE q.kind = ${kind} AND q."entityId" = ANY(${uuidArrayParam(covered)})
-        AND (NOT EXISTS (SELECT 1 FROM input i WHERE i."entityId" = q."entityId")
+        -- A missing preparation row may predate a restore and a newer
+          -- publication. Only remove a snapshot if the record is still gone.
+        AND (NOT EXISTS (SELECT 1 FROM ${table} WHERE ${table.id}=q."entityId" AND ${liveQualityRow(table)})
           OR NOT EXISTS (SELECT 1 FROM "Entity" live WHERE live.id = q."entityId" AND ${notDeleted("live")}))
       RETURNING q."entityId"
     ), written AS (
@@ -302,7 +305,9 @@ export async function publishQualitySnapshots(
       ON CONFLICT ("entityId") DO UPDATE SET
         kind = EXCLUDED.kind, "rulesVersion" = EXCLUDED."rulesVersion",
         checks = EXCLUDED.checks, "computedAt" = EXCLUDED."computedAt"
-      WHERE ("QualitySnapshot".kind, "QualitySnapshot"."rulesVersion", "QualitySnapshot".checks)
+      WHERE "QualitySnapshot"."rulesVersion" <= EXCLUDED."rulesVersion"
+        AND "QualitySnapshot"."computedAt" <= EXCLUDED."computedAt"
+        AND ("QualitySnapshot".kind, "QualitySnapshot"."rulesVersion", "QualitySnapshot".checks)
         IS DISTINCT FROM (EXCLUDED.kind, EXCLUDED."rulesVersion", EXCLUDED.checks)
       RETURNING "entityId"
     ) SELECT "entityId" FROM written UNION ALL SELECT "entityId" FROM removed`,

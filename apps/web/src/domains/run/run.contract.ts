@@ -1,5 +1,6 @@
 import { agentConversationSchema } from "@cubby/schemas/agent-conversation";
 import { aiRunUsageInput, aiRunUsageOut } from "@cubby/schemas/ai";
+import { startPurchaseRepairInput } from "@cubby/schemas/browser-repair";
 import { mailReclassificationRead } from "@cubby/schemas/email-actions";
 import { mailImportGapCategory } from "@cubby/schemas/email-fields";
 import { runOut } from "@cubby/schemas/entities/run";
@@ -17,7 +18,10 @@ import {
   discoveryEmailAuditPage,
 } from "@cubby/schemas/mailbox-research";
 import { runTargetDeviceWorkState } from "@cubby/schemas/photo-import-run";
-import { purchaseRepairContextMcpResult } from "@cubby/schemas/purchase-agent-services";
+import {
+  purchaseRepairContextMcpResult,
+  repairEvidenceCursor,
+} from "@cubby/schemas/purchase-agent-services";
 import {
   proposedImportFix,
   runFindingEntity,
@@ -308,11 +312,24 @@ export const runContract = defineContract(
         nextCursor: z.number().int().nonnegative().nullable(),
       }),
     }),
+    startRepair: mutation({
+      description:
+        "Start or join a private Chrome investigation by Purchase, Vendor Account or Product shortcode. Supply vendorShortcode with reconciliation to use your own active Vendor Account. For a Purchase or Vendor Account set reconciliation.mode to fill_gaps to reuse current evidence or refresh_all to revisit prior successes. Optional inclusive from and to on accounts exclude undated purchases. Use investigate to inspect or repair for verified reversible corrections. For a public barcode search specify Product, investigate and publicResearch without a URL. Returns the Run shortcode for work_snapshot.",
+      openWorld: true,
+      nativeModels: { input: "json" },
+      input: startPurchaseRepairInput,
+      output: z.object({ runId: runShortcode, created: z.boolean() }),
+      invalidates: ["runOnly"],
+    }),
     repairContext: query({
       description:
-        "Read saved evidence for a private Chrome repair Run you own. Members supply its Run shortcode. A delegated repair Run omits the shortcode to read its own target.",
+        "Read saved evidence for a private Chrome repair Run you own. Members supply its Run shortcode. A delegated repair Run omits the Run shortcode. For Vendor Accounts pass each nextAfterPurchase as afterPurchase until null. remainingPurchases counts saved orders after this page within the authorized window. If nextEvidence is present, arrays are partial. Repeat the same page with evidenceCursor set to nextEvidence until absent. Combine by shortcode and append shipment events before advancing afterPurchase.",
       readPolicy: "strong",
-      input: z.strictObject({ runId: runShortcode.optional() }),
+      input: z.strictObject({
+        runId: runShortcode.optional(),
+        afterPurchase: purchaseShortcode.optional(),
+        evidenceCursor: repairEvidenceCursor.optional(),
+      }),
       output: purchaseRepairContextMcpResult,
     }),
     workSnapshot: query({

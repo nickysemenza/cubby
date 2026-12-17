@@ -13,19 +13,19 @@ const unresolvedOwnership = (
   AND NOT COALESCE(${proof}->'resolvedHistoricalTransactionIds' ? ${historicalId}::text,false)`;
 
 /** Historical bindings block automatic acceptance; they never establish the owner. */
-export const sourceOccurrenceHasUnresolvedHistory = (
-  id: SQL,
-  acceptedId: SQL,
-) =>
+export const unresolvedSourceBindings = (id: SQL, acceptedId: SQL) =>
   // includes-deleted: retained aliases and owner reservations fence unresolved historical acceptance.
-  sql`EXISTS (
-  SELECT 1 FROM "FinancialEvidenceAlias" observed
+  sql`SELECT historical."accountId" FROM "FinancialEvidenceAlias" observed
   JOIN "FinancialEvidenceAlias" binding ON binding.source=observed.source AND binding.value=observed.value
   JOIN "FinancialTransaction" historical ON historical.id=binding."historicalTransactionId" AND ${notDeleted("historical")}
   JOIN "SourceTransactionRecord" owner ON owner.id=observed."eventId"
   WHERE observed."eventId"=${id} AND ${notDeleted("binding")}
-    AND ${unresolvedOwnership(sql`binding."historicalTransactionId"`, acceptedId, sql`owner."identityProof"`)}
-)`;
+    AND ${unresolvedOwnership(sql`binding."historicalTransactionId"`, acceptedId, sql`owner."identityProof"`)}`;
+
+export const sourceOccurrenceHasUnresolvedHistory = (
+  id: SQL,
+  acceptedId: SQL,
+) => sql`EXISTS (${unresolvedSourceBindings(id, acceptedId)})`;
 
 // occurrenceIds is already a SQL array expression, not an interpolated JavaScript array.
 /* oxlint-disable cubby/no-unsafe-sql-array-interpolation */

@@ -1,3 +1,4 @@
+import { deviceImageInputs } from "./device-quality-inputs";
 import { booleanOptions, presenceOptions } from "./filter-helpers";
 import { fkEdge, unsupported } from "./edges";
 import {
@@ -557,6 +558,36 @@ const { definition, readSchemas } = defineEntityModel({
         {
           relationPath: ["device", "hardware"],
           sourceClass: "catalog-reference",
+        },
+      ],
+    },
+    dataQuality: {
+      inputs: [
+        {
+          table: "Device",
+          match: { id: "deviceId" },
+          columns: ["deletedAt", "productId"],
+        },
+        ...deviceImageInputs([
+          { table: "DeviceInstall", from: "deviceId", to: "id" },
+        ]),
+      ],
+      checks: [
+        {
+          id: "device_install_device",
+          facet: "linkage",
+          label: "Active device",
+          placement: { field: "deviceId" },
+          satisfiedLabel: "Active device linked",
+          message: "The install points to a retired device.",
+        },
+        {
+          id: "device_install_version",
+          facet: "identity",
+          label: "App version",
+          placement: { field: "appVersion" },
+          satisfiedLabel: "App version reported",
+          message: "The install has not reported its app version.",
         },
       ],
     },

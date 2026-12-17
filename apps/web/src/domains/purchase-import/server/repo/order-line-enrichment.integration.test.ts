@@ -47,6 +47,7 @@ import {
   qualitySnapshot,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 
 import { requestOrderLineEnrichment } from "./order-line-enrichment";
 
@@ -570,7 +571,7 @@ describe("order-line enrichment", () => {
         .values({
           entityId: item.id,
           kind: "product",
-          rulesVersion: 7,
+          rulesVersion: storedEntryFor("product").rulesVersion,
           checks: { product_external_id: "gap" },
         });
 

@@ -1,3 +1,4 @@
+import type { ScoredEntity } from "@cubby/schemas/data-quality";
 import { entitySchema } from "@cubby/schemas/entity";
 import { NUTRITION_TOTALS_CALCULATION_VERSION } from "@cubby/schemas/nutrition";
 import type { SearchableEntity } from "@cubby/schemas/search";
@@ -17,6 +18,7 @@ import {
   repositoryTransactionDatabase,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
+import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import {
   computedDecision,
   validateComputedResult,
@@ -123,6 +125,27 @@ const workInputUnpublished = (
       )`;
   }
 };
+
+/** Daily gap repair uses the same evaluator version as Work. Never downgrade a
+ * publication made by a newer Worker during rollout. */
+export async function enumerateOutdatedQuality(
+  db: Database,
+  kind: ScoredEntity,
+  after: string | undefined,
+  limit: number,
+) {
+  const { rulesVersion } = storedEntryFor(kind);
+  const result = await withBackgroundStatementTimeout(db, (tx) =>
+    getDb(tx).execute<{ id: string }>(sql`
+      SELECT e.id FROM "Entity" e
+      LEFT JOIN "QualitySnapshot" q ON q."entityId" = e.id AND q.kind = e.kind
+      WHERE e.kind = ${kind} AND ${notDeleted("e")} AND e."mergedIntoId" IS NULL
+        ${after ? sql`AND e.id > ${after}::uuid` : sql``}
+        AND (q."entityId" IS NULL OR q."rulesVersion" < ${rulesVersion})
+      ORDER BY e.id LIMIT ${limit}`),
+  );
+  return result.rows.map((row) => row.id);
+}
 
 /** Enumerate one bounded page; the Pass owns attempts and position. */
 export async function enumerateSnapshotPage(

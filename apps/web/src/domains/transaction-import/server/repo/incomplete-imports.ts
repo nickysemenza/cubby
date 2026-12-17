@@ -1,12 +1,13 @@
 import { sql } from "drizzle-orm";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { transactionImportRecord } from "~/server/db/retained-tables";
 
 /**
  * Provider exports whose stored rows fall short of what the client declared,
- * or coverage-window imports that never completed. One query shared by the
- * Problems detector and the Work source so the two never disagree.
+ * or coverage-window imports that never completed. Shared by quality, the
+ * Problems detector and the Work source.
  *
  * A coverage retry mints a new fingerprint rather than resuming the stalled
  * attempt, so once a later live import completes the exact same
@@ -14,11 +15,13 @@ import { transactionImportRecord } from "~/server/db/retained-tables";
  * unfinished attempt is superseded. It stays live as provenance for its
  * `TransactionImportRecord` members; it just stops being reported.
  *
- * Selects `id, source, label, fingerprint, rowCountDeclared, rowCountStored`.
+ * The optional IDs scope the imports being checked before membership is
+ * counted. A matching retry can be outside that set.
  */
-export const incompleteTransactionImportsSql = sql`
+export function buildIncompleteTransactionImportsSql(ids?: readonly string[]) {
+  return sql`
   SELECT
-    si.id,
+    si.id, si.shortcode,
     si.source,
     si.label,
     si.fingerprint,
@@ -29,6 +32,7 @@ export const incompleteTransactionImportsSql = sql`
   LEFT JOIN "SourceTransactionRecord" sr
     ON sr.id = member."statementRowId" AND ${notDeleted("sr")}
   WHERE ${notDeleted("si")} AND si."rowCountDeclared" IS NOT NULL
+    ${ids === undefined ? sql.empty() : sql`AND si.id = ANY(${uuidArrayParam(ids)})`}
     AND NOT (
       si.coverage IS NOT NULL AND si."completedAt" IS NULL AND EXISTS (
         SELECT 1
@@ -54,4 +58,8 @@ export const incompleteTransactionImportsSql = sql`
   GROUP BY si.id, si.source, si.label, si.fingerprint, si."rowCountDeclared", si.coverage, si."completedAt"
   HAVING count(sr.id) < si."rowCountDeclared"
     OR (si.coverage IS NOT NULL AND si."completedAt" IS NULL)
-`;
+  `;
+}
+
+export const incompleteTransactionImportsSql =
+  buildIncompleteTransactionImportsSql();

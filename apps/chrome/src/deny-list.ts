@@ -1,3 +1,4 @@
+import { decodedForms } from "@cubby/schemas/values/safe-page-url";
 /**
  * Pages the extension leaves alone: non-https protocols, local/private hosts,
  * explicit auth endpoints (`/login`, `/oauth`, etc.) and any member-supplied
@@ -17,7 +18,7 @@ const DENIED_HOST_SUFFIXES = [
 ];
 /** Sign-in, OAuth and account-security paths on any host. */
 const DENIED_PATH =
-  /\/(?:oauth2?|authorize|saml|sso|openid|signin|sign-in|login|logon|mfa|2fa|password|account\/security)(?:[/?#.]|$)/iu;
+  /\/(?:oauth2?|authorize|saml|sso|openid|signin|sign-in|login|logon|mfa|2fa|checkpoint|challenge|captcha|password|account\/security)(?:[/?#.]|$)/iu;
 
 export function hostOf(rawUrl: string): string | null {
   try {
@@ -66,6 +67,36 @@ export function isDeniedUrl(
   if (DENIED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) return true;
   if (extraDenied.some((domain) => hostMatches(host, domain))) return true;
   return DENIED_PATH.test(url.pathname);
+}
+
+/** Only for handing an existing inactive tab to its owner. This must never
+ * grant permission to read a sign-in page, follow a link or open a new tab. */
+export function verificationDestination(
+  source: string,
+  landed: string,
+  denied: readonly string[],
+) {
+  const from = URL.parse(source);
+  const to = URL.parse(landed);
+  if (
+    !from ||
+    !to ||
+    isDeniedUrl(source, denied) ||
+    to.protocol !== "https:" ||
+    to.username ||
+    to.password ||
+    to.port ||
+    denied.some((domain) => hostMatches(to.hostname, domain))
+  )
+    return false;
+  if (from.origin === to.origin) return true;
+  // Match a dedicated identity host under the exact enrolled domain. Never
+  // infer a common parent from arbitrary sibling or tenant subdomains.
+  const base = normalizedDomain(from.hostname);
+  return (
+    base.includes(".") &&
+    DENIED_HOST_PREFIXES.some((prefix) => to.hostname === prefix + base)
+  );
 }
 
 /**
@@ -170,37 +201,6 @@ const UNSAFE_LINK_WORD =
 const SECRET_QUERY_KEY =
   /^(?:token|sig|signature|auth|key|secret|password|session|email|code)$|token|signature|secret|password|session/iu;
 const EMAIL = /[^\s@/?&=]+@[^\s@/?&=]+\.[a-z]{2,}/iu;
-
-const STILL_ENCODED = /%[0-9a-f]{2}/iu;
-
-function hasControl(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return true;
-  }
-  return false;
-}
-
-/**
- * Every spelling of `value` decoded up to twice (`%252F` → `%2F` → `/`), or
- * null when an escape is malformed, a control character appears, or residual
- * percent-encoding remains after the second round.
- */
-function decodedForms(value: string): string[] | null {
-  const forms = [value];
-  let current = value;
-  for (let round = 0; round < 2; round++) {
-    if (!current.includes("%")) break;
-    try {
-      current = decodeURIComponent(current);
-    } catch {
-      return null;
-    }
-    forms.push(current);
-  }
-  if (STILL_ENCODED.test(current) || forms.some(hasControl)) return null;
-  return forms;
-}
 
 /**
  * Whether `rawUrl` is a safe order detail link to open from the order list

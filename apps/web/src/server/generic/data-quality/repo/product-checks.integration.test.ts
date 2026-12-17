@@ -1,6 +1,7 @@
 import { entitySummary } from "@cubby/schemas/entity-summary";
 import { productFiltersSchema } from "@cubby/schemas/product";
 import { workQueueInput } from "@cubby/schemas/work-queue";
+import { memberCanWork } from "@cubby/schemas/work-queue-policy";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -169,6 +170,49 @@ describe("stored Product quality", () => {
     expect(await gaps()).not.toContain("product_image");
   });
 
+  it("keeps an absence decision through unrelated edits and retires it after contradictory evidence", async () => {
+    const { item } = await seed();
+    await updateProduct(ctx.db, item.entityId, { model: null }, ctx.actor);
+    await refresh();
+    const check = "product_external_id";
+    await setDataException(
+      ctx.db,
+      {
+        entityId: item.id,
+        check,
+        reason: "not_issued",
+        note: "Synthetic manufacturer confirms this item has no identifier.",
+      },
+      ctx.actor,
+    );
+    const quality = async () =>
+      (
+        await loadDataQualities(ctx.db, "product", [item.entityId], "stored")
+      ).get(item.entityId)!;
+    await updateProduct(
+      ctx.db,
+      item.entityId,
+      { notes: "Storage instructions" },
+      ctx.actor,
+    );
+    await refresh();
+    expect((await quality()).exceptions).toContainEqual(
+      expect.objectContaining({ check, state: "active" }),
+    );
+    await updateProduct(ctx.db, item.entityId, { model: "EX-101" }, ctx.actor);
+    await refresh();
+    expect((await quality()).exceptions).toContainEqual(
+      expect.objectContaining({ check, state: "stale" }),
+    );
+    await updateProduct(ctx.db, item.entityId, { model: null }, ctx.actor);
+    await refresh();
+    const reopened = await quality();
+    expect(reopened.exceptions).toContainEqual(
+      expect.objectContaining({ check, state: "stale" }),
+    );
+    expect(reopened.gaps.map((gap) => gap.check)).toContain(check);
+  });
+
   it("parks a researched missing fact and reopens it only on that record's evidence", async () => {
     const { item, kit } = await seed();
     const checkedAt = async () => {
@@ -205,6 +249,33 @@ describe("stored Product quality", () => {
         )
       ).data.some((row) => row.id === item.id);
     expect(await offersCategory()).toBe(false);
+    const categoryWork = async () => {
+      const read = { memberPartyId: null, memberOnly: false };
+      const list = await readWorkQueue(ctx.db, {
+        ...read,
+        input: workQueueInput.parse({
+          entity: "product",
+          reason: outcome.check,
+        }),
+      });
+      const record = await readRecordWorkQueue(ctx.db, {
+        ...read,
+        id: item.id,
+      });
+      return [list, record].map((page) =>
+        page.items
+          .filter(
+            (row) =>
+              row.id === item.id && row.reasonKeys.includes(outcome.check),
+          )
+          .map((row) => ({
+            executor: row.executor,
+            claimable: memberCanWork(row),
+          })),
+      );
+    };
+    const waiting = [{ executor: "external", claimable: false }];
+    expect(await categoryWork()).toEqual([waiting, waiting]);
 
     await logAuditEntry(ctx.db, ctx.actor, {
       entityKind: "product",
@@ -232,8 +303,11 @@ describe("stored Product quality", () => {
       { model: "New-model-1" },
       ctx.actor,
     );
+    const reopened = [{ executor: "external", claimable: true }];
+    expect(await categoryWork()).toEqual([reopened, reopened]);
     await refresh();
     expect(await offersCategory()).toBe(true);
+    expect(await categoryWork()).toEqual([reopened, reopened]);
     await setDataException(
       ctx.db,
       { ...outcome, checkedAt: await checkedAt() },
@@ -329,7 +403,12 @@ describe("stored Product quality", () => {
     expect(quality.exceptions).toContainEqual(
       expect.objectContaining({ check: "product_price", state: "active" }),
     );
-    expect(quality.gaps.map((gap) => gap.check)).not.toContain("product_price");
+    expect(quality.gaps.map((gap) => gap.check)).toContain("product_price");
+    expect(
+      (await record()).items.filter((row) =>
+        row.reasonKeys.includes("product_price"),
+      ),
+    ).toMatchObject([{ executor: "external" }]);
     await clearDataException(
       ctx.db,
       { entityId: item.id, check: "product_price" },

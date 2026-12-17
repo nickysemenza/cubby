@@ -598,13 +598,14 @@ async function stepEnded(
   counts: Omit<RunStepCounts, "found">,
   stamp: { attempt: number; sequence: number },
 ) {
+  const skipped = counts.skipped ? ` · ${counts.skipped} skipped` : "";
   const failures = counts.failed ? ` · ${counts.failed} failed` : "";
   const total = denominatorOf(step);
   await recordRunProgress(
     db,
     owner.id,
     counts.failed ? "step_failed" : "step_finished",
-    `${step.label}: ${counts.done} done${total === null ? "" : ` of ${total}`}${failures}`,
+    `${step.label}: ${counts.done} done${total === null ? "" : ` of ${total}`}${skipped}${failures}`,
     stamp,
   );
 }
