@@ -57,6 +57,8 @@ import {
   purchase,
   run,
   runOperation,
+  shipment,
+  shipmentItem,
   vendorAccount,
   vendor as vendorTable,
 } from "~/server/db/schema";
@@ -553,6 +555,33 @@ describe("non-agent host service authority", () => {
       },
       ctx.actor,
     );
+    const parcelOnly = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic parcel extra",
+    });
+    const otherLine = await insertWithShortcode(ctx.db, "expense", {
+      name: "Separate order",
+      lineKind: "principal",
+      cost: 1200n,
+      date: day,
+      costType: "materials",
+      trade: "other",
+      productId: parcelOnly.id,
+    });
+    const [parcel] = await getDb(ctx.db)
+      .select({ id: shipment.id })
+      .from(shipment)
+      .where(eq(shipment.purchaseId, target.id));
+    await getDb(ctx.db)
+      .insert(shipmentItem)
+      .values([
+        {
+          shipmentId: parcel!.id,
+          productId: parcelOnly.id,
+          expenseId: otherLine.id,
+          quantity: 2,
+        },
+        { shipmentId: parcel!.id, productId: linked.id, quantity: null },
+      ]);
     for (const owner of [party, other]) {
       const marker = owner.id === party.id ? "visible" : "unrelated";
       await insertWithShortcode(ctx.db, "shopOrder", {
@@ -678,6 +707,7 @@ describe("non-agent host service authority", () => {
               z.object({
                 shortcode: z.string(),
                 explicitLink: z.boolean(),
+                acquisitionConfirmed: z.boolean(),
                 gaps: z.array(z.string()),
               }),
             ),
@@ -685,6 +715,13 @@ describe("non-agent host service authority", () => {
             shopOrders: z.array(z.object({ name: z.string() })),
             shipments: z.array(
               z.object({
+                items: z.array(
+                  z.object({
+                    productShortcode: z.string(),
+                    quantity: z.number().nullable(),
+                    expenseShortcode: z.string().nullable(),
+                  }),
+                ),
                 trackingNumber: z.string().nullable(),
                 events: z.array(
                   z.object({ kind: z.string(), basis: z.string() }),
@@ -724,13 +761,23 @@ describe("non-agent host service authority", () => {
     expect(last.remainingPurchases).toBe(0);
     expect(last.purchases).toHaveLength(2);
     const traversed = [...first.purchases, ...last.purchases];
-    expect(traversed.flatMap((row) => row.products)).toEqual([
-      {
-        shortcode: linked.shortcode,
-        explicitLink: true,
-        gaps: expect.arrayContaining(["product_brand"]),
-      },
-    ]);
+    expect(traversed.flatMap((row) => row.products)).toHaveLength(2);
+    expect(traversed.flatMap((row) => row.products)).toEqual(
+      expect.arrayContaining([
+        {
+          shortcode: parcelOnly.shortcode,
+          explicitLink: false,
+          acquisitionConfirmed: false,
+          gaps: expect.arrayContaining(["product_brand"]),
+        },
+        {
+          shortcode: linked.shortcode,
+          explicitLink: true,
+          acquisitionConfirmed: expect.any(Boolean),
+          gaps: expect.arrayContaining(["product_brand"]),
+        },
+      ]),
+    );
     expect(traversed.flatMap((p) => p.emails)).toEqual([
       { subject: "visible" },
     ]);
@@ -740,6 +787,18 @@ describe("non-agent host service authority", () => {
     expect(traversed.flatMap((p) => p.shipments)).toEqual([
       {
         trackingNumber: "TEST-TRACKING",
+        items: expect.arrayContaining([
+          {
+            productShortcode: linked.shortcode,
+            expenseShortcode: null,
+            quantity: null,
+          },
+          {
+            productShortcode: parcelOnly.shortcode,
+            expenseShortcode: null,
+            quantity: 2,
+          },
+        ]),
         events: expect.arrayContaining([
           { kind: "delivered", basis: "estimate" },
           { kind: "carrier_possession", basis: "stated_event" },

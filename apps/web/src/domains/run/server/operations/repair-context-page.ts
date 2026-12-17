@@ -29,9 +29,12 @@ function sliceEvidence(context: Context, start: number, end: number) {
     row: NonNullable<Context["vendorAccount"]>["purchases"][number],
   ) {
     const shipments = row.shipments.flatMap((parcel) => {
-      if (!parcel.events.length) return take([parcel]);
+      if (!parcel.events.length && !parcel.items.length) return take([parcel]);
       const events = take(parcel.events);
-      return events.length ? [{ ...parcel, events }] : [];
+      const items = take(parcel.items);
+      return events.length || items.length
+        ? [{ ...parcel, events, items }]
+        : [];
     });
     return {
       ...row,

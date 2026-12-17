@@ -95,7 +95,21 @@ describe("repair evidence continuation", () => {
       products: [],
       linkedTransactions: [],
       emails,
-      shipments: [],
+      shipments: [
+        {
+          shortcode: "SHM-2345",
+          purpose: "incoming",
+          carrier: null,
+          trackingNumber: null,
+          otherTrackingNumbers: [],
+          events: [],
+          items: Array.from({ length: 850 }, (_, i) => ({
+            productShortcode: "PRD-" + i,
+            quantity: i + 1,
+            expenseShortcode: null,
+          })),
+        },
+      ],
       shopOrders: [{ shortcode: "SHP-1234", source: "shopify", name: "Order" }],
     };
     const input = {
@@ -123,6 +137,7 @@ describe("repair evidence continuation", () => {
       orderId: "ORD-" + index,
       notes: "x".repeat(8192),
       emails: [],
+      shipments: [],
     }));
     const large = await repairContextPage({
       ...input,
@@ -157,6 +172,9 @@ describe("repair evidence continuation", () => {
     expect(page.nextEvidence).toBeUndefined();
     expect(rows.flatMap((row) => row.emails)).toEqual(emails);
     expect(rows.flatMap((row) => row.shopOrders)).toEqual(order.shopOrders);
+    expect(
+      rows.flatMap((row) => row.shipments.flatMap((parcel) => parcel.items)),
+    ).toEqual(order.shipments[0]!.items);
     emails.pop();
     await expect(repairContextPage(input, first.nextEvidence)).rejects.toThrow(
       "evidence changed",

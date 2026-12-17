@@ -421,6 +421,13 @@ const repairPurchaseSnapshot = z.object({
       carrier: z.string().nullable(),
       trackingNumber: z.string().nullable(),
       otherTrackingNumbers: z.array(z.string()),
+      items: z.array(
+        z.object({
+          productShortcode: z.string(),
+          expenseShortcode: z.string().nullable(),
+          quantity: z.int().nullable(),
+        }),
+      ),
       events: z.array(
         z.object({
           kind: shipmentObservationInput.shape.kind,
