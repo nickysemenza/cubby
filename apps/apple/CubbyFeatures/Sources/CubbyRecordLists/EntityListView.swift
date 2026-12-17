@@ -1924,7 +1924,16 @@ package struct EntityListView: View {
                     QualityTableCell(
                         quality: quality,
                         label: field.valueOptions?.first { $0.value == quality.status }?.label
-                            ?? quality.statusLabel)
+                            ?? quality.statusLabel
+                    )
+                    .modifier(
+                        FieldExplanationPresenter(
+                            field: field, subject: EntityRef(entity: key, id: row.id),
+                            surface: "list", opensOnClick: true,
+                            displayed: FieldEnvelope.of(row.raw, field: field))
+                    )
+                    .accessibilityIdentifier(
+                        "field.explanation.\(key.rawValue).\(row.id).\(field.key)")
                 }
             } else if let reference = EntityFieldValue.reference(
                 in: row.raw, field: field, surface: "list")

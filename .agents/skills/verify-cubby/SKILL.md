@@ -41,7 +41,7 @@ Production runs at `https://cubby.nickysemenza.com`. Nothing launches locally. T
 
 ### macOS
 
-- Isolated native E2E: run `pnpm --dir apps/web exec vpx tooling/native/mac-import-e2e.ts`. It builds and drives a dedicated macOS fixture app without touching `/Applications/Cubby Dev.app`.
+- Isolated native E2E: run `pnpm --dir apps/web exec vpx tooling/native/mac-import-e2e.ts`. It builds and drives a dedicated macOS fixture app without touching `/Applications/Cubby Dev.app`. Append `--table-only` for a focused retry of sorting, inspection, columns and reference navigation. Omit that flag for the full valuation and purchase evidence run.
 - Manual or live app install: run `pnpm apple mac` to build, team-sign, install `/Applications/Cubby Dev.app`, and relaunch it.
 - Headless Swift client: run `pnpm test:e2e:local headless` or `pnpm apple cli <args>`.
 
@@ -109,7 +109,7 @@ Require exit code `0`, `checks.session: true`, `checks.process: true`, `checks.r
 
 - Drive interactive iOS flows with the `agent-device` command returned by `device_open` (`open`, `snapshot`, `click`, `fill`, `screenshot`).
 - Run scripted native lanes via `pnpm test:e2e:local [lane ... | --all]` (`headless`, `headless:photo`, `headless:wardrobe`, `sim`, `sim:extended`, `sim:input`, `mac:import`).
-- Inspect macOS views in `mac-import-e2e.ts` through accessibility identifiers such as `detail.product.edit` and `field.explanation.popover`.
+- Inspect macOS views in `mac-import-e2e.ts` through accessibility identifiers such as `detail.product.edit` and `field.explanation.close`. Check the popover role alongside its contents.
 
 ## Evidence
 

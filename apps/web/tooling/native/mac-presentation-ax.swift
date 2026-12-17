@@ -28,12 +28,11 @@ func elements(_ value: CFTypeRef?) -> [AXUIElement] {
 }
 
 func descendants(_ element: AXUIElement, matching predicate: (AXUIElement) -> Bool) -> [AXUIElement] {
-    var visited: [AXUIElement] = []
+    var visited = Set<AXUIElement>()
     var result: [AXUIElement] = []
     func visit(_ current: AXUIElement, depth: Int) {
-        guard !visited.contains(where: { CFEqual($0, current) }) else { return }
-        guard depth < 32, visited.count < 4096 else { fatalError("Owned AX traversal limit exceeded") }
-        visited.append(current)
+        guard visited.insert(current).inserted else { return }
+        guard depth < 32, visited.count <= 4096 else { fatalError("Owned AX traversal limit exceeded") }
         if predicate(current) { result.append(current) }
         for key in [kAXChildrenAttribute, "AXContents", kAXVisibleChildrenAttribute] {
             for child in elements(attribute(current, key)) { visit(child, depth: depth + 1) }
@@ -44,13 +43,20 @@ func descendants(_ element: AXUIElement, matching predicate: (AXUIElement) -> Bo
 }
 
 if arguments[1] == "snapshot" {
-    let popovers = descendants(AXUIElementCreateApplication(pid)) {
+    let scopes = descendants(AXUIElementCreateApplication(pid)) {
         attribute($0, kAXRoleAttribute) as? String == "AXPopover"
+            || attribute($0, kAXIdentifierAttribute) as? String == "browse.product.table"
     }
     var nodes: [[String: Any]] = []
-    for popover in popovers {
-        for element in descendants(popover, matching: { _ in true }) {
-            guard nodes.count < 512 else { fatalError("Owned popover snapshot limit exceeded") }
+    for scope in scopes {
+        // The SDK snapshot stops at the cell group in a nested split view.
+        let table = attribute(scope, kAXIdentifierAttribute) as? String == "browse.product.table"
+        for element in descendants(scope, matching: { candidate in
+            if !table { return true }
+            return attribute(candidate, kAXIdentifierAttribute) != nil
+                || attribute(candidate, kAXRoleAttribute) as? String == kAXStaticTextRole
+        }) {
+            guard nodes.count < 512 else { fatalError("Owned presentation snapshot limit exceeded") }
             var node: [String: Any] = ["index": nodes.count, "bundleId": arguments[6]]
             for (name, key) in [
                 ("role", kAXRoleAttribute), ("identifier", kAXIdentifierAttribute),
@@ -111,14 +117,24 @@ case "press":
     let actions = actionNames as? [String] ?? []
     let action = actions.contains(kAXPressAction) ? kAXPressAction : kAXShowMenuAction
     status = AXUIElementPerformAction(buttons[0], action as CFString)
-case "scroll":
-    let bars = descendants(containers[0]) {
+case "scroll", "scrollRight":
+    let orientation = arguments[1] == "scrollRight" ? kAXHorizontalOrientationValue : kAXVerticalOrientationValue
+    // A SwiftUI List puts its identifier on the outline. The bar belongs
+    // to the enclosing scroll area, alongside the outline.
+    var scrollArea = containers[0]
+    if attribute(scrollArea, kAXRoleAttribute) as? String == kAXOutlineRole,
+        let parent = elements(attribute(scrollArea, kAXParentAttribute)).first,
+        attribute(parent, kAXRoleAttribute) as? String == kAXScrollAreaRole
+    {
+        scrollArea = parent
+    }
+    let bars = descendants(scrollArea) {
         attribute($0, kAXRoleAttribute) as? String == kAXScrollBarRole
-            && attribute($0, kAXOrientationAttribute) as? String == kAXVerticalOrientationValue
+            && attribute($0, kAXOrientationAttribute) as? String == orientation
     }
     guard bars.count == 1, let amount = Double(arguments[5]), abs(amount) <= 1,
         let current = attribute(bars[0], kAXValueAttribute) as? NSNumber
-    else { fatalError("Expected one owned vertical AX scroll bar and bounded amount") }
+    else { fatalError("Expected one owned AX scroll bar and bounded amount") }
     status = AXUIElementSetAttributeValue(
         bars[0], kAXValueAttribute as CFString,
         NSNumber(value: min(1, max(0, current.doubleValue + amount)))

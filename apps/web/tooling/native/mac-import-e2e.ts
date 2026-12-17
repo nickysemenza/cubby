@@ -38,11 +38,11 @@ const command = [
   "vpx",
   "tooling/native/mac-import-e2e.ts",
 ];
-if (
-  process.argv.slice(2).some((arg) => arg !== "--") ||
-  process.platform !== "darwin"
-)
-  throw new Error(`Usage on macOS: ${command.join(" ")}`);
+const args = process.argv.slice(2).filter((arg) => arg !== "--");
+const tableOnly = args.length === 1 && args[0] === "--table-only";
+if ((args.length > 0 && !tableOnly) || process.platform !== "darwin")
+  throw new Error(`Usage on macOS: ${command.join(" ")} [--table-only]`);
+if (tableOnly) command.push("--table-only");
 
 const lane = "mac-import-e2e";
 const { artifacts, databaseURL, nonce, run, signal, startRuntime } =
@@ -67,7 +67,7 @@ function evidence(name: string, value: unknown): void {
   driver.evidence.push(file);
 }
 
-async function runNativeScenario(productFixture: {
+async function verifyEvidence(productFixture: {
   productId: string;
   purchaseId: string;
 }): Promise<void> {
@@ -75,54 +75,53 @@ async function runNativeScenario(productFixture: {
   const { productId, purchaseId } = productFixture;
   driver.openEntity(productId);
   await driver.wait("id=detail.product.edit");
+  if (driver.snapshot().includes("id=detail.product.summary")) {
+    driver.click('role=segment label="Full Record"');
+    await driver.wait("id=detail.product");
+  }
   await driver.scrollTo(
-    `id=field.explanation.product.${productId}.price contains="Valuation price"`,
+    `id=field.explanation.product.${productId}.price`,
     "detail.product",
   );
   driver.click(
-    `id=field.explanation.product.${productId}.price contains="Valuation price"`,
+    `id=field.explanation.product.${productId}.price`,
     "detail.product",
   );
-  await driver.wait("id=field.explanation.popover");
-  await driver.scrollTo(
-    'id=field.explanation.effective-value text="$40.00"',
-    "field.explanation.popover",
-  );
-  await driver.scrollTo(
-    'text="Overrides inherited"',
-    "field.explanation.popover",
-  );
-  await driver.scrollTo(
-    'id=field.explanation.fallback-value text="$25.00"',
-    "field.explanation.popover",
-  );
+  await driver.wait([
+    "role=popover",
+    'id=field.explanation.effective-value text="$40"',
+    'id=field.explanation.state text="Set here"',
+    'text="Evaluated · overridden"',
+    'id=field.explanation.fallback-value text="$25"',
+  ]);
   driver.screenshot("valuation-explanation");
-  await driver.scrollTo(
-    "id=field.explanation.close",
-    "field.explanation.popover",
-    "up",
-  );
-  driver.click("id=field.explanation.close", "field.explanation.popover");
-  await driver.wait("id=field.explanation.popover", false);
+  driver.click("id=field.explanation.close");
+  await driver.wait("role=popover", false);
   async function relationEvidence(target: "product" | "purchase", id: string) {
-    for (const suffix of [
-      "movement.acquired",
-      "movement.adjusted",
-      "planned",
-      "linked",
-    ]) {
-      await driver.scrollTo(
-        `id=relation.evidence.${target}.${id}.${suffix}`,
-        `detail.${target === "purchase" ? "product" : "purchase"}`,
-      );
-    }
+    const prefix = `id=relation.evidence.${target}.${id}.`;
+    await driver.scrollTo(
+      [
+        prefix + "movement.acquired",
+        prefix + "movement.adjusted",
+        prefix + "planned",
+        prefix + "linked",
+      ],
+      `detail.${target === "purchase" ? "product" : "purchase"}`,
+    );
   }
   await relationEvidence("purchase", purchaseId);
   driver.screenshot("product-purchase-evidence");
   driver.click(`id=relation.row.purchase.${purchaseId}`, "detail.product");
   await driver.wait("id=detail.purchase.edit");
+  if (driver.snapshot().includes("id=detail.purchase.summary")) {
+    driver.click('role=segment label="Full Record"');
+    await driver.wait("id=detail.purchase");
+  }
   await relationEvidence("product", productId);
   driver.screenshot("purchase-product-evidence");
+}
+
+async function verifyTable(productId: string) {
   phase = "entity-table-presentation";
   driver.openEntity(productId);
   await driver.wait("id=detail.product.edit");
@@ -135,7 +134,7 @@ async function runNativeScenario(productFixture: {
       async () => {
         const snapshot = driver.snapshot();
         const first = snapshot.match(
-          /\[statictext\] "(Synthetic table product \d+)"/,
+          /\[statictext\] "(Synthetic table product \d+),/,
         );
         return first?.[1] === expected ? true : undefined;
       },
@@ -146,7 +145,7 @@ async function runNativeScenario(productFixture: {
   driver.click("label=Name");
   await waitForFirstTableProduct("Synthetic table product 15");
   await driver.scrollTo(
-    'label="Synthetic table product 01"',
+    'contains="Synthetic table product 01,"',
     "browse.product.list",
   );
   const reusedRowId = z
@@ -156,46 +155,39 @@ async function runNativeScenario(productFixture: {
       driver
         .snapshot()
         .match(
-          /\[statictext\] "Synthetic table product 05" id=browse\.product\.table\.row\.(\S+)/,
+          /\[statictext\] "Synthetic table product 05,[^"]*" id=browse\.product\.table\.row\.(\S+)/,
         )?.[1],
     );
-  driver.click(
-    `id=field.explanation.product.${reusedRowId}.dataQuality contains="Quality"`,
-  );
-  await driver.wait("id=field.explanation.popover");
-  await driver.wait('contains="of 100"');
+  const quality = `id=field.explanation.product.${reusedRowId}.dataQuality contains="Quality"`;
+  await driver.scrollTo(quality, "browse.product.list", "right");
+  driver.click(quality);
+  await driver.wait([
+    "role=popover",
+    "id=field.explanation.close",
+    'text="Published evidence"',
+  ]);
   driver.screenshot("table-explanation");
-  driver.click("id=field.explanation.close", "field.explanation.popover");
-  await driver.wait("id=field.explanation.popover", false);
-  const manufacturerCount = (snapshot: string) =>
-    [...snapshot.matchAll(/\[statictext\] "Synthetic Works"/g)].length;
-  const hiddenManufacturerCount = manufacturerCount(driver.snapshot());
-  driver.click('label="Show or hide table columns"');
-  driver.click("id=browse.product.column.brandName");
-  await driver.wait("role=button label=Manufacturer");
-  await pollUntil(
-    async () =>
-      manufacturerCount(driver.snapshot()) > hiddenManufacturerCount
-        ? true
-        : undefined,
-    { label: "native table brandName values rendered", timeoutMs: 30000 },
-  );
-  driver.screenshot("entity-table");
-  driver.click('label="Show or hide table columns"');
-  driver.click("id=browse.product.column.brandName");
-  await driver.wait("role=button label=Manufacturer", false);
-  await pollUntil(
-    async () =>
-      manufacturerCount(driver.snapshot()) === hiddenManufacturerCount
-        ? true
-        : undefined,
-    { label: "native table brandName values hidden", timeoutMs: 30000 },
-  );
-  for (const field of ["dataQuality", "acquisitionOrigin"]) {
-    driver.click('label="Show or hide table columns"');
-    driver.click(`id=browse.product.column.${field}`);
+  driver.click("id=field.explanation.close");
+  await driver.wait("role=popover", false);
+  function openColumns() {
+    driver.click("id=browse.product.view-menu");
+    driver.click("id=browse.product.columns");
   }
-  driver.click(`id=browse.product.table.reference.${reusedRowId}.categoryId`);
+  const brand = `browse.product.table.reference.${reusedRowId}.brandId`;
+  // Mac table preferences can survive a prior interrupted fixture run.
+  const initiallyVisible = driver.snapshot().includes(`id=${brand}`);
+  for (const visible of [!initiallyVisible, initiallyVisible]) {
+    openColumns();
+    driver.click('within=browse.product.columns role=menuitem label="Brand"');
+    await driver.wait(
+      [`id=${brand} contains="Synthetic Works"`, 'role=button label="Brand"'],
+      visible,
+    );
+    if (visible) driver.screenshot("entity-table");
+  }
+  const category = `id=browse.product.table.reference.${reusedRowId}.categoryId`;
+  await driver.scrollTo(category, "browse.product.list", "right");
+  driver.click(category);
   await driver.wait("id=detail.productCategory.edit");
   driver.click("role=popupbutton id=browse.product.view.table");
   driver.click("id=browse.product.view.list");
@@ -321,16 +313,25 @@ async function main(): Promise<void> {
     });
     phase = "native-signature";
     const entitlements = path.join(artifacts, "Cubby-e2e.entitlements");
+    // The isolated fixture has no distribution profile. Keep the app sandbox and
+    // omit capabilities tied to the shipped app and its shared credentials.
     writeFileSync(
       entitlements,
       readFileSync(
         path.join(repoRoot, "apps/apple/App/macOS/Cubby.entitlements"),
-        "utf8",
-      ).replace(
-        /\s*<key>com\.apple\.developer\.associated-domains<\/key>\s*<array>[\s\S]*?<\/array>/u,
-        "",
       ),
     );
+    for (const capability of [
+      "com.apple.developer.associated-domains",
+      "com.apple.developer.aps-environment",
+      "keychain-access-groups",
+    ]) {
+      execFileSync("/usr/bin/plutil", [
+        "-remove",
+        capability.replaceAll(".", "\\."),
+        entitlements,
+      ]);
+    }
     appBuild = prepareMacFixtureApp({
       source: path.join(derivedData, "Build/Products/Debug/Cubby.app"),
       target: appPath,
@@ -373,7 +374,8 @@ async function main(): Promise<void> {
     });
     await driver.wait("id=sidebar.destinations");
     fixtureUIReady = true;
-    await runNativeScenario(productFixture);
+    if (!tableOnly) await verifyEvidence(productFixture);
+    await verifyTable(productFixture.productId);
     scenarioPassed = true;
     signal.throwIfAborted();
     phase = "completed";
@@ -441,13 +443,16 @@ async function main(): Promise<void> {
     phase,
     command,
     profile: "native-import",
-    scenario:
-      "Sandboxed macOS Product explanations, financial relations and native table",
+    scenario: tableOnly
+      ? "Sandboxed macOS product table"
+      : "Sandboxed macOS Product explanations, financial relations and native table",
     fixture: "synthetic-product-evidence",
     fixtureVersion: 2,
     cases: [
       {
-        name: "Mac valuation explanation, financial relations and sorted native table",
+        name: tableOnly
+          ? "Sorted native product table"
+          : "Mac valuation explanation, financial relations and sorted native table",
         status: scenarioPassed
           ? "passed"
           : fixtureUIReady
