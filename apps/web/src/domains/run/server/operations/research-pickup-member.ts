@@ -1,4 +1,3 @@
-import { buildActorContext } from "@cubby/schemas/context";
 import { productShortcode, userId } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
@@ -8,26 +7,20 @@ import {
   pickupJson,
   readPickupRequest,
 } from "~/domains/run/server/operations/research-pickup-handler";
-import { publicManualIdentity } from "~/lib/public-manual-pickup";
 import { getAppOrigin } from "~/server/cf-env";
 import { db } from "~/server/db";
 import { getAuth } from "~/server/http/auth";
 
 import {
   previewPublicManualTarget,
-  queuePublicManualPickup,
   readPublicManualPickup,
   setPublicManualPickup,
 } from "../repo/research-pickup";
 
-const memberAction = z.discriminatedUnion("action", [
-  z.strictObject({ action: z.literal("set_enabled"), enabled: z.boolean() }),
-  z.strictObject({
-    action: z.literal("queue"),
-    product: productShortcode,
-    identity: publicManualIdentity,
-  }),
-]);
+const memberAction = z.strictObject({
+  action: z.literal("set_enabled"),
+  enabled: z.boolean(),
+});
 
 export async function handleMemberResearchPickup(request: Request) {
   if (request.method !== "GET" && request.method !== "POST")
@@ -63,24 +56,12 @@ export async function handleMemberResearchPickup(request: Request) {
   }
   const parsed = memberAction.safeParse(await readPickupRequest(request));
   if (!parsed.success) return pickupJson({ error: "invalid_request" }, 400);
-  const action = parsed.data;
-  let saved: boolean;
-  switch (action.action) {
-    case "set_enabled":
-      saved = await setPublicManualPickup(db, member, runner, action.enabled);
-      break;
-    case "queue":
-      saved =
-        runner !== null &&
-        (await queuePublicManualPickup(
-          db,
-          buildActorContext(member, "web"),
-          runner,
-          action.product,
-          action.identity,
-        ));
-      break;
-  }
+  const saved = await setPublicManualPickup(
+    db,
+    member,
+    runner,
+    parsed.data.enabled,
+  );
   return saved
     ? pickupJson({ saved: true })
     : pickupJson({ error: "unavailable" }, 409);

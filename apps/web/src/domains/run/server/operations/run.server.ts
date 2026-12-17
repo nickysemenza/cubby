@@ -20,6 +20,7 @@ import {
   startPurchaseRepairRun,
 } from "~/domains/retailer-capture/server/operations/browser-repair";
 import { runContract } from "~/domains/run/run.contract";
+import { configuredPublicManualRunner } from "~/domains/run/server/operations/research-pickup-handler";
 import { joinActiveManualRun } from "~/domains/run/server/repo/active-manual-run";
 import {
   findActivePurchaseAgentGrant,
@@ -33,6 +34,7 @@ import {
 } from "~/domains/run/server/repo/member-session";
 import {
   handBackPublicManualPickup,
+  queuePublicManualPickup,
   readPublicManualCase,
 } from "~/domains/run/server/repo/research-pickup";
 import {
@@ -240,6 +242,25 @@ export const runHandlers = implementOperationDomain(runContract, {
           ? end
           : null,
     };
+  },
+  queueManual: async (context, { product, identity }) => {
+    const runner = configuredPublicManualRunner();
+    const runId =
+      runner && isDirectMember(context.actorContext)
+        ? await queuePublicManualPickup(
+            context.db,
+            context.actorContext,
+            runner,
+            product,
+            identity,
+          )
+        : null;
+    if (!runId)
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "Manual pickup requires a direct member session, current runner permission and a confirmed product with an open manual gap.",
+      );
+    return { runId };
   },
   handBackManual: async (context, { runId }) => {
     const actor = context.actorContext;

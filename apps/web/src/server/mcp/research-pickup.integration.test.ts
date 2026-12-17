@@ -11,6 +11,7 @@ import { runShortcode, userId } from "@cubby/schemas/identifiers";
 import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
+import { z } from "zod";
 
 import {
   configuredPublicManualRunner,
@@ -149,7 +150,7 @@ describe("restricted public manual pickup", () => {
         target.shortcode,
         { brand, model },
       ),
-    ).toBe(false);
+    ).toBeNull();
     expect(
       await setPublicManualPickup(ctx.db, ctx.actor.userId, activeRunner, true),
     ).toBe(true);
@@ -161,9 +162,106 @@ describe("restricted public manual pickup", () => {
         target.shortcode,
         { brand, model },
       ),
-    ).toBe(true);
+    ).toEqual(expect.any(String));
     return target;
   }
+
+  it("queues through a direct member MCP session and returns the persisted Run on retries", async () => {
+    const target = await seed();
+    const input = { product: target.shortcode, identity: { brand, model } };
+    const member = buildActorContext(ctx.actor.userId, "mcp", {
+      oauthClientId: "synthetic-client",
+      agentId: "member-session:synthetic-client",
+    });
+    const queueManual = (
+      payload: Record<string, unknown> = input,
+      actorContext = member,
+      env = testEnv,
+    ) =>
+      withCfEnv(env, () =>
+        callMcpTool(
+          createMcpServer(),
+          "run",
+          { action: "queue_manual", input: payload },
+          {
+            ...requireActor(
+              createTestRequestContext(ctx.db, {
+                auth: { userId: actorContext.userId },
+              }),
+            ),
+            actorContext,
+          },
+        ),
+      );
+
+    expect((await queueManual()).isError).toBe(true);
+    expect(
+      await setPublicManualPickup(ctx.db, member.userId, runner, true),
+    ).toBe(true);
+    expect((await queueManual({ product: input.product })).isError).toBe(true);
+    expect((await queueManual({ identity: input.identity })).isError).toBe(
+      true,
+    );
+    expect(
+      (
+        await queueManual({
+          ...input,
+          identity: { brand, model: "SYN-100/06" },
+        })
+      ).isError,
+    ).toBe(true);
+    expect(
+      (
+        await queueManual(input, member, {
+          ...testEnv,
+          PUBLIC_MANUAL_CATALOG_BASE: "https://manuals.example.com/rotated/",
+        })
+      ).isError,
+    ).toBe(true);
+    expect(
+      (
+        await queueManual(input, {
+          ...member,
+          agentId: "pi:synthetic",
+        })
+      ).isError,
+    ).toBe(true);
+    expect(
+      (await readPublicManualPickup(ctx.db, member.userId, runner)).cases,
+    ).toEqual([]);
+
+    const created = await queueManual();
+    expect(created.isError).not.toBe(true);
+    const { runId } = z
+      .object({ runId: runShortcode })
+      .parse(created.structuredContent);
+    expect((await queueManual()).structuredContent).toEqual({ runId });
+    expect(
+      (await readPublicManualPickup(ctx.db, member.userId, runner)).cases,
+    ).toEqual([
+      expect.objectContaining({
+        run: runId,
+        product: target.shortcode,
+        status: "pending",
+      }),
+    ]);
+    const { claim: lease, generation } = await claim();
+    expect(
+      (
+        await request({
+          action: "report",
+          job: publicManualJob,
+          claim: lease,
+          generation,
+          evidence: signedEntry(),
+        })
+      ).status,
+    ).toBe(200);
+    expect((await queueManual()).structuredContent).toEqual({ runId });
+    expect(
+      (await readPublicManualPickup(ctx.db, member.userId, runner)).cases,
+    ).toEqual([expect.objectContaining({ run: runId, status: "candidate" })]);
+  });
 
   it("runs the real client over loopback HTTP and retains only signed candidate evidence", async () => {
     const target = await queue();
@@ -519,7 +617,7 @@ describe("restricted public manual pickup", () => {
         target.shortcode,
         { brand, model },
       ),
-    ).toBe(true);
+    ).toEqual(expect.any(String));
     const second = await claim();
     const { cases } = await readPublicManualPickup(
       ctx.db,
@@ -650,7 +748,7 @@ describe("restricted public manual pickup", () => {
         target.shortcode,
         { brand, model },
       ),
-    ).toBe(false);
+    ).toBeNull();
     expect(
       await setPublicManualPickup(ctx.db, ctx.actor.userId, runner, true),
     ).toBe(true);
@@ -688,7 +786,7 @@ describe("restricted public manual pickup", () => {
           model,
         },
       ),
-    ).toBe(true);
+    ).toEqual(expect.any(String));
     expect(
       await request(nextRequest).then((response) => response.json()),
     ).toEqual({ claim: null });
@@ -709,7 +807,7 @@ describe("restricted public manual pickup", () => {
           model,
         },
       ),
-    ).toBe(true);
+    ).toEqual(expect.any(String));
     expect(await claim()).toMatchObject({ brand: renamedBrand, model });
     expect(
       (await readPublicManualPickup(ctx.db, ctx.actor.userId, runner)).cases,
@@ -763,7 +861,7 @@ describe("restricted public manual pickup", () => {
         target.shortcode,
         { brand, model },
       ),
-    ).toBe(false);
+    ).toBeNull();
     await getDb(ctx.db)
       .delete(entityAttachment)
       .where(
@@ -780,7 +878,7 @@ describe("restricted public manual pickup", () => {
         target.shortcode,
         { brand, model },
       ),
-    ).toBe(true);
+    ).toEqual(expect.any(String));
     const second = await claim();
     await getDb(ctx.db)
       .update(product)
