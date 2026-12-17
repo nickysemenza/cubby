@@ -79,7 +79,7 @@ CREATE INDEX "SearchDocument_embedding_pending_idx" ON "SearchDocument" ("update
 CREATE INDEX "Shipment_resolvedSellerVendor_idx" ON "Shipment" ("resolvedSellerVendorId") WHERE "deletedAt" IS NULL AND "resolvedSellerVendorId" IS NOT NULL;--> statement-breakpoint
 CREATE INDEX "Shipment_unlinked_unreviewed_idx" ON "Shipment" ("updatedAt","id") WHERE "deletedAt" IS NULL AND "purchaseId" IS NULL AND "purchaseAssociationReviewed" = false;--> statement-breakpoint
 CREATE INDEX "EntityKindCountDelta_kind_idx" ON "EntityKindCountDelta" ("kind");--> statement-breakpoint
-CREATE INDEX "HealthReading_stream_range_gist_idx" ON "HealthReading" USING gist ("streamId",tsrange("start", "end", '[]')) WHERE "start" IS NOT NULL AND "end" IS NOT NULL AND "start" <= "end";--> statement-breakpoint
+CREATE INDEX "HealthReading_stream_range_gist_idx" ON "HealthReading" USING gist ("streamId",tsrange("start", "end", '[]')) WHERE "label" IS NOT NULL AND "start" IS NOT NULL AND "end" IS NOT NULL AND "start" <= "end";--> statement-breakpoint
 CREATE INDEX "EmailClassificationObservation_decision_created_idx" ON "EmailClassificationObservation" ("createdAt" DESC NULLS LAST,"id" DESC NULLS LAST) WHERE "application" IN ('applied', 'unverified');--> statement-breakpoint
 CREATE INDEX "ShipmentTrackingKey_trackingKey_shipment_idx" ON "ShipmentTrackingKey" ("trackingKey","shipmentId");--> statement-breakpoint
 ALTER TABLE "CoachingReplayState" ADD CONSTRAINT "CoachingReplayState_memberId_LedgerParty_id_fk" FOREIGN KEY ("memberId") REFERENCES "LedgerParty"("id") ON DELETE CASCADE;--> statement-breakpoint

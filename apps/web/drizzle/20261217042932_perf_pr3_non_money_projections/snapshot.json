@@ -1598,7 +1598,7 @@
           }
         ],
         "isUnique": false,
-        "where": "\"start\" IS NOT NULL AND \"end\" IS NOT NULL AND \"start\" <= \"end\"",
+        "where": "\"label\" IS NOT NULL AND \"start\" IS NOT NULL AND \"end\" IS NOT NULL AND \"start\" <= \"end\"",
         "with": "",
         "method": "gist",
         "entityType": "indexes"

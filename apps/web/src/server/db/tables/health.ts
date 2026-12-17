@@ -124,11 +124,12 @@ export const healthReading = pgTable(
     primaryKey({ columns: [t.streamId, t.uuid] }),
     // Leaves out `uuid`: few readings share a start, so sorting ties costs less than storing it.
     index("HealthReading_time").on(t.streamId, t.start),
-    // Range overlap queries (sleep windows, multi-interval scans) probe `(streamId, tsrange)` directly.
+    // Labeled interval range overlap queries (sleep stages, workouts, category events)
+    // probe `(streamId, tsrange)` directly while excluding millions of unlabeled quantity samples.
     index("HealthReading_stream_range_gist_idx")
       .using("gist", t.streamId, sql`tsrange(${t.start}, ${t.end}, '[]')`)
       .where(
-        sql`${t.start} IS NOT NULL AND ${t.end} IS NOT NULL AND ${t.start} <= ${t.end}`,
+        sql`${t.label} IS NOT NULL AND ${t.start} IS NOT NULL AND ${t.end} IS NOT NULL AND ${t.start} <= ${t.end}`,
       ),
   ],
 );

@@ -394,7 +394,10 @@ export async function migrateDatabase(
         // Background work touches these tables continuously, so a short wait
         // never finds them idle. A queued ACCESS EXCLUSIVE request holds back
         // new lockers and is granted once the in-flight statements finish.
+        // Disable statement_timeout for the migration transaction; the Deploy
+        // workflow's job timeout bounds the overall run.
         await tx.execute(sql`SET LOCAL lock_timeout = '30s'`);
+        await tx.execute(sql`SET LOCAL statement_timeout = 0`);
         await lockPendingTables(
           tx,
           pending
