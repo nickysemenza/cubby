@@ -591,6 +591,8 @@ export const browserLiveStateSchema = z.object({
         kind: browserCommandKind,
         status: browserCommandStatus,
         source: z.enum(["Member", "Pi", "Capture"]),
+        elapsedMs: z.number().int().nonnegative().optional(),
+        pickupMs: z.number().int().nonnegative().optional(),
         host: z.string(),
       }),
     )

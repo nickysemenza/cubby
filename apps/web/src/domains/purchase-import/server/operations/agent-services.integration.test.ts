@@ -30,6 +30,7 @@ import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/
 import {
   listSettledPurchaseRepairSignals,
   claimNextBrowserCommand,
+  reportBrowserCommandResult,
   enqueueBrowserCommand,
   readBrowserCommand,
   startPurchaseRepairRun,
@@ -729,7 +730,9 @@ describe("non-agent host service authority", () => {
         action: "browser_page",
         input: { runId: owned.shortcode, pageRef },
       });
-    expect((await claimNextBrowserCommand(ctx.db, one)).command).toBeTruthy();
+    const claimAt = new Date();
+    const { command } = await claimNextBrowserCommand(ctx.db, one, claimAt);
+    if (!command) throw Error("Expected browser claim");
     expect((await claimNextBrowserCommand(ctx.db, two)).command).toBeNull();
     expect((await page()).structuredContent).toMatchObject({
       deviceLabel: one.deviceLabel,
@@ -762,11 +765,13 @@ describe("non-agent host service authority", () => {
     expect(joined).toEqual({ ...firstVisit, hasConnectedBrowser: true });
     expect((await claimNextBrowserCommand(ctx.db, one)).command).toBeNull();
     const nextPage = url + "/details";
-    await db
-      .update(browserAgentCommand)
-      .set({
-        status: "completed",
-        completedAt: new Date(),
+    const reported = await reportBrowserCommandResult(
+      ctx.db,
+      one,
+      command.id,
+      {
+        outcome: "completed",
+        claimToken: command.claimToken,
         observation: {
           url,
           finalUrl: url,
@@ -785,8 +790,17 @@ describe("non-agent host service authority", () => {
           truncated: false,
           observedAt: new Date().toISOString(),
         },
-      })
-      .where(eq(browserAgentCommand.runId, owned.id));
+      },
+      new Date(claimAt.getTime() + 1234),
+    );
+    expect(reported.accepted).toBe(true);
+    const timed = await overlayLiveBrowserRepairState(
+      ctx.db,
+      owned.id,
+      overlay,
+    );
+    const timing = timed.browserCommands?.[0];
+    expect(timing?.elapsedMs).toBe((timing?.pickupMs ?? NaN) + 1234);
     expect((await page()).structuredContent).toMatchObject({
       status: "completed",
       observation: { title: "Synthetic cup" },
