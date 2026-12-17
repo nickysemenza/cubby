@@ -495,6 +495,7 @@ function pageIndependent(call: Call) {
       canonicalTracking: true,
       parcelLinks: true,
       parcelReview: true,
+      profilePause: true,
       receiptCharges: true,
     },
   });
