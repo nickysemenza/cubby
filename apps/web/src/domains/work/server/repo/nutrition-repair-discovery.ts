@@ -23,6 +23,7 @@ import { loadStoredNutritionProducts } from "~/domains/product/server/repo/nutri
 import { shiftPlainDate } from "~/lib/household-date";
 import { productServingGrams } from "~/lib/meal-food-nutrition";
 import { createIntakeClock } from "~/lib/meal-intake";
+import { formatServingSize } from "~/lib/number-format";
 import { toWFoodInput } from "~/lib/unit-mapping-utils";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -363,7 +364,7 @@ async function proposalsForRows(
     const servingGrams = label?.servingGrams ?? suggestion?.servingGrams;
     if (servingGrams)
       proposedServings.set(row.rowId, {
-        basis: `${servingGrams} g`,
+        basis: formatServingSize(servingGrams),
         source: label ? "label" : "standalone",
       });
     else if (suggestion?.servingFromLink)
@@ -466,7 +467,7 @@ export async function previewNutritionCatalogPage(
       const food = foods.get(row.rowId);
       const grams = food && productServingGrams(food);
       const existingServing = grams
-        ? `${grams} g`
+        ? formatServingSize(grams)
         : food?.food
           ? servingText(food.food)
           : null;

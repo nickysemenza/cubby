@@ -15,7 +15,7 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useId, useMemo, useState } from "react";
 
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
-import { formatCount } from "~/lib/number-format";
+import { formatCount, formatServingSize } from "~/lib/number-format";
 import { formatEstimate } from "~/lib/nutrition-format";
 import {
   buildWeightPresentation,
@@ -308,17 +308,20 @@ export function FoodAmountEditor({
     const options = food ? wasm.food_portion_options(toWFoodInput(food)) : [];
     const resolved = new Map(
       options.map(({ label, grams }) => [
-        `${label} · ${formatCount(grams, 2)} g`,
+        `${label} · ${formatServingSize(grams)}`,
         { label, value: grams, unit: "g" },
       ]),
     );
     const serving = basis && food && usdaServing(unitMappingsFromFood(food));
     if (serving && serving.unit === basis && serving.value > 0) {
-      resolved.set(`serving · ${formatCount(serving.value, 2)} ${basis}`, {
-        label: "serving",
-        value: serving.value,
-        unit: serving.unit,
-      });
+      resolved.set(
+        `serving · ${formatServingSize(serving.value, serving.unit)}`,
+        {
+          label: "serving",
+          value: serving.value,
+          unit: serving.unit,
+        },
+      );
     }
     return resolved;
   }, [basis, food]);
