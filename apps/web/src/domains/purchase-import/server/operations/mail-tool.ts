@@ -318,7 +318,11 @@ async function ownedMailIdentity(
   return mail;
 }
 
-async function mailboxRow(db: Database, mail: RetainedMail) {
+async function mailboxRow(
+  db: Database,
+  mail: RetainedMail,
+  lock: "update" | "share" = "update",
+) {
   const [row] = await getDb(db)
     .select()
     .from(emailTable)
@@ -332,7 +336,7 @@ async function mailboxRow(db: Database, mail: RetainedMail) {
         eq(emailTable.messageId, mail.messageId),
       ),
     )
-    .for("update")
+    .for(lock)
     .limit(1);
   return row;
 }
@@ -751,7 +755,9 @@ export async function readMail(
     async (tdb) => {
       const tx = getDb(tdb);
       const owned = await ownedMail(tdb, input, actor, "share", "read");
-      const message = await mailboxRow(tdb, owned.mail);
+      // ownedMail already share-locks Email. Upgrading here can deadlock
+      // concurrent readers holding the same share lock.
+      const message = await mailboxRow(tdb, owned.mail, "share");
       if (
         !message ||
         message.orderMailId !== owned.mail.id ||

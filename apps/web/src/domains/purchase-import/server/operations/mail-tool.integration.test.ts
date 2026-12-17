@@ -27,7 +27,7 @@ import { shipmentEvidence } from "@cubby/schemas/shipment-evidence";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { fromAny, fromPartial } from "@total-typescript/shoehorn";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
@@ -72,7 +72,11 @@ import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mut
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import * as s3 from "~/server/clients/s3";
 import { account } from "~/server/db/auth.schema";
-import { getDb } from "~/server/db/helpers/core";
+import {
+  getDb,
+  withTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
   importSourceClaim,
@@ -2240,6 +2244,33 @@ describe("public mail tool", () => {
       };
       return { party, mail, attachment, originals, reads, input, bytes };
     }
+
+    it("reads retained Email while another transaction holds a share lock", async () => {
+      const { mail } = await fixture();
+
+      await withTransaction(ctx.db, async (holder) => {
+        const held = await holder
+          .select({ id: emailTable.id })
+          .from(emailTable)
+          .where(eq(emailTable.id, mail.emailId))
+          .for("share");
+        expect(held).toEqual([{ id: mail.emailId }]);
+
+        await withTransactionDatabase(ctx.db, async (reader) => {
+          await getDb(reader).execute(sql`SET LOCAL lock_timeout = '1s'`);
+          await expect(
+            readMail(
+              reader,
+              { mailboxId, messageId: mail.messageId },
+              ctx.actor,
+            ),
+          ).resolves.toMatchObject({
+            messageId: mail.messageId,
+            checksum: mail.rawChecksum,
+          });
+        });
+      });
+    });
 
     it("rejects another retained message's attachment reference before reading bytes", async () => {
       const f = await fixture();

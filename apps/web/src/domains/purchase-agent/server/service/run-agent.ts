@@ -1086,6 +1086,7 @@ export class PurchaseImportRunAgent
                 manifest.workItemContext === "current"
                   ? currentWorkItemMessages(requestMessages)
                   : currentPhotoWorkItemMessages(requestMessages);
+              this.attachmentImages.retain(messages);
               const settlementNotices: string[] = [];
               if (attemptLimitSettled)
                 settlementNotices.push(

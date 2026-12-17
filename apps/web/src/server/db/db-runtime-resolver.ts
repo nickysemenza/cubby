@@ -107,7 +107,7 @@ export class DatabaseRuntimeResolver {
         scope.kind === "background"
           ? BACKGROUND_CONNECTION_TIMEOUT_MS
           : scope.connections.mcp
-            ? 3_000
+            ? 5_000 // Three checkouts plus backoff fit the 18s MCP read budget.
             : undefined,
         scope.kind === "background"
           ? undefined

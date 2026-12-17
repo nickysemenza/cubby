@@ -270,6 +270,29 @@ describe("executeOperation", () => {
     expect(run).toHaveBeenCalledOnce();
   });
 
+  it("uses the writer for model-backed MCP actions without a contract policy", async () => {
+    const run = vi.fn(async () => ({ ok: true }));
+    await executeOperation({
+      operation: { id: "entity_read.preview", kind: "query" },
+      type: "query",
+      input: {},
+      inputSchema: z.object({}),
+      outputSchema: z.object({ ok: z.boolean() }),
+      request: { ...request(), modelBacked: true },
+      run,
+    });
+    expect(run).toHaveBeenCalledWith(
+      expect.objectContaining({
+        readConsistency: {
+          consistency: "strong",
+          reason: "authoritative-operation",
+        },
+      }),
+      {},
+      expect.any(AbortSignal),
+    );
+  });
+
   it("keeps a default query strong when request context carries the fresh marker decision", async () => {
     const run = vi.fn(async () => ({ ok: true }));
 

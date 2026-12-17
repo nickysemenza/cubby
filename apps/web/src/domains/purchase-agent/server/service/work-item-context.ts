@@ -305,6 +305,19 @@ export class AttachmentImages {
     return this.#images.get(key);
   }
 
+  /** Only the images still in the outgoing work item can be reused. */
+  retain(messages: readonly Message[]) {
+    if (!this.#images.size) return;
+    const live = new Set<ImageContent>();
+    for (const message of messages) {
+      if (message.role !== "toolResult") continue;
+      for (const part of message.content)
+        if (part.type === "image") live.add(part);
+    }
+    for (const [key, image] of this.#images)
+      if (!live.has(image)) this.#images.delete(key);
+  }
+
   get size() {
     return this.#images.size;
   }

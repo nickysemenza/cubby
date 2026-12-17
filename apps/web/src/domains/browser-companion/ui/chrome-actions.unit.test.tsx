@@ -5,7 +5,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 
@@ -14,6 +14,11 @@ import {
   ReconcileWorkRecord,
   VendorAccountHeaderActions,
 } from "./chrome-actions";
+
+// WorkChecks can load the real header actions first in this shared UI worker.
+// Import them with this file's mocks and discard the mocked graph afterward.
+vi.hoisted(() => vi.resetModules());
+afterAll(() => vi.resetModules());
 
 const { bridgeStatus, navigate, startRepair, wake } = vi.hoisted(() => ({
   bridgeStatus: vi.fn(),

@@ -428,6 +428,21 @@ export function createContextRecorder() {
   };
 }
 
+// Do not retain a second, parsed copy of the model input during the fetch.
+function measureRequest(body: RequestInit["body"]): PendingCall | undefined {
+  if (typeof body !== "string") return;
+  try {
+    const request = parseModelRequest(body);
+    if (!request) return;
+    const call: PendingCall = { sections: measureParsed(request) };
+    if (request.body.model) call.model = request.body.model;
+    return call;
+  } catch {
+    // SILENT: optional accounting must not prevent a provider request.
+    return undefined;
+  }
+}
+
 /**
  * Wraps a provider SDK fetch so each successful model call is measured and
  * its reported usage read from a tee of the response stream.
@@ -437,15 +452,11 @@ export function withContextCapture(
   options: { recorder: ContextRecorder; scope: () => string },
 ): typeof fetch {
   return async (input, init) => {
-    const text = z.string().safeParse(init?.body);
-    const request = text.success ? parseModelRequest(text.data) : undefined;
+    const call = measureRequest(init?.body);
     const response = await fetchFn(input, init);
-    if (!response.ok || !request) return response;
-    let call: PendingCall;
+    if (!response.ok || !call) return response;
     let scope: string;
     try {
-      call = { sections: measureParsed(request) };
-      if (request.body.model) call.model = request.body.model;
       scope = options.scope();
     } catch {
       return response;

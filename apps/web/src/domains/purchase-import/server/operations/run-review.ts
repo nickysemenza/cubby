@@ -33,10 +33,6 @@ import {
 import { emitEmailRunAssignment } from "~/domains/purchase-import/server/repo/mail-run-kernel";
 import { releaseUnsettledMailRunSources } from "~/domains/purchase-import/server/repo/mail-run-membership";
 import {
-  closeOpenRepairWork,
-  hasTerminalRepairProposal,
-} from "~/domains/retailer-capture/server/operations/browser-repair";
-import {
   loadRunScope,
   STALE_RUN_MS,
   markRunFailed,
@@ -67,6 +63,7 @@ import {
   readMailRunSettlement,
   unresolvedTargetsSummary,
 } from "../repo/mail-run-settlement";
+import { loadBrowserRepair } from "./browser-repair-loader";
 
 /**
  * Whether the server issued a wake the reporting agent has not received: the
@@ -193,6 +190,8 @@ async function reconcileSettledRunOnce(
     };
   }
   if (scope.public.purpose === "purchase_repair") {
+    const { closeOpenRepairWork, hasTerminalRepairProposal } =
+      await loadBrowserRepair();
     const outcome = await withTransaction(db, async (tx) => {
       const [locked] = await tx
         .select({

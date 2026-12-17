@@ -197,14 +197,22 @@ export async function fetchAnalysisRendition(input: {
           `Analysis rendition via IMAGES binding failed (${imagesErrorSummary(error)})`,
           { cause: error },
         );
-        const normalized = await normalizePngFallbackFromStorage({
-          sourceKey: input.sourceKey,
-          maxEdge: input.maxEdge,
-          maxBytes,
-          readObject: readStored,
-          cause: failure,
-        });
-        if (normalized) return normalized;
+        // A billing refusal says nothing about the encoding. Try the edge
+        // before buffering an original. Its 422 path still repairs damaged PNGs.
+        if (
+          !failure.message.includes(
+            "Images Binding is not available using legacy billing",
+          )
+        ) {
+          const normalized = await normalizePngFallbackFromStorage({
+            sourceKey: input.sourceKey,
+            maxEdge: input.maxEdge,
+            maxBytes,
+            readObject: readStored,
+            cause: failure,
+          });
+          if (normalized) return normalized;
+        }
         // A transient binding failure on a non-PNG falls through to the edge
         // HTTP transform path below.
         log.warn("IMAGES binding failed; using edge rendition fallback", {
