@@ -33,6 +33,7 @@ import { z } from "zod";
 import { readEmailAcceptedSourceOrders } from "~/domains/email/server/repo/email-purchase-associations";
 import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { readEmailMailKeys } from "~/domains/purchase-import/server/repo/mail-rule-evidence";
+import { carrierNotificationSql } from "~/domains/shipment/server/policy/carrier-notification";
 import {
   carrierCaptureEvidence,
   deliveryFieldCodes,
@@ -89,6 +90,7 @@ import {
 import {
   assertPurchaseSourceOwner,
   assertShipmentAssociation,
+  assertMemberShipmentAssociation,
   canonical,
   canonicalDigest,
   carrierReference,
@@ -311,6 +313,12 @@ async function recordShipmentOrderId(
       inArray(shipment.shortcode, [...input.shipmentIds]),
       isNull(shipment.orderId),
       notDeleted(shipment),
+      sql`NOT EXISTS (
+        SELECT 1 FROM "Email" notice
+        WHERE notice.id = ${input.emailId}::uuid
+          AND ${notDeleted("notice")}
+          AND ${carrierNotificationSql(sql`notice`, sql`${shipment.trackingNumber}`)}
+      )`,
     ),
   ).then((rows) => rows.map((row) => ({ id: row.id })));
   await convergeUnlinkedShipments(
@@ -830,7 +838,9 @@ export async function associateShipment(
         );
       await check([row.id, purchaseId, ...verified]);
     }
-    await assertShipmentAssociation(tdb, row.id, purchaseId);
+    if (actor.runId || actor.channel === "system")
+      await assertShipmentAssociation(tdb, row.id, purchaseId);
+    else await assertMemberShipmentAssociation(tdb, row, purchaseId);
     if (input.parcelItem) {
       const changed = await associateParcelItem(
         tdb,
@@ -928,8 +938,8 @@ export async function mergeShipment(
           "The merged Shipment's Purchase is no longer live.",
         );
     }
-    await assertShipmentAssociation(tdb, source.id, purchaseId);
-    await assertShipmentAssociation(tdb, target.id, purchaseId);
+    await assertMemberShipmentAssociation(tdb, source, purchaseId);
+    await assertMemberShipmentAssociation(tdb, target, purchaseId);
     const refs = [
       ...target.extraTrackingNumbers,
       ...source.extraTrackingNumbers,

@@ -13,6 +13,7 @@ import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
 import { productionOrderMailContentStorage } from "~/domains/mail/server/repo/order-mail-content-storage";
 import {
   memberImportWorld,
@@ -20,10 +21,14 @@ import {
   mailSource,
   retainedMailFixture,
 } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { readEmailMailKeys } from "~/domains/purchase-import/server/repo/mail-rule-evidence";
 import { readKeyedOrderTargets } from "~/domains/purchase-money/server/repo/order-purchase-review";
 import { shipmentScaffold } from "~/domains/shipment/server/repo/entity-repository";
 import { shipmentTrackingReport } from "~/domains/shipment/server/repo/report-shipment";
 import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
+import { intakeShopOrder } from "~/domains/shop/server/operations/order-intake";
+import { startShopSync } from "~/domains/shop/server/operations/sync";
+import { mapShopOrder } from "~/domains/shop/server/policy/order";
 import { attachShopParcelItems } from "~/domains/shop/server/repo/shop-parcel-items";
 import { mergeVendors } from "~/domains/vendor/server/repo/vendor";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
@@ -31,6 +36,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   auditLog,
+  shopOrder,
   shipment,
   shipmentItem,
   shipmentObservation,
@@ -43,6 +49,8 @@ import {
   email,
   ledgerParty,
   orderMail,
+  orderMailEvent,
+  sourceOrderObservation,
   purchase,
   user,
 } from "~/server/db/schema";
@@ -741,6 +749,372 @@ describe("Shipment retained evidence", () => {
     });
     expect(other.id).not.toBe(order.id);
   });
+
+  it.each([
+    "carrier first",
+    "tracking page",
+    "shop tracking",
+    "shop same buyer",
+    "shop after merchant",
+    "shop carrier",
+    "carrier api",
+    "legacy carrier notice",
+    "without retained original",
+    "merchant first",
+    "late merchant capture",
+    "sms",
+    "stale keys",
+    "outside period",
+    "return",
+    "two purchases",
+    "reused tracking",
+    "weak order",
+    "shop merchant",
+    "competing merchant",
+  ])(
+    "converges only strong household parcel evidence (%s)",
+    async (scenario) => {
+      const number = "1Z999AA10123456789";
+      const noticeOwner = await memberImportWorld(ctx.db, ctx.actor);
+      const buyerUserId = testUserId("synthetic-parcel-buyer");
+      await getDb(ctx.db).insert(user).values({
+        id: buyerUserId,
+        name: "Synthetic parcel buyer",
+        email: "parcel-buyer@example.test",
+        emailVerified: true,
+      });
+      const buyerActor = { ...ctx.actor, userId: buyerUserId };
+      const buyer = await memberImportWorld(ctx.db, buyerActor, {
+        vendor: {
+          name: "Synthetic parcel merchant",
+          website: "https://merchant.example",
+        },
+      });
+      const notice = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: noticeOwner.party.id,
+        messageId: "synthetic-household-carrier",
+        checksum: "d".repeat(64),
+        sender: "UPS My Choice <mcinfo@ups.com>",
+        subject: "UPS package shipped",
+        bodyText: `Tracking number: ${number}. Order SYN-BOX-ONE.`,
+        receivedAt: new Date("2026-06-03T15:00:00Z"),
+      });
+      await readEmailMailKeys(ctx.db, notice);
+      const [noticeEmail] = await getDb(ctx.db)
+        .select()
+        .from(email)
+        .where(eq(email.orderMailId, notice.id));
+      const readNotice = () =>
+        recordShipmentEvidence(
+          ctx.db,
+          {
+            source:
+              scenario === "sms"
+                ? {
+                    kind: "sms_message",
+                    externalKey: "synthetic-address-notice",
+                    sender: "UPS",
+                    sentAt: { kind: "date", value: "2026-06-03" },
+                    capturedAt: "2026-06-04T00:00:00Z",
+                    content: `Tracking number: ${number}`,
+                  }
+                : {
+                    kind: "email",
+                    emailId: parseShortcodeFor("email", noticeEmail!.shortcode),
+                    checksum: notice.rawChecksum,
+                  },
+            purchaseId: null,
+            shipments: [
+              {
+                ...packet(number),
+                carrierName: "UPS",
+                purpose: scenario === "return" ? "return" : "unknown",
+                observations: packet(number).observations.map(
+                  (observation) => ({
+                    ...observation,
+                    carrierName: "UPS",
+                  }),
+                ),
+              },
+            ],
+          },
+          ctx.actor,
+        );
+      const bindMerchant = async (suffix: string) => {
+        const orderId = `SYN-BOX-${suffix}`;
+        const order = await insertWithShortcode(ctx.db, "purchase", {
+          vendorId: buyer.vendor.id,
+          purchaserOverrideId:
+            scenario === "shop same buyer"
+              ? noticeOwner.party.id
+              : buyer.party.id,
+          orderId,
+        });
+        const original = await retainedMailFixture(ctx.db, {
+          ledgerPartyId:
+            scenario === "shop same buyer"
+              ? noticeOwner.party.id
+              : buyer.party.id,
+          messageId: `synthetic-merchant-${suffix}`,
+          sender: "orders@merchant.example",
+          subject: `Order ${orderId} shipped`,
+          receivedAt: new Date(
+            scenario === "outside period"
+              ? "2026-09-03T15:00:00Z"
+              : scenario === "reused tracking"
+                ? "2026-07-14T15:00:00Z"
+                : "2026-06-05T15:00:00Z",
+          ),
+          bodyText: `Order ${orderId} shipped. Tracking number: ${number}.`,
+          checksum: "e".repeat(64),
+        });
+        await readEmailMailKeys(ctx.db, original);
+        const [message] = await getDb(ctx.db)
+          .select()
+          .from(email)
+          .where(eq(email.orderMailId, original.id));
+        if (scenario === "without retained original") {
+          await getDb(ctx.db)
+            .update(email)
+            .set({ orderMailId: null })
+            .where(eq(email.id, message!.id));
+          await getDb(ctx.db)
+            .insert(sourceOrderObservation)
+            .values({
+              emailId: message!.id,
+              ledgerPartyId: buyer.party.id,
+              purchaseId: order.id,
+              vendorId: buyer.vendor.id,
+              orderKey: orderId,
+              sourceKind: "mail_message",
+              sourceExternalKey: `gmail:${original.mailboxId}:${original.messageId}`,
+              checksum: original.rawChecksum,
+              contentFingerprint: original.rawChecksum,
+              productBindings: [],
+              extraction: {
+                status: "unreadable",
+                detail: "Synthetic accepted order evidence",
+              },
+            });
+        } else if (scenario !== "weak order") {
+          const [event] = await getDb(ctx.db)
+            .insert(orderMailEvent)
+            .values({
+              orderMailId: original.id,
+              event: "shipped",
+              sourceKey: orderId,
+              orderId,
+            })
+            .returning();
+          await publishEmailLinkDecision(ctx.db, {
+            eventId: event!.id,
+            purchaseId: order.id,
+            decision: "linked",
+            evidenceChecksum: original.rawChecksum,
+            decidedByUserId: buyerUserId,
+            proposedBy: null,
+          });
+        }
+        if (scenario === "stale keys")
+          await getDb(ctx.db)
+            .update(email)
+            .set({ mailKeysChecksum: null })
+            .where(eq(email.id, message!.id));
+        return {
+          order,
+          record: () =>
+            recordShipmentEvidence(
+              ctx.db,
+              {
+                source: {
+                  kind: "email",
+                  emailId: parseShortcodeFor("email", message!.shortcode),
+                  checksum: original.rawChecksum,
+                },
+                purchaseId: parseShortcodeFor("purchase", order.shortcode),
+                shipments: [
+                  {
+                    ...packet(number),
+                    carrierName: "UPS",
+                    observations: packet(number).observations.map(
+                      (observation) => ({ ...observation, carrierName: "UPS" }),
+                    ),
+                  },
+                ],
+              },
+              buyerActor,
+            ),
+        };
+      };
+      const firstNotice =
+        scenario === "merchant first" || scenario === "shop tracking"
+          ? null
+          : await readNotice();
+      if (scenario === "reused tracking") {
+        const reused = packet("1Z999AA10123456790");
+        reused.observations = reused.observations.map((observation) => ({
+          ...observation,
+          time: { kind: "date", value: "2026-08-24" },
+        }));
+        const later = await recordShipmentEvidence(
+          ctx.db,
+          capture("synthetic-reused-number", [reused], "2026-08-25T00:00:00Z"),
+          ctx.actor,
+        );
+        await updateShipmentWhere(
+          ctx.db,
+          { trackingNumber: number },
+          eq(shipment.shortcode, later.shipmentIds[0]!),
+        );
+      }
+      if (scenario === "legacy carrier notice")
+        await getDb(ctx.db)
+          .update(email)
+          .set({ structuredSignals: null, mailKeysChecksum: null })
+          .where(eq(email.id, noticeEmail!.id));
+      let extraIds;
+      if (scenario === "tracking page" || scenario === "carrier api") {
+        const parcel = packet(number);
+        parcel.carrierName = "UPS";
+        parcel.observations[0]!.carrierName = "UPS";
+        const page = capture("parcel-page", [parcel]);
+        if (scenario === "carrier api")
+          page.source = {
+            kind: "carrier_api",
+            provider: "parcel",
+            externalAccountKey: "test-parcel",
+            carrierCode: "ups",
+            trackingNumber: number,
+            capturedAt: "2026-06-06T09:00:00Z",
+            content: number,
+          };
+        const extra = await recordShipmentEvidence(ctx.db, page, ctx.actor);
+        extraIds = extra.shipmentIds;
+      }
+      expect(extraIds ?? firstNotice?.shipmentIds).toEqual(
+        firstNotice?.shipmentIds,
+      );
+      const shopCapture = async () => {
+        const sync = await startShopSync(
+          ctx.db,
+          ctx.actor,
+          noticeOwner.party.id,
+          "incremental",
+        );
+        const merchantMail = scenario === "shop merchant";
+        const standalone = !merchantMail && scenario !== "shop carrier";
+        const mapped = await mapShopOrder(
+          {
+            id: "synthetic-shop-package",
+            ...(standalone
+              ? {}
+              : {
+                  source: "email",
+                  seller: { name: merchantMail ? "Synthetic store" : "UPS" },
+                  line_items: [],
+                }),
+            fulfillment: {
+              events: [
+                {
+                  type: "in_transit",
+                  tracking_number: number,
+                  carrier: "UPS",
+                  occurred_at: "2026-06-03T12:00:00Z",
+                },
+              ],
+            },
+          },
+          standalone,
+        );
+        await intakeShopOrder(
+          ctx.db,
+          ctx.actor,
+          noticeOwner.party.id,
+          sync,
+          mapped,
+        );
+      };
+      if (scenario.startsWith("shop ") && scenario !== "shop after merchant")
+        await shopCapture();
+      if (scenario === "competing merchant") {
+        const other = await retainedMailFixture(ctx.db, {
+          ledgerPartyId: noticeOwner.party.id,
+          messageId: "direct-merchant",
+          sender: "orders@another.example",
+          subject: "Your order has shipped",
+          bodyText: `Tracking number: ${number}`,
+          checksum: "a".repeat(64),
+          receivedAt: new Date("2026-06-04T15:00:00Z"),
+        });
+        await readEmailMailKeys(ctx.db, other);
+      }
+      const merchant = await bindMerchant("ONE");
+      if (scenario === "two purchases") await bindMerchant("TWO");
+      const merchantCapture =
+        scenario === "merchant first" ||
+        scenario === "late merchant capture" ||
+        scenario === "shop after merchant"
+          ? await merchant.record()
+          : null;
+      if (scenario === "shop after merchant") await shopCapture();
+      await convergeShipmentsPage(ctx.db, null);
+      const beforeAlert = await getDb(ctx.db)
+        .select({ purchaseId: shipment.purchaseId })
+        .from(shipment);
+      expect(
+        scenario !== "shop tracking" ||
+          beforeAlert[0]?.purchaseId === merchant.order.id,
+      ).toBe(true);
+      const noticeCapture = firstNotice ?? (await readNotice());
+      expect(noticeCapture.unresolvedPackages).toEqual([]);
+      expect(noticeCapture.shipmentIds).toHaveLength(1);
+      expect(merchantCapture?.shipmentIds ?? noticeCapture.shipmentIds).toEqual(
+        noticeCapture.shipmentIds,
+      );
+
+      await convergeShipmentsPage(ctx.db, null);
+      await convergeShipmentsPage(ctx.db, null);
+      const [stored] = await getDb(ctx.db)
+        .select()
+        .from(shipment)
+        .where(eq(shipment.shortcode, noticeCapture.shipmentIds[0]!));
+      const match = [
+        "carrier first",
+        "tracking page",
+        "shop tracking",
+        "shop same buyer",
+        "shop after merchant",
+        "shop carrier",
+        "carrier api",
+        "legacy carrier notice",
+        "without retained original",
+        "merchant first",
+        "late merchant capture",
+        "sms",
+      ].includes(scenario);
+      expect(stored?.purchaseId).toBe(match ? merchant.order.id : null);
+      expect(
+        await getDb(ctx.db)
+          .select({ linked: shopOrder.linkedPurchaseId })
+          .from(shopOrder),
+      ).toEqual(
+        scenario.startsWith("shop ")
+          ? [
+              {
+                linked:
+                  scenario === "shop same buyer" ? merchant.order.id : null,
+              },
+            ]
+          : [],
+      );
+      expect((await readNotice()).insertedObservations).toBe(0);
+      const merchantReplay = merchantCapture ? await merchant.record() : null;
+      expect(merchantReplay?.insertedObservations ?? 0).toBe(0);
+      expect(await getDb(ctx.db).select().from(shipment)).toHaveLength(
+        scenario === "reused tracking" ? 2 : 1,
+      );
+    },
+  );
 
   it("requires a current single-order confirmation from the Parcel owner before displaying a seller", async () => {
     const world = await memberImportWorld(ctx.db, ctx.actor);

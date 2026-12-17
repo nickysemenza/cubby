@@ -142,7 +142,8 @@ const FEEDS: readonly Feed[] = [
   {
     feed: "usps_informed_delivery",
     carrierName: "USPS",
-    sender: /@(?:[a-z0-9-]+\.)*(?:informeddelivery|tracking)\.usps\.com$/u,
+    sender:
+      /^(?:uspsinformeddelivery@usps\.gov|[^@]+@(?:[a-z0-9-]+\.)*(?:informeddelivery|tracking)\.usps\.com)$/u,
     numbers: uspsNumbers,
   },
   {

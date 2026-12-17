@@ -12,7 +12,7 @@
  * with its package held for review.
  */
 import type { ActorContext } from "@cubby/schemas/context";
-import { runEntityId } from "@cubby/schemas/identifiers";
+import { runEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { PurchaseId, RunId } from "@cubby/schemas/identifiers";
 import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
 import { recoverMailTrackingInputSchema } from "@cubby/schemas/maintenance";
@@ -45,6 +45,7 @@ import {
 } from "~/domains/purchase-money/server/repo/order-evidence";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
+import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
@@ -302,6 +303,84 @@ describe("Mail import claim", () => {
       target,
     };
   }
+
+  it("settles a household alert on another member's parcel without linking their purchase to the notice", async () => {
+    const { party, seller, retain } = await world();
+    const buyer = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic buyer",
+      kind: "member",
+    });
+    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: seller.id,
+      ledgerPartyId: buyer.id,
+    });
+    const target = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: seller.id,
+      vendorAccountId: account.id,
+      orderId: "SYN-4211",
+    });
+    const trackingNumber = "100000000401";
+    await recordShipmentEvidence(
+      ctx.db,
+      {
+        source: {
+          kind: "tracking_page",
+          url: "https://tracking.example/parcel",
+          capturedAt: "2026-09-19T12:00:00Z",
+          content: trackingNumber,
+          externalKey: "synthetic-parcel",
+        },
+        purchaseId: parseShortcodeFor("purchase", target.shortcode),
+        shipments: [
+          {
+            purpose: "incoming",
+            carrierName: "FedEx",
+            trackingNumber,
+            carrierId: null,
+            extraTrackingNumbers: [],
+            shipmentId: null,
+            sourceShipmentKey: trackingNumber,
+            distinctPackageEvidence: null,
+            observations: [
+              {
+                sourceEventKey: null,
+                kind: "carrier_possession",
+                timeBasis: "stated_event",
+                time: { kind: "date", value: "2026-09-18" },
+                rawStatus: "In transit",
+                location: null,
+                carrierId: null,
+                carrierName: "FedEx",
+                trackingNumber,
+              },
+            ],
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    const notice = await retain(
+      "household-alert",
+      "Your shipment is on the way " + trackingNumber,
+      "Tracking number " +
+        trackingNumber +
+        "\nScheduled delivery: September 22, 2026",
+      "FedEx Tracking <TrackingUpdates@fedex.com>",
+    );
+    const { owner } = await admit(party, [notice]);
+    expect(await claimMailImportWork(ctx.db, owner.id)).toEqual({
+      kind: "none",
+    });
+    expect(await linkRows(notice)).toMatchObject({
+      links: [],
+      email: { status: "completed" },
+    });
+    expect(
+      await getDb(ctx.db)
+        .select({ purchaseId: shipment.purchaseId })
+        .from(shipment),
+    ).toEqual([{ purchaseId: target.id }]);
+  });
 
   // An exact link spends no coordinator, so it must be unambiguous and must
   // not drop the package evidence the coordinator would have extracted.

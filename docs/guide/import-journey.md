@@ -31,6 +31,17 @@ with the same website domain or spelling is a candidate the research must name
 as the seller or as distinct, never reused on that match alone. Duplicates that
 slip through appear in the duplicate-Vendor review.
 
+A delivery alert can reach someone else at the same address. Cubby can match
+a carrier notice to another household member’s Purchase when that member’s
+linked Email identifies the same parcel by its exact tracking number within
+the same delivery period. The alert alone cannot establish who bought it.
+A standalone Shop tracking entry can mirror that alert. A merchant’s direct
+shipping Email and an actual checkout retain their own account evidence.
+A tracking mirror never transfers the buyer’s Purchase to the observer’s account.
+An order reference in a carrier alert alone cannot authorize a match.
+Background processing revisits unlinked Shipments as evidence arrives.
+Conflicting matches and member decisions take precedence over automatic linking.
+
 ## Mail import
 
 Mail import is one switch per connected mailbox (Settings → Mail import, or

@@ -42,9 +42,14 @@ import {
   propagateShipmentPurchaseToShopOrders,
   purchaseOwnerMatchesParty,
   resolveShipmentPurchaseFromSources,
+  shipmentPurchaseSources,
 } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { closePacketReview } from "~/domains/run/server/repo/import-review-gaps";
 import { runPurposePolicy } from "~/domains/run/server/repo/purpose-policy";
+import {
+  carrierNotificationSql,
+  shopTrackingOnlySql,
+} from "~/domains/shipment/server/policy/carrier-notification";
 import {
   buildCaptureSearchText,
   extractEmailCaptureEvidence,
@@ -334,6 +339,23 @@ async function shipmentSourceOwners(db: Database, shipmentId: string) {
       sources.flatMap((source) => (source.ownerId ? [source.ownerId] : [])),
     ),
   ];
+}
+
+/** Interactive decisions still respect merchant and checkout account ownership. */
+export async function assertMemberShipmentAssociation(
+  db: Database,
+  row: ShipmentRow,
+  purchaseId: PurchaseId | null,
+) {
+  if (!purchaseId) return;
+  for (const source of await shipmentPurchaseSources(db, row)) {
+    if (
+      source.carrierOnly &&
+      (row.purpose === "incoming" || row.purpose === "unknown")
+    )
+      continue;
+    await assertPurchaseSourceOwner(db, purchaseId, source.ownerId);
+  }
 }
 
 export async function assertShipmentAssociation(
@@ -715,6 +737,7 @@ export async function retainSourceCapture(
       .select({
         id: shopOrder.id,
         owner: shopOrder.ledgerPartyId,
+        trackingOnly: shopTrackingOnlySql(sql`"ShopOrder"`),
         payload: shopOrder.rawPayload,
         capturedAt: shopOrder.lastSyncedAt,
         purchaseCode: purchase.shortcode,
@@ -757,7 +780,7 @@ export async function retainSourceCapture(
       );
     assertNotFuture("capturedAt", source.capturedAt);
     shopOrderId = row.id;
-    ownerId = row.owner;
+    ownerId = row.trackingOnly ? null : row.owner;
     sourceKey = `shop_order:${source.shopOrderId}`;
     checksum = await canonicalDigest({
       number: source.trackingNumber,
@@ -1796,7 +1819,7 @@ async function prepareShipmentPacket(
       );
     row = resolved;
   }
-  if (row && purchaseId)
+  if (row && purchaseId && (packet.shipmentId || row.purchaseId !== purchaseId))
     await assertShipmentAssociation(tdb, row.id, purchaseId);
   const [boundCarrier] =
     row?.carrierId && binding
@@ -2110,16 +2133,64 @@ async function admitAndWriteShipment(
     return constraintViolation(
       "The Shipment belongs to another Purchase; explicitly reassign it.",
     );
-  if (row) await assertPurchaseSourceOwner(tdb, row.purchaseId, ownerId);
-  let acceptedPurchaseId = purchaseId;
-  if (row) {
-    if (row.purchaseAssociationReviewed || row.purchaseId || !purchaseId) {
-      acceptedPurchaseId = row.purchaseId;
-    } else {
+  const exactCandidate = Boolean(
+    row?.trackingNumber &&
+    number &&
+    number.length >= 8 &&
+    /\d/u.test(number) &&
+    trackingIdentityNumber(row.trackingNumber) ===
+      trackingIdentityNumber(number) &&
+    !packet.shipmentId &&
+    !packet.distinctPackageEvidence &&
+    extraTrackingNumbers.length === 0 &&
+    !correctingCarrier &&
+    identity.candidates.length === 1 &&
+    identity.candidates.some(
+      (candidate) => candidate.id === row?.id && !candidate.carrier_conflict,
+    ),
+  );
+  const incoming =
+    packet.purpose === "incoming" || packet.purpose === "unknown";
+  const carrierNotice = Boolean(
+    number &&
+    capture.emailId &&
+    (await isCarrierNotification(
+      tdb,
+      capture.emailId,
+      number,
+      capture.checksum,
+    )),
+  );
+  const mayAttachCarrierNotice =
+    carrierNotice &&
+    incoming &&
+    !purchaseId &&
+    exactCandidate &&
+    row &&
+    (row.purpose === "incoming" || row.purpose === "unknown");
+  if (row && !mayAttachCarrierNotice)
+    await assertPurchaseSourceOwner(tdb, row.purchaseId, ownerId);
+  if (row && purchaseId && row.purchaseId !== purchaseId) {
+    const exactMerchantMatch =
+      exactCandidate &&
+      incoming &&
+      (capture.emailId || capture.shopOrderId) &&
+      !carrierNotice &&
+      !row.purchaseId &&
+      !row.purchaseAssociationReviewed &&
+      (
+        await resolveShipmentPurchaseFromSources(tdb, row.id, {
+          carrierOnlyEmailId: capture.emailId ?? undefined,
+          checkoutId: capture.shopOrderId ?? undefined,
+        })
+      )?.purchaseId === purchaseId;
+    if (!exactMerchantMatch)
       await assertShipmentAssociation(tdb, row.id, purchaseId);
-      acceptedPurchaseId = purchaseId;
-    }
   }
+  const acceptedPurchaseId =
+    row && (row.purchaseAssociationReviewed || row.purchaseId)
+      ? row.purchaseId
+      : purchaseId;
   // This pass checked the Shipment's whole carrier history (or a ruling
   // settles it), so carrier conflicts other sources raised on it are stale.
   if (row) await retireCarrierConflicts(tdb, row.id);
@@ -2157,7 +2228,8 @@ async function admitAndWriteShipment(
               ),
               purpose:
                 packet.purpose === "unknown" &&
-                (input.source.kind === "sms_export" ||
+                (carrierNotice ||
+                  input.source.kind === "sms_export" ||
                   input.source.kind === "sms_message")
                   ? ("incoming" as const)
                   : packet.purpose,
@@ -2176,7 +2248,7 @@ async function admitAndWriteShipment(
     )[0];
   if (!sourcePackage)
     throw new Error("Source package identity was not retained.");
-  return { row: written, sourcePackage };
+  return { row: written, sourcePackage, carrierNotice };
 }
 
 async function writePacketObservations(
@@ -2315,6 +2387,28 @@ async function writePacketObservations(
   }
 }
 
+async function isCarrierNotification(
+  db: Database,
+  emailId: EmailId,
+  number: string | null,
+  checksum: string,
+) {
+  if (!number) return false;
+  const [message] = await getDb(db)
+    .select({
+      verified: carrierNotificationSql(sql`"Email"`, sql`${number}::text`),
+    })
+    .from(email)
+    .where(
+      and(
+        eq(email.id, emailId),
+        eq(email.checksum, checksum),
+        notDeleted(email),
+      ),
+    );
+  return message?.verified === true;
+}
+
 async function readEmailOrderKeysForCapture(
   tdb: Database,
   emailId: EmailId,
@@ -2399,12 +2493,14 @@ async function convergeShipmentAfterObservations(
   tdb: Database,
   row: ShipmentRow,
   context: PacketContext,
+  carrierNotice: boolean,
 ) {
   if (!row.purchaseId) {
     if (row.purchaseAssociationReviewed) return;
-    const extraOrderIds = context.capture.emailId
-      ? await readEmailOrderKeysForCapture(tdb, context.capture.emailId)
-      : [];
+    const extraOrderIds =
+      context.capture.emailId && !carrierNotice
+        ? await readEmailOrderKeysForCapture(tdb, context.capture.emailId)
+        : [];
     await linkShipmentFromSources(tdb, row, extraOrderIds);
     return;
   }
@@ -2447,6 +2543,11 @@ export async function processShipmentPacket(
         { delaySeconds: 5 },
       );
     });
-  await convergeShipmentAfterObservations(tdb, written.row, context);
+  await convergeShipmentAfterObservations(
+    tdb,
+    written.row,
+    context,
+    written.carrierNotice,
+  );
   await recordChange(tdb, { kind: "source", categories: ["shipment"] });
 }

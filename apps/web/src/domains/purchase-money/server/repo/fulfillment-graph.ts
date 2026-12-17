@@ -9,7 +9,13 @@ import {
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import { emailStatus } from "@cubby/schemas/mailbox-research";
-import { SHIPMENT_IDENTITY_PERIOD_DAYS } from "@cubby/schemas/shipment-fields";
+import type { ShipmentEvidenceSource } from "@cubby/schemas/shipment-evidence";
+import type { ExtractedCaptureEvidence } from "@cubby/schemas/shipment-evidence";
+import {
+  SHIPMENT_IDENTITY_PERIOD_DAYS,
+  shipmentTrackingIdentityNumber,
+} from "@cubby/schemas/shipment-fields";
+import { shopOrderSource } from "@cubby/schemas/shop-fields";
 import { and, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
@@ -17,6 +23,7 @@ import {
   emailAutomaticBindingsSql,
   emailLinkDecisionsForEmailSql,
 } from "~/domains/email/server/repo/email-decision-sql";
+import { parseCarrierEmail } from "~/domains/purchase-import/server/repo/gmail/carrier-email-parsers";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { acceptedOrdersForEmailSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import {
@@ -24,6 +31,12 @@ import {
   type PurchaseOwnerMatchMode,
 } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import { matchingOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
+import {
+  carrierNotificationSql,
+  isNotificationSenderSql,
+  shopTrackingOnlySql,
+} from "~/domains/shipment/server/policy/carrier-notification";
+import { carrierFamilyName } from "~/domains/shipment/server/repo/carrier-recognition";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
@@ -38,6 +51,7 @@ import {
   purchase,
   shipment,
   shopOrder,
+  vendor,
   vendorAccount,
 } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";
@@ -553,9 +567,181 @@ async function findTrackingLinkedPurchases(
 }
 
 /**
+ * An address notification can establish a parcel, while a merchant Email
+ * directly bound to its buyer's Purchase establishes ownership. Match one
+ * primary number and require the Email and parcel to fit one identity period.
+ */
+async function resolveCarrierOnlyPurchase(
+  db: RepositoryQueryInput,
+  input: {
+    shipmentId: ShipmentId;
+    trackingNumber: string;
+    carrierName: string | null;
+    requiredEmailId?: EmailId;
+    checkoutId?: ShopOrderId;
+    noticeOwner: LedgerPartyId | null;
+  },
+): Promise<ResolvedShipmentPurchase | null> {
+  const number = shipmentTrackingIdentityNumber(input.trackingNumber);
+  if (number.length < 8 || !/\d/u.test(number)) return null;
+  const family = input.carrierName
+    ? carrierFamilyName(input.carrierName)
+    : null;
+  const receivedDay = sql`("Email"."receivedAt" AT TIME ZONE 'UTC' AT TIME ZONE 'America/Los_Angeles')::date`;
+  const rows = await repositoryQueries(db).execute<{
+    purchaseId: string;
+    compatible: boolean;
+  }>(sql`
+    WITH candidates AS MATERIALIZED (
+      SELECT "Email".id, "Email"."ledgerPartyId", "Email"."trackingKeys",
+        w.first_day, w.last_day, ${receivedDay} AS received_day
+      FROM shipment_identity_window(${input.shipmentId}::uuid) w
+      JOIN "Email"
+        ON "Email"."receivedAt" >= ((w.last_day - ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int)::timestamp
+          AT TIME ZONE 'America/Los_Angeles' AT TIME ZONE 'UTC')
+        AND "Email"."receivedAt" < ((w.first_day + ${SHIPMENT_IDENTITY_PERIOD_DAYS + 1}::int)::timestamp
+          AT TIME ZONE 'America/Los_Angeles' AT TIME ZONE 'UTC')
+      WHERE ${notDeleted("Email")}
+        AND "Email"."mailKeysChecksum" = "Email".checksum
+        AND "Email"."structuredSignals"->>'carrierFeed' IS NULL
+        AND NOT ${isNotificationSenderSql(sql`"Email"`)}
+        AND "Email"."trackingKeys" @> jsonb_build_array(jsonb_build_object('number', ${number}::text))
+    )
+    SELECT p.id AS "purchaseId",
+      bool_and(coalesce(${purchaseOwnerMatchesPartySql({
+        purchaserOverrideId: sql`p."purchaserOverrideId"`,
+        accountPartyId: sql`account."ledgerPartyId"`,
+        partyId: sql`"Email"."ledgerPartyId"`,
+        mode: "allowUnowned",
+      })}
+        AND (p."purchaserOverrideId" IS NOT NULL OR account."ledgerPartyId" IS NOT NULL OR "Email"."ledgerPartyId" = ${input.noticeOwner}::uuid)
+        AND (${family}::text IS NULL OR tk.entry->>'carrier' IS NULL OR tk.entry->>'carrier' = ${family})
+        AND NOT EXISTS (
+          SELECT 1 FROM shipment_identity_candidates(
+            jsonb_build_array(jsonb_build_object('trackingNumber', ${number}::text)),
+            least("Email".first_day, "Email".received_day), greatest("Email".last_day, "Email".received_day)
+          ) rival WHERE rival.id <> ${input.shipmentId}::uuid
+        ),
+        false))
+      AND bool_or(${input.requiredEmailId ?? null}::uuid IS NULL OR "Email".id = ${input.requiredEmailId ?? null}::uuid)
+        AS compatible
+    FROM candidates "Email"
+    CROSS JOIN LATERAL jsonb_array_elements("Email"."trackingKeys") tk(entry)
+    CROSS JOIN LATERAL (${directEmailPurchaseAssociationsSql()}) linked
+    JOIN "Purchase" p ON p.id = linked."purchaseId" AND ${notDeleted("p")}
+    LEFT JOIN "VendorAccount" account
+      ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+    WHERE tk.entry->>'number' = ${number}
+      AND NOT EXISTS (
+        SELECT 1 FROM candidates other
+        WHERE other."ledgerPartyId" <> "Email"."ledgerPartyId"
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM ${emailLinkDecisionsForEmailSql(sql`"Email".id`)} held
+        WHERE held.active AND held."purchaseId" = p.id AND held.decision <> ${"linked"}
+      )
+    GROUP BY p.id
+    ${
+      input.checkoutId
+        ? sql`
+      UNION ALL
+      SELECT p.id, true
+      FROM "ShopOrder" so
+      JOIN "Purchase" p ON p.id = so."linkedPurchaseId" AND ${notDeleted("p")}
+      LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+      WHERE so.id = ${input.checkoutId}::uuid AND ${notDeleted("so")}
+        AND so.source = ${shopOrderSource.enum.shopify}
+        AND so."shopifyOrderId" IS NOT NULL
+        AND ${purchaseOwnerMatchesPartySql({
+          purchaserOverrideId: sql`p."purchaserOverrideId"`,
+          accountPartyId: sql`account."ledgerPartyId"`,
+          partyId: sql`so."ledgerPartyId"`,
+          mode: "requireKnownOwner",
+        })}
+        AND NOT EXISTS (SELECT 1 FROM candidates)
+    `
+        : sql.empty()
+    }
+    LIMIT 2
+  `);
+  const [match, rival] = rows.rows;
+  if (!match?.compatible || rival) return null;
+  return {
+    purchaseId: parseEntityId("purchase", match.purchaseId),
+    orderId: null,
+  };
+}
+
+/** Carrier alerts and tracking mirrors describe the parcel without establishing a buyer. */
+export async function shipmentPurchaseSources(
+  db: RepositoryQueryInput,
+  shipmentRow: { id: ShipmentId; trackingNumber: string | null },
+) {
+  const q = repositoryQueries(db);
+  const shipmentId = shipmentRow.id;
+  // Retired sources still constrain ownership but cannot prove a carrier exception.
+  const captures = await q.execute<{
+    ownerId: LedgerPartyId | null;
+    emailId: string | null;
+    shopOrderId: string | null;
+    carrierOnly: boolean;
+    neutral: boolean;
+    sender: string | null;
+    subject: string | null;
+    retained: ExtractedCaptureEvidence | null;
+  }>(sql`
+    WITH captures AS (
+      SELECT soc."captureId" AS id
+      FROM "ShipmentObservation" ob
+      JOIN "ShipmentObservationCapture" soc ON soc."observationId" = ob.id
+      WHERE ob."shipmentId" = ${shipmentId}::uuid
+      UNION
+      SELECT ob."sourceCaptureId"
+      FROM "ShipmentObservation" ob
+      WHERE ob."shipmentId" = ${shipmentId}::uuid
+    )
+    SELECT ssc."emailId", ssc."shopOrderId", e.sender, e.subject, coalesce(e."ledgerPartyId", so."ledgerPartyId") AS "ownerId",
+      ssc.source->>'kind' = ANY(${textArrayParam(["tracking_page", "carrier_api"] satisfies ShipmentEvidenceSource["kind"][])}) AS neutral,
+      CASE WHEN ${notDeleted("e")} AND e.checksum = ssc.checksum
+        AND ${isNotificationSenderSql(sql`e`)}
+        AND (e."structuredSignals"->>'carrierFeed' IS NULL OR e."mailKeysChecksum" IS DISTINCT FROM e.checksum)
+        THEN ssc."extractedEvidence" END AS retained, (
+      ssc.source->>'kind' IN ('sms_export', 'sms_message')
+      OR (ssc.source->>'kind' = ${"shop_order" satisfies ShipmentEvidenceSource["kind"]} AND so.id IS NOT NULL AND ${notDeleted("so")} AND ${shopTrackingOnlySql(sql`so`)}
+        AND shipment_tracking_key(ssc.source->>'trackingNumber') = shipment_tracking_key(${shipmentRow.trackingNumber}::text))
+      OR (${notDeleted("e")} AND e.checksum = ssc.checksum AND ${carrierNotificationSql(sql`e`, sql`${shipmentRow.trackingNumber}::text`)})
+    ) IS TRUE AS "carrierOnly"
+    FROM captures
+    JOIN "ShipmentSourceCapture" ssc ON ssc.id = captures.id
+    LEFT JOIN "ShopOrder" so ON so.id = ssc."shopOrderId"
+    LEFT JOIN "Email" e ON e.id = ssc."emailId"
+  `);
+  // Older carrier captures predate structured feeds. Re-read the retained
+  // body with the same parser so a digest's Outbound section stays excluded.
+  const primary =
+    shipmentRow.trackingNumber &&
+    shipmentTrackingIdentityNumber(shipmentRow.trackingNumber);
+  for (const row of captures.rows) {
+    if (row.carrierOnly || !row.retained || !primary) continue;
+    const feed = parseCarrierEmail({
+      sender: row.sender,
+      subject: row.subject,
+      text: row.retained.texts.join("\n"),
+      links: row.retained.links.map(({ href }) => href),
+      receivedDay: null,
+    });
+    row.carrierOnly =
+      feed?.packages.some((parcel) => parcel.trackingNumber === primary) ??
+      false;
+  }
+  return captures.rows;
+}
+
+/**
  * The one authoritative Shipment-to-Purchase linker. Inspects an unlinked,
  * unreviewed live `Shipment` and all of its attached `ShipmentSourceCapture`s
- * (`Email` and `ShopOrder`) to resolve a unique live `Purchase` from:
+ * to resolve a unique live `Purchase`. Incoming carrier-only parcels require
+ * a directly linked merchant Email from the purchasing member. Otherwise:
  * 1. An attached live `ShopOrder.linkedPurchaseId` (unique and owner-compatible), else
  * 2. The tracking bridge and the order number together
  *    ({@link chooseShipmentPurchase}): live Emails printing the Shipment's
@@ -570,7 +756,11 @@ async function findTrackingLinkedPurchases(
 export async function resolveShipmentPurchaseFromSources(
   db: RepositoryQueryInput,
   shipmentId: ShipmentId,
-  options?: { extraOrderIds?: readonly string[] },
+  options?: {
+    extraOrderIds?: readonly string[];
+    carrierOnlyEmailId?: EmailId;
+    checkoutId?: ShopOrderId;
+  },
 ): Promise<ResolvedShipmentPurchase | null> {
   const q = repositoryQueries(db);
   const [shipmentRow] = await q
@@ -582,8 +772,11 @@ export async function resolveShipmentPurchaseFromSources(
       trackingNumber: shipment.trackingNumber,
       extraTrackingNumbers: shipment.extraTrackingNumbers,
       createdAt: shipment.createdAt,
+      purpose: shipment.purpose,
+      carrierName: vendor.name,
     })
     .from(shipment)
+    .leftJoin(vendor, eq(vendor.id, shipment.carrierId))
     .where(and(eq(shipment.id, shipmentId), notDeleted(shipment)))
     .limit(1);
 
@@ -595,33 +788,45 @@ export async function resolveShipmentPurchaseFromSources(
     return null;
   }
 
-  const captures = await q.execute<{
-    emailId: string | null;
-    shopOrderId: string | null;
-  }>(sql`
-    SELECT DISTINCT ssc."emailId", ssc."shopOrderId"
-    FROM "ShipmentObservation" ob
-    JOIN "ShipmentObservationCapture" soc ON soc."observationId" = ob.id
-    JOIN "ShipmentSourceCapture" ssc ON ssc.id = soc."captureId"
-    WHERE ob."shipmentId" = ${shipmentId}::uuid
-    UNION
-    SELECT DISTINCT ssc."emailId", ssc."shopOrderId"
-    FROM "ShipmentObservation" ob
-    JOIN "ShipmentSourceCapture" ssc ON ssc.id = ob."sourceCaptureId"
-    WHERE ob."shipmentId" = ${shipmentId}::uuid
-  `);
+  const captures = await shipmentPurchaseSources(db, shipmentRow);
+  const incoming =
+    shipmentRow.purpose === "incoming" || shipmentRow.purpose === "unknown";
+  const onlyCarrierSources =
+    captures.some((row) => row.carrierOnly) &&
+    captures.every((row) => row.carrierOnly || row.neutral);
+  if (incoming && onlyCarrierSources && shipmentRow.trackingNumber) {
+    const noticeOwners = new Set(
+      captures.flatMap((row) =>
+        row.emailId && row.ownerId ? [row.ownerId] : [],
+      ),
+    );
+    return resolveCarrierOnlyPurchase(db, {
+      noticeOwner: noticeOwners.size === 1 ? [...noticeOwners][0]! : null,
+      shipmentId,
+      trackingNumber: shipmentRow.trackingNumber,
+      carrierName: shipmentRow.carrierName,
+      requiredEmailId: options?.carrierOnlyEmailId,
+      checkoutId: options?.checkoutId,
+    });
+  }
+  if (options?.carrierOnlyEmailId || options?.checkoutId || onlyCarrierSources)
+    return null;
 
   const emailIds = [
     ...new Set(
-      captures.rows.flatMap((row) =>
-        row.emailId ? [parseEntityId("email", row.emailId)] : [],
+      captures.flatMap((row) =>
+        row.emailId && !(incoming && row.carrierOnly)
+          ? [parseEntityId("email", row.emailId)]
+          : [],
       ),
     ),
   ];
   const shopOrderIds = [
     ...new Set(
-      captures.rows.flatMap((row) =>
-        row.shopOrderId ? [parseEntityId("shopOrder", row.shopOrderId)] : [],
+      captures.flatMap((row) =>
+        row.shopOrderId && !(incoming && row.carrierOnly)
+          ? [parseEntityId("shopOrder", row.shopOrderId)]
+          : [],
       ),
     ),
   ];
