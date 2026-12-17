@@ -210,6 +210,28 @@ describe("Mail import claim", () => {
     return { party, seller, order, retain, itemize };
   }
 
+  it("returns sender context without ranking by a missing order key", async () => {
+    const { party, retain } = await world();
+    const notice = await retain("notice", "Dispatch", "On the way");
+    await retain("sibling", "Earlier notice", "Sent");
+    const context = await readMailClaimContext(ctx.db, {
+      mailboxId: notice.mailboxId,
+      emailId: notice.emailId,
+      ledgerPartyId: party.id,
+      receivedAt: notice.receivedAt,
+      threadId: null,
+      sender: notice.sender,
+      orderKeys: [],
+      trackingNumbers: [],
+    });
+    expect(context.siblings).toEqual([
+      expect.objectContaining({
+        subject: "Earlier notice",
+        sharedOrderKey: false,
+      }),
+    ]);
+  });
+
   it("ranks retained order-key leads ahead of unrelated sender traffic without crossing mailboxes", async () => {
     const { party, retain } = await world();
     const notice = await retain("delivery", "Delivered", "Order SYN-4900");

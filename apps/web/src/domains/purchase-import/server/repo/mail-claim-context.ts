@@ -146,7 +146,7 @@ export async function readMailClaimContext(
             ),
           )
           .orderBy(
-            desc(keyMatch),
+            ...(sharedKey ? [desc(keyMatch)] : []),
             desc(emailTable.receivedAt),
             desc(emailTable.id),
           )
