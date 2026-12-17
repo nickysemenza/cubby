@@ -83,7 +83,8 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
    - Keep observations focused (budget: 8 max; 1–5 is usually plenty).
 4. Before proposing ANY staged cover image (\`attach_product_cover\` or
    \`createProduct.stagedMediaKey\`), call \`verify_staged_image\` (Clef vision)
-   with the \`stagedMediaKey\` and expected product title. Only propose an image
+   with the \`stagedMediaKey\` and the inspected \`productShortcode\`. For a new Product
+   supply its exact proposed title as \`expectedProduct\` instead. Only propose an image
    when Clef returns \`product_photo\`.
 5. Tailor findings and actions to \`targetKind\`:
    - **\`purchase\`**:

@@ -12,6 +12,7 @@ import {
   type BrowserRepairProposalStatus,
   type PurchaseRepairMode,
 } from "@cubby/schemas/browser-repair";
+import { productShortcode } from "@cubby/schemas/identifiers";
 import {
   productResearchFocus,
   productResearchResult,
@@ -110,6 +111,7 @@ export type BrowserInvestigationDocState = {
   vendorAccountShortcode?: string;
   productShortcode?: string;
   targetLabel?: string;
+  inspectedProducts?: Record<string, string>;
   stage:
     | "inspecting_cubby"
     | "waiting_for_chrome"
@@ -679,24 +681,24 @@ const askMemberInput = z.strictObject({
 });
 const askMemberSchema = z.toJSONSchema(askMemberInput);
 
-const verifyStagedImageSchema = z.toJSONSchema(
-  z.object({
-    stagedMediaKey: z
-      .string()
-      .trim()
-      .min(1)
-      .max(64)
-      .describe(
-        "Image shortcode (IMG-...) staged by Chrome during this Run to visually verify with Clef.",
-      ),
-    expectedProduct: z
-      .string()
-      .trim()
-      .min(1)
-      .max(300)
-      .describe("Expected product title/description to verify against."),
-  }),
-);
+const imageVerification = z.object({
+  stagedMediaKey: z.string().trim().min(1).max(64),
+  productShortcode: productShortcode
+    .optional()
+    .describe(
+      "Existing Product from inspect_target_purchase. Use its exact saved name for verification.",
+    ),
+  expectedProduct: z
+    .string()
+    .trim()
+    .min(1)
+    .max(300)
+    .optional()
+    .describe(
+      "For a new Product only, supply the exact title you intend to create.",
+    ),
+});
+const verifyStagedImageSchema = z.toJSONSchema(imageVerification);
 
 const proposeRepairSchema = z.toJSONSchema(browserRepairProposalPayload);
 
@@ -809,6 +811,18 @@ export function browserRepairExtension(input: {
             doc.purchaseShortcode = data.purchase?.shortcode ?? "";
             doc.vendorAccountShortcode = data.vendorAccount?.shortcode ?? "";
             doc.productShortcode = data.product?.shortcode ?? "";
+            const products = [
+              ...(data.product ? [data.product] : []),
+              ...(data.purchase?.products ?? []),
+              ...(data.vendorAccount?.purchases.flatMap(
+                (order) => order.products,
+              ) ?? []),
+            ];
+            // Retain only labels already returned to this conversation. The
+            // proposal writer independently checks the current Product name.
+            const labels = doc.inspectedProducts ?? {};
+            for (const item of products) labels[item.shortcode] = item.name;
+            doc.inspectedProducts = labels;
             doc.targetLabel = label;
             doc.stage = "analyzing";
             doc.stageLabel = `Loaded ${label}`;
@@ -915,17 +929,36 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "verify_staged_image",
         description:
-          "Use Clef vision to verify whether a Chrome-staged image (IMG-...) actually depicts the expected product rather than a store logo, banner, icon, or unrelated item. Call before proposing attach_product_cover or createProduct.stagedMediaKey whenever multiple images or uncertain alt text appear.",
+          "Verify each cover with Clef before proposing it. Pass productShortcode for an inspected Product or expectedProduct for a new Product.",
         parameters: verifyStagedImageSchema,
         replay: "safe",
-        execute: async (rawArgs) => {
-          const parsed = z
-            .object({
-              stagedMediaKey: z.string().trim().min(1).max(64),
-              expectedProduct: z.string().trim().min(1).max(300),
-            })
-            .parse(rawArgs);
-          const result = await services().verifyStagedImage(parsed);
+        execute: async (rawArgs, api, context) => {
+          const {
+            stagedMediaKey,
+            productShortcode: code,
+            expectedProduct,
+          } = imageVerification.parse(rawArgs);
+          const name = code
+            ? (
+                await api.snapshot(
+                  BrowserInvestigationDoc,
+                  api.conversationId,
+                  context,
+                )
+              )?.inspectedProducts?.[code]
+            : expectedProduct;
+          if (!name || (code && expectedProduct))
+            return jsonResult(
+              {
+                error:
+                  "Use one inspected Product shortcode or an exact new Product title. Inspect the relevant page before verifying an existing Product.",
+              },
+              { isError: true },
+            );
+          const result = await services().verifyStagedImage({
+            stagedMediaKey,
+            expectedProduct: name,
+          });
           return jsonResult(result);
         },
       }),
