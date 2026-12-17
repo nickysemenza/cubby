@@ -1,6 +1,6 @@
 import {
   CUBBY_MCP_TOOL_ACTIONS,
-  CUBBY_MCP_MUTATION_ACTIONS,
+  CUBBY_MCP_SCRIPT_READS,
 } from "@cubby/schemas/mcp-tools";
 import { defineDoc } from "@earendil-works/pi-durable";
 
@@ -13,19 +13,13 @@ export const codeCatalogTool = (name: string) =>
     CUBBY_MCP_TOOL_ACTIONS,
     name.slice(CUBBY_MCP_TOOL_PREFIX.length),
   );
-const catalogActions = new Set(
-  Object.entries(CUBBY_MCP_TOOL_ACTIONS).flatMap(([tool, actions]) =>
-    actions.map((action) => tool + "." + action),
-  ),
-);
-const catalogWrites = new Set<string>(CUBBY_MCP_MUTATION_ACTIONS);
+// Code Mode may only compose explicitly local queries. The dispatcher still
+// applies current member, purpose and claim checks on each invocation.
+const scriptReads = new Set<string>(CUBBY_MCP_SCRIPT_READS);
 export function scriptActionDisposition(name: string, action: string) {
   if (!codeCatalogTool(name)) return "refused";
   const tool = name.slice(CUBBY_MCP_TOOL_PREFIX.length);
-  const qualified = tool + "." + action;
-  if (!catalogActions.has(qualified)) return "refused";
-  if (catalogWrites.has(qualified)) return "refused";
-  return "read";
+  return scriptReads.has(tool + "." + action) ? "read" : "refused";
 }
 
 type ScriptState = {

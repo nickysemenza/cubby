@@ -14,17 +14,21 @@ The developer is also a household member. Optimize for the time we spend using, 
 
 Before adding a separate build, admin screen, configuration option or service, name the problem it solves for this home. Test the path we actually use, including the installed client. A shared home still has distinct members, private sources and decisions that belong to each person.
 
+### Complete household outcomes
+
+Move from processing individual records to completing household outcomes. When an order arrives, follow the evidence until we know what we bought, who bought it, what arrived and how we paid. Reuse what we already know across the household. Keep each fact at its source and make it easy to see and correct wherever we use it.
+
 ### It just works automatically
 
-Gmail discovery, bank statements, and closet photos ingest, classify, itemize, reconcile, and fill fields automatically. Reversible writes happen quietly in the background without waiting on a member.
+Gmail discovery, bank statements, and closet photos ingest, classify, itemize, reconcile, and fill fields automatically. Cubby verifies the evidence, makes reversible changes quietly within standing permissions and checks the result.
 
 ### Dynamic layering
 
 Set a fact once at its natural level and let it flow down. Category and Vendor context resolve Spending Category and Project on each Expense. For example, milk at a cafe becomes Coffee, food defaults to Household, and tax and shipping follow their items. Cardholder and funding periods fill Purchase purchaser, Expense funder and beneficiary, and Inventory owner. Parent Projects and Product Categories flow defaults into child Tasks and Products, and linked Products supply ingredient cost and nutrition evidence. Every derived value shows "Why this value" and can be overridden locally without breaking the layer above.
 
-### Small Needs you and standing answers
+### Ask only when the answer changes what happens
 
-A standing answer applies to records with the same evidence. Put decisions that block a meaningful outcome in Priority. Show all optional questions below it in Work, expanded and grouped, and link them from the affected records. Ask again only when new evidence changes the answer.
+A standing answer applies to records with the same evidence. Put decisions that block a meaningful outcome in Priority. Show all optional questions below it in Work, expanded and grouped, and link them from the affected records. Ask again only when new evidence changes the answer. A failed search leaves a gap. Show what would resolve it and resume when that changes.
 
 ### Awesome without overkill
 

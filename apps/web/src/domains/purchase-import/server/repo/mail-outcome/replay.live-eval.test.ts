@@ -19,6 +19,7 @@ import {
   mcpRead,
   type ScriptStep,
 } from "tooling/e2e/purchase-agent-script";
+import { startSubscriptionReplay } from "tooling/e2e/subscription-replay";
 import { localSecret } from "tooling/local-providers/local-secret";
 import type { TestHarness } from "tooling/test/test-runtime";
 import { withTestDb } from "tooling/test/test-setup";
@@ -123,6 +124,11 @@ const replayCases = z
   .min(1)
   .max(100);
 const scripted = process.env.MAIL_REPLAY_SCRIPTED === "1";
+const subscription = process.env.MAIL_REPLAY_SUBSCRIPTION === "1";
+if (scripted && subscription)
+  throw new Error("Choose a single local model peer");
+if (subscription && (process.env.MAIL_REPLAY_INPUT_URL || process.env.CI))
+  throw new Error("Subscription replay is local and synthetic only");
 const readCode = process.env.MAIL_REPLAY_READ_CODE === "1";
 const bulkReads = process.env.MAIL_REPLAY_BULK_READS === "1";
 // Shared two-read workload; Code Mode also verifies ordinary recovery after an error.
@@ -159,7 +165,8 @@ const scriptedReads: ScriptStep[] = readCode
         names: ["Synthetic tea towel"],
       }),
     ];
-const evaluationBudget = scripted ? null : await liveReplayBudget();
+const evaluationBudget =
+  scripted || subscription ? null : await liveReplayBudget();
 const inputUrl = process.env.MAIL_REPLAY_INPUT_URL;
 if (process.env.CI && inputUrl)
   throw new Error("Private replay input is session-only");
@@ -305,6 +312,7 @@ describe("isolated Mail coordinator replay", () => {
         costScope: "run_features_and_case_receipts",
         synthetic: !inputUrl,
         scripted,
+        subscription,
         readMode: readCode ? "code" : "ordinary",
         bulkReads,
         primary,
@@ -340,7 +348,7 @@ describe("isolated Mail coordinator replay", () => {
             1 + (cases[report.case - 1]?.followingEmails?.length ?? 0),
           seconds: report.seconds ?? null,
           diagnostics: report.diagnostics,
-          usage: report.usage ?? null,
+          usage: subscription ? null : (report.usage ?? null),
           // A known subtotal is not a complete cost when usage is unpriced.
           unpricedCalls:
             report.usage?.filter(
@@ -357,11 +365,16 @@ describe("isolated Mail coordinator replay", () => {
             ).length ?? null,
         })),
         /** Known standard cost of every Run-scoped feature, not just coordination. */
-        knownStandardUsd: reports.map((report) => ({
-          case: report.case,
-          total: Object.values(report.usd).reduce((sum, usd) => sum + usd, 0),
-          byModel: report.usd,
-        })),
+        knownStandardUsd: subscription
+          ? null
+          : reports.map((report) => ({
+              case: report.case,
+              total: Object.values(report.usd).reduce(
+                (sum, usd) => sum + usd,
+                0,
+              ),
+              byModel: report.usd,
+            })),
         limitations: [
           "Mechanical parity is not a human quality grade; review disagreements through authenticated MCP.",
           "Only supplied originals are copied. Existing Purchases, catalog, attachments and other Emails are absent.",
@@ -391,7 +404,9 @@ describe("isolated Mail coordinator replay", () => {
         try {
           const { party } = await memberImportWorld(ctx.db, ctx.actor, {
             memberName: sample.owner?.name,
-            ...(scripted && { vendor: { name: "Synthetic Shop" } }),
+            ...((scripted || subscription) && {
+              vendor: { name: "Synthetic Shop" },
+            }),
           });
           for (const name of sample.catalogProducts ?? []) {
             const product = await insertFieldsFixture(ctx.db, "product", {
@@ -625,13 +640,15 @@ describe("isolated Mail coordinator replay", () => {
                       ? [failed.code, failed.detail].filter(Boolean).join(": ")
                       : null,
                   outcome: outcomes[0] ?? null,
-                  actualModels: usage
-                    .filter(
-                      (row) =>
-                        row.status === "succeeded" &&
-                        row.feature === "purchase_import_agent",
-                    )
-                    .map((row) => row.model),
+                  actualModels: subscription
+                    ? ["gpt-6.3-astra"]
+                    : usage
+                        .filter(
+                          (row) =>
+                            row.status === "succeeded" &&
+                            row.feature === "purchase_import_agent",
+                        )
+                        .map((row) => row.model),
                   failedAttempts: usage
                     .filter((row) => row.status !== "succeeded")
                     .map((row) =>
@@ -847,6 +864,43 @@ describe("isolated Mail coordinator replay", () => {
               });
             } finally {
               await scenario.close();
+            }
+          } else if (subscription) {
+            const peer = await startSubscriptionReplay({
+              synthetic: true,
+              maxTurns: 16,
+            });
+            try {
+              await withWorkerdRuntime(
+                {
+                  profile: "purchase-agent",
+                  database: { borrowed: ctx.databaseUrl },
+                  models: { agent: peer.agent },
+                  coordinatorModels: { primary },
+                  readCode,
+                },
+                async ({ harness }) => {
+                  diagnose = async () => [
+                    "Subscription-backed synthetic coordinator. Provider billing and tokens unavailable.",
+                    "Subscription turns: " + peer.turns(),
+                    ...harness
+                      .getLogs()
+                      .filter((log) => log.level === "error")
+                      .slice(-DIAGNOSTIC_LOGS)
+                      .map((log) => log.message.slice(0, DIAGNOSTIC_CHARS)),
+                  ];
+                  observedOutcome = await observe(async () => {
+                    await dispatch(harness);
+                    await waitForSettlement();
+                    if (!peer.turns())
+                      throw new Error(
+                        "No subscription turns reached the model",
+                      );
+                  });
+                },
+              );
+            } finally {
+              await peer.close();
             }
           } else {
             const token = localSecret(["AI_GATEWAY_API_KEY"]);
