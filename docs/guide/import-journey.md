@@ -187,6 +187,20 @@ delivery and a duplicate. Both commands accept the same filters. The build uses
 the local cache. Each case starts Cubby in workerd with a disposable
 Postgres database and delivers the Run step captured at admission.
 
+To compare independent reads, run the same scripted fixtures twice.
+
+```sh
+MAIL_REPLAY_READ_CODE=1 pnpm --dir apps/web test:pi-mail
+MAIL_REPLAY_READ_CODE=1 MAIL_REPLAY_SERIAL_READS=1 pnpm --dir apps/web test:pi-mail
+```
+
+The second script waits for the first Product lookup before starting the
+second. Compare `nested MCP spans` in each case’s diagnostics. Run detail
+counts overlapping intervals once and excludes idle time between calls.
+Report setup and settlement separately. Neither run measures a model’s
+decision time or browser navigation. Follow the [Pi acceptance scorecard](pi-acceptance.md)
+for comparisons with real clients.
+
 The coordinator, MCP tools and writers run locally. The model follows a
 script. This checks whether the tools can finish the job without Gmail,
 household records or paid inference. It cannot tell you which tool a

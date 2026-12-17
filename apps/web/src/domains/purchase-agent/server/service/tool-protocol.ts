@@ -41,7 +41,13 @@ type ScriptState = {
   calls: Record<string, string>;
   resultSizes: Record<string, number>;
   // Older tasks have only the preview in Pi's journal.
-  details?: Record<string, { detailRef: string } | { detailMissing: string }>;
+  details?: Record<
+    string,
+    ({ detailRef: string } | { detailMissing: string }) & {
+      mcpStartMs?: number;
+      mcpEndMs?: number;
+    }
+  >;
   returnedBytes: number;
   stopped: string;
 };

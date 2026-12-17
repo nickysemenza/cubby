@@ -1,3 +1,4 @@
+import { mcpSpan } from "@cubby/schemas/agent-conversation";
 import type { AgentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import type { Context } from "@earendil-works/chord/context";
@@ -276,10 +277,13 @@ function boundedReadCodeTool(
                 result: result.structuredOutput ?? null,
                 diagnostics: result.diagnostics ?? [],
               });
-              state.details[key] =
-                outcome === "saved"
+              const span = mcpSpan.safeParse(result.details);
+              state.details[key] = {
+                ...(outcome === "saved"
                   ? { detailRef: ref }
-                  : { detailMissing: outcome };
+                  : { detailMissing: outcome }),
+                ...(span.success ? span.data : {}),
+              };
             }
             return "";
           }, ctx);

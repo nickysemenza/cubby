@@ -33,6 +33,7 @@ import {
   storedMailOutcome,
   mailOutcomeOfEmailSql,
 } from "~/domains/purchase-money/server/repo/mail-outcome";
+import { mcpSpan, mcpReadTiming } from "~/lib/mcp-read-timing";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import {
   CF_ACCOUNT_ID,
@@ -137,6 +138,34 @@ if (subscription && (process.env.MAIL_REPLAY_INPUT_URL || process.env.CI))
 const readCode = process.env.MAIL_REPLAY_READ_CODE === "1";
 const bulkReads = process.env.MAIL_REPLAY_BULK_READS === "1";
 // Shared two-read workload; Code Mode also verifies ordinary recovery after an error.
+async function transcriptTools(harness: TestHarness, runId: string) {
+  const transcript = await harness
+    .getWorker("cubby-job-wake-producer")
+    .fetch("https://queue.test/coordinator-transcript", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        agentId: importRunAgentIdentity(runId, "mail_import"),
+      }),
+    });
+  if (!transcript.ok)
+    throw new Error(`Replay transcript refused (${transcript.status})`);
+  const conversation = agentConversationSchema.parse(await transcript.json());
+  const toolParts = [
+    ...new Map(
+      conversation.messages
+        .flatMap((message) => message.parts)
+        .filter((part) => part.type === "tool")
+        .map((part) => [part.toolCallId, part]),
+    ).values(),
+  ];
+
+  return { toolParts, conversation };
+}
+const serialReads =
+  scripted && readCode && process.env.MAIL_REPLAY_SERIAL_READS === "1";
+const lookup =
+  'name => tools.mcp__cubby__entity_read({action:"resolve",input:{entity:"product",names:[name]}})';
 const scriptedReads: ScriptStep[] = readCode
   ? [
       call("load-code", "tool_search", { query: "codemode", limit: 1 }),
@@ -151,7 +180,7 @@ const scriptedReads: ScriptStep[] = readCode
         names: ["Synthetic ceramic mug"],
       }),
       call("read-code", "codemode", {
-        code: `if (typeof fetch !== "undefined" || typeof process !== "undefined" || typeof require !== "undefined" || "mcp__cubby__purchase_import" in tools || "claim_next_import_work" in tools || typeof models !== "undefined") throw new Error("Unexpected sandbox authority"); const declaration = await describeTool("mcp__cubby__entity_read"); if (!declaration.includes("action")) throw new Error("Read declaration missing"); const matches = await Promise.all(["Synthetic ceramic mug", "Synthetic tea towel"].map(name => tools.mcp__cubby__entity_read({action:"resolve",input:{entity:"product",names:[name]}}))); if (!matches.every(value => typeof value === "object" && Array.isArray(value.results))) throw new Error("Expected structured read objects"); text({kind:"read-code-success",successfulReads:matches.length,matches});`,
+        code: `if (typeof fetch !== "undefined" || typeof process !== "undefined" || typeof require !== "undefined" || "mcp__cubby__purchase_import" in tools || "claim_next_import_work" in tools || typeof models !== "undefined") throw new Error("Unexpected sandbox authority"); const declaration = await describeTool("mcp__cubby__entity_read"); if (!declaration.includes("action")) throw new Error("Read declaration missing"); const lookup = ${lookup}; const names = ["Synthetic ceramic mug", "Synthetic tea towel"]; const matches = ${serialReads ? " [await lookup(names[0]), await lookup(names[1])]" : "await Promise.all(names.map(lookup))"}; if (!matches.every(value => typeof value === "object" && Array.isArray(value.results))) throw new Error("Expected structured read objects"); text({kind:"read-code-success",successfulReads:matches.length,matches});`,
       }),
       { check: "read-code", includes: '"calls":{"ok":2,"failed":0}' },
       { check: "read-code", includes: "read-code-success" },
@@ -393,6 +422,7 @@ describe("isolated Mail coordinator replay", () => {
         subscription,
         readMode: readCode ? "code" : "ordinary",
         bulkReads,
+        serialReads,
         primary: subscription ? subscriptionModel : primary,
         escalation: subscription ? null : escalation,
         cases: reports.length,
@@ -984,7 +1014,27 @@ describe("isolated Mail coordinator replay", () => {
                   ),
                 )
                 .limit(4);
+              const spans = readCode
+                ? (await transcriptTools(scenario.harness, runId)).toolParts
+                    .filter((part) => part.toolName === "codemode")
+                    .flatMap((part) => {
+                      const parsed = z
+                        .object({
+                          details: z.object({
+                            calls: z.array(mcpSpan),
+                          }),
+                        })
+                        .safeParse(part.output);
+                      return parsed.success ? parsed.data.details.calls : [];
+                    })
+                : [];
               return [
+                ...(readCode
+                  ? [
+                      `nested MCP spans: ${JSON.stringify(spans)}`,
+                      `nested MCP timing: ${JSON.stringify(mcpReadTiming(spans) ?? null)}`,
+                    ]
+                  : []),
                 ...scenario.harness
                   .getLogs()
                   .filter((entry) => entry.level === "error")
@@ -1163,30 +1213,10 @@ describe("isolated Mail coordinator replay", () => {
                   const peer = await harness
                     .getWorker("cubby-test-model")
                     .fetch("https://model.test/usage");
-                  const transcript = await harness
-                    .getWorker("cubby-job-wake-producer")
-                    .fetch("https://queue.test/coordinator-transcript", {
-                      method: "POST",
-                      headers: { "content-type": "application/json" },
-                      body: JSON.stringify({
-                        agentId: importRunAgentIdentity(runId, "mail_import"),
-                      }),
-                    });
-                  if (!transcript.ok)
-                    throw new Error(
-                      `Replay transcript refused (${transcript.status})`,
-                    );
-                  const conversation = agentConversationSchema.parse(
-                    await transcript.json(),
+                  const { toolParts, conversation } = await transcriptTools(
+                    harness,
+                    runId,
                   );
-                  const toolParts = [
-                    ...new Map(
-                      conversation.messages
-                        .flatMap((message) => message.parts)
-                        .filter((part) => part.type === "tool")
-                        .map((part) => [part.toolCallId, part]),
-                    ).values(),
-                  ];
                   const calls = toolParts.filter(
                     (part) => part.toolName === "codemode",
                   );

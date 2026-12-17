@@ -70,4 +70,15 @@ Keep only synthetic details here. Keep private case identifiers, exact household
 | 2026-12-17 | J4, J5 · [read-code unit tests](../../apps/web/src/domains/purchase-agent/server/service/read-code.unit.test.ts) | Local · 2 passed   | Three independent children can overlap. A rejected child releases capacity. The call cap remains enforced and replay recovers detail references. No live speed claim. |
 | 2026-12-17 | J1, J14 · `MAIL_REPLAY_READ_CODE=1 pnpm --dir apps/web test:pi-mail`                                             | Local · 4/4 passed | Synthetic scripted coordinator replay including parcel lifecycle completed in 56.61 s for the suite. No subscription or installed-client comparison.                  |
 
+### Local read concurrency experiment · 2026-12-17
+
+Two synthetic Product lookups per case through the scripted coordinator in workerd. Each mode ran the same four cases once. The parallel suite ran first. Both modes completed four cases with semantic parity and three with exact parity. The attempt-limit fixture differed in reason wording.
+
+| Mode       | Pairs that overlapped | Active MCP time per pair  | Median dispatch plus settlement |
+| ---------- | --------------------- | ------------------------- | ------------------------------- |
+| Parallel   | 4 of 4                | 21–32 ms, median 29 ms    | 2.13 s                          |
+| Sequential | 0 of 4                | 27–131 ms, median 27.5 ms | 2.46 s                          |
+
+**G5 remains open.** Overlap is real. Median active lookup time did not improve. One sequential case took almost 32 seconds in dispatch and settlement. Worker startup also varied. Do not attribute the suite time difference to concurrency. Prefer one bulk lookup when available. Measure expensive independent sources and browser pickup on matched installed clients next.
+
 For each comparison append date, tested revision and client, gate IDs, cohort, baseline, sample size, verified/eligible, p50/p95, human effort, cost, regressions, proof location and next trigger. Link the [local replay instructions](import-journey.md#replay-synthetic-mail-locally) when reproducing coordinator behavior.
