@@ -8,6 +8,7 @@
  * proposal is validated extraction data; it grants no additional write authority.
  */
 import { z } from "zod";
+import { shipmentObservationInput } from "./shipment-evidence";
 import { aiCallCostFields } from "./ai-cost";
 import {
   browserCommandKind,
@@ -393,6 +394,28 @@ const repairPurchaseSnapshot = z.object({
   gaps: z.array(z.string()).optional(),
   expenses: z.array(repairExpenseContext),
   linkedTransactions: z.array(repairTransactionContext),
+  emails: z.array(
+    z.object({ shortcode: z.string(), subject: z.string().nullable() }),
+  ),
+  shopOrders: z.array(
+    z.object({ shortcode: z.string(), source: z.string(), name: z.string() }),
+  ),
+  shipments: z.array(
+    z.object({
+      shortcode: z.string(),
+      purpose: z.string(),
+      carrier: z.string().nullable(),
+      trackingNumber: z.string().nullable(),
+      otherTrackingNumbers: z.array(z.string()),
+      events: z.array(
+        z.object({
+          kind: shipmentObservationInput.shape.kind,
+          basis: shipmentObservationInput.shape.timeBasis,
+          time: shipmentObservationInput.shape.time,
+        }),
+      ),
+    }),
+  ),
   catalogCandidates: z.array(repairCatalogCandidate),
 });
 

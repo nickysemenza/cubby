@@ -108,7 +108,6 @@ import {
   loadPurchaseFinancialAggregates,
   type PurchaseFinancialAggregate,
 } from "~/domains/purchase/server/repo/purchase-financial-aggregates";
-import { liveSettlementAllocationWhere } from "~/domains/purchase/server/repo/settlement-predicates";
 import { joinActiveManualRun } from "~/domains/run/server/repo/active-manual-run";
 import type { RunPurposeLifecycle } from "~/domains/run/server/repo/purpose-lifecycle";
 import {
@@ -142,8 +141,6 @@ import {
   entityAttachment,
   entityExternalId,
   expense,
-  financialTransaction,
-  financialTransactionAllocation,
   image as imageTable,
   ledgerParty,
   product,
@@ -175,6 +172,7 @@ import {
 } from "../repo/order-memory";
 import { recordProductEvidence } from "../repo/product-evidence";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
+import { repairPurchaseEvidence } from "../repo/repair-purchase-evidence";
 import { readMemberSettings } from "../repo/settings";
 import {
   parseVerifiedBrowserUrl,
@@ -1389,7 +1387,7 @@ async function loadAccountRepairContextBranch(
   ]);
   const purchaseRows = accountPage.rows;
   const purchaseIds = purchaseRows.map((p) => p.id);
-  const [locators, expenseRows, financialAggregates, txRows] =
+  const [locators, expenseRows, financialAggregates, evidenceFor] =
     await Promise.all([
       purchaseIds.length
         ? q
@@ -1439,30 +1437,7 @@ async function loadAccountRepairContextBranch(
             .orderBy(asc(expense.createdAt))
         : Promise.resolve([]),
       loadPurchaseFinancialAggregates(db, purchaseIds),
-      purchaseIds.length > 0
-        ? q
-            .select({
-              purchaseId: financialTransactionAllocation.purchaseId,
-              shortcode: financialTransaction.shortcode,
-              amountMinor: financialTransactionAllocation.amountMinor,
-              date: financialTransaction.transactionDate,
-              merchant: financialTransaction.merchant,
-            })
-            .from(financialTransactionAllocation)
-            .innerJoin(
-              financialTransaction,
-              eq(
-                financialTransaction.id,
-                financialTransactionAllocation.transactionId,
-              ),
-            )
-            .where(
-              and(
-                inArray(financialTransactionAllocation.purchaseId, purchaseIds),
-                liveSettlementAllocationWhere,
-              ),
-            )
-        : Promise.resolve([]),
+      repairPurchaseEvidence(db, member, purchaseIds),
     ]);
 
   const locatorByPurchase = new Map<string, string>();
@@ -1533,20 +1508,6 @@ async function loadAccountRepairContextBranch(
         productHasImage: linked?.hasImage ?? false,
       };
     });
-    const seenTx = new Set<string>();
-    const pTxs = txRows
-      .filter((t) => {
-        if (t.purchaseId !== row.id || seenTx.has(t.shortcode)) return false;
-        seenTx.add(t.shortcode);
-        return true;
-      })
-      .map((t) => ({
-        shortcode: t.shortcode,
-        amount: Number(t.amountMinor) / 100,
-        date: t.date ? String(t.date) : null,
-        accountName: null,
-        merchant: t.merchant ?? null,
-      }));
     const locatorUrl = locatorByPurchase.get(row.id) ?? null;
     const statedTotal =
       row.statedTotal !== null ? Number(row.statedTotal) / 100 : null;
@@ -1579,7 +1540,7 @@ async function loadAccountRepairContextBranch(
           financialAggregates.get(row.id) ?? emptyPurchaseFinancialAggregate(),
       }),
       expenses: pExpenses,
-      linkedTransactions: pTxs,
+      ...evidenceFor(row.id),
     };
   });
 
@@ -1757,47 +1718,10 @@ export async function loadPurchaseRepairContext(
     }
   }
 
-  const linkedTransactions: NonNullable<
-    PurchaseRepairContextResult["purchase"]
-  >["linkedTransactions"] = [];
-  const [financialAggregates, links] = await Promise.all([
+  const [financialAggregates, evidenceFor] = await Promise.all([
     loadPurchaseFinancialAggregates(db, [purchaseId]),
-    q
-      .select({
-        shortcode: financialTransaction.shortcode,
-        amountMinor: financialTransactionAllocation.amountMinor,
-        date: financialTransaction.transactionDate,
-        merchant: financialTransaction.merchant,
-      })
-      .from(financialTransactionAllocation)
-      .innerJoin(
-        financialTransaction,
-        eq(
-          financialTransaction.id,
-          financialTransactionAllocation.transactionId,
-        ),
-      )
-      .where(
-        and(
-          eq(financialTransactionAllocation.purchaseId, purchaseId),
-          liveSettlementAllocationWhere,
-        ),
-      )
-      .limit(20),
+    repairPurchaseEvidence(db, member, [purchaseId]),
   ]);
-  const seenTx = new Set<string>();
-  for (const txRow of links) {
-    if (seenTx.has(txRow.shortcode)) continue;
-    seenTx.add(txRow.shortcode);
-    linkedTransactions.push({
-      shortcode: txRow.shortcode,
-      amount: Number(txRow.amountMinor) / 100,
-      date: txRow.date ? String(txRow.date) : null,
-      accountName: null,
-      merchant: txRow.merchant ?? null,
-    });
-  }
-
   const catalogCandidates = await loadRelevantCatalogCandidates(
     db,
     expenseRows
@@ -1861,7 +1785,7 @@ export async function loadPurchaseRepairContext(
           emptyPurchaseFinancialAggregate(),
       }),
       expenses: mappedExpenses,
-      linkedTransactions,
+      ...evidenceFor(purchaseId),
       catalogCandidates,
     },
     vendorAccount: null,

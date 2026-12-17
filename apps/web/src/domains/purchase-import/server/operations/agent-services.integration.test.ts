@@ -1,9 +1,11 @@
 import { startPurchaseRepairInput } from "@cubby/schemas/browser-repair";
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { createModels } from "@earendil-works/pi-ai";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, sql } from "drizzle-orm";
+import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import {
   afterAll,
@@ -16,11 +18,14 @@ import {
 } from "vite-plus/test";
 import { z } from "zod";
 
+import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import {
   loadPurchaseRepairMcpContext,
   runMcpClient,
 } from "~/domains/purchase-agent/server/service/cubby-mcp";
 import { researchPublicProduct } from "~/domains/purchase-agent/server/service/product-research";
+import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import {
   claimNextBrowserCommand,
   enqueueBrowserCommand,
@@ -28,6 +33,7 @@ import {
 } from "~/domains/retailer-capture/server/operations/browser-repair";
 import { resolveBrowserInstance } from "~/domains/retailer-capture/server/repo/grants";
 import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
+import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { summarizesRun } from "~/server/ai/fields/analysis";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { cubbyPiProviders, piTokenUsage } from "~/server/ai/pi-providers";
@@ -35,6 +41,8 @@ import { setCfEnv, withCfEnv } from "~/server/cf-env";
 import { oauthRefreshToken } from "~/server/db/auth.schema";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers/core";
+import { insertAndReturn } from "~/server/db/helpers/crud";
+import { orderMailEvent } from "~/server/db/schema";
 import {
   aiUsage,
   browserAgentCommand,
@@ -418,6 +426,119 @@ describe("non-agent host service authority", () => {
           date: i === 0 ? null : "2026-10-01",
         }),
       );
+    const target = purchases[0]!;
+    const day = "2026-10-01";
+    const trackingNumber = "TEST-TRACKING";
+    await recordShipmentEvidence(
+      ctx.db,
+      {
+        source: {
+          kind: "tracking_page",
+          url: "https://tracking.example/package",
+          externalKey: "discovery-fixture",
+          capturedAt: `${day}T19:00:00Z`,
+          content: "Synthetic tracking evidence",
+        },
+        purchaseId: parseShortcodeFor("purchase", target.shortcode),
+        shipments: [
+          {
+            shipmentId: null,
+            sourceShipmentKey: trackingNumber,
+            distinctPackageEvidence: null,
+            carrierId: null,
+            carrierName: null,
+            trackingNumber,
+            extraTrackingNumbers: [],
+            purpose: "incoming",
+            observations: [
+              {
+                sourceEventKey: "synthetic-pickup",
+                kind: "carrier_possession",
+                timeBasis: "stated_event",
+                time: { kind: "date", value: day },
+                rawStatus: "Synthetic pickup",
+                location: null,
+                carrierId: null,
+                carrierName: null,
+                trackingNumber,
+              },
+              {
+                sourceEventKey: "synthetic-estimate",
+                kind: "delivered",
+                timeBasis: "estimate",
+                time: { kind: "date", value: "2026-10-04" },
+                rawStatus: "Estimated delivery",
+                location: null,
+                carrierId: null,
+                carrierName: null,
+                trackingNumber,
+              },
+            ],
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    for (const owner of [party, other]) {
+      const marker = owner.id === party.id ? "visible" : "unrelated";
+      await insertWithShortcode(ctx.db, "shopOrder", {
+        ledgerPartyId: owner.id,
+        linkedPurchaseId: target.id,
+        shopOrderId: "synthetic-" + marker,
+        source: "shopify",
+        displayName: marker,
+        rawPayload: {},
+      });
+      const mail = await syntheticRetainedMail(ctx.db, {
+        ledgerPartyId: owner.id,
+        mailboxId: "synthetic-" + marker,
+        messageId: "synthetic-" + marker,
+        vendorId: vendor.id,
+        sender: "receipt@example.test",
+        subject: marker,
+        receivedAt: new Date(),
+        rawChecksum: "e".repeat(64),
+        content: {
+          bodyText: "Synthetic private body",
+          bodyHtml: null,
+          snippet: null,
+        },
+      });
+      const event = await insertAndReturn(ctx.db, orderMailEvent, {
+        orderMailId: mail.id,
+        event: "placed",
+        orderId: "SYN-0",
+        sourceKey: "synthetic-" + marker,
+      });
+      await seedEmailLinkDecision(ctx.db, {
+        eventId: event.id,
+        purchaseId: target.id,
+        decision: "linked",
+        evidenceChecksum: "e".repeat(64),
+        decidedByUserId: ctx.actor.userId,
+        proposedBy: "member",
+      });
+      const bank = await insertWithShortcode(ctx.db, "financialAccount", {
+        name: "Synthetic tender",
+        identity: { kind: "bank_account", accountType: "checking" },
+        ledgerPartyId: owner.id,
+      });
+      const charge = await seedBankTransaction(ctx.db, {
+        accountId: bank.id,
+        kind: "purchase",
+        status: "posted",
+        amount: moneyToMinor(10),
+        postedDate: "2026-10-01",
+        transactionDate: null,
+        merchant:
+          owner.id === party.id ? "Visible receipt" : "Unrelated payment",
+      });
+      await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+        transactionId: charge.id,
+        purchaseId: purchases[0]!.id,
+        amountMinor: moneyToMinor(10),
+      });
+    }
     const foreign = await insertWithShortcode(ctx.db, "purchase", {
       vendorId: vendor.id,
       displayLabel: "Other account",
@@ -455,7 +576,24 @@ describe("non-agent host service authority", () => {
     });
     const accountPage = z.object({
       vendorAccount: z.object({
-        purchases: z.array(z.object({ shortcode: z.string() })),
+        purchases: z.array(
+          z.object({
+            shortcode: z.string(),
+            emails: z.array(z.object({ subject: z.string().nullable() })),
+            shopOrders: z.array(z.object({ name: z.string() })),
+            shipments: z.array(
+              z.object({
+                trackingNumber: z.string().nullable(),
+                events: z.array(
+                  z.object({ kind: z.string(), basis: z.string() }),
+                ),
+              }),
+            ),
+            linkedTransactions: z.array(
+              z.object({ merchant: z.string().nullable() }),
+            ),
+          }),
+        ),
         nextAfterPurchase: z.string().nullable(),
         knownOrderIds: z.array(z.string()),
       }),
@@ -475,6 +613,24 @@ describe("non-agent host service authority", () => {
     ).vendorAccount;
     expect(last.nextAfterPurchase).toBeNull();
     expect(last.purchases).toHaveLength(2);
+    expect(last.purchases.flatMap((p) => p.emails)).toEqual([
+      { subject: "visible" },
+    ]);
+    expect(last.purchases.flatMap((p) => p.shopOrders)).toEqual([
+      { name: "visible" },
+    ]);
+    expect(last.purchases.flatMap((p) => p.shipments)).toEqual([
+      {
+        trackingNumber: "TEST-TRACKING",
+        events: expect.arrayContaining([
+          { kind: "delivered", basis: "estimate" },
+          { kind: "carrier_possession", basis: "stated_event" },
+        ]),
+      },
+    ]);
+    expect(last.purchases.flatMap((row) => row.linkedTransactions)).toEqual([
+      { merchant: "Visible receipt" },
+    ]);
     expect(first.knownOrderIds).toHaveLength(25);
     expect(last.knownOrderIds).toHaveLength(2);
     expect(
@@ -1017,8 +1173,6 @@ describe("non-agent host service authority", () => {
     const owned = await startAgentRunFixture(ctx.db, {
       ledgerPartyId: party.id,
     });
-    const { syntheticRetainedMail } =
-      await import("../service/gmail/retained-mail.fixtures");
     const mailboxId = crypto.randomUUID();
     const messageId = "synthetic-msg-1";
     const retained = await syntheticRetainedMail(ctx.db, {
