@@ -14,7 +14,7 @@ const feedSenders = [
   ["dhl_on_demand", "^noreply@od\\.dhl\\.com$"],
 ] as const;
 
-export function exactShipmentTrackingSql(number: SQL) {
+function exactShipmentTrackingSql(number: SQL) {
   return sql`upper(regexp_replace(${number}, '[^A-Za-z0-9]', '', 'g'))`;
 }
 
