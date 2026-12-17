@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNull, like, ne, or, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
@@ -103,6 +104,12 @@ export async function dismissNeedsYouByDedupeKey(
   db: Database,
   dedupeKey: string,
 ): Promise<number> {
+  return dismissNeedsYouByDedupeKeys(db, [dedupeKey]);
+}
+export async function dismissNeedsYouByDedupeKeys(
+  db: Database,
+  keys: readonly string[],
+): Promise<number> {
   const rows = await repositoryQueries(db)
     .update(needsYouQuestion)
     .set({
@@ -111,7 +118,7 @@ export async function dismissNeedsYouByDedupeKey(
     })
     .where(
       and(
-        eq(needsYouQuestion.dedupeKey, dedupeKey),
+        sql`${needsYouQuestion.dedupeKey} = ANY(${textArrayParam(keys)})`,
         eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
       ),
     )
