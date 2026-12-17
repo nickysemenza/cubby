@@ -229,6 +229,14 @@ type BrowserRepairOverlayContext = {
   runId: Awaited<ReturnType<typeof loadRunScopeByShortcode>>["public"]["runId"];
 };
 
+/** Strip explicit `undefined` object properties before `z.json()` validation. */
+export function normalizeAgentJsonValue(value: unknown): AgentJsonValue {
+  const serialized = JSON.stringify(value);
+  return z
+    .json()
+    .parse(serialized === undefined ? null : JSON.parse(serialized));
+}
+
 async function applyBrowserRepairOverlayToValue(
   value: AgentJsonValue,
   overlay: BrowserRepairOverlayContext | undefined,
@@ -251,7 +259,7 @@ async function applyBrowserRepairOverlayToValue(
   );
   return {
     ...value,
-    browserState: z.json().parse(merged),
+    browserState: normalizeAgentJsonValue(merged),
   };
 }
 

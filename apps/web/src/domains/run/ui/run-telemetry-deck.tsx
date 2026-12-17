@@ -330,19 +330,20 @@ function DeckInspector({
               />
             ) : null}
             {run.affectedPurchases.length > 0 ? (
-              <div className="grid gap-1">
+              <div className="grid min-w-0 gap-1">
                 <h4 className="font-semibold text-foreground-strong">
                   Affected purchases (
                   {formatCount(run.affectedPurchases.length)})
                 </h4>
-                <ul className="grid gap-1">
+                <ul className="grid min-w-0 gap-1">
                   {run.affectedPurchases.map((p) => (
-                    <li key={p.shortcode}>
+                    <li key={p.shortcode} className="min-w-0">
                       <RecordPillHost host="mixed">
                         <EntityRefLink
                           entity="purchase"
                           id={p.shortcode}
                           name={p.displayName}
+                          className="max-w-full"
                         />
                       </RecordPillHost>
                     </li>
@@ -351,17 +352,17 @@ function DeckInspector({
               </div>
             ) : null}
             {run.targets.length > 0 ? (
-              <div className="grid gap-1">
+              <div className="grid min-w-0 gap-1">
                 <h4 className="font-semibold text-foreground-strong">
                   Targets ({formatCount(run.targets.length)})
                 </h4>
-                <ul className="grid gap-1">
+                <ul className="grid min-w-0 gap-1">
                   {run.targets.slice(0, 12).map((t) => (
                     <li
                       key={t.id}
-                      className="flex items-center justify-between gap-2 rounded-well border border-border px-2 py-1"
+                      className="flex min-w-0 items-center justify-between gap-2 rounded-well border border-border px-2 py-1"
                     >
-                      <span className="min-w-0 truncate">
+                      <span className="min-w-0 flex-1 overflow-hidden">
                         {t.targetShortcode &&
                         parseShortcode(t.targetShortcode) &&
                         isBrowserRoutedEntity(
@@ -372,13 +373,16 @@ function DeckInspector({
                               entity={parseShortcode(t.targetShortcode)!.type}
                               id={parseShortcode(t.targetShortcode)!.shortcode}
                               name={t.targetName}
+                              className="max-w-full"
                             />
                           </RecordPillHost>
                         ) : (
-                          (t.targetName ?? t.sourceLabel ?? t.id)
+                          <span className="block truncate">
+                            {t.targetName ?? t.sourceLabel ?? t.id}
+                          </span>
                         )}
                       </span>
-                      <Badge variant="secondary" size="xs">
+                      <Badge variant="secondary" size="xs" className="shrink-0">
                         {t.outcome ?? t.state}
                       </Badge>
                     </li>

@@ -103,23 +103,23 @@ function RunOutcomesRail({
       {run.affectedPurchases.length > 0 ? (
         <section
           aria-label="Purchases changed"
-          className="grid gap-2 rounded-sheet border border-border bg-card p-3"
+          className="grid min-w-0 gap-2 overflow-hidden rounded-sheet border border-border bg-card p-3"
         >
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center justify-between gap-2">
             <h3 className="text-xs font-semibold text-foreground-strong">
               Purchases changed
             </h3>
-            <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+            <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
               {formatCount(run.affectedPurchases.length)}
             </span>
           </div>
-          <ul className="grid gap-1">
+          <ul className="grid min-w-0 gap-1">
             {run.affectedPurchases.slice(0, 8).map((purchase) => {
               const isHighlighted = highlightedEntityIds.has(
                 purchase.shortcode,
               );
               return (
-                <li key={purchase.shortcode}>
+                <li key={purchase.shortcode} className="min-w-0">
                   <div
                     data-highlighted={isHighlighted ? "true" : undefined}
                     onMouseEnter={() =>
@@ -127,21 +127,24 @@ function RunOutcomesRail({
                     }
                     onMouseLeave={() => onHoverEntityIds(new Set())}
                     className={cn(
-                      "flex items-center justify-between gap-2 rounded-well border border-border/70 px-2 py-1.5 text-xs transition-colors",
+                      "flex min-w-0 items-center justify-between gap-2 rounded-well border border-border/70 px-2 py-1.5 text-xs transition-colors",
                       isHighlighted
                         ? "bg-row-selected/60 border-link/40"
                         : "bg-well/40",
                     )}
                   >
-                    <RecordPillHost host="mixed">
-                      <EntityRefLink
-                        entity="purchase"
-                        id={purchase.shortcode}
-                        name={purchase.displayName}
-                      />
-                    </RecordPillHost>
+                    <span className="min-w-0 flex-1 overflow-hidden">
+                      <RecordPillHost host="mixed">
+                        <EntityRefLink
+                          entity="purchase"
+                          id={purchase.shortcode}
+                          name={purchase.displayName}
+                          className="max-w-full"
+                        />
+                      </RecordPillHost>
+                    </span>
                     {purchase.orderId ? (
-                      <span className="truncate font-mono text-2xs text-muted-foreground">
+                      <span className="shrink-0 truncate font-mono text-2xs text-muted-foreground">
                         #{purchase.orderId}
                       </span>
                     ) : null}
@@ -166,13 +169,13 @@ function RunOutcomesRail({
       {run.targets.length > 0 ? (
         <section
           aria-label="Items and outcomes"
-          className="grid gap-2 rounded-sheet border border-border bg-card p-3"
+          className="grid min-w-0 gap-2 overflow-hidden rounded-sheet border border-border bg-card p-3"
         >
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center justify-between gap-2">
             <h3 className="text-xs font-semibold text-foreground-strong">
               Outcomes
             </h3>
-            <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+            <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
               {formatCount(completedTargets.length)}/
               {formatCount(run.targets.length)} done
               {attentionTargets.length > 0
@@ -180,7 +183,7 @@ function RunOutcomesRail({
                 : ""}
             </span>
           </div>
-          <ul className="grid gap-1">
+          <ul className="grid min-w-0 gap-1">
             {[...attentionTargets, ...completedTargets]
               .slice(0, 8)
               .map((target) => {
@@ -193,7 +196,7 @@ function RunOutcomesRail({
                 );
                 const needsAttention = targetNeedsAttention(target);
                 return (
-                  <li key={target.id}>
+                  <li key={target.id} className="min-w-0">
                     <div
                       data-highlighted={isHighlighted ? "true" : undefined}
                       onMouseEnter={
@@ -210,7 +213,7 @@ function RunOutcomesRail({
                           : undefined
                       }
                       className={cn(
-                        "grid gap-0.5 rounded-well border px-2 py-1.5 text-xs transition-colors",
+                        "grid min-w-0 gap-0.5 rounded-well border px-2 py-1.5 text-xs transition-colors",
                         isHighlighted
                           ? "bg-row-selected/60 border-link/40"
                           : needsAttention
@@ -218,18 +221,21 @@ function RunOutcomesRail({
                             : "border-border/70 bg-well/30",
                       )}
                     >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <span className="min-w-0 truncate font-medium text-foreground">
+                      <div className="flex min-w-0 items-center justify-between gap-1.5">
+                        <span className="min-w-0 flex-1 overflow-hidden font-medium text-foreground">
                           {parsed && isBrowserRoutedEntity(parsed.type) ? (
                             <RecordPillHost host="mixed">
                               <EntityRefLink
                                 entity={parsed.type}
                                 id={parsed.shortcode}
                                 name={target.targetName}
+                                className="max-w-full"
                               />
                             </RecordPillHost>
                           ) : (
-                            targetName(target)
+                            <span className="block truncate">
+                              {targetName(target)}
+                            </span>
                           )}
                         </span>
                         <Badge
@@ -241,16 +247,17 @@ function RunOutcomesRail({
                                 : "secondary"
                           }
                           size="xs"
+                          className="shrink-0"
                         >
                           {target.outcome ?? target.state}
                         </Badge>
                       </div>
                       {target.warning ? (
-                        <p className="truncate text-2xs text-warning-ink">
+                        <p className="min-w-0 truncate text-2xs text-warning-ink">
                           {target.warning}
                         </p>
                       ) : target.sourceLabel ? (
-                        <p className="truncate text-2xs text-muted-foreground">
+                        <p className="min-w-0 truncate text-2xs text-muted-foreground">
                           {target.sourceLabel}
                         </p>
                       ) : null}
@@ -274,7 +281,7 @@ function RunOutcomesRail({
       {run.preparedOrders.length > 0 ? (
         <section
           aria-label="Prepared orders"
-          className="grid gap-1.5 rounded-sheet border border-border bg-card p-3 text-xs"
+          className="grid min-w-0 gap-1.5 overflow-hidden rounded-sheet border border-border bg-card p-3 text-xs"
         >
           <div className="flex items-center justify-between gap-2">
             <h3 className="font-semibold text-foreground-strong">
@@ -300,7 +307,7 @@ function RunOutcomesRail({
       {/* Run summary & lineage card */}
       <section
         aria-label="Run context"
-        className="grid gap-1.5 rounded-sheet border border-border bg-card p-3 text-xs"
+        className="grid min-w-0 gap-1.5 overflow-hidden rounded-sheet border border-border bg-card p-3 text-xs"
       >
         <h3 className="font-semibold text-foreground-strong">Run details</h3>
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">

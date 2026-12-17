@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  normalizeAgentJsonValue,
   purchaseAgentRequestIsWritable,
   createPurchaseAgentRequest,
   redactAgentEventLine,
@@ -85,5 +86,23 @@ describe("purchase-agent proxy mutation fence", () => {
     );
     expect(redactAgentEventLine("event: message")).toBe("event: message");
     expect(redactAgentEventLine("data: [DONE]")).toBe("data: [DONE]");
+  });
+
+  it("drops undefined optional fields when normalizing overlaid browserState to JSON", () => {
+    expect(
+      normalizeAgentJsonValue({
+        browserCommands: [
+          {
+            kind: "open",
+            status: "completed",
+            elapsedMs: undefined,
+            pickupMs: undefined,
+          },
+        ],
+        latestProposal: undefined,
+      }),
+    ).toEqual({
+      browserCommands: [{ kind: "open", status: "completed" }],
+    });
   });
 });
