@@ -1312,6 +1312,12 @@ export async function reportBrowserCommandResult(
       );
       const sanitizedObservation = {
         ...input.observation,
+        // The last claim stamps updatedAt. Use server clocks so a device
+        // clock offset cannot shift time between pickup and execution.
+        pickupMs:
+          row.updatedAt >= row.createdAt && row.updatedAt <= now
+            ? row.updatedAt.getTime() - row.createdAt.getTime()
+            : undefined,
         finalUrl: finalParsed.toString(),
         origin: finalParsed.origin,
         links: sanitizedLinks,

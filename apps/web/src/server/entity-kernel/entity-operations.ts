@@ -700,6 +700,7 @@ const buildEntityOperations = <
     rows: readonly { id: string; patch: Readonly<Record<string, unknown>> }[],
   ): Promise<UpdateManyWrite[]> => {
     const results: UpdateManyWrite[] = [];
+    const edits = [];
     for (const group of groupIdenticalPatches(rows.map((row) => row.patch))) {
       const patch = rows[group[0]!]!.patch;
       if (
@@ -710,12 +711,16 @@ const buildEntityOperations = <
         )
       )
         throw new Error(`${binding.entity} patch is not column-patchable`);
-      const { updatedIds, updatedShortcodes } = await updateColumns(
-        context,
-        binding.entity,
-        group.map((index) => rows[index]!.id),
-        patch,
-      );
+      const { updatedIds, updatedShortcodes, changedFields } =
+        await updateColumns(
+          context,
+          binding.entity,
+          group.map((index) => rows[index]!.id),
+          patch,
+        );
+      if (binding.repository.afterColumnUpdates)
+        for (const id of updatedIds)
+          edits.push({ id, patch, changedFields: changedFields.get(id) ?? [] });
       const written = new Map(
         updatedShortcodes.map((shortcode, index) => [
           canonicalCode(shortcode),
@@ -731,6 +736,7 @@ const buildEntityOperations = <
         results[index] = saved;
       }
     }
+    await binding.repository.afterColumnUpdates?.(context, edits);
     return results;
   };
   return {
@@ -998,19 +1004,10 @@ const buildEntityOperations = <
           const updatedReferences: { entity: E; id: string }[] = [];
           const skipped: { entity: E; id: string; message: string }[] = [];
           const detachedImageKeys: string[] = [];
-          if (
-            route === "columns" &&
-            canUpdateColumns(
-              binding.entity,
-              validatedData,
-              binding.repository.updatePolicy,
-            )
-          ) {
-            await updateColumns(
+          if (route === "columns") {
+            await writeColumnGroups(
               writeContext,
-              binding.entity,
-              input.ids,
-              validatedData,
+              input.ids.map((id) => ({ id, patch })),
             );
             updatedReferences.push(
               ...input.ids.map((id) => ({

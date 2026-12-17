@@ -30,6 +30,7 @@ import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/
 import {
   listSettledPurchaseRepairSignals,
   claimNextBrowserCommand,
+  reportBrowserCommandResult,
   enqueueBrowserCommand,
   readBrowserCommand,
   startPurchaseRepairRun,
@@ -38,6 +39,7 @@ import {
 } from "~/domains/retailer-capture/server/operations/browser-repair";
 import { overlayLiveBrowserRepairState } from "~/domains/retailer-capture/server/repo/browser-repair-state";
 import { coverReceipt } from "~/domains/retailer-capture/server/repo/cover-receipt";
+import { verifyCoverOnce } from "~/domains/retailer-capture/server/repo/cover-verification";
 import {
   grantSummary,
   resolveBrowserInstance,
@@ -209,6 +211,65 @@ describe("non-agent host service authority", () => {
         }),
       () => "synthetic-model",
     );
+  it("reuses only successful visual checks of the same bytes and exact Product within one Run", async () => {
+    const { owned, party } = await services();
+    const input = {
+      runId: owned.id,
+      digest: "a".repeat(64),
+      contentType: "image/webp",
+      expectedProduct: "Cup 12 oz",
+      stagedMediaKey: "IMG-AAAA",
+    };
+    const result = {
+      stagedMediaKey: input.stagedMediaKey,
+      model: "synthetic",
+      verdict: "product_photo" as const,
+      confidence: 0.95,
+    };
+    const classify = vi.fn().mockResolvedValue(result);
+    await verifyCoverOnce(ctx.db, input, classify);
+    const otherKey = { ...input, stagedMediaKey: "IMG-BBBB" };
+    expect(await verifyCoverOnce(ctx.db, otherKey, classify)).toEqual({
+      ...result,
+      stagedMediaKey: otherKey.stagedMediaKey,
+    });
+    expect(classify).toHaveBeenCalledTimes(1);
+    await verifyCoverOnce(
+      ctx.db,
+      { ...input, digest: "b".repeat(64) },
+      classify,
+    );
+    await verifyCoverOnce(
+      ctx.db,
+      { ...input, expectedProduct: "Cup 18 oz" },
+      classify,
+    );
+    await verifyCoverOnce(
+      ctx.db,
+      { ...input, contentType: "image/png" },
+      classify,
+    );
+    const other = await insertWithShortcode(ctx.db, "run", {
+      actorName: party.name,
+      actorUserId: ctx.actor.userId,
+      ledgerPartyId: party.id,
+      actorEmail: "member@example.test",
+      actorLedgerPartyShortcode: party.shortcode,
+      actorLedgerPartyName: party.name,
+      actorLedgerPartyKind: party.kind,
+      purpose: "file_import",
+      trigger: "manual",
+      status: "running",
+    });
+    await verifyCoverOnce(ctx.db, { ...input, runId: other.id }, classify);
+    expect(classify).toHaveBeenCalledTimes(5);
+    classify.mockResolvedValueOnce({ ...result, verdict: "unusable" });
+    const unavailable = { ...input, digest: "c".repeat(64) };
+    await verifyCoverOnce(ctx.db, unavailable, classify);
+    await verifyCoverOnce(ctx.db, unavailable, classify);
+    expect(classify).toHaveBeenCalledTimes(7);
+  });
+
   it("admits only current private repair context through the Run MCP transport", async () => {
     const { owned, host, party } = await services();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
@@ -729,7 +790,9 @@ describe("non-agent host service authority", () => {
         action: "browser_page",
         input: { runId: owned.shortcode, pageRef },
       });
-    expect((await claimNextBrowserCommand(ctx.db, one)).command).toBeTruthy();
+    const claimAt = new Date();
+    const { command } = await claimNextBrowserCommand(ctx.db, one, claimAt);
+    if (!command) throw Error("Expected browser claim");
     expect((await claimNextBrowserCommand(ctx.db, two)).command).toBeNull();
     expect((await page()).structuredContent).toMatchObject({
       deviceLabel: one.deviceLabel,
@@ -762,11 +825,13 @@ describe("non-agent host service authority", () => {
     expect(joined).toEqual({ ...firstVisit, hasConnectedBrowser: true });
     expect((await claimNextBrowserCommand(ctx.db, one)).command).toBeNull();
     const nextPage = url + "/details";
-    await db
-      .update(browserAgentCommand)
-      .set({
-        status: "completed",
-        completedAt: new Date(),
+    const reported = await reportBrowserCommandResult(
+      ctx.db,
+      one,
+      command.id,
+      {
+        outcome: "completed",
+        claimToken: command.claimToken,
         observation: {
           url,
           finalUrl: url,
@@ -785,8 +850,17 @@ describe("non-agent host service authority", () => {
           truncated: false,
           observedAt: new Date().toISOString(),
         },
-      })
-      .where(eq(browserAgentCommand.runId, owned.id));
+      },
+      new Date(claimAt.getTime() + 1234),
+    );
+    expect(reported.accepted).toBe(true);
+    const timed = await overlayLiveBrowserRepairState(
+      ctx.db,
+      owned.id,
+      overlay,
+    );
+    const timing = timed.browserCommands?.[0];
+    expect(timing?.elapsedMs).toBe((timing?.pickupMs ?? NaN) + 1234);
     expect((await page()).structuredContent).toMatchObject({
       status: "completed",
       observation: { title: "Synthetic cup" },

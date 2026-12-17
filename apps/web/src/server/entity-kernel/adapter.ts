@@ -204,6 +204,15 @@ export type EntityRepository<
     projection?: ListProjection,
   ): Promise<{ data: ListReadRow[]; fieldReads?: PageFieldReadContexts }>;
   updatePolicy?: { recordFields: readonly string[] };
+  /** Once per column set, inside the write transaction, including unchanged rows. */
+  afterColumnUpdates?: (
+    ctx: EntityKernelContext,
+    edits: readonly {
+      id: EntityInternalId<E>;
+      patch: Readonly<Record<string, unknown>>;
+      changedFields: readonly string[];
+    }[],
+  ) => Promise<void>;
   /** One live record by public id, parsed as the detail output. */
   get(
     ctx: EntityKernelContext,

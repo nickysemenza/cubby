@@ -1,6 +1,6 @@
 import type { BrowserLiveState } from "@cubby/schemas/browser-repair";
 import { parseShortcodeFor, type RunId } from "@cubby/schemas/identifiers";
-import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import {
@@ -44,6 +44,9 @@ export async function overlayLiveBrowserRepairState(
           id: browserAgentCommand.id,
           host: browserAgentCommand.expectedHost,
           task: browserAgentCommand.piTaskId,
+          createdAt: browserAgentCommand.createdAt,
+          completedAt: browserAgentCommand.completedAt,
+          pickup: sql<unknown>`${browserAgentCommand.observation}->'pickupMs'`,
         })
         .from(browserAgentCommand)
         .leftJoin(
@@ -178,18 +181,40 @@ export async function overlayLiveBrowserRepairState(
     ...restState,
     browserCommands: await Promise.all(
       commands.map(
-        async ({ id, task, browser, ...command }) =>
-          ({
+        async ({
+          id,
+          task,
+          browser,
+          createdAt,
+          completedAt,
+          pickup,
+          ...command
+        }) => {
+          const elapsedMs =
+            completedAt && completedAt >= createdAt && task !== "seed"
+              ? completedAt.getTime() - createdAt.getTime()
+              : undefined;
+          return {
             pageRef: await browserPageReference(id),
             deviceLabel: browser ? await browserDisplayLabel(browser) : null,
             ...command,
+            elapsedMs,
+            pickupMs:
+              elapsedMs !== undefined &&
+              typeof pickup === "number" &&
+              Number.isSafeInteger(pickup) &&
+              pickup >= 0 &&
+              pickup <= elapsedMs
+                ? pickup
+                : undefined,
             source:
               task === "seed"
                 ? "Capture"
                 : task.startsWith("member:")
                   ? "Member"
                   : ("Pi" as const),
-          }) as const,
+          } as const;
+        },
       ),
     ),
     ...(availableStagedImages ? { stagedImages: availableStagedImages } : {}),

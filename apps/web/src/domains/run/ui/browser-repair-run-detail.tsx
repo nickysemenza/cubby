@@ -103,8 +103,10 @@ function derivedRunBadge(
     }
     if (proposal.status === "findings_only") {
       return {
-        label: "No changes needed",
-        variant: "positive",
+        label: proposal.proposal.actions.length
+          ? "Suggestions only"
+          : "No changes made",
+        variant: "secondary",
         working: false,
       };
     }
@@ -394,6 +396,14 @@ function EvidenceDrawer({
               {command.source} · {command.kind} · {command.host} ·{" "}
               {command.status}
               {command.deviceLabel ? " · " + command.deviceLabel : ""}
+              {command.elapsedMs !== undefined &&
+                (command.pickupMs === undefined
+                  ? " · " + formatDuration(command.elapsedMs) + " total"
+                  : " · " +
+                    formatDuration(command.pickupMs) +
+                    " to claim · " +
+                    formatDuration(command.elapsedMs - command.pickupMs) +
+                    " to report")}
             </div>
           ))}
           {browserState.visitedPages.length > 0 ? (
@@ -849,6 +859,7 @@ function deriveBrowserRepairModel(
     proposal?.applyResult?.decisionSource === "mixed";
   const screenshots = browserState.screenshots ?? [];
   const hasEvidence =
+    Boolean(browserState.browserCommands?.length) ||
     browserState.visitedPages.length > 0 ||
     stagedEntries.length > 0 ||
     screenshots.length > 0 ||
@@ -1175,7 +1186,12 @@ export function BrowserRepairRunView({
           />
         ) : null}
 
-        {/* Flat hairline-separated change rows */}
+        {proposal?.status === "findings_only" && model.actions.length > 0 ? (
+          <p className="px-3 py-2 text-sm text-muted-foreground">
+            This investigation made no changes. The suggestions below need a
+            fresh check before they can be applied.
+          </p>
+        ) : null}
         {model.actions.length > 0 ? (
           <div className="divide-y divide-border">
             {model.actions.map((action) => {
