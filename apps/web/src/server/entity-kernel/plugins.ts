@@ -297,9 +297,7 @@ export async function loadProblemWorkflowHooks() {
 }
 
 export async function loadFinancialProblemHooks() {
-  const { incompleteTransactionImportsSql } =
-    await import("~/domains/transaction-import/server/repo/incomplete-imports");
-  return { incompleteTransactionImportsSql };
+  return import("~/domains/transaction-import/server/repo/incomplete-imports");
 }
 
 export async function loadIntegrityProblemHooks() {

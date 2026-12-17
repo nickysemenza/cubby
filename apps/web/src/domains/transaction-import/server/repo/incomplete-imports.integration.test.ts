@@ -15,6 +15,7 @@ import {
   transactionImportRecord,
   qualitySnapshot,
 } from "~/server/db/schema";
+import { transactionImportChecks } from "~/server/generic/data-quality/repo/checks/transaction-import";
 import { findIncompleteTransactionImports } from "~/server/generic/problems/repo/detectors-financial";
 import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
@@ -150,6 +151,11 @@ describe("incomplete transaction imports", () => {
       .from(transactionImport)
       .where(eq(transactionImport.fingerprint, "may-attempt"));
     if (!prior) throw new Error("Expected original import");
+    const evaluatePrior = () =>
+      transactionImportChecks.evaluate(ctx.db, [prior.id]);
+    expect(await evaluatePrior()).toMatchObject([
+      { id: prior.id, checks: { transaction_import_coverage: "gap" } },
+    ]);
     await publishQualityFixtures(ctx.db, "transactionImport");
     expect(await published(prior.id)).toMatchObject({
       transaction_import_coverage: "gap",
@@ -172,6 +178,9 @@ describe("incomplete transaction imports", () => {
     // The retry supersedes only its exact window; the other window and the
     // short chunk without coverage stay reported.
     expect(await reported()).toEqual(["june-attempt", "short-chunk"]);
+    expect(await evaluatePrior()).toMatchObject([
+      { id: prior.id, checks: { transaction_import_coverage: "pass" } },
+    ]);
     await drainFixtureDerivedWrites(ctx.db);
     expect(await published(prior.id)).toMatchObject({
       transaction_import_coverage: "pass",
@@ -190,6 +199,9 @@ describe("incomplete transaction imports", () => {
       .returning();
     await drainFixtureDerivedWrites(ctx.db);
     expect(await reported()).toContain("may-attempt");
+    expect(await evaluatePrior()).toMatchObject([
+      { id: prior.id, checks: { transaction_import_coverage: "gap" } },
+    ]);
     expect(await published(prior.id)).toMatchObject({
       transaction_import_coverage: "gap",
     });
