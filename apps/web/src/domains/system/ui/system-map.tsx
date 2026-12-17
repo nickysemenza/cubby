@@ -29,6 +29,63 @@ import { scheduledJobsQueryOptions } from "./scheduled-jobs";
 
 // Positions stay fixed as metrics arrive so a selected path never moves.
 const components = {
+  institutions: [
+    -470,
+    -88,
+    "Banks · card issuers",
+    "Posted transactions",
+    "Banks and issuers record purchases, transfers, refunds and fees. A posted charge can settle a purchase without identifying the items.",
+  ],
+  aggregator: [
+    -470,
+    76,
+    "Data providers",
+    "Account connections",
+    "With authorization, financial data providers pass account and transaction history to Monarch.",
+  ],
+  carrier: [
+    -210,
+    17,
+    "Carriers",
+    "Delivery updates",
+    "Carriers send tracking notices by email. With permission, Chrome can also check a signed-in carrier page.",
+  ],
+  parcel: [
+    474,
+    -88,
+    "Parcel",
+    "Tracking sync",
+    "Background work reads deliveries and can register eligible tracking numbers in the connected Parcel account.",
+  ],
+  google: [
+    720,
+    -88,
+    "Google Calendar",
+    "Read-only sync",
+    "Scheduled jobs import enabled calendars. Changes in Cubby do not write back to Google.",
+  ],
+  calendar: [
+    -225,
+    460,
+    "Calendar · Reminders",
+    "CalDAV and feeds",
+    "Calendar and Reminders can exchange changes over CalDAV. A subscribed webcal feed is read-only.",
+  ],
+  messages: [
+    -470,
+    388,
+    "Messages",
+    "Shortcuts",
+    "An Apple Shortcuts automation forwards a received message after the local filter accepts it. Activity counts recorded messages in the last seven days.",
+  ],
+  photos: [
+    -470,
+    487,
+    "Photos",
+    "Camera and library",
+    "Members upload photos for inventory or product identification. Cubby stores originals in R2 and indexes images for search.",
+  ],
+
   apps: [
     -225,
     378,
@@ -58,8 +115,8 @@ const components = {
     "The extension reads permitted pages, keeps the store session in Chrome and polls for browser commands.",
   ],
   cron: [
-    673,
-    45,
+    681,
+    12,
     "CronGate",
     "Durable Object",
     "The hourly scheduler checks quiet hours, provider limits and available slots before dispatch.",
@@ -72,8 +129,8 @@ const components = {
     "Shop tracks Shopify orders directly and can read tracking emails if the member separately connects an inbox to Shop.",
   ],
   sync: [
-    232,
-    79,
+    220,
+    89,
     "Shop sync",
     "Shop MCP",
     "Cubby retrieves orders and tracking through Shop MCP. It matches Shop evidence to retained Gmail messages and purchases.",
@@ -100,8 +157,8 @@ const components = {
     "Accepts clips and returns eligible commands to the connected browser.",
   ],
   queue: [
-    450,
-    45,
+    559,
+    89,
     "Background queue",
     "Cloudflare",
     "Delivers Run steps and direct jobs such as cover lookup.",
@@ -114,8 +171,8 @@ const components = {
     "Cubby imports mail independently of Shop. The count covers emails processed by completed mail Runs in the preceding hour.",
   ],
   needs: [
-    214,
-    488,
+    241,
+    523,
     "Needs you",
     "Member decisions",
     "Questions that need a member appear in Work. Answers inform the owning operation.",
@@ -128,22 +185,22 @@ const components = {
     "Domain operations validate changes and write through the entity kernel and repositories.",
   ],
   pi: [
-    412,
-    150,
+    417,
+    179,
     "Hosted Pi",
     "Run agent",
     "Pi uses model responses to choose tools. The mail count covers completed mail Runs only.",
   ],
   routing: [
-    660,
-    130,
+    668,
+    174,
     "Model routing",
     "Worker",
     "Cubby selects eligible funding for each model call.",
   ],
   gateway: [
-    680,
-    235,
+    679,
+    264,
     "AI Gateway",
     "Cloudflare",
     "Routes credit and paid calls to the selected provider. Counts include all recorded Gateway calls across Cubby.",
@@ -164,7 +221,7 @@ const components = {
   ],
   publicWeb: [
     -225,
-    537,
+    567,
     "Public websites",
     "Products and recipes",
     "Cubby can fetch public merchant and recipe pages without the member’s store session.",
@@ -184,8 +241,8 @@ const components = {
     "Household records, ownership and decisions live in Postgres.",
   ],
   sandbox: [
-    470,
-    260,
+    468,
+    258,
     "Dynamic Workers",
     "Code Mode",
     "Pi runs isolated read scripts without outbound networking. Typed callbacks enforce Run access.",
@@ -226,8 +283,8 @@ const components = {
     "Stores photos and documents. Object notifications trigger background processing.",
   ],
   search: [
-    517,
-    524,
+    482,
+    530,
     "AI Search",
     "Document index",
     "Indexes documents in R2. Cubby checks results against current records.",
@@ -240,8 +297,8 @@ const components = {
     "Produces text and photo embeddings and reranks search candidates.",
   ],
   vectors: [
-    683,
-    499,
+    687,
+    479,
     "Vectorize",
     "Search index",
     "Stores rebuildable vectors for semantic search. The count covers ready photo vectors.",
@@ -249,11 +306,23 @@ const components = {
 } as const;
 type Id = keyof typeof components;
 const links: [Id, Id, string, ("job" | "both")?][] = [
+  ["merchant", "institutions", "Charges and refunds"],
+  ["institutions", "aggregator", "Account activity"],
+  ["aggregator", "monarch", "Transaction history"],
+  ["merchant", "carrier", "Shipments"],
+  ["carrier", "mail", "Tracking emails"],
+  ["carrier", "chrome", "Approved carrier checks", "both"],
+  ["queue", "parcel", "Delivery sync", "both"],
+  ["google", "cron", "Scheduled calendar import"],
+  ["calendar", "api", "Events and tasks", "both"],
+  ["messages", "apps", "Filtered messages"],
+  ["photos", "apps", "Selected images"],
   ["apps", "api", "Records and feeds", "both"],
   ["claude", "mcp", "OAuth tools", "both"],
   ["codex", "mcp", "OAuth tools", "both"],
   ["monarch", "claude", "Transaction evidence"],
   ["monarch", "codex", "Transaction evidence"],
+  ["merchant", "publicWeb", "Public catalog"],
   ["merchant", "chrome", "Signed-in pages", "both"],
   ["merchant", "shop", "Shopify orders"],
   ["merchant", "mail", "Receipts"],
@@ -335,11 +404,12 @@ const nodeTypes = {
 };
 const groups = {
   cloudflare: { label: "Cloudflare", x: 0, y: 0, width: 880, height: 606 },
-  clients: { label: "Your devices", x: -244, y: 104, width: 214, height: 352 },
+  clients: { label: "Your devices", x: -244, y: 104, width: 214, height: 430 },
   openaiServices: { label: "OpenAI", x: 915, y: 86, width: 216, height: 226 },
 };
 function parentOf(id: Id): keyof typeof groups | undefined {
   switch (id) {
+    case "calendar":
     case "apps":
     case "chrome":
     case "claude":
@@ -348,6 +418,13 @@ function parentOf(id: Id): keyof typeof groups | undefined {
     case "openai":
     case "plan":
       return "openaiServices";
+    case "messages":
+    case "photos":
+    case "institutions":
+    case "aggregator":
+    case "carrier":
+    case "google":
+    case "parcel":
     case "merchant":
     case "publicWeb":
     case "monarch":
@@ -366,8 +443,13 @@ function edgesFor(active: Id) {
   return links.map(([source, target, label, kind]) => {
     const [x, y] = components[source],
       [tx, ty] = components[target];
+    const catalog = source === "merchant" && target === "publicWeb";
+    const storePage = source === "merchant" && target === "chrome";
     const overInbox = source === "merchant" && target === "shop";
     const vertical =
+      (source === "pi" && target === "ops") ||
+      source === "cron" ||
+      (source === "queue" && target === "pi") ||
       (source === "mail" && target === "pi") ||
       Math.abs(y - ty) > Math.abs(x - tx);
     const down = y < ty;
@@ -380,27 +462,39 @@ function edgesFor(active: Id) {
       source,
       target,
       ariaLabel: label,
-      sourceHandle: overInbox
-        ? Position.Top
-        : vertical
-          ? down
-            ? Position.Bottom
-            : Position.Top
-          : right
-            ? Position.Right
-            : Position.Left,
-      targetHandle:
-        overInbox || (source === "capture" && target === "ops")
-          ? Position.Top
-          : vertical
-            ? down
-              ? Position.Top
-              : Position.Bottom
-            : right
-              ? Position.Left
-              : Position.Right,
+      sourceHandle: storePage
+        ? Position.Right
+        : catalog
+          ? Position.Left
+          : overInbox
+            ? Position.Top
+            : vertical
+              ? down
+                ? Position.Bottom
+                : Position.Top
+              : right
+                ? Position.Right
+                : Position.Left,
+      targetHandle: storePage
+        ? Position.Right
+        : catalog
+          ? Position.Left
+          : overInbox ||
+              ((source === "capture" || source === "queue") && target === "ops")
+            ? Position.Top
+            : vertical
+              ? down
+                ? Position.Top
+                : Position.Bottom
+              : right
+                ? Position.Left
+                : Position.Right,
+      pathOptions: catalog ? { offset: 42 } : undefined,
       type:
-        overInbox || (source === "mail" && target === "pi")
+        storePage ||
+        catalog ||
+        overInbox ||
+        (source === "mail" && target === "pi")
           ? "smoothstep"
           : "default",
       markerEnd: arrow,
@@ -444,6 +538,12 @@ export default function SystemMap() {
     }),
     ...(data && {
       shop: formatCount(data.shopTimeline.connectedMembers) + " connected",
+      parcel: formatCount(data.parcelTimeline.connectedMembers) + " connected",
+      google:
+        formatCount(data.googleCalendarTimeline.enabledCalendars) + " enabled",
+      messages:
+        formatCount(data.messageIntakeTimeline.last7Days.recorded) +
+        " recorded / 7d",
 
       vectors:
         formatCount(data.attachmentSearch.photoVectorsReady) +
@@ -550,6 +650,12 @@ export default function SystemMap() {
           <span className="text-sm tabular-nums">{metrics[active]}</span>
         </div>
         <p className="text-sm">{selected[4]}</p>
+        {active === "institutions" && data && (
+          <p className="text-sm tabular-nums">
+            {formatCount(data.bankBalanceSheet.unmatchedCount)} unmatched
+            transactions across all bank and card imports
+          </p>
+        )}
         {active === "needs" && status.data?.needsYouCount == null && (
           <p>
             {status.isPending
