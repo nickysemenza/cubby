@@ -2,6 +2,7 @@ import {
   parcelSummary,
   parcelDetails,
   desktopParcelDetails,
+  dividedParcelDetails,
 } from "./parcel-layout.ts";
 import {
   browserEvidenceDestination,
@@ -284,4 +285,28 @@ test("paired history preserves inline negation and single-card fallback", async 
     kind: "parcel_page",
     excerpt: expect.stringContaining("On the way"),
   });
+});
+
+test("horizontal rules separate sections without adding evidence", async ({
+  page,
+}) => {
+  const detail = dividedParcelDetails(target.trackingNumber);
+  await page.setContent(detail);
+  expect(await page.evaluate(read)).toMatchObject({
+    kind: "parcel_page",
+    excerpt: target.trackingNumber + "\nTravel history\nWednesday\nOn the way",
+  });
+  await page.setContent(detail.replace("<event-list>", "<hr><event-list>"));
+  expect(await page.evaluate(read)).toMatchObject({ kind: "refused" });
+  for (const gap of [
+    "<article>Delivered</article>",
+    "<aside>Private</aside>",
+    '<div role="separator">Delivered</div>',
+  ]) {
+    await page.setContent(detail.replace("<hr><hr>", "<hr>" + gap + "<hr>"));
+    expect(await page.evaluate(read)).toMatchObject({
+      kind: "refused",
+      disclosureIssue: "History and facts are separated",
+    });
+  }
 });

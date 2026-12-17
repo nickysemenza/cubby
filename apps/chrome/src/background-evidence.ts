@@ -506,7 +506,10 @@ export async function readEvidenceDocument(
         return next;
       };
       const events = flat ? nextVisible(history) : branch;
-      const details = events && nextVisible(events);
+      let details = events && nextVisible(events);
+      // Only cross dividers after identifying the event list.
+      while (details?.matches("hr") && !details.textContent?.trim())
+        details = nextVisible(details);
       if (
         !(events instanceof HTMLElement) ||
         !(details instanceof HTMLElement) ||
