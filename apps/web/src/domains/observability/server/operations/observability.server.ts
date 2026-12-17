@@ -24,6 +24,8 @@ import {
   PARCEL_QUOTAS,
   readParcelMeta,
 } from "~/domains/shipment/server/service/parcel/client";
+import { readProjectionFreshness } from "~/domains/work/server/repo/kernel-diagnostics";
+import { quietHoursEnd } from "~/lib/household-date";
 import { externalAccountStub } from "~/server/generic/external-account/client";
 import type { ExternalAccountQuotaStatus } from "~/server/generic/external-account/rpc";
 import { readAllProviderGates } from "~/server/machinery/cron-gate/read-all";
@@ -109,7 +111,23 @@ export const observabilityHandlers = implementOperationDomain(
         ctx.db,
       ),
     qualityComparison: (ctx, input) => readQualityComparison(ctx.db, input),
-    recipeCoverage: (ctx, input) => readRecipeWaterfall(ctx.db, input.after),
+    recipeCoverage: async (ctx, input) => {
+      if (quietHoursEnd(new Date())) {
+        return {
+          counts: {
+            totalLines: 0,
+            linkedIngredient: 0,
+            linkedProduct: 0,
+            hasNutrition: 0,
+            hasUnitConversion: 0,
+            hasUsablePrice: 0,
+          },
+          nextAfter: null,
+          skippedQuietHours: true,
+        };
+      }
+      return readRecipeWaterfall(ctx.db, input.after);
+    },
     qualityOverview: (ctx, input) =>
       readWithNightSnapshot(
         "quality",
@@ -121,5 +139,6 @@ export const observabilityHandlers = implementOperationDomain(
         input?.preferSnapshot || input?.forceRefresh,
         ctx.db,
       ),
+    projectionFreshness: (ctx) => readProjectionFreshness(ctx.db),
   },
 );

@@ -95,3 +95,107 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   });
   await expect(apply).toBeDisabled();
 });
+
+test("navigate A · Impact Ledger, accessible SystemMap list, Infra Database, and Quality Lineage across desktop and mobile", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  await gotoAuthenticatedPage(page, "/system/pipelines");
+  await expect(
+    page.getByRole("heading", { name: "Impact ledger", level: 2 }),
+  ).toBeVisible();
+
+  await gotoAuthenticatedPage(page, "/system/pipelines?view=map");
+  await page.getByRole("button", { name: "Component list" }).click();
+  await page.getByRole("button", { name: /Neon Postgres/i }).click();
+  await expect(
+    page.getByRole("heading", { name: "Neon Postgres", level: 2 }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: /Connected edges/i, level: 3 }),
+  ).toBeVisible();
+
+  await gotoAuthenticatedPage(page, "/system/infra?view=database");
+  await expect(
+    page.getByRole("button", { name: "Database", pressed: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Database operations (24h)", level: 2 }),
+  ).toBeVisible();
+
+  await gotoAuthenticatedPage(page, "/system/quality?view=lineage");
+  await expect(
+    page.getByText(
+      /Read-only observation · never triggers repair on navigation|Derived projection check skipped during quiet hours/,
+    ),
+  ).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const api = entityApi(page.request);
+  const mobileIng = await api.create(
+    "ingredient",
+    buildEntity("ingredient", {
+      name: `Synthetic mobile ledger ${Date.now()}`,
+    }),
+  );
+  expect(mobileIng.status(), await mobileIng.text()).toBe(200);
+  await gotoAuthenticatedPage(page, "/system/pipelines");
+  const ledgerRow = page
+    .getByRole("button", { name: /Derived projections/i })
+    .first();
+  await expect(ledgerRow).toBeVisible();
+  await ledgerRow.click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  const sheetLayout = await page.evaluate(() => {
+    const dialog = document.querySelector("[role='dialog']");
+    const scrollBody = dialog?.querySelector<HTMLElement>(
+      "[data-side-panel] > .overflow-y-auto",
+    );
+    if (!dialog || !scrollBody) {
+      return {
+        horizontalOverflow: true,
+        hasScrollBody: false,
+        fitsWithinDialog: false,
+        canScrollTallContent: false,
+      };
+    }
+    const spacer = document.createElement("div");
+    spacer.style.height = "1600px";
+    scrollBody.appendChild(spacer);
+    const dialogRect = dialog.getBoundingClientRect();
+    const scrollRect = scrollBody.getBoundingClientRect();
+    scrollBody.scrollTop = 200;
+    const scrolled = scrollBody.scrollTop > 0;
+    const fits =
+      scrollRect.height > 0 && scrollRect.height <= dialogRect.height + 1;
+    spacer.remove();
+    return {
+      horizontalOverflow:
+        document.documentElement.scrollWidth >
+        document.documentElement.clientWidth,
+      hasScrollBody: true,
+      fitsWithinDialog: fits,
+      canScrollTallContent: scrolled,
+    };
+  });
+  expect(sheetLayout).toEqual({
+    horizontalOverflow: false,
+    hasScrollBody: true,
+    fitsWithinDialog: true,
+    canScrollTallContent: true,
+  });
+  await page.getByRole("button", { name: "Close panel" }).click();
+
+  await gotoAuthenticatedPage(page, "/system/pipelines?view=map");
+  await page.getByRole("button", { name: "Component list" }).click();
+  await page.getByRole("button", { name: /Neon Postgres/i }).click();
+  await expect(
+    page.getByRole("heading", { name: "Neon Postgres", level: 2 }),
+  ).toBeVisible();
+  const hasHorizontalOverflow = await page.evaluate(
+    () =>
+      document.documentElement.scrollWidth >
+      document.documentElement.clientWidth,
+  );
+  expect(hasHorizontalOverflow).toBe(false);
+});

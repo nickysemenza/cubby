@@ -12,6 +12,7 @@ import {
   qualityComparison,
   qualityComparisonInput,
 } from "@cubby/schemas/observability";
+import { projectionFreshness } from "@cubby/schemas/work-status";
 import { z } from "zod";
 
 import { defineContract, query, mutation } from "~/contracts/define";
@@ -80,7 +81,7 @@ export const observabilityContract = defineContract(
       input: recipeCoverageInput,
       output: recipeCoveragePage,
       description:
-        "Count recipe lines and retained nutrition, unit and price evidence on one page. Sum counts and pass nextAfter as after until null.",
+        "Count recipe lines and retained nutrition, unit and price evidence on one page. Sum counts and pass nextAfter as after until null. During quiet hours, returns skippedQuietHours: true with zero counts and nextAfter: null; treat any skipped page as an aborted/incomplete scan rather than zero coverage.",
       cache: {
         tags: [["recipe"], ["product"], ["ingredient"]],
         profile: "live-status",
@@ -95,6 +96,14 @@ export const observabilityContract = defineContract(
       output: qualityOverview,
       description:
         "Quality cohorts, identity coverage, and provenance. Read recipe_coverage separately for recipe lines. Quiet hours serve the last retained snapshot.",
+      cache: { tags: [], profile: "live-status" },
+    }),
+    projectionFreshness: query({
+      readPolicy: "strong",
+      input: z.undefined(),
+      output: projectionFreshness,
+      description:
+        "Read-only derived projection backlog and sweep status. Skips database reads during quiet hours to keep Neon asleep.",
       cache: { tags: [], profile: "live-status" },
     }),
   },

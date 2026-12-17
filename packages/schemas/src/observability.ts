@@ -238,6 +238,7 @@ export const recipeCoveragePage = z.object({
     hasUsablePrice: count,
   }),
   nextAfter: recipeShortcode.nullable(),
+  skippedQuietHours: z.boolean().optional(),
 });
 export type RecipeCoveragePage = z.infer<typeof recipeCoveragePage>;
 export const qualityOverviewData = z.object({

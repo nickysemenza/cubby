@@ -152,6 +152,8 @@ let restoreDispatch: () => void;
 let answer: QualityOverview;
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-04T18:00:00.000Z"));
   harness = createBrowserTestHarness();
   restoreDispatch = overrideOperationDispatch(async (operation, input) =>
     operation === "observability.recipeCoverage"
@@ -176,13 +178,24 @@ beforeEach(() => {
         ? { ok: true, data: answer }
         : operation === "observability.qualityComparison"
           ? { ok: true, data: { rows: [], hasMore: false } }
-          : Promise.reject(new Error(`unexpected ${operation}`)),
+          : operation === "observability.projectionFreshness"
+            ? {
+                ok: true,
+                data: {
+                  observedAt: "2026-12-04T18:00:00.000Z",
+                  skippedQuietHours: false,
+                  quietHoursUntil: null,
+                  recompute: null,
+                },
+              }
+            : Promise.reject(new Error(`unexpected ${operation}`)),
   );
 });
 
 afterEach(() => {
   restoreDispatch();
   harness.dispose();
+  vi.useRealTimers();
 });
 
 const renderView = (view: "scorecard" | "external-ids" | "lineage") =>
@@ -323,5 +336,34 @@ describe("/system/quality console", () => {
     expect(screen.getByText(/Night cache · Neon sleeping until/)).toBeVisible();
     expect(screen.getByRole("button", { name: /Refresh/ })).toBeDisabled();
     expect(screen.queryByText("Entity scorecard")).toBeNull();
+  });
+
+  it("skips supplemental lineage reads client-side during quiet hours even with stale daytime metadata", async () => {
+    // 23:30 PT (UTC-8 in Dec): client clock is in quiet hours despite daytime META.
+    vi.setSystemTime(new Date("2026-12-05T07:30:00.000Z"));
+    const dispatched: string[] = [];
+    const restore = overrideOperationDispatch(async (operation) => {
+      dispatched.push(operation);
+      if (operation === "observability.qualityOverview") {
+        return { ok: true, data: { meta: META, data: DATA } };
+      }
+      throw new Error(`Quiet hours must not dispatch ${operation}`);
+    });
+    try {
+      renderView("lineage");
+      expect(
+        await screen.findByText(
+          /Derived projection check skipped during quiet hours to keep Neon asleep/,
+        ),
+      ).toBeVisible();
+      expect(
+        screen.getByText(
+          /Live recipe coverage scan paused during quiet hours to keep Neon asleep/,
+        ),
+      ).toBeVisible();
+      expect(dispatched).toEqual(["observability.qualityOverview"]);
+    } finally {
+      restore();
+    }
   });
 });

@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
+import { quietHoursEnd } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
@@ -246,25 +247,52 @@ function RecipeResolutionCoverage({
   );
 }
 
-function RecipeCoverage({ revision }: { revision: string | null }) {
+function RecipeCoverage({
+  revision,
+  quietHours,
+}: {
+  revision: string | null;
+  quietHours: boolean;
+}) {
+  const clientQuiet = quietHours || Boolean(quietHoursEnd(new Date()));
   const read = useQuery({
     queryKey: [...observability.recipeCoverage.queryKey({}), revision],
+    enabled: !clientQuiet,
     queryFn: async ({ signal }) => {
+      if (quietHoursEnd(new Date())) {
+        return { skippedQuietHours: true as const, counts: null };
+      }
       const result = await observability.recipeCoverage.call({});
+      if (result.skippedQuietHours) {
+        return { skippedQuietHours: true as const, counts: null };
+      }
       const totals = { ...result.counts };
       let after = result.nextAfter;
       while (after) {
         signal.throwIfAborted();
+        if (quietHoursEnd(new Date())) {
+          return { skippedQuietHours: true as const, counts: null };
+        }
         const page = await observability.recipeCoverage.call({ after });
+        if (page.skippedQuietHours) {
+          return { skippedQuietHours: true as const, counts: null };
+        }
         for (const [key] of RECIPE_STEPS) totals[key] += page.counts[key];
         if (page.nextAfter === after)
           throw new Error("Recipe coverage did not advance");
         after = page.nextAfter;
       }
-      return totals;
+      return { skippedQuietHours: false as const, counts: totals };
     },
     retry: false,
   });
+  if (clientQuiet || read.data?.skippedQuietHours) {
+    return (
+      <p className="text-xs text-muted-foreground">
+        Live recipe coverage scan paused during quiet hours to keep Neon asleep.
+      </p>
+    );
+  }
   if (read.isError)
     return (
       <ErrorDisplay
@@ -273,8 +301,8 @@ function RecipeCoverage({ revision }: { revision: string | null }) {
         onRetry={() => void read.refetch()}
       />
     );
-  return read.data ? (
-    <RecipeResolutionCoverage waterfall={read.data} />
+  return read.data?.counts ? (
+    <RecipeResolutionCoverage waterfall={read.data.counts} />
   ) : (
     <output>Checking recipe lines…</output>
   );
@@ -284,15 +312,17 @@ function RecipeCoverage({ revision }: { revision: string | null }) {
 export function LineagePane({
   data,
   revision,
+  quietHours = false,
 }: {
   data: QualityData;
   revision: string | null;
+  quietHours?: boolean;
 }) {
   return (
     <Stack gap="lg">
       <ProvenanceMix rows={data.provenanceMix} labelFor={entityLabels(data)} />
       <StandingAnswers rows={data.standingAnswerImpact} />
-      <RecipeCoverage revision={revision} />
+      <RecipeCoverage revision={revision} quietHours={quietHours} />
     </Stack>
   );
 }
