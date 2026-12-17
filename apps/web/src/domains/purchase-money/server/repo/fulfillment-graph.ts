@@ -1,5 +1,8 @@
 import { auditEntitySchema, auditLogActionSchema } from "@cubby/schemas/audit";
-import { emailPurchaseLinkState } from "@cubby/schemas/email-fields";
+import {
+  emailLinkEvidenceKind,
+  emailPurchaseLinkState,
+} from "@cubby/schemas/email-fields";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { decisionChannel } from "@cubby/schemas/field-provenance";
 import {
@@ -1434,7 +1437,7 @@ export async function findPurchasesForEmailViaShipment(
 /**
  * Bounded catch-up pass that dirties `emailState` scopes for unsettled live
  * `Email`s whose tracking numbers or shipment captures match a live linked
- * `Shipment`, when their projected `funnelLinked` flag is not yet true.
+ * `Shipment`, when the Email has no live owner-eligible link to any live Purchase.
  */
 export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
   db: Database,
@@ -1444,6 +1447,21 @@ export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
   const limit = Math.max(1, Math.min(options.limit ?? 50, 100));
   const q = repositoryQueries(db);
   const afterFilter = after ? sql`AND e.id > ${after}::uuid` : sql``;
+  const notLiveLinkedFilter = sql`AND NOT EXISTS (
+    SELECT 1
+    FROM "EmailPurchaseLink" epl
+    JOIN "Purchase" lp ON lp.id = epl."purchaseId" AND ${notDeleted("lp")}
+    LEFT JOIN "VendorAccount" lva
+      ON lva.id = lp."vendorAccountId" AND ${notDeleted("lva")}
+    WHERE epl."emailId" = e.id
+      AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
+      AND ${purchaseOwnerMatchesPartySql({
+        purchaserOverrideId: sql`lp."purchaserOverrideId"`,
+        accountPartyId: sql`lva."ledgerPartyId"`,
+        partyId: sql`e."ledgerPartyId"`,
+        mode: "allowUnowned",
+      })}
+  )`;
   const rows = await q.execute<{ id: string }>(sql`
     WITH candidate_emails AS (
       SELECT DISTINCT e.id
@@ -1458,7 +1476,7 @@ export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
         ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
       WHERE ${notDeleted("e")}
         AND e.status = ${emailStatus.enum.unsettled}
-        AND NOT e."funnelLinked"
+        ${notLiveLinkedFilter}
         ${afterFilter}
         AND ${purchaseOwnerMatchesPartySql({
           purchaserOverrideId: sql`p."purchaserOverrideId"`,
@@ -1480,7 +1498,7 @@ export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
         ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
       WHERE ${notDeleted("e")}
         AND e.status = ${emailStatus.enum.unsettled}
-        AND NOT e."funnelLinked"
+        ${notLiveLinkedFilter}
         ${afterFilter}
         AND ${purchaseOwnerMatchesPartySql({
           purchaserOverrideId: sql`p."purchaserOverrideId"`,

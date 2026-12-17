@@ -15,6 +15,7 @@ import {
   withMoneyScope,
 } from "~/server/db/money-lock";
 import {
+  repositoryAfterCommit,
   repositoryQueries,
   repositorySavepoint,
 } from "~/server/db/repository-access.boundary";
@@ -109,5 +110,61 @@ describe("two-tier money lock", () => {
       }),
     ).rejects.toThrow("abort outer");
     expect(await probe(["product:synthetic-sp"])).toBe("acquired");
+  });
+
+  it("promotes native outer.transaction savepoints, rejects concurrent bare scope races, and keeps repositorySavepoint separate from afterCommit", async () => {
+    // 1. Native outer.transaction savepoint promotes on release and drops on rollback.
+    await withTransaction(ctx.db, async (outer) => {
+      await expect(
+        outer.transaction(async (rolledBack) => {
+          await acquireMoneyScope(rolledBack, ["product:native-rb"]);
+          expect(await probe(["product:native-rb"])).toBe("55P03");
+          throw new Error("rollback native savepoint");
+        }),
+      ).rejects.toThrow("rollback native savepoint");
+      expect(await probe(["product:native-rb"])).toBe("acquired");
+
+      await outer.transaction(async (child) => {
+        await acquireMoneyScope(child, ["product:native-kept"]);
+      });
+      expect(await probe(["product:native-kept"])).toBe("55P03");
+      await expect(acquireMoneyLock(outer)).rejects.toBeInstanceOf(
+        MoneyLockUpgradeError,
+      );
+      await expect(
+        acquireMoneyScope(outer, ["product:native-other"]),
+      ).rejects.toBeInstanceOf(MoneyLockUpgradeError);
+    });
+    expect(await probe(["product:native-kept"])).toBe("acquired");
+
+    // 2. Concurrent bare acquires on one transaction reserve synchronously so upgrades refuse instead of racing.
+    await withTransaction(ctx.db, async (outer) => {
+      const results = await Promise.allSettled([
+        acquireMoneyScope(outer, ["product:race-b"]),
+        acquireMoneyScope(outer, ["product:race-a"]),
+      ]);
+      expect(results[0]?.status).toBe("fulfilled");
+      expect(results[1]).toMatchObject({
+        status: "rejected",
+        reason: expect.any(MoneyLockUpgradeError),
+      });
+      // Compatible concurrent join awaits in-flight lock acquisition cleanly.
+      await acquireMoneyScope(outer, ["product:race-b"]);
+    });
+
+    // 3. repositorySavepoint must NEVER invoke repositoryAfterCommit before commit/rollback.
+    let ran = false;
+    await expect(
+      withTransaction(ctx.db, async (outer) => {
+        await repositorySavepoint(outer, async (child) => {
+          await repositoryAfterCommit(child, async () => {
+            ran = true;
+          });
+        });
+      }),
+    ).rejects.toThrow(
+      "After-commit work requires a transaction opened with withTransaction",
+    );
+    expect(ran).toBe(false);
   });
 });

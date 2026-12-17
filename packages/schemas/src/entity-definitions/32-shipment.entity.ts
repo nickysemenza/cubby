@@ -744,13 +744,7 @@ const { definition, readSchemas } = defineEntityModel({
           {
             table: "ShipmentSourceCapture",
             match: { id: "id" },
-            columns: [
-              "checksum",
-              "searchText",
-              "source",
-              "emailId",
-              "shopOrderId",
-            ],
+            columns: ["checksum", "emailId", "shopOrderId"],
             path: [
               {
                 table: "ShipmentObservationCapture",
@@ -761,12 +755,27 @@ const { definition, readSchemas } = defineEntityModel({
             ],
           },
           {
+            // FedEx SMS proof aggregates across purchase-linked shipments; edits to
+            // searchText/source can establish or revoke seller proof for peer unlinked
+            // incoming shipments, not just the capture's own shipment.
+            table: "ShipmentSourceCapture",
+            match: { id: "id" },
+            columns: ["searchText", "source"],
+            targetWhere: {
+              deletedAt: null,
+              purchaseId: null,
+              purpose: "incoming",
+            },
+          },
+          {
             table: "ShipmentObservationCapture",
-            match: { observationId: "id" },
+            match: { id: "id" },
             columns: ["observationId", "captureId"],
-            path: [
-              { table: "ShipmentObservation", from: "id", to: "shipmentId" },
-            ],
+            targetWhere: {
+              deletedAt: null,
+              purchaseId: null,
+              purpose: "incoming",
+            },
           },
           {
             table: "Vendor",

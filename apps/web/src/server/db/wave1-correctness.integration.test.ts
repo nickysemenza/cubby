@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 
-import { userId, type ShipmentId } from "@cubby/schemas/identifiers";
+import {
+  userId,
+  type PurchaseId,
+  type ShipmentId,
+} from "@cubby/schemas/identifiers";
 import { eq, sql } from "drizzle-orm";
 import { Client } from "pg";
 import { withTestDb } from "tooling/test/test-setup";
@@ -11,6 +15,7 @@ import {
   readVendorEmailFunnel,
 } from "~/domains/observability/server/repo/email";
 import { listEmailDecisions } from "~/domains/purchase-import/server/repo/email-decisions";
+import { dirtyUnsettledEmailsForLinkedShipmentsPage } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { computePurchaseReadSnapshotRowsSql } from "~/domains/purchase/server/repo/purchase-read-snapshot";
 import { shipmentSellerIdSql } from "~/domains/shipment/server/repo/shipment-vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
@@ -21,6 +26,8 @@ import {
   decisionCurrentState,
   emailClassificationObservation,
   emailPurchaseLink,
+  emailTrackingRef,
+  orderMail,
   purchase,
   runOperation,
   shipment,
@@ -699,6 +706,132 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
         live: null,
       });
     });
+
+    it("invalidates peer unlinked incoming shipments when a FedEx proof capture searchText changes", async () => {
+      const db = ctx.db;
+      const q = getDb(db);
+      const carrier = await insertWithShortcode(db, "vendor", {
+        name: "Synthetic FedEx Carrier",
+      });
+      const seller = await insertWithShortcode(db, "vendor", {
+        name: "Acme Goods",
+        website: "https://acmegoods.example.test",
+      });
+      const p1 = await insertWithShortcode(db, "purchase", {
+        vendorId: seller.id,
+        date: "2026-06-01",
+      });
+      const p2 = await insertWithShortcode(db, "purchase", {
+        vendorId: seller.id,
+        date: "2026-06-02",
+      });
+      const attachFedexSms = async (
+        tracking: string,
+        purchaseId: PurchaseId | null,
+      ) => {
+        const sh = await insertWithShortcode(db, "shipment", {
+          name: `FedEx ${tracking}`,
+          carrierId: carrier.id,
+          purpose: "incoming",
+          ...(purchaseId ? { purchaseId } : {}),
+        });
+        const sourceKey = `syn:sms:${tracking}`;
+        const searchText = `FEDEX:APACKAGEFROMACMEGOODSWASDELIVEREDFEDEX.COM/T/${tracking}/`;
+        const [cap] = await q
+          .insert(shipmentSourceCapture)
+          .values({
+            sourceKey,
+            source: {
+              kind: "sms_message",
+              externalKey: `msg-${tracking}`,
+              sender: "46339",
+              sentAt: { kind: "date", value: "2026-06-10" },
+              capturedAt: "2026-06-10T10:00:00.000Z",
+              content: `FedEx: A package from ACME GOODS was delivered fedex.com/t/${tracking}/`,
+            },
+            checksum: `chk-${tracking}`,
+            actorUserId: ctx.actor.userId,
+            searchText,
+          })
+          .returning({ id: shipmentSourceCapture.id });
+        const [pkg] = await q
+          .insert(shipmentSourcePackage)
+          .values({
+            sourceKey,
+            packageKey: `pkg-${tracking}`,
+            shipmentId: sh.id,
+          })
+          .returning({ id: shipmentSourcePackage.id });
+        const [obs] = await q
+          .insert(shipmentObservation)
+          .values({
+            shipmentId: sh.id,
+            sourceCaptureId: cap!.id,
+            sourceKey,
+            sourcePackageId: pkg!.id,
+            occurrenceKey: `occ-${tracking}`,
+            fingerprint: `fp-${tracking}`,
+            event: {
+              sourceEventKey: null,
+              kind: "delivered",
+              time: { kind: "date", value: "2026-06-10" },
+              timeBasis: "stated_event",
+              rawStatus: "Delivered",
+              location: null,
+              carrierId: null,
+              carrierName: null,
+              trackingNumber: tracking,
+            },
+            firstSeenAt: new Date("2026-06-10T10:00:00Z"),
+            lastSeenAt: new Date("2026-06-10T10:00:00Z"),
+          })
+          .returning({ id: shipmentObservation.id });
+        await q.insert(shipmentObservationCapture).values({
+          observationId: obs!.id,
+          captureId: cap!.id,
+          firstSeenAt: new Date("2026-06-10T10:00:00Z"),
+          lastSeenAt: new Date("2026-06-10T10:00:00Z"),
+        });
+        await q
+          .update(shipment)
+          .set({ trackingNumber: tracking })
+          .where(eq(shipment.id, sh.id));
+        return { sh, cap: cap! };
+      };
+
+      const proof1 = await attachFedexSms("100000000001", p1.id);
+      await attachFedexSms("100000000002", p2.id);
+      const peer = await attachFedexSms("100000000003", null);
+
+      const readSeller = async (id: ShipmentId) => {
+        const [row] = await q
+          .select({
+            stored: shipment.resolvedSellerVendorId,
+            live: sql<string | null>`(${shipmentSellerIdSql})`,
+          })
+          .from(shipment)
+          .where(eq(shipment.id, id));
+        return row!;
+      };
+
+      await drainDerivedRefreshFrontier(db);
+      expect(await readSeller(peer.sh.id)).toEqual({
+        stored: seller.id,
+        live: seller.id,
+      });
+
+      // Edit proof1's capture searchText so FedEx proof drops below 2 purchases!
+      await q
+        .update(shipmentSourceCapture)
+        .set({ searchText: "UNRELATEDTEXT" })
+        .where(eq(shipmentSourceCapture.id, proof1.cap.id));
+      // Drain the queue and confirm peer's materialized seller cleared too!
+      await drainDerivedRefreshFrontier(db);
+      expect(await readSeller(peer.sh.id)).toEqual({
+        stored: null,
+        live: null,
+      });
+    });
   });
 
   describe("Live owner eligibility & viewer mail authorization", () => {
@@ -868,6 +1001,385 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
       );
       expect(decisionsAAfter.totalCount).toBe(0);
       expect(decisionsAAfter.items).toEqual([]);
+    });
+
+    it("keeps readEmailFunnels vendor attribution isolated, prevents cross-member Email shortcode hydration via OrderMail, and catches up unsettled emails despite stale funnelLinked", async () => {
+      const db = ctx.db;
+      const q = getDb(db);
+      const otherUserId = userId.parse("user-synthetic-other-2");
+      await q.insert(userTable).values({
+        id: otherUserId,
+        name: "Synthetic Member B2",
+        email: "member-b2@example.test",
+        emailVerified: true,
+      });
+      const partyA = await insertWithShortcode(db, "ledgerParty", {
+        name: "Synthetic Party A2",
+        kind: "member",
+        userId: ctx.actor.userId,
+      });
+      const partyB = await insertWithShortcode(db, "ledgerParty", {
+        name: "Synthetic Party B2",
+        kind: "member",
+        userId: otherUserId,
+      });
+      const vendorA = await insertWithShortcode(db, "vendor", {
+        name: "Synthetic Vendor Alpha",
+        orderEmailSenders: ["orders@vendor-alpha.example.test"],
+      });
+      const vendorB = await insertWithShortcode(db, "vendor", {
+        name: "Synthetic Vendor Beta",
+      });
+      const orderB = await insertWithShortcode(db, "purchase", {
+        vendorId: vendorB.id,
+        purchaserOverrideId: partyA.id,
+        date: "2026-06-16",
+      });
+
+      // 1. Email attributed to vendorA, accepted link ONLY to vendorB.
+      const mailA = await insertWithShortcode(db, "email", {
+        mailboxId: "synthetic-mb-a2",
+        messageId: `syn-msg-cross-vendor-${randomUUID()}`,
+        sender: "orders@vendor-alpha.example.test",
+        subject: "Cross-vendor attribution check",
+        receivedAt: new Date("2026-06-16T12:00:00Z"),
+        classification: "related",
+        status: "unsettled",
+        checksum: "syn-chk-cross-vendor",
+        ledgerPartyId: partyA.id,
+      });
+      await withRawPg(ctx.databaseUrl, (client) =>
+        client.query(
+          `UPDATE "Email" SET "attributedVendorId" = $1::uuid, "funnelAccepted" = true, "funnelLinked" = true WHERE id = $2::uuid`,
+          [vendorA.id, mailA.id],
+        ),
+      );
+      await q.insert(emailPurchaseLink).values({
+        emailId: mailA.id,
+        purchaseId: orderB.id,
+        kind: "accepted",
+        source: null,
+        changed: false,
+        ownerEligible: true,
+      });
+
+      const overview = await readEmailFunnels(db);
+      const overviewA = overview.vendorFunnels.find(
+        (v) => v.vendorShortcode === vendorA.shortcode,
+      );
+      const overviewB = overview.vendorFunnels.find(
+        (v) => v.vendorShortcode === vendorB.shortcode,
+      );
+      const singleA = await readVendorEmailFunnel(db, vendorA.id);
+      const singleB = await readVendorEmailFunnel(db, vendorB.id);
+      // Vendor A must NOT be credited with vendor B's accepted/linked count!
+      expect(overviewA?.known).toBe(1);
+      expect(overviewA?.accepted).toBe(0);
+      expect(overviewA?.linked).toBe(0);
+      expect(singleA?.accepted).toBe(0);
+      expect(singleA?.linked).toBe(0);
+      expect(overviewB?.known).toBe(1);
+      expect(overviewB?.accepted).toBe(1);
+      expect(overviewB?.linked).toBe(1);
+      expect(singleB?.accepted).toBe(1);
+      expect(singleB?.linked).toBe(1);
+
+      // 2. Cross-member hydration: OrderMail owned by partyA, live Email owned by partyB.
+      const [retainedA] = await q
+        .insert(orderMail)
+        .values({
+          ledgerPartyId: partyA.id,
+          rawChecksum: "syn-chk-retained-a",
+        })
+        .returning({ id: orderMail.id });
+      const mailB = await insertWithShortcode(db, "email", {
+        mailboxId: "synthetic-mb-b2",
+        messageId: `syn-msg-party-b-${randomUUID()}`,
+        sender: "orders@vendor-alpha.example.test",
+        subject: "Member B live mail",
+        receivedAt: new Date("2026-06-16T12:00:00Z"),
+        classification: "related",
+        status: "completed",
+        checksum: "syn-chk-party-b",
+        ledgerPartyId: partyB.id,
+        orderMailId: retainedA!.id,
+      });
+      // Seed an automatic email_link Decision referencing mailB as subject AND retainedA as originalId.
+      const client = new Client({ connectionString: ctx.databaseUrl });
+      await client.connect();
+      try {
+        await client.query(
+          `INSERT INTO "Decision" (subject, channel, slot, field, kind, value, "actorKind", at)
+           VALUES ($1, 'assignment', $2, $3, 'set', $4::jsonb, 'agent', now())`,
+          [
+            `email:${mailB.id}`,
+            `link:${orderB.id}:ev-1`,
+            `link:${orderB.id}:ev-1`,
+            JSON.stringify({
+              decision: "accepted",
+              authority: "automatic",
+              originalId: retainedA!.id,
+              evidenceChecksum: "syn-chk-retained-a",
+            }),
+          ],
+        );
+      } finally {
+        await client.end();
+      }
+      const decisionsForA = await listEmailDecisions(
+        db,
+        { kind: "email_link" },
+        { userId: ctx.actor.userId },
+      );
+      expect(decisionsForA.items).toHaveLength(1);
+      const leakedShortcodes = decisionsForA.items.flatMap((item) =>
+        item.records.map((rec) => rec.id),
+      );
+      expect(leakedShortcodes).toContain(orderB.shortcode);
+      expect(leakedShortcodes).not.toContain(mailB.shortcode);
+
+      // 3. dirtyUnsettledEmailsForLinkedShipmentsPage must not skip an unsettled Email
+      //    whose stale funnelLinked = true came from a now-ineligible Purchase!
+      const orderIneligible = await insertWithShortcode(db, "purchase", {
+        vendorId: vendorA.id,
+        purchaserOverrideId: partyB.id,
+        date: "2026-06-16",
+      });
+      const orderEligible = await insertWithShortcode(db, "purchase", {
+        vendorId: vendorA.id,
+        purchaserOverrideId: partyA.id,
+        date: "2026-06-16",
+      });
+      const carrier = await insertWithShortcode(db, "vendor", {
+        name: "Synthetic Carrier Catchup",
+      });
+      const catchupShip = await insertWithShortcode(db, "shipment", {
+        name: "Synthetic Catchup Parcel",
+        carrierId: carrier.id,
+        purpose: "incoming",
+        purchaseId: orderEligible.id,
+      });
+      const catchupSourceKey = `syn:catchup:${randomUUID()}`;
+      const [catchupCap] = await q
+        .insert(shipmentSourceCapture)
+        .values({
+          sourceKey: catchupSourceKey,
+          source: {
+            kind: "sms_message",
+            externalKey: "msg-catchup-1",
+            sender: "46339",
+            sentAt: { kind: "date", value: "2026-06-16" },
+            capturedAt: "2026-06-16T12:00:00.000Z",
+            content: "Synthetic catchup capture",
+          },
+          checksum: "syn-catchup-chk",
+          actorUserId: ctx.actor.userId,
+        })
+        .returning({ id: shipmentSourceCapture.id });
+      const [catchupPkg] = await q
+        .insert(shipmentSourcePackage)
+        .values({
+          sourceKey: catchupSourceKey,
+          packageKey: "pkg-catchup",
+          shipmentId: catchupShip.id,
+        })
+        .returning({ id: shipmentSourcePackage.id });
+      await q.insert(shipmentObservation).values({
+        shipmentId: catchupShip.id,
+        sourceCaptureId: catchupCap!.id,
+        sourceKey: catchupSourceKey,
+        sourcePackageId: catchupPkg!.id,
+        occurrenceKey: "occ-catchup",
+        fingerprint: "fp-catchup",
+        event: {
+          sourceEventKey: null,
+          kind: "in_transit",
+          time: { kind: "date", value: "2026-06-16" },
+          timeBasis: "stated_event",
+          rawStatus: "In transit",
+          location: null,
+          carrierId: null,
+          carrierName: null,
+          trackingNumber: "1Z999AA10123456784",
+        },
+        firstSeenAt: new Date("2026-06-16T12:00:00Z"),
+        lastSeenAt: new Date("2026-06-16T12:00:00Z"),
+      });
+      await q
+        .update(shipment)
+        .set({ trackingNumber: "1Z999AA10123456784" })
+        .where(eq(shipment.id, catchupShip.id));
+      const staleUnsettled = await insertWithShortcode(db, "email", {
+        mailboxId: "synthetic-mb-a2",
+        messageId: `syn-msg-stale-funnel-${randomUUID()}`,
+        sender: "ship@vendor-alpha.example.test",
+        subject: "Shipment tracking notice",
+        receivedAt: new Date("2026-06-16T12:10:00Z"),
+        classification: "related",
+        status: "unsettled",
+        checksum: "syn-chk-stale-funnel",
+        ledgerPartyId: partyA.id,
+      });
+      await withRawPg(ctx.databaseUrl, (client) =>
+        client.query(
+          `UPDATE "Email" SET status = 'unsettled', "funnelLinked" = true WHERE id = $1::uuid`,
+          [staleUnsettled.id],
+        ),
+      );
+      // Stale link to partyB's Purchase (ownerEligible = true stale, live owner mismatch!).
+      await q.insert(emailPurchaseLink).values({
+        emailId: staleUnsettled.id,
+        purchaseId: orderIneligible.id,
+        kind: "linked",
+        source: null,
+        changed: false,
+        ownerEligible: true,
+      });
+      await q.insert(emailTrackingRef).values({
+        emailId: staleUnsettled.id,
+        normalizedNumber: "1Z999AA10123456784",
+      });
+      const cursor = await dirtyUnsettledEmailsForLinkedShipmentsPage(
+        db,
+        null,
+        { limit: 1 },
+      );
+      expect(cursor).toBe(staleUnsettled.id);
+    });
+  });
+
+  describe("#5253 DecisionCurrentState deadlock-freedom under concurrent deletes and multi-row inserts", () => {
+    it("deletes winner A and runner-up B concurrently without deadlock and converges to empty/next winner", async () => {
+      const subject = `product:${randomUUID()}`;
+      const channel = "assignment";
+      const slot = "concurrent-delete-slot";
+      const runnerUpId = "00000000-0000-4000-8000-000000000010";
+      const winnerId = "00000000-0000-4000-8000-000000000020";
+
+      const setup = new Client({ connectionString: ctx.databaseUrl });
+      const t1 = new Client({ connectionString: ctx.databaseUrl });
+      const t2 = new Client({ connectionString: ctx.databaseUrl });
+      await Promise.all([setup.connect(), t1.connect(), t2.connect()]);
+      try {
+        await setup.query(
+          `INSERT INTO "Decision" (id, subject, channel, slot, field, kind, value, "actorKind", at)
+           VALUES
+             ($1::uuid, $3, $4, $5, $5, 'set', '"runner-up"'::jsonb, 'agent', '2026-06-01T00:00:00Z'),
+             ($2::uuid, $3, $4, $5, $5, 'set', '"winner"'::jsonb, 'agent', '2026-06-02T00:00:00Z')`,
+          [runnerUpId, winnerId, subject, channel, slot],
+        );
+
+        await t1.query("BEGIN");
+        await t2.query("BEGIN");
+        // T2 locks runner-up B first via DELETE? Hold T1's slot lock first while T2 locks B and then blocks on slot lock!
+        await t1.query(`DELETE FROM "Decision" WHERE id = $1::uuid`, [
+          winnerId,
+        ]);
+        // T2 deletes runner-up B: acquires tuple lock on B before AFTER DELETE waits on slot lock!
+        const t2Delete = t2.query(
+          `DELETE FROM "Decision" WHERE id = $1::uuid`,
+          [runnerUpId],
+        );
+        await new Promise((r) => setTimeout(r, 80));
+        await t1.query("COMMIT");
+        await t2Delete;
+        await t2.query("COMMIT");
+
+        const db = getDb(ctx.db);
+        expect(await projectedWinner(db, subject, channel, slot)).toBeNull();
+        expect(await canonicalWinner(db, subject, channel, slot)).toBeNull();
+      } finally {
+        await Promise.all([setup.end(), t1.end(), t2.end()]);
+      }
+    });
+
+    it("serializes opposing multi-row inserts (A, B) vs (B, A) without deadlock", async () => {
+      const slotA = `slot-a-${randomUUID()}`;
+      const slotB = `slot-b-${randomUUID()}`;
+      const subject = `product:${randomUUID()}`;
+      const channel = "assignment";
+      const t1 = new Client({ connectionString: ctx.databaseUrl });
+      const t2 = new Client({ connectionString: ctx.databaseUrl });
+      await Promise.all([t1.connect(), t2.connect()]);
+      try {
+        for (let round = 0; round < 10; round++) {
+          const r1 = t1.query(
+            `INSERT INTO "Decision" (subject, channel, slot, field, kind, value, "actorKind", at)
+             VALUES
+               ($1, $2, $3, $3, 'set', $5::jsonb, 'agent', now()),
+               ($1, $2, $4, $4, 'set', $5::jsonb, 'agent', now())`,
+            [subject, channel, slotA, slotB, JSON.stringify(`t1-${round}`)],
+          );
+          const r2 = t2.query(
+            `INSERT INTO "Decision" (subject, channel, slot, field, kind, value, "actorKind", at)
+             VALUES
+               ($1, $2, $4, $4, 'set', $5::jsonb, 'agent', now()),
+               ($1, $2, $3, $3, 'set', $5::jsonb, 'agent', now())`,
+            [subject, channel, slotA, slotB, JSON.stringify(`t2-${round}`)],
+          );
+          await Promise.all([r1, r2]);
+        }
+        const db = getDb(ctx.db);
+        for (const s of [slotA, slotB]) {
+          expect(await projectedWinner(db, subject, channel, s)).toEqual(
+            await canonicalWinner(db, subject, channel, s),
+          );
+        }
+      } finally {
+        await Promise.all([t1.end(), t2.end()]);
+      }
+    });
+
+    it("fences REPEATABLE READ insert against concurrent DELETE of the last row in a slot", async () => {
+      const subject = `product:${randomUUID()}`;
+      const channel = "assignment";
+      const slot = "rr-delete-vs-insert";
+      const existingId = "00000000-0000-4000-8000-000000000099";
+      const setup = new Client({ connectionString: ctx.databaseUrl });
+      const t1 = new Client({ connectionString: ctx.databaseUrl });
+      const t2 = new Client({ connectionString: ctx.databaseUrl });
+      await Promise.all([setup.connect(), t1.connect(), t2.connect()]);
+      try {
+        await setup.query(
+          `INSERT INTO "Decision" (id, subject, channel, slot, field, kind, value, "actorKind", at)
+           VALUES ($1::uuid, $2, $3, $4, $4, 'set', '"newer"'::jsonb, 'agent', '2026-06-10T00:00:00Z')`,
+          [existingId, subject, channel, slot],
+        );
+
+        await t1.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+        await t2.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+        // Snapshot both transactions before any change.
+        await t1.query("SELECT 1");
+        await t2.query("SELECT 1");
+
+        // T1 deletes the existing newer row and holds slot lock.
+        await t1.query(`DELETE FROM "Decision" WHERE id = $1::uuid`, [
+          existingId,
+        ]);
+        // T2 inserts an older row into the same slot; blocks on slot lock until T1 commits.
+        const t2Insert = t2.query(
+          `INSERT INTO "Decision" (subject, channel, slot, field, kind, value, "actorKind", at)
+           VALUES ($1, $2, $3, $3, 'set', '"older"'::jsonb, 'agent', '2026-06-01T00:00:00Z')`,
+          [subject, channel, slot],
+        );
+        await new Promise((r) => setTimeout(r, 80));
+        await t1.query("COMMIT");
+
+        let t2Error: unknown = null;
+        try {
+          await t2Insert;
+          await t2.query("COMMIT");
+        } catch (err) {
+          t2Error = err;
+          await t2.query("ROLLBACK").catch(() => {});
+        }
+        expect(findPgError(t2Error)?.code).toBe("40001");
+        const db = getDb(ctx.db);
+        expect(await projectedWinner(db, subject, channel, slot)).toBeNull();
+        expect(await canonicalWinner(db, subject, channel, slot)).toBeNull();
+      } finally {
+        await Promise.all([setup.end(), t1.end(), t2.end()]);
+      }
     });
   });
 

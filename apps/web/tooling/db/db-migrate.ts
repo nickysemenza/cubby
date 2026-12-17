@@ -332,24 +332,38 @@ async function withLockDiagnostics(
 }
 
 /**
- * Flush pending deferred-constraint trigger events for currently initially-deferred
- * constraints without flipping transaction-wide mode to `ALL IMMEDIATE`, then
- * restore those exact constraints back to `DEFERRED` so later migrations in the
- * same transaction keep their declared deferred semantics (and any new deferred
- * constraint created later starts deferred).
+ * Flush all queued deferred constraint trigger events between sequential
+ * migrations in one transaction so a later migration's `ALTER TABLE` /
+ * `CREATE INDEX` never fails with SQLSTATE `55006` (`object_in_use`), without
+ * calling `SET CONSTRAINTS ALL IMMEDIATE` (which sets PostgreSQL's
+ * transaction-wide `all_isset` flag and forces newly created `INITIALLY
+ * DEFERRED` constraints in later migrations to fire immediately).
+ *
+ * Instead, flush every `condeferrable` constraint in accessible
+ * `current_schemas(false)` by explicit qualified name (covering both
+ * `INITIALLY DEFERRED` constraints and any `INITIALLY IMMEDIATE` deferrable
+ * constraint that a migration explicitly deferred), then restore every
+ * `INITIALLY DEFERRED` (`condeferrable AND condeferred`) constraint back to
+ * `DEFERRED`.
  */
 export async function flushDeferredConstraints(
   tx: Pick<NodePgDatabase, "execute">,
 ): Promise<void> {
-  const { rows } = await tx.execute<{ name: string; mixed: boolean }>(sql`
+  const { rows } = await tx.execute<{
+    name: string;
+    initiallyDeferred: boolean;
+    mixed: boolean;
+  }>(sql`
     SELECT
       format('%I.%I', n.nspname, c.conname) AS name,
-      NOT bool_and(c.condeferrable AND c.condeferred) AS mixed
+      bool_or(c.condeferred) AS "initiallyDeferred",
+      bool_or(c.condeferred) AND NOT bool_and(c.condeferred) AS mixed
     FROM pg_constraint c
     JOIN pg_namespace n ON n.oid = c.connamespace
-    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+    WHERE c.condeferrable
+      AND n.nspname = ANY(current_schemas(false))
+      AND has_schema_privilege(n.oid, 'USAGE')
     GROUP BY n.nspname, c.conname
-    HAVING bool_or(c.condeferrable AND c.condeferred)
     ORDER BY 1`);
   const ambiguous = rows.filter((row) => row.mixed).map((row) => row.name);
   if (ambiguous.length > 0) {
@@ -358,9 +372,16 @@ export async function flushDeferredConstraints(
     );
   }
   if (rows.length === 0) return;
-  const names = rows.map((row) => row.name).join(", ");
-  await tx.execute(sql.raw(`SET CONSTRAINTS ${names} IMMEDIATE`));
-  await tx.execute(sql.raw(`SET CONSTRAINTS ${names} DEFERRED`));
+  const allDeferrableNames = rows.map((row) => row.name).join(", ");
+  await tx.execute(sql.raw(`SET CONSTRAINTS ${allDeferrableNames} IMMEDIATE`));
+  const deferredNames = rows
+    .filter((row) => row.initiallyDeferred)
+    .map((row) => row.name);
+  if (deferredNames.length > 0) {
+    await tx.execute(
+      sql.raw(`SET CONSTRAINTS ${deferredNames.join(", ")} DEFERRED`),
+    );
+  }
 }
 
 /** Advance through an inclusive migration boundary; omitted means every pending migration. */
@@ -406,12 +427,25 @@ export async function migrateDatabase(
   // Historical files used concurrent indexes and repeatable batches. Keep their
   // immutable hashes while building indexes transactionally and draining batches.
   await retryWithBackoff(
-    () =>
-      withLockDiagnostics(db, async (tx) => {
+    () => {
+      remainingBudgetMs();
+      return withLockDiagnostics(db, async (tx) => {
         const initialRemainingMs = remainingBudgetMs();
         await tx.execute(
           sql.raw(
             `SET LOCAL lock_timeout = '${Math.min(2_000, initialRemainingMs)}ms'`,
+          ),
+        );
+        await tx.execute(
+          sql.raw(`SET LOCAL statement_timeout = '${initialRemainingMs}ms'`),
+        );
+        // Keep transaction_timeout slightly past statement_timeout so a single
+        // long statement cancels cleanly with 57014 (without dropping the
+        // session) while multi-statement or idle loops still hit the hard
+        // server-side transaction cap.
+        await tx.execute(
+          sql.raw(
+            `SET LOCAL transaction_timeout = '${initialRemainingMs + 250}ms'`,
           ),
         );
         const applied = new Set(
@@ -456,8 +490,7 @@ export async function migrateDatabase(
         // Background work touches these tables continuously, so a short wait
         // never finds them idle. A queued ACCESS EXCLUSIVE request holds back
         // new lockers and is granted once the in-flight statements finish.
-        // Bound the transaction and every statement with the remaining overall
-        // migration budget so direct invocations fail closed too.
+        // Tighten timeouts to the remaining monotonic budget before pending DDL.
         const pendingRemainingMs = remainingBudgetMs();
         await tx.execute(
           sql.raw(
@@ -467,10 +500,6 @@ export async function migrateDatabase(
         await tx.execute(
           sql.raw(`SET LOCAL statement_timeout = '${pendingRemainingMs}ms'`),
         );
-        // Keep transaction_timeout slightly past statement_timeout so a single
-        // long statement cancels cleanly with 57014 (without dropping the
-        // session) while multi-statement or idle loops still hit the hard
-        // server-side transaction cap.
         await tx.execute(
           sql.raw(
             `SET LOCAL transaction_timeout = '${pendingRemainingMs + 250}ms'`,
@@ -511,18 +540,22 @@ export async function migrateDatabase(
                 : false;
             } while (remaining);
           }
+          remainingBudgetMs();
           await tx.execute(sql`INSERT INTO drizzle.__drizzle_migrations (hash, created_at, name)
           VALUES (${migration.hash}, ${migration.folderMillis}, ${migration.name})`);
           // Flush deferred constraint triggers between migrations so a later
           // migration's CREATE INDEX / ALTER TABLE never trips SQLSTATE 55006,
           // then restore those exact constraints back to DEFERRED.
           await flushDeferredConstraints(tx);
+          remainingBudgetMs();
         }
         for (const statement of lateIndexDrops.sort()) {
           remainingBudgetMs();
           await tx.execute(sql.raw(statement));
         }
-      }),
+        remainingBudgetMs();
+      });
+    },
     {
       delayFor: (outcome, attempt) => {
         if (

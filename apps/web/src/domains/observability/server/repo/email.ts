@@ -16,14 +16,17 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { reportRows } from "./query";
 
 const shape = sourcesOverviewData.shape;
-const emailFunnelCounts = sql`count(f.id)::int AS known,
+const emailFunnelCounts = (
+  acceptedExpr = sql`f.accepted`,
+  linkedExpr = sql`f.linked`,
+) => sql`count(f.id)::int AS known,
  count(f.id) FILTER (WHERE classification=${mailboxClassification.enum.related})::int AS related,
  count(f.id) FILTER (WHERE classification=${mailboxClassification.enum.unrelated})::int AS disregarded,
  count(f.id) FILTER (WHERE dropped)::int AS "bodyDropped",
  count(f.id) FILTER (WHERE state=${emailCandidatePreview.options[0].shape.status.value})::int AS "previewReady",
  count(f.id) FILTER (WHERE state=${emailCandidatePreview.options[1].shape.status.value})::int AS "previewSkipped",
- count(f.id) FILTER (WHERE accepted)::int AS accepted,
- count(f.id) FILTER (WHERE linked)::int AS linked,
+ count(f.id) FILTER (WHERE ${acceptedExpr})::int AS accepted,
+ count(f.id) FILTER (WHERE ${linkedExpr})::int AS linked,
  count(f.id) FILTER (WHERE failed)::int AS failed,
  count(f.id) FILTER (WHERE status=${emailStatus.enum.pending})::int AS pending,
  count(f.id) FILTER (WHERE status=${emailStatus.enum.unsettled})::int AS unsettled`;
@@ -84,7 +87,7 @@ export async function readVendorEmailFunnel(db: Database, vendorId: string) {
     db,
     vendorFunnelSummarySchema,
     sql`WITH ${emailEvidenceCtes(undefined, vendorId)}
-      SELECT ${emailFunnelCounts}
+      SELECT ${emailFunnelCounts()}
       FROM f`,
   );
   return row ?? null;
@@ -115,13 +118,16 @@ export async function readEmailFunnels(db: Database) {
       WHERE ${notDeleted("p")} AND p."vendorId" IS NOT NULL AND t."transactionDate">=current_date-30
     ) src GROUP BY "vendorId"
   ), vendor_agg AS (
-    SELECT a."vendorId", ${emailFunnelCounts},
+    SELECT a."vendorId",
+      ${emailFunnelCounts(sql`COALESCE(lv.accepted, false)`, sql`(lv.id IS NOT NULL)`)},
       count(f.id) FILTER (WHERE f."vendorId" IS NULL)::int AS "unattributedCount",
       count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '30 days')::int AS recent,
       count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '90 days' AND f."receivedAt"<now()-interval '30 days')::int AS baseline,
       count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '30 days' AND (f.failed OR f.state=${emailCandidatePreview.options[1].shape.status.value}))::int AS "recentSkipped",
       count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '90 days' AND f."receivedAt"<now()-interval '30 days' AND (f.failed OR f.state=${emailCandidatePreview.options[1].shape.status.value}))::int AS "baselineSkipped"
-    FROM attribution a JOIN f ON f.id=a.id
+    FROM attribution a
+    JOIN f ON f.id = a.id
+    LEFT JOIN linked_vendors lv ON lv.id = a.id AND lv."vendorId" = a."vendorId"
     GROUP BY a."vendorId"
   ), combined AS (
     SELECT v.id, v.shortcode AS "vendorShortcode", v.name AS "vendorName",
@@ -148,7 +154,7 @@ export async function readEmailFunnels(db: Database) {
     WHERE ${notDeleted("v")} AND v."systemKey" IS NULL
     UNION ALL
     SELECT NULL::uuid AS id, NULL::text AS "vendorShortcode", NULL::text AS "vendorName",
-      ${emailFunnelCounts},
+      ${emailFunnelCounts()},
       count(f.id) FILTER (WHERE f."vendorId" IS NULL)::int AS "unattributedCount",
       count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '30 days')::int AS recent,
       count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '90 days' AND f."receivedAt"<now()-interval '30 days')::int AS baseline,

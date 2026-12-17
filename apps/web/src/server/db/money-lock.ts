@@ -5,11 +5,12 @@ import {
   MONEY_LOCK_KEY,
   MoneyLockUpgradeError,
   repositoryAcquireExclusiveMoneyLock,
-  repositoryMoneyLockHold,
-  repositoryNoteMoneyLockHold,
+  repositoryMoneyLockEntry,
   repositoryParentDatabase,
   repositoryQueries,
+  repositoryReserveMoneyLockHold,
   repositoryTransactionDatabase,
+  type MoneyLockEntry,
   type MoneyLockHold,
   type RepositoryQueryTransaction,
 } from "~/server/db/repository-access.boundary";
@@ -101,9 +102,22 @@ export async function acquireMoneyScope(
   scopes: Iterable<string>,
 ): Promise<void> {
   const keys = moneyScopeKeys(scopes);
-  if (joinsMoneyScope(repositoryMoneyLockHold(tx), keys)) return;
-  await tx.execute(moneyScopeLockSql(keys));
-  repositoryNoteMoneyLockHold(tx, { mode: "shared", scopes: new Set(keys) });
+  const entry = repositoryMoneyLockEntry(tx);
+  if (joinsMoneyScope(entry?.hold, keys)) {
+    if (entry?.pending) await entry.pending;
+    return;
+  }
+  const reservation = repositoryReserveMoneyLockHold(tx, {
+    mode: "shared",
+    scopes: new Set(keys),
+  });
+  try {
+    await tx.execute(moneyScopeLockSql(keys));
+    reservation.commit();
+  } catch (error) {
+    reservation.cancel(error);
+    throw error;
+  }
 }
 
 const QUEUED_WRITE_MODE = "queued";
@@ -173,14 +187,19 @@ type MoneyLockRequest =
   | { mode: "exclusive" }
   | { mode: "shared"; keys: readonly string[] };
 
-const joinsMoneyLockRequest = (db: Database, request: MoneyLockRequest) => {
-  const hold = repositoryMoneyLockHold(db);
-  if (request.mode === "shared") return joinsMoneyScope(hold, request.keys);
-  if (hold?.mode === "shared")
+const joinsMoneyLockRequest = (
+  db: Database,
+  request: MoneyLockRequest,
+): MoneyLockEntry | undefined => {
+  const entry = repositoryMoneyLockEntry(db);
+  if (!entry) return undefined;
+  if (request.mode === "shared")
+    return joinsMoneyScope(entry.hold, request.keys) ? entry : undefined;
+  if (entry.hold.mode === "shared")
     throw new MoneyLockUpgradeError(
-      `this transaction holds shared money scopes ${[...hold.scopes].join(", ") || "(none)"}`,
+      `this transaction holds shared money scopes ${[...entry.hold.scopes].join(", ") || "(none)"}`,
     );
-  return hold?.mode === "exclusive";
+  return entry.hold.mode === "exclusive" ? entry : undefined;
 };
 
 async function withMoneyHold<T>(
@@ -190,9 +209,10 @@ async function withMoneyHold<T>(
   options: MoneyLockOptions,
 ): Promise<T> {
   const { onMetrics } = options;
-  const held = joinsMoneyLockRequest(db, request);
+  const heldEntry = joinsMoneyLockRequest(db, request);
   // Queued limits are SET LOCAL on a fresh boundary; keep that path whole.
-  if (options.limits !== "queued" && held && insideMoneyLockBoundary(db)) {
+  if (options.limits !== "queued" && heldEntry && insideMoneyLockBoundary(db)) {
+    if (heldEntry.pending) await heldEntry.pending;
     if (!onMetrics) return fn(db);
     const joinedAt = performance.now();
     try {
@@ -212,20 +232,28 @@ async function withMoneyHold<T>(
       const q = repositoryQueries(tx);
       if (options.limits === "queued") await q.execute(queuedWriteLimits);
       requestedAt = performance.now();
-      if (!held) {
-        await q.execute(
-          request.mode === "exclusive"
-            ? sql`SELECT pg_advisory_xact_lock(hashtext(${MONEY_LOCK_KEY}))`
-            : moneyScopeLockSql(request.keys),
-        );
-        repositoryNoteMoneyLockHold(q, hold);
+      if (heldEntry) {
+        if (heldEntry.pending) await heldEntry.pending;
+      } else {
+        const reservation = repositoryReserveMoneyLockHold(q, hold);
+        try {
+          await q.execute(
+            request.mode === "exclusive"
+              ? sql`SELECT pg_advisory_xact_lock(hashtext(${MONEY_LOCK_KEY}))`
+              : moneyScopeLockSql(request.keys),
+          );
+          reservation.commit();
+        } catch (error) {
+          reservation.cancel(error);
+          throw error;
+        }
       }
       moneyLockBoundaries.add(q);
       lockedAt = performance.now();
       return fn(tx);
     });
     // Savepoint-release promotion into the parent transaction is owned once by
-    // `withTransaction` (`helpers/core.ts`), covering both wrapped and bare holds.
+    // `withTransaction` / instrumented native `.transaction` (`money-lock-state.ts`).
     return result;
   } finally {
     if (onMetrics && requestedAt !== undefined)

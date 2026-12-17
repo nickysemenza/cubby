@@ -24,8 +24,12 @@ import { resolveShortcodes } from "~/server/generic/shortcode/repo/shortcode-res
 const ref = (entity: string, id: SQL) =>
   sql`jsonb_build_object('entity', ${entity}::text, 'id', (${id})::text)`;
 
-const liveMailOf = (original: SQL) =>
-  sql`(SELECT mail.id FROM "Email" mail WHERE mail."orderMailId" = ${original} AND ${notDeleted("mail")} LIMIT 1)`;
+const liveMailOf = (original: SQL, viewerParties: ViewerPartyIds) =>
+  sql`(SELECT mail.id FROM "Email" mail WHERE mail."orderMailId" = ${original} AND ${notDeleted("mail")} ${
+    viewerParties
+      ? sql`AND mail."ledgerPartyId" = ANY(${textArrayParam(viewerParties)}::uuid[])`
+      : sql``
+  } LIMIT 1)`;
 
 /** The Emails and Purchases an automation read names; null names no record scope. */
 type MailDecisionScope = {
@@ -104,7 +108,10 @@ function reviewFilterFor(
 
 const linkPurchaseIdSql = sql`coalesce(history_target."mergedIntoId", history_target.id, split_part(d.field, ':', 2)::uuid)`;
 
-const linkBaseFrom = (scope: MailDecisionScope) =>
+const linkBaseFrom = (
+  scope: MailDecisionScope,
+  viewerParties: ViewerPartyIds,
+) =>
   scope
     ? sql`
         FROM "Decision" d
@@ -112,7 +119,12 @@ const linkBaseFrom = (scope: MailDecisionScope) =>
           ON history_target.id = CASE WHEN d.field LIKE 'link:%' THEN split_part(d.field, ':', 2)::uuid END
         LEFT JOIN "Email" owner
           ON owner.id = CASE WHEN d.subject LIKE 'email:%' THEN substring(d.subject from 7)::uuid END
-          AND ${notDeleted("owner")}`
+          AND ${notDeleted("owner")}
+          ${
+            viewerParties
+              ? sql`AND owner."ledgerPartyId" = ANY(${textArrayParam(viewerParties)}::uuid[])`
+              : sql``
+          }`
     : sql`FROM "Decision" d`;
 
 const UUID_REGEX =
@@ -178,7 +190,7 @@ const linkBaseWhere = (
       scope
         ? sql`AND (${anyOf(linkPurchaseIdSql, scope.purchaseIds)}
             OR ${anyOf(sql`owner.id`, scope.emailIds)}
-            OR (owner.id IS NULL AND ${anyOf(liveMailOf(sql`(d.value->>'originalId')::uuid`), scope.emailIds)}))`
+            OR (owner.id IS NULL AND ${anyOf(liveMailOf(sql`(d.value->>'originalId')::uuid`, viewerParties), scope.emailIds)}))`
         : sql``
     }`;
 
@@ -240,7 +252,7 @@ function linkCountBranch(
 ) {
   return sql`
     SELECT count(*)::int AS cnt
-    ${linkBaseFrom(scope)}
+    ${linkBaseFrom(scope, viewerParties)}
     ${linkBaseWhere(scope, viewerParties)}
     ${reviewFilterFor(reviewStatus, sql`d.id::text`)}`;
 }
@@ -298,7 +310,7 @@ function linkKeyBranch(
       d.id AS "rowId",
       ${"email_link"}::text AS kind,
       d.at AS "createdAt"
-    ${linkBaseFrom(scope)}
+    ${linkBaseFrom(scope, viewerParties)}
     ${linkBaseWhere(scope, viewerParties)}
     ${reviewFilterFor(reviewStatus, sql`d.id::text`)}
     ORDER BY d.at DESC, d.id DESC
@@ -445,7 +457,7 @@ export async function listEmailDecisions(
             CASE pk.kind
               WHEN ${"email_relevance"} THEN jsonb_build_array(${ref("email", sql`o."emailId"`)})
               WHEN ${"email_link"} THEN jsonb_build_array(
-                ${ref("email", sql`COALESCE(owner.id, ${liveMailOf(sql`(d.value->>'originalId')::uuid`)})`)},
+                ${ref("email", sql`COALESCE(owner.id, ${liveMailOf(sql`(d.value->>'originalId')::uuid`, viewerParties)})`)},
                 ${ref("purchase", linkPurchaseIdSql)}
               )
               ELSE jsonb_build_array(${ref("email", sql`op."targetEntityId"`)})
@@ -465,6 +477,11 @@ export async function listEmailDecisions(
             ON pk.kind = ${"email_link"} AND history_target.id = CASE WHEN d.field LIKE 'link:%' THEN split_part(d.field, ':', 2)::uuid END
           LEFT JOIN "Email" owner
             ON pk.kind = ${"email_link"} AND owner.id = CASE WHEN d.subject LIKE 'email:%' THEN substring(d.subject from 7)::uuid END AND ${notDeleted("owner")}
+            ${
+              viewerParties
+                ? sql`AND owner."ledgerPartyId" = ANY(${textArrayParam(viewerParties)}::uuid[])`
+                : sql``
+            }
           LEFT JOIN "RunOperation" op
             ON pk.kind = ${"mail_import_outcome"} AND op.id = pk."rowId"
         )

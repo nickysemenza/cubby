@@ -222,4 +222,59 @@ describe("db-migrate Wave 1 safety (#5293, #5257)", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("flushes explicitly deferred INITIALLY IMMEDIATE constraints while preserving INITIALLY DEFERRED and ignoring inaccessible schemas", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cubby-migrate-explicit-defer-"));
+    try {
+      writeCustomMigration(dir, "20261218000030_create_mixed_fks", [
+        `CREATE TABLE mix_parent (id int PRIMARY KEY);`,
+        `CREATE TABLE mix_imm_child (
+          id int PRIMARY KEY,
+          parent_id int NOT NULL,
+          CONSTRAINT mix_imm_fk FOREIGN KEY (parent_id) REFERENCES mix_parent(id) DEFERRABLE INITIALLY IMMEDIATE
+        );`,
+        `CREATE TABLE mix_def_child (
+          id int PRIMARY KEY,
+          parent_id int NOT NULL,
+          CONSTRAINT mix_def_fk FOREIGN KEY (parent_id) REFERENCES mix_parent(id) DEFERRABLE INITIALLY DEFERRED
+        );`,
+        // Explicitly defer an INITIALLY IMMEDIATE FK in Migration A and queue a trigger event.
+        `SET CONSTRAINTS mix_imm_fk DEFERRED;`,
+        `INSERT INTO mix_imm_child (id, parent_id) VALUES (1, 100);`,
+        `INSERT INTO mix_parent (id) VALUES (100);`,
+      ]);
+      writeCustomMigration(dir, "20261218000031_alter_and_use_deferred", [
+        // Would fail with 55006 if flushDeferredConstraints did not flush mix_imm_fk!
+        `ALTER TABLE mix_imm_child ADD COLUMN note text;`,
+        // mix_def_fk must STILL be DEFERRED so child-before-parent insert succeeds!
+        `INSERT INTO mix_def_child (id, parent_id) VALUES (1, 200);`,
+        `INSERT INTO mix_parent (id) VALUES (200);`,
+      ]);
+
+      await withMigrationDatabase(async (client) => {
+        // Also create an unrelated schema with a deferred FK that is NOT on search_path.
+        await client.query(`
+          CREATE SCHEMA restricted_other;
+          CREATE TABLE restricted_other.p (id int PRIMARY KEY);
+          CREATE TABLE restricted_other.c (
+            id int PRIMARY KEY,
+            pid int REFERENCES restricted_other.p(id) DEFERRABLE INITIALLY DEFERRED
+          );
+        `);
+
+        const db = drizzle({ client, paramsInErrors: true });
+        await migrateDatabase(db, {
+          migrationsFolder: dir,
+          lockRetryDelayMs: 0,
+        });
+
+        const { rows } = await client.query<{ cnt: number }>(
+          `SELECT count(*)::int AS cnt FROM mix_def_child`,
+        );
+        expect(rows[0]?.cnt).toBe(1);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

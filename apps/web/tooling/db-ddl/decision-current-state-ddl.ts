@@ -1,14 +1,21 @@
 /**
- * Synchronous triggers keeping `"DecisionCurrentState"` equal to the newest
- * row per `(subject, channel, slot)` in the `"Decision"` table.
+ * Synchronous statement-level triggers keeping `"DecisionCurrentState"` equal
+ * to the newest row per `(subject, channel, slot)` in the `"Decision"` table.
  *
- * Serialization: `"Decision_current_state_lock"` takes a 64-bit per-slot
- * transaction advisory lock in `BEFORE INSERT OR UPDATE OR DELETE`, before any
- * `ON DELETE CASCADE` on `"DecisionCurrentState_decisionId_Decision_id_fkey"`
- * can lock `"DecisionCurrentState"`. Slot-moving updates lock the old and new
- * slot keys in ascending lock-key order. The `INSERT` upsert touches the
- * existing `"DecisionCurrentState"` tuple unconditionally so `REPEATABLE READ`
- * writers cannot commit a stale snapshot past a newer committed winner.
+ * Serialization:
+ * - Each `AFTER INSERT / UPDATE / DELETE` statement trigger gathers all
+ *   distinct affected `(subject, channel, slot)` keys from transition tables,
+ *   sorts them by their 64-bit advisory lock key ascending, acquires every
+ *   slot's transaction advisory lock in that global order, and refreshes each
+ *   slot unconditionally via `ON CONFLICT (subject, channel, slot) DO UPDATE`.
+ * - Because `"DecisionCurrentState"."decisionId"` holds no FK constraint back
+ *   to `"Decision"(id)`, refreshing a slot after deleting its winner never
+ *   takes a `FOR KEY SHARE` lock on a runner-up row that a concurrent
+ *   transaction may already be deleting.
+ * - Unconditional `ON CONFLICT DO UPDATE` (and `DELETE` when empty) touches the
+ *   slot's `"DecisionCurrentState"` tuple even on losing inserts, fencing
+ *   `REPEATABLE READ` transactions with `40001` instead of committing stale
+ *   projection state.
  */
 export function decisionCurrentStateDdl(): string {
   return `CREATE OR REPLACE FUNCTION decision_current_state_slot_lock_key(
@@ -22,89 +29,6 @@ LANGUAGE sql IMMUTABLE STRICT AS $$
     0
   )
 $$;
-
-CREATE OR REPLACE FUNCTION decision_current_state_lock() RETURNS trigger
-LANGUAGE plpgsql AS $$
-DECLARE
-  k_old bigint;
-  k_new bigint;
-BEGIN
-  IF TG_OP = 'INSERT' THEN
-    PERFORM pg_advisory_xact_lock(
-      decision_current_state_slot_lock_key(NEW.subject, NEW.channel, NEW.slot)
-    );
-    RETURN NEW;
-  ELSIF TG_OP = 'DELETE' THEN
-    PERFORM pg_advisory_xact_lock(
-      decision_current_state_slot_lock_key(OLD.subject, OLD.channel, OLD.slot)
-    );
-    RETURN OLD;
-  ELSE
-    k_old := decision_current_state_slot_lock_key(OLD.subject, OLD.channel, OLD.slot);
-    k_new := decision_current_state_slot_lock_key(NEW.subject, NEW.channel, NEW.slot);
-    IF k_old = k_new THEN
-      PERFORM pg_advisory_xact_lock(k_old);
-    ELSIF k_old < k_new THEN
-      PERFORM pg_advisory_xact_lock(k_old);
-      PERFORM pg_advisory_xact_lock(k_new);
-    ELSE
-      PERFORM pg_advisory_xact_lock(k_new);
-      PERFORM pg_advisory_xact_lock(k_old);
-    END IF;
-    RETURN NEW;
-  END IF;
-END $$;
-
-CREATE OR REPLACE FUNCTION decision_current_state_upsert() RETURNS trigger
-LANGUAGE plpgsql AS $$
-DECLARE
-  colon_pos integer := position(':' IN NEW.subject);
-  subj_type text := CASE WHEN colon_pos > 0 THEN left(NEW.subject, colon_pos - 1) ELSE NEW.subject END;
-  subj_key text := CASE WHEN colon_pos > 0 THEN substring(NEW.subject FROM colon_pos + 1) ELSE '' END;
-BEGIN
-  INSERT INTO "DecisionCurrentState" (
-    subject, channel, slot, "subjectType", "subjectKey", "decisionId",
-    field, kind, value, other, "actorKind", "actorId", "proposalHash", at
-  ) VALUES (
-    NEW.subject, NEW.channel, NEW.slot, subj_type, subj_key, NEW.id,
-    NEW.field, NEW.kind, NEW.value, NEW.other, NEW."actorKind", NEW."actorId", NEW."proposalHash", NEW.at
-  )
-  ON CONFLICT (subject, channel, slot) DO UPDATE SET
-    "subjectType" = CASE
-      WHEN (EXCLUDED.at, EXCLUDED."decisionId") >= ("DecisionCurrentState".at, "DecisionCurrentState"."decisionId")
-      THEN EXCLUDED."subjectType" ELSE "DecisionCurrentState"."subjectType" END,
-    "subjectKey" = CASE
-      WHEN (EXCLUDED.at, EXCLUDED."decisionId") >= ("DecisionCurrentState".at, "DecisionCurrentState"."decisionId")
-      THEN EXCLUDED."subjectKey" ELSE "DecisionCurrentState"."subjectKey" END,
-    "decisionId" = CASE
-      WHEN (EXCLUDED.at, EXCLUDED."decisionId") >= ("DecisionCurrentState".at, "DecisionCurrentState"."decisionId")
-      THEN EXCLUDED."decisionId" ELSE "DecisionCurrentState"."decisionId" END,
-    field = CASE
-      WHEN (EXCLUDED.at, EXCLUDED."decisionId") >= ("DecisionCurrentState".at, "DecisionCurrentState"."decisionId")
-      THEN EXCLUDED.field ELSE "DecisionCurrentState".field END,
-    kind = CASE
-      WHEN (EXCLUDED.at, EXCLUDED."decisionId") >= ("DecisionCurrentState".at, "DecisionCurrentState"."decisionId")
-      THEN EXCLUDED.kind ELSE "DecisionCurrentState".kind END,
-    value = CASE
-      WHEN (EXCLUDED.at, EXCLUDED."decisionId") >= ("DecisionCurrentState".at, "DecisionCurrentState"."decisionId")
-      THEN EXCLUDED.value ELSE "DecisionCurrentState".value END,
-    other = CASE
-      WHEN (EXCLUDED.at, EXCLUDED."decisionId") >= ("DecisionCurrentState".at, "DecisionCurrentState"."decisionId")
-      THEN EXCLUDED.other ELSE "DecisionCurrentState".other END,
-    "actorKind" = CASE
-      WHEN (EXCLUDED.at, EXCLUDED."decisionId") >= ("DecisionCurrentState".at, "DecisionCurrentState"."decisionId")
-      THEN EXCLUDED."actorKind" ELSE "DecisionCurrentState"."actorKind" END,
-    "actorId" = CASE
-      WHEN (EXCLUDED.at, EXCLUDED."decisionId") >= ("DecisionCurrentState".at, "DecisionCurrentState"."decisionId")
-      THEN EXCLUDED."actorId" ELSE "DecisionCurrentState"."actorId" END,
-    "proposalHash" = CASE
-      WHEN (EXCLUDED.at, EXCLUDED."decisionId") >= ("DecisionCurrentState".at, "DecisionCurrentState"."decisionId")
-      THEN EXCLUDED."proposalHash" ELSE "DecisionCurrentState"."proposalHash" END,
-    at = CASE
-      WHEN (EXCLUDED.at, EXCLUDED."decisionId") >= ("DecisionCurrentState".at, "DecisionCurrentState"."decisionId")
-      THEN EXCLUDED.at ELSE "DecisionCurrentState".at END;
-  RETURN NULL;
-END $$;
 
 CREATE OR REPLACE FUNCTION decision_current_state_refresh_slot(
   p_subject text,
@@ -135,60 +59,164 @@ BEGIN
     colon_pos := position(':' IN latest.subject);
     subj_type := CASE WHEN colon_pos > 0 THEN left(latest.subject, colon_pos - 1) ELSE latest.subject END;
     subj_key := CASE WHEN colon_pos > 0 THEN substring(latest.subject FROM colon_pos + 1) ELSE '' END;
-    INSERT INTO "DecisionCurrentState" (
-      subject, channel, slot, "subjectType", "subjectKey", "decisionId",
-      field, kind, value, other, "actorKind", "actorId", "proposalHash", at
-    ) VALUES (
-      latest.subject, latest.channel, latest.slot, subj_type, subj_key, latest.id,
-      latest.field, latest.kind, latest.value, latest.other, latest."actorKind", latest."actorId", latest."proposalHash", latest.at
-    )
-    ON CONFLICT (subject, channel, slot) DO UPDATE SET
-      "subjectType" = EXCLUDED."subjectType",
-      "subjectKey" = EXCLUDED."subjectKey",
-      "decisionId" = EXCLUDED."decisionId",
-      field = EXCLUDED.field,
-      kind = EXCLUDED.kind,
-      value = EXCLUDED.value,
-      other = EXCLUDED.other,
-      "actorKind" = EXCLUDED."actorKind",
-      "actorId" = EXCLUDED."actorId",
-      "proposalHash" = EXCLUDED."proposalHash",
-      at = EXCLUDED.at;
+    UPDATE "DecisionCurrentState" SET
+      "subjectType" = subj_type,
+      "subjectKey" = subj_key,
+      "decisionId" = latest.id,
+      field = latest.field,
+      kind = latest.kind,
+      value = latest.value,
+      other = latest.other,
+      "actorKind" = latest."actorKind",
+      "actorId" = latest."actorId",
+      "proposalHash" = latest."proposalHash",
+      at = latest.at
+    WHERE subject = p_subject AND channel = p_channel AND slot = p_slot;
+    IF NOT FOUND THEN
+      INSERT INTO "DecisionCurrentState" (
+        subject, channel, slot, "subjectType", "subjectKey", "decisionId",
+        field, kind, value, other, "actorKind", "actorId", "proposalHash", at
+      ) VALUES (
+        latest.subject, latest.channel, latest.slot, subj_type, subj_key, latest.id,
+        latest.field, latest.kind, latest.value, latest.other, latest."actorKind", latest."actorId", latest."proposalHash", latest.at
+      )
+      ON CONFLICT (subject, channel, slot) DO UPDATE SET
+        "subjectType" = EXCLUDED."subjectType",
+        "subjectKey" = EXCLUDED."subjectKey",
+        "decisionId" = EXCLUDED."decisionId",
+        field = EXCLUDED.field,
+        kind = EXCLUDED.kind,
+        value = EXCLUDED.value,
+        other = EXCLUDED.other,
+        "actorKind" = EXCLUDED."actorKind",
+        "actorId" = EXCLUDED."actorId",
+        "proposalHash" = EXCLUDED."proposalHash",
+        at = EXCLUDED.at;
+    END IF;
   END IF;
 END $$;
 
-CREATE OR REPLACE FUNCTION decision_current_state_delete() RETURNS trigger
+CREATE OR REPLACE FUNCTION decision_current_state_after_insert() RETURNS trigger
 LANGUAGE plpgsql AS $$
+DECLARE
+  rec record;
 BEGIN
-  PERFORM decision_current_state_refresh_slot(OLD.subject, OLD.channel, OLD.slot);
+  FOR rec IN
+    SELECT DISTINCT
+      subject,
+      channel,
+      slot,
+      decision_current_state_slot_lock_key(subject, channel, slot) AS lock_key
+    FROM new_rows
+    ORDER BY lock_key ASC, subject ASC, channel ASC, slot ASC
+  LOOP
+    PERFORM pg_advisory_xact_lock(rec.lock_key);
+  END LOOP;
+  FOR rec IN
+    SELECT DISTINCT
+      subject,
+      channel,
+      slot,
+      decision_current_state_slot_lock_key(subject, channel, slot) AS lock_key
+    FROM new_rows
+    ORDER BY lock_key ASC, subject ASC, channel ASC, slot ASC
+  LOOP
+    PERFORM decision_current_state_refresh_slot(rec.subject, rec.channel, rec.slot);
+  END LOOP;
   RETURN NULL;
 END $$;
 
-CREATE OR REPLACE FUNCTION decision_current_state_update() RETURNS trigger
+CREATE OR REPLACE FUNCTION decision_current_state_after_update() RETURNS trigger
 LANGUAGE plpgsql AS $$
+DECLARE
+  rec record;
 BEGIN
-  IF OLD.subject IS DISTINCT FROM NEW.subject
-     OR OLD.channel IS DISTINCT FROM NEW.channel
-     OR OLD.slot IS DISTINCT FROM NEW.slot THEN
-    PERFORM decision_current_state_refresh_slot(OLD.subject, OLD.channel, OLD.slot);
-  END IF;
-  PERFORM decision_current_state_refresh_slot(NEW.subject, NEW.channel, NEW.slot);
+  FOR rec IN
+    SELECT DISTINCT
+      subject,
+      channel,
+      slot,
+      decision_current_state_slot_lock_key(subject, channel, slot) AS lock_key
+    FROM (
+      SELECT subject, channel, slot FROM old_rows
+      UNION
+      SELECT subject, channel, slot FROM new_rows
+    ) affected
+    ORDER BY lock_key ASC, subject ASC, channel ASC, slot ASC
+  LOOP
+    PERFORM pg_advisory_xact_lock(rec.lock_key);
+  END LOOP;
+  FOR rec IN
+    SELECT DISTINCT
+      subject,
+      channel,
+      slot,
+      decision_current_state_slot_lock_key(subject, channel, slot) AS lock_key
+    FROM (
+      SELECT subject, channel, slot FROM old_rows
+      UNION
+      SELECT subject, channel, slot FROM new_rows
+    ) affected
+    ORDER BY lock_key ASC, subject ASC, channel ASC, slot ASC
+  LOOP
+    PERFORM decision_current_state_refresh_slot(rec.subject, rec.channel, rec.slot);
+  END LOOP;
   RETURN NULL;
 END $$;
 
-CREATE OR REPLACE TRIGGER "Decision_current_state_lock"
-  BEFORE INSERT OR UPDATE OR DELETE ON "Decision"
-  FOR EACH ROW EXECUTE FUNCTION decision_current_state_lock();
+CREATE OR REPLACE FUNCTION decision_current_state_after_delete() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  rec record;
+BEGIN
+  FOR rec IN
+    SELECT DISTINCT
+      subject,
+      channel,
+      slot,
+      decision_current_state_slot_lock_key(subject, channel, slot) AS lock_key
+    FROM old_rows
+    ORDER BY lock_key ASC, subject ASC, channel ASC, slot ASC
+  LOOP
+    PERFORM pg_advisory_xact_lock(rec.lock_key);
+  END LOOP;
+  FOR rec IN
+    SELECT DISTINCT
+      subject,
+      channel,
+      slot,
+      decision_current_state_slot_lock_key(subject, channel, slot) AS lock_key
+    FROM old_rows
+    ORDER BY lock_key ASC, subject ASC, channel ASC, slot ASC
+  LOOP
+    PERFORM decision_current_state_refresh_slot(rec.subject, rec.channel, rec.slot);
+  END LOOP;
+  RETURN NULL;
+END $$;
+
+CREATE OR REPLACE FUNCTION decision_current_state_after_truncate() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  DELETE FROM "DecisionCurrentState";
+  RETURN NULL;
+END $$;
 
 CREATE OR REPLACE TRIGGER "Decision_current_state_insert"
   AFTER INSERT ON "Decision"
-  FOR EACH ROW EXECUTE FUNCTION decision_current_state_upsert();
+  REFERENCING NEW TABLE AS new_rows
+  FOR EACH STATEMENT EXECUTE FUNCTION decision_current_state_after_insert();
 
 CREATE OR REPLACE TRIGGER "Decision_current_state_update"
   AFTER UPDATE ON "Decision"
-  FOR EACH ROW EXECUTE FUNCTION decision_current_state_update();
+  REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+  FOR EACH STATEMENT EXECUTE FUNCTION decision_current_state_after_update();
 
 CREATE OR REPLACE TRIGGER "Decision_current_state_delete"
   AFTER DELETE ON "Decision"
-  FOR EACH ROW EXECUTE FUNCTION decision_current_state_delete();`;
+  REFERENCING OLD TABLE AS old_rows
+  FOR EACH STATEMENT EXECUTE FUNCTION decision_current_state_after_delete();
+
+CREATE OR REPLACE TRIGGER "Decision_current_state_truncate"
+  AFTER TRUNCATE ON "Decision"
+  FOR EACH STATEMENT EXECUTE FUNCTION decision_current_state_after_truncate();`;
 }
