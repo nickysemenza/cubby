@@ -153,10 +153,6 @@ function boundedReadCodeTool(
           admission.deadline = Date.now() + options.timeout_ms;
         }
       }, context);
-      const saved = new Map<
-        string,
-        { detailRef: string } | { detailMissing: string }
-      >();
       let serial = Promise.resolve();
       let ended = false;
       function executeTool(
@@ -222,6 +218,9 @@ function boundedReadCodeTool(
           const bytes = new TextEncoder().encode(
             JSON.stringify(result.structuredOutput ?? result.diagnostics ?? []),
           ).byteLength;
+          const ref = await sha256Hex(
+            JSON.stringify([api.taskId, key, fingerprint]),
+          );
           const overflow = await api.commit(async (tx) => {
             const state = await tx.doc(ScriptAdmission, api.taskId);
             if (!Object.hasOwn(state.resultSizes, key)) {
@@ -236,24 +235,25 @@ function boundedReadCodeTool(
               state.returnedBytes > 1024 * 1024
             )
               state.stopped = "script_result_limit";
-            return state.stopped;
+            if (state.stopped) return state.stopped;
+            // Pi can replay the journal without running executeTool again.
+            // Keep just the locator alongside the size in the existing task commit.
+            state.details ??= {};
+            if (!state.details[key]) {
+              const outcome = save(ref, {
+                name,
+                args,
+                result: result.structuredOutput ?? null,
+                diagnostics: result.diagnostics ?? [],
+              });
+              state.details[key] =
+                outcome === "saved"
+                  ? { detailRef: ref }
+                  : { detailMissing: outcome };
+            }
+            return "";
           }, ctx);
           if (overflow) return failNested(overflow);
-          const ref = await sha256Hex(
-            JSON.stringify([api.taskId, key, fingerprint]),
-          );
-          const outcome = save(ref, {
-            name,
-            args,
-            result: result.structuredOutput ?? null,
-            diagnostics: result.diagnostics ?? [],
-          });
-          saved.set(
-            key,
-            outcome === "saved"
-              ? { detailRef: ref }
-              : { detailMissing: outcome },
-          );
           return result;
         };
         const call = serial.then(execute);
@@ -305,7 +305,7 @@ function boundedReadCodeTool(
             ...trace.data,
             calls: trace.data.calls.map((row) => ({
               ...row,
-              ...saved.get("c" + row.id),
+              ...state?.details?.["c" + row.id],
             })),
           },
         };
