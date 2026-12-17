@@ -9,6 +9,7 @@ const coverage = withNativeMeta(
     .object({
       covered: z.number().int().nonnegative(),
       total: z.number().int().nonnegative(),
+      supplementFdcIds: z.array(fdcId).optional(),
       inferredZero: z.number().int().nonnegative().optional(),
       // Substitutes are alternatives, never additional portions in a subtotal.
       alternativesCovered: z.number().int().nonnegative().optional(),

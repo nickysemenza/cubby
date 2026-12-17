@@ -13,6 +13,36 @@ import { aggregateTotals } from "./nutrition-estimates";
 import { makeProduct } from "./recipe-costing.fixtures";
 
 describe("food logging amounts", () => {
+  it("attributes verified gaps per nutrient through a serving and a meal", () => {
+    const product = makeProduct("Example cereal", {
+      labelNutrition: {
+        servingGrams: 30,
+        nutrients: { fat: 0, kcal: 120 },
+        source: null,
+        formulation: { verifiedFdcId: 1234, evidence: "Verified recipe" },
+      },
+      nutrientsPer100: { "203": 10, "204": 5 },
+    });
+    product.food!.fdc_id = 1234;
+    product.food!.foodInfo.data_type = "foundation_food";
+    const { totals } = calculateFoodAmount(
+      { value: 1, unit: "serving" },
+      { kind: "product", product },
+    );
+    expect(totals.nutrition.protein).toMatchObject({
+      lower: 3,
+      coverage: { supplementFdcIds: [1234] },
+    });
+    expect(totals.nutrition.fat).toMatchObject({ lower: 0 });
+    expect(totals.nutrition.fat).not.toHaveProperty(
+      "coverage.supplementFdcIds",
+    );
+    expect(aggregateTotals([totals, totals]).nutrition.protein).toMatchObject({
+      lower: 6,
+      coverage: { supplementFdcIds: [1234] },
+    });
+  });
+
   it("follows a stored serving through slices to grams", () => {
     const product = makeProduct("Example loaf", {
       mappings: [

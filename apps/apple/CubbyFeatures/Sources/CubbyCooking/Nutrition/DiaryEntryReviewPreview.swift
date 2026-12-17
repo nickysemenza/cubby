@@ -194,6 +194,9 @@ private struct DiaryEntryReviewNutritionChanges: View {
                 measurement.hasPending
                 ? " so far, some values still calculating" : " known, some values missing"
         }
+        if !total.supplementFdcIds.isEmpty {
+            result += ", includes a USDA estimate"
+        }
         if total.inferredZeroCount > 0 {
             result += ", includes zero inferred from labels"
         }

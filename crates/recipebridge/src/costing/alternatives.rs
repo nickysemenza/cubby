@@ -42,6 +42,7 @@ struct Evidence<'a> {
     /// `(measured count, non-zero count)` of the source record.
     richness: (usize, usize),
     product_id: &'a str,
+    fdc_id: Option<u32>,
 }
 
 /// The nutrient side of a `<basis> = <nutrient>` edge.
@@ -76,6 +77,7 @@ fn product_evidence<'a>(product: &'a WProductInput, pairs: &ProductPairs) -> Vec
                 positive: value > 0.0,
                 richness,
                 product_id: &product.id,
+                fdc_id: product.food.as_ref().map(|food| food.fdc_id),
             })
             .collect::<Vec<_>>()
     };
@@ -116,6 +118,8 @@ pub(super) struct Alternative {
     pub price: Option<f64>,
     /// Nutrient units this product knows only as label-inferred zeros.
     pub inferred_units: HashSet<String>,
+    /// USDA supplements on a label, keyed by the nutrient unit actually used.
+    pub supplements: HashMap<String, u32>,
     /// Supplier of a nutrient filled from another verified package.
     pub supplied_by: HashMap<String, String>,
 }
@@ -232,6 +236,13 @@ impl ProductAlternatives {
                     graphs: ProductGraphs::single(edges, pairs.package.clone()),
                     price: product.price,
                     inferred_units: inferred.iter().map(|e| e.unit.clone()).collect(),
+                    supplements: measured
+                        .iter()
+                        .filter(|e| {
+                            !pairs.label.is_empty() && matches!(e.rank, EvidenceRank::Usda(_))
+                        })
+                        .filter_map(|e| Some((e.unit.clone(), e.fdc_id?)))
+                        .collect(),
                     supplied_by: measured
                         .iter()
                         .chain(&inferred)

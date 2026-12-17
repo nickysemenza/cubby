@@ -20,13 +20,15 @@ function bounds(value: DiaryWeekDay["nutrition"]["kcal"] | undefined) {
 
 function coverageNote(value: DiaryWeekDay["nutrition"]["kcal"] | undefined) {
   if (!value || typeof value !== "object") return "";
-  if (value.alternativesTotal != null)
-    return `${value.alternativesCovered === 1 ? "Proxy" : "Coverage"} ${value.alternativesCovered}/${value.alternativesTotal}`;
-  return value.partial
-    ? "Known subtotal"
-    : value.inferredZero
-      ? "Includes inferred zero"
-      : "";
+  return [
+    value.alternativesTotal != null &&
+      `${value.alternativesCovered === 1 ? "Proxy" : "Coverage"} ${value.alternativesCovered}/${value.alternativesTotal}`,
+    value.partial && "Known subtotal",
+    value.inferredZero && "Includes inferred zero",
+    value.supplementFdcIds?.length && "Includes USDA estimate",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 function describeCalories(
@@ -90,6 +92,7 @@ function dayCompleteness(day: DiaryWeekDay): DayCompleteness {
     (eaten ? day.hasEstimates : day.projectedHasEstimates) ||
     (typeof kcal === "object" &&
       ((kcal.alternativesTotal ?? 0) > (kcal.alternativesCovered ?? 0) ||
+        (kcal.supplementFdcIds?.length ?? 0) > 0 ||
         (kcal.inferredZero ?? 0) > 0))
   )
     return { label: "Estimated", short: "Est.", rank: 3 };

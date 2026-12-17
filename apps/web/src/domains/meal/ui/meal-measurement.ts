@@ -50,13 +50,21 @@ export function estimateQualification(
         return "No data";
     }
   }
+  const notes: string[] = [];
   if (hasMissingAlternatives(estimate)) {
     const { alternativesCovered, alternativesTotal } = estimate.coverage;
-    return `${alternativesCovered === 1 ? "Proxy" : "Coverage"} ${alternativesCovered}/${alternativesTotal}`;
+    notes.push(
+      `${alternativesCovered === 1 ? "Proxy" : "Coverage"} ${alternativesCovered}/${alternativesTotal}`,
+    );
   }
-  if (estimate.status === "partial") return "Known subtotal";
+  if (estimate.status === "partial" && !notes.length)
+    notes.push("Known subtotal");
   if ((estimate.coverage.inferredZero ?? 0) > 0)
-    return "Includes inferred zero";
+    notes.push("Includes inferred zero");
+  const sources = estimate.coverage.supplementFdcIds;
+  if (sources?.length)
+    notes.push(`Includes USDA estimate · FDC ${sources.join(", ")}`);
+  if (notes.length) return notes.join(" · ");
   return undefined;
 }
 
@@ -134,7 +142,7 @@ export function mealEstimateText(
   );
   const qualifiers = [
     qualification,
-    estimate.status === "partial" && qualification !== "Known subtotal"
+    estimate.status === "partial" && !qualification?.includes("Known subtotal")
       ? "Known subtotal"
       : undefined,
     options.incompleteAlternatives && !hasMissingAlternatives(estimate)
@@ -169,6 +177,7 @@ export function assessMealGoal(
     hasKnownEstimate(estimate) &&
     estimate.status === "complete" &&
     evidence.fullySupported &&
+    !estimate.coverage.supplementFdcIds?.length &&
     !hasMissingAlternatives(estimate)
   ) {
     const high = estimate.upper ?? estimate.lower;
@@ -225,6 +234,7 @@ export function supportedNutritionPoint(
 ): number | null {
   return estimate.status === "complete" &&
     !hasMissingAlternatives(estimate) &&
+    !estimate.coverage.supplementFdcIds?.length &&
     (estimate.upper == null || estimate.upper === estimate.lower)
     ? estimate.lower
     : null;
@@ -363,6 +373,12 @@ export function mealMeasureNotes(
           estimate.status === "complete" &&
           !hasMissingAlternatives(estimate) &&
           (estimate.coverage.inferredZero ?? 0) > 0,
+      ),
+    ),
+    ...scoped(
+      "Includes USDA estimate",
+      known.filter(
+        ({ estimate }) => !!estimate.coverage.supplementFdcIds?.length,
       ),
     ),
     ...(rough ? ["Rough estimate"] : []),

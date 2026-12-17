@@ -135,6 +135,10 @@ struct FoodSourceView: View {
         names("Known only in part", coverage.partial, note: "The true figure is at least the one shown.")
         names("Still calculating", coverage.pending, note: nil)
         names("Not known", coverage.missing, note: "Never counted as zero.")
+        let ids = Set(coverage.supplemented.flatMap { $0.amount.bounds?.supplementFdcIds ?? [] })
+        names(
+            "USDA estimates", coverage.supplemented,
+            note: "Label gaps filled from FDC " + ids.sorted().map(String.init).joined(separator: ", "))
         names("Zero inferred from a label", coverage.inferredZero, note: "The label leaves these out.")
     }
 

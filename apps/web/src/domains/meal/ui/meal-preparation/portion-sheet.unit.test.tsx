@@ -232,7 +232,7 @@ describe("PortionSheet", () => {
     await waitFor(() => expect(save).toBeEnabled());
     fireEvent.click(save);
     await waitFor(() =>
-      expect(mutation).toHaveBeenCalledExactlyOnceWith(request),
+      expect(mutation).toHaveBeenCalledExactlyOnceWith(request, 1),
     );
     expect(refresh).toHaveBeenCalledExactlyOnceWith(
       { mealId: request.mealId },

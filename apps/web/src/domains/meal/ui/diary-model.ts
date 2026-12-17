@@ -144,12 +144,16 @@ function intakeEvidence(
   for (const entry of entries) {
     const { estimate } = entry;
     const incomplete = hasMissingAlternatives(estimate);
+    const supplemented =
+      hasKnownEstimate(estimate) &&
+      !!estimate.coverage.supplementFdcIds?.length;
     incompleteAlternatives ||= incomplete;
     rough ||= entry.rough;
     if (
       hasKnownEstimate(estimate) &&
       !entry.rough &&
       !entry.stale &&
+      !supplemented &&
       !incomplete
     ) {
       supportedLower = (supportedLower ?? 0) + estimate.lower;
@@ -157,6 +161,7 @@ function intakeEvidence(
     fullySupported &&=
       !entry.rough &&
       !entry.stale &&
+      !supplemented &&
       !incomplete &&
       (estimate.status === "complete" ||
         (estimate.status === "unavailable" &&

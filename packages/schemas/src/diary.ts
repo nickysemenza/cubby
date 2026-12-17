@@ -53,6 +53,7 @@ export const compactNutrientEstimate = z.union([
     partial: z.boolean(),
     alternativesCovered: z.number().int().nonnegative().optional(),
     alternativesTotal: z.number().int().positive().optional(),
+    supplementFdcIds: z.array(fdcId).optional(),
     inferredZero: z.number().int().nonnegative().optional(),
   }),
 ]);

@@ -167,6 +167,7 @@ private extension MeasureEstimateCoverage {
         .init(
             covered: UInt32(clamping: covered), total: UInt32(clamping: total),
             inferredZero: UInt32(clamping: inferredZero ?? 0),
+            supplementFdcIds: (supplementFdcIds ?? []).map { UInt32(clamping: $0) },
             alternativesCovered: alternativesCovered.map { UInt32(clamping: $0) },
             alternativesTotal: alternativesTotal.map { UInt32(clamping: $0) },
             mean: mean, lowerProductId: lowerProductId, upperProductId: upperProductId)
@@ -175,6 +176,7 @@ private extension MeasureEstimateCoverage {
     init(_ record: EstimateCoverage) {
         self.init(
             covered: Int(record.covered), total: Int(record.total),
+            supplementFdcIds: record.supplementFdcIds.isEmpty ? nil : record.supplementFdcIds.map(Int.init),
             inferredZero: record.inferredZero == 0 ? nil : Int(record.inferredZero),
             alternativesCovered: record.alternativesCovered.map(Int.init),
             alternativesTotal: record.alternativesTotal.map(Int.init),

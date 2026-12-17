@@ -60,12 +60,17 @@ export function compactEstimateValue(
 ): CompactNutrientEstimate {
   if (value.status === "unavailable") return null;
   if (value.status === "pending") return "pending";
-  const { alternativesCovered, alternativesTotal, inferredZero } =
-    value.coverage;
+  const {
+    alternativesCovered,
+    alternativesTotal,
+    inferredZero,
+    supplementFdcIds,
+  } = value.coverage;
   const gap = alternativesCovered !== alternativesTotal;
   if (
     !gap &&
     !inferredZero &&
+    !supplementFdcIds?.length &&
     value.status === "complete" &&
     (value.upper === null || value.upper === value.lower)
   )
@@ -75,6 +80,7 @@ export function compactEstimateValue(
     upper: value.upper,
     partial: value.status === "partial",
     ...(gap ? { alternativesCovered, alternativesTotal } : {}),
+    ...(supplementFdcIds?.length ? { supplementFdcIds } : {}),
     ...(inferredZero ? { inferredZero } : {}),
   };
 }

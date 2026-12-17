@@ -40,7 +40,7 @@ struct PreparationProductDecisions: Hashable {
     init(_ details: GetMealPreparationsOutPreparationsItem) throws {
         try self.init(
             occurrenceID: details.mealRecipeId, recipeID: details.recipe.id, scale: details.scale,
-            decisions: JSONValue(encoding: details)["decisions"] ?? .null)
+            decisions: JSONValue(encoding: details.decisions))
     }
 
     /// Only root lines whose ingredient target can be identified from this recipe record.

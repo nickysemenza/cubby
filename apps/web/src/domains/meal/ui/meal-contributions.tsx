@@ -110,6 +110,9 @@ export function EstimateEvidence({
       {coverage ? (
         <div>
           {coverage.covered} of {coverage.total} contributions covered
+          {coverage.supplementFdcIds?.length
+            ? ` · USDA estimate from FDC ${coverage.supplementFdcIds.join(", ")}`
+            : ""}
           {(coverage.inferredZero ?? 0) > 0
             ? ` · ${coverage.inferredZero} inferred zero`
             : ""}
