@@ -1,3 +1,4 @@
+import CubbyAppCore
 import CubbyAppServices
 import CubbyDesignSystem
 import CubbyKit
@@ -12,6 +13,7 @@ struct SharedPortionAndLeftoversSheet: View {
     let initialMealID: String?
     let preselectedMealRecipeID: String?
 
+    @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
 
     @State private var targetSlot: DiaryMealSlot
@@ -164,6 +166,18 @@ struct SharedPortionAndLeftoversSheet: View {
                     if let prep = selectedPrep {
                         if let details, details.mealRecipeId == prep.id {
                             provenanceSection(details)
+                            Section {
+                                if let snapshot = try? PreparationProductDecisions(details) {
+                                    PreparationProductChoices(
+                                        snapshot: snapshot, before: details.batchNutrition.totals, client: model.client
+                                    ) { baseline, decisions in
+                                        try await saveBatchProducts(prep, baseline: baseline, decisions: decisions)
+                                    }
+                                    .id(prep.id)
+                                } else {
+                                    NutritionWarningLine(message: "Could not read the saved batch choices.")
+                                }
+                            }
                             if let warnings = details.warnings, !warnings.isEmpty {
                                 Section("Nutrition") {
                                     ForEach(warnings, id: \.self) {
@@ -185,6 +199,8 @@ struct SharedPortionAndLeftoversSheet: View {
                     }
                 }
             }
+            .disabled(isSaving)
+            .interactiveDismissDisabled(isSaving)
             .navigationTitle("Shared portions & leftovers")
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
@@ -192,6 +208,7 @@ struct SharedPortionAndLeftoversSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                        .disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save portions") {
@@ -656,6 +673,39 @@ struct SharedPortionAndLeftoversSheet: View {
         storedPortionUnits = [:]
         portionTexts[model.people[0].id] = ValueFormat.number((base * ratio * 10).rounded(.down) / 10)
         portionTexts[model.people[1].id] = ValueFormat.number((base * (1 - ratio) * 10).rounded(.down) / 10)
+    }
+
+    private func saveBatchProducts(
+        _ prep: RecipePreparationCandidate,
+        baseline: PreparationProductDecisions,
+        decisions: [String: JSONValue]
+    ) async throws {
+        guard !isSaving, selectedPrep?.id == prep.id else {
+            throw PreparationProductError.batchChanged
+        }
+        isSaving = true
+        errorMessage = nil
+        defer { isSaving = false }
+
+        // The native client reads the source meal directly using authoritative operation routing.
+        let current = try await model.preparation(prep)
+        let body = try baseline.updateBody(
+            current: current.map { try PreparationProductDecisions($0) }, decisions: decisions)
+        try Task.checkCancellation()
+        _ = try await model.client.executeCommand(operation: "meal.updateRecipe", body: body)
+
+        do {
+            details = try await model.preparation(prep)
+            let saved = try details.map { try PreparationProductDecisions($0) }
+            if saved?.saved != decisions {
+                errorMessage = "The batch changed while saving. Review the latest saved choices."
+            }
+        } catch {
+            details = nil
+            errorMessage = "Product choice saved. Reopen this batch to refresh its nutrition."
+        }
+        await model.load(forceHistory: true)
+        appModel.recordEntityMutation(keys: [.meal])
     }
 
     private func savePortions() async {
