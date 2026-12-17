@@ -1,5 +1,5 @@
 import { parseEntityId, type PurchaseId } from "@cubby/schemas/identifiers";
-import { and, eq, inArray, notExists, sql, isNull } from "drizzle-orm";
+import { and, eq, notExists, sql, isNull } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -7,12 +7,13 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
   auditLog,
-  entityExternalId,
   expense,
   product,
   shipment,
   shipmentItem,
 } from "~/server/db/schema";
+
+import { loadVariantOwners } from "./variant-owners";
 
 /** A Shop title's trailing variant suffix: `"Name — Blue"`. */
 const VARIANT_SUFFIX = /\s+[—–]\s+.*$/u;
@@ -125,26 +126,7 @@ async function planShopParcelItems(db: Database, input: ShopParcelItemsInput) {
   const variantIds = input.items.flatMap((item) =>
     item.variantId ? [item.variantId] : [],
   );
-  const variants = variantIds.length
-    ? await q
-        .select({
-          variantId: entityExternalId.externalId,
-          productId: product.id,
-        })
-        .from(entityExternalId)
-        .innerJoin(
-          product,
-          and(eq(product.id, entityExternalId.entityId), notDeleted(product)),
-        )
-        .where(
-          and(
-            eq(entityExternalId.entityKind, "product"),
-            eq(entityExternalId.kind, "item_number"),
-            inArray(entityExternalId.externalId, variantIds),
-            notDeleted(entityExternalId),
-          ),
-        )
-    : [];
+  const variants = await loadVariantOwners(db, variantIds);
   const rows = new Map<string, typeof shipmentItem.$inferInsert>();
   for (const item of input.items) {
     const match = matchShopParcelItem(item, lines, variants);
@@ -176,15 +158,11 @@ function matchShopParcelItem(
     quantity: number | null;
     assigned: number | null;
   }[],
-  variants: readonly { variantId: string; productId: string }[],
+  variants: Awaited<ReturnType<typeof loadVariantOwners>>,
 ) {
-  const ids = new Set(
-    variants
-      .filter((v) => v.variantId === item.variantId)
-      .map((v) => v.productId),
-  );
-  if (ids.size > 1) return "ambiguous" as const;
-  const [variant] = ids;
+  const owner = item.variantId ? variants.get(item.variantId) : undefined;
+  if (owner === null) return "ambiguous" as const;
+  const variant = owner?.id;
   const same = (a: string | null, b: string | null) =>
     !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
   const named = (title: string | null) =>

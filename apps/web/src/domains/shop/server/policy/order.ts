@@ -6,6 +6,7 @@ import { shopOrderSource } from "@cubby/schemas/shop-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { z } from "zod";
 
+import { shopLineVariant } from "../../variant";
 import { shopAmount } from "./amount";
 import type { ShopRecord } from "./read";
 import { scrubRecord } from "./scrub";
@@ -38,6 +39,8 @@ const info = z.object({
 });
 const items = z.array(
   z.object({
+    id: z.union([z.string(), z.number()]).nullish(),
+    variant_id: z.union([z.string(), z.number()]).nullish(),
     item: z.object({
       title: z.string().min(1),
       price: z.int(),
@@ -131,6 +134,7 @@ export async function mapShopOrder(
   if (
     row.source !== "shopify" ||
     !priced?.length ||
+    priced.some((entry) => shopLineVariant(entry) === false) ||
     row.total === null ||
     !row.shopifyOrderId ||
     !placedAt ||
@@ -151,10 +155,7 @@ export async function mapShopOrder(
   const delta = row.total - lineSum;
   const lines: ExtractedPurchaseLine[] = priced.map((entry) => {
     const { item, quantity } = entry;
-    const sku =
-      item.id && /^gid:\/\/shopify\/ProductVariant\/\d+$/u.test(item.id)
-        ? item.id
-        : undefined;
+    const sku = shopLineVariant(entry);
     const image =
       item.image_url && URL.canParse(item.image_url)
         ? new URL(item.image_url)
@@ -218,7 +219,7 @@ export async function mapShopOrder(
       priced
         .map((entry) =>
           JSON.stringify([
-            entry.item.id ?? null,
+            shopLineVariant(entry) || entry.item.id || null,
             entry.item.title,
             lineMinor(entry).toString(),
             entry.quantity.total,
