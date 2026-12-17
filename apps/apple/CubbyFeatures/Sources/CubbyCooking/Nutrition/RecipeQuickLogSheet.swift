@@ -48,7 +48,7 @@ struct RecipeQuickLogSheet: View {
     @State private var recipeNutrition: BatchNutrition?
     @State private var recipeWarnings: [String] = []
     @State private var portions: [String: Portion] = [:]
-    @State private var loadedUsualRequest: UsualRequest?
+    @State private var loadedUsualRequest: FoodPortionHistoryRequest?
     @State private var editedPortions: Set<String> = []
     @State private var historyPeople: [NutritionPersonOption]?
     @State private var preparationError: String?
@@ -62,9 +62,9 @@ struct RecipeQuickLogSheet: View {
         var quantity = "1"
         var unit = "serving"
 
-        init(amount: MealFoodAmount? = nil) {
+        init(amount: DiaryAmount? = nil) {
             guard let amount else { return }
-            quantity = amount.value.formatted(.number.precision(.fractionLength(0...6)))
+            quantity = amount.value.formatted(.number.grouping(.never).precision(.significantDigits(1...17)))
             unit = amount.unit
         }
 
@@ -285,7 +285,7 @@ struct RecipeQuickLogSheet: View {
                 )
             ) {
                 ForEach(units.contains(portion.unit) ? units : [portion.unit] + units, id: \.self) {
-                    Text($0).tag($0)
+                    Text(batchNutrition?.portionUnitLabel($0) ?? $0).tag($0)
                 }
             }
             if !isLoading, let value = portion.amount?.value, let batchNutrition {
@@ -325,7 +325,7 @@ struct RecipeQuickLogSheet: View {
         else { return nil }
         let entries = diners.compactMap { diner -> DiaryRecipePortion? in
             guard let amount = (portions[diner.id] ?? Portion()).amount else { return nil }
-            return .init(ledgerPartyId: diner.id, amount: amount)
+            return .init(ledgerPartyId: diner.id, amount: amount, confirmed: !HouseholdDay.isFuture(day))
         }
         guard entries.count == diners.count else { return nil }
         let date = PlainDate(rawValue: day)
@@ -344,29 +344,19 @@ struct RecipeQuickLogSheet: View {
                 recipeId: recipe.id))
     }
 
-    private struct UsualRequest: Equatable {
-        let slot: DiaryMealSlot
-        let people: [String]
+    private var usualRequest: FoodPortionHistoryRequest {
+        .init(
+            subject: .recipe(.init(recipeId: recipe.id)), personIDs: availablePeople.map(\.id),
+            slot: effectiveSlot)
     }
 
-    private var usualRequest: UsualRequest {
-        .init(slot: effectiveSlot, people: availablePeople.map(\.id))
-    }
-
-    private func loadUsualAmounts(_ request: UsualRequest) async {
-        let people = availablePeople
-        guard !people.isEmpty else { return }
-        let response = try? await appModel.client.diaryUsualAmounts(
-            .init(
-                subjects: [.recipe(.init(recipeId: recipe.id))],
-                ledgerPartyIds: request.people,
-                mealType: request.slot.wireMealType.map { MealType(rawValue: $0) }))
+    private func loadUsualAmounts(_ request: FoodPortionHistoryRequest) async {
+        guard !request.personIDs.isEmpty else { return }
+        let defaults = await request.fetch(using: appModel.client)
         guard !Task.isCancelled, request == usualRequest else { return }
-        for diner in people where !editedPortions.contains(diner.id) {
-            if let amount = response?.amounts.first(where: { $0.ledgerPartyId == diner.id })?.usualAmount {
-                portions[diner.id] = Portion(amount: amount)
-            } else if diner.id == initialPersonID, portions[diner.id] == nil {
-                portions[diner.id] = Portion(amount: recipe.suggestion?.usualAmount)
+        if let defaults {
+            for personID in request.personIDs where !editedPortions.contains(personID) {
+                portions[personID] = Portion(amount: defaults[personID])
             }
         }
         loadedUsualRequest = request
@@ -396,8 +386,8 @@ struct RecipeQuickLogSheet: View {
 
         let row = await recipeRow
         guard !Task.isCancelled else { return }
-        recipeNutrition = row.map { row in
-            BatchNutrition(
+        if let row {
+            recipeNutrition = BatchNutrition(
                 totals: MacroRollup(json: row.raw["totals"]),
                 yieldGrams: RecipeSummaryModel.yieldGrams(in: row.raw)
                     ?? suggestion?.yieldGrams.map {
@@ -408,8 +398,8 @@ struct RecipeQuickLogSheet: View {
                         MeasuredBounds(lower: $0, upper: suggestion?.servingsUpper)
                     },
                 yields: RecipeSummaryModel.yieldAmounts(in: row.raw))
+            recipeWarnings = RecipeSummaryModel.warningMessages(in: row.raw)
         }
-        recipeWarnings = RecipeSummaryModel.warningMessages(in: row?.raw)
     }
 
     private func loadOpenCooks(using client: CubbyClient, suggestion: DiaryRecipeSuggestion?) async throws

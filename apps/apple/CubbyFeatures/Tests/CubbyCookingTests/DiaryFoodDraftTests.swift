@@ -80,6 +80,7 @@ struct DiaryFoodDraftTests {
                     [
                         "sourceKind": "manual", "name": "Example food", "usda": usda,
                         "amount": ["value": 20.25, "unit": "g"], "ledgerPartyId": "person-a",
+                        "intakeIntent": "logged",
                     ],
                     [
                         "sourceKind": "product", "productId": "PRD-0001", "usda": usda,
@@ -89,6 +90,7 @@ struct DiaryFoodDraftTests {
             ])
         let foods = MealHistoryExtractor.recentAndFrequentFoods(from: [meal])
         let recent = try #require(foods.first { $0.id == "usda:1234" })
+        #expect(recent.lastEaterID == "person-a")
         let draft = recent.draft(for: "person-a")
         let entry = try #require(draft.entries(for: [("person-a", recent.lastAmount, 1)]).first)
         #expect(entry["sourceKind"] == .string("usda"))

@@ -107,10 +107,11 @@ struct DiaryLogDraft: Identifiable, Hashable, Sendable {
         switch source {
         case .product, .ingredient:
             guard let amount else { return false }
-            return amount.value > 0 && !amount.unit.isEmpty
+            return amount.value.isFinite && amount.value > 0 && !amount.unit.isEmpty
         case .manual(let nutrients):
             return fdcID != nil
-                ? amount.map { $0.value > 0 && ["g", "ml"].contains($0.unit) } ?? false : !nutrients.isEmpty
+                ? amount.map { $0.value.isFinite && $0.value > 0 && ["g", "ml"].contains($0.unit) } ?? false
+                : !nutrients.isEmpty
         }
     }
 
@@ -238,7 +239,7 @@ struct DiaryFoodSuggestionItem: Identifiable, Hashable, Sendable {
 
     var detail: String {
         var parts: [String] = []
-        if !draft.source.usesConfirmedHistory, let usualAmount {
+        if draft.source.historySubject == nil, let usualAmount {
             parts.append("Usually \(usualAmount.label)")
         }
         if timesInMealType > 1 {

@@ -408,12 +408,17 @@ package struct DailyNutritionView: View {
         guard let diary,
             let other = diary.people.first(where: { $0.id != personID }),
             let meal = food.meal,
-            let draft = DiaryLogDraft(food: food, personID: other.id)
+            var draft = DiaryLogDraft(food: food, personID: other.id)
         else { return }
+        let slot = DiaryMealSlot.from(meal: meal)
+        if let subject = draft.source.historySubject {
+            let request = FoodPortionHistoryRequest(subject: subject, personIDs: [other.id], slot: slot)
+            draft.amount = await request.defaultAmount(for: other.id, using: diary)
+        }
         let amount = draft.amount.map { (value: $0.value, unit: $0.unit) }
         do {
             try await diary.saveFoodDraft(
-                draft, slot: .from(meal: meal), existingMealID: meal.id,
+                draft, slot: slot, existingMealID: meal.id,
                 assignments: [(other.id, amount, 1)])
             actionError = nil
         } catch {

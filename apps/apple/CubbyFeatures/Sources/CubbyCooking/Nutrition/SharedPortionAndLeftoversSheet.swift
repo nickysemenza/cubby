@@ -96,7 +96,8 @@ struct SharedPortionAndLeftoversSheet: View {
     }
 
     private func portionValue(_ text: String) -> Double? {
-        guard let value = try? Double(text.trimmingCharacters(in: .whitespaces), format: .number),
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard let value = Double(trimmed) ?? (try? Double(trimmed, format: .number)),
             value.isFinite, value >= 0
         else { return nil }
         return value
@@ -460,11 +461,12 @@ struct SharedPortionAndLeftoversSheet: View {
                 "Portion unit",
                 selection: Binding(
                     get: { portionUnit },
-                    set: {
-                        portionUnit = $0
-                        storedPortionUnits = [:]
-                    }),
-                options: [("g", "Grams (g)"), ("serving", "Servings"), ("oz", "Ounces (oz)")]
+                    set: changePortionUnit),
+                options: [
+                    ("g", "Grams (g)"),
+                    ("serving", batchNutrition?.portionUnitLabel("serving") ?? "Servings"),
+                    ("oz", "Ounces (oz)"),
+                ]
             )
 
             if model.people.count >= 2 {
@@ -530,6 +532,30 @@ struct SharedPortionAndLeftoversSheet: View {
         }
     }
 
+    private func changePortionUnit(_ target: String) {
+        var converted = portionTexts
+        for person in model.people {
+            let text = portionTexts[person.id]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !text.isEmpty, unit(for: person.id) != target else { continue }
+            if portionValue(text) == 0 { continue }
+            guard let value = portionValue(text) else {
+                errorMessage = "Enter a valid portion for \(person.name) before changing units."
+                return
+            }
+            let amount = DiaryAmount(value: value, unit: unit(for: person.id))
+            guard let next = amount.converted(to: target) ?? batchNutrition?.convert(amount, to: target)
+            else {
+                errorMessage = "A single conversion to \(target) is unavailable for \(person.name)'s portion."
+                return
+            }
+            converted[person.id] = next.editingText
+        }
+        portionTexts = converted
+        portionUnit = target
+        storedPortionUnits = [:]
+        errorMessage = nil
+    }
+
     private func seedFieldsFromSelectedPrep() {
         guard let prep = selectedPrep else { return }
         if let yield = prep.actualYieldGrams {
@@ -556,7 +582,7 @@ struct SharedPortionAndLeftoversSheet: View {
                 }),
                 let amount = existing.amount
             {
-                nextTexts[person.id] = ValueFormat.number(amount.value)
+                nextTexts[person.id] = DiaryAmount(value: amount.value, unit: amount.unit).editingText
                 nextUnits[person.id] = amount.unit
                 detectedUnit = detectedUnit ?? amount.unit
             } else {
