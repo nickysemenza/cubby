@@ -10,10 +10,11 @@
 //! `cargo test` runs natively.
 
 use ingredient::unit::{
-    MeasureKind, convert_measure_with_graph, make_graph, usda_portion_unit, usda_serving_size_unit,
+    MeasureKind, convert_measure_with_graph, make_graph, parse_portion_label, usda_portion_unit,
+    usda_serving_size_unit,
 };
 use ingredient::{
-    from_str as parse_ingredient_str,
+    DensityQualifier, from_str as parse_ingredient_str,
     unit::{Measure, Unit, singular},
 };
 use serde::{Deserialize, Serialize};
@@ -544,6 +545,57 @@ fn food_measures(
         .chain((!explicit_serving).then(|| food_serving(food)).flatten())
 }
 
+type PhysicalUnit = (Unit, Option<DensityQualifier>);
+
+fn physical_unit(measure: &Measure) -> Option<PhysicalUnit> {
+    let (unit, qualifier) = parse_portion_label(&measure.unit().to_str());
+    match unit.kind() {
+        MeasureKind::Weight => Some((Unit::Gram, qualifier)),
+        MeasureKind::Volume => Some((Unit::Milliliter, qualifier)),
+        MeasureKind::Other(_) => Some((unit.normalize(), qualifier)),
+        _ => None,
+    }
+}
+
+fn physical_edge(mapping: &WUnitMapping) -> Option<(PhysicalUnit, PhysicalUnit)> {
+    let (a, b) = mapping.to_pair();
+    // An invalid or one-way measurement cannot replace a USDA conversion.
+    if [&a, &b].into_iter().any(|m| {
+        [m.value(), m.upper_value().unwrap_or(m.value())]
+            .into_iter()
+            .any(|value| !value.is_finite() || value <= 0.0)
+    }) {
+        return None;
+    }
+    Some((physical_unit(&a)?, physical_unit(&b)?))
+}
+
+/// Keep USDA as a fallback for physical quantities the product does not define.
+/// US and metric volume use separate graph nodes connected by a fixed bridge,
+/// so ordering the edges alone would still let a direct USDA route win.
+fn product_food_measures<'a>(
+    product: &'a WProductInput,
+    food: &'a WFoodInput,
+) -> impl Iterator<Item = WUnitMapping> + 'a {
+    let saved_edges: Vec<_> = product
+        .unit_mappings
+        .iter()
+        .filter_map(physical_edge)
+        .collect();
+    food_measures(
+        food,
+        !has_explicit_whole_mapping(product),
+        product.unit_mappings.iter().any(mentions_serving),
+    )
+    .filter(move |mapping| {
+        physical_edge(mapping).is_none_or(|(a, b)| {
+            !saved_edges
+                .iter()
+                .any(|(x, y)| (x == &a && y == &b) || (x == &b && y == &a))
+        })
+    })
+}
+
 pub fn mappings_from_food(food: &WFoodInput) -> Vec<WUnitMapping> {
     food_measures(food, true, false)
         .chain(nutrition_mappings(food))
@@ -575,17 +627,16 @@ fn price_mapping(price: Option<f64>, product_id: &str) -> Option<WUnitMapping> {
 /// All unit mappings for a product: stored rows (verbatim, keeping their own
 /// metadata), single-unit `1 Each` bridge, food-derived edges, then price.
 pub fn product_mappings(product: &WProductInput) -> Vec<WUnitMapping> {
-    let include_default_whole = !has_explicit_whole_mapping(product);
-    let explicit_serving = product.unit_mappings.iter().any(mentions_serving);
     product
         .unit_mappings
         .iter()
         .cloned()
         .chain(single_item_whole_each_mapping(product))
-        .chain(product.food.iter().flat_map(|food| {
-            food_measures(food, include_default_whole, explicit_serving)
-                .chain(nutrition_mappings(food))
-        }))
+        .chain(
+            product.food.iter().flat_map(|food| {
+                product_food_measures(product, food).chain(nutrition_mappings(food))
+            }),
+        )
         .chain(price_mapping(product.price, &product.id))
         .collect()
 }
@@ -643,7 +694,6 @@ pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> Produc
     let mut package = Vec::new();
     let mut shared = Vec::new();
 
-    let mut has_stored_whole = false;
     for mapping in &product.unit_mappings {
         if matches!(
             mapping.source_metadata,
@@ -660,11 +710,6 @@ pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> Produc
             continue;
         }
         let pair = mapping.to_pair();
-        if pair.0.unit().to_str().eq_ignore_ascii_case("whole")
-            || pair.1.unit().to_str().eq_ignore_ascii_case("whole")
-        {
-            has_stored_whole = true;
-        }
         if mentions_package_unit(&pair) {
             package.push(pair);
         } else {
@@ -678,21 +723,13 @@ pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> Produc
 
     let mut usda = Vec::new();
     if let Some(food) = product.food.as_ref() {
-        shared.extend(
-            food_measures(
-                food,
-                !has_stored_whole,
-                product.unit_mappings.iter().any(mentions_serving),
-            )
-            .map(|m| m.to_pair()),
-        );
+        shared.extend(product_food_measures(product, food).map(|m| m.to_pair()));
         usda.extend(nutrition_mappings(food).map(|m| m.to_pair()));
     }
 
     // Meal food calculation adds the package label's explicit serving weight
-    // to `unit_mappings`. USDA serving synthesis happens above, after ordinary
-    // stored rows, so repeat this specifically-marked edge last: label serving
-    // size and label nutrients must have the same label > USDA precedence.
+    // to `unit_mappings`. Repeat it last so the label's serving and nutrients
+    // refer to the same portion.
     shared.extend(
         product
             .unit_mappings
@@ -1076,6 +1113,83 @@ mod tests {
             convert_measure_with_graph(&Measure::new("serving", 1.0), MeasureKind::Weight, &graph)
                 .expect("costing serving size");
         assert!((grams.value() - 30.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn saved_density_wins_in_product_and_costing_graphs() {
+        let mut product = promix_product("");
+        product.food = Some(food_with_portions(vec![
+            portion("tsp", 3.0),
+            portion("ml", 2.0),
+            portion("cup chopped", 160.0),
+            portion("clove", 6.0),
+        ]));
+        product.unit_mappings.push(WUnitMapping {
+            a: amount(0.048, "kg"),
+            b: amount(1.0, "cups"),
+            source: Some("Package".to_string()),
+            source_metadata: None,
+        });
+
+        let mappings = product_mappings(&product);
+        let costing = product_non_price_mapping_pairs(&product);
+        let graph = make_graph(&costing.shared);
+        for (unit, grams) in [
+            ("cup", 48.0),
+            ("tsp", 1.0),
+            ("cup chopped", 160.0),
+            ("clove", 6.0),
+        ] {
+            let from = Measure::new(unit, 1.0);
+            assert_eq!(
+                convert(&mappings, from.clone(), MeasureKind::Weight)
+                    .unwrap()
+                    .value(),
+                grams
+            );
+            assert_eq!(
+                convert_measure_with_graph(&from, MeasureKind::Weight, &graph)
+                    .unwrap()
+                    .value(),
+                grams
+            );
+        }
+        // The separate USDA evidence still shows the original densities.
+        let reference = mappings_from_food(product.food.as_ref().unwrap());
+        assert_eq!(
+            convert(&reference, Measure::new("tsp", 1.0), MeasureKind::Weight)
+                .unwrap()
+                .value(),
+            3.0
+        );
+        assert_eq!(
+            convert(&reference, Measure::new("ml", 1.0), MeasureKind::Weight)
+                .unwrap()
+                .value(),
+            2.0
+        );
+    }
+
+    #[test]
+    fn invalid_saved_measure_does_not_hide_the_usda_fallback() {
+        let mut product = promix_product("");
+        product.food = Some(food_with_portions(vec![portion("tsp", 3.0)]));
+        product.unit_mappings.push(WUnitMapping {
+            a: amount(0.0, "cup"),
+            b: amount(48.0, "g"),
+            source: None,
+            source_metadata: None,
+        });
+        assert_eq!(
+            convert(
+                &product_mappings(&product),
+                Measure::new("tsp", 1.0),
+                MeasureKind::Weight
+            )
+            .unwrap()
+            .value(),
+            3.0
+        );
     }
 
     #[test]

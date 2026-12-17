@@ -108,7 +108,7 @@ const nutritionTotalsValues = z.object({
   cost: measureEstimate,
   nutrition: nutritionEstimate,
 });
-export const NUTRITION_TOTALS_CALCULATION_VERSION = 4;
+export const NUTRITION_TOTALS_CALCULATION_VERSION = 5;
 export const storedNutritionTotals = nutritionTotalsValues.extend({
   calculationVersion: z.number().int().positive().optional(),
 });

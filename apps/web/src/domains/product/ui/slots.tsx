@@ -8,6 +8,7 @@ import { FullNutrientBreakdown } from "~/domains/nutrition/ui/full-nutrient-brea
 import { NutrientDensityStats } from "~/domains/nutrition/ui/nutrient-density-stats";
 import { ProductNutritionLabel } from "~/domains/nutrition/ui/product-nutrition-label";
 import { UnitCoveragePanel } from "~/domains/units/ui/unit-coverage-panel";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { CollectionActionProps } from "~/entity/entity-detail/collection-actions";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
@@ -18,6 +19,7 @@ import { Description } from "~/ui/primitives/description";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { LabelNutritionReview } from "./label-nutrition-review";
+import { productConversionDifferences } from "./product-conversion-differences";
 
 /**
  * Nutrition: a package-label override (`labelNutrition`) leads and takes
@@ -113,15 +115,22 @@ export const ProductNutrition: DetailSlotComponent<"product"> = ({
 export const ProductUnitMappings: DetailSlotComponent<"product"> = ({
   record: product,
 }) => {
-  const mappings = useMemo(
-    () =>
-      getAllUnitMappingsFromProduct({
-        ...product,
-        food: fieldValueOf(product.fields.food),
-        price: fieldValueOf(product.fields.price),
-      }),
-    [product],
-  );
+  const food = fieldValueOf(product.fields.food);
+  const { mappings, differences } = useMemo(() => {
+    const mappings = getAllUnitMappingsFromProduct({
+      ...product,
+      food,
+      price: fieldValueOf(product.fields.price),
+    });
+    return {
+      mappings,
+      differences: productConversionDifferences(
+        product.unitMappings,
+        mappings,
+        food,
+      ),
+    };
+  }, [product, food]);
   const feature = fieldValueOf(product.fields.categoryFeature);
   const isNonFood = feature !== null && feature !== "food";
   if (isNonFood && mappings.length === 0)
@@ -131,14 +140,23 @@ export const ProductUnitMappings: DetailSlotComponent<"product"> = ({
       </Description>
     );
   return (
-    <UnitCoveragePanel
-      mappings={mappings}
-      showCoverage={!isNonFood}
-      servingAlias={{
-        productId: product.id,
-        storedMappings: product.unitMappings,
-      }}
-    />
+    <Stack gap="sm">
+      {food &&
+        differences.map(({ key, quantity, saved, usda }) => (
+          <Description key={key} size="xs">
+            Cubby uses the saved conversion of {saved} for {quantity}. USDA
+            gives {usda} for <EntityRefLink entity="usda-food" data={food} />.
+          </Description>
+        ))}
+      <UnitCoveragePanel
+        mappings={mappings}
+        showCoverage={!isNonFood}
+        servingAlias={{
+          productId: product.id,
+          storedMappings: product.unitMappings,
+        }}
+      />
+    </Stack>
   );
 };
 
