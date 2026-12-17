@@ -69,11 +69,11 @@ Keep household-derived fixtures in private storage, separate from public tests, 
 
 Run `pnpm --dir apps/web test:pi-browser:subscription` locally with an existing ChatGPT subscription. The [investigation suite](../../apps/web/tooling/ai/browser-investigation.live-eval.test.ts) exercises Pi Durable, the repair workflow and two read tools. In-memory records, a fictional seller and immediate page responses replace external systems. Only model inference leaves the fixture. The Codex CLI starts once per turn. No household input or paid fallback is accepted.
 
-On 2026-12-17 the first attempt returned four correct weights and withheld a mismatched SKU, but requested that listing twice. After preserving complete short pages and aligning the fixture’s identifier field with the real contract, one rerun passed in 17.51 seconds. The model chose one context inspection and one grouped read for five distinct listings, then answered. This single result includes CLI overhead and excludes real browser latency. It does not prove a causal improvement or satisfy the live order gate.
+The first attempt returned four correct weights and withheld a mismatched SKU, but requested that listing twice. After preserving complete short pages and aligning the fixture’s identifier field with the real contract, one rerun passed in 17.51 seconds. The model chose one context inspection and one grouped read for five distinct listings, then answered. This single result includes CLI overhead and excludes real browser latency. It does not prove a causal improvement or satisfy the live order gate.
 
 The next paired run moved the mismatch between the third and first products. Both passed with GPT-6.3 Astra at low effort through the existing ChatGPT subscription. The coordinator took 17.49 and 17.15 seconds respectively. Each case used three model turns, one context inspection, one grouped read, five distinct simulated page requests and no repeat requests. The model withheld the mismatched weight in both cases. This is local evidence for J3 and J5 only. Token and cost totals are unknown on this route.
 
-### Saved order evidence · 2026-12-17
+### Saved order evidence · `e62f3cca25`
 
 J1, J2, J5 and J9 · The same subscription harness now validates the fixture against the MCP response schema before starting inference. The listing pair passed again in 15.52 and 15.17 seconds. Three fictional orders tested whether Pi could use existing evidence without opening a browser. Each used two model turns, a single context inspection and zero page requests.
 
@@ -85,7 +85,7 @@ J1, J2, J5 and J9 · The same subscription harness now validates the fixture aga
 
 The mixed case ran separately. These are individual local timings including CLI startup. No settlement changed. The PostgreSQL transport test separately checks that a member sees transaction kind, status and posting date only for their own accounts. Real browser latency, independent financial readback and a matched computer-use baseline remain open.
 
-### First inspection · 2026-12-17
+### First inspection · `3a752e6c4e`
 
 J2–J5 and J9 · On the same revision, run the subscription suite normally, then repeat with `CUBBY_BROWSER_PREFETCH=0`. Both use identical instructions and fixtures. The control leaves the initial read to the model. Grade each answer, count the context reads and compare the requests for each page.
 
@@ -100,22 +100,28 @@ J2–J5 and J9 · On the same revision, run the subscription suite normally, the
 
 Both arms passed all five cases. Each case used one saved read. The host path used seven model turns in total and the control used twelve. The two listing cases each requested five unique pages in one group. Saved-only cases requested none. This single pair of runs includes CLI startup, with the host path first and simulated source latency. It cannot establish production p95 or a win over another product.
 
+### Private and public first requests
+
+J5 · [Worker startup regression](../../apps/web/tooling/ai/repair-start.live-eval.test.ts) passed both synthetic cases locally. The first private request contained a unique Product note. The first public research request omitted it. This exercises queue dispatch, the built Worker and a scripted model. It does not establish deployed behavior or model latency.
+
+Run `pnpm build`, then `pnpm --dir apps/web exec node tooling/dev-services/test-services.ts -- vp test run --project live-eval tooling/ai/repair-start.live-eval.test.ts`.
+
 ## Evidence history
 
 The initial local checks below ran against the code in `b7ca7e3c4e`.
 
 Keep only synthetic details here. Keep private case identifiers, exact household measurements, approvals, logs and remaining waits in the private requirement-to-proof ledger. Use the same G and J identifiers in both. Git history preserves superseded results.
 
-| Date       | Scope                                                                                                            | Result             | What it proves                                                                                                                                                        |
-| ---------- | ---------------------------------------------------------------------------------------------------------------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2026-12-17 | J4, J5 · [read-code unit tests](../../apps/web/src/domains/purchase-agent/server/service/read-code.unit.test.ts) | Local · 2 passed   | Three independent children can overlap. A rejected child releases capacity. The call cap remains enforced and replay recovers detail references. No live speed claim. |
-| 2026-12-17 | J1, J14 · `MAIL_REPLAY_READ_CODE=1 pnpm --dir apps/web test:pi-mail`                                             | Local · 4/4 passed | Synthetic scripted coordinator replay including parcel lifecycle completed in 56.61 s for the suite. No subscription or installed-client comparison.                  |
+| Revision     | Scope                                                                                                            | Result             | What it proves                                                                                                                                                        |
+| ------------ | ---------------------------------------------------------------------------------------------------------------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `b7ca7e3c4e` | J4, J5 · [read-code unit tests](../../apps/web/src/domains/purchase-agent/server/service/read-code.unit.test.ts) | Local · 2 passed   | Three independent children can overlap. A rejected child releases capacity. The call cap remains enforced and replay recovers detail references. No live speed claim. |
+| `b7ca7e3c4e` | J1, J14 · `MAIL_REPLAY_READ_CODE=1 pnpm --dir apps/web test:pi-mail`                                             | Local · 4/4 passed | Synthetic scripted coordinator replay including parcel lifecycle completed in 56.61 s for the suite. No subscription or installed-client comparison.                  |
 
-### Grouped browser reads · 2026-12-17
+### Grouped browser reads · `c1b99ab62d`
 
 J3–J5 · [Pi Durable harness](../../apps/web/src/domains/purchase-agent/server/service/browser-group.unit.test.ts) passed three synthetic cases. One model tool call requested four URLs including a duplicate. The first page woke a parked child by signal. The successful case visited three distinct listings. The other two stopped after the second page on a challenge or refused grant. The browser service and model are fixtures. Verify a real model selects the group, the installed browser visits only authorized pages and the final outcome matches single reads before claiming a speed or coverage win.
 
-### Local read concurrency experiment · 2026-12-17
+### Local read concurrency experiment · `ca1ea186e5`
 
 Two synthetic Product lookups per case through the scripted coordinator in workerd. Each mode ran the same four cases once. The parallel suite ran first. Both modes completed four cases with semantic parity and three with exact parity. The attempt-limit fixture differed in reason wording.
 
