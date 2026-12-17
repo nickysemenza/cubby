@@ -157,11 +157,26 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
   add(
     scoreHelper.accessor("open", {
       id: "open",
-      header: "Open",
+      header: "Scored gaps",
       size: 90,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
       cell: ({ row }) => <Count value={row.original.open} tone="warning" />,
+    }),
+  );
+  add(
+    scoreHelper.accessor((row) => row.blockers.diagnosticGaps, {
+      id: "diagnosticGaps",
+      header: "Diagnostics",
+      size: 110,
+      sortDescFirst: true,
+      meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
+      cell: ({ row }) =>
+        row.original.blockers.diagnosticGaps === undefined ? (
+          "—"
+        ) : (
+          <Count value={row.original.blockers.diagnosticGaps} tone="warning" />
+        ),
     }),
   );
   add(
@@ -219,7 +234,12 @@ function Scorecard({ rows }: { rows: readonly ScoreRow[] }) {
   const [openOnly, setOpenOnly] = useState(false);
   const [selected, select] = useState<ScoredEntity>();
   const filtered = useMemo(
-    () => (openOnly ? rows.filter((row) => row.open > 0) : rows),
+    () =>
+      openOnly
+        ? rows.filter(
+            (row) => row.open > 0 || (row.blockers.diagnosticGaps ?? 0) > 0,
+          )
+        : rows,
     [rows, openOnly],
   );
   const table = useLocalTable({

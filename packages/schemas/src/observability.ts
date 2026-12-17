@@ -258,6 +258,7 @@ export const qualityOverviewData = z.object({
         needsYou: count,
         waitingEvidence: count,
         terminalExempt: count,
+        diagnosticGaps: count.optional(),
       }),
     }),
   ),

@@ -72,6 +72,43 @@ describe("observability overview", () => {
     expect(stored?.checks.product_name).toBe("not_applicable");
   });
 
+  it("distinguishes open diagnostics from scored gaps and recognizes an exempt assessment", async () => {
+    for (const diagnostic of ["gap", "pass"] as const) {
+      const product = await insertFieldsFixture(ctx.db, "product", {
+        name: diagnostic,
+      });
+      await getDb(ctx.db)
+        .insert(qualitySnapshot)
+        .values({
+          entityId: product.id,
+          kind: "product",
+          rulesVersion: storedEntryFor("product").rulesVersion,
+          checks: {
+            product_brand: "waived",
+            product_display_image: diagnostic,
+          },
+        });
+    }
+    const overview = await readQualityOverview(ctx.db);
+    expect(
+      overview.entityScorecard.find((r) => r.entityType === "product"),
+    ).toMatchObject({
+      open: 0,
+      completeRecords: 1,
+      excepted: 2,
+      completenessPct: null,
+      blockers: { diagnosticGaps: 1 },
+    });
+    const page = await readQualityComparison(ctx.db, {
+      entity: "product",
+      openOnly: true,
+      offset: 0,
+    });
+    expect(page.rows).toMatchObject([
+      { checks: { product_display_image: "gap" }, missing: 0 },
+    ]);
+  });
+
   it("compares each scored type and reconciles published counts against the scorecard", async () => {
     const { party } = await memberImportWorld(ctx.db, ctx.actor);
     await publishQualityFixtures(ctx.db, "ledgerParty");
