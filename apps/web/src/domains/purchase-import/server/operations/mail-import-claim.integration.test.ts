@@ -127,11 +127,13 @@ describe("Mail import claim", () => {
       bodyText: string,
       from = sender,
       bodyHtml: string | null = null,
+      receivedAt?: Date,
     ) =>
       retainedMailFixture(ctx.db, {
         ledgerPartyId: party.id,
         mailboxId,
         messageId,
+        ...(receivedAt ? { receivedAt } : {}),
         sender: from,
         subject,
         checksum: await sha256Hex(
@@ -230,6 +232,75 @@ describe("Mail import claim", () => {
         sharedOrderKey: false,
       }),
     ]);
+  });
+
+  it("offers a nearby retained confirmation without order keys as read-only evidence ahead of later mail", async () => {
+    const { party, retain } = await world();
+    const notice = await retain("notice", "Delivered", "Synthetic show");
+    const at = notice.receivedAt!.getTime();
+    const receipt = await retain(
+      "confirmation",
+      "Confirmation",
+      "Synthetic show, two seats",
+      sender,
+      null,
+      new Date(at - 516000),
+    );
+    const blocked = await retain("blocked", "Excluded", "Unrelated");
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ status: "excluded" })
+      .where(eq(emailTable.id, blocked.emailId));
+    for (let n = 0; n < 9; n++)
+      await retain(
+        "later-" + n,
+        "Later notice " + n,
+        "Another show",
+        sender,
+        null,
+        new Date(at + (n + 1) * 3600000),
+      );
+    const context = await readMailClaimContext(ctx.db, {
+      mailboxId,
+      emailId: notice.emailId,
+      ledgerPartyId: party.id,
+      receivedAt: notice.receivedAt,
+      threadId: null,
+      sender: notice.sender,
+      orderKeys: [],
+      trackingNumbers: [],
+    });
+    const lead = context.siblings.find((row) => row.subject === "Confirmation");
+    expect(lead).toMatchObject({
+      sharedOrderKey: false,
+      sameThread: false,
+      mailRead: { mailboxId, messageId: receipt.messageId },
+    });
+    expect(
+      context.siblings.find((row) => row.subject === "Excluded")?.mailRead,
+    ).toBeUndefined();
+    const ref = lead?.mailRead;
+    if (!ref) throw new Error("Missing confirmation");
+    const { pi } = await admit(party, [notice]);
+    await expect(readMail(ctx.db, ref, pi)).resolves.toMatchObject({
+      boundToRun: false,
+      content: { bodyText: "Synthetic show, two seats" },
+    });
+    await expect(
+      resolveMail(
+        ctx.db,
+        {
+          ...ref,
+          checksum: receipt.rawChecksum,
+          disposition: {
+            kind: "unresolved",
+            category: "unknown",
+            reason: "Synthetic context",
+          },
+        },
+        pi,
+      ),
+    ).rejects.toThrow(/did not admit/);
   });
 
   it("ranks retained order-key leads ahead of unrelated sender traffic without crossing mailboxes", async () => {
