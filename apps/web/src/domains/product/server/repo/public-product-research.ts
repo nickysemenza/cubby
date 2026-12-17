@@ -118,24 +118,26 @@ export async function readResearchOutcomes(
     const reason =
       result.status === "verified"
         ? "verified"
-        : (
-            {
-              no_exact_identifier: "missing exact barcode",
-              already_attempted: "already checked",
-              call_conflict: "conflicting request",
-              no_cited_source: "no source cited",
-              funding_unavailable: "funding unavailable",
-              source_unverified: result.citationFailure
-                ? {
-                    unreadable: "no usable page to check",
-                    ambiguous: "could not isolate one product on the page",
-                    identity: "could not confirm the exact variant",
-                    quote: "could not verify the quoted title and barcode",
-                  }[result.citationFailure]
-                : "source could not be verified",
-              stale_target: "product changed",
-            } as const
-          )[result.reason];
+        : result.preview
+          ? "barcode and title found · product match unverified"
+          : (
+              {
+                no_exact_identifier: "missing exact barcode",
+                already_attempted: "already checked",
+                call_conflict: "conflicting request",
+                no_cited_source: "no source cited",
+                funding_unavailable: "funding unavailable",
+                source_unverified: result.citationFailure
+                  ? {
+                      unreadable: "no usable page to check",
+                      ambiguous: "could not isolate one product on the page",
+                      identity: "could not confirm the exact variant",
+                      quote: "could not verify the quoted title and barcode",
+                    }[result.citationFailure]
+                  : "source could not be verified",
+                stale_target: "product changed",
+              } as const
+            )[result.reason];
     const focus = attempt.focus === "listing" ? "Listing" : "Specifications";
     const line =
       focus + (op.kind === reuseKind ? " (reused)" : "") + " · " + reason;

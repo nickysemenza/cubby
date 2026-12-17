@@ -11,7 +11,7 @@ import {
 const gtin = "00036000291452";
 const url = "https://example.com/products/synthetic-kettle";
 const name = "Synthetic Brand Kettle 2 L 4 Pack";
-const quote = `${name} — GTIN ${gtin}`;
+const quote = `${name} NET WT 12 OZ (340g) — GTIN ${gtin}`;
 const call = {
   callId: "synthetic-call",
   generation: "generation-1",
@@ -39,7 +39,28 @@ function page({
   );
 }
 
-function fixture(fetcher = vi.fn(async () => page())) {
+function fixture(
+  fetcher = vi.fn(async () => page()),
+  rendered?: string[],
+  finalUrl = url,
+) {
+  const quickAction = vi.fn(
+    async (_action: string, _options: { allowRequestPattern: string[] }) =>
+      Response.json({
+        success: true,
+        result: {
+          accessibilityTree: {
+            role: "RootWebArea",
+            children: rendered?.map((text) =>
+              text.startsWith("# ")
+                ? { role: "heading", level: 1, name: text.slice(2) }
+                : { role: "StaticText", name: text },
+            ),
+          },
+        },
+        meta: { status: 200, finalUrl },
+      }),
+  );
   const target = {
     id: "product-1",
     gtins: [gtin],
@@ -86,8 +107,19 @@ function fixture(fetcher = vi.fn(async () => page())) {
   };
   const service = publicProductResearchService(host, {
     fetcher,
-    browser: null,
-    egress: null,
+    // SAFETY: synthetic bindings use only quickAction and the gateway budget and recording methods.
+    browser: rendered
+      ? ({
+          quickAction,
+        } as unknown as import("~/server/generic/web-fetch/service/browser-run").BrowserRunBinding)
+      : null,
+    egress: rendered
+      ? ({
+          getHostCooldown: async () => null,
+          checkAndReserveBrowserBudget: async () => ({ allowed: true }),
+          recordAttempt: async () => null,
+        } as unknown as import("~/server/generic/web-fetch/repo/egress-client").WebFetchEgressClient)
+      : null,
   });
   const ask = vi.fn(async () => ({
     text: JSON.stringify({
@@ -95,7 +127,7 @@ function fixture(fetcher = vi.fn(async () => page())) {
       sources: [{ url, title: "UNTRUSTED_TITLE", quote }],
     }),
   }));
-  return { service, ask, fetcher, target, state, attempts };
+  return { service, ask, fetcher, target, state, attempts, quickAction };
 }
 
 describe("public Product research", () => {
@@ -120,6 +152,72 @@ describe("public Product research", () => {
     ]);
   });
 
+  const shell = () =>
+    new Response(
+      "<html><title>Store</title><script src='/app.js'></script></html>",
+      { headers: { "content-type": "text/html" } },
+    );
+  const label = ["# " + name, "NET WT 12 OZ (340g) — GTIN", gtin];
+  it("keeps one rendered public label as a preview and reuses the same citation", async () => {
+    const { service, ask, quickAction, fetcher } = fixture(
+      vi.fn(async () => shell()),
+      label,
+    );
+    const first = await researchPublicProduct(service, call, ask);
+    expect(first).toMatchObject({
+      status: "unverified",
+      preview: { sourceUrl: url, excerpt: quote },
+    });
+    const second = await researchPublicProduct(
+      service,
+      { ...call, callId: "two", focus: "specifications" },
+      ask,
+    );
+    expect(second).toMatchObject({
+      status: "unverified",
+      preview: { sourceUrl: url, excerpt: quote },
+    });
+    expect(quickAction).toHaveBeenCalledTimes(1);
+    const [action, options] = quickAction.mock.calls[0]!;
+    expect(action).toBe("accessibilityTree");
+    const allowed = (path: string) =>
+      options.allowRequestPattern.some((pattern) =>
+        new RegExp(pattern, "u").test(new URL(path, url).href),
+      );
+    expect(allowed(url)).toBe(true);
+    expect(allowed("/assets/main.js?v=42")).toBe(true);
+    expect(allowed("/assets/main.js?token=secret")).toBe(false);
+    expect(allowed("/account")).toBe(false);
+    expect(allowed("https://other.example/assets/main.js")).toBe(false);
+    expect(second).toEqual(first);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it.each(
+    [
+      [...label, "# Another"],
+      [...label, "04006381333931"],
+      [label[0]!, label[1]!, "04006381333931"],
+      [label[0]!, "part", gtin],
+    ].map((body) => ({ body })),
+  )("rejects ambiguous or unsupported rendered excerpts", async ({ body }) => {
+    const { service, ask } = fixture(
+      vi.fn(async () => shell()),
+      body,
+    );
+    const result = await researchPublicProduct(service, call, ask);
+    expect(result.status).toBe("unverified");
+    expect(result).not.toHaveProperty("preview");
+  });
+  it("rejects a rendered page moved to another origin", async () => {
+    const { service, ask } = fixture(
+      vi.fn(async () => shell()),
+      label,
+      "https://unrelated.example/item",
+    );
+    expect(await researchPublicProduct(service, call, ask)).toMatchObject({
+      status: "unverified",
+    });
+  });
   it("coalesces in-flight replay, retains results across Runs and caps unchanged targets", async () => {
     const { service, ask, fetcher, state, attempts } = fixture();
     const results = await Promise.all([

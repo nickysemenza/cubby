@@ -144,6 +144,67 @@ describe("cookie jar", () => {
 });
 
 describe("semantic escalation", () => {
+  it.each([
+    "challenge",
+    "iframe",
+    "forbidden",
+    "missing budget",
+    "spent budget",
+  ])("does not render a citation on %s", async (reason) => {
+    const url = "https://shop.example.test/kettle";
+    const browser = browserMock(READABLE_HTML, url);
+    const { egress } = egressMock({
+      budget: { allowed: reason !== "spent budget" },
+    });
+    const fetchResponse = vi.fn(async () =>
+      html(
+        `<title>${reason === "challenge" ? "Verify you are human" : "Shop"}</title>${reason === "iframe" ? '<iframe src="/challenge"></iframe>' : ""}<script src="/store.js"></script>`,
+        { status: reason === "forbidden" ? 403 : 200 },
+      ),
+    );
+    await fetchWebResource(
+      { url, caller: "product_enrichment", useBrowser: "js_shell" },
+      {
+        fetchResponse,
+        browser: browser.binding,
+        egress: reason === "missing budget" ? null : egress,
+      },
+    );
+    expect(browser.quickAction).not.toHaveBeenCalled();
+  });
+  it.each([
+    {},
+    { finalUrl: "https://shop.example.test/account" },
+    { finalUrl: "https://shop.example.test/kettle", redirectChain: [] },
+  ])(
+    "discards unconfirmed navigation before logging rendered content",
+    async (meta) => {
+      const url = "https://shop.example.test/kettle";
+      const { egress, recorded } = egressMock();
+      const browser = browserMock("", url);
+      browser.quickAction.mockResolvedValue(
+        Response.json({
+          success: true,
+          meta: { status: 200, ...meta },
+          result: {
+            accessibilityTree: { role: "StaticText", name: "UNRELATED_TEXT" },
+          },
+        }),
+      );
+      await fetchWebResource(
+        { url, caller: "product_enrichment", useBrowser: "js_shell" },
+        {
+          fetchResponse: async () =>
+            html('<title>Kettle</title><script src="/store.js"></script>'),
+          browser: browser.binding,
+          egress,
+        },
+      );
+      expect(browser.quickAction).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(recorded)).not.toContain("UNRELATED_TEXT");
+      expect(recorded[0]?.outcome).not.toBe("ok");
+    },
+  );
   it("escalates readable direct HTML that fails the caller's check to Browser Run", async () => {
     const fetchResponse = vi.fn(async () => html(READABLE_HTML));
     const browser = browserMock(

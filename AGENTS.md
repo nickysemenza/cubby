@@ -1,6 +1,6 @@
 # Cubby agent rules
 
-- Work autonomously. Before household, financial, policy or Cloudflare/Neon writes, research read-only, get grouped dry-run approval, then finish.
+- Work autonomously. Before household, financial, policy or Cloudflare/Neon writes, research read-only and get grouped dry-run approval. Reuse approval within scope, including retries.
 - Evidence: Cubby → official export/API → Capture inspection or Chrome MCP → `pnpm cubby cdp` → member. Log blockers, continue elsewhere; flag bookkeeping blockers as bugs.
 - Quiet hours (23:00–07:00 PT) pause unattended crons only; run requests now.
 - Read [Ethos and Tenets](README.md#ethos). Trace clients. Justify machinery by failures or removed duplication.
