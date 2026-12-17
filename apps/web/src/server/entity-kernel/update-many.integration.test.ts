@@ -169,6 +169,35 @@ describe("set-based entity updates", () => {
       ).not.toMatchObject({ notes: "Synthetic bulk note" });
   });
 
+  it("names the bulk record a per-record check refuses", async () => {
+    const [dated, undated] = await transactions(2);
+    await executeEntityAs(context(), "update", {
+      entity: "financialTransaction",
+      id: dated!,
+      data: { transactionDate: "2026-04-01" },
+    });
+    await expect(
+      executeEntityAs(context(), "bulkUpdate", {
+        entity: "financialTransaction",
+        ids: [dated!, undated!],
+        data: { postedDate: null },
+      }),
+    ).rejects.toThrow(`${undated}: Posted financial transactions require`);
+  });
+
+  it("writes a record once when a bulk names it in two spellings", async () => {
+    const [id] = await transactions(1);
+    const ids = [id!, id!.toLowerCase()];
+    const result = await executeEntityAs(context(), "bulkUpdate", {
+      entity: "financialTransaction",
+      ids,
+      data: { notes: "Synthetic respelled note" },
+    });
+    expect(result.updatedReferences.map((reference) => reference.id)).toEqual(
+      ids,
+    );
+  });
+
   it("keeps a financial-transaction bulk update's statements per set", async () => {
     const ids = await transactions(12);
     const small = await statements(() =>

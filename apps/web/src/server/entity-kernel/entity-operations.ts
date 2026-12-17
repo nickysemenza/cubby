@@ -22,6 +22,7 @@ import {
 } from "@cubby/schemas/pagination";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
+import { uniqBy } from "es-toolkit";
 import { z } from "zod";
 
 import type { TimelineEntity } from "~/entity/generated/entity-timelines.gen";
@@ -1037,7 +1038,14 @@ const buildEntityOperations = <
                   );
                 }
                 offending = undefined;
-                return writeMany(setContext, updates);
+                // Two spellings of one id carry the same patch; write it once.
+                const distinct = uniqBy(updates, (update) => update.id);
+                const results = await writeMany(setContext, distinct);
+                if (distinct.length === updates.length) return results;
+                const byId = new Map(
+                  distinct.map((update, index) => [update.id, results[index]!]),
+                );
+                return updates.map((update) => byId.get(update.id)!);
               },
               writeRow: async (rowDb, id) => {
                 offending = id;
