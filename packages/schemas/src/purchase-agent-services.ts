@@ -402,6 +402,13 @@ const repairPurchaseSnapshot = z.object({
       brand: z.string().nullable(),
       model: z.string().nullable(),
       hasImage: z.boolean(),
+      identifiers: z.array(
+        z.object({
+          source: z.string(),
+          kind: z.string(),
+          externalId: z.string(),
+        }),
+      ),
       explicitLink: z.boolean(),
       acquisitionConfirmed: z.boolean(),
       gaps: z.array(z.string()).nullable(),
@@ -421,6 +428,13 @@ const repairPurchaseSnapshot = z.object({
       carrier: z.string().nullable(),
       trackingNumber: z.string().nullable(),
       otherTrackingNumbers: z.array(z.string()),
+      items: z.array(
+        z.object({
+          productShortcode: z.string(),
+          expenseShortcode: z.string().nullable(),
+          quantity: z.int().nullable(),
+        }),
+      ),
       events: z.array(
         z.object({
           kind: shipmentObservationInput.shape.kind,

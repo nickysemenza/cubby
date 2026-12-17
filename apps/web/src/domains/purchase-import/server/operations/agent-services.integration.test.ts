@@ -57,6 +57,8 @@ import {
   purchase,
   run,
   runOperation,
+  shipment,
+  shipmentItem,
   vendorAccount,
   vendor as vendorTable,
 } from "~/server/db/schema";
@@ -553,6 +555,55 @@ describe("non-agent host service authority", () => {
       },
       ctx.actor,
     );
+    const parcelOnly = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic parcel extra",
+    });
+    const gtin = "00012345600012";
+    await getDb(ctx.db)
+      .insert(externalSource)
+      .values({ slug: GTIN_SOURCE, label: "GTIN" })
+      .onConflictDoNothing();
+    await getDb(ctx.db).insert(entityExternalId).values({
+      entityKind: "product",
+      entityId: parcelOnly.id,
+      source: GTIN_SOURCE,
+      kind: GTIN_KIND,
+      externalId: gtin,
+      isPrimary: true,
+      url: "https://example.test/unrelated-listing",
+    });
+    const conflict = await insertWithShortcode(ctx.db, "product", {
+      name: "Unrelated reference",
+    });
+    const otherLine = await insertWithShortcode(ctx.db, "expense", {
+      name: "Separate order",
+      lineKind: "principal",
+      cost: 1200n,
+      date: day,
+      costType: "materials",
+      trade: "other",
+      productId: conflict.id,
+    });
+    const [parcel] = await getDb(ctx.db)
+      .select({ id: shipment.id })
+      .from(shipment)
+      .where(eq(shipment.purchaseId, target.id));
+    await getDb(ctx.db)
+      .insert(shipmentItem)
+      .values([
+        {
+          shipmentId: parcel!.id,
+          productId: parcelOnly.id,
+          quantity: 2,
+        },
+        { shipmentId: parcel!.id, productId: linked.id, quantity: null },
+        {
+          shipmentId: parcel!.id,
+          productId: conflict.id,
+          expenseId: otherLine.id,
+          quantity: 7,
+        },
+      ]);
     for (const owner of [party, other]) {
       const marker = owner.id === party.id ? "visible" : "unrelated";
       await insertWithShortcode(ctx.db, "shopOrder", {
@@ -677,7 +728,15 @@ describe("non-agent host service authority", () => {
             products: z.array(
               z.object({
                 shortcode: z.string(),
+                identifiers: z.array(
+                  z.strictObject({
+                    source: z.string(),
+                    kind: z.string(),
+                    externalId: z.string(),
+                  }),
+                ),
                 explicitLink: z.boolean(),
+                acquisitionConfirmed: z.boolean(),
                 gaps: z.array(z.string()),
               }),
             ),
@@ -685,6 +744,13 @@ describe("non-agent host service authority", () => {
             shopOrders: z.array(z.object({ name: z.string() })),
             shipments: z.array(
               z.object({
+                items: z.array(
+                  z.object({
+                    productShortcode: z.string(),
+                    quantity: z.number().nullable(),
+                    expenseShortcode: z.string().nullable(),
+                  }),
+                ),
                 trackingNumber: z.string().nullable(),
                 events: z.array(
                   z.object({ kind: z.string(), basis: z.string() }),
@@ -724,22 +790,51 @@ describe("non-agent host service authority", () => {
     expect(last.remainingPurchases).toBe(0);
     expect(last.purchases).toHaveLength(2);
     const traversed = [...first.purchases, ...last.purchases];
-    expect(traversed.flatMap((row) => row.products)).toEqual([
-      {
-        shortcode: linked.shortcode,
-        explicitLink: true,
-        gaps: expect.arrayContaining(["product_brand"]),
-      },
-    ]);
+    expect(traversed.flatMap((row) => row.products)).toHaveLength(2);
+    expect(traversed.flatMap((row) => row.products)).toEqual(
+      expect.arrayContaining([
+        {
+          shortcode: parcelOnly.shortcode,
+          identifiers: [
+            { source: GTIN_SOURCE, kind: GTIN_KIND, externalId: gtin },
+          ],
+          explicitLink: false,
+          acquisitionConfirmed: false,
+          gaps: expect.arrayContaining(["product_brand"]),
+        },
+        {
+          shortcode: linked.shortcode,
+          identifiers: [],
+          explicitLink: true,
+          acquisitionConfirmed: expect.any(Boolean),
+          gaps: expect.arrayContaining(["product_brand"]),
+        },
+      ]),
+    );
     expect(traversed.flatMap((p) => p.emails)).toEqual([
       { subject: "visible" },
     ]);
     expect(traversed.flatMap((p) => p.shopOrders)).toEqual([
       { name: "visible" },
     ]);
+    expect(
+      traversed.flatMap((p) => p.shipments.flatMap((s) => s.items)),
+    ).toHaveLength(2);
     expect(traversed.flatMap((p) => p.shipments)).toEqual([
       {
         trackingNumber: "TEST-TRACKING",
+        items: expect.arrayContaining([
+          {
+            productShortcode: linked.shortcode,
+            expenseShortcode: null,
+            quantity: null,
+          },
+          {
+            productShortcode: parcelOnly.shortcode,
+            expenseShortcode: null,
+            quantity: 2,
+          },
+        ]),
         events: expect.arrayContaining([
           { kind: "delivered", basis: "estimate" },
           { kind: "carrier_possession", basis: "stated_event" },
@@ -762,6 +857,36 @@ describe("non-agent host service authority", () => {
       purchases.map((p) => p.shortcode).sort(),
     );
     expect(await page(foreign.shortcode)).toMatchObject({ isError: true });
+    const selected = first.purchases.some(
+      (row) => row.shortcode === target.shortcode,
+    )
+      ? undefined
+      : first.nextAfterPurchase!;
+    const before = (await page(selected)).structuredContent;
+    const separateVendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Amazon Synthetic Fixture",
+    });
+    const separateAccount = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: separateVendor.id,
+      ledgerPartyId: other.id,
+    });
+    const separateOrder = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: separateVendor.id,
+      vendorAccountId: separateAccount.id,
+      date: day,
+      displayLabel: "Synthetic separate order",
+    });
+    await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: separateOrder.id,
+      productId: parcelOnly.id,
+      name: "Unrelated acquisition",
+      cost: 3300n,
+      date: day,
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+    });
+    expect((await page(selected)).structuredContent).toEqual(before);
     const startWindow = (
       mode: "fill_gaps" | "refresh_all",
       from = "2024-01-01",

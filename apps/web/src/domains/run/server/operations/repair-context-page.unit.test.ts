@@ -92,10 +92,45 @@ describe("repair evidence continuation", () => {
       notes: null,
       locatorDetailUrl: null,
       expenses: [],
-      products: [],
+      products: [
+        {
+          shortcode: "PRD-2222",
+          name: "Synthetic",
+          brand: null,
+          model: null,
+          hasImage: false,
+          explicitLink: false,
+          acquisitionConfirmed: false,
+          gaps: [],
+          identifiers: Array.from({ length: 900 }, (_, i) => ({
+            source: "synthetic",
+            kind: "manufacturer_part" as const,
+            externalId: "SKU-" + i,
+          })),
+        },
+      ],
       linkedTransactions: [],
       emails,
-      shipments: [],
+      shipments: [
+        {
+          shortcode: "SHM-2345",
+          purpose: "incoming",
+          carrier: null,
+          trackingNumber: null,
+          otherTrackingNumbers: [],
+          events: Array.from({ length: 90 }, (_, i) => ({
+            kind:
+              i % 2 ? ("carrier_possession" as const) : ("delivered" as const),
+            basis: "stated_event" as const,
+            time: { kind: "date" as const, value: "2026-10-01" },
+          })),
+          items: Array.from({ length: 850 }, (_, i) => ({
+            productShortcode: "PRD-" + i,
+            quantity: i + 1,
+            expenseShortcode: null,
+          })),
+        },
+      ],
       shopOrders: [{ shortcode: "SHP-1234", source: "shopify", name: "Order" }],
     };
     const input = {
@@ -123,6 +158,8 @@ describe("repair evidence continuation", () => {
       orderId: "ORD-" + index,
       notes: "x".repeat(8192),
       emails: [],
+      shipments: [],
+      products: [],
     }));
     const large = await repairContextPage({
       ...input,
@@ -157,6 +194,17 @@ describe("repair evidence continuation", () => {
     expect(page.nextEvidence).toBeUndefined();
     expect(rows.flatMap((row) => row.emails)).toEqual(emails);
     expect(rows.flatMap((row) => row.shopOrders)).toEqual(order.shopOrders);
+    expect(
+      rows.flatMap((row) => row.shipments.flatMap((parcel) => parcel.items)),
+    ).toEqual(order.shipments[0]!.items);
+    expect(
+      rows.flatMap((row) =>
+        row.products.flatMap((product) => product.identifiers),
+      ),
+    ).toEqual(order.products[0]!.identifiers);
+    expect(
+      rows.flatMap((row) => row.shipments.flatMap((parcel) => parcel.events)),
+    ).toEqual(order.shipments[0]!.events);
     emails.pop();
     await expect(repairContextPage(input, first.nextEvidence)).rejects.toThrow(
       "evidence changed",

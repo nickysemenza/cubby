@@ -177,10 +177,7 @@ import {
   repairProductSources,
 } from "../repo/product-evidence";
 import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
-import {
-  repairItems,
-  repairPurchaseEvidence,
-} from "../repo/repair-purchase-evidence";
+import { repairPurchaseEvidence } from "../repo/repair-purchase-evidence";
 import { readMemberSettings } from "../repo/settings";
 import {
   accountHistoryPage,
@@ -1446,41 +1443,35 @@ async function loadAccountRepairContextBranch(
   ]);
   const purchaseRows = accountPage.rows;
   const purchaseIds = purchaseRows.map((p) => p.id);
-  const [locators, items, financialAggregates, evidenceFor] = await Promise.all(
-    [
-      purchaseIds.length
-        ? q
-            .select({
-              purchaseId: browserOrderLocator.purchaseId,
-              detailUrl: browserOrderLocator.detailUrl,
-            })
-            .from(browserOrderLocator)
-            .innerJoin(
-              purchase,
-              eq(purchase.id, browserOrderLocator.purchaseId),
-            )
-            .where(
-              and(
-                inArray(purchase.id, purchaseIds),
-                eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
-                eq(browserOrderLocator.vendorId, vendorId),
-                eq(purchase.vendorAccountId, vendorAccountId),
-                eq(purchase.vendorId, vendorId),
-                memberOwnsPurchase(member),
-                notDeleted(purchase),
-              ),
-            )
-            .orderBy(desc(browserOrderLocator.updatedAt))
-            .limit(40)
-        : Promise.resolve([]),
+  const [locators, items, financialAggregates] = await Promise.all([
+    purchaseIds.length
+      ? q
+          .select({
+            purchaseId: browserOrderLocator.purchaseId,
+            detailUrl: browserOrderLocator.detailUrl,
+          })
+          .from(browserOrderLocator)
+          .innerJoin(purchase, eq(purchase.id, browserOrderLocator.purchaseId))
+          .where(
+            and(
+              inArray(purchase.id, purchaseIds),
+              eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
+              eq(browserOrderLocator.vendorId, vendorId),
+              eq(purchase.vendorAccountId, vendorAccountId),
+              eq(purchase.vendorId, vendorId),
+              memberOwnsPurchase(member),
+              notDeleted(purchase),
+            ),
+          )
+          .orderBy(desc(browserOrderLocator.updatedAt))
+          .limit(40)
+      : Promise.resolve([]),
 
-      repairItems(db, member, purchaseIds),
-      loadPurchaseFinancialAggregates(db, purchaseIds, {
-        tenderOwner: member.ledgerPartyId,
-      }),
-      repairPurchaseEvidence(db, member, purchaseIds),
-    ],
-  );
+    repairPurchaseEvidence(db, member, purchaseIds),
+    loadPurchaseFinancialAggregates(db, purchaseIds, {
+      tenderOwner: member.ledgerPartyId,
+    }),
+  ]);
 
   const locatorByPurchase = new Map<string, string>();
   const savedOrderUrls: string[] = [];
@@ -1529,7 +1520,7 @@ async function loadAccountRepairContextBranch(
       }),
       expenses: lines.expenses,
       products: lines.products,
-      ...evidenceFor(row.id),
+      ...lines.evidence,
     };
   });
 
@@ -1667,12 +1658,11 @@ export async function loadPurchaseRepairContext(
     .orderBy(desc(browserOrderLocator.updatedAt))
     .limit(1);
 
-  const [items, financialAggregates, evidenceFor] = await Promise.all([
-    repairItems(db, member, [purchaseId]),
+  const [items, financialAggregates] = await Promise.all([
+    repairPurchaseEvidence(db, member, [purchaseId]),
     loadPurchaseFinancialAggregates(db, [purchaseId], {
       tenderOwner: member.ledgerPartyId,
     }),
-    repairPurchaseEvidence(db, member, [purchaseId]),
   ]);
   const lines = items.forPurchase(purchaseId);
   const catalogCandidates = await loadRelevantCatalogCandidates(
@@ -1713,7 +1703,7 @@ export async function loadPurchaseRepairContext(
       }),
       expenses: lines.expenses,
       products: lines.products,
-      ...evidenceFor(purchaseId),
+      ...lines.evidence,
       catalogCandidates,
     },
     vendorAccount: null,
