@@ -86,7 +86,10 @@ Chrome keeps the history path locally. The enrollment sent to Cubby contains
 the account reference, site origin and digests for the profile and address.
 Capture verifies the signed-in profile and checks it again on every page.
 It follows a visible Next link or the next number in a page navigation menu
-on the same path. A skipped page or conflicting links leave the check unresolved.
+when the link changes only the page number in a query or a trailing
+`/page/2` path. Chrome keeps a fingerprint of that link for the Run, for
+up to 14 days. If the fingerprint is missing or competing links disagree,
+Capture leaves the check unresolved.
 If the list is still loading or needs a button click to show more orders,
 Capture leaves the check unresolved. It never clicks that button.
 It never sends the sought order number as a search query.

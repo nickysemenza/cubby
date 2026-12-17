@@ -111,6 +111,28 @@ export async function readEvidenceDocument(
       : expected.origin === "https://www.ebay.com"
         ? "ebay"
         : null;
+    // A referenced heading takes precedence over aria-label. Accept one
+    // visible label owned by this navigation, never an order or seller card.
+    const accountMenu = (nav: Element) => {
+      const reference = nav.getAttribute("aria-labelledby")?.trim();
+      if (!reference) return nav.getAttribute("aria-label")?.trim();
+      if (!/^[a-z0-9_:-]{1,100}$/iu.test(reference)) return;
+      const labels = document.querySelectorAll<HTMLElement>(
+        "#" + CSS.escape(reference),
+      );
+      const label = labels[0];
+      if (
+        labels.length !== 1 ||
+        !(label instanceof HTMLElement) ||
+        label.closest("nav,[role=navigation]") !== nav ||
+        label.closest(
+          "main,article,aside,footer,[role=main],[role=article],[contenteditable],[hidden],[inert],[aria-hidden=true]",
+        ) ||
+        !show(label)
+      )
+        return;
+      return label.innerText.trim();
+    };
     const accountMarkers = () => {
       const paths = new Set<string>();
       if (
@@ -125,9 +147,6 @@ export async function readEvidenceDocument(
         const nav = link.closest("nav,[role=navigation]");
         if (
           !nav ||
-          !/^(?:my|your) account$/iu.test(
-            nav.getAttribute("aria-label")?.trim() ?? "",
-          ) ||
           nav.closest(
             "main,article,aside,footer,[role=main],[role=article],[contenteditable]",
           ) ||
@@ -135,6 +154,12 @@ export async function readEvidenceDocument(
           link.closest("[hidden],[inert],[aria-hidden=true]")
         )
           continue;
+        const accountLabel = /^(?:my|your) account$/iu;
+        if (!accountLabel.test(accountMenu(nav) ?? "")) {
+          if (accountLabel.test(nav.getAttribute("aria-label")?.trim() ?? ""))
+            return new Set<string>();
+          continue;
+        }
         const url = URL.parse(link.href);
         const id = nav.getAttribute("data-account-id");
         if (

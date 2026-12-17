@@ -72,6 +72,8 @@ import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
   orderProfile,
   orderHistoryProfiles,
+  observedHistoryPages,
+  rememberHistoryPage,
   evidencePauseKey,
   evidencePaused,
   enabledCarriers,
@@ -2290,8 +2292,15 @@ async function exchangeEvidence(
   return parsed.success ? parsed.data : null;
 }
 
-function historyPage(index: string, page: number) {
-  return page === 1 ? index : index + "?page=" + page;
+// A numeric page can change only the index's page selector. Never accept
+// extra parameters, an opaque cursor or a path supplied by the document.
+function historyPages(index: string, page: number) {
+  return [
+    ...["page", "p", "pageNumber", "page_number"].map(
+      (key) => index + "?" + key + "=" + page,
+    ),
+    index.replace(/\/$/u, "") + "/page/" + page,
+  ];
 }
 
 async function executeEvidenceClaim(
@@ -2322,10 +2331,33 @@ async function executeEvidenceClaim(
       (await sha256Hex(profile.historyUrl)) !== order.history.key)
   )
     return;
-  const url =
+  const fingerprint = (page: number, link: string) =>
+    sha256Hex(
+      JSON.stringify([
+        grantId,
+        claim.run,
+        order?.vendorAccount,
+        order?.orderNumber,
+        order?.accountIdentityDigest,
+        order?.history?.key,
+        page,
+        link,
+      ]),
+    );
+  async function observedPage(index: string, page: number) {
+    if (page === 1) return index;
+    const pages = await observedHistoryPages();
+    const matches = [];
+    for (const link of historyPages(index, page)) {
+      if (pages[await fingerprint(page, link)]) matches.push(link);
+    }
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+  const observed =
     profile && order
-      ? historyPage(profile.historyUrl, order.page)
+      ? await observedPage(profile.historyUrl, order.page)
       : destination.href;
+  const url = observed ?? destination.href;
   async function enrolled() {
     if (!order) return false;
     if (order.history)
@@ -2529,6 +2561,13 @@ async function executeEvidenceClaim(
     await report({ kind: "refused", reason }, explanation);
   };
 
+  if (!observed) {
+    await refuse(
+      "unavailable",
+      "The next history link needs to be verified again.",
+    );
+    return outcome;
+  }
   if (!(await localAccess()) || !(await hasHostPermission(url))) {
     await refuse("permission");
     return outcome;
@@ -2571,6 +2610,29 @@ async function executeEvidenceClaim(
       | undefined,
   ) {
     return reason !== "challenge" && reason !== "permission";
+  }
+
+  async function verifyContinuation(link: string | null) {
+    if (!order || !link || order.page >= BROWSER_EVIDENCE_MAX_PAGE) return true;
+    const page = order.page + 1;
+    const links = profile ? historyPages(profile.historyUrl, page) : null;
+    const valid = links
+      ? links.includes(link)
+      : browserEvidenceUrlMatches({ ...order, page }, link);
+    if (!valid) {
+      await refuse("redirect");
+      return false;
+    }
+    if (!links) return true;
+    if (!(await localGrant()) || !stillOwnsTab()) return false;
+    const alternatives = await Promise.all(
+      links.map((candidate) => fingerprint(page, candidate)),
+    );
+    return rememberHistoryPage(
+      alternatives[links.indexOf(link)]!,
+      alternatives,
+      grantId,
+    );
   }
 
   async function observe(history?: chrome.tabs.Tab): Promise<"miss" | void> {
@@ -2783,20 +2845,7 @@ async function executeEvidenceClaim(
         if (observation.kind !== "order") return;
         if (claim.target.kind !== "missing_order") return;
         if (history && !observation.orderFound) return "miss";
-        if (
-          observation.nextPageUrl &&
-          claim.target.page < BROWSER_EVIDENCE_MAX_PAGE &&
-          !(profile
-            ? observation.nextPageUrl ===
-              historyPage(profile.historyUrl, claim.target.page + 1)
-            : browserEvidenceUrlMatches(
-                { ...claim.target, page: claim.target.page + 1 },
-                observation.nextPageUrl,
-              ))
-        ) {
-          await refuse("redirect");
-          return;
-        }
+        if (!(await verifyContinuation(observation.nextPageUrl))) return;
         await report({
           kind: "missing_order",
           // Enrolled histories report only the origin. Chrome checked
