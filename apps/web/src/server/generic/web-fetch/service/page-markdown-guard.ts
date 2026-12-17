@@ -23,7 +23,7 @@ import {
  * remains between the tiers, and none starts once too little is left.
  */
 
-export const PAGE_MARKDOWN_WALL_MS = 9_500;
+const PAGE_MARKDOWN_WALL_MS = 9_500;
 const PAGE_MARKDOWN_CACHE_TTL_MS = 10 * 60_000;
 /** Markdown is capped at 80k chars, so 64 entries stay within a few MB. */
 const PAGE_MARKDOWN_CACHE_ENTRIES = 64;

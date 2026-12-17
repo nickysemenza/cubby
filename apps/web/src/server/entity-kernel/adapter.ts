@@ -161,7 +161,7 @@ interface EntityRepositoryWriteResult<E extends EntitySchemaBindingEntity> {
 }
 
 /** One record of a set-based update, in the order it was requested. */
-export interface EntityRepositoryUpdateManyResult<
+interface EntityRepositoryUpdateManyResult<
   E extends EntitySchemaBindingEntity,
 > {
   entityId: EntityInternalId<E>;

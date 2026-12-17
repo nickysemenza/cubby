@@ -30,7 +30,7 @@ type LatestDecision = { subject: string; channel: string; kind: string };
  * header observation (not rejected), `apply` also writes the column (no
  * member carrier assignment of any kind).
  */
-export function planCarrierFill(
+function planCarrierFill(
   recognized: readonly RecognizedCarrier[],
   open: ReadonlySet<string>,
   latest: readonly LatestDecision[],

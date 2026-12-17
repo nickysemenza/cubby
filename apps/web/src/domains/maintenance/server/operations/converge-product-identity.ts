@@ -59,7 +59,6 @@ export {
   agreedStructuredIdentity,
   planStructuredBackfill,
   type AgreedStructuredIdentity,
-  type BackfillPlan,
 } from "./structured-backfill";
 
 const linkedLine = z.object({

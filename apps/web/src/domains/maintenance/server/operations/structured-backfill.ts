@@ -36,7 +36,7 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { runAfterCommit, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { acquireMoneyLock } from "~/server/db/money-lock";
+import { acquireMoneyScope } from "~/server/db/money-lock";
 import {
   repositoryQueries,
   type RepositoryQueryInput,
@@ -51,7 +51,7 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
 
 /** Product fields the backfill may fill from retained order lines. */
-export const BACKFILL_FIELDS = ["brandId", "model", "color", "size"] as const;
+const BACKFILL_FIELDS = ["brandId", "model", "color", "size"] as const;
 export const BACKFILL_HELD_FIELDS = [...BACKFILL_FIELDS, "sizeSystem"] as const;
 type BackfillField = (typeof BACKFILL_FIELDS)[number];
 
@@ -284,7 +284,7 @@ export type BackfillGuards = {
   liveBrands: ReadonlySet<string>;
 };
 
-export type PlannedBackfill = {
+type PlannedBackfill = {
   before: BackfillProductRow;
   patch: BackfillPlan["patch"];
 };
@@ -571,7 +571,7 @@ const AUDIT_FIELDS: readonly string[] = entityFieldModels.product.audit;
  * then one audit insert, one Decision insert, and post-commit field fills.
  * Returns the Products actually written.
  */
-export async function writePlannedBackfills(
+async function writePlannedBackfills(
   tx: DrizzleTransaction,
   actor: ActorContext,
   planned: readonly PlannedBackfill[],
@@ -689,9 +689,15 @@ export async function applyBackfillPage(
       ...selectPageBackfills(rows, agreed, EMPTY_GUARDS, limit),
       written: [],
     };
+  const scopes = candidates.flatMap((row) => {
+    const brandId = row.brandId === null ? agreed.get(row.id)?.brandId : null;
+    return brandId
+      ? [`product:${row.id}`, `vendor:${brandId}`]
+      : [`product:${row.id}`];
+  });
   return withTransaction(db, async (tx) => {
-    // The money lock comes before every record lock, as in `updateProduct`.
-    await acquireMoneyLock(tx);
+    // Take shared cubby:money plus sorted product/brand scopes, matching `updateProduct`.
+    await acquireMoneyScope(tx, scopes);
     const guards = await loadBackfillGuards(tx, candidates, agreed, {
       lock: true,
     });

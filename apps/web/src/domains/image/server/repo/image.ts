@@ -2758,20 +2758,6 @@ export const findAttachmentsByIdempotencyKeys = async (
   return winners;
 };
 
-/**
- * Locate a previous MCP attachment retry. The key belongs to the association,
- * not the file (ADR 0006): it names a winner only while that exact attachment
- * is active, so a retry after detach performs a real upload.
- */
-export const findAttachmentByIdempotencyKey = async (
-  db: Database | DrizzleTransaction,
-  entity: AttachableImageRef,
-  idempotencyKey: string,
-): Promise<typeof image.$inferSelect | null> =>
-  (
-    await findAttachmentsByIdempotencyKeys(db, [{ entity, idempotencyKey }])
-  ).get(idempotencyLookupKey(entity.id, idempotencyKey)) ?? null;
-
 /** One verified file and the target it attaches to. */
 export type AttachedImagePublication = {
   params: UploadedImageParams & {
