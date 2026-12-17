@@ -31,7 +31,6 @@ import type { MailAttemptEvidence } from "./mail-attempts";
 import {
   CLAIM_IMPORT_WORK_TOOL,
   CUBBY_MCP_TOOL_PREFIX,
-  codeCatalogTool,
   ScriptAdmission,
 } from "./tool-protocol";
 import {
@@ -55,7 +54,7 @@ const EMAIL_READ_OUTPUT_LIMITS = {
 };
 // The MCP runner owns domain validation. This is the same object transport
 // contract its structured successes expose, not a second entity schema.
-const STRUCTURED_READ_SCHEMA = { type: "object", additionalProperties: true };
+const STRUCTURED_RESULT_SCHEMA = { type: "object", additionalProperties: true };
 const STRUCTURED_READ_MAX_BYTES = 256 * 1024;
 
 function structuredReadResult(
@@ -440,7 +439,7 @@ export function cubbyMcpExtension(
     context: Context,
   ) => Promise<string | undefined>,
   runId?: string,
-  structuredReads = false,
+  structuredResults = false,
   initialTools: readonly string[] = [
     "run",
     "run_read",
@@ -464,9 +463,9 @@ export function cubbyMcpExtension(
         // MCP tool input schemas are always JSON-Schema objects.
         parameters: tool.inputSchema,
         replay: "safe",
-        ...(structuredReads &&
-        codeCatalogTool(`${CUBBY_MCP_TOOL_PREFIX}${tool.name}`)
-          ? { structuredOutputSchema: STRUCTURED_READ_SCHEMA }
+        // Nested writers consume full receipts independently of script access.
+        ...(structuredResults
+          ? { structuredOutputSchema: STRUCTURED_RESULT_SCHEMA }
           : {}),
         ...(tool.name === "purchase_import_read"
           ? { outputLimits: EMAIL_READ_OUTPUT_LIMITS }
@@ -501,8 +500,7 @@ export function cubbyMcpExtension(
           );
           const result = cubbyToolResult(
             response,
-            structuredReads &&
-              codeCatalogTool(`${CUBBY_MCP_TOOL_PREFIX}${tool.name}`),
+            structuredResults,
             script ? false : (images ?? true),
           );
           // A settled Mail source continues with the next durable claim, as

@@ -181,8 +181,14 @@ const syntheticInquiry = {
   subject: "Synthetic order inquiry",
   sender: "orders@shop.example",
   receivedAt: "2026-09-20T18:00:00Z",
-  bodyText: "Synthetic inquiry: no order id, itemization or amount.",
-  baseline: { kind: "unresolved", reason: "Synthetic missing itemization" },
+  bodyText:
+    "I placed two identical orders. Which one does this inquiry concern? No order number or receipt is attached.",
+  baseline: {
+    kind: "unresolved",
+    category: "identity_ambiguity",
+    reason:
+      "The original does not identify which of two purchases it concerns.",
+  },
 };
 // Own mail: the To header names the seeded owner, so attribution defaults to
 // the recipient and an itemized order must import.
@@ -217,6 +223,7 @@ const syntheticOwnOrder = {
 const syntheticAttemptLimit = {
   ...syntheticInquiry,
   subject: "Synthetic malformed extraction limit",
+  bodyText: "Synthetic inquiry: no order id, itemization or amount.",
   baseline: {
     ...syntheticInquiry.baseline,
     category: "attempt_limit",
@@ -294,13 +301,13 @@ const synthetic = [
         ...syntheticInquiry,
         subject: "Synthetic shipping question",
         bodyText:
-          "Synthetic shipping inquiry without an order identifier, amount or itemized evidence.",
+          "Which of my two identical purchases is this shipping inquiry about? Neither has a reference number.",
       },
       {
         ...syntheticInquiry,
         subject: "Synthetic invoice question",
         bodyText:
-          "Synthetic invoice inquiry without a receipt, order identifier or priced items.",
+          "I have two identical purchases and no invoice number. Which one is this invoice inquiry about?",
       },
     ],
   },
@@ -335,6 +342,7 @@ const escalation = supportedChatModelSchema.parse(
 const reports: (MailReplayCaseReport & {
   /** Runtime start, and admission to settlement, in seconds. */
   seconds?: { startup: number; settle: number };
+  phaseMs?: Record<string, number>;
 })[] = [];
 // One case's whole budget: workerd start (minutes on a loaded host), the
 // coordinator's settlement and observation. Settlement waits only until the
@@ -422,6 +430,7 @@ describe("isolated Mail coordinator replay", () => {
           sourceCount:
             1 + (cases[report.case - 1]?.followingEmails?.length ?? 0),
           seconds: report.seconds ?? null,
+          phaseMs: report.phaseMs ?? null,
           diagnostics: report.diagnostics,
           usage: subscription ? null : (report.usage ?? null),
           // A known subtotal is not a complete cost when usage is unpriced.
@@ -468,6 +477,13 @@ describe("isolated Mail coordinator replay", () => {
         const caseStartedAt = Date.now();
         const settleBy = caseStartedAt + CASE_BUDGET_MS - REPORT_RESERVE_MS;
         let admittedAt = caseStartedAt;
+        const phaseMs: Record<string, number> = {};
+        let previous = caseStartedAt;
+        const onPhase = (name: string) => {
+          const now = Date.now();
+          phaseMs[name] = now - previous;
+          previous = now;
+        };
         let completedTurns = () => 0;
         let diagnose = async (): Promise<string[]> => [];
         let fanoutVerified = false;
@@ -567,6 +583,7 @@ describe("isolated Mail coordinator replay", () => {
           if (!started) throw new Error("Replay admission did not start a Run");
           const runId = parseEntityId("run", started.runId);
           const step = queueCapture.runStep(runId);
+          onPhase("fixtures and admission");
           // Admission happened in Node. Forward its original blobs and exact
           // Run step to this case's isolated Worker before it claims mail.
           const dispatch = async (harness: TestHarness) => {
@@ -590,6 +607,7 @@ describe("isolated Mail coordinator replay", () => {
           const waitForSettlement = async (
             checkScript?: () => Promise<void>,
           ) => {
+            onPhase("dispatch");
             admittedAt = Date.now();
             await waitFor(
               async () => {
@@ -605,6 +623,7 @@ describe("isolated Mail coordinator replay", () => {
               `Replay coordinator did not settle within the case budget (${Math.round((settleBy - caseStartedAt) / 1000)}s including runtime start)`,
               Math.max(0, settleBy - Date.now()),
             );
+            onPhase("settlement");
             if (status !== "completed")
               throw new Error("Replay ended with Run status " + status);
           };
@@ -811,7 +830,9 @@ describe("isolated Mail coordinator replay", () => {
               },
               record: (report) => {
                 const now = Date.now();
+                onPhase("observation");
                 reports.push({
+                  phaseMs,
                   ...report,
                   fields: [
                     ...new Set([...report.fields, ...followingDisagreements]),
@@ -925,10 +946,7 @@ describe("isolated Mail coordinator replay", () => {
                                   parcelTarget.shortcode,
                                   sourceIndex > 0,
                                 )
-                              : {
-                                  kind: "unresolved",
-                                  reason: "Synthetic missing itemization",
-                                },
+                              : syntheticInquiry.baseline,
                           },
                         ),
                         call(`next-${sourceIndex}`, "claim_next_import_work"),
@@ -937,7 +955,7 @@ describe("isolated Mail coordinator replay", () => {
                   : [],
               },
               "purchase-agent",
-              { coordinatorModels: { primary }, readCode },
+              { coordinatorModels: { primary }, readCode, onPhase },
             );
             diagnose = async () => {
               const attempts = await getDb(ctx.db)
@@ -999,6 +1017,7 @@ describe("isolated Mail coordinator replay", () => {
               await withWorkerdRuntime(
                 {
                   profile: "purchase-agent",
+                  onPhase,
                   database: { borrowed: ctx.databaseUrl },
                   models: { agent: peer.agent },
                   coordinatorModels: { primary },
@@ -1068,6 +1087,7 @@ describe("isolated Mail coordinator replay", () => {
             await withWorkerdRuntime(
               {
                 profile: "purchase-agent",
+                onPhase,
                 database: { borrowed: ctx.databaseUrl },
                 models: {
                   agent: {

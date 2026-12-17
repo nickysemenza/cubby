@@ -15,7 +15,7 @@ const scriptTools = new Set(
   ),
 );
 const repairReadTool = CUBBY_MCP_TOOL_PREFIX + PURCHASE_REPAIR_READ_TOOL;
-export function codeCatalogTool(name: string, purpose?: AgentImportRunPurpose) {
+export function codeCatalogTool(name: string, purpose: AgentImportRunPurpose) {
   if (purpose === "purchase_repair") return name === repairReadTool;
   return scriptTools.has(name);
 }

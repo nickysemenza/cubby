@@ -578,7 +578,6 @@ export function runServicesFor(
         if (scope && !auth.privatePurchaseRepair)
           return (await loadMcpIngress()).unauthorizedResponse();
         if (!auth.grantId) {
-          if (scope) return (await loadMcpIngress()).unauthorizedResponse();
           await service.pauseRunForAuthorization(db, runId);
           throw new Error("Purchase Agent authorization is required");
         }
@@ -846,11 +845,6 @@ export async function purchaseAgentMcpTools(purpose?: AgentImportRunPurpose) {
   return purchaseAgentToolCatalog(purpose);
 }
 
-/**
- * The coordinator generation the agent host stamped on a `tools/call`
- * envelope (`cubby-mcp`), signed into that request's delegation so the MCP
- * handler can fence writes from a superseded generation.
- */
 function singleMcpMessage(body: ArrayBuffer): boolean {
   try {
     return z
@@ -861,6 +855,11 @@ function singleMcpMessage(body: ArrayBuffer): boolean {
   }
 }
 
+/**
+ * The coordinator generation the agent host stamped on a `tools/call`
+ * envelope (`cubby-mcp`), signed into that request's delegation so the MCP
+ * handler can fence writes from a superseded generation.
+ */
 function stampedGeneration(
   body: ArrayBuffer | undefined,
   liveGeneration: string | null,

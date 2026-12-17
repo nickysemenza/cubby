@@ -148,7 +148,7 @@ describe("non-agent host service authority", () => {
   }, 60_000);
 
   it("admits only current private repair context through the Run MCP transport", async () => {
-    const { owned, host } = await services();
+    const { owned, host, party } = await services();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
     const target = await insertWithShortcode(ctx.db, "product", {
       name: "Synthetic repair target",
@@ -322,6 +322,22 @@ describe("non-agent host service authority", () => {
       .from(run)
       .where(eq(run.id, owned.id));
     expect(current?.status).toBe("running");
+    await db
+      .update(run)
+      .set({ ledgerPartyId: party.id })
+      .where(eq(run.id, owned.id));
+    await db
+      .update(oauthRefreshToken)
+      .set({ revoked: new Date() })
+      .where(eq(oauthRefreshToken.userId, ctx.actor.userId));
+    await expect(invoke("run_read", read)).rejects.toThrow(
+      /authorization is required/,
+    );
+    const [paused] = await db
+      .select({ status: run.status })
+      .from(run)
+      .where(eq(run.id, owned.id));
+    expect(paused?.status).toBe("paused_auth");
   }, 60_000);
 
   it("starts a browser-free public Product Run and shares its preview ledger across Runs", async () => {

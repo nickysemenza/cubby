@@ -1420,7 +1420,7 @@ export async function admitMailImport(
                   transferred.map((source) => [source.id, source.rawChecksum]),
                 )
               : undefined,
-            { exactAdmission: true },
+            { exactAdmission: Boolean(wait?.group) },
           );
           await emitEmailRunAssignment(tx, assigned);
           const receipt = mailSourceTransferReceipt.parse({
