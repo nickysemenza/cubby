@@ -22,11 +22,14 @@ import { readRecordWorkQueueWith, readWorkCausesWith } from "./work-queue";
 
 describe("Work quality coverage", () => {
   const ctx = withTestDb();
-  it("routes each evaluator check once for its owning entity", async () => {
+  it("routes each open evaluator check once for its owning entity", async () => {
     const { sources } = await workQueueComposition();
     for (const entity of scoredEntities) {
       const declared = sources
-        .filter((source) => source.entity === entity)
+        .filter(
+          (source) =>
+            source.entity === entity && !source.id.startsWith("waiting:"),
+        )
         .flatMap((source) =>
           source.reasons.flatMap((reason) =>
             reason.check ? [reason.check] : [],
@@ -43,8 +46,9 @@ describe("Work quality coverage", () => {
   });
   it("plans every quality source in member and household summaries", async () => {
     const composition = await workQueueComposition();
-    const sources = composition.sources.filter((source) =>
-      source.id.startsWith("quality:"),
+    const sources = composition.sources.filter(
+      (source) =>
+        source.id.startsWith("quality:") || source.id.startsWith("waiting:"),
     );
     const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic member",

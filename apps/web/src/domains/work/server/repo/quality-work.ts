@@ -4,18 +4,27 @@ import {
   scoredEntities,
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
+import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { entitySummary } from "@cubby/schemas/entity-summary";
+import { researchChecks } from "@cubby/schemas/work-queue-policy";
 import { and, getTableColumns, sql, type SQL } from "drizzle-orm";
 
 import { workAcceptedOrderOwners } from "~/domains/purchase/server/repo/work-owners";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
+import { waitingQualityReasons } from "~/server/generic/data-quality/repo/exception-reasons";
 import { liveQualityRow } from "~/server/generic/data-quality/repo/registry";
+import { currentQualityException } from "~/server/generic/data-quality/repo/sql";
 import {
   qualityPublicationRead,
+  waitingRecordChecks,
   recordScope,
   selectWorkGapCandidates,
 } from "~/server/generic/work-queue/repo/work-declarations";
-import type { WorkSource } from "~/server/generic/work-queue/repo/work-source";
+import {
+  selectWorkCandidates,
+  type WorkSource,
+} from "~/server/generic/work-queue/repo/work-source";
 
 import { recordFacts } from "./record-facts";
 import { workRecordOwners } from "./record-owners";
@@ -96,7 +105,10 @@ export function qualityWorkSources(
     const checks = dataChecksByEntity[entity].options.filter(
       (check) => !routed.has(check),
     );
-    if (!checks.length) return [];
+    const parked = dataChecksByEntity[entity].options.filter((check) =>
+      researchChecks.has(check),
+    );
+    if (!checks.length && !parked.length) return [];
     const { table } = storedEntryFor(entity);
     const columns = getTableColumns(table);
     const label = entitySummary[entity].singular;
@@ -111,45 +123,112 @@ export function qualityWorkSources(
         ? recordFacts[entity]
         : undefined;
     const authority = visibility[entity];
-    const source: WorkSource = {
-      id: "quality:" + entity,
-      family: "research",
-      executor: "agent",
+    const common = {
       entity,
+      family: "research",
       link: { kind: "record" },
-      inputLabel: label + " quality checks",
       carriesGaps: true,
       setBased: true,
+    } as const;
+    const ctes =
+      authority === "purchase" ||
+      authority === "expense" ||
+      authority === "image"
+        ? [workAcceptedOrderOwners]
+        : undefined;
+    const fields = {
+      entity,
+      id,
+      name: name
+        ? sql`coalesce(nullif(${name}::text,''),${label})`
+        : sql`${label}::text`,
+      ...qualityRouting(entity, sql`${table.id}`),
+      amount: facts?.amount,
+      date: facts?.date,
+    };
+    const source: WorkSource = {
+      ...common,
+      id: "quality:" + entity,
+      executor: "agent",
+      inputLabel: label + " quality checks",
       reasons: checks.map((check) => ({
         key: check,
         check,
         label: dataCheckMessage[check],
       })),
-      candidates: async (db, scope) => {
-        const readGap = qualityPublicationRead(scope, entity, checks);
-        return selectWorkGapCandidates(db, source, {
+      candidates: async (db, scope) =>
+        selectWorkGapCandidates(db, source, {
           table,
-          readGap,
+          readGap: qualityPublicationRead(scope, entity, checks),
           where: and(liveQualityRow(table), recordScope(scope, id)),
-          ctes:
-            authority === "purchase" ||
-            authority === "expense" ||
-            authority === "image"
-              ? [workAcceptedOrderOwners]
-              : undefined,
-          columns: {
-            entity,
-            id,
-            name: name
-              ? sql`coalesce(nullif(${name}::text,''),${label})`
-              : sql`${label}::text`,
-            ...qualityRouting(entity, sql`${table.id}`),
-            amount: facts?.amount,
-            date: facts?.date,
-          },
+          ctes,
+          columns: fields,
+        }),
+    };
+    // One waiting row per record, even when several searches ended together.
+    // Drive from the small receipt set instead of rescanning the whole catalog.
+    const waiting: WorkSource = {
+      ...common,
+      id: "waiting:" + entity,
+      executor: "external",
+      preserveReason: true,
+      inputLabel: label + " awaiting evidence",
+      reasons: parked.map((check) => ({
+        key: check,
+        check,
+        label: dataCheckMessage[check],
+      })),
+      candidates: async (db, scope) => {
+        if (scope.memberWorkOnly) return null;
+        const live = scope.record?.quality
+          ? [...waitingRecordChecks(scope)]
+          : undefined;
+        if (live && !live.length) return null;
+        // Live checks can reopen before the derived publisher runs. Use their
+        // evidence fence here too or the same check appears in both states.
+        const entry = storedEntryFor(entity);
+        const predicates = entry.liveChecks?.(table);
+        const cases = parked.flatMap((check) => {
+          const verdict = predicates?.[check];
+          return verdict
+            ? [
+                sql`WHEN ${check} THEN (${verdict})=${entityQualityCheckState.enum.gap}`,
+              ]
+            : [];
         });
+        const published = sql`q."rulesVersion"=${entry.rulesVersion} AND q.checks->>"DataException"."check"=${entityQualityCheckState.enum.waived}`;
+        const waitingNow = cases.length
+          ? sql`CASE WHEN "DataException"."check"=ANY(${textArrayParam(parked.filter((check) => predicates?.[check]))})
+            THEN ${currentQualityException()} AND CASE "DataException"."check" ${sql.join(cases, sql` `)} ELSE false END
+            ELSE ${published} END`
+          : published;
+        const receipts = sql`(
+          SELECT "DataException"."entityId", array_agg("DataException"."check" ORDER BY "DataException"."check") AS checks
+          FROM "DataException"
+          ${!live && cases.length ? sql`JOIN ${table} ON ${table.id}="DataException"."entityId"` : sql``}
+          ${live ? sql`` : sql`LEFT JOIN "QualitySnapshot" q ON q."entityId"="DataException"."entityId" AND q.kind="DataException"."entityKind"`}
+          WHERE "DataException"."entityKind"=${entity} AND "DataException".reason=ANY(${textArrayParam([...waitingQualityReasons])})
+          AND "DataException"."check"=ANY(${textArrayParam(live ?? parked)})
+          AND ${live ? sql`"DataException"."entityId"=${scope.record?.entityId}::uuid` : waitingNow}
+          GROUP BY "DataException"."entityId"
+        ) AS parked`;
+        return {
+          ctes,
+          query: selectWorkCandidates(db, waiting, {
+            ...fields,
+            reason:
+              "Waiting for new evidence or a decision before researching again.",
+            reasonKeys: sql`parked.checks`,
+          })
+            .from(table)
+            .innerJoin(receipts, sql`parked."entityId"=${table.id}`)
+            .where(and(liveQualityRow(table), recordScope(scope, id))),
+        };
       },
     };
-    return [source];
+    return [
+      ...(checks.length ? [source] : []),
+      ...(parked.length ? [waiting] : []),
+    ];
   });
 }

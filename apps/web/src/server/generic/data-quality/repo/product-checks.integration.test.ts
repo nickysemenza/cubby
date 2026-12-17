@@ -1,6 +1,7 @@
 import { entitySummary } from "@cubby/schemas/entity-summary";
 import { productFiltersSchema } from "@cubby/schemas/product";
 import { workQueueInput } from "@cubby/schemas/work-queue";
+import { memberCanWork } from "@cubby/schemas/work-queue-policy";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -205,6 +206,33 @@ describe("stored Product quality", () => {
         )
       ).data.some((row) => row.id === item.id);
     expect(await offersCategory()).toBe(false);
+    const categoryWork = async () => {
+      const read = { memberPartyId: null, memberOnly: false };
+      const list = await readWorkQueue(ctx.db, {
+        ...read,
+        input: workQueueInput.parse({
+          entity: "product",
+          reason: outcome.check,
+        }),
+      });
+      const record = await readRecordWorkQueue(ctx.db, {
+        ...read,
+        id: item.id,
+      });
+      return [list, record].map((page) =>
+        page.items
+          .filter(
+            (row) =>
+              row.id === item.id && row.reasonKeys.includes(outcome.check),
+          )
+          .map((row) => ({
+            executor: row.executor,
+            claimable: memberCanWork(row),
+          })),
+      );
+    };
+    const waiting = [{ executor: "external", claimable: false }];
+    expect(await categoryWork()).toEqual([waiting, waiting]);
 
     await logAuditEntry(ctx.db, ctx.actor, {
       entityKind: "product",
@@ -232,8 +260,11 @@ describe("stored Product quality", () => {
       { model: "New-model-1" },
       ctx.actor,
     );
+    const reopened = [{ executor: "external", claimable: true }];
+    expect(await categoryWork()).toEqual([reopened, reopened]);
     await refresh();
     expect(await offersCategory()).toBe(true);
+    expect(await categoryWork()).toEqual([reopened, reopened]);
     await setDataException(
       ctx.db,
       { ...outcome, checkedAt: await checkedAt() },

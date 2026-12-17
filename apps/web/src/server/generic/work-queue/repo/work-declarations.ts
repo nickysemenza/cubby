@@ -30,6 +30,7 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { qualitySnapshot } from "~/server/db/retained-tables";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
+import { isWaitingQualityReason } from "~/server/generic/data-quality/repo/exception-reasons";
 import {
   liveQualityGap,
   relatedGapCondition,
@@ -71,6 +72,21 @@ export const gapDeclaration = (
   })),
 });
 
+/** A parked search stays incomplete but cannot be claimed again. */
+export function waitingRecordChecks(scope: WorkScope) {
+  const quality = scope.record?.quality;
+  return new Set(
+    quality?.exceptions
+      .filter(
+        (e) =>
+          e.state === "active" &&
+          isWaitingQualityReason(e.reason) &&
+          quality.gaps.some((gap) => gap.check === e.check),
+      )
+      .map((e) => e.check),
+  );
+}
+
 /** Narrow admission to requested checks, while retaining every row membership
  * for overlapping negative reason filters. Record reads use fresh verdicts. */
 const gapFilters = (scope: WorkScope, entity: GapEntity) => {
@@ -89,8 +105,9 @@ const gapFilters = (scope: WorkScope, entity: GapEntity) => {
   if (!checks.size) return null;
   if (scope.record?.quality) {
     const quality = scope.record.quality;
-    return [...quality.gaps, ...quality.relatedGaps].some((gap) =>
-      checks.has(gap.check),
+    const waiting = waitingRecordChecks(scope);
+    return [...quality.gaps, ...quality.relatedGaps].some(
+      (gap) => checks.has(gap.check) && !waiting.has(gap.check),
     )
       ? { ...filters, dataGap: undefined }
       : null;
@@ -105,7 +122,9 @@ const gapColumns = (
   ownGap: (check: DataCheck) => SQL,
 ) => {
   const own = new Set<DataCheck>(dataChecksByEntity[entity].options);
+  const waiting = waitingRecordChecks(scope);
   const failed = (check: DataCheck): SQL => {
+    if (waiting.has(check)) return sql`false`;
     if (scope.record?.quality)
       return sql`${[...scope.record.quality.gaps, ...scope.record.quality.relatedGaps].some((gap) => gap.check === check)}`;
     return own.has(check) ? ownGap(check) : relatedGapCondition(entity, check);
