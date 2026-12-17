@@ -104,9 +104,10 @@ describe("browser evidence acquisition", () => {
   it("follows only the next observed history page for a matching account, grant and origin", async () => {
     const { db, vendor, account, send, approval } =
       await setup("studio.example");
-    const historyUrl = "https://studio.example/ledger";
+    const origin = "https://studio.example";
+    const history = { origin, key: await sha256Hex(origin + "/ledger") };
     const profile = {
-      historyUrl,
+      history,
       vendorAccount: parseShortcodeFor("vendorAccount", account.shortcode),
       accountIdentityDigest: await sha256Hex("synthetic studio buyer"),
     };
@@ -123,7 +124,10 @@ describe("browser evidence acquisition", () => {
       await send({
         ...request,
         histories: [
-          { ...profile, historyUrl: "https://unrelated.example/ledger" },
+          {
+            ...profile,
+            history: { ...history, origin: "https://unrelated.example" },
+          },
         ],
       }),
     ).toMatchObject({ claim: null });
@@ -136,8 +140,8 @@ describe("browser evidence acquisition", () => {
       throw new Error("Missing generic history claim");
     const { target, run, lease } = first.claim;
     expect(target).toMatchObject({ ...profile, orderNumber: orderId, page: 1 });
-    expect(browserEvidenceDestination(target)?.href).toBe(historyUrl);
-    const report = (nextUrl?: string) =>
+    expect(browserEvidenceDestination(target)?.href).toBe(origin + "/");
+    const report = (nextPage?: number, finalUrl = origin + "/") =>
       send({
         action: "report",
         version,
@@ -145,32 +149,25 @@ describe("browser evidence acquisition", () => {
         lease,
         result: {
           kind: "missing_order",
-          finalUrl: historyUrl,
+          finalUrl,
           orderFound: false,
           hasNextPage: true,
           accountIdentityDigest: profile.accountIdentityDigest,
-          nextUrl,
+          nextPage,
         },
       });
-    for (const url of [
-      undefined,
-      historyUrl,
-      historyUrl + "?page=1",
-      historyUrl + "?page=3",
-      historyUrl + "?page=2&token=x",
-      "https://studio.example/buy?page=2",
-      "https://unrelated.example/ledger?page=2",
-    ]) {
-      expect(await report(url)).toMatchObject({ accepted: false });
-    }
-    const next = historyUrl + "?page=2";
-    expect(await report(next)).toMatchObject({ accepted: true });
+    for (const page of [undefined, 1, 3])
+      expect(await report(page)).toMatchObject({ accepted: false });
+    expect(await report(2, origin + "/ledger/private")).toMatchObject({
+      accepted: false,
+    });
+    expect(await report(2)).toMatchObject({ accepted: true });
     const drain = { action: "claim", version, pendingOnly: true } as const;
     expect(
       await send({ ...drain, amazonProfile: profile.accountIdentityDigest }),
     ).toMatchObject({ claim: null });
     for (const wrong of [
-      { ...profile, historyUrl: historyUrl + "/other" },
+      { ...profile, history: { ...history, key: await sha256Hex("other") } },
       { ...profile, accountIdentityDigest: approval.accountIdentityDigest },
     ]) {
       expect(await send({ ...drain, histories: [wrong] })).toMatchObject({
@@ -181,7 +178,7 @@ describe("browser evidence acquisition", () => {
     if (second.action !== "claim" || !second.claim)
       throw new Error("Lost continuation");
     expect(second.claim.run).toBe(run);
-    expect(browserEvidenceDestination(second.claim.target)?.href).toBe(next);
+    expect(second.claim.target).toMatchObject({ page: 2, history });
     expect(
       await send({
         action: "report",
@@ -190,7 +187,7 @@ describe("browser evidence acquisition", () => {
         lease: second.claim.lease,
         result: {
           kind: "missing_order",
-          finalUrl: next,
+          finalUrl: origin + "/",
           orderFound: true,
           hasNextPage: false,
           accountIdentityDigest: profile.accountIdentityDigest,
@@ -199,6 +196,48 @@ describe("browser evidence acquisition", () => {
     ).toMatchObject({ accepted: true });
     expect(await send({ ...request, histories: [profile] })).toMatchObject({
       claim: null,
+    });
+  });
+
+  it("replaces an enrolled history lease when a manual check needs a different route", async () => {
+    const { db, vendor, account, approval, send } = await setup();
+    await insert(db, "purchase", {
+      displayLabel: "Synthetic replacement",
+      date: new Date().toISOString().slice(0, 10),
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      orderId: orderNumber,
+    });
+    const first = await send({
+      action: "claim",
+      version,
+      histories: [
+        {
+          vendorAccount: approval.vendorAccount,
+          accountIdentityDigest: approval.accountIdentityDigest,
+          history: {
+            origin: "https://www.ebay.com",
+            key: await sha256Hex("local path"),
+          },
+        },
+      ],
+    });
+    if (first.action !== "claim" || !first.claim)
+      throw new Error("Expected enrolled history");
+    const manual = await send({ action: "approve", version, approval });
+    if (manual.action !== "approve" || !manual.run)
+      throw new Error("Missing manual successor");
+    expect(manual.run).not.toBe(first.claim.run);
+    expect(
+      await send({
+        action: "check",
+        version,
+        run: first.claim.run,
+        lease: first.claim.lease,
+      }),
+    ).toMatchObject({ accepted: false });
+    expect(await send({ action: "claim", version })).toMatchObject({
+      claim: { run: manual.run },
     });
   });
 

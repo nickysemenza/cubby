@@ -384,6 +384,13 @@ function contextRequest(detected: Detected): ContextRequest {
     .map((id) => id.trim())
     .filter((id) => id && id.length <= 64)
     .slice(0, 60);
+  // Account resolution needs only the host. History paths and canonical
+  // links may carry access credentials, even when there is no query string.
+  if (detected.kind === "order_list")
+    return {
+      url: new URL("/", detected.pageUrl).href,
+      ...(visibleOrderIds.length ? { visibleOrderIds } : {}),
+    };
   return {
     url: detected.pageUrl,
     ...(detected.canonicalUrl && isHttpsUrl(detected.canonicalUrl)
@@ -908,6 +915,7 @@ async function renderHandoff(grantId: string | null, signal: AbortSignal) {
 let evidenceControls = new AbortController();
 let discoveryCheck: { grantId: string; pending: boolean } | null = null;
 
+const legacyOrderSites = ["amazon", "ebay"] as const;
 const orderHistoryPage = browserHistoryProfile.omit({
   accountIdentityDigest: true,
 });
@@ -1008,6 +1016,7 @@ async function proveOrderHistory(
     grantId,
     parsed.data,
     existing ? "resume" : "enroll",
+    legacyOrderSites,
     async (current) => {
       if (!proof?.documentId || !(await unchanged(current))) return false;
       // Hydration can switch accounts without changing the active tab or URL.
@@ -1105,7 +1114,12 @@ async function renderOrderHistoryControls(
   for (const [index, profile] of profiles.entries()) {
     const row = element("div");
     const change = async (action: "pause" | "revoke") => {
-      const result = await updateOrderHistoryProfile(grantId, profile, action);
+      const result = await updateOrderHistoryProfile(
+        grantId,
+        profile,
+        action,
+        legacyOrderSites,
+      );
       byId("order-history-message").textContent =
         result !== "updated"
           ? "This enrollment changed. Check its current status."
@@ -1152,7 +1166,7 @@ async function renderEvidenceControls(
   void renderHandoff(currentGrantId, signal);
   await renderOrderHistoryControls(state, currentGrantId, liveReady, signal);
   if (signal.aborted) return;
-  for (const site of ["amazon", "ebay"] as const) {
+  for (const site of legacyOrderSites) {
     const section = byId(site + "-profile");
     section.hidden = !currentGrantId;
     if (currentGrantId) {

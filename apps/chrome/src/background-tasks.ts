@@ -2290,6 +2290,10 @@ async function exchangeEvidence(
   return parsed.success ? parsed.data : null;
 }
 
+function historyPage(index: string, page: number) {
+  return page === 1 ? index : index + "?page=" + page;
+}
+
 async function executeEvidenceClaim(
   connection: Connection,
   grantId: string,
@@ -2299,20 +2303,34 @@ async function executeEvidenceClaim(
   parcelReview: boolean,
   slot: EvidenceSlot,
 ) {
-  const url = browserEvidenceDestination(claim.target)?.href;
-  if (!url) return;
+  const destination = browserEvidenceDestination(claim.target);
+  if (!destination) return;
+  const reportUrl = destination.href;
   const order = claim.target.kind === "missing_order" ? claim.target : null;
+  const localProfile = async () =>
+    (await orderHistoryProfiles(grantId)).find(
+      (entry) =>
+        entry.vendorAccount === order?.vendorAccount &&
+        entry.accountIdentityDigest === order.accountIdentityDigest,
+    );
+  const profile = order?.history ? await localProfile() : undefined;
+  if (
+    order?.history &&
+    (!claim.automatic ||
+      !profile ||
+      new URL(profile.historyUrl).origin !== order.history.origin ||
+      (await sha256Hex(profile.historyUrl)) !== order.history.key)
+  )
+    return;
+  const url =
+    profile && order
+      ? historyPage(profile.historyUrl, order.page)
+      : destination.href;
   async function enrolled() {
     if (!order) return false;
-    if (order.historyUrl)
+    if (order.history)
       return (
-        claim.automatic &&
-        (await orderHistoryProfiles(grantId)).some(
-          (profile) =>
-            profile.vendorAccount === order.vendorAccount &&
-            profile.accountIdentityDigest === order.accountIdentityDigest &&
-            profile.historyUrl === order.historyUrl,
-        )
+        !!profile && (await localProfile())?.historyUrl === profile.historyUrl
       );
     const site = browserEvidenceOrderRetailer(order.orderNumber);
     return (
@@ -2321,7 +2339,9 @@ async function executeEvidenceClaim(
     );
   }
   const exactUrl = (candidate: string) =>
-    browserEvidenceUrlMatches(claim.target, candidate);
+    profile
+      ? candidate === url
+      : browserEvidenceUrlMatches(claim.target, candidate);
   const lease = {
     version: BROWSER_EVIDENCE_VERSION,
     run: claim.run,
@@ -2335,7 +2355,7 @@ async function executeEvidenceClaim(
     const state = await readState();
     return (
       (!claim.automatic || !(await evidencePaused(grantId, scope))) &&
-      ((!claim.automatic && !order?.historyUrl) ||
+      ((!claim.automatic && !order?.history) ||
         (order && (await enrolled())) ||
         (claim.target.kind === "carrier_tracking" &&
           (await enabledCarriers(grantId)).includes(claim.target.carrier))) &&
@@ -2767,25 +2787,22 @@ async function executeEvidenceClaim(
         if (
           observation.nextPageUrl &&
           claim.target.page < BROWSER_EVIDENCE_MAX_PAGE &&
-          !browserEvidenceUrlMatches(
-            {
-              ...claim.target,
-              page: claim.target.page + 1,
-              ...(claim.target.historyUrl && {
-                pageUrl: observation.nextPageUrl,
-              }),
-            },
-            observation.nextPageUrl,
-          )
+          !(profile
+            ? observation.nextPageUrl ===
+              historyPage(profile.historyUrl, claim.target.page + 1)
+            : browserEvidenceUrlMatches(
+                { ...claim.target, page: claim.target.page + 1 },
+                observation.nextPageUrl,
+              ))
         ) {
           await refuse("redirect");
           return;
         }
         await report({
           kind: "missing_order",
-          // The protocol uses the canonical history URL. Local verification
-          // also accepts the equivalent first page reached from the site menu.
-          finalUrl: url,
+          // Enrolled histories report only the origin. Chrome checked
+          // the document against the saved address and exact page above.
+          finalUrl: reportUrl,
           accountIdentityDigest: observation.identity,
           orderFound: observation.orderFound,
           // A legacy preview cannot account for printed charges.
@@ -2795,10 +2812,10 @@ async function executeEvidenceClaim(
             ? { receipt: observation.receipt }
             : {}),
           hasNextPage: observation.nextPageUrl !== null,
-          ...(claim.target.historyUrl &&
+          ...(claim.target.history &&
             observation.nextPageUrl &&
             claim.target.page < BROWSER_EVIDENCE_MAX_PAGE && {
-              nextUrl: observation.nextPageUrl,
+              nextPage: claim.target.page + 1,
             }),
         });
         return;
@@ -2833,7 +2850,14 @@ async function evidenceScope(
       !(await evidencePaused(grantId, entry.accountIdentityDigest)) &&
       (await hasHostPermission(entry.historyUrl))
     )
-      histories.push(entry);
+      histories.push({
+        vendorAccount: entry.vendorAccount,
+        accountIdentityDigest: entry.accountIdentityDigest,
+        history: {
+          origin: new URL(entry.historyUrl).origin,
+          key: await sha256Hex(entry.historyUrl),
+        },
+      });
   }
   const enabled = await enabledCarriers(grantId);
   const carriers = [];

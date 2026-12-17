@@ -722,7 +722,7 @@ export async function orderProfile(grantId: string, site: "amazon" | "ebay") {
     : undefined;
 }
 
-const legacyOrderSites = ["amazon", "ebay"] as const;
+type LegacySite = Parameters<typeof orderProfile>[1];
 const MAX_ORDER_HISTORY_PROFILES = 20;
 const orderHistoryKey = (grantId: string) => "orderHistoryProfiles:" + grantId;
 
@@ -754,6 +754,7 @@ export function updateOrderHistoryProfile(
   grantId: string,
   profile: BrowserHistoryProfile,
   action: "enroll" | "pause" | "resume" | "revoke",
+  legacyOrderSites: readonly LegacySite[],
   validate?: (state: ExtensionState) => Promise<boolean>,
 ) {
   return writeInOrder(async () => {
@@ -809,7 +810,7 @@ export function updateOrderHistoryProfile(
 
 export function enableLegacyOrderProfile(
   grantId: string,
-  site: (typeof legacyOrderSites)[number],
+  site: LegacySite,
   digest: string,
   expected: string | undefined,
 ) {

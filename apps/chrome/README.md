@@ -82,6 +82,8 @@ edits or decisions.
 Open a signed-in order list in Chrome. In **Capture settings → Order history**,
 choose **Enable checks for this account**. The control requires a matching
 Cubby Vendor Account and a history address without a query or fragment.
+Chrome keeps the history path locally. The enrollment sent to Cubby contains
+the account reference, site origin and digests for the profile and address.
 Capture verifies the signed-in profile and checks it again on every page.
 It follows a visible link to the next numbered page on the same path.
 It never sends the sought order number as a search query.

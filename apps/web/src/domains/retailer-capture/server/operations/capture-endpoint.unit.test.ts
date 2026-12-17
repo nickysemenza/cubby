@@ -836,7 +836,7 @@ describe("capture browser evidence protocol", () => {
     const histories = [
       {
         vendorAccount: "VACCT-SHP22",
-        historyUrl: "https://studio.example/ledger",
+        history: { origin: "https://studio.example", key: "3".repeat(64) },
         accountIdentityDigest: "2".repeat(64),
       },
     ];

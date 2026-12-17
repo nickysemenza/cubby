@@ -53,13 +53,13 @@ test("generic order history requires the original store account to resume", asyn
     });
     await expect(enable).toBeVisible();
 
-    harness.mock.contexts.set(LIST_URL, { vendorAccount: null });
+    harness.mock.contexts.set(ACCOUNT + "/", { vendorAccount: null });
     await enable.click();
     await expect(status).toHaveText(
       "The Cubby account for this store could not be verified.",
     );
     expect(await stored(key)).toBeUndefined();
-    harness.mock.contexts.delete(LIST_URL);
+    harness.mock.contexts.delete(ACCOUNT + "/");
 
     await enable.click();
     await expect
@@ -72,6 +72,12 @@ test("generic order history requires the original store account to resume", asyn
         },
       ]);
     await expect(enable).toHaveCount(0);
+    expect(harness.mock.callsTo("context").at(-1)?.body).toMatchObject({
+      url: ACCOUNT + "/",
+    });
+    expect(JSON.stringify(harness.mock.callsTo("context"))).not.toContain(
+      LIST_URL,
+    );
     await section.getByRole("button", { name: "Pause checks" }).click();
     await expect.poll(() => stored(pauseKey)).toBe(true);
 
@@ -119,6 +125,7 @@ test("an enrolled store drains two verified pages without leaking the order into
       ),
     });
     const key = "orderHistoryProfiles:" + mock.config.grant.id;
+    const binding = { origin: ACCOUNT, key: await sha256Hex(LIST_URL) };
     const nextUrl = LIST_URL + "?page=2";
     const visits: string[] = [];
     await context.route(ACCOUNT + "/**", (route) => {
@@ -131,7 +138,7 @@ test("an enrolled store drains two verified pages without leaking the order into
            <a rel="me" href="/members/customer-42">Profile</a>
          </nav><main><h1>My purchases</h1>
            <a href="/detail?order_number=${url === nextUrl ? "SO-4567" : "SO-1234"}">View purchase details</a>
-           ${url === LIST_URL ? '<a rel="next" href="?page=2">Earlier items</a>' : ""}
+           ${url === LIST_URL ? '<a class="pagination__next" href="?page=2">&rsaquo;</a>' : ""}
          </main>`,
       });
     });
@@ -142,12 +149,19 @@ test("an enrolled store drains two verified pages without leaking the order into
       if (request.action === "claim") {
         const enabled = request.histories?.some(
           (p) =>
-            p.historyUrl === LIST_URL &&
+            p.history.key === binding.key &&
+            p.history.origin === ACCOUNT &&
             p.vendorAccount === profile.vendorAccount &&
             p.accountIdentityDigest === profile.accountIdentityDigest,
         );
         let claim: BrowserEvidenceClaim | null = null;
-        if (enabled && issued === results.length && issued < 2) {
+        if (
+          enabled &&
+          issued === results.length &&
+          issued < 2 &&
+          (!issued ||
+            (results[0]?.kind === "missing_order" && results[0].nextPage === 2))
+        ) {
           drains.push(!!request.pendingOnly);
           issued++;
           claim = {
@@ -157,10 +171,11 @@ test("an enrolled store drains two verified pages without leaking the order into
             expiresAt: new Date(Date.now() + 90000).toISOString(),
             target: {
               kind: "missing_order",
-              ...profile,
+              vendorAccount: profile.vendorAccount,
+              accountIdentityDigest: profile.accountIdentityDigest,
+              history: binding,
               page: issued,
               orderNumber: "SO-4567",
-              ...(issued === 2 && { pageUrl: nextUrl }),
             },
           };
         }
@@ -183,17 +198,21 @@ test("an enrolled store drains two verified pages without leaking the order into
           kind: "missing_order",
           orderFound: false,
           hasNextPage: true,
-          nextUrl,
+          nextPage: 2,
         },
         {
           kind: "missing_order",
           orderFound: true,
           hasNextPage: false,
-          finalUrl: nextUrl,
+          finalUrl: ACCOUNT + "/",
         },
       ]);
     expect(drains).toEqual([false, true]);
     expect(visits).toEqual([LIST_URL, nextUrl]);
+    expect(JSON.stringify(results)).not.toContain(LIST_URL);
+    expect(JSON.stringify(mock.callsTo("commands/next"))).not.toContain(
+      LIST_URL,
+    );
     expect(mock.clips).toEqual([]);
   } finally {
     await harness.cleanup();

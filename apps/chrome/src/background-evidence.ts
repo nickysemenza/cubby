@@ -511,7 +511,7 @@ export async function readEvidenceDocument(
           '[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"]',
         ) &&
         (link.relList.contains("next") ||
-          /^(?:next(?: page)?|older (?:orders|purchases))$/iu.test(
+          /^(?:next(?: page)?|older (?:orders|purchases)|[›»→❯>])$/iu.test(
             (link.getAttribute("aria-label") || link.innerText).trim(),
           )),
     );
