@@ -494,6 +494,7 @@ function pageIndependent(call: Call) {
       evidence: { version: 1, action: "claim" },
       canonicalTracking: true,
       parcelReview: true,
+      receiptCharges: true,
     },
   });
   return true;
