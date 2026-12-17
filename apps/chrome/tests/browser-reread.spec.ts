@@ -33,11 +33,47 @@ test("a Run can revisit a visible section beyond the text limit without widening
   expect(await read(".*")).toBe(original);
 });
 
+test("short order details are ready while sparse histories and busy pages wait", async ({
+  page,
+}) => {
+  await page.route("https://fixture.test/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main><h1>Records</h1><p>${"Item description ".repeat(8)}</p></main>`,
+    }),
+  );
+  const readiness = async (path: string) => {
+    await page.goto("https://fixture.test/" + path);
+    if (path.includes("busy"))
+      await page
+        .locator("p")
+        .evaluate((el) => el.setAttribute("aria-busy", "true"));
+    return (
+      await page.evaluate(compactPageBundle, {
+        text: 500,
+        recipeHtml: 0,
+        mode: "evidence" as const,
+        jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+      })
+    ).readiness;
+  };
+  expect(await readiness("order/details")).toMatchObject({ ready: true });
+  expect(await readiness("account/orders/")).toMatchObject({
+    ready: false,
+    reason: "order_history_hydrating",
+  });
+  expect(await readiness("orders/busy")).toMatchObject({
+    ready: false,
+    reason: "busy_indicator",
+  });
+});
+
 test("a Run rereads the loaded document and follows an observed link in its own tab", async () => {
   test.setTimeout(90_000);
   const harness = await launch("consented");
   const { mock, context } = harness;
   const url = "https://shop.example.com/history";
+  const earlier = "https://shop.example.com/history?page=22";
   const detail = "https://shop.example.com/order/details";
   const visits: string[] = [];
   try {
@@ -50,7 +86,11 @@ test("a Run rereads the loaded document and follows an observed link in its own 
       visits.push(path);
       return route.fulfill({
         contentType: "text/html",
-        body: `<title>Fixture</title><main><h1>Orders</h1><p>${"Order line ".repeat(40)}</p><a href="${detail}">View order details</a><script>document.write(sessionStorage.getItem("test") || "Fresh tab"); sessionStorage.setItem("test","Retained tab")</script></main>`,
+        body: `<title>Fixture</title><main><h1>Orders</h1><p>${"Order line ".repeat(40)}</p>${path === earlier ? '<a href="/order/details">View order details</a>' : '<a href="/history?page=22&amp;utm_source=test">Earlier purchases</a>'}
+        <a href="/history?page=23">Submit payment</a>
+        <a href="/history?page=24&amp;Page=25">More</a>
+        <a href="/history/approve">More purchases</a>
+        <a href="/history?page=next">Older</a><script>document.write(sessionStorage.getItem("test") || "Fresh tab"); sessionStorage.setItem("test","Retained tab")</script></main>`,
       });
     });
     const queue = (
@@ -87,6 +127,9 @@ test("a Run rereads the loaded document and follows an observed link in its own 
     queue("read", url + "#current", "RUN-AAAA");
     const page = await connect(harness);
     await expect.poll(() => mock.results.length).toBe(1);
+    const first = mock.results[0];
+    if (first?.outcome !== "completed") throw new Error("Missing history");
+    expect(first.observation.links.map((link) => link.href)).toEqual([earlier]);
     const runner = async () =>
       harness.worker.evaluate(
         async () =>
@@ -101,18 +144,25 @@ test("a Run rereads the loaded document and follows an observed link in its own 
       .poll(() => mock.callsTo("runs/RUN-AAAA").length, { timeout: 30000 })
       .toBeGreaterThan(0);
     queue("reread", url, "RUN-AAAA");
+    queue("follow", earlier, "RUN-AAAA");
     queue("follow", detail, "RUN-AAAA");
     queue("reread", detail, "RUN-BBBB");
     await fireAlarm(harness, "cubby-tasks");
-    await expect.poll(() => mock.results.length, { timeout: 25000 }).toBe(4);
+    await expect.poll(() => mock.results.length, { timeout: 25000 }).toBe(5);
     expect(
       mock.results.map((r) =>
         r.outcome === "completed"
           ? r.observation.text.match(/Fresh tab|Retained tab/u)?.[0]
           : [r.errorCode, r.errorMessage, visits],
       ),
-    ).toEqual(["Fresh tab", "Fresh tab", "Retained tab", "Fresh tab"]);
-    expect(visits).toEqual([url, detail, detail]);
+    ).toEqual([
+      "Fresh tab",
+      "Fresh tab",
+      "Retained tab",
+      "Retained tab",
+      "Fresh tab",
+    ]);
+    expect(visits).toEqual([url, earlier, detail, detail]);
     await expect
       .poll(async () => (await runner())?.taskId)
       .toBe("between-turns");
@@ -122,8 +172,8 @@ test("a Run rereads the loaded document and follows an observed link in its own 
     await page.bringToFront();
     queue("reread", detail, "RUN-BBBB");
     await fireAlarm(harness, "cubby-tasks");
-    await expect.poll(() => mock.results.length, { timeout: 12000 }).toBe(5);
-    expect(visits).toEqual([url, detail, detail, detail]);
+    await expect.poll(() => mock.results.length, { timeout: 12000 }).toBe(6);
+    expect(visits).toEqual([url, earlier, detail, detail, detail]);
     await expect
       .poll(async () => (await runner())?.taskId)
       .toBe("between-turns");

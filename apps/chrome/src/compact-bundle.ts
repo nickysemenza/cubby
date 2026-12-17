@@ -224,6 +224,7 @@ export function compactPageBundle(limits: {
         // with U+FFFD, so malformed or triple-encoded values are dropped
         // cleanly while legitimate multi-digit order IDs stay intact.
         const ALLOWLIST = new Set([
+          "page",
           "orderID",
           "orderId",
           "order_id",
@@ -254,6 +255,11 @@ export function compactPageBundle(limits: {
             const decodedName = nameForms.at(-1)!;
             if (!ALLOWLIST.has(decodedName)) continue;
             const decodedVal = valForms.at(-1)!;
+            if (
+              decodedName === "page" &&
+              !/^[1-9][0-9]{0,5}$/u.test(decodedVal)
+            )
+              continue;
             if (secretValue(decodedVal)) continue;
             kept.append(decodedName, decodedVal);
           }
@@ -793,6 +799,9 @@ export function compactPageBundle(limits: {
         walkText(anchor) || anchor.getAttribute("aria-label") || "",
       ).slice(0, 300);
       if (
+        (parsed.searchParams.has("page") &&
+          parsed.origin === location.origin &&
+          !!text) ||
         LINK_PATH_MATCH.test(parsed.pathname) ||
         (text && !anchor.closest(SITE_CHROME) && RECEIPT_LINK_TEXT.test(text))
       ) {
@@ -3052,9 +3061,7 @@ export function compactPageBundle(limits: {
       ),
     );
     const isOrderHistoryPath =
-      /\/(?:orders?|order-history|purchases|purchase-history)(?:\/|$)/iu.test(
-        path,
-      );
+      /\/(?:orders?|order-history|purchases|purchase-history)\/?$/iu.test(path);
     const hasEmptyOrdersMessage =
       /\b(?:no\s+orders(?:\s+(?:yet|found))?|haven['’]t\s+placed\s+any\s+orders|0\s+orders|no\s+purchases(?:\s+yet)?)\b/iu.test(
         (primaryRoot?.textContent ?? "").slice(0, 4_000),
@@ -3229,7 +3236,7 @@ export function waitForStableDom(options: {
         ),
       );
       const isOrderHistory =
-        /\/(?:orders?|order-history|purchases|purchase-history)(?:\/|$)/iu.test(
+        /\/(?:orders?|order-history|purchases|purchase-history)\/?$/iu.test(
           location.pathname,
         );
       const hasOrderLinks =

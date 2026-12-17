@@ -74,6 +74,7 @@ import {
   isDeniedBrowserHost,
   normalizeBrowserDomain,
 } from "@cubby/schemas/values/browser-domains";
+import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import {
@@ -115,7 +116,6 @@ import {
 } from "~/domains/run/server/repo/run-control";
 import { resolveProductBrandName } from "~/domains/vendor/server/repo/product-brand";
 import { env } from "~/env";
-import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
 import { runDecisionChoice } from "~/server/ai/decision-model";
 import { BROWSER_STAGED_IMAGE_VERIFY_FEATURE } from "~/server/ai/policy/features";
 import { getPurchaseImportRunAgentNamespace } from "~/server/cf-env";

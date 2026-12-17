@@ -12,13 +12,13 @@ import {
 } from "@cubby/schemas/browser-companion";
 import type { ImageShortcode, VendorId } from "@cubby/schemas/identifiers";
 import { isErrorPageTitle } from "@cubby/schemas/values/browser-capture";
+import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 
 import {
   canonicalOrderId,
   normalizeOrderKey,
 } from "~/domains/purchase-money/server/policy/order-identity";
-import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
 import type {
   BrowserClipBundle,
   BrowserExtractedOrder,

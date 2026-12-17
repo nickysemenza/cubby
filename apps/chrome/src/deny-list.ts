@@ -1,3 +1,4 @@
+import { decodedForms } from "@cubby/schemas/values/safe-page-url";
 /**
  * Pages the extension leaves alone: non-https protocols, local/private hosts,
  * explicit auth endpoints (`/login`, `/oauth`, etc.) and any member-supplied
@@ -170,37 +171,6 @@ const UNSAFE_LINK_WORD =
 const SECRET_QUERY_KEY =
   /^(?:token|sig|signature|auth|key|secret|password|session|email|code)$|token|signature|secret|password|session/iu;
 const EMAIL = /[^\s@/?&=]+@[^\s@/?&=]+\.[a-z]{2,}/iu;
-
-const STILL_ENCODED = /%[0-9a-f]{2}/iu;
-
-function hasControl(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return true;
-  }
-  return false;
-}
-
-/**
- * Every spelling of `value` decoded up to twice (`%252F` → `%2F` → `/`), or
- * null when an escape is malformed, a control character appears, or residual
- * percent-encoding remains after the second round.
- */
-function decodedForms(value: string): string[] | null {
-  const forms = [value];
-  let current = value;
-  for (let round = 0; round < 2; round++) {
-    if (!current.includes("%")) break;
-    try {
-      current = decodeURIComponent(current);
-    } catch {
-      return null;
-    }
-    forms.push(current);
-  }
-  if (STILL_ENCODED.test(current) || forms.some(hasControl)) return null;
-  return forms;
-}
 
 /**
  * Whether `rawUrl` is a safe order detail link to open from the order list

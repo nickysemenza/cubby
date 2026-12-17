@@ -13,6 +13,7 @@
  *   cross-host/root redirect, verified both before and after DOM reads and
  *   media staging.
  */
+import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import {
   BROWSER_EVIDENCE_VERSION,
   BROWSER_EVIDENCE_MAX_PAGE,
@@ -1384,60 +1385,22 @@ const AGENT_ORDER_LABEL =
 const AGENT_PRODUCT_PATH =
   /\/(?:dp|gp\/product|products?|p|ip|items?)\/[^/?#]+/iu;
 const AGENT_UNSAFE_LINK_LABEL =
-  /\b(?:sign\s*(?:in|out)|log\s*(?:in|out)|cancel|return|refund|delete|remove|reorder|buy\s+again|add\s+to\s+cart|checkout)\b/iu;
+  /\b(?:sign\s*(?:in|out)|log\s*(?:in|out)|cancel|return|refund|delete|remove|reorder|buy\s+again|add\s+to\s+cart|checkout|submit|confirm|approve|subscribe|pay\s+now|save\s+changes)\b/iu;
 
 function sanitizeObservedUrl(rawUrl: string | undefined): string | undefined {
   if (!rawUrl) return undefined;
   return bareUrl(rawUrl) ?? undefined;
 }
 
-/** Read-only query keys matching server `verifiedPageUrl` (`safe-page-url.ts`). */
-const AGENT_READ_ONLY_PARAMS = new Set([
-  "id",
-  "orderid",
-  "order_id",
-  "ordernumber",
-  "order_number",
-  "sku",
-  "v",
-  "variant",
-  "region_country",
-]);
-
-/** Tracking parameters safe to strip without losing page/order identity. */
-const AGENT_TRACKING_PARAM =
-  /^(?:utm_[a-z0-9_]+|fbclid|gclid|mc_cid|mc_eid|ref_?|pf_rd_[a-z0-9_]+|pd_rd_[a-z0-9_]+|qid|sr|sprefix|crid|dib|dib_tag|_encoding|psc|tag|linkcode|camp|creative|creativeasin|source|trk|campaign|medium)$/iu;
-
-/**
- * Validates `rawHref` against `safeOrderDetailUrl` first (rejecting any unsafe
- * action, secret, or email parameter before stripping), strips only known
- * tracking parameters and fragments, and rejects any URL that still carries a
- * non-allowlisted identifying parameter (e.g. `receipt_id`) instead of
- * silently collapsing distinct pages onto the same path.
- */
+/** The isolated reader drops tracking parameters and rejects lossy links.
+ * Apply both the local grant boundary and the server's exact URL policy. */
 function canonicalAgentHref(
   rawHref: string,
   pageUrl: string,
   extraDenied: readonly string[],
-): string | null {
+) {
   if (!safeOrderDetailUrl(rawHref, pageUrl, extraDenied)) return null;
-  const parsed = new URL(rawHref);
-  parsed.hash = "";
-  const kept = new URLSearchParams();
-  for (const [key, value] of parsed.searchParams.entries()) {
-    const lower = key.toLowerCase();
-    if (AGENT_READ_ONLY_PARAMS.has(lower)) {
-      kept.append(key, value);
-    } else if (!AGENT_TRACKING_PARAM.test(lower)) {
-      // Unknown non-tracking parameter may identify the specific order/receipt;
-      // reject rather than stripping it and colliding distinct URLs.
-      return null;
-    }
-  }
-  const search = kept.toString();
-  parsed.search = search ? `?${search}` : "";
-  const cleanHref = parsed.href;
-  return safeOrderDetailUrl(cleanHref, pageUrl, extraDenied) ? cleanHref : null;
+  return verifiedPageUrl(rawHref);
 }
 
 function agentLinksFromBundle(
@@ -1707,7 +1670,8 @@ async function executeClaimedAgentCommand(
     return false;
   }
   if (
-    !isHttpsUrl(command.url) ||
+    !verifiedPageUrl(command.url) ||
+    hostOf(command.url) !== command.expectedHost ||
     isCubbyOrigin(command.url, connection) ||
     isDenied(command.url, initialState)
   ) {
@@ -1718,7 +1682,7 @@ async function executeClaimedAgentCommand(
         outcome: "failed",
         claimToken,
         errorCode: "denied_domain",
-        errorMessage: "URL is denied or points to Cubby itself.",
+        errorMessage: "Page is outside the approved read-only scope.",
       },
       initiatingGrantId,
     );
@@ -1968,7 +1932,7 @@ async function observeAgentPage(
         outcome: "completed",
         claimToken,
         observation: {
-          url: sanitizeObservedUrl(command.url) ?? bundle.pageUrl,
+          url: verifiedPageUrl(command.url) ?? bundle.pageUrl,
           finalUrl: bundle.pageUrl,
           origin: new URL(bundle.pageUrl).origin,
           title: (bundle.title || guarded.settledTab.title || "").slice(0, 400),

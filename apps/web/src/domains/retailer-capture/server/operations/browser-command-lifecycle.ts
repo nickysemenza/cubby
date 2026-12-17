@@ -25,6 +25,7 @@ import {
   isDeniedBrowserHost,
   normalizeBrowserDomain,
 } from "@cubby/schemas/values/browser-domains";
+import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import {
   and,
   asc,
@@ -41,7 +42,6 @@ import {
 import type { z } from "zod";
 
 import { scheduleCoordinatorExecution } from "~/domains/run/server/repo/run-control";
-import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
 import { getPurchaseImportRunAgentNamespace } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import {

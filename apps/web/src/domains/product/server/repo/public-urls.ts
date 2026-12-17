@@ -8,9 +8,9 @@ import {
   type ProductFetchPageMarkdownOut,
 } from "@cubby/schemas/product";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
+import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 
-import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";

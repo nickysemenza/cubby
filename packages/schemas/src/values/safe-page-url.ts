@@ -1,4 +1,4 @@
-import { normalizeBrowserDomain } from "@cubby/schemas/browser-companion";
+import { normalizeBrowserDomain } from "./browser-domains";
 
 /**
  * The only query parameters a stored or reopened page may carry: read-only
@@ -7,6 +7,7 @@ import { normalizeBrowserDomain } from "@cubby/schemas/browser-companion";
  * `action=cancel`) refuses the URL.
  */
 const READ_ONLY_PARAMS: ReadonlySet<string> = new Set([
+  "page",
   "id",
   "orderid",
   "order_id",
@@ -23,9 +24,9 @@ const REDIRECT_PATH = /\/(?:redirect|redir|track|click|r|l|out|go)(?:\/|$)/iu;
  * page.
  */
 const ACTION_PATH =
-  /\/(?:cancel|refund|delete|remove|logout|log-out|signout|sign-out|login|log-in|signin|sign-in|oauth|sso|auth|unsubscribe|return-items?|start-return|reorder|checkout)(?:[/_.-]|$)/iu;
+  /\/(?:cancel|refund|delete|remove|logout|log-out|signout|sign-out|login|log-in|signin|sign-in|oauth|sso|auth|unsubscribe|return-items?|start-return|reorder|checkout|approve|confirm|submit|reset|subscribe|purchase-now|buy-now|add-to-cart|send|pay-now)(?:[/_.-]|$)/iu;
 const ACTION_VALUE =
-  /(?:^|[^a-z])(?:cancel|refund|delete|remove|logout|log-out|signout|sign-out|login|log-in|signin|sign-in|oauth|sso|auth|unsubscribe|return-items?|start-return|reorder|checkout)(?:[^a-z]|$)/iu;
+  /(?:^|[^a-z])(?:cancel|refund|delete|remove|logout|log-out|signout|sign-out|login|log-in|signin|sign-in|oauth|sso|auth|unsubscribe|return-items?|start-return|reorder|checkout|approve|confirm|submit|reset|subscribe|purchase-now|buy-now|add-to-cart|send|pay-now)(?:[^a-z]|$)/iu;
 /** Any `@` character (email or userinfo) anywhere in a decoded path or query. */
 const HAS_AT = /@/u;
 /** Whether a decoded value carries a C0 control character or DEL. */
@@ -45,7 +46,7 @@ const MAX_DECODE_ROUNDS = 2;
  * (`%2563ancel` → `%63ancel` → `cancel`), or null when it is malformed,
  * carries a control character or is still encoded after the last round.
  */
-function decodedForms(value: string): string[] | null {
+export function decodedForms(value: string): string[] | null {
   const forms = [value];
   let current = value;
   for (let round = 0; round < MAX_DECODE_ROUNDS; round++) {
@@ -92,6 +93,7 @@ export function verifiedPageUrl(value: string): string | null {
   // with U+FFFD, so invalid escapes are always refused.
   const rawQuery = url.search.startsWith("?") ? url.search.slice(1) : "";
   if (rawQuery) {
+    const seen = new Set<string>();
     for (const pair of rawQuery.split("&")) {
       const eq = pair.indexOf("=");
       const rawName = (eq === -1 ? pair : pair.slice(0, eq)).replace(
@@ -104,6 +106,13 @@ export function verifiedPageUrl(value: string): string | null {
       );
       const names = decodedForms(rawName);
       const values = decodedForms(rawParam);
+      const key = rawName.toLowerCase();
+      if (
+        seen.has(key) ||
+        (key === "page" && !/^[1-9][0-9]{0,5}$/u.test(rawParam))
+      )
+        return null;
+      seen.add(key);
       if (
         !names ||
         !values ||

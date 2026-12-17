@@ -1,7 +1,7 @@
 import type { ProductId, VendorId } from "@cubby/schemas/identifiers";
+import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { and, desc, eq, inArray, isNull, or } from "drizzle-orm";
 
-import { verifiedPageUrl } from "~/lib/vendor/safe-page-url";
 import type { Database } from "~/server/db";
 import { browserProductEvidence } from "~/server/db/browser-companion-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
