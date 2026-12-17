@@ -21,8 +21,12 @@ import {
   mailSource,
   retainedMailFixture,
 } from "~/domains/purchase-import/server/operations/order-import.fixtures";
-import { readEmailMailKeys } from "~/domains/purchase-import/server/repo/mail-rule-evidence";
+import {
+  readEmailMailKeys,
+  refreshStaleMailKeysPage,
+} from "~/domains/purchase-import/server/repo/mail-rule-evidence";
 import { readKeyedOrderTargets } from "~/domains/purchase-money/server/repo/order-purchase-review";
+import { fetchShipmentTrackingLinks } from "~/domains/shipment/server/operations/tracking-links";
 import { shipmentScaffold } from "~/domains/shipment/server/repo/entity-repository";
 import { shipmentTrackingReport } from "~/domains/shipment/server/repo/report-shipment";
 import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
@@ -750,6 +754,157 @@ describe("Shipment retained evidence", () => {
     expect(other.id).not.toBe(order.id);
   });
 
+  it.each(["exact", "different label", "unowned bill", "two bills"])(
+    "matches a tracking mirror to an exported postal label (%s)",
+    async (scenario) => {
+      const world = await memberImportWorld(ctx.db, ctx.actor, {
+        vendor: { name: "Synthetic postage", website: "https://goshippo.com" },
+      });
+      const number = "9400111899223856928499";
+      const sync = await startShopSync(
+        ctx.db,
+        ctx.actor,
+        world.party.id,
+        "incremental",
+      );
+      const mapped = await mapShopOrder(
+        {
+          id: "synthetic-postal-label",
+          fulfillment: {
+            events: [
+              {
+                type: "in_transit",
+                tracking_number: number,
+                carrier: "USPS",
+                occurred_at: "2026-06-03T12:00:00Z",
+              },
+            ],
+          },
+        },
+        true,
+      );
+      await intakeShopOrder(ctx.db, ctx.actor, world.party.id, sync, mapped);
+      const bill = async (orderId: string) => {
+        const order = await insertWithShortcode(ctx.db, "purchase", {
+          vendorId: world.vendor.id,
+          purchaserOverrideId:
+            scenario === "unowned bill" ? null : world.party.id,
+          orderId,
+          date: "2026-06-08",
+        });
+        await getDb(ctx.db)
+          .insert(sourceOrderObservation)
+          .values({
+            ledgerPartyId: world.party.id,
+            purchaseId: order.id,
+            vendorId: world.vendor.id,
+            orderKey: orderId,
+            sourceKind: "vendor_export",
+            sourceExternalKey: orderId,
+            checksum: await sha256Hex(orderId),
+            contentFingerprint: await sha256Hex(orderId),
+            productBindings: [],
+            extraction: {
+              status: "ready",
+              candidate: {
+                orderId,
+                orderedAt: "2026-06-08T12:00:00Z",
+                merchant: "Synthetic postage",
+                currency: "USD",
+                printedGrandTotal: 10,
+                lines: [
+                  {
+                    title:
+                      "USPS shipping label " +
+                      (scenario === "different label"
+                        ? "9400111899223856928400"
+                        : number),
+                    amount: 10,
+                    lineKind: "shipping",
+                    costType: "services",
+                  },
+                ],
+                payments: [],
+                allShipmentsDelivered: true,
+              },
+            },
+          });
+        return order;
+      };
+      const order = await bill("SYN-100");
+      if (scenario === "two bills") await bill("SYN-101");
+      await convergeShipmentsPage(ctx.db, null);
+      await convergeShipmentsPage(ctx.db, null);
+      const [row] = await getDb(ctx.db).select().from(shipment);
+      expect(row?.purchaseId).toBe(scenario === "exact" ? order.id : null);
+      expect(row?.purpose).toBe(scenario === "exact" ? "outgoing" : "incoming");
+    },
+  );
+
+  it("indexes a never-keyed related original and stores verified tracker evidence apart from printed keys", async () => {
+    const world = await memberImportWorld(ctx.db, ctx.actor);
+    const original = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: world.party.id,
+      messageId: "synthetic-tracker",
+      checksum: "d".repeat(64),
+      subject: "Order S1234567 shipped",
+      sender: "Store <support@sendcutsend.com>",
+      content: {
+        snippet: null,
+        bodyText: "Order S1234567 shipped",
+        bodyHtml: `<a href="http://url4400.sendcutsend.com/ls/click?upn=${"x".repeat(1550)}">VIEW MY ORDER</a>`,
+      },
+    });
+    expect((await refreshStaleMailKeysPage(ctx.db, null)).refreshed).toBe(1);
+    const read = async () =>
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(email)
+          .where(eq(email.orderMailId, original.id))
+      )[0]!;
+    const source = await read();
+    expect(source.orderKeys).toContain("S1234567");
+    expect(source.structuredSignals?.trackingLinks).toHaveLength(1);
+    const calls: string[] = [];
+    const result = await fetchShipmentTrackingLinks(
+      ctx.db,
+      { emailId: parseShortcodeFor("email", source.shortcode), poll: false },
+      ctx.actor,
+      {
+        egress: null,
+        fetcher: async (url) => {
+          calls.push(String(url));
+          return calls.length === 1
+            ? new Response(null, {
+                status: 302,
+                headers: {
+                  location:
+                    "https://app.sendcutsend.com/public#/tracker?code=syntheticSecret0000",
+                },
+              })
+            : Response.json({
+                data: {
+                  reference_number: "S1234567",
+                  shipments: [
+                    { service: "ups", tracking_number: "1Z999AA10123456789" },
+                  ],
+                },
+              });
+        },
+      },
+    );
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatch(/^https:/u);
+    expect(JSON.stringify(result)).not.toContain("syntheticSecret");
+    const indexed = await read();
+    expect(indexed.trackingKeys).toEqual([]);
+    expect(indexed.structuredSignals?.resolvedTracking).toEqual([
+      { order: "S1234567", carrier: "UPS", number: "1Z999AA10123456789" },
+    ]);
+    expect((await refreshStaleMailKeysPage(ctx.db, null)).refreshed).toBe(0);
+  });
+
   it.each([
     "carrier first",
     "tracking page",
@@ -763,6 +918,8 @@ describe("Shipment retained evidence", () => {
     "merchant first",
     "late merchant capture",
     "sms",
+    "resolved tracker",
+    "wrong tracker order",
     "stale keys",
     "outside period",
     "return",
@@ -914,6 +1071,28 @@ describe("Shipment retained evidence", () => {
             decidedByUserId: buyerUserId,
             proposedBy: null,
           });
+        }
+        if (
+          scenario === "resolved tracker" ||
+          scenario === "wrong tracker order"
+        ) {
+          await getDb(ctx.db)
+            .update(email)
+            .set({
+              trackingKeys: [],
+              structuredSignals: {
+                ...message!.structuredSignals!,
+                resolvedTracking: [
+                  {
+                    number,
+                    carrier: "UPS",
+                    order:
+                      scenario === "resolved tracker" ? orderId : "SYN-OTHER",
+                  },
+                ],
+              },
+            })
+            .where(eq(email.id, message!.id));
         }
         if (scenario === "stale keys")
           await getDb(ctx.db)
@@ -1079,6 +1258,7 @@ describe("Shipment retained evidence", () => {
         .from(shipment)
         .where(eq(shipment.shortcode, noticeCapture.shipmentIds[0]!));
       const match = [
+        "resolved tracker",
         "carrier first",
         "tracking page",
         "shop tracking",

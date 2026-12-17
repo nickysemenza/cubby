@@ -319,20 +319,52 @@ type KeyedMail = Pick<
  * text its read shows. Structured markup is read from the full HTML, and
  * tracking links from every compacted link, not only the read's bounded page.
  */
-function retainedMailEvidence(
+export function retainedMailEvidence(
   mail: Omit<KeyedMail, "id" | "rawChecksum">,
 ): MailKeys & { structuredSignals: EmailStructuredSignals } {
   const content = mailReadContent(mail.content, {});
   const text = [content.preheader, content.bodyText].filter(Boolean).join("\n");
-  const links = mail.content.bodyHtml
-    ? htmlWasm.compact_email_html(mail.content.bodyHtml).links
-    : content.links;
+  const compact = mail.content.bodyHtml
+    ? htmlWasm.compact_email_html(mail.content.bodyHtml)
+    : null;
+  const links = compact?.links ?? content.links;
+  // The read page drops long links, images and trailing text for display.
+  // Only accept Narvar's parcel image format, never fetch remote images.
+  const keys = extractMailKeys({
+    subject: mail.subject,
+    text,
+    links: links.map((link) => link.href),
+  });
+  const found = new Map(keys.trackingKeys.map((key) => [key.number, key]));
+  for (const body of new Set([compact?.text, mail.content.bodyText])) {
+    if (!body || body === content.bodyText) continue;
+    for (const key of trackingKeys(body, [])) {
+      if (!found.has(key.number)) found.set(key.number, key);
+    }
+  }
+  for (const { src } of compact?.images ?? []) {
+    if (
+      !/^https:\/\/prod\.narvar\.com\/[^/]+\/trackingimg\/[a-z0-9_-]+\?/iu.test(
+        src,
+      )
+    )
+      continue;
+    const url = new URL(src);
+    const order = url.searchParams.get("order_number");
+    if (!order || !keys.orderKeys.includes(normalizeOrderKey(order))) continue;
+    for (const raw of url.searchParams
+      .getAll("tracking_numbers")
+      .flatMap((value) => value.split(","))) {
+      const number = trackingIdentityNumber(normalizeTrackingNumber(raw));
+      const carrier = carrierFromNumberInContext(number, url.pathname);
+      if (carrier && !found.has(number)) found.set(number, { number, carrier });
+    }
+  }
   return {
-    ...extractMailKeys({
-      subject: mail.subject,
-      text,
-      links: content.links.map((link) => link.href),
-    }),
+    orderKeys: keys.orderKeys.filter(
+      (key) => !found.has(normalizeTrackingNumber(key)),
+    ),
+    trackingKeys: [...found.values()],
     structuredSignals: extractStructuredSignals({
       sender: mail.sender ?? mail.content.headers?.from ?? null,
       subject: mail.subject,
@@ -392,7 +424,8 @@ const MAIL_KEYS_REFRESH_PAGE = 50;
  * the Email's checksum). A change to the key extractor ships a migration that
  * clears `mailKeysChecksum` on the keys it would change; the maintenance pass
  * then rewrites them here instead of waiting for each Email to be read again.
- * Never-keyed Emails stay lazy, and a disposed original keeps its last keys.
+ * Older related mail may have settled before indexing. Include those originals
+ * too, leaving unrelated mail lazy and disposed originals untouched.
  */
 export async function refreshStaleMailKeysPage(
   db: Database,
@@ -406,7 +439,10 @@ export async function refreshStaleMailKeysPage(
       and(
         notDeleted(emailTable),
         inArray(emailTable.provider, [...RETAINED_MAIL_PROVIDERS]),
-        isNotNull(emailTable.orderKeys),
+        or(
+          isNotNull(emailTable.orderKeys),
+          eq(emailTable.classification, "related"),
+        ),
         sql`${emailTable.mailKeysChecksum} IS DISTINCT FROM ${emailTable.checksum}`,
         isNotNull(orderMail.contentObjectKey),
         eq(orderMail.rawChecksum, emailTable.checksum),

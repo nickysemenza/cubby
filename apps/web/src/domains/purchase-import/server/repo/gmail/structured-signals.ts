@@ -8,6 +8,7 @@ import type { z } from "zod";
 
 import { normalizeTrackingNumber } from "~/domains/shipment/server/repo/carrier-recognition";
 import {
+  isBrandedSendgrid,
   isClickWrapper,
   redactTrackingUrl,
   TRACKING_ANCHOR_CUE,
@@ -287,6 +288,14 @@ export function selectTrackingLinks(
     const anchor = link.text.replace(/\s+/gu, " ").trim();
     const wrapped = isClickWrapper(link.href);
     if (UNSAFE_LINK_WORDING.test(anchor)) continue;
+    if (
+      wrapped &&
+      isBrandedSendgrid(new URL(link.href)) &&
+      !/^(?:track(?:\s+(?:my|your|the))?\s+(?:order|package|shipment|delivery)|view (?:my|your) order|track now)$/iu.test(
+        anchor,
+      )
+    )
+      continue;
     if (
       !trackingPortalKind(link.href) &&
       !(wrapped && TRACKING_ANCHOR_CUE.test(anchor))

@@ -23,6 +23,9 @@ export const TRACKING_ANCHOR_CUE =
  * SendGrid, `trk.` trackers, SparkPost, Postmark). Their target is only known
  * by following the redirect.
  */
+const BRANDED_SENDGRID =
+  /^(?:link\.order\.homedepot\.com|url[0-9]+\.sendcutsend\.com|ablink\.mail\.route\.com)$/u;
+
 const CLICK_WRAPPER_HOSTS: readonly RegExp[] = [
   /(?:^|\.)klclick1?\.com$/u,
   /^click\.oe\.target\.com$/u,
@@ -74,11 +77,20 @@ const parse = (href: string): URL | null => {
   }
 };
 
+export function isBrandedSendgrid(url: URL) {
+  return (
+    BRANDED_SENDGRID.test(url.hostname) &&
+    url.pathname === "/ls/click" &&
+    url.searchParams.has("upn")
+  );
+}
+
 /** Whether the href is a known click-tracking wrapper. */
 export function isClickWrapper(href: string): boolean {
   const url = parse(href);
   if (!url) return false;
   const host = url.hostname.toLowerCase();
+  if (isBrandedSendgrid(url)) return true;
   return CLICK_WRAPPER_HOSTS.some((pattern) => pattern.test(host));
 }
 
@@ -170,6 +182,7 @@ const SECRET_PARAM =
 export function redactTrackingUrl(href: string): string {
   const url = parse(href);
   if (!url) return "[unparseable link]";
+  url.hash = "";
   url.username = "";
   url.password = "";
   for (const name of Array.from(url.searchParams.keys()))
@@ -179,6 +192,8 @@ export function redactTrackingUrl(href: string): string {
     (_match, token: string) => `/orders/…${token.slice(-4)}`,
   );
   // Click wrappers encode the whole target, including secrets, in the path.
+  if (isClickWrapper(href)) url.search = "";
+  if (url.hostname === "tracking.route.com") url.pathname = "/…";
   if (isClickWrapper(href))
     url.pathname =
       url.pathname.length > 24 ? `${url.pathname.slice(0, 16)}…` : url.pathname;

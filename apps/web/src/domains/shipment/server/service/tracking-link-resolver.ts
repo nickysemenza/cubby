@@ -3,6 +3,7 @@ import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import type { WebFetchAttempt } from "@cubby/schemas/web-fetch";
 
 import {
+  isBrandedSendgrid,
   isClickWrapper,
   isUnsafeTrackingTarget,
   redactTrackingUrl,
@@ -135,6 +136,8 @@ export async function resolveTrackingLink(
   if (!isClickWrapper(candidate.href))
     return finish(candidate, false, [current], current, "resolved", null);
 
+  // Branded wrappers are often printed as HTTP. Never send their secret over plaintext.
+  if (isBrandedSendgrid(current)) current.protocol = "https:";
   const trace = await traceRedirects(
     {
       url: current,

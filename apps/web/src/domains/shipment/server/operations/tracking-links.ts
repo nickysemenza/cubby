@@ -16,7 +16,7 @@ import type {
   WebFetchAttempt,
   WebFetchProbeOut,
 } from "@cubby/schemas/web-fetch";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { retainedTrackingLinks } from "~/domains/purchase-import/server/repo/mail-rule-evidence";
@@ -39,6 +39,7 @@ import {
   type TrackingLinkRow,
 } from "~/domains/shipment/server/repo/tracking-links";
 import { redactTrackingUrl } from "~/domains/shipment/server/repo/tracking-portals";
+import { merchantTracking } from "~/domains/shipment/server/service/merchant-tracking";
 import {
   resolveTrackingLink,
   type TrackingLinkResolverPorts,
@@ -91,6 +92,9 @@ async function registerEmailTrackingLinks(
   const [message] = await getDb(db)
     .select({
       shortcode: emailTable.shortcode,
+      sender: emailTable.sender,
+      orderKeys: emailTable.orderKeys,
+      signals: emailTable.structuredSignals,
       orderMailId: emailTable.orderMailId,
       ledgerPartyId: emailTable.ledgerPartyId,
     })
@@ -111,6 +115,13 @@ async function registerEmailTrackingLinks(
   const unwrapped: Unwrapped[] = [];
   const register: Parameters<typeof registerTrackingLinks>[1][number][] = [];
   const anchor = await emailShipmentAnchor(db, emailId);
+  const proofs = new Map(
+    (message.signals?.resolvedTracking ?? []).map((proof) => [
+      proof.order + ":" + proof.number,
+      proof,
+    ]),
+  );
+  const initialSize = proofs.size;
   for (const candidate of retainedTrackingLinks(mail).slice(
     0,
     MAX_EMAIL_LINKS,
@@ -122,6 +133,18 @@ async function registerEmailTrackingLinks(
         entityId: parseShortcodeFor("email", message.shortcode),
       },
     });
+    if (resolved.wrapped && resolved.finalUrl && message.signals) {
+      for (const proof of await merchantTracking(
+        resolved.finalUrl,
+        message.sender ?? "",
+        message.orderKeys ?? [],
+        ports.fetcher,
+      )) {
+        proofs.set(proof.order + ":" + proof.number, proof);
+        if (!resolved.trackingNumbers.includes(proof.number))
+          resolved.trackingNumbers.push(proof.number);
+      }
+    }
     unwrapped.push({
       href: redactTrackingUrl(resolved.href),
       outcome: resolved.outcome,
@@ -144,6 +167,26 @@ async function registerEmailTrackingLinks(
         purchaseId: tracked?.purchaseId ?? anchor.purchaseId,
       });
     }
+  }
+  if (message.signals && proofs.size > initialSize && proofs.size <= 50) {
+    await getDb(db)
+      .update(emailTable)
+      .set({
+        structuredSignals: {
+          ...message.signals,
+          resolvedTracking: [...proofs.values()],
+        },
+        updatedAt: sql`${emailTable.updatedAt}`,
+      })
+      .where(
+        and(
+          eq(emailTable.id, parseEntityId("email", emailId)),
+          eq(emailTable.checksum, mail.rawChecksum),
+          eq(emailTable.mailKeysChecksum, mail.rawChecksum),
+          eq(emailTable.structuredSignals, message.signals),
+          notDeleted(emailTable),
+        ),
+      );
   }
   const links = await registerTrackingLinks(db, register);
   return { unwrapped, links };
