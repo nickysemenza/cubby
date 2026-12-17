@@ -2260,6 +2260,7 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         {
           id: "cancellation_integrity",
+          exceptions: "forbidden",
           satisfiedLabel: "Cancellation verified",
           placement: { section: "financial-settlement" },
           facet: "settlement",
