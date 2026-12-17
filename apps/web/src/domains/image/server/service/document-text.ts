@@ -18,15 +18,18 @@ export async function readDocumentText(db: Database, id: ImageShortcode) {
       "IMAGE_PRECONDITION_FAILED",
       "The uploaded PDF is unavailable.",
     );
-  const result = await convertPdfToMarkdown(
+  const extracted = await convertPdfToMarkdown(
     await response.blob(),
     source.filename,
   );
-  if (!result)
+  // PostgreSQL JSONB rejects U+0000. The original PDF remains in object storage.
+  const markdown = extracted?.markdown.replaceAll("\0", "");
+  if (!extracted || !markdown?.trim())
     throw createAppError(
       "IMAGE_PRECONDITION_FAILED",
       "Could not extract text from this PDF.",
     );
+  const result = { markdown, tokens: extracted.tokens };
   await retainDocumentText(db, source.id, source.fingerprint, result);
   return result;
 }
