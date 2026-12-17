@@ -22,19 +22,19 @@ export function PrivacyPage() {
         Health or uses these records for advertising.
       </p>
       <p>
-        <strong>Health clients.</strong> A connected client needs your separate
-        permission to read your archive for health or fitness purposes. This can
-        disclose records to the client and its AI provider. You can revoke
-        access in Settings under Connected apps. Revoking access cannot recall
-        copies a client already received.
+        <strong>Health clients.</strong> Connected MCP clients authorized for
+        your account can read your household Health archive and coaching data.
+        This can disclose records to the client and its AI provider. You can
+        revoke a connected app in Settings under Connected apps. Revoking access
+        cannot recall copies a client already received.
       </p>
       <p>
         <strong>Stopping sync.</strong> Turning off a type in Apple Health stops
-        new reads. Disconnecting in Cubby stops updates and revokes Health
-        client permissions. Both leave saved history visible to the household.
-        Cubby removes sample values when Apple reports a deletion. To remove the
-        entire imported archive, choose Erase my Health archive in Cubby on
-        iPhone. Separately logged meals, programs and decisions remain.
+        new reads. Disconnecting in Cubby stops updates. Both leave saved
+        history visible to the household and connected apps. Cubby removes
+        sample values when Apple reports a deletion. To remove the entire
+        imported archive, choose Erase my Health archive in Cubby on iPhone.
+        Separately logged meals, programs and decisions remain.
       </p>
       <p>
         <strong>Gmail.</strong> With the member&rsquo;s consent (the{" "}

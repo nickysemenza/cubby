@@ -799,17 +799,10 @@ describe("Health archive", () => {
       channel: "mcp" as const,
       agentId: "member-session:fixture-key",
     };
-    const memberPi = {
-      ...ctx.actor,
-      channel: "mcp" as const,
-      runId: "00000000-0000-0000-0000-000000000001" as typeof ctx.actor.runId,
-      agentId: "member-pi:RUN-1",
-    };
     await requireHealthAccess(ctx.db, oauthMcp, owner.id, "read");
     await requireHealthAccess(ctx.db, oauthMcp, owner.id, "history");
     await requireHealthAccess(ctx.db, apiKeyMcp, owner.id, "read");
     await requireHealthAccess(ctx.db, apiKeyMcp, owner.id, "history");
-    await requireHealthAccess(ctx.db, memberPi, owner.id, "read");
     await expect(
       requireHealthAccess(
         ctx.db,

@@ -90,12 +90,6 @@ export async function requireHealthAccess(
   if (!owner || (purpose === "history" && owner.id !== memberId)) denied();
   if (direct(actor)) return;
   if (
-    actor.channel === "mcp" &&
-    actor.agentId?.startsWith("member-pi:") &&
-    !actor.generation
-  )
-    return;
-  if (
     (actor.channel === "mcp" || actor.channel === "api") &&
     !actor.runId &&
     !actor.generation &&

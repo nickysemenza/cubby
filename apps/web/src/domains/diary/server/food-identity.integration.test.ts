@@ -483,9 +483,23 @@ describe("diary food identity reads", () => {
       (await diaryFoodEditImpact(context(), { subject })).estimatedKcalDelta,
     ).toBeNull();
 
-    // An agent without health access learns the reach, not whose diary it is.
-    const agent = await diaryFoodEditImpact(
+    // Member MCP sessions have full household diary visibility.
+    const memberMcp = await diaryFoodEditImpact(
       context(buildActorContext(ctx.actor.userId, "mcp")),
+      { subject },
+    );
+    expect(memberMcp.totalDirectServings).toBe(3);
+    expect(
+      Object.fromEntries(
+        memberMcp.affectedMembers.map((row) => [row.eater.id, row.servings]),
+      ),
+    ).toEqual({ [world.first.code]: 2, [world.second.code]: 1 });
+
+    // A delegated Pi run without health access learns the reach, not whose diary it is.
+    const agent = await diaryFoodEditImpact(
+      context(
+        buildActorContext(ctx.actor.userId, "mcp", { agentId: "pi:test" }),
+      ),
       { subject },
     );
     expect(agent).toMatchObject({
