@@ -448,6 +448,7 @@ const shipmentTimelineSource = z.union([
   carrierApiSource.omit({ content: true }),
 ]);
 const shipmentTimelineObservation = shipmentObservationInput.extend({
+  evidenceRef: z.string().regex(/^[a-f0-9]{64}$/u),
   observationId: z.string().uuid(),
   sourceCaptureId: z.string().uuid(),
   sourcePackageId: z.string().uuid(),

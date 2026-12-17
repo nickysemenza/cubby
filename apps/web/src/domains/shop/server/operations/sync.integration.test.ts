@@ -14,6 +14,7 @@ import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import {
+  auditLog,
   user,
   shipment,
   shopOrder,
@@ -89,6 +90,25 @@ it("requires retained Shop evidence even for a running sync owned by the member"
   expect(await recordShipmentEvidence(ctx.db, input, actor)).toMatchObject({
     repeatedObservations: 1,
   });
+  const receipts = await q
+    .select()
+    .from(auditLog)
+    .where(eq(auditLog.runId, id));
+  expect(
+    receipts.filter((entry) => entry.changes?.observationEvidence),
+  ).toMatchObject([
+    {
+      userId: ctx.actor.userId,
+      runId: id,
+      entityKind: "shipment",
+      changes: {
+        observationEvidence: {
+          from: null,
+          to: [expect.stringMatching(/^[a-f0-9]{64}$/u)],
+        },
+      },
+    },
+  ]);
   const injected = {
     ...input,
     source: {

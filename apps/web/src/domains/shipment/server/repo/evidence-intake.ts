@@ -123,7 +123,7 @@ import {
 
 import { deduplicateShipmentTrackingReferences } from "./carrier-references";
 import { CARRIER_FIELD, SOURCE_BINDING_AMBIGUITY_INPUT } from "./packet-gaps";
-import { canonicalShipment } from "./timeline";
+import { canonicalShipment, shipmentEvidenceRef } from "./timeline";
 
 // Pending preparations retain their literal provenance. This private Email ingress
 // still requires dated observations and shares all source/identity/write enforcement.
@@ -1642,6 +1642,7 @@ async function resolveSourceBinding(
 }
 
 export type PacketState = {
+  insertedEvidence: Map<ShipmentRow["id"], string[]>;
   shipmentIds: ShortcodeFor<"shipment">[];
   unresolvedPackages: { sourceShipmentKey: string | null; reason: string }[];
   insertedObservations: number;
@@ -2400,6 +2401,9 @@ async function writePacketObservations(
             ),
           );
       retainedId = created.id;
+      const refs = state.insertedEvidence.get(row.id) ?? [];
+      refs.push(await shipmentEvidenceRef(created.id));
+      state.insertedEvidence.set(row.id, refs);
     }
     await database
       .insert(shipmentObservationCapture)
