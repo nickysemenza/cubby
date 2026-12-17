@@ -6,7 +6,10 @@ import {
   type ShortcodeFor,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import { sourceOrderMergeReceipt } from "@cubby/schemas/purchase";
+import {
+  sourceOrderMergeReceipt,
+  type ReviewedDocuments,
+} from "@cubby/schemas/purchase";
 import { tradeSchema } from "@cubby/schemas/task-fields";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
@@ -20,6 +23,7 @@ import {
   duplicateSourceOrderReplay,
   duplicateSourceOrderRefusal,
   pairLines,
+  pairReviewedLines,
   type Line,
 } from "~/domains/purchase-money/server/policy/duplicate-source-order";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
@@ -45,7 +49,14 @@ import {
   repositoryQueries,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
-import { auditLog, email, expense, purchase } from "~/server/db/schema";
+import {
+  auditLog,
+  email,
+  expense,
+  purchase,
+  financialTransactionAllocation,
+  financialTransaction,
+} from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { resolveEntityIdentity } from "~/server/entity-kernel/repo/entity-identity";
 import { createAppError } from "~/server/errors/app-error";
@@ -90,6 +101,11 @@ async function readLines(
     productId: row.productId,
     projectId: row.projectId,
     productQuantity: row.productQuantity,
+    parties: JSON.stringify(
+      (attributions[row.id] ?? [])
+        .map((item) => [item.role, item.ledgerPartyId])
+        .sort((a, b) => String(a).localeCompare(String(b))),
+    ),
     effectiveAttribution: JSON.stringify(
       (attributions[row.id] ?? [])
         .map(
@@ -148,6 +164,7 @@ export async function mergeDuplicateOrderSources(
     keeperId: PurchaseId,
     actor: ActorContext,
   ) => Promise<unknown>,
+  review?: ReviewedDocuments,
 ) {
   return withMoneyLock(db, async (database) => {
     const resolvedFirst = await resolveEntityIdentity(database, survivorCode);
@@ -217,6 +234,8 @@ export async function mergeDuplicateOrderSources(
       survivorId,
       duplicateId,
       true,
+      undefined,
+      review,
     );
     if (plan.decisions.length) {
       const actorKind =
@@ -290,7 +309,7 @@ export async function mergeDuplicateOrderSources(
     await withTransaction(database, (tx) =>
       foldCharge(tx, duplicateId, survivorId, actor),
     );
-    await verifyDuplicateSourceOrder(database, plan, actor);
+    await verifyDuplicateSourceOrder(database, plan, actor, !!review);
     return sourceOrderMergeReceipt.parse({
       status: "applied",
       survivorPurchaseId: first.shortcode,
@@ -309,6 +328,7 @@ export async function planDuplicateSourceOrder(
   duplicateId: PurchaseId,
   lock: boolean,
   mergingVendors?: readonly VendorId[],
+  review?: ReviewedDocuments,
 ) {
   const q = repositoryQueries(database);
   const query = q
@@ -373,7 +393,70 @@ export async function planDuplicateSourceOrder(
         duplicateLines.map((row) => row.id),
       )
     : [];
+  let paid = false;
+  if (review) {
+    const [proof] = await q
+      .select({ id: email.id })
+      .from(email)
+      .where(
+        and(
+          eq(email.shortcode, review.evidence.id),
+          eq(email.checksum, review.evidence.expectedChecksum),
+          notDeleted(email),
+        ),
+      )
+      .for("share");
+    const allocations = await q
+      .select({
+        purchaseId: financialTransactionAllocation.purchaseId,
+        amount: financialTransactionAllocation.amountMinor,
+        status: financialTransaction.status,
+      })
+      .from(financialTransactionAllocation)
+      .innerJoin(
+        financialTransaction,
+        eq(
+          financialTransaction.id,
+          financialTransactionAllocation.transactionId,
+        ),
+      )
+      .where(
+        and(
+          inArray(financialTransactionAllocation.purchaseId, [
+            survivorId,
+            duplicateId,
+          ]),
+          notDeleted(financialTransactionAllocation),
+          notDeleted(financialTransaction),
+        ),
+      );
+    const matchesTotal = (lines: Line[], total: bigint | null) =>
+      total !== null &&
+      total > 0n &&
+      lines.every((line) => line.amountMinor !== null) &&
+      lines.reduce((sum, line) => sum + (line.amountMinor ?? 0n), 0n) === total;
+    if (
+      !proof ||
+      !duplicateSources.some((source) => source.emailId === proof.id) ||
+      survivor.orderId !== review.keepOrderId ||
+      duplicate.orderId !== review.duplicateOrderId ||
+      survivor.lifecycleDisposition !== "active" ||
+      duplicate.lifecycleDisposition !== "active" ||
+      !matchesTotal(survivorLines, survivor.statedTotal) ||
+      !matchesTotal(duplicateLines, duplicate.statedTotal) ||
+      allocations.some((row) => row.purchaseId === duplicateId)
+    )
+      throw createAppError(
+        "PURCHASE_SOURCE_CONVERGENCE_REFUSED",
+        "Review the retained duplicate Email, active orders, totals and settlement again.",
+      );
+    paid =
+      allocations.every((row) => row.status === "posted" && row.amount > 0n) &&
+      allocations.reduce((sum, row) => sum + row.amount, 0n) ===
+        survivor.statedTotal;
+  }
   const refusal = duplicateSourceOrderRefusal({
+    reviewedDocuments: !!review,
     survivor,
     duplicate:
       mergingVendors?.includes(duplicate.vendorId) &&
@@ -393,12 +476,11 @@ export async function planDuplicateSourceOrder(
     survivorLines,
   });
   if (refusal) throw createAppError(refusal.code, refusal.reason);
-  const paired = pairLines(duplicateLines, survivorLines);
-  if (!paired.pairs)
-    throw createAppError(
-      "PURCHASE_SOURCE_CONVERGENCE_REFUSED",
-      paired.error ?? "The duplicate lines do not match the survivor",
-    );
+  const paired = review
+    ? pairReviewedLines(review, duplicateLines, survivorLines, paid)
+    : pairLines(duplicateLines, survivorLines);
+  if ("error" in paired)
+    throw createAppError("PURCHASE_SOURCE_CONVERGENCE_REFUSED", paired.error);
   const decisions: DirectDecisionRow[] = [
     {
       channel: "identity",
@@ -419,6 +501,37 @@ export async function planDuplicateSourceOrder(
     fromCode: string;
     toCode: string;
   }[] = [];
+  // On a price revision, the earlier source now disagrees with the final
+  // one. Record the reviewed destinations on both sides so reconciling the
+  // invoice also sees explicit choices for its previously inferred lines.
+  if (
+    review &&
+    paired.pairs.some(({ from, to }) => from.amountMinor !== to.amountMinor)
+  ) {
+    for (const capture of sources.filter(
+      (row) => row.purchaseId === survivorId,
+    )) {
+      for (const binding of capture.productBindings) {
+        const current = lineOwners.rows.find(
+          (row) =>
+            row.sourceOrderId === capture.id &&
+            row.lineIndex === binding.lineIndex,
+        );
+        if (
+          !current?.expenseId ||
+          !paired.pairs.some((pair) => pair.to.id === current.expenseId)
+        )
+          continue;
+        decisions.push({
+          channel: "assignment",
+          kind: "set",
+          subject: `purchaseEvent:${orderEventKey(capture)}`,
+          field: `line-record:${binding.stableLineId ?? binding.lineIndex}`,
+          value: current.expenseId,
+        });
+      }
+    }
+  }
   for (const capture of duplicateSources) {
     const sourceScopeKey = orderEventKey(capture);
     decisions.push({
@@ -469,6 +582,8 @@ export async function planDuplicateSourceOrder(
     }
   }
   return {
+    review,
+    survivor,
     survivorId,
     duplicateId,
     sources,
@@ -506,6 +621,20 @@ export async function verifyDuplicateSourceOrder(
     outcomes.some((row) => row.status === "failed" || row.status === "conflict")
   )
     throw new Error("Duplicate source ownership did not reconcile");
+  if (plan.review) {
+    const [kept] = await q
+      .select()
+      .from(purchase)
+      .where(and(eq(purchase.id, survivorId), notDeleted(purchase)));
+    if (
+      !kept ||
+      kept.orderId !== plan.survivor.orderId ||
+      kept.date !== plan.survivor.date ||
+      kept.statedTotal !== plan.survivor.statedTotal ||
+      kept.lifecycleDisposition !== plan.survivor.lifecycleDisposition
+    )
+      throw new Error("Source convergence changed the reviewed purchase.");
+  }
   const after = await readLines(database, survivorId, true);
   if (
     after.length !== survivorLines.length ||
@@ -548,6 +677,7 @@ export async function verifyDuplicateSourceOrder(
           from: null,
           to: {
             duplicate: duplicateId,
+            ...(plan.review ? { review: plan.review } : {}),
             lines: pairs.map(({ from, to }) => [from.id, to.id]),
           },
         },

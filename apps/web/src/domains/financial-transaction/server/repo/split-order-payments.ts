@@ -26,7 +26,7 @@ import {
   purchaseRowSql,
   settlementConflictSql,
 } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
-import { loadMemberEditedExpenseIds } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
+import { loadProtectedExpenseIds } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { readPurchaseBookings } from "~/domains/purchase/server/repo/booking-fold";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -144,7 +144,7 @@ export async function splitOrderPayments(db: Database, recheck?: PurchaseId) {
       ),
     ),
   ]);
-  const edited = await loadMemberEditedExpenseIds(
+  const edited = await loadProtectedExpenseIds(
     db,
     [...bookings.values()].flatMap((b) => b.lines.map((line) => line.id)),
   );

@@ -112,6 +112,11 @@ recovery when Code Mode is unavailable.
      correspondence. Even a numbered, priced sales order needs acceptance,
      payment or fulfillment evidence. Otherwise preserve it under `source_held`
      pending confirmation or payment.
+   - **Multiple documents**. Compare the confirmation, PO, packing list,
+     invoice and payment. Keep the order number as `orderId`, record invoice
+     numbers in `orderAliases` as `invoice_number`, and link later evidence.
+     A subscription notice and its receipt can cover the same term. Check
+     dates, items and payment before deciding. Equal prices alone prove nothing.
    - **Installments**. Check the order reference and Vendor allocations
      even when invoice numbers differ. Link deposits and balances to the
      booked order. Count items once, without discounting deferred balances.

@@ -43,7 +43,7 @@ import {
 import { bookFinancialTransaction } from "~/domains/purchase-money/server/repo/financial-booking";
 import {
   isReplaceableBankLumpPurchase,
-  loadMemberEditedExpenseIds,
+  loadProtectedExpenseIds,
   preparePurchasePairMerge,
   retireMatchingBankLumpBeforeFold,
   reconcilePurchaseOrder,
@@ -260,7 +260,7 @@ async function autoMergeDuplicatePurchasePair(
         })
         .from(expense)
         .where(and(eq(expense.purchaseId, settledId), notDeleted(expense)));
-      const editedIds = await loadMemberEditedExpenseIds(
+      const editedIds = await loadProtectedExpenseIds(
         tx,
         settledExpenses.map((row) => row.id),
       );

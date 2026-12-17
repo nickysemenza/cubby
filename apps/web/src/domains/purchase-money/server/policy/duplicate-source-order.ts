@@ -1,4 +1,5 @@
 import { type ExpenseId } from "@cubby/schemas/identifiers";
+import type { ReviewedDocuments } from "@cubby/schemas/purchase";
 
 export type Line = {
   id: ExpenseId;
@@ -11,6 +12,7 @@ export type Line = {
   productQuantity: number | null;
   attribution: string;
   effectiveAttribution: string;
+  parties: string;
   /** Booking facts a retired line hands to its survivor when the survivor has none. */
   carried: Record<CarriedField, string | null>;
   economicRole: string;
@@ -40,6 +42,7 @@ function pairOne(
   line: Line,
   to: Line,
   survivor: readonly Line[],
+  reviewedPriceChange = false,
 ): Pair | { error: string } {
   const keeps = (from: unknown, into: unknown) =>
     from === null || from === into;
@@ -53,7 +56,8 @@ function pairOne(
     ],
     [
       "effective party attribution",
-      line.effectiveAttribution !== to.effectiveAttribution,
+      !reviewedPriceChange &&
+        line.effectiveAttribution !== to.effectiveAttribution,
     ],
   ].find(([, differs]) => differs)?.[0];
   if (conflict)
@@ -183,6 +187,63 @@ export function pairLines(duplicate: Line[], survivor: Line[]) {
   return { pairs };
 }
 
+/** Explicit line identities are checked under the money lock. A changed
+ * estimate may yield to a paid invoice only for the same unsplit parties. */
+export function pairReviewedLines(
+  review: ReviewedDocuments,
+  duplicate: Line[],
+  survivor: Line[],
+  paid: boolean,
+) {
+  const remaining = new Set(duplicate);
+  const targets = new Set(survivor);
+  const pairs: Pair[] = [];
+  for (const row of review.lines) {
+    const from = duplicate.find((line) => line.shortcode === row.duplicateId);
+    const to = survivor.find((line) => line.shortcode === row.keepId);
+    if (
+      !from ||
+      !to ||
+      !remaining.delete(from) ||
+      !targets.delete(to) ||
+      from.amountMinor !== BigInt(row.duplicateCents) ||
+      to.amountMinor !== BigInt(row.keepCents) ||
+      from.lineKind !== to.lineKind ||
+      from.carried.bookingTransactionCode
+    )
+      return {
+        error: "Reviewed Expense pair changed or has a separate booking.",
+      };
+    const changed = from.amountMinor !== to.amountMinor;
+    if (
+      changed &&
+      (!paid ||
+        from.parties === "[]" ||
+        from.parties !== to.parties ||
+        from.attribution !== "[]" ||
+        to.attribution !== "[]" ||
+        from.amountMinor <= 0n ||
+        to.amountMinor <= 0n ||
+        (!from.productId &&
+          from.lineKind !== "tax" &&
+          from.lineKind !== "shipping"))
+    )
+      return {
+        error:
+          "A changed price requires a paid final itemization with the same parties and products.",
+      };
+    const pair = pairOne(from, to, survivor, changed);
+    if ("error" in pair) return pair;
+    pairs.push(pair);
+  }
+  if (
+    remaining.size ||
+    [...targets].some((line) => line.amountMinor !== 0n || line.productId)
+  )
+    return { error: "Review every booked line on both documents." };
+  return { pairs };
+}
+
 /** Reads: both live Purchase vendorId/vendorAccountId/orderId/date, normalized order keys, all linked Email mailbox/thread identities, accepted duplicate source-order existence and duplicate financial-source-claim existence. */
 export function duplicateSourceOrderRefusal(input: {
   survivor: {
@@ -200,6 +261,7 @@ export function duplicateSourceOrderRefusal(input: {
   survivorOrderKey: string | null;
   duplicateOrderKey: string | null;
   sharesThread: boolean;
+  reviewedDocuments?: boolean;
   hasSourceOrder: boolean;
   hasClaimedLine: boolean;
   duplicateLines: readonly Line[];
@@ -221,6 +283,7 @@ export function duplicateSourceOrderRefusal(input: {
       reason: "The two Purchases belong to different vendor accounts.",
     };
   if (
+    !input.reviewedDocuments &&
     survivor.orderId !== null &&
     duplicate.orderId !== null &&
     input.survivorOrderKey !== input.duplicateOrderKey
@@ -230,6 +293,7 @@ export function duplicateSourceOrderRefusal(input: {
       reason: `The Purchases carry different order ids (${survivor.orderId}, ${duplicate.orderId}).`,
     };
   if (
+    !input.reviewedDocuments &&
     (survivor.orderId === null || duplicate.orderId === null) &&
     (!input.sharesThread || survivor.date !== duplicate.date)
   )

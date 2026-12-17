@@ -51,7 +51,11 @@ import {
   RECEIPT_DAYS,
   resolvePurchaseOwner,
 } from "~/domains/purchase-money/server/policy/order-identity";
-import { acceptedOrdersBoundTo } from "~/domains/purchase-money/server/repo/accepted-order-read";
+import {
+  acceptedOrders,
+  acceptedOrdersBoundTo,
+  acceptedOrdersForEmailSql,
+} from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { purchaseForOrderAliases } from "~/domains/purchase-money/server/repo/order-aliases";
 import {
   canonicalOrderId,
@@ -103,8 +107,8 @@ const LUMP_DAYS_AFTER = 3;
  * Candidacy proves nothing: `thread` means another Email in the same mailbox
  * thread already produced or links it; `statement_lump` means a card or bank
  * booking holds it as one unitemized line; `receipt_identity` means a
- * Purchase at this Vendor near the order's date, without a differing order
- * id, holds the printed total (stated, else its signed Expense sum), on any
+ * Purchase near the order date at this Vendor holds the printed total
+ * (stated, else its signed Expense sum) on any
  * member's account. The coordinator confirms the same order from the Email's
  * own content (identifier, lines, total, date).
  */
@@ -127,7 +131,7 @@ export type OrderReviewCandidate = {
 };
 
 /**
- * An id-less order's receipt identity: canonical Vendor, household-local
+ * An order's receipt identity: canonical Vendor, household-local
  * date, printed total and currency (USD only), with the sorted line amounts
  * as the stronger key.
  */
@@ -138,8 +142,15 @@ type ReceiptIdentity = {
   orderId: string | null;
 };
 
+const orderedAmounts = (values: readonly bigint[]) =>
+  [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 const sortedAmounts = (values: readonly bigint[]) =>
-  [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(",");
+  orderedAmounts(values).join(",");
+
+// A PO, packing list and invoice can each print a different number. Require
+// more than a recurring price (even if accompanied by a zero tax line).
+const itemized = (amounts: readonly bigint[]) =>
+  amounts.filter((amount) => amount !== 0n).length >= 2;
 
 const line = alias(expense, "candidate_line");
 
@@ -333,19 +344,40 @@ export async function readOrderReviewCandidates(
               shiftPlainDate(receipt.date, -RECEIPT_DAYS),
               shiftPlainDate(receipt.date, RECEIPT_DAYS),
             ),
-            receipt.orderId === null ? undefined : isNull(purchase.orderId),
+            receipt.orderId === null
+              ? undefined
+              : or(
+                  isNull(purchase.orderId),
+                  itemized(receipt.lineAmountsMinor)
+                    ? sql`(${database
+                        .select({
+                          amounts: sql`array_agg(${line.cost} ORDER BY ${line.cost})`,
+                        })
+                        .from(line)
+                        .where(
+                          liveLines,
+                        )}) = ${textArrayParam(orderedAmounts(receipt.lineAmountsMinor).map(String))}::bigint[]`
+                    : undefined,
+                ),
             sql`coalesce(${purchase.statedTotal}, ${spent}) = ${receipt.totalMinor}`,
           ),
         )
         .orderBy(purchase.date, purchase.shortcode)
         .limit(limit)
     : [];
-  const listed = new Set([
-    ...thread.map((row) => row.shortcode),
-    ...lumps.map((row) => row.shortcode),
-  ]);
+  // A differing document number disqualifies the thread alone. Keep the
+  // stronger receipt match in that case, including on the same thread.
+  const receiptIds = new Set(receipts.map((row) => row.shortcode));
+  const threads = thread.filter(
+    (row) =>
+      !receiptIds.has(row.shortcode) ||
+      !receipt?.orderId ||
+      !row.orderId ||
+      normalizeOrderKey(receipt.orderId) === normalizeOrderKey(row.orderId),
+  );
+  const listed = new Set([...threads, ...lumps].map((row) => row.shortcode));
   return [
-    ...thread.map((row) => ({
+    ...threads.map((row) => ({
       id: parseShortcodeFor("purchase", row.shortcode),
       basis: "thread" as const,
       orderId: row.orderId,
@@ -498,9 +530,10 @@ async function soleLinkedPurchase(
  * target. Prepare runs it and commit runs it again under the gate, where a
  * candidate that appeared since preparation refuses.
  */
-/** An id-less order committed earlier in the same batch. */
+/** An order proposed earlier in the same batch. */
 export type OrderBatch = {
   stableOrderId: string;
+  orderId: string | null;
   vendorId: VendorId;
   date: string;
   totalMinor: bigint;
@@ -515,7 +548,7 @@ async function assertExistingOrdersReviewed(
     candidate: ExtractedOrderCandidate;
     distinctFrom: readonly string[];
     phase: "prepare" | "commit";
-    /** Commit: id-less orders this batch already wrote, compared under the gate. */
+    /** Commit: orders this batch already wrote, compared under the gate. */
     batch?: OrderBatch[];
     stableOrderId?: string;
   },
@@ -532,14 +565,20 @@ async function assertExistingOrdersReviewed(
   const lineAmountsMinor = order.lines.flatMap((line) =>
     line.amount === null ? [] : [moneyToMinor(line.amount)],
   );
-  // Two Emails of one id-less order in one commit both see no Purchase yet:
+  // Two Emails of one order in one commit both see no Purchase yet:
   // compare them with each other. Differing itemized lines clear a match.
-  if (input.batch && !orderId && total !== null && receiptDate) {
+  if (input.batch && total !== null && receiptDate) {
     const totalMinor = moneyToMinor(total);
     const twin = input.batch.find(
       (row) =>
         row.vendorId === input.vendorId &&
         row.totalMinor === totalMinor &&
+        (!row.orderId ||
+          !orderId ||
+          (normalizeOrderKey(row.orderId) !== normalizeOrderKey(orderId) &&
+            itemized(lineAmountsMinor) &&
+            sortedAmounts(row.lineAmountsMinor) ===
+              sortedAmounts(lineAmountsMinor))) &&
         Math.abs(plainDateDaysBetween(row.date, receiptDate)) <= RECEIPT_DAYS &&
         !(
           row.lineAmountsMinor.length >= 2 &&
@@ -554,6 +593,7 @@ async function assertExistingOrdersReviewed(
         `Prepared orders ${twin.stableOrderId} and ${input.stableOrderId ?? "this order"} may be one order: same Vendor, date window and total. Commit one, then prepare the other again with targetPurchaseId set to its Purchase or naming it in distinctFromPurchases.`,
       );
     input.batch.push({
+      orderId,
       stableOrderId: input.stableOrderId ?? "",
       vendorId: input.vendorId,
       date: receiptDate,
@@ -715,7 +755,7 @@ async function assertExistingOrdersReviewed(
           : ""
       }. Compare identifiers, lines, totals and dates, then ${
         input.phase === "commit" ? "prepare again with " : "set "
-      }targetPurchaseId to the same order or name each in distinctFromPurchases. A Purchase with the same line amounts and an accepted source is this order: link the Email to it instead of importing.`,
+      }targetPurchaseId to the same order or name each in distinctFromPurchases. Matching amounts alone do not prove identity. If the originals confirm the same accepted order, link the Email instead of importing.`,
     );
 }
 
@@ -844,30 +884,126 @@ export type PromoteAcceptedObservation = (
   sourceOrderId: string,
 ) => Promise<string | null | undefined>;
 
-export async function reviewOrderTarget(
+type ReviewOrderInput = {
+  ledgerPartyId: LedgerPartyId;
+  vendorId: VendorId;
+  sourceKind: z.infer<typeof importSourceKind>;
+  sourceExternalKey: string;
+  candidate: ExtractedOrderCandidate;
+  mail: RetainedMail | null;
+  distinctFrom: readonly string[];
+} & (
+  | { phase: "prepare"; requestedPurchase?: ShortcodeFor<"purchase"> | null }
+  | {
+      phase: "commit";
+      targetPurchaseId: string | null;
+      memberSelectedTarget?: boolean;
+      targetFingerprint: string;
+      batch: OrderBatch[];
+      stableOrderId: string;
+      /** Evidence intake promotes a historical accepted source to its observation. */
+      promoteObservation: PromoteAcceptedObservation;
+    }
+);
+
+async function resolveDocumentOwner(
   db: Database,
-  input: {
-    ledgerPartyId: LedgerPartyId;
-    vendorId: VendorId;
-    sourceKind: z.infer<typeof importSourceKind>;
-    sourceExternalKey: string;
-    candidate: ExtractedOrderCandidate;
-    mail: RetainedMail | null;
-    distinctFrom: readonly string[];
-  } & (
-    | { phase: "prepare"; requestedPurchase?: ShortcodeFor<"purchase"> | null }
-    | {
-        phase: "commit";
-        targetPurchaseId: string | null;
-        memberSelectedTarget?: boolean;
-        targetFingerprint: string;
-        batch: OrderBatch[];
-        stableOrderId: string;
-        /** Evidence intake promotes a historical accepted source to its observation. */
-        promoteObservation: PromoteAcceptedObservation;
-      }
-  ),
+  input: ReviewOrderInput,
+  orderKey: string,
+  orderId: string | null,
+  requestedId: string | null,
+  aliasOwner: string | null,
+  receiptTargetId: string | null,
 ) {
+  const database = getDb(db);
+  // A reviewed source can retain a PO number after its Purchase takes the
+  // invoice number. Only the exact accepted Email can replay that binding.
+  // Check for another live owner of the printed number first.
+  const replayOwners =
+    input.mail &&
+    orderId &&
+    !aliasOwner &&
+    (input.phase === "commit" ? !input.memberSelectedTarget : !requestedId)
+      ? (
+          await database.execute<{ id: string }>(sql`
+      SELECT DISTINCT accepted."boundPurchaseId" AS id
+      FROM ${acceptedOrdersForEmailSql(sql`${input.mail.emailId}::uuid`, sql`${input.ledgerPartyId}::uuid`)} accepted
+      WHERE accepted.checksum = ${input.mail.rawChecksum}
+        AND accepted."sourceKind" = ${input.sourceKind}
+        AND accepted."sourceExternalKey" = ${input.sourceExternalKey}
+        AND accepted."vendorId" = ${input.vendorId}::uuid
+        AND accepted."orderKey" = ${orderKey}
+        AND accepted."boundPurchaseId" IS NOT NULL
+    `)
+        ).rows
+      : [];
+  const replay = replayOwners.length === 1 ? replayOwners[0]?.id : undefined;
+  if (
+    replayOwners.length > 1 ||
+    (replay && requestedId && requestedId !== replay)
+  )
+    throw createAppError(
+      "ORDER_IDENTITY_CANDIDATE",
+      "The reviewed document owner changed.",
+    );
+  let resolution = await resolveOrderOwner(db, {
+    vendorId: input.vendorId,
+    orderId,
+    requestedId: replay ? null : requestedId,
+    aliasOwner,
+    partyId: input.ledgerPartyId,
+    receiptTargetId,
+    date: input.candidate.orderedAt
+      ? householdLocalDate(new Date(input.candidate.orderedAt))
+      : null,
+  });
+  if (replay && resolution.kind === "new")
+    resolution = await purchaseOwnerFor(db, {
+      vendorId: input.vendorId,
+      orderId: null,
+      explicit: replay,
+      partyId: input.ledgerPartyId,
+      receiptTargetId: null,
+      date: null,
+    });
+  if (
+    replay &&
+    resolution.kind === "existing" &&
+    resolution.purchase.id !== replay
+  )
+    throw createAppError(
+      "ORDER_IDENTITY_CANDIDATE",
+      "The printed number and reviewed document have different owners.",
+    );
+  // The original document number remains evidence after a fold. A later
+  // revision may change the date, price and checksum. Require review even
+  // when it no longer looks like the survivor's receipt.
+  if (resolution.kind === "new" && orderId) {
+    const owners = await database
+      .selectDistinct({ code: purchase.shortcode })
+      .from(acceptedOrders)
+      .innerJoin(purchase, eq(purchase.id, acceptedOrders.purchaseId))
+      .where(
+        and(
+          eq(purchase.vendorId, input.vendorId),
+          eq(acceptedOrders.vendorId, input.vendorId),
+          eq(acceptedOrders.orderKey, orderKey),
+          notDeleted(purchase),
+        ),
+      );
+    const unknown = owners.filter(
+      (row) => !input.distinctFrom.includes(row.code),
+    );
+    if (unknown.length)
+      throw createAppError(
+        "ORDER_IDENTITY_CANDIDATE",
+        `An accepted document on ${unknown.map((row) => row.code).join(", ")} uses this order number. Link the evidence or review distinctFromPurchases.`,
+      );
+  }
+  return { resolution, replay };
+}
+
+export async function reviewOrderTarget(db: Database, input: ReviewOrderInput) {
   const orderId = canonicalOrderId(input.candidate.orderId);
   const requestedId =
     input.phase === "commit"
@@ -914,17 +1050,15 @@ export async function reviewOrderTarget(
       "ORDER_IDENTITY_CANDIDATE",
       "The selected Purchase and order identifiers disagree.",
     );
-  const resolution = await resolveOrderOwner(db, {
-    vendorId: input.vendorId,
+  const { resolution, replay } = await resolveDocumentOwner(
+    db,
+    input,
+    orderKey,
     orderId,
     requestedId,
     aliasOwner,
-    partyId: input.ledgerPartyId,
     receiptTargetId,
-    date: input.candidate.orderedAt
-      ? householdLocalDate(new Date(input.candidate.orderedAt))
-      : null,
-  });
+  );
   if (resolution.kind === "review") {
     const messages = {
       ambiguous_order:
@@ -946,7 +1080,7 @@ export async function reviewOrderTarget(
   const target =
     resolution.kind === "existing" ? resolution.purchase : undefined;
   if (
-    (aliasOwner || receiptTargetId) &&
+    (aliasOwner || receiptTargetId || replay) &&
     target &&
     input.distinctFrom.includes(target.shortcode)
   )
