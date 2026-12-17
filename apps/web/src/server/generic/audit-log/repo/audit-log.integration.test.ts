@@ -53,6 +53,66 @@ describe("getAuditLog — channel + time window", () => {
     ).toEqual({ entries: [] });
   });
 
+  it("keeps write sources on single and batched changes without guessing for older API edits", async () => {
+    const { logAuditEntry, logAuditEntries } = await import("./audit-log");
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic audit vendor",
+    });
+    const event = {
+      entityKind: "vendor",
+      entityId: vendor.id,
+      action: "update",
+      changes: { name: { from: "Synthetic", to: "Synthetic shop" } },
+    } as const;
+    const actor = { ...ctx.actor, channel: "api" as const };
+    await logAuditEntry(ctx.db, actor, event);
+    await logAuditEntry(ctx.db, { ...actor, writeSource: "pi_repair" }, event);
+    await logAuditEntries(
+      ctx.db,
+      { ...actor, writeSource: "approved_repair" },
+      [event, event],
+    );
+    await logAuditEntry(
+      ctx.db,
+      { ...actor, writeSource: "repair_undo" },
+      event,
+    );
+    const list = await listAuditLog(ctx.db, {
+      entityKind: "vendor",
+      entityId: vendor.shortcode,
+      channel: "api",
+      limit: 10,
+    });
+    const repairs = await listAuditLog(ctx.db, {
+      entityId: vendor.shortcode,
+      writeSource: ["pi_repair", "repair_undo"],
+      limit: 10,
+    });
+    expect(
+      repairs.entries
+        .map((row) => row.writeSource)
+        .sort((a, b) => String(a).localeCompare(String(b))),
+    ).toEqual(["pi_repair", "repair_undo"]);
+    expect(
+      list.entries
+        .map((row) => row.writeSource)
+        .sort((a, b) => String(a).localeCompare(String(b))),
+    ).toEqual([
+      "approved_repair",
+      "approved_repair",
+      null,
+      "pi_repair",
+      "repair_undo",
+    ]);
+    expect(
+      list.entries.every(
+        (row) =>
+          row.userId === actor.userId &&
+          row.changes?.name?.to === "Synthetic shop",
+      ),
+    ).toBe(true);
+  });
+
   it("shows a paid mail retry receipt only to the mailbox owner", async () => {
     const owner = await insertWithShortcode(ctx.db, "ledgerParty", {
       kind: "member",

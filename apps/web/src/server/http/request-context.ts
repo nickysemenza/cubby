@@ -144,6 +144,7 @@ export const buildCrudServices = (
 };
 
 export type RequestActor = {
+  writeSource?: ActorContext["writeSource"];
   agentId?: string;
   generation?: string;
   userId: UserId;
@@ -303,6 +304,7 @@ export const createRequestContext = async ({
     const requestOrigin: RequestOrigin =
       channel === "mcp" ? "mcp" : channel === "web" ? "ui" : "api";
     const actorContext = buildActorContext(userId, channel, {
+      writeSource: opts.actor.writeSource,
       agentId,
       generation,
       oauthClientId,

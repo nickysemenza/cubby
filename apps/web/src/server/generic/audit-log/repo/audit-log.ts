@@ -240,6 +240,7 @@ const storedChanges = (
 const auditActorColumns = (actor: ActorContext) => ({
   userId: actor.userId,
   channel: actor.channel,
+  writeSource: actor.writeSource ?? null,
   oauthClientId: actor.oauthClientId,
   deviceId: actor.deviceId,
   runId: actor.runId ?? actor.receiptRunId ?? null,
@@ -308,6 +309,7 @@ const auditRecordKeys = [
   "changes",
   "userId",
   "channel",
+  "writeSource",
   "oauthClientId",
   "deviceId",
   "runId",

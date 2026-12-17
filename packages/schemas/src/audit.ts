@@ -2,7 +2,7 @@ import { auditProvenance as kernelAuditProvenance } from "./field-provenance";
 import { z } from "zod";
 import { valueListFilterFields } from "./filter-sentinel-fields";
 import { dateTime } from "./codec";
-import { auditChannelSchema } from "./context";
+import { auditChannelSchema, writeSourceSchema } from "./context";
 import { entitySchema } from "./entity";
 import { type ShortcodeEntity } from "./entity-manifest";
 import { auditableEntities } from "./generated/entity-roster.gen";
@@ -61,6 +61,7 @@ export const auditLogListInput = z.object({
   ),
   entityId: auditableEntityIdSchema.optional(),
   channel: oneOrMany(auditChannelSchema).optional(),
+  writeSource: oneOrMany(writeSourceSchema).optional(),
   action: oneOrMany(auditLogActionSchema).optional(),
   /** An OAuth client id (not a Cubby entity), e.g. the one Claude registered. */
   oauthClient: z.string().min(1).optional(),
@@ -170,6 +171,7 @@ const auditLogEntryOut = z
     ),
     userId: z.string(),
     channel: auditChannelSchema,
+    writeSource: writeSourceSchema.nullable().optional(),
     /** The MCP OAuth client; its name is resolved at read time. */
     oauthClient: z
       .object({ id: z.string(), name: z.string().nullable() })

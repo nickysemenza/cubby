@@ -6167,7 +6167,10 @@ async function executeProposalActionsInTx(opts: {
     productOnlyVendorSlug = vendorSourceSlug(v?.name);
   }
 
-  const actor = buildActorContext(member.userId, "api", { runId });
+  const actor = buildActorContext(member.userId, "api", {
+    runId,
+    writeSource: decisionSource === "auto" ? "pi_repair" : "approved_repair",
+  });
   const selectedSet = new Set(selectedActionIds);
   const priorByActionId = new Map(
     (priorOutcomes ?? []).map((o) => [o.actionId, o]),
@@ -6959,6 +6962,7 @@ export async function undoBrowserRepairProposal(
     }
     const targetIds = input.actionIds?.length ? new Set(input.actionIds) : null;
     const actorCtx = buildActorContext(actor.userId, "api", {
+      writeSource: "repair_undo",
       runId: scope.public.runId,
     });
 

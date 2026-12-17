@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "303d382e-36c9-411a-a50f-8d4de2c3f22d",
+  "prevIds": [
+    "4e53cf56-4574-494f-abbe-6a28fe51cd70"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "AuditLog",
+        "writeSource"
+      ],
+      "writes": [
+        "s|col|public.AuditLog.writeSource",
+        "n|col|public.AuditLog.writeSource",
+        "e|col|public.AuditLog.writeSource"
+      ],
+      "reads": [
+        "n|tbl|public.AuditLog",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "AuditLog",
+        "name": "writeSource",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

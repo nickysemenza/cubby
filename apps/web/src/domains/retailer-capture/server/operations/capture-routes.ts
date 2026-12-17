@@ -148,6 +148,7 @@ import {
 import {
   createCaptureHandlers,
   isNativeBearerCaptureRequest,
+  PINNED_CHROME_EXTENSION_ORIGIN,
   type ActiveGrant,
 } from "./capture-endpoint";
 import {
@@ -173,8 +174,17 @@ import {
 import { enrichOrderLines } from "./order-enrichment";
 import { compareStatementTransactionsForMember } from "./statement-diff";
 
-const actorFor = (member: CaptureMember) =>
-  buildActorContext(member.userId, "api");
+// The browser supplies Origin. Native bearer transport alone cannot
+// establish which native app initiated the capture.
+const actorFor = (member: CaptureMember, request: Request) =>
+  buildActorContext(member.userId, "api", {
+    writeSource:
+      request.headers.get("origin") === PINNED_CHROME_EXTENSION_ORIGIN
+        ? "chrome_capture"
+        : isNativeBearerCaptureRequest(request)
+          ? "native_capture"
+          : "capture",
+  });
 
 const kernelContext = (db: Database, actor: ActorContext) => ({
   ...buildCrudServices(db),
@@ -211,6 +221,7 @@ async function openVendorAccount(
   db: Database,
   grant: ActiveGrant,
   vendorShortcode: string,
+  actor: ActorContext,
 ) {
   const { member } = grant;
   await withGrantFence(db, grant, async (tx) => {
@@ -219,7 +230,7 @@ async function openVendorAccount(
       .from(ledgerParty)
       .where(eq(ledgerParty.id, member.ledgerPartyId));
     if (!party) return;
-    await kernelCreate(tx, actorFor(member), "vendorAccount", {
+    await kernelCreate(tx, actor, "vendorAccount", {
       vendorId: vendorShortcode,
       ledgerPartyId: party.shortcode,
     });
@@ -464,7 +475,7 @@ function clipPorts(
         memberAccounts(db, member, { vendorIds: [vendor.vendorId] });
       let accounts = await accountsAt();
       if (!accounts.length) {
-        await openVendorAccount(db, grant, vendor.vendorShortcode);
+        await openVendorAccount(db, grant, vendor.vendorShortcode, actor);
         accounts = await accountsAt();
       }
       if (accounts.length > 1) return { kind: "ambiguous" };
@@ -998,7 +1009,12 @@ function clipPorts(
       const operation = requireActor(
         await createRequestContext({
           headers: request.headers,
-          actor: { userId: member.userId, sessionId: null, channel: "api" },
+          actor: {
+            userId: member.userId,
+            sessionId: null,
+            channel: "api",
+            writeSource: actor.writeSource,
+          },
         }),
       );
       const parsed = html
@@ -1145,9 +1161,9 @@ export function captureDepsForDatabase(
         ),
       };
     },
-    clip: async (grant, input) => {
+    clip: async (grant, input, request) => {
       const settings = await readMemberSettings(db, grant.member);
-      const actor = actorFor(grant.member);
+      const actor = actorFor(grant.member, request);
       try {
         return await handleClip(
           {
@@ -1338,8 +1354,8 @@ export function captureDepsForDatabase(
         ),
       };
     },
-    quickAction: async (grant, input) => {
-      const actor = actorFor(grant.member);
+    quickAction: async (grant, input, request) => {
+      const actor = actorFor(grant.member, request);
       if (input.action === "save_page_to_project") {
         const settings = await readMemberSettings(db, grant.member);
         const host = normalizeBrowserDomain(input.url);

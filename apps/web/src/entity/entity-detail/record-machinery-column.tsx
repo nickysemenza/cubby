@@ -1,4 +1,5 @@
 import type { AuditLogListOut } from "@cubby/schemas/audit";
+import { writeSourceLabels } from "@cubby/schemas/context";
 import { entitySchema } from "@cubby/schemas/entity";
 import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import {
@@ -53,9 +54,11 @@ const instant = z.union([z.string(), z.date()]).nullish().catch(null);
 
 /** Who wrote an audit entry: Cubby for its own channels, else the member. */
 const writerOf = (entry: AuditEntry) =>
-  entry.channel === "mcp" || entry.channel === "system"
-    ? "Cubby"
-    : (entry.user?.name ?? null);
+  entry.writeSource === "pi_repair"
+    ? "Pi"
+    : entry.channel === "mcp" || entry.channel === "system"
+      ? "Cubby"
+      : (entry.user?.name ?? null);
 
 const heading =
   "flex items-baseline justify-between gap-2 text-xs font-semibold text-foreground-strong";
@@ -155,7 +158,12 @@ function ProvenanceFacts({
 }) {
   const created = own.createdAt ?? origin?.createdAt;
   const source = origin?.runId ? (
-    <EntityRefLink entity="run" id={origin.runId} />
+    <>
+      {origin.writeSource ? writeSourceLabels[origin.writeSource] + " " : null}
+      <EntityRefLink entity="run" id={origin.runId} />
+    </>
+  ) : origin?.writeSource ? (
+    writeSourceLabels[origin.writeSource]
   ) : (
     (origin?.oauthClient?.name ?? origin?.device?.name ?? undefined)
   );

@@ -20,7 +20,26 @@ export const AUDIT_CHANNELS = [
 export const auditChannelSchema = z.enum(AUDIT_CHANNELS);
 export type AuditChannel = z.infer<typeof auditChannelSchema>;
 
+/** Which workflow produced the write. Independent of identity and permissions. */
+export const writeSourceSchema = z.enum([
+  "chrome_capture",
+  "native_capture",
+  "capture",
+  "pi_repair",
+  "approved_repair",
+  "repair_undo",
+]);
+export type WriteSource = z.infer<typeof writeSourceSchema>;
+export const writeSourceLabels: Record<WriteSource, string> = {
+  chrome_capture: "Chrome Capture",
+  native_capture: "Native Capture",
+  capture: "Cubby Capture",
+  pi_repair: "Pi automatic repair",
+  approved_repair: "Member-approved repair",
+  repair_undo: "Repair undo",
+};
 export interface ActorAttribution {
+  writeSource?: WriteSource;
   /** Verified producer when a session or the Pi acts for a member. */
   agentId?: string | null;
   /** Dispatch generation from the verified Pi delegation. */
@@ -47,6 +66,7 @@ export function buildActorContext(
   return {
     userId,
     channel,
+    ...(attribution.writeSource && { writeSource: attribution.writeSource }),
     agentId: attribution.agentId ?? null,
     ...(attribution.generation && { generation: attribution.generation }),
     oauthClientId: attribution.oauthClientId ?? null,
