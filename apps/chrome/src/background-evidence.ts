@@ -452,7 +452,13 @@ export async function readEvidenceDocument(
     // Match a single explicit order key. An action, duplicate alias or
     // redirect parameter cannot establish the order even on a known route.
     const detailReference = (link: HTMLAnchorElement) => {
-      if (!show(link)) return;
+      if (
+        !show(link) ||
+        link.closest(
+          'form,[download],[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"],[role="button"],[contenteditable]',
+        )
+      )
+        return;
       const url = URL.parse(link.href);
       if (!url || url.username || url.password || url.hash || url.port) return;
       // Previously enrolled histories can display a detail reference on
@@ -462,9 +468,13 @@ export async function readEvidenceDocument(
         url.origin === "https://vod.ebay.com" &&
         url.pathname === "/vod/FetchOrderDetails";
       if (!legacyReference && url.origin !== expected.origin) return;
-      const label = (link.getAttribute("aria-label") || link.innerText).trim();
+      const visible = link.innerText.trim();
+      const label = (link.getAttribute("aria-label") || visible).trim();
       if (
-        !/^(?:(?:view|see|show|open)\s+)?(?:(?:order|purchase)\s+)?(?:details?|summary|receipt)(?:\s+again)?$/iu.test(
+        /\b(?:buy|pay|cart|cancel|return|refund|submit|send|message|edit|delete|checkout)\b/iu.test(
+          visible,
+        ) ||
+        !/^(?:(?:view|see|show|open)\s+)?(?:(?:order|purchase)\s+)?(?:details?|summary|receipt|invoice)(?:\s+again)?$/iu.test(
           label,
         ) ||
         !/^\/[a-z0-9/_-]+$/iu.test(url.pathname) ||

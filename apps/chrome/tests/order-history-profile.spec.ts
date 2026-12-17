@@ -137,7 +137,16 @@ test("an enrolled store drains two verified pages without leaking the order into
         body: `<nav aria-label="My account" data-account-id="customer-42">
            <a rel="me" href="/members/customer-42">Profile</a>
          </nav><main><h1>My purchases</h1>
-           <a href="/detail?order_number=${url === nextUrl ? "SO-4567" : "SO-1234"}">View purchase details</a>
+           <a href="/detail?order_number=${url === nextUrl ? "SO-4567" : "SO-1234"}">${url === nextUrl ? "View invoice" : "View purchase details"}</a>
+           ${
+             url === LIST_URL
+               ? `
+             <a aria-label="View invoice" href="/docs?order_number=SO-4567">Cancel order</a>
+             <a aria-hidden="true" href="/docs?order_number=SO-4567">View invoice</a>
+             <form><a href="/docs?order_number=SO-4567">Invoice</a></form>
+           `
+               : ""
+           }
            ${url === LIST_URL ? '<a class="pagination__next" href="?page=2">&rsaquo;</a>' : ""}
          </main>`,
       });
