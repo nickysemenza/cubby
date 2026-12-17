@@ -172,13 +172,25 @@ DECLARE
   row_id uuid;
   target_ids uuid[];
 BEGIN
-  -- Direct SQL UPDATE/DELETE on identity columns without lockShipmentWrites
+  -- Direct SQL INSERT/UPDATE/DELETE on identity columns without lockShipmentWrites
   -- acquires the exclusive coarse lock at statement start, before PostgreSQL
-  -- takes any target row locks, preventing row-lock vs advisory-lock deadlock.
+  -- reads shipment keys or takes any target row locks. Skip if this transaction
+  -- already holds shipment-evidence-intake (e.g. an older worker during rolling
+  -- deploy that took a shared coarse lock without setting cubby.ship_lock_mode)
+  -- so we never attempt a shared-to-exclusive lock upgrade (40P01).
   IF TG_LEVEL = 'STATEMENT' THEN
     IF coalesce(current_setting('cubby.ship_lock_mode', true), '') NOT IN ('per_key', 'exclusive') THEN
-      PERFORM pg_advisory_xact_lock(hashtextextended('shipment-evidence-intake', 0));
-      PERFORM set_config('cubby.ship_lock_mode', 'exclusive', true);
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_locks
+        WHERE pid = pg_backend_pid()
+          AND locktype = 'advisory'
+          AND objsubid = 1
+          AND granted
+          AND ((classid::bigint << 32) | objid::bigint) = hashtextextended('shipment-evidence-intake', 0)
+      ) THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended('shipment-evidence-intake', 0));
+        PERFORM set_config('cubby.ship_lock_mode', 'exclusive', true);
+      END IF;
     END IF;
     RETURN NULL;
   END IF;
@@ -387,11 +399,11 @@ END $$;
 
 DROP TRIGGER IF EXISTS "Shipment_identity_lock_stmt" ON "Shipment";
 CREATE TRIGGER "Shipment_identity_lock_stmt"
-  BEFORE UPDATE OF "carrierId", "trackingNumber", "extraTrackingNumbers", "deletedAt" OR DELETE ON "Shipment"
+  BEFORE INSERT OR UPDATE OF "carrierId", "trackingNumber", "extraTrackingNumbers", "deletedAt" OR DELETE ON "Shipment"
   FOR EACH STATEMENT EXECUTE FUNCTION shipment_identity_lock();
 DROP TRIGGER IF EXISTS "ShipmentObservation_identity_lock_stmt" ON "ShipmentObservation";
 CREATE TRIGGER "ShipmentObservation_identity_lock_stmt"
-  BEFORE UPDATE OF event, "shipmentId", "supersededById" OR DELETE ON "ShipmentObservation"
+  BEFORE INSERT OR UPDATE OF event, "shipmentId", "supersededById" OR DELETE ON "ShipmentObservation"
   FOR EACH STATEMENT EXECUTE FUNCTION shipment_identity_lock();
 DROP TRIGGER IF EXISTS "Shipment_identity_lock" ON "Shipment";
 CREATE TRIGGER "Shipment_identity_lock" BEFORE INSERT OR UPDATE OR DELETE ON "Shipment"

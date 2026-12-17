@@ -1224,6 +1224,170 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
     );
   });
 
+  it("preserves mixed-version old-worker lock compatibility and prevents overlapping identities on direct observation insert during tracking-key change", async () => {
+    // 1. Mixed-version rolling-deploy check: two concurrent old-worker transactions
+    //    acquire shared coarse + disjoint per-key locks WITHOUT setting cubby.ship_lock_mode.
+    //    Statement-level trigger must detect the already-held coarse lock in pg_locks
+    //    and avoid upgrading shared -> exclusive (zero 40P01 deadlock).
+    const sA = await recordShipmentEvidence(
+      ctx.db,
+      makeCapture("old-worker-a", [makePacket("OLD-WORKER-A")]),
+      ctx.actor,
+    );
+    const sB = await recordShipmentEvidence(
+      ctx.db,
+      makeCapture("old-worker-b", [makePacket("OLD-WORKER-B")]),
+      ctx.actor,
+    );
+    const [rowA] = await getDb(ctx.db)
+      .select({ id: shipment.id })
+      .from(shipment)
+      .where(eq(shipment.shortcode, sA.shipmentIds[0]!));
+    const [rowB] = await getDb(ctx.db)
+      .select({ id: shipment.id })
+      .from(shipment)
+      .where(eq(shipment.shortcode, sB.shipmentIds[0]!));
+    if (!rowA || !rowB) throw new Error("Missing shipments");
+
+    await withRawPg(ctx.databaseUrl, async (old1) =>
+      withRawPg(ctx.databaseUrl, async (old2) => {
+        await old1.query("BEGIN");
+        await old2.query("BEGIN");
+        await old1.query(
+          `SELECT pg_advisory_xact_lock_shared(hashtextextended('shipment-evidence-intake', 0)),
+                  pg_advisory_xact_lock(hashtextextended('shipment-tracking-key:OLD-WORKER-A', 0))`,
+        );
+        await old2.query(
+          `SELECT pg_advisory_xact_lock_shared(hashtextextended('shipment-evidence-intake', 0)),
+                  pg_advisory_xact_lock(hashtextextended('shipment-tracking-key:OLD-WORKER-B', 0))`,
+        );
+
+        await Promise.all([
+          old1.query(
+            `UPDATE "Shipment" SET "extraTrackingNumbers" = '[]'::jsonb WHERE id = $1::uuid`,
+            [rowA.id],
+          ),
+          old2.query(
+            `UPDATE "Shipment" SET "extraTrackingNumbers" = '[]'::jsonb WHERE id = $1::uuid`,
+            [rowB.id],
+          ),
+        ]);
+        await old1.query("COMMIT");
+        await old2.query("COMMIT");
+      }),
+    );
+
+    // 2. Direct SQL INSERT INTO ShipmentObservation waiting behind a concurrent
+    //    tracking-key change must wait at statement start so it never locks the
+    //    stale OLD key and admits two overlapping identities on NEW-INS-K.
+    const s1 = await recordShipmentEvidence(
+      ctx.db,
+      makeCapture("ins-race-s1", [
+        makePacket("OLD-INS-K", {
+          observations: [
+            {
+              sourceEventKey: "ins-s1-1",
+              kind: "carrier_possession",
+              timeBasis: "stated_event",
+              time: { kind: "date", value: "2026-03-15" },
+              rawStatus: "Scan 1",
+              location: null,
+              carrierId: null,
+              carrierName: "Synthetic Carrier Alpha",
+              trackingNumber: "OLD-INS-K",
+            },
+          ],
+        }),
+      ]),
+      ctx.actor,
+    );
+    await recordShipmentEvidence(
+      ctx.db,
+      makeCapture("ins-race-s2", [
+        makePacket("NEW-INS-K", {
+          observations: [
+            {
+              sourceEventKey: "ins-s2-1",
+              kind: "carrier_possession",
+              timeBasis: "stated_event",
+              time: { kind: "date", value: "2026-06-10" },
+              rawStatus: "Scan 2",
+              location: null,
+              carrierId: null,
+              carrierName: "Synthetic Carrier Alpha",
+              trackingNumber: "NEW-INS-K",
+            },
+          ],
+        }),
+      ]),
+      ctx.actor,
+    );
+    const [ship1] = await getDb(ctx.db)
+      .select({ id: shipment.id })
+      .from(shipment)
+      .where(eq(shipment.shortcode, s1.shipmentIds[0]!));
+    const [obs1] = await getDb(ctx.db)
+      .select({
+        sourceCaptureId: shipmentObservation.sourceCaptureId,
+        sourceKey: shipmentObservation.sourceKey,
+        sourcePackageId: shipmentObservation.sourcePackageId,
+      })
+      .from(shipmentObservation)
+      .where(eq(shipmentObservation.shipmentId, ship1!.id))
+      .limit(1);
+    if (!ship1 || !obs1) throw new Error("Missing seeded shipment/observation");
+
+    await withRawPg(ctx.databaseUrl, async (tx1, tx1Pid) =>
+      withRawPg(ctx.databaseUrl, async (tx2, tx2Pid) =>
+        withRawPg(ctx.databaseUrl, async (observer) => {
+          await tx1.query("BEGIN");
+          // tx1 moves ship1 from OLD-INS-K -> NEW-INS-K (valid since 2026-03-15 is 87 days before 2026-06-10).
+          await tx1.query(
+            `UPDATE "Shipment" SET "trackingNumber" = 'NEW-INS-K' WHERE id = $1::uuid`,
+            [ship1.id],
+          );
+
+          // tx2 concurrently inserts an observation dated 2026-04-20 on ship1
+          // (36 days after 2026-03-15, but only 51 days before s2's 2026-06-10!).
+          await tx2.query("BEGIN");
+          const insertPromise = tx2
+            .query(
+              `INSERT INTO "ShipmentObservation"
+                 ("shipmentId", "sourceCaptureId", "sourceKey", "sourcePackageId", "occurrenceKey", fingerprint, event, "firstSeenAt", "lastSeenAt")
+               VALUES ($1::uuid, $2::uuid, $3, $4::uuid, 'ins-race-2', 'fp-ins-race-2',
+                       '{"timeBasis":"stated_event","time":{"kind":"date","value":"2026-04-20"}}'::jsonb, now(), now())`,
+              [
+                ship1.id,
+                obs1.sourceCaptureId,
+                obs1.sourceKey,
+                obs1.sourcePackageId,
+              ],
+            )
+            .then(() => tx2.query("COMMIT"))
+            .then(
+              () => ({ ok: true as const }),
+              (err: { code?: string; constraint?: string }) => ({
+                ok: false as const,
+                code: err.code,
+                constraint: err.constraint,
+              }),
+            );
+
+          await waitForBlocked(observer, tx1Pid, tx2Pid);
+          await tx1.query("COMMIT");
+
+          const outcome = await insertPromise;
+          expect(outcome).toEqual({
+            ok: false,
+            code: "23505",
+            constraint: "Shipment_tracking_period_unique",
+          });
+          await tx2.query("ROLLBACK").catch(() => {});
+        }),
+      ),
+    );
+  });
+
   it("fences REPEATABLE READ stale snapshots with 40001 instead of admitting duplicates", async () => {
     const q = getDb(ctx.db);
     const [cap] = await q
