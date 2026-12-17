@@ -175,6 +175,28 @@ describe("run agent tool behavior", () => {
     expect(input).toEqual({ assistant: 1, callId: "synthetic-call" });
   });
 
+  it.each(["mail_import", "photo_inventory"] as const)(
+    "respects %s settlement for an empty claim",
+    async (purpose) => {
+      const claim = runAgentTools(
+        () =>
+          fromPartial<RunServices>({
+            claimNextWork: async () => ({ kind: "none" }),
+            updateAgentProgress: async () => ({ recorded: true }),
+          }),
+        async () => ({ generation: "synthetic-generation", sequence: 1 }),
+        purpose,
+        (error) => {
+          throw error;
+        },
+      ).find((t) => t.name === "claim_next_import_work");
+      if (!claim) throw new Error("Missing claim");
+      const result = await claim.execute({}, fakeApi(), BACKGROUND_CONTEXT);
+      expect(result.control?.terminate === true).toBe(
+        purpose === "mail_import",
+      );
+    },
+  );
   it("ends the submission when a claim finds the run already stopped", async () => {
     const tool = tools(
       fromPartial<RunServices>({

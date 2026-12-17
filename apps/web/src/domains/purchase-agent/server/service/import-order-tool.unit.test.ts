@@ -432,12 +432,12 @@ describe("Email work-item handoff", () => {
     expect(mailAttemptOutcome(EXTRACT_ORDER_TOOL, result)).toBe("complete");
   });
 
-  it("does not hand off when no Email remains", async () => {
+  it("finishes without another model request when no Email remains", async () => {
     const result = await importExtractedOrderTool(
       runId,
       () => ordinaryMail,
     ).execute(extraction, writerPeer().api, BACKGROUND_CONTEXT);
-    expect(result.control).toBeUndefined();
+    expect(result.control).toEqual({ terminate: true });
     expect(result.structuredOutput).toMatchObject({
       nextWork: { kind: "none" },
     });

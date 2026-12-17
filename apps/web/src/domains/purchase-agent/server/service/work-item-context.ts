@@ -45,6 +45,21 @@ export function workItemHandoff(work: unknown): string | undefined {
   return `${HANDOFF_MARKER}\n${HANDOFF_PREAMBLE}\n${JSON.stringify(work)}`;
 }
 
+const emptyMailClaim = z.strictObject({ kind: z.literal("none") });
+export const isEmptyMailClaim = (value: unknown) =>
+  emptyMailClaim.safeParse(value).success;
+/** The writer already claimed the next item from the frozen Mail roster.
+ * A trusted empty claim ends the model loop. Run settlement still audits
+ * each original. Leave uncertain replies to the normal yield safeguard. */
+export function mailContinuationControl(
+  next: unknown,
+  handoff: string | undefined,
+) {
+  if (handoff) return { control: { handoff } };
+  if (isEmptyMailClaim(next)) return { control: { terminate: true as const } };
+  return {};
+}
+
 /** The claim a handoff carries; undefined for any other text. */
 export function handoffWork(text: string): unknown {
   if (!text.startsWith(`${HANDOFF_MARKER}\n`)) return undefined;
