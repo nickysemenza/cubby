@@ -550,7 +550,6 @@ async function healUnlinkedShopLines(
   actor: ActorContext,
   vendorId: VendorId,
   purchaseId: PurchaseId,
-  shopOrderShortcode: string,
   candidate: NonNullable<MappedShopOrder["candidate"]>,
 ) {
   const q = getDb(tx);
@@ -571,25 +570,19 @@ async function healUnlinkedShopLines(
       ),
     );
   if (!unlinked.length) return;
-  const indexedLines = candidate.lines
-    .map((line, index) => ({
-      line,
-      index,
-      stableId: `${shopOrderShortcode}:${index}`,
-    }))
-    .filter(({ line }) => line.lineKind === "principal" && Boolean(line.sku));
+  const indexedLines = candidate.lines.filter(
+    (line) => line.lineKind === "principal" && Boolean(line.sku),
+  );
   if (!indexedLines.length) return;
 
   const paired: Array<{
     expenseRow: (typeof unlinked)[number];
-    line: (typeof indexedLines)[number]["line"];
+    line: (typeof indexedLines)[number];
   }> = [];
 
   // Require both a known cost and a strictly unique 1-to-1 `(normalizedTitle, minorCost)` match.
   const remainingExpenses = unlinked.filter((row) => row.cost !== null);
-  const remainingLines = indexedLines.filter(
-    (entry) => entry.line.amount !== null,
-  );
+  const remainingLines = indexedLines.filter((entry) => entry.amount !== null);
   if (remainingExpenses.length && remainingLines.length) {
     const expenseGroups = new Map<string, (typeof unlinked)[number][]>();
     for (const row of remainingExpenses) {
@@ -600,7 +593,7 @@ async function healUnlinkedShopLines(
     }
     const lineGroups = new Map<string, (typeof indexedLines)[number][]>();
     for (const entry of remainingLines) {
-      const key = `${normalizeLineTitle(entry.line.title)}\u0000${moneyToMinor(entry.line.amount!)}`;
+      const key = `${normalizeLineTitle(entry.title)}\u0000${moneyToMinor(entry.amount!)}`;
       const bucket = lineGroups.get(key);
       if (bucket) bucket.push(entry);
       else lineGroups.set(key, [entry]);
@@ -610,7 +603,7 @@ async function healUnlinkedShopLines(
       if (expBucket.length === 1 && lineBucket?.length === 1) {
         paired.push({
           expenseRow: expBucket[0]!,
-          line: lineBucket[0]!.line,
+          line: lineBucket[0]!,
         });
       }
     }
@@ -669,7 +662,7 @@ async function healUnlinkedShopLines(
     await updateExpense(
       tx,
       parseShortcodeFor("expense", expenseRow.shortcode),
-      { productId: productCode },
+      { productId: productCode, productQuantity: line.quantity },
       actor,
     );
   }
@@ -824,7 +817,6 @@ export function intakeShopOrder(
           actorInRun(actor, runId),
           vendorId,
           previous.linkedPurchaseId,
-          saved.shortcode,
           candidate,
         );
       } else {

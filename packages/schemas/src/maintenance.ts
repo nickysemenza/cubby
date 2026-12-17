@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { productShortcode, runShortcode } from "./identifier-fields";
+import {
+  productShortcode,
+  runShortcode,
+  shipmentShortcode,
+} from "./identifier-fields";
 import { runStatus, runTrigger } from "./run-fields";
 import { runStepState } from "./run-step";
 
@@ -238,6 +242,8 @@ export const recoverMailTrackingInputSchema = z.object({
   batchSize: z.number().int().positive().max(500).default(200),
   /** Seed ShipmentItems from linked Shop orders' parcel lines where a Shipment has none. */
   backfillShopItems: z.boolean().default(false),
+  /** Resume the Shop scan beyond the last inspected Shipment, including holds. */
+  afterShopShipment: shipmentShortcode.optional(),
   /** Re-derive Shipments whose event summary or quality predates their latest evidence. */
   refreshStaleShipmentSnapshots: z.boolean().default(false),
   /**
@@ -262,7 +268,9 @@ export const recoverMailTrackingOutSchema = z.object({
   }),
   requeuedUnsettled: recoveryStepSchema,
   /** Shipments that gained ShipmentItems from Shop parcel lines. */
-  shopItems: recoveryStepSchema,
+  shopItems: recoveryStepSchema.extend({
+    nextAfterShipment: shipmentShortcode.nullable().optional(),
+  }),
   /** Shipments whose derived snapshots were queued to refresh. */
   staleSnapshots: recoveryStepSchema,
   /** Carrier-feed Emails re-read; `applied` counts those whose parcels were recorded. */

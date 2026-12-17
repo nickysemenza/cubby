@@ -156,6 +156,8 @@ export function shopShipmentLineItems(raw: ShopRecord) {
     .object({ events: z.array(z.unknown()).nullish() })
     .safeParse(raw.fulfillment).data;
   const orderLines = orderLinesById(raw);
+  const seen = new Map<string, string>();
+  const conflicts = new Set<string>();
   const byTracking = new Map<
     string,
     {
@@ -173,9 +175,12 @@ export function shopShipmentLineItems(raw: ShopRecord) {
     const items = byTracking.get(trackingNumber) ?? [];
     for (const line of event.line_items) {
       const fields = lineItemFields.safeParse(line).data;
-      if (!fields) continue;
+      if (!fields) {
+        conflicts.add(trackingNumber);
+        continue;
+      }
       const order = fields.id ? orderLines.get(fields.id) : undefined;
-      items.push({
+      const item = {
         variantId:
           lineVariantId(fields) ?? (order ? lineVariantId(order) : null),
         title: lineTitle(fields) ?? (order ? lineTitle(order) : null),
@@ -183,10 +188,21 @@ export function shopShipmentLineItems(raw: ShopRecord) {
           typeof fields.quantity === "number"
             ? fields.quantity
             : (fields.quantity?.total ?? null),
-      });
+      };
+      // Status updates may repeat an order line. A changed identity or
+      // quantity on the same line leaves the whole parcel unresolved.
+      if (fields.id) {
+        const key = JSON.stringify([trackingNumber, fields.id]);
+        const value = JSON.stringify(item);
+        if (seen.get(key) === value) continue;
+        if (seen.has(key)) conflicts.add(trackingNumber);
+        seen.set(key, value);
+      }
+      items.push(item);
     }
     byTracking.set(trackingNumber, items);
   }
+  for (const key of conflicts) byTracking.delete(key);
   return byTracking;
 }
 
