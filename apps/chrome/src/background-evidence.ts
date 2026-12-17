@@ -502,9 +502,31 @@ export async function readEvidenceDocument(
 
     // A partial history view without continuation cannot prove absence.
     if (amazon) return { kind: "refused", reason: "unavailable" };
-    const next = main.querySelector<HTMLAnchorElement>(
-      "a[rel='next'], a.pagination__next",
+    const nextLinks = [
+      ...main.querySelectorAll<HTMLAnchorElement>("a[href]"),
+    ].filter(
+      (link) =>
+        show(link) &&
+        !link.closest(
+          '[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"]',
+        ) &&
+        (link.relList.contains("next") ||
+          /^(?:next(?: page)?|older (?:orders|purchases))$/iu.test(
+            (link.getAttribute("aria-label") || link.innerText).trim(),
+          )),
     );
+    const next = nextLinks[0];
+    if (
+      nextLinks.some(
+        (link) =>
+          link.href !== next?.href ||
+          link.closest('form,[download],[role="button"]') ||
+          /\b(?:buy|cart|pay|cancel|return|refund|submit|send|message|edit|change|delete|checkout)\b/iu.test(
+            (link.getAttribute("aria-label") ?? "") + " " + link.innerText,
+          ),
+      )
+    )
+      return { kind: "refused", reason: "unavailable" };
     const explicitEmpty = [...main.querySelectorAll("p, h2, h3")].some(
       (element) =>
         show(element) &&
@@ -518,10 +540,7 @@ export async function readEvidenceDocument(
       kind: "order",
       identity,
       orderFound: false,
-      nextPageUrl:
-        next && show(next) && next.getAttribute("aria-disabled") !== "true"
-          ? next.href
-          : null,
+      nextPageUrl: next?.href ?? null,
     };
   }
 

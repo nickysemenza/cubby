@@ -799,6 +799,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
   const commandsNext = tokenPost(
     z
       .object({
+        histories: evidenceClaimRequest.shape.histories,
         evidence: evidenceClaimRequest.optional(),
         pendingEvidence: evidenceClaimRequest
           .omit({ pendingOnly: true, resumeParcel: true })
@@ -844,7 +845,9 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         );
       const response = await deps.browserEvidence(
         grant,
-        evidence,
+        input?.histories
+          ? { ...evidence, histories: input.histories }
+          : evidence,
         input?.canonicalTracking,
         input?.parcelReview,
       );

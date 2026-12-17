@@ -71,6 +71,7 @@ import { stageEachImage } from "./media-upload.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
   orderProfile,
+  orderHistoryProfiles,
   evidencePauseKey,
   evidencePaused,
   enabledCarriers,
@@ -2300,10 +2301,25 @@ async function executeEvidenceClaim(
 ) {
   const url = browserEvidenceDestination(claim.target)?.href;
   if (!url) return;
-  const retailer =
-    claim.target.kind === "missing_order"
-      ? browserEvidenceOrderRetailer(claim.target.orderNumber)
-      : null;
+  const order = claim.target.kind === "missing_order" ? claim.target : null;
+  async function enrolled() {
+    if (!order) return false;
+    if (order.historyUrl)
+      return (
+        claim.automatic &&
+        (await orderHistoryProfiles(grantId)).some(
+          (profile) =>
+            profile.vendorAccount === order.vendorAccount &&
+            profile.accountIdentityDigest === order.accountIdentityDigest &&
+            profile.historyUrl === order.historyUrl,
+        )
+      );
+    const site = browserEvidenceOrderRetailer(order.orderNumber);
+    return (
+      site &&
+      order.accountIdentityDigest === (await orderProfile(grantId, site))
+    );
+  }
   const exactUrl = (candidate: string) =>
     browserEvidenceUrlMatches(claim.target, candidate);
   const lease = {
@@ -2319,11 +2335,8 @@ async function executeEvidenceClaim(
     const state = await readState();
     return (
       (!claim.automatic || !(await evidencePaused(grantId, scope))) &&
-      (!claim.automatic ||
-        (claim.target.kind === "missing_order" &&
-          retailer &&
-          claim.target.accountIdentityDigest ===
-            (await orderProfile(grantId, retailer))) ||
+      ((!claim.automatic && !order?.historyUrl) ||
+        (order && (await enrolled())) ||
         (claim.target.kind === "carrier_tracking" &&
           (await enabledCarriers(grantId)).includes(claim.target.carrier))) &&
       Date.parse(claim.expiresAt) > Date.now() &&
@@ -2399,7 +2412,7 @@ async function executeEvidenceClaim(
           ? (ack.verifiedStatus?.replaceAll("_", " ") ??
             "Couldn’t verify the current parcel status")
           : paused
-            ? retailer
+            ? order
               ? "Order checks paused. Open order history, then choose Verify this account."
               : "Tracking paused. " +
                 (explanation ?? "Check site access") +
@@ -2507,7 +2520,7 @@ async function executeEvidenceClaim(
   }
   // Only borrow a matching history document. Never navigate, register for
   // crash cleanup or close a member's tab. The reader checks account identity.
-  if (retailer && BROWSER_TARGET === "chrome") {
+  if (order && BROWSER_TARGET === "chrome") {
     const tabs = await chrome.tabs.query({ url: new URL(url).origin + "/*" });
     const [{ runner }, handoffs] = await Promise.all([
       readSession(),
@@ -2755,7 +2768,13 @@ async function executeEvidenceClaim(
           observation.nextPageUrl &&
           claim.target.page < BROWSER_EVIDENCE_MAX_PAGE &&
           !browserEvidenceUrlMatches(
-            { ...claim.target, page: claim.target.page + 1 },
+            {
+              ...claim.target,
+              page: claim.target.page + 1,
+              ...(claim.target.historyUrl && {
+                pageUrl: observation.nextPageUrl,
+              }),
+            },
             observation.nextPageUrl,
           )
         ) {
@@ -2776,6 +2795,11 @@ async function executeEvidenceClaim(
             ? { receipt: observation.receipt }
             : {}),
           hasNextPage: observation.nextPageUrl !== null,
+          ...(claim.target.historyUrl &&
+            observation.nextPageUrl &&
+            claim.target.page < BROWSER_EVIDENCE_MAX_PAGE && {
+              nextUrl: observation.nextPageUrl,
+            }),
         });
         return;
       }
@@ -2802,6 +2826,15 @@ async function evidenceScope(
 ) {
   const profile = await orderProfile(grantId, "amazon");
   const ebayProfile = await orderProfile(grantId, "ebay");
+  const histories = [];
+  for (const entry of await orderHistoryProfiles(grantId)) {
+    if (
+      !isDenied(entry.historyUrl, state) &&
+      !(await evidencePaused(grantId, entry.accountIdentityDigest)) &&
+      (await hasHostPermission(entry.historyUrl))
+    )
+      histories.push(entry);
+  }
   const enabled = await enabledCarriers(grantId);
   const carriers = [];
   for (const site of enabled) {
@@ -2816,6 +2849,7 @@ async function evidenceScope(
   const active = async (digest?: string) =>
     digest && !(await evidencePaused(grantId, digest)) ? digest : undefined;
   return {
+    histories,
     carriers,
     amazonProfile: await active(profile),
     ebayProfile: await active(ebayProfile),
@@ -2913,7 +2947,10 @@ export async function runAgentCommands(
         const authorized =
           !!scope &&
           Boolean(
-            scope.carriers.length || scope.amazonProfile || scope.ebayProfile,
+            scope.histories.length ||
+            scope.carriers.length ||
+            scope.amazonProfile ||
+            scope.ebayProfile,
           );
         const discover = discoveryDue && authorized;
         if (slot !== undefined) busyEvidenceSlots.add(slot);
@@ -2924,7 +2961,12 @@ export async function runAgentCommands(
             action: "claim",
             ...(resumeParcel
               ? { resumeParcel, carriers: scope?.carriers }
-              : authorized && scope),
+              : authorized &&
+                scope && {
+                  carriers: scope.carriers,
+                  amazonProfile: scope.amazonProfile,
+                  ebayProfile: scope.ebayProfile,
+                }),
           };
           const pendingOnly =
             !resumeParcel && !discover && (authorized || i > 0);
@@ -2940,6 +2982,11 @@ export async function runAgentCommands(
                       canonicalTracking: true,
                       parcelReview: true,
                       receiptCharges: true,
+                      // Older Workers ignore this outer field without losing Pi commands.
+                      ...(!resumeParcel &&
+                        scope?.histories.length && {
+                          histories: scope.histories,
+                        }),
                       // A rolled-back Worker strips pendingEvidence and can still claim Pi commands.
                       ...(pendingOnly
                         ? { pendingEvidence: evidenceRequest }
