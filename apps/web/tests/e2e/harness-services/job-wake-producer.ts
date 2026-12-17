@@ -6,17 +6,12 @@ export default {
   async fetch(
     request: Request,
     env: {
-      BACKGROUND_QUEUE: { send(message: unknown): Promise<void> };
       PURCHASE_AGENT_RUN_CLIENT: DurableObjectNamespace<PurchaseImportRunAgent>;
     },
   ) {
     const url = new URL(request.url);
     if (request.method !== "POST")
       return new Response("Not found", { status: 404 });
-    if (url.pathname === "/wake") {
-      await env.BACKGROUND_QUEUE.send({ version: 3, queueType: "background" });
-      return new Response(null, { status: 202 });
-    }
     if (
       url.pathname === "/coordinator-fetch" ||
       url.pathname === "/coordinator-transcript"

@@ -38,12 +38,11 @@ type Sender = (
 
 /**
  * Drive a listening purchase-agent harness: load a scenario into its
- * deterministic peers, deliver Job wakes, and read what the agent did.
+ * deterministic peers, and read what the agent did.
  */
 export function scenarioControls(harness: TestHarness) {
   const model = harness.getWorker("cubby-test-model");
   const gateway = harness.getWorker("cubby-test-gateway");
-  const queue = harness.getWorker("cubby-job-wake-producer");
   const post = async (send: Sender, path: string, body: object) => {
     const response = await send(path, {
       method: "POST",
@@ -55,8 +54,6 @@ export function scenarioControls(harness: TestHarness) {
   };
   const toModel: Sender = (path, init) => model.fetch(path, init);
   const toGateway: Sender = (path, init) => gateway.fetch(path, init);
-  const toQueue: Sender = (path, init) =>
-    queue.fetch(new URL(path, "https://queue.test"), init);
   const readJson = async <T>(
     schema: z.ZodType<T>,
     send: () => Promise<{ json(): Promise<unknown> }>,
@@ -84,8 +81,6 @@ export function scenarioControls(harness: TestHarness) {
     /** Let the model answer past a `{ gate }` step. */
     release: (gate: string) =>
       post(toModel, "https://model.test/release", { gate }),
-    /** Wake committed dispatch Jobs through the production background consumer. */
-    wake: () => post(toQueue, "/wake", {}),
     violations: async () =>
       readJson(z.array(z.string()), () =>
         model.fetch("https://model.test/violations"),

@@ -12,6 +12,7 @@
     "test:postgres": "node tooling/dev-services/test-services.ts -- vp test run --project integration",
     "test:e2e": "pnpm -w build && NODE_ENV=test node tooling/dev-services/test-services.ts -- playwright test",
     "test:e2e:household": "pnpm test:e2e --project=\"Household exploration\"",
+    "test:pi-mail": "MAIL_REPLAY_SCRIPTED=1 pnpm run eval:mail-replay",
     "eval:mail-replay": "pnpm -w build && NODE_ENV=test node tooling/dev-services/test-services.ts -- vp test run --project live-eval --silent=false src/domains/purchase-import/server/repo/mail-outcome/replay.live-eval.test.ts",
     "bench:memory": "pnpm -w build && node tooling/workerd/memory-bench.ts",
     "eval:mail-replay:stdin": "vpx tooling/ai/mail-replay-stdin.ts",
