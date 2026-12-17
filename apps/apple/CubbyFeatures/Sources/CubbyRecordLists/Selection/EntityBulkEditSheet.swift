@@ -142,7 +142,7 @@ final class EntityBulkEditPreview {
             return Item(
                 id: id, title: title, from: "Current value unavailable", to: "", effect: .unknown)
         }
-        let label = { (item: JSONValue) -> String in
+        func label(_ item: JSONValue) -> String {
             let value = Self.identity(item) ?? ""
             return field.reference == nil ? value : name(value)
         }
