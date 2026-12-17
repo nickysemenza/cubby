@@ -752,3 +752,64 @@ it("replays a cached browser read from its authorized receipt without a second v
   expect(await execute()).toMatchObject({ isError: true });
   expect(enqueueBrowserCommand).toHaveBeenCalledTimes(1);
 });
+
+it("advances across saved cover listings only between distinct browser tasks", async () => {
+  const first = "https://shop.example/items/blue";
+  const second = "https://shop.example/items/red";
+  const listing = (url: string, hasImage = false) => ({
+    hasImage,
+    identifiers: [{ listing: { url } }],
+  });
+  const loadContext = vi.fn().mockResolvedValue({
+    purchase: {
+      products: [
+        listing("https://shop.example/items/done", true),
+        listing(first),
+        listing(first),
+        listing(second),
+      ],
+    },
+  });
+  const enqueueBrowserCommand = vi
+    .fn()
+    .mockResolvedValue({ status: "refused", reason: "fixture" });
+  const tool = browserRepairExtension({
+    services: () => fromPartial({ enqueueBrowserCommand }),
+    generationFor: async () => "synthetic-generation",
+    loadContext,
+  }).tools?.find((t) => t.name === "browser_read");
+  if (!tool) throw Error("Missing browser tool");
+  const pages: Record<string, unknown> = {};
+  const task = () => {
+    const values = new Map<string, unknown>();
+    const api = fromPartial<ToolExecutionApi>({
+      snapshot: vi.fn(async () => ({ pages })),
+      memo: vi.fn(async (name: string, ...args: unknown[]) => {
+        if (args.length === 2 && !values.has(name)) values.set(name, args[0]);
+        return values.get(name);
+      }),
+    });
+    return () =>
+      tool.execute({ reason: "Read missing cover" }, api, BACKGROUND_CONTEXT);
+  };
+  const replay = task();
+  await replay();
+  pages["p1"] = { url: first + "/detail", requestedUrl: first, kind: "page" };
+  await replay();
+  await task()();
+  pages["p2"] = { url: second, kind: "page" };
+  const exhausted = await task()();
+  expect(enqueueBrowserCommand.mock.calls.map(([input]) => input.url)).toEqual([
+    first,
+    first,
+    second,
+  ]);
+  expect(JSON.stringify(exhausted)).toContain("listings_visited");
+  loadContext.mockResolvedValueOnce({
+    purchase: { orderUrl: first, products: [listing(second)] },
+  });
+  await task()();
+  expect(enqueueBrowserCommand).toHaveBeenLastCalledWith(
+    expect.objectContaining({ url: first }),
+  );
+});
