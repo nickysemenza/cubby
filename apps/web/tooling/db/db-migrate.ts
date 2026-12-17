@@ -348,7 +348,7 @@ async function withLockDiagnostics(
     const { rows } = await tx.execute<{ pid: number }>(
       sql`SELECT pg_backend_pid() AS pid`,
     );
-    if (rows[0])
+    if (rows[0] && !stop.signal.aborted)
       sample = observe(rows[0].pid).catch((error: unknown) => {
         if (!stop.signal.aborted) diagnosticError = error;
       });
@@ -367,7 +367,11 @@ async function withLockDiagnostics(
   } finally {
     if (timer) clearTimeout(timer);
     stop.abort();
-    await sample;
+    if (sample) {
+      // Bound teardown wait so a saturated pool during diagnostic sampling
+      // can never hold the caller past the migration deadline.
+      await Promise.race([sample, delay(200)]);
+    }
     if (contention)
       console.warn(
         "[db-migrate] lock contention",
@@ -409,8 +413,8 @@ export async function flushDeferredConstraints(
     JOIN pg_namespace n ON n.oid = c.connamespace
     WHERE c.condeferrable
       AND n.nspname NOT IN ('pg_catalog', 'information_schema')
-      AND n.nspname NOT LIKE 'pg_temp_%'
-      AND n.nspname NOT LIKE 'pg_toast%'
+      AND left(n.nspname, 8) <> 'pg_temp_'
+      AND left(n.nspname, 8) <> 'pg_toast'
       AND has_schema_privilege(n.oid, 'USAGE')
     GROUP BY n.nspname, c.conname
     ORDER BY 1`);

@@ -1356,11 +1356,23 @@ export async function findPurchasesForEmailViaShipment(
         END
       ) AS tk(entry)
       JOIN "Shipment" s_tk
-        ON s_tk."trackingNumber" = NULLIF(BTRIM(tk.entry->>'number'), '')
+        ON upper(regexp_replace(coalesce(s_tk."trackingNumber", ''), '[^A-Za-z0-9]', '', 'g'))
+           = upper(regexp_replace(coalesce(tk.entry->>'number', ''), '[^A-Za-z0-9]', '', 'g'))
        AND ${notDeleted("s_tk")}
       WHERE e_tk.id = ANY(${uuidArrayParam(uniqueIds)})
         AND ${notDeleted("e_tk")}
-        AND NULLIF(BTRIM(tk.entry->>'number'), '') IS NOT NULL
+        AND NULLIF(upper(regexp_replace(coalesce(tk.entry->>'number', ''), '[^A-Za-z0-9]', '', 'g')), '') IS NOT NULL
+      UNION
+      SELECT DISTINCT
+        etr."emailId",
+        s_tk.id AS "shipmentId"
+      FROM "EmailTrackingRef" etr
+      JOIN "Email" e_tk ON e_tk.id = etr."emailId" AND ${notDeleted("e_tk")}
+      JOIN "Shipment" s_tk
+        ON upper(regexp_replace(coalesce(s_tk."trackingNumber", ''), '[^A-Za-z0-9]', '', 'g')) = etr."normalizedNumber"
+       AND ${notDeleted("s_tk")}
+      WHERE etr."emailId" = ANY(${uuidArrayParam(uniqueIds)})
+        AND NULLIF(etr."normalizedNumber", '') IS NOT NULL
     ),
     shipment_shop_orders AS (
       SELECT DISTINCT ob2."shipmentId", ssc2."shopOrderId"
@@ -1469,6 +1481,29 @@ export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
       JOIN "EmailTrackingRef" etr ON etr."emailId" = e.id
       JOIN "Shipment" s
         ON upper(regexp_replace(coalesce(s."trackingNumber", ''), '[^A-Za-z0-9]', '', 'g')) = etr."normalizedNumber"
+       AND ${notDeleted("s")}
+       AND s."purchaseId" IS NOT NULL
+      JOIN "Purchase" p ON p.id = s."purchaseId" AND ${notDeleted("p")}
+      LEFT JOIN "VendorAccount" va
+        ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
+      WHERE ${notDeleted("e")}
+        AND e.status = ${emailStatus.enum.unsettled}
+        ${notLiveLinkedFilter}
+        ${afterFilter}
+        AND ${purchaseOwnerMatchesPartySql({
+          purchaserOverrideId: sql`p."purchaserOverrideId"`,
+          accountPartyId: sql`va."ledgerPartyId"`,
+          partyId: sql`e."ledgerPartyId"`,
+          mode: "allowUnowned",
+        })}
+      UNION
+      SELECT DISTINCT e.id
+      FROM "Email" e
+      JOIN "ShipmentSourceCapture" ssc ON ssc."emailId" = e.id
+      JOIN "ShipmentObservationCapture" soc ON soc."captureId" = ssc.id
+      JOIN "ShipmentObservation" ob ON ob.id = soc."observationId"
+      JOIN "Shipment" s
+        ON s.id = ob."shipmentId"
        AND ${notDeleted("s")}
        AND s."purchaseId" IS NOT NULL
       JOIN "Purchase" p ON p.id = s."purchaseId" AND ${notDeleted("p")}

@@ -4,7 +4,7 @@
  * acquisition and lookup). Keeping this state in a leaf module avoids an
  * import cycle while ensuring every money lock acquired inside a savepoint
  * (including native `tx.transaction()` savepoints and outer handles invoked
- * while a child savepoint is active on the same connection) mirrors
+ * while a child savepoint is opening or active on the same connection) mirrors
  * PostgreSQL's subtransaction lock ownership without mutating
  * `withTransaction`'s `afterCommit` ancestry.
  */
@@ -18,11 +18,11 @@ export type MoneyLockHold =
   | { readonly mode: "shared"; readonly scopes: ReadonlySet<string> };
 
 /**
- * An active or in-flight money lock hold on a native transaction client.
- * `pending` is set while the SQL lock statement is in flight so concurrent
- * calls on the same transaction observe the reservation synchronously (refusing
- * incompatible upgrades immediately and awaiting `pending` before returning on
- * compatible joins).
+ * An active or in-flight money lock hold on a native transaction client or
+ * savepoint frame. `pending` is set while the SQL lock statement is in flight
+ * so concurrent calls on the same transaction observe the reservation
+ * synchronously (refusing incompatible upgrades immediately and awaiting
+ * `pending` before returning on compatible joins).
  */
 export type MoneyLockEntry = {
   readonly hold: MoneyLockHold;
@@ -44,32 +44,48 @@ export class MoneyLockUpgradeError extends Error {
 }
 
 /**
- * Native transaction clients whose (sub)transaction holds (or is acquiring) a
- * money lock. The lock lives until that subtransaction ends (or transfers to
- * its parent on RELEASE SAVEPOINT). Pool clients are never recorded: a lock
- * taken outside a transaction ends with its statement.
+ * Internal savepoint frame token created synchronously BEFORE Drizzle sends
+ * `SAVEPOINT`, so even lock queries queued on an outer handle before the child
+ * callback enters bind to the savepoint that PostgreSQL will roll back or
+ * release.
+ */
+type SavepointFrame = { readonly __moneyLockFrame: true };
+
+const isSavepointFrame = (value: object): value is SavepointFrame =>
+  "__moneyLockFrame" in value;
+
+/**
+ * Native transaction clients / savepoint frames that hold (or are acquiring) a
+ * money lock. Pool clients are never recorded: a lock taken outside a
+ * transaction ends with its statement.
  */
 const moneyLockEntries = new WeakMap<object, MoneyLockEntry>();
 
 /**
- * Savepoint child -> parent native transaction ancestry strictly for money lock
- * lookup and promotion. Kept separate from `helpers/core.ts`'s
+ * Child -> parent native transaction / savepoint frame ancestry strictly for
+ * money lock lookup and promotion. Kept separate from `helpers/core.ts`'s
  * `transactionParents` so `repositorySavepoint` / native `tx.transaction()`
  * savepoints never alter `runAfterCommit` behavior.
  */
 const moneyLockParents = new WeakMap<object, object>();
 
 /**
- * Parent -> currently executing child savepoint on the same underlying
- * PostgreSQL connection. Because Drizzle's parent and child handles share one
- * connection, any lock SQL issued on `parent` while `child` is open runs inside
- * `child`'s savepoint and is rolled back by PostgreSQL if `child` aborts.
+ * Maps each Drizzle child transaction handle to the synchronous savepoint frame
+ * created when its `.transaction()` call started.
  */
-const activeSavepointChildren = new WeakMap<object, object>();
+const transactionFrames = new WeakMap<object, SavepointFrame>();
+
+/**
+ * Owner -> currently open child savepoint frame on the same underlying
+ * PostgreSQL connection. Updated synchronously before `SAVEPOINT` is queued and
+ * restored in `finally` after `RELEASE SAVEPOINT` / `ROLLBACK TO SAVEPOINT`.
+ */
+const activeSavepointChildren = new WeakMap<object, SavepointFrame>();
 
 const instrumentedTransactions = new WeakSet<object>();
 
-const isNativeTransaction = (client: object): boolean => "rollback" in client;
+const isNativeTransaction = (client: object): boolean =>
+  "rollback" in client || isSavepointFrame(client);
 
 const mergeMoneyLockHolds = (
   current: MoneyLockHold | undefined,
@@ -86,14 +102,15 @@ const mergeMoneyLockHolds = (
 };
 
 /**
- * Resolve the innermost active savepoint executing on `client`'s connection,
- * so locks acquired via an outer handle while a savepoint is open are bound to
- * the savepoint that PostgreSQL will actually roll back or release.
+ * Resolve the innermost active savepoint frame executing on `client`'s
+ * connection, so locks acquired via an outer handle while a savepoint is
+ * opening or active bind to the savepoint PostgreSQL will actually roll back
+ * or release.
  */
 export function activeMoneyLockOwner(client: object): object {
   if (!isNativeTransaction(client)) return client;
   const seen = new Set<object>();
-  let owner = client;
+  let owner: object = transactionFrames.get(client) ?? client;
   while (activeSavepointChildren.has(owner)) {
     if (seen.has(owner)) break;
     seen.add(owner);
@@ -112,27 +129,18 @@ export function readMoneyLockParent(client: object): object | undefined {
   return moneyLockParents.get(client);
 }
 
-function trackMoneyLockParent(
-  childClient: object,
-  parentClient: object,
-): () => void {
-  if (!isNativeTransaction(childClient) || !isNativeTransaction(parentClient))
-    return () => {};
-  moneyLockParents.set(childClient, parentClient);
-  return () => {
-    moneyLockParents.delete(childClient);
-  };
-}
-
 /**
  * Wrap a native transaction client's `.transaction()` savepoint method once so
- * even direct `outer.transaction(child => ...)` savepoints inherit ancestor
- * money lock checks, bind outer-handle lock SQL to the active savepoint, and
- * promote acquired locks to `outer` only on release.
+ * even direct `outer.transaction(child => ...)` savepoints:
+ * 1. Push a savepoint frame SYNCHRONOUSLY before Drizzle queues `SAVEPOINT`
+ *    (binding concurrent outer-handle locks to the new savepoint).
+ * 2. Parent the new frame under `activeMoneyLockOwner(client)` so calling
+ *    `outer.transaction()` from inside an active child inherits that child's
+ *    locks rather than skipping past it.
+ * 3. Promote acquired locks to the parent frame ONLY on successful release.
  */
 export function instrumentTransactionForMoneyLock(client: object): void {
-  if (!isNativeTransaction(client) || instrumentedTransactions.has(client))
-    return;
+  if (!("rollback" in client) || instrumentedTransactions.has(client)) return;
   const candidate = client as {
     transaction?: <R>(
       run: (tx: object) => Promise<R>,
@@ -146,23 +154,29 @@ export function instrumentTransactionForMoneyLock(client: object): void {
     run: (tx: object) => Promise<R>,
     config?: unknown,
   ): Promise<R> => {
-    let childTx: object | undefined;
-    const result = await originalTransaction(async (tx: object) => {
-      childTx = tx;
-      instrumentTransactionForMoneyLock(tx);
-      const untrack = trackMoneyLockParent(tx, client);
-      const previousActive = activeSavepointChildren.get(client);
-      activeSavepointChildren.set(client, tx);
-      try {
+    const parentOwner = activeMoneyLockOwner(client);
+    const frame: SavepointFrame = { __moneyLockFrame: true };
+    const previousActive = activeSavepointChildren.get(parentOwner);
+    activeSavepointChildren.set(parentOwner, frame);
+    moneyLockParents.set(frame, parentOwner);
+    let succeeded = false;
+    try {
+      const result = await originalTransaction(async (tx: object) => {
+        transactionFrames.set(tx, frame);
+        instrumentTransactionForMoneyLock(tx);
         return await run(tx);
-      } finally {
-        if (previousActive) activeSavepointChildren.set(client, previousActive);
-        else activeSavepointChildren.delete(client);
-        untrack();
+      }, config);
+      succeeded = true;
+      return result;
+    } finally {
+      if (previousActive)
+        activeSavepointChildren.set(parentOwner, previousActive);
+      else activeSavepointChildren.delete(parentOwner);
+      moneyLockParents.delete(frame);
+      if (succeeded) {
+        promoteMoneyLockHold(frame, parentOwner);
       }
-    }, config);
-    if (childTx) promoteMoneyLockHold(childTx, client);
-    return result;
+    }
   };
 }
 
@@ -173,7 +187,7 @@ export function noteDirectMoneyLockHold(
 ): void {
   if (!isNativeTransaction(client)) return;
   const owner = activeMoneyLockOwner(client);
-  instrumentTransactionForMoneyLock(owner);
+  instrumentTransactionForMoneyLock(client);
   const current = moneyLockEntries.get(owner);
   moneyLockEntries.set(owner, {
     hold: mergeMoneyLockHolds(current?.hold, hold),
@@ -199,8 +213,8 @@ export function reserveMoneyLockHold(
   if (!isNativeTransaction(client)) {
     return { commit: () => {}, cancel: () => {} };
   }
+  instrumentTransactionForMoneyLock(client);
   const owner = activeMoneyLockOwner(client);
-  instrumentTransactionForMoneyLock(owner);
   const previous = moneyLockEntries.get(owner);
   let resolvePending!: () => void;
   let rejectPending!: (error: unknown) => void;
@@ -250,7 +264,12 @@ export function promoteMoneyLockHold(
   parentClient: object,
 ): void {
   if (!isNativeTransaction(parentClient)) return;
-  const entry = moneyLockEntries.get(childClient);
+  const childOwner = transactionFrames.get(childClient) ?? childClient;
+  const entry = moneyLockEntries.get(childOwner);
   if (!entry) return;
-  noteDirectMoneyLockHold(parentClient, entry.hold);
+  const parentOwner = transactionFrames.get(parentClient) ?? parentClient;
+  const current = moneyLockEntries.get(parentOwner);
+  moneyLockEntries.set(parentOwner, {
+    hold: mergeMoneyLockHolds(current?.hold, entry.hold),
+  });
 }

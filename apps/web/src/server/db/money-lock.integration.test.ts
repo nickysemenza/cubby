@@ -185,5 +185,34 @@ describe("two-tier money lock", () => {
       expect(await probe("exclusive")).toBe("55P03");
     });
     expect(await probe("exclusive")).toBe("acquired");
+
+    // 5. Calling outer.transaction() from inside an active child savepoint that
+    //    holds a shared scope must parent the new savepoint under the active child
+    //    so exclusive acquisition inside it refuses with MoneyLockUpgradeError!
+    await withTransaction(ctx.db, async (outer) => {
+      await outer.transaction(async (child1) => {
+        await acquireMoneyScope(child1, ["product:nested-child"]);
+        await outer.transaction(async (child2) => {
+          await expect(acquireMoneyLock(child2)).rejects.toBeInstanceOf(
+            MoneyLockUpgradeError,
+          );
+        });
+      });
+    });
+
+    // 6. Queueing acquireMoneyLock(outer) synchronously after outer.transaction()
+    //    starts (after SAVEPOINT is queued, before child callback runs) binds to
+    //    that savepoint so rolling it back never leaves outer claiming the lock!
+    await withTransaction(ctx.db, async (outer) => {
+      const sp = outer
+        .transaction(async () => {
+          throw new Error("rollback queued savepoint");
+        })
+        .catch(() => "rolled-back" as const);
+      const queuedLock = acquireMoneyLock(outer).catch(() => "failed" as const);
+      expect(await sp).toBe("rolled-back");
+      await queuedLock;
+      expect(await probe("exclusive")).toBe("acquired");
+    });
   });
 });

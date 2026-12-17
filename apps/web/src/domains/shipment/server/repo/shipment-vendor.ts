@@ -189,13 +189,21 @@ const SHIPMENT_SELLER_DIRTY_SQL = sql`EXISTS (
     OR (
       ${outer(shipment.purchaseId)} IS NULL
       AND ${outer(shipment.purpose)} = ${SHIPMENT_INCOMING_PURPOSE_SQL}
-      AND d.compute IN (
-        'table:ShipmentObservation',
-        'table:ShipmentObservationCapture',
-        'table:ShipmentSourceCapture',
-        'table:ShopOrder',
-        'table:Email',
-        'table:Vendor'
+      AND (
+        (
+          d.compute = 'table:ShipmentObservation'
+          AND (
+            d.columns IS NULL
+            OR d.columns && ARRAY['shipmentId', 'sourceCaptureId', 'supersededById']::text[]
+          )
+        )
+        OR d.compute IN (
+          'table:ShipmentObservationCapture',
+          'table:ShipmentSourceCapture',
+          'table:ShopOrder',
+          'table:Email',
+          'table:Vendor'
+        )
       )
     )
 )`;

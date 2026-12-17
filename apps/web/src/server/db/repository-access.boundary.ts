@@ -146,7 +146,8 @@ export function repositoryMoneyLockEntry(
     seen.add(client);
     const entry = readDirectMoneyLockEntry(client);
     if (entry) return entry;
-    if (!("rollback" in client)) return undefined;
+    if (!("rollback" in client) && !readMoneyLockParent(client))
+      return undefined;
     const directParent = readMoneyLockParent(client);
     if (directParent) {
       client = directParent;
