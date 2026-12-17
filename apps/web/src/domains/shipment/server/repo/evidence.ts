@@ -38,6 +38,7 @@ import {
   carrierCaptureEvidence,
   deliveryFieldCodes,
 } from "~/domains/shipment/server/repo/carrier-evidence";
+import { trackingIdentityNumber } from "~/domains/shipment/server/repo/carrier-recognition";
 import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
 import { refreshShipmentSellers } from "~/domains/shipment/server/repo/shipment-vendor";
 import { mergeTrackingRegistrations } from "~/domains/shipment/server/repo/tracking-registrations";
@@ -74,6 +75,7 @@ import {
   constraintViolation,
   createAppError,
 } from "~/server/errors/app-error";
+import { findPgError } from "~/server/errors/db-errors";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { setShipmentItemMemberships } from "~/server/generic/entity-links/repo/entity-media";
@@ -103,6 +105,7 @@ import {
   purchaseReference,
   retainedRecordInput,
   retainSourceCapture,
+  ShipmentLockSetChangedError,
   shipmentPurposesDisagree,
   type PacketState,
   type ShipmentWriterInput,
@@ -172,6 +175,21 @@ export async function prepareShipmentEvidenceCapture(
   }
 }
 
+const MAX_PER_KEY_LOCK_RETRIES = 2;
+
+function missingShipmentLockKeys(error: unknown): string[] | null {
+  if (error instanceof ShipmentLockSetChangedError) {
+    return [...error.missingKeys];
+  }
+  const pg = findPgError(error);
+  if (pg?.code !== "P0001" || pg.constraint !== "Shipment_lock_set_incomplete")
+    return null;
+  return (pg.detail ?? "")
+    .split("\n")
+    .map((key) => key.trim())
+    .filter((key) => key.length > 0);
+}
+
 async function writeShipmentEvidence(
   db: Database,
   input: ShipmentWriterInput,
@@ -180,20 +198,28 @@ async function writeShipmentEvidence(
   options: { convergeDelivered: boolean } = { convergeDelivered: true },
 ) {
   await prepareShipmentEvidenceCapture(db, input, actor);
+  const inCallerTransaction =
+    isTransaction(db) || boundTransaction(db) !== undefined;
   const packetTrackingKeys = input.shipments.map((submitted) =>
     [
       submitted.trackingNumber ?? "",
+      ...submitted.extraTrackingNumbers.map((extra) => extra.trackingNumber),
       ...submitted.observations.map((obs) => obs.trackingNumber ?? ""),
       ...(input.source.kind === "carrier_api"
         ? [input.source.trackingNumber]
         : []),
-    ].filter((value) => value.trim().length > 0),
+    ]
+      .map((value) => trackingIdentityNumber(value))
+      .filter((value) => value.length > 0),
   );
   const allPacketsKeyed =
     packetTrackingKeys.length > 0 &&
-    packetTrackingKeys.every((keys) => keys.length > 0);
-  const trackingKeys = allPacketsKeyed ? packetTrackingKeys.flat() : [];
-  const usePerKeyLock = trackingKeys.length > 0 && !isTransaction(db);
+    packetTrackingKeys.every((keys) => keys.length > 0) &&
+    input.shipments.every((submitted) => !submitted.shipmentId);
+  let trackingKeys = allPacketsKeyed
+    ? [...new Set(packetTrackingKeys.flat())]
+    : [];
+  let usePerKeyLock = trackingKeys.length > 0 && !inCallerTransaction;
 
   const runBody = async (tdb: Database) => {
     await lockShipmentWrites(tdb, usePerKeyLock ? trackingKeys : undefined);
@@ -289,9 +315,30 @@ async function writeShipmentEvidence(
     };
   };
 
-  const { result, deliverPurchaseIds } = usePerKeyLock
-    ? await withMoneyScope(db, [], runBody)
-    : await withMoneyLock(db, runBody);
+  let attempt = 0;
+  let outcome: Awaited<ReturnType<typeof runBody>>;
+  while (true) {
+    try {
+      outcome = usePerKeyLock
+        ? await withMoneyScope(db, [], runBody)
+        : await withMoneyLock(db, runBody);
+      break;
+    } catch (error) {
+      const missing = usePerKeyLock ? missingShipmentLockKeys(error) : null;
+      if (!missing) throw error;
+      attempt += 1;
+      if (
+        attempt > MAX_PER_KEY_LOCK_RETRIES ||
+        missing.length === 0 ||
+        missing.some((key) => key.startsWith("shipment:"))
+      ) {
+        usePerKeyLock = false;
+      } else {
+        trackingKeys = [...new Set([...trackingKeys, ...missing])];
+      }
+    }
+  }
+  const { result, deliverPurchaseIds } = outcome;
 
   if (deliverPurchaseIds.length > 0) {
     try {

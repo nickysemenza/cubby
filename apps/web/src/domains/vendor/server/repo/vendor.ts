@@ -116,7 +116,6 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   lockAndValidateForDelete,
   shortcodeSetCondition,
-  textArrayParam,
 } from "~/server/db/helpers/query";
 import { outer, related } from "~/server/db/helpers/related";
 import { acquireMoneyLock } from "~/server/db/money-lock";
@@ -1889,12 +1888,6 @@ export const mergeVendors = async (
       actor,
       survivorChanges,
     });
-    // Keep ShipmentTrackingKey.carrierKey aligned with the canonical survivor ID.
-    await tx.execute(sql`
-      UPDATE "ShipmentTrackingKey"
-      SET "carrierKey" = ${keepId}::text
-      WHERE "carrierKey" = ANY(${textArrayParam(losers)})
-    `);
     await recordDecisions(
       databaseForTransaction(tx),
       actor,

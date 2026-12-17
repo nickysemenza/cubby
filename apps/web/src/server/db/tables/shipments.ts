@@ -500,9 +500,12 @@ export const shipmentTrackingRegistration = pgTable(
 );
 
 /**
- * Trigger-maintained reverse index from normalized tracking key to live Shipment
- * and its source-event day window. Lets `shipment_identity_candidates()` probe
- * by btree index in <5ms instead of scanning every live Shipment + JSONB array.
+ * Trigger-maintained reverse index from normalized tracking key to live Shipment.
+ * Lets `shipment_identity_candidates()` narrow candidate Shipment IDs by btree
+ * index before evaluating canonical `shipment_tracking_refs()` and
+ * `shipment_identity_window()`. `carrierKey`, `firstDay`, and `lastDay` are
+ * deprecated nullable columns retained for zero-downtime compatibility and are
+ * never read.
  */
 export const shipmentTrackingKey = pgTable(
   "ShipmentTrackingKey",
