@@ -713,13 +713,14 @@ async function runQualitySweep(
   kind: "derived_quality" | "derived_conversions" = "derived_quality",
 ) {
   const cursor = raw ?? null;
-  const page =
-    kind === "derived_quality" ? catchUpQualityPage : renewConversionPage;
   return runSingletonSweepPage(
     db,
     kind,
     cursor,
-    () => page(db, cursor),
+    (claim) =>
+      kind === "derived_quality"
+        ? catchUpQualityPage(db, cursor, claim.deadline.getTime())
+        : renewConversionPage(db, cursor),
     singletonSweep(kind),
   );
 }

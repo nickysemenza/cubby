@@ -23,6 +23,7 @@ import { paidRunPreflight } from "~/domains/purchase-import/server/service/execu
 import { reviewOrderTarget } from "~/domains/purchase-money/server/repo/order-purchase-review";
 import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
+import { readRunById } from "~/domains/run/server/repo/run";
 import {
   canDispatchRunCoordinator,
   controlRun,
@@ -2044,6 +2045,23 @@ describe("mail research admission", () => {
       if (!("successorRunId" in successor) || !successor.successorRunId)
         throw new Error("Synthetic retry missing");
       const successorId = parseEntityId("run", successor.successorRunId);
+      expect(
+        (await readRunById(ctx.db, firstId)).actionReasons?.restart,
+      ).toMatch(/no longer holds/);
+      // The old Run still has a historical roster, but the successor now owns
+      // every original. Stale controls must refuse before creating another Run.
+      await expect(
+        controlRun(ctx.db, ctx.actor, {
+          runPublicId: firstRow.shortcode,
+          action: "restart",
+        }),
+      ).rejects.toMatchObject({ reason: "RUN_CONTROL_REFUSED" });
+      expect(
+        await getDb(ctx.db)
+          .select({ id: run.id })
+          .from(run)
+          .where(eq(run.predecessorRunId, firstId)),
+      ).toEqual([{ id: successorId }]);
       await markRunFailed(ctx.db, {
         runId: successorId,
         failureCode: "agent_failed",

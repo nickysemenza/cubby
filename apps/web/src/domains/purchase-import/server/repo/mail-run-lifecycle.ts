@@ -95,6 +95,7 @@ async function mailRunTargets(
       entityId: email.id,
       entityKind: "email" as const,
       workKey: orderMailId,
+      transferable: owned,
       position,
       vendorAccountId: null,
       vendorAccountCode: null,

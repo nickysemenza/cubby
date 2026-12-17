@@ -161,4 +161,18 @@ J2 and G3 · Local subscription on the review changes based on `b994376a79`. The
 
 Reproduce with `CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web test:postgres src/domains/purchase-import/server/operations/agent-services.integration.test.ts -t 'Pi submits a real parcel' --silent=false`. Separate durable tests exercise a parked tool with positive wake signals against saved approvals, rejections and expirations. Verify a real installed approval after deployment.
 
+### Paired split-order inquiry
+
+On 17 December 2026 at `780790fb03`, Pi and Codex CLI 0.178.0 each investigated three fictional five-item orders using the same prompt, saved facts and simulated pages. Both used the existing ChatGPT subscription with gpt-6.3-astra at low effort. Pi used three stateless model turns with preloaded context. Codex used a local MCP Code Mode fixture. Two setup attempts stopped at the CLI approval gate before any fixture read. The measured runs authorized only the local read tool. No member intervened during a scored case.
+
+| Case     |       Pi |    Codex |
+| -------- | -------: | -------: |
+| Forward  | 14.298 s | 17.278 s |
+| Reversed | 23.537 s | 16.128 s |
+| Manifest | 13.228 s | 16.670 s |
+
+Each read one saved context and six distinct pages once. Pi matched the frozen JSON on 3/3 cases and Codex on 1/3. The other two Codex answers used a date and null for delivery. The prompt omitted the required boolean type. Both conveyed the correct facts on inspection. Repeat with the explicit type now in the test. Only one strict pair qualified for G5 (1.21×). Pi also had the slower p95 at this sample size. G4 passed its 20-second timing threshold on two Pi inquiries and three Codex inquiries.
+
+These times end at the answer. Each CLI session started fresh, provider caches were shared, and actual cost was unavailable. G1, G4, G5 and G7 remain open for paired production-equivalent tools, installed browser work, writes and independent readback. The private proof ledger retains the frozen input hashes, script traces and timing records under `paired103`.
+
 For each comparison append date, tested revision and client, gate IDs, cohort, baseline, sample size, verified/eligible, p50/p95, human effort, cost, regressions, proof location and next trigger. Link the [local replay instructions](import-journey.md#replay-synthetic-mail-locally) when reproducing coordinator behavior.

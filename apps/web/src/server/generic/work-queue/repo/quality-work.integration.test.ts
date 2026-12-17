@@ -645,10 +645,16 @@ describe("Work quality coverage", () => {
       fenced: (work) => withTransactionDatabase(ctx.db, work),
     };
     const refresh = () =>
-      catchUpQualityPage(ctx.db, {
-        phase: "quality",
-        qualityKind: "planting",
-      });
+      // An exhausted deadline stops at the current kind even when it is
+      // clean, leaving other seeded kinds for a continuation.
+      catchUpQualityPage(
+        ctx.db,
+        {
+          phase: "quality",
+          qualityKind: "planting",
+        },
+        0,
+      );
     const next = await refresh();
     expect(next.cursor).toMatchObject({ processed: 1 });
     expect((await page()).causes[0]?.count).toBeNull();

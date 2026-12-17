@@ -193,7 +193,10 @@ const runRead = {
     });
     const lineage = bind.batch(async ({ db, rows }) => {
       const ids = rows.map((row) => row.id);
-      const [successors, rollups] = await Promise.all([
+      const mailIds = rows
+        .filter((row) => row.purpose === "mail_import")
+        .map((row) => row.id);
+      const [successors, rollups, held] = await Promise.all([
         ids.length
           ? unwrapDb(db)
               .select({
@@ -213,7 +216,16 @@ const runRead = {
           isTransaction(db) ? databaseForTransaction(db) : db,
           rows.map((row) => row.id),
         ),
+        mailIds.length
+          ? unwrapDb(db)
+              .selectDistinct({ id: emailTable.runId })
+              .from(emailTable)
+              .where(
+                and(inArray(emailTable.runId, mailIds), notDeleted(emailTable)),
+              )
+          : Promise.resolve([]),
       ]);
+      const mailOwners = new Set(held.map((row) => row.id));
       const successorOf = new Map<string, string>();
       // Newest first: the first successor seen for a Run is its latest retry.
       for (const entry of successors)
@@ -236,14 +248,17 @@ const runRead = {
           );
           unresolvedOf.set(
             row.id,
-            targets.filter((target) =>
-              UNRESOLVED_TARGET_STATES.has(target.state),
+            targets.filter(
+              (target) =>
+                target.transferable !== false &&
+                UNRESOLVED_TARGET_STATES.has(target.state),
             ).length,
           );
         },
       );
       return {
         successorOf,
+        mailOwners,
         unresolvedOf,
         rollupOf: new Map(rollups.map((rollup) => [rollup.runId, rollup])),
       };
@@ -550,7 +565,7 @@ const runRead = {
           stalled: true,
           actionReasons: true,
         }),
-        (row, { successorOf, unresolvedOf, rollupOf }) => {
+        (row, { successorOf, unresolvedOf, rollupOf, mailOwners }) => {
           const successor = successorOf.get(row.id) ?? null;
           const rollup = rollupOf.get(parseShortcodeFor("run", row.shortcode));
           return {
@@ -563,6 +578,10 @@ const runRead = {
               ...row,
               hasSuccessor: successor !== null,
               unresolvedTargets: unresolvedOf.get(row.id),
+              hasOwnedInputs:
+                row.purpose === "mail_import"
+                  ? mailOwners.has(row.id)
+                  : undefined,
             }),
           };
         },

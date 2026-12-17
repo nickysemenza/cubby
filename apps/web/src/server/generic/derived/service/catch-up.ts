@@ -49,16 +49,23 @@ const SEARCH_CATCH_UP_BATCH_SIZE = 50;
 export async function catchUpQualityPage(
   db: Database,
   raw: PageJson | null,
+  deadline?: number,
 ): Promise<DirectPageResult> {
   const cursor = qualityCursor(raw);
-  const kind = cursor.qualityKind ?? scoredEntities[0];
   const limit = QUALITY_BATCH_SIZE;
-  const ids = await enumerateOutdatedQuality(
+  const page = await enumerateOutdatedQuality(
     db,
-    kind,
+    cursor.qualityKind ?? scoredEntities[0],
     cursor.afterQualityId,
     limit,
+    deadline,
   );
+  if (!page)
+    return {
+      done: true,
+      cursor: { phase: "quality", processed: cursor.processed },
+    };
+  const { kind, ids } = page;
   const full = ids.length === limit;
   const next = full ? kind : scoredEntities[scoredEntities.indexOf(kind) + 1];
   const result: DirectPageResult = {

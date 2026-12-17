@@ -23,6 +23,7 @@ type RunControlRow = {
    * them again inside its transaction.
    */
   unresolvedTargets?: number;
+  hasOwnedInputs?: boolean;
 };
 
 /**
@@ -102,6 +103,8 @@ export function runControlRefusal(
     case "restart":
       if (!AGENT_FINISHED.has(row.status))
         return `Only a finished run can be started again (${row.status})`;
+      if (row.hasOwnedInputs === false)
+        return "This Run no longer holds any inputs. Check the current Run or discovery.";
       return coordinated ? null : "Only agent import runs can be started again";
   }
 }
