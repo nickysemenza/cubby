@@ -520,13 +520,13 @@ describe("non-agent host service authority", () => {
         },
       })
       .where(eq(run.id, owned.id));
-    const read = () =>
+    const read = (kind: "read" | "reread" | "follow" = "read", page = url) =>
       enqueueBrowserCommand(ctx.db, owned.id, {
         commandId: crypto.randomUUID(),
         generation,
         piTaskId: crypto.randomUUID(),
-        kind: "read",
-        url,
+        kind,
+        url: page,
       });
     const snapshot = async () =>
       (
@@ -623,11 +623,45 @@ describe("non-agent host service authority", () => {
       .insert(decision)
       .values({ ...head, kind: "none", at: new Date("2026-09-03") });
     expect(await read()).toMatchObject({ status: "queued" });
+    const nextPage = url + "/details";
+    await db
+      .update(browserAgentCommand)
+      .set({
+        status: "completed",
+        completedAt: new Date(),
+        observation: {
+          url,
+          finalUrl: url,
+          origin: new URL(url).origin,
+          title: "Synthetic cup",
+          kind: "product",
+          headings: [],
+          text: "",
+          tables: [],
+          identifiers: {},
+          links: [
+            { href: nextPage, ref: "1", label: "Earlier", kind: "other" },
+          ],
+          images: [],
+          challenge: { detected: false },
+          truncated: false,
+          observedAt: new Date().toISOString(),
+        },
+      })
+      .where(
+        and(
+          eq(browserAgentCommand.runId, owned.id),
+          eq(browserAgentCommand.status, "pending"),
+        ),
+      );
+    expect(await read("follow", nextPage)).toMatchObject({ status: "queued" });
     await db
       .insert(decision)
       .values({ ...slot, kind: "none", at: new Date("2026-09-02") });
     expect(JSON.stringify(await snapshot())).not.toContain(url);
     expect(await read()).toMatchObject({ status: "refused" });
+    expect(await read("reread")).toMatchObject({ status: "refused" });
+    expect(await read("follow", nextPage)).toMatchObject({ status: "refused" });
     await db
       .update(sourceOrderObservation)
       .set({
@@ -1348,11 +1382,19 @@ describe("non-agent host service authority", () => {
       )
       .returning({ id: browserAgentCommand.id });
     expect(await enqueue(nextPage, "follow")).toMatchObject({
+      status: "refused",
+    });
+    expect(await enqueue(historyUrl, "reread")).toMatchObject({
+      status: "refused",
+    });
+    await bookmark(historyUrl);
+    expect(await enqueue(nextPage, "follow")).toMatchObject({
       status: "queued",
     });
     expect(await enqueue(historyUrl, "reread")).toMatchObject({
       status: "queued",
     });
+    await bookmark(null);
     await getDb(ctx.db)
       .update(browserAgentCommand)
       .set({ status: "cancelled", observation: null })
