@@ -126,6 +126,12 @@ const LOCK_RETRIES = 30;
 /** A whole-transaction attempt is much heavier than one idempotent statement. */
 const TRANSACTION_LOCK_RETRIES = 5;
 const TRANSACTION_LOCK_RETRY_DELAY_MS = 15_000;
+/**
+ * Finite monotonic budget for a migration run (inside Deploy's 25-minute job
+ * timeout, and enforced server-side even on direct CLI invocations).
+ */
+const DEFAULT_MIGRATION_TIMEOUT_MS = 20 * 60 * 1_000;
+const PENDING_LOCK_TIMEOUT_MS = 30_000;
 
 /**
  * Retry only after PostgreSQL has rolled back the entire pending chain.
@@ -325,6 +331,38 @@ async function withLockDiagnostics(
   }
 }
 
+/**
+ * Flush pending deferred-constraint trigger events for currently initially-deferred
+ * constraints without flipping transaction-wide mode to `ALL IMMEDIATE`, then
+ * restore those exact constraints back to `DEFERRED` so later migrations in the
+ * same transaction keep their declared deferred semantics (and any new deferred
+ * constraint created later starts deferred).
+ */
+export async function flushDeferredConstraints(
+  tx: Pick<NodePgDatabase, "execute">,
+): Promise<void> {
+  const { rows } = await tx.execute<{ name: string; mixed: boolean }>(sql`
+    SELECT
+      format('%I.%I', n.nspname, c.conname) AS name,
+      NOT bool_and(c.condeferrable AND c.condeferred) AS mixed
+    FROM pg_constraint c
+    JOIN pg_namespace n ON n.oid = c.connamespace
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+    GROUP BY n.nspname, c.conname
+    HAVING bool_or(c.condeferrable AND c.condeferred)
+    ORDER BY 1`);
+  const ambiguous = rows.filter((row) => row.mixed).map((row) => row.name);
+  if (ambiguous.length > 0) {
+    throw new Error(
+      `Refusing to flush ambiguous deferred constraint name(s) shared with initially-immediate constraints: ${ambiguous.join(", ")}.`,
+    );
+  }
+  if (rows.length === 0) return;
+  const names = rows.map((row) => row.name).join(", ");
+  await tx.execute(sql.raw(`SET CONSTRAINTS ${names} IMMEDIATE`));
+  await tx.execute(sql.raw(`SET CONSTRAINTS ${names} DEFERRED`));
+}
+
 /** Advance through an inclusive migration boundary; omitted means every pending migration. */
 export async function migrateDatabase(
   db: NodePgDatabase,
@@ -333,6 +371,8 @@ export async function migrateDatabase(
     through?: string;
     /** The pause between whole-transaction attempts after lock contention. */
     lockRetryDelayMs?: number;
+    /** Monotonic end-to-end budget enforced via PostgreSQL timeouts and client checks. */
+    timeoutMs?: number;
   } = {},
 ): Promise<void> {
   const migrationsFolder = options.migrationsFolder ?? MIGRATIONS_FOLDER;
@@ -345,13 +385,35 @@ export async function migrateDatabase(
     throw new Error(
       `Refusing to migrate: --through=${options.through} is not an exact migration folder name.`,
     );
+  const timeoutMs = options.timeoutMs ?? DEFAULT_MIGRATION_TIMEOUT_MS;
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0)
+    throw new Error(
+      `Refusing to migrate: timeoutMs must be a positive finite number, got ${String(timeoutMs)}.`,
+    );
+  const deadlineMs = performance.now() + timeoutMs;
+  const remainingBudgetMs = () => {
+    const remaining = Math.ceil(deadlineMs - performance.now());
+    if (remaining <= 0) {
+      throw new Error(
+        `Migration timed out after ${timeoutMs}ms overall budget.`,
+      );
+    }
+    return remaining;
+  };
+  const retryDelayMs =
+    options.lockRetryDelayMs ?? TRANSACTION_LOCK_RETRY_DELAY_MS;
   // Baseline adoption, pending DDL and their receipts share one rollback boundary.
   // Historical files used concurrent indexes and repeatable batches. Keep their
   // immutable hashes while building indexes transactionally and draining batches.
-  await retryingLockContention(
+  await retryWithBackoff(
     () =>
       withLockDiagnostics(db, async (tx) => {
-        await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
+        const initialRemainingMs = remainingBudgetMs();
+        await tx.execute(
+          sql.raw(
+            `SET LOCAL lock_timeout = '${Math.min(2_000, initialRemainingMs)}ms'`,
+          ),
+        );
         const applied = new Set(
           await assertMigrationBookkeeping(tx, migrations, migrationsFolder),
         );
@@ -394,10 +456,26 @@ export async function migrateDatabase(
         // Background work touches these tables continuously, so a short wait
         // never finds them idle. A queued ACCESS EXCLUSIVE request holds back
         // new lockers and is granted once the in-flight statements finish.
-        // Disable statement_timeout for the migration transaction; the Deploy
-        // workflow's job timeout bounds the overall run.
-        await tx.execute(sql`SET LOCAL lock_timeout = '30s'`);
-        await tx.execute(sql`SET LOCAL statement_timeout = 0`);
+        // Bound the transaction and every statement with the remaining overall
+        // migration budget so direct invocations fail closed too.
+        const pendingRemainingMs = remainingBudgetMs();
+        await tx.execute(
+          sql.raw(
+            `SET LOCAL lock_timeout = '${Math.min(PENDING_LOCK_TIMEOUT_MS, pendingRemainingMs)}ms'`,
+          ),
+        );
+        await tx.execute(
+          sql.raw(`SET LOCAL statement_timeout = '${pendingRemainingMs}ms'`),
+        );
+        // Keep transaction_timeout slightly past statement_timeout so a single
+        // long statement cancels cleanly with 57014 (without dropping the
+        // session) while multi-statement or idle loops still hit the hard
+        // server-side transaction cap.
+        await tx.execute(
+          sql.raw(
+            `SET LOCAL transaction_timeout = '${pendingRemainingMs + 250}ms'`,
+          ),
+        );
         await lockPendingTables(
           tx,
           pending
@@ -407,6 +485,7 @@ export async function migrateDatabase(
         for (const migration of pending) {
           for (const source of migration.sql) {
             if (lateIndexDrops.includes(source)) continue;
+            remainingBudgetMs();
             const statement = source.replace(/\bCONCURRENTLY\b/gi, "");
             if (source.includes("-- cubby:outside-transaction")) {
               const { rows } = await tx.execute<{ name: string }>(sql`
@@ -422,6 +501,7 @@ export async function migrateDatabase(
             }
             let remaining: boolean;
             do {
+              remainingBudgetMs();
               const result = await tx.execute<{ remaining: boolean }>(
                 sql.raw(statement),
               );
@@ -434,15 +514,27 @@ export async function migrateDatabase(
           await tx.execute(sql`INSERT INTO drizzle.__drizzle_migrations (hash, created_at, name)
           VALUES (${migration.hash}, ${migration.folderMillis}, ${migration.name})`);
           // Flush deferred constraint triggers between migrations so a later
-          // migration's CREATE INDEX / ALTER TABLE never trips SQLSTATE 55006.
-          await tx.execute(sql`SET CONSTRAINTS ALL IMMEDIATE`);
+          // migration's CREATE INDEX / ALTER TABLE never trips SQLSTATE 55006,
+          // then restore those exact constraints back to DEFERRED.
+          await flushDeferredConstraints(tx);
         }
-        for (const statement of lateIndexDrops.sort())
+        for (const statement of lateIndexDrops.sort()) {
+          remainingBudgetMs();
           await tx.execute(sql.raw(statement));
+        }
       }),
     {
-      retries: TRANSACTION_LOCK_RETRIES,
-      delayMs: options.lockRetryDelayMs ?? TRANSACTION_LOCK_RETRY_DELAY_MS,
+      delayFor: (outcome, attempt) => {
+        if (
+          outcome.ok ||
+          attempt >= TRANSACTION_LOCK_RETRIES ||
+          !isLockContention(outcome.error)
+        )
+          return null;
+        return performance.now() + retryDelayMs < deadlineMs
+          ? retryDelayMs
+          : null;
+      },
     },
   );
 }

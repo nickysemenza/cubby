@@ -10,6 +10,7 @@ import {
   resolveDatabaseRuntime,
 } from "~/server/db/database-runtime";
 import { notifyDatabaseChanges } from "~/server/db/freshness/client";
+import { promoteMoneyLockHold } from "~/server/db/money-lock-state";
 import type { RepositoryQueryTransaction } from "~/server/db/repository-access.boundary";
 import {
   isTransactionTimeout,
@@ -323,6 +324,21 @@ export const parentTransactionDatabase = (
 };
 
 /**
+ * Register a direct savepoint child's parent handle while the savepoint runs,
+ * returning a cleanup callback for `finally`. Keeps inherited lock lookup
+ * consistent across `withTransaction` and `repositorySavepoint`.
+ */
+export const trackTransactionParent = (
+  childTx: object,
+  parentDb: Database,
+): (() => void) => {
+  transactionParents.set(childTx, parentDb);
+  return () => {
+    transactionParents.delete(childTx);
+  };
+};
+
+/**
  * Transaction wrapper for interactive transactions (sequential operations).
  * Use this in repo functions when you need multiple operations to be atomic.
  */
@@ -339,7 +355,9 @@ export const withTransaction = async <T>(
     let timeout: { error: unknown } | undefined;
     const client = getDb(db);
     let admission: ReturnType<typeof transactionGateAdmissions.get>;
+    let childTx: DrizzleTransaction | undefined;
     const transaction = client.transaction(async (tx) => {
+      childTx = tx;
       afterCommitQueues.set(tx, pending);
       committedChanges.set(tx, changes);
       beforeCommitQueues.set(tx, before);
@@ -372,10 +390,13 @@ export const withTransaction = async <T>(
     }, config);
     try {
       const result = await transaction;
-      // A lock acquired under a released savepoint belongs to its parent until commit.
-      if (admission?.acquiredAt != null && isTransaction(client)) {
-        transactionGateAdmissions.set(client, admission);
-        admission = undefined;
+      // Locks acquired under a released savepoint belong to its parent until commit.
+      if (isTransaction(client)) {
+        if (childTx) promoteMoneyLockHold(childTx, client);
+        if (admission?.acquiredAt != null) {
+          transactionGateAdmissions.set(client, admission);
+          admission = undefined;
+        }
       }
       return result;
     } catch (error) {

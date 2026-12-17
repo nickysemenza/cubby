@@ -731,8 +731,42 @@ const { definition, readSchemas } = defineEntityModel({
           {
             table: "Email",
             match: { orderKeys: "orderId" },
-            columns: ["orderKeys", "mailKeysChecksum", "deletedAt"],
+            columns: [
+              "orderKeys",
+              "mailKeysChecksum",
+              "checksum",
+              "ledgerPartyId",
+              "sender",
+              "deletedAt",
+            ],
             json: { elements: true },
+          },
+          {
+            table: "ShipmentSourceCapture",
+            match: { id: "id" },
+            columns: [
+              "checksum",
+              "searchText",
+              "source",
+              "emailId",
+              "shopOrderId",
+            ],
+            path: [
+              {
+                table: "ShipmentObservationCapture",
+                from: "captureId",
+                to: "observationId",
+              },
+              { table: "ShipmentObservation", from: "id", to: "shipmentId" },
+            ],
+          },
+          {
+            table: "ShipmentObservationCapture",
+            match: { observationId: "id" },
+            columns: ["observationId", "captureId"],
+            path: [
+              { table: "ShipmentObservation", from: "id", to: "shipmentId" },
+            ],
           },
           {
             table: "Vendor",

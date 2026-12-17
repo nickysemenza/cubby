@@ -224,11 +224,8 @@ async function withMoneyHold<T>(
       lockedAt = performance.now();
       return fn(tx);
     });
-    // Advisory transaction locks acquired inside a released savepoint stay
-    // held by Postgres on the parent transaction until it ends. Mirror both
-    // exclusive and shared holds onto the parent so later calls cannot
-    // silently upgrade a shared hold or take new scopes out of order.
-    if (!held) repositoryNoteMoneyLockHold(db, hold);
+    // Savepoint-release promotion into the parent transaction is owned once by
+    // `withTransaction` (`helpers/core.ts`), covering both wrapped and bare holds.
     return result;
   } finally {
     if (onMetrics && requestedAt !== undefined)

@@ -13,7 +13,10 @@ import {
   withMoneyLock,
   withMoneyScope,
 } from "./money-lock";
-import { repositoryHouseholdWriteDatabase } from "./repository-access.boundary";
+import {
+  repositoryHouseholdWriteDatabase,
+  repositorySavepoint,
+} from "./repository-access.boundary";
 
 const dialect = new PgDialect();
 
@@ -185,6 +188,105 @@ describe("exclusive money lock", () => {
       await withMoneyScope(handle, ["purchase:a"], () => Promise.resolve());
     });
     expect(locks()).toEqual([{ sql: EXCLUSIVE, params: ["cubby:money"] }]);
+  });
+
+  it("refuses a new scope after successful plain savepoint release", async () => {
+    const { db, locks } = recordingDatabase();
+    await withTransaction(db, async (parent) => {
+      await withTransaction(databaseForTransaction(parent), async (child) =>
+        acquireMoneyScope(child, ["product:a"]),
+      );
+      await expect(
+        acquireMoneyScope(parent, ["product:b"]),
+      ).rejects.toBeInstanceOf(MoneyLockUpgradeError);
+      await expect(acquireMoneyLock(parent)).rejects.toBeInstanceOf(
+        MoneyLockUpgradeError,
+      );
+      // Same/subset scope still joins without issuing new lock SQL.
+      await acquireMoneyScope(parent, ["product:a"]);
+    });
+    expect(locks().map((lock) => lock.params)).toEqual([
+      ["cubby:money", "product:a"],
+    ]);
+  });
+
+  it("promotes bare holds across repositorySavepoint and three nesting levels", async () => {
+    const { db, locks } = recordingDatabase();
+    await withTransaction(db, async (outer) => {
+      await withTransaction(databaseForTransaction(outer), async (mid) => {
+        await repositorySavepoint(mid, async (inner) => {
+          await acquireMoneyScope(inner, ["product:a", "product:b"]);
+        });
+        await acquireMoneyScope(mid, ["product:a"]);
+        await expect(
+          acquireMoneyScope(mid, ["product:c"]),
+        ).rejects.toBeInstanceOf(MoneyLockUpgradeError);
+      });
+      await expect(
+        acquireMoneyScope(outer, ["product:c"]),
+      ).rejects.toBeInstanceOf(MoneyLockUpgradeError);
+    });
+    expect(locks().map((lock) => lock.params)).toEqual([
+      ["cubby:money", "product:a", "product:b"],
+    ]);
+  });
+
+  it("discards descendant holds when an intermediate savepoint rolls back", async () => {
+    const { db, locks } = recordingDatabase();
+    await withTransaction(db, async (outer) => {
+      await expect(
+        withTransaction(databaseForTransaction(outer), async (mid) => {
+          await withTransaction(databaseForTransaction(mid), async (inner) => {
+            await acquireMoneyScope(inner, ["product:a"]);
+          });
+          throw new Error("rollback intermediate savepoint");
+        }),
+      ).rejects.toThrow("rollback intermediate savepoint");
+      // Rolled-back child lock was released by Postgres, so outer can take a disjoint scope.
+      await acquireMoneyScope(outer, ["product:b"]);
+    });
+    expect(locks().map((lock) => lock.params)).toEqual([
+      ["cubby:money", "product:a"],
+      ["cubby:money", "product:b"],
+    ]);
+  });
+
+  it("promotes an empty shared hold and refuses shared-to-exclusive or scope expansion before SQL", async () => {
+    const { db, locks } = recordingDatabase();
+    await withTransaction(db, async (outer) => {
+      await withTransaction(databaseForTransaction(outer), async (child) => {
+        await acquireMoneyScope(child, []);
+      });
+      await expect(acquireMoneyLock(outer)).rejects.toBeInstanceOf(
+        MoneyLockUpgradeError,
+      );
+      await expect(
+        acquireMoneyScope(outer, ["product:a"]),
+      ).rejects.toBeInstanceOf(MoneyLockUpgradeError);
+    });
+    expect(locks()).toEqual([
+      {
+        sql: "SELECT pg_advisory_xact_lock_shared(hashtext($1))",
+        params: ["cubby:money"],
+      },
+    ]);
+  });
+
+  it("does not leak holds across sequential transactions on the same pool client", async () => {
+    const { db, locks } = recordingDatabase();
+    await expect(
+      withTransaction(db, async (tx) => {
+        await acquireMoneyScope(tx, ["product:a"]);
+        throw new Error("abort outer");
+      }),
+    ).rejects.toThrow("abort outer");
+    await withTransaction(db, async (tx) => {
+      await acquireMoneyLock(tx);
+    });
+    expect(locks().map((lock) => lock.params)).toEqual([
+      ["cubby:money", "product:a"],
+      ["cubby:money"],
+    ]);
   });
 });
 

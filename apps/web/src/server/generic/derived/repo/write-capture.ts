@@ -156,29 +156,29 @@ const capturedRow = z.object({
 });
 export type CapturedWrite = z.infer<typeof capturedRow>;
 
-/** The oldest pending captured table dirty targets, ordered by monotonic version. */
+/** The oldest pending captured table dirty targets, ordered by numeric monotonic version. */
 export async function readCapturedWrites(
   db: Database,
   limit: number,
 ): Promise<CapturedWrite[]> {
   const { rows } = await getDb(db).execute<Record<string, unknown>>(sql`
     SELECT
-      compute,
-      "entityId"::text AS "entityId",
-      version::text AS version,
-      substr(compute, ${TABLE_PREFIX.length + 1}::integer) AS "table",
-      op,
+      d.compute,
+      d."entityId"::text AS "entityId",
+      d.version::text AS version,
+      substr(d.compute, ${TABLE_PREFIX.length + 1}::integer) AS "table",
+      d.op,
       CASE
-        WHEN "entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid THEN NULL
-        ELSE ARRAY["entityId"::text]
+        WHEN d."entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid THEN NULL
+        ELSE ARRAY[d."entityId"::text]
       END AS ids,
-      columns,
-      previous,
-      "dirtyAt"
-    FROM "DerivedDirtyTarget"
-    WHERE compute LIKE ${`${TABLE_PREFIX}%`}
-      AND op <> ${SWEEP}
-    ORDER BY version ASC
+      d.columns,
+      d.previous,
+      d."dirtyAt"
+    FROM "DerivedDirtyTarget" d
+    WHERE d.compute LIKE ${`${TABLE_PREFIX}%`}
+      AND d.op <> ${SWEEP}
+    ORDER BY d.version ASC
     LIMIT ${limit}`);
   return z.array(capturedRow).parse(rows);
 }

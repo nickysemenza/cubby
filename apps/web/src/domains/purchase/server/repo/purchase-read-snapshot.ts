@@ -25,6 +25,7 @@ import {
   vendorExpenseAggregate,
 } from "~/domains/financial-transaction/server/repo/financial-reconciliation";
 import { purchaseRowSql } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
+import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import {
   purchaseHasPrimaryDocumentSql,
   purchaseItemizationExpectationSql,
@@ -197,10 +198,15 @@ export function computePurchaseReadSnapshotRowsSql(purchaseIdsSql?: SQL): SQL {
     ), email_flags AS MATERIALIZED (
       SELECT DISTINCT epl."purchaseId"
       FROM "EmailPurchaseLink" epl
+      JOIN target_purchases p ON p.id = epl."purchaseId"
       JOIN "Email" e ON e.id = epl."emailId" AND ${notDeleted("e")}
-      WHERE epl."purchaseId" IN (SELECT id FROM target_purchases)
-        AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
-        AND epl."ownerEligible" = true
+      LEFT JOIN "VendorAccount" va ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
+      WHERE epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
+        AND ${purchaseOwnerMatchesPartySql({
+          purchaserOverrideId: sql`p."purchaserOverrideId"`,
+          accountPartyId: sql`va."ledgerPartyId"`,
+          partyId: sql`e."ledgerPartyId"`,
+        })}
     ), shop_flags AS MATERIALIZED (
       SELECT
         s."linkedPurchaseId" AS "purchaseId",

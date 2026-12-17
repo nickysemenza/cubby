@@ -157,6 +157,8 @@ const SHIPMENT_SELLER_DIRTY_COMPUTES = sql`
   'shipment.seller',
   'table:Shipment',
   'table:ShipmentObservation',
+  'table:ShipmentObservationCapture',
+  'table:ShipmentSourceCapture',
   'table:Purchase',
   'table:ShopOrder',
   'table:Email',
@@ -204,7 +206,13 @@ const SHIPMENT_SELLER_DIRTY_SQL = sql`EXISTS (
             OR d.op = ${DERIVED_DELETE_OP_SQL}
           )
         )
-        OR d.compute IN ('table:ShopOrder', 'table:Email', 'table:Vendor')
+        OR d.compute IN (
+          'table:ShipmentObservationCapture',
+          'table:ShipmentSourceCapture',
+          'table:ShopOrder',
+          'table:Email',
+          'table:Vendor'
+        )
       )
     )
 )`;

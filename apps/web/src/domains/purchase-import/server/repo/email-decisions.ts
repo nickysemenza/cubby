@@ -1,3 +1,4 @@
+import type { ActorContext } from "@cubby/schemas/context";
 import {
   emailDecisionsInput,
   emailDecisionsOut,
@@ -5,13 +6,19 @@ import {
   emailEvidenceJudgments,
 } from "@cubby/schemas/email-decision-review";
 import { feedbackAuthority, feedbackVerdict } from "@cubby/schemas/suggestion";
-import { sql, type SQL } from "drizzle-orm";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
+import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
+import {
+  boundTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { ledgerParty } from "~/server/db/schema";
 import { resolveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 const ref = (entity: string, id: SQL) =>
@@ -108,7 +115,53 @@ const linkBaseFrom = (scope: MailDecisionScope) =>
           AND ${notDeleted("owner")}`
     : sql`FROM "Decision" d`;
 
-const linkBaseWhere = (scope: MailDecisionScope) => sql`
+const UUID_REGEX =
+  "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+
+/**
+ * Viewer mailbox authorization: when a viewer's member `LedgerParty` IDs are
+ * supplied, restrict every evidence branch to Emails / OrderMails owned by one
+ * of those parties (matching `reviewEmailEvidence`), preventing cross-member
+ * count or existence leaks.
+ */
+type ViewerPartyIds = readonly string[] | null;
+
+const emailOwnedByViewerSql = (emailId: SQL, viewerParties: ViewerPartyIds) =>
+  viewerParties
+    ? // includes-deleted: original owner can still read retained Email evidence (matches reviewEmailEvidence).
+      sql`AND EXISTS (
+        SELECT 1 FROM "Email" viewer_email
+        WHERE viewer_email.id = ${emailId}
+          AND viewer_email."ledgerPartyId" = ANY(${textArrayParam(viewerParties)}::uuid[])
+      )`
+    : sql``;
+
+const linkOwnedByViewerSql = (viewerParties: ViewerPartyIds) =>
+  viewerParties
+    ? sql`AND (
+        (d.subject LIKE 'email:%'
+          AND substring(d.subject from 7) ~* ${UUID_REGEX}
+          ${emailOwnedByViewerSql(sql`substring(d.subject from 7)::uuid`, viewerParties)})
+        OR (d.subject LIKE 'mailOriginal:%'
+          AND substring(d.subject from 14) ~* ${UUID_REGEX}
+          AND EXISTS (
+            SELECT 1 FROM "OrderMail" viewer_original
+            WHERE viewer_original.id = substring(d.subject from 14)::uuid
+              AND viewer_original."ledgerPartyId" = ANY(${textArrayParam(viewerParties)}::uuid[])
+          ))
+        OR (d.value->>'originalId' ~* ${UUID_REGEX}
+          AND EXISTS (
+            SELECT 1 FROM "OrderMail" viewer_original
+            WHERE viewer_original.id = (d.value->>'originalId')::uuid
+              AND viewer_original."ledgerPartyId" = ANY(${textArrayParam(viewerParties)}::uuid[])
+          ))
+      )`
+    : sql``;
+
+const linkBaseWhere = (
+  scope: MailDecisionScope,
+  viewerParties: ViewerPartyIds,
+) => sql`
   WHERE d.channel = ${"assignment"}
     AND d.kind = ${"set"}
     AND d.field LIKE 'link:%'
@@ -120,6 +173,7 @@ const linkBaseWhere = (scope: MailDecisionScope) => sql`
         ELSE ${feedbackAuthority.enum.automatic}
       END
     ) = ${feedbackAuthority.enum.automatic}
+    ${linkOwnedByViewerSql(viewerParties)}
     ${
       scope
         ? sql`AND (${anyOf(linkPurchaseIdSql, scope.purchaseIds)}
@@ -130,16 +184,31 @@ const linkBaseWhere = (scope: MailDecisionScope) => sql`
 
 const outcomeLinkedPredicate = (target: SQL) => sql`
   "EmailPurchaseLink" link
+  JOIN "Email" link_email
+    ON link_email.id = link."emailId" AND ${notDeleted("link_email")}
+  JOIN "Purchase" link_purchase
+    ON link_purchase.id = link."purchaseId" AND ${notDeleted("link_purchase")}
+  LEFT JOIN "VendorAccount" link_account
+    ON link_account.id = link_purchase."vendorAccountId"
+    AND ${notDeleted("link_account")}
   WHERE link."emailId" = ${target}
-    AND link."ownerEligible" = true
-    AND link.kind IN (${"accepted"}, ${"linked"})`;
+    AND link.kind IN (${"accepted"}, ${"linked"})
+    AND ${purchaseOwnerMatchesPartySql({
+      purchaserOverrideId: sql`link_purchase."purchaserOverrideId"`,
+      accountPartyId: sql`link_account."ledgerPartyId"`,
+      partyId: sql`link_email."ledgerPartyId"`,
+    })}`;
 
-const outcomeBaseWhere = (scope: MailDecisionScope) => {
+const outcomeBaseWhere = (
+  scope: MailDecisionScope,
+  viewerParties: ViewerPartyIds,
+) => {
   const target = sql`op."targetEntityId"`;
   return sql`
     WHERE op.kind = ${"target_outcome"}
       AND op."hasMailOutcome" = true
       AND op."targetEntityId" IS NOT NULL
+      ${emailOwnedByViewerSql(target, viewerParties)}
       ${
         scope
           ? sql`AND (${anyOf(target, scope.emailIds)}
@@ -152,12 +221,14 @@ const outcomeBaseWhere = (scope: MailDecisionScope) => {
 function relevanceCountBranch(
   scope: MailDecisionScope,
   reviewStatus: ReviewStatusFilter,
+  viewerParties: ViewerPartyIds,
 ) {
   return sql`
     SELECT count(*)::int AS cnt
     FROM "EmailClassificationObservation" o
     WHERE o.application IN (${"applied"}, ${"unverified"})
       AND NOT ((SELECT ids FROM resolved_map) ? o.id::text)
+      ${emailOwnedByViewerSql(sql`o."emailId"`, viewerParties)}
       ${scope ? sql`AND ${anyOf(sql`o."emailId"`, scope.emailIds)}` : sql``}
       ${reviewFilterFor(reviewStatus, sql`o.id::text`)}`;
 }
@@ -165,23 +236,25 @@ function relevanceCountBranch(
 function linkCountBranch(
   scope: MailDecisionScope,
   reviewStatus: ReviewStatusFilter,
+  viewerParties: ViewerPartyIds,
 ) {
   return sql`
     SELECT count(*)::int AS cnt
     ${linkBaseFrom(scope)}
-    ${linkBaseWhere(scope)}
+    ${linkBaseWhere(scope, viewerParties)}
     ${reviewFilterFor(reviewStatus, sql`d.id::text`)}`;
 }
 
 function outcomeCountBranch(
   scope: MailDecisionScope,
   reviewStatus: ReviewStatusFilter,
+  viewerParties: ViewerPartyIds,
 ) {
   const handleText = sql`((op.result #>> '{mailOutcome,id}')::uuid)::text`;
   return sql`
     SELECT count(*)::int AS cnt
     FROM "RunOperation" op
-    ${outcomeBaseWhere(scope)}
+    ${outcomeBaseWhere(scope, viewerParties)}
     ${reviewFilterFor(reviewStatus, handleText)}`;
 }
 
@@ -193,6 +266,7 @@ function outcomeCountBranch(
 function relevanceKeyBranch(
   scope: MailDecisionScope,
   reviewStatus: ReviewStatusFilter,
+  viewerParties: ViewerPartyIds,
   branchLimit: number,
 ) {
   return sql`(
@@ -204,6 +278,7 @@ function relevanceKeyBranch(
     FROM "EmailClassificationObservation" o
     WHERE o.application IN (${"applied"}, ${"unverified"})
       AND NOT ((SELECT ids FROM resolved_map) ? o.id::text)
+      ${emailOwnedByViewerSql(sql`o."emailId"`, viewerParties)}
       ${scope ? sql`AND ${anyOf(sql`o."emailId"`, scope.emailIds)}` : sql``}
       ${reviewFilterFor(reviewStatus, sql`o.id::text`)}
     ORDER BY o."createdAt" DESC NULLS LAST, o.id DESC NULLS LAST
@@ -214,6 +289,7 @@ function relevanceKeyBranch(
 function linkKeyBranch(
   scope: MailDecisionScope,
   reviewStatus: ReviewStatusFilter,
+  viewerParties: ViewerPartyIds,
   branchLimit: number,
 ) {
   return sql`(
@@ -223,7 +299,7 @@ function linkKeyBranch(
       ${"email_link"}::text AS kind,
       d.at AS "createdAt"
     ${linkBaseFrom(scope)}
-    ${linkBaseWhere(scope)}
+    ${linkBaseWhere(scope, viewerParties)}
     ${reviewFilterFor(reviewStatus, sql`d.id::text`)}
     ORDER BY d.at DESC, d.id DESC
     LIMIT ${branchLimit}
@@ -233,6 +309,7 @@ function linkKeyBranch(
 function outcomeKeyBranch(
   scope: MailDecisionScope,
   reviewStatus: ReviewStatusFilter,
+  viewerParties: ViewerPartyIds,
   branchLimit: number,
 ) {
   const handle = sql`(op.result #>> '{mailOutcome,id}')::uuid`;
@@ -244,7 +321,7 @@ function outcomeKeyBranch(
       ${"mail_import_outcome"}::text AS kind,
       ${createdAt} AS "createdAt"
     FROM "RunOperation" op
-    ${outcomeBaseWhere(scope)}
+    ${outcomeBaseWhere(scope, viewerParties)}
     ${reviewFilterFor(reviewStatus, sql`(${handle})::text`)}
     ORDER BY ${createdAt} DESC, ${handle} DESC
     LIMIT ${branchLimit}
@@ -255,49 +332,71 @@ function outcomeKeyBranch(
 export async function listEmailDecisions(
   db: Database,
   raw: z.input<typeof emailDecisionsInput>,
+  viewer?: Pick<ActorContext, "userId">,
 ) {
   const input = emailDecisionsInput.parse(raw);
-  const records = input.recordIds
-    ? [...(await resolveShortcodes(db, input.recordIds)).values()]
-    : null;
-  const idsOf = (entity: string) =>
-    (records ?? [])
-      .filter((record) => record.entity === entity)
-      .map((record) => record.id);
-  const scope: MailDecisionScope = records
-    ? { emailIds: idsOf("email"), purchaseIds: idsOf("purchase") }
-    : null;
-  const enabledKinds = input.kind ? [input.kind] : emailEvidenceKind.options;
-  const branchLimit = input.offset + input.limit;
+  const runInSnapshot = async (snapshotDb: Database) => {
+    const client = repositoryQueries(snapshotDb);
+    let viewerParties: ViewerPartyIds = null;
+    if (viewer) {
+      const partyRows = await client
+        .select({ id: ledgerParty.id })
+        .from(ledgerParty)
+        .where(
+          and(
+            eq(ledgerParty.userId, viewer.userId),
+            eq(ledgerParty.kind, "member"),
+            notDeleted(ledgerParty),
+          ),
+        );
+      viewerParties = partyRows.map((row) => row.id);
+      if (viewerParties.length === 0) {
+        return emailDecisionsOut.parse({
+          items: [],
+          totalCount: 0,
+          nextOffset: null,
+        });
+      }
+    }
+    const records = input.recordIds
+      ? [...(await resolveShortcodes(snapshotDb, input.recordIds)).values()]
+      : null;
+    const idsOf = (entity: string) =>
+      (records ?? [])
+        .filter((record) => record.entity === entity)
+        .map((record) => record.id);
+    const scope: MailDecisionScope = records
+      ? { emailIds: idsOf("email"), purchaseIds: idsOf("purchase") }
+      : null;
+    const enabledKinds = input.kind ? [input.kind] : emailEvidenceKind.options;
+    const branchLimit = input.offset + input.limit;
 
-  const countBuilders = {
-    email_relevance: relevanceCountBranch,
-    email_link: linkCountBranch,
-    mail_import_outcome: outcomeCountBranch,
-  };
-  const keyBuilders = {
-    email_relevance: relevanceKeyBranch,
-    email_link: linkKeyBranch,
-    mail_import_outcome: outcomeKeyBranch,
-  };
+    const countBuilders = {
+      email_relevance: relevanceCountBranch,
+      email_link: linkCountBranch,
+      mail_import_outcome: outcomeCountBranch,
+    };
+    const keyBuilders = {
+      email_relevance: relevanceKeyBranch,
+      email_link: linkKeyBranch,
+      mail_import_outcome: outcomeKeyBranch,
+    };
 
-  const countBranches = enabledKinds.map((kind) =>
-    countBuilders[kind](scope, input.reviewStatus),
-  );
-  const keyBranches = enabledKinds.map((kind) =>
-    keyBuilders[kind](scope, input.reviewStatus, branchLimit),
-  );
-  const countNeedsReviews =
-    enabledKinds.includes("email_relevance") || input.reviewStatus !== "all";
+    const countBranches = enabledKinds.map((kind) =>
+      countBuilders[kind](scope, input.reviewStatus, viewerParties),
+    );
+    const keyBranches = enabledKinds.map((kind) =>
+      keyBuilders[kind](scope, input.reviewStatus, viewerParties, branchLimit),
+    );
+    const countNeedsReviews =
+      enabledKinds.includes("email_relevance") || input.reviewStatus !== "all";
 
-  const client = repositoryQueries(db);
-  const [total, rows] = await Promise.all([
-    client.execute<{ count: number }>(sql`
+    const total = await client.execute<{ count: number }>(sql`
       ${countNeedsReviews ? sql`WITH ${memberReviewsCtes}` : sql``}
       SELECT COALESCE(SUM(cnt), 0)::int AS count
       FROM (${sql.join(countBranches, sql` UNION ALL `)}) counts
-    `),
-    client.execute<{
+    `);
+    const rows = await client.execute<{
       id: string;
       records: unknown;
       kind: string;
@@ -389,20 +488,28 @@ export async function listEmailDecisions(
         ORDER BY h."createdAt" DESC, h.id DESC
       `,
       "objects",
-    ),
-  ]);
-  const items = rows.map((row) => ({
-    ...row,
-    createdAt: new Date(row.createdAt).toISOString(),
-    reviewedAt: row.reviewedAt ? new Date(row.reviewedAt).toISOString() : null,
-  }));
-  const totalCount = total.rows[0]?.count ?? 0;
-  return emailDecisionsOut.parse({
-    items,
-    totalCount,
-    nextOffset:
-      input.offset + items.length < totalCount
-        ? input.offset + items.length
+    );
+    const items = rows.map((row) => ({
+      ...row,
+      createdAt: new Date(row.createdAt).toISOString(),
+      reviewedAt: row.reviewedAt
+        ? new Date(row.reviewedAt).toISOString()
         : null,
-  });
+    }));
+    const totalCount = total.rows[0]?.count ?? 0;
+    return emailDecisionsOut.parse({
+      items,
+      totalCount,
+      nextOffset:
+        input.offset + items.length < totalCount
+          ? input.offset + items.length
+          : null,
+    });
+  };
+  return boundTransaction(db)
+    ? runInSnapshot(db)
+    : withTransactionDatabase(db, runInSnapshot, {
+        isolationLevel: "repeatable read",
+        accessMode: "read only",
+      });
 }

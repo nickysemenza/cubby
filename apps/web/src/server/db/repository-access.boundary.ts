@@ -8,12 +8,21 @@ import type {
 
 import type { Database } from "~/server/db/database";
 import {
+  databaseForTransaction,
   getDb,
   parentTransactionDatabase,
+  trackTransactionParent,
   withTransaction,
   withTransactionDatabase,
   runAfterCommit,
 } from "~/server/db/helpers/core";
+import {
+  MoneyLockUpgradeError,
+  noteDirectMoneyLockHold,
+  promoteMoneyLockHold,
+  readDirectMoneyLockHold,
+  type MoneyLockHold,
+} from "~/server/db/money-lock-state";
 
 /** Native SQL builders without the assembled relational schema or pool ownership. */
 export type RepositoryQueryClient = Pick<
@@ -58,7 +67,7 @@ export function repositoryQueries(
 }
 
 /** Open a native transaction or a savepoint on the caller's client. */
-export function repositorySavepoint<T>(
+export async function repositorySavepoint<T>(
   db: RepositoryQueryInput | Pick<RepositoryQueryClient, "execute">,
   run: (tx: RepositoryQueryTransaction) => Promise<T>,
 ): Promise<T> {
@@ -72,7 +81,26 @@ export function repositorySavepoint<T>(
       run: (tx: RepositoryQueryTransaction) => Promise<R>,
     ): Promise<R>;
   };
-  return client.transaction(run);
+  const parentDb =
+    "rollback" in client
+      ? "execute" in db
+        ? databaseForTransaction(
+            client as unknown as Parameters<typeof databaseForTransaction>[0],
+          )
+        : db
+      : undefined;
+  let childTx: RepositoryQueryTransaction | undefined;
+  const result = await client.transaction(async (tx) => {
+    childTx = tx;
+    const untrack = parentDb ? trackTransactionParent(tx, parentDb) : undefined;
+    try {
+      return await run(tx);
+    } finally {
+      untrack?.();
+    }
+  });
+  if (childTx && "rollback" in client) promoteMoneyLockHold(childTx, client);
+  return result;
 }
 
 /** Reuse the request/transaction runtime; projection never owns another client. */
@@ -103,25 +131,11 @@ export function repositoryTransactionDatabase<T>(
 /** Exclusive for graph restructuring, shared beneath keyed money scopes. */
 export const MONEY_LOCK_KEY = "cubby:money";
 
-/**
- * What one transaction holds of the money lock: exclusive `cubby:money`, or
- * shared `cubby:money` plus the exclusive scope keys it took beneath it.
- */
-export type MoneyLockHold =
-  | { readonly mode: "exclusive" }
-  | { readonly mode: "shared"; readonly scopes: ReadonlySet<string> };
+export { MoneyLockUpgradeError, type MoneyLockHold };
 
 type MoneyLockHandle =
   | RepositoryQueryInput
   | Pick<RepositoryQueryClient, "execute">;
-
-/**
- * Native transaction clients whose (sub)transaction took a money lock. The
- * lock lives until that subtransaction ends, so its descendants hold it too.
- * Pool clients are never recorded: a lock taken outside a transaction ends
- * with its statement.
- */
-const moneyLockHolds = new WeakMap<object, MoneyLockHold>();
 
 const moneyLockClient = (db: MoneyLockHandle): object =>
   "execute" in db ? db : repositoryQueries(db);
@@ -131,7 +145,7 @@ export function repositoryMoneyLockHold(
   db: MoneyLockHandle,
 ): MoneyLockHold | undefined {
   for (let client: object | undefined = moneyLockClient(db); client;) {
-    const hold = moneyLockHolds.get(client);
+    const hold = readDirectMoneyLockHold(client);
     if (hold) return hold;
     if (!("rollback" in client)) return undefined;
     // SAFETY: a native client carrying `rollback` is a Drizzle transaction.
@@ -148,30 +162,7 @@ export function repositoryNoteMoneyLockHold(
   db: MoneyLockHandle,
   hold: MoneyLockHold,
 ): void {
-  const client = moneyLockClient(db);
-  if (!("rollback" in client)) return;
-  const current = moneyLockHolds.get(client);
-  if (current?.mode === "exclusive") return;
-  moneyLockHolds.set(
-    client,
-    hold.mode === "shared" && current?.mode === "shared"
-      ? { mode: "shared", scopes: new Set([...current.scopes, ...hold.scopes]) }
-      : hold,
-  );
-}
-
-/**
- * Upgrading shared `cubby:money` to exclusive waits for every other shared
- * holder, and two upgraders wait on each other forever. Refuse it at the call
- * site instead of letting Postgres pick a deadlock victim.
- */
-export class MoneyLockUpgradeError extends Error {
-  override name = "MoneyLockUpgradeError";
-  constructor(detail: string) {
-    super(
-      `Money lock upgrade refused: ${detail}. Take the exclusive money lock (withMoneyLock) before any money scope in this transaction.`,
-    );
-  }
+  noteDirectMoneyLockHold(moneyLockClient(db), hold);
 }
 
 /**

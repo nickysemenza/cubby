@@ -2,9 +2,22 @@ import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { withTransactionDatabase } from "~/server/db/helpers/core";
-import { withMoneyLock, withMoneyScope } from "~/server/db/money-lock";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  databaseForTransaction,
+  withTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
+import {
+  acquireMoneyLock,
+  acquireMoneyScope,
+  MoneyLockUpgradeError,
+  withMoneyLock,
+  withMoneyScope,
+} from "~/server/db/money-lock";
+import {
+  repositoryQueries,
+  repositorySavepoint,
+} from "~/server/db/repository-access.boundary";
 import { findPgError } from "~/server/errors/db-errors";
 
 /**
@@ -49,5 +62,52 @@ describe("two-tier money lock", () => {
     );
     expect(seen).toBe("55P03");
     expect(await probe("exclusive")).toBe("acquired");
+  });
+
+  it("transfers bare savepoint holds to the parent on release and drops them on rollback", async () => {
+    await withTransaction(ctx.db, async (outer) => {
+      const outerDb = databaseForTransaction(outer);
+      // 1. Rolled-back savepoint releases its advisory lock immediately.
+      await expect(
+        withTransaction(outerDb, async (rolledBack) => {
+          await acquireMoneyScope(rolledBack, ["product:synthetic-rb"]);
+          expect(await probe(["product:synthetic-rb"])).toBe("55P03");
+          throw new Error("rollback savepoint");
+        }),
+      ).rejects.toThrow("rollback savepoint");
+      expect(await probe(["product:synthetic-rb"])).toBe("acquired");
+
+      // 2. Released plain savepoint transfers lock ownership to outer until outer commits.
+      await withTransaction(outerDb, async (released) => {
+        await acquireMoneyScope(released, ["product:synthetic-kept"]);
+      });
+      expect(await probe(["product:synthetic-kept"])).toBe("55P03");
+      expect(await probe("exclusive")).toBe("55P03");
+      expect(await probe(["product:synthetic-other"])).toBe("acquired");
+      await expect(
+        acquireMoneyScope(outer, ["product:synthetic-other"]),
+      ).rejects.toBeInstanceOf(MoneyLockUpgradeError);
+      await expect(acquireMoneyLock(outer)).rejects.toBeInstanceOf(
+        MoneyLockUpgradeError,
+      );
+    });
+    // Outer committed -> competing writers proceed immediately.
+    expect(await probe(["product:synthetic-kept"])).toBe("acquired");
+    expect(await probe("exclusive")).toBe("acquired");
+
+    // 3. repositorySavepoint also promotes and outer rollback releases cleanly.
+    await expect(
+      withTransaction(ctx.db, async (outer) => {
+        await repositorySavepoint(outer, async (inner) => {
+          await acquireMoneyScope(inner, ["product:synthetic-sp"]);
+        });
+        expect(await probe(["product:synthetic-sp"])).toBe("55P03");
+        await expect(
+          acquireMoneyScope(outer, ["product:synthetic-sp2"]),
+        ).rejects.toBeInstanceOf(MoneyLockUpgradeError);
+        throw new Error("abort outer");
+      }),
+    ).rejects.toThrow("abort outer");
+    expect(await probe(["product:synthetic-sp"])).toBe("acquired");
   });
 });
