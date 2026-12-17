@@ -11,12 +11,14 @@ import { workQueueComposition } from "~/domains/work/server/service/work-queue-c
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
+  dataExceptionRecord,
   device,
   deviceInstall,
   purchase,
   qualitySnapshot,
 } from "~/server/db/schema";
 import { qualityDerivedComputes } from "~/server/generic/data-quality/repo/derived";
+import { exceptionReasonsFor } from "~/server/generic/data-quality/repo/exception-reasons";
 import { publishQualitySnapshots } from "~/server/generic/data-quality/repo/stored";
 import {
   catchUpDerivedPage,
@@ -55,6 +57,41 @@ describe("Work quality coverage", () => {
           .sort(),
       ).toEqual([...dataChecksByEntity[entity].options].sort());
     }
+  });
+  it("retains previously recorded image research waits when research policies change", async () => {
+    const product = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic kettle",
+    });
+    const location = await insertFieldsFixture(ctx.db, "location", {
+      name: "Kitchen",
+      type: "room",
+    });
+    await insertFieldsFixture(ctx.db, "inventory", {
+      productId: product.id,
+      locationId: location.id,
+      amountValue: 1,
+      amountUnit: "each",
+    });
+    expect(exceptionReasonsFor("product_image")).not.toContain(
+      "research_no_public_source",
+    );
+    await getDb(ctx.db).insert(dataExceptionRecord).values({
+      entityId: product.id,
+      entityKind: "product",
+      check: "product_image",
+      reason: "research_no_public_source",
+      note: "Synthetic image search.",
+    });
+    await publishQualityFixtures(ctx.db, "product");
+    const composition = await workQueueComposition();
+    const page = await readWorkCausesWith(ctx.db, composition, {
+      memberPartyId: null,
+      memberOnly: false,
+      input: { cause: "waiting:product///evidence_wait" },
+    });
+    expect(page.items).toMatchObject([
+      { id: product.shortcode, reasonKeys: ["product_image"] },
+    ]);
   });
   it("plans every quality source in member and household summaries", async () => {
     const composition = await workQueueComposition();

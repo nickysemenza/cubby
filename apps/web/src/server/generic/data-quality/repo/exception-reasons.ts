@@ -117,11 +117,13 @@ export const exceptionReasonsFor = (
       ]
     : [];
 
+// A retained research receipt can outlive the view that authorized it.
+// Match existing waits by reason below. New writes still use exceptionReasonsFor.
 export const canWaitForEvidence = (check: DataCheck) =>
-  researchChecks.has(check) ||
-  exceptionReasonsFor(check).some((reason) =>
-    isWaitingQualityReason(reason, check),
-  );
+  check !== "email_original_missing" &&
+  (researchChecks.has(check) ||
+    (dataCheckExemptible[check] &&
+      dataQualityExceptionEntities[dataCheckEntity[check]]));
 
 export const waitingQualitySql = (alias: SQL) =>
   sql`(${alias}."check" <> ${"email_original_missing"} AND ${alias}.reason=ANY(${textArrayParam([...waitingQualityReasons])}))`;

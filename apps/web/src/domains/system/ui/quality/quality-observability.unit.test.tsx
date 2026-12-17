@@ -234,6 +234,32 @@ describe("/system/quality console", () => {
     }
   });
 
+  it("keeps diagnostic-only gaps visible even when all scored checks pass", async () => {
+    const recipe = DATA.entityScorecard[1]!;
+    answer = {
+      meta: META,
+      data: {
+        ...DATA,
+        entityScorecard: [
+          {
+            ...recipe,
+            completeRecords: 29,
+            blockers: { ...recipe.blockers, diagnosticGaps: 3 },
+          },
+        ],
+      },
+    };
+    renderView("scorecard");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "With open checks" }),
+    );
+    const row = screen
+      .getByRole("button", { name: "Recipe" })
+      .closest("tr") as HTMLElement;
+    expect(within(row).getByText("100%")).toBeVisible();
+    expect(within(row).getByText("3")).toBeVisible();
+  });
+
   it("keeps the open-only filter across comparison and return", async () => {
     answer = { meta: META, data: DATA };
     renderView("scorecard");
