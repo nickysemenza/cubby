@@ -10,9 +10,8 @@
  *   locks.
  * - `rows`: the repository's `update` runs once per record.
  *
- * A set attempt that refuses replays through `rows` inside the same
- * transaction, so a refusal is attributed to its own record while the others
- * still apply.
+ * Only replay a refused set through `rows` when the caller can isolate
+ * that refusal and still commit the other records.
  */
 import {
   columnClassificationPolicy,

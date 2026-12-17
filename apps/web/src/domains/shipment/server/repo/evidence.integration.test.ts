@@ -11,6 +11,7 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq, inArray } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
+import { expectStatementBudget } from "tooling/test/statement-budget";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -65,6 +66,7 @@ import {
   purchase,
   user,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { liveFailingChecks } from "~/server/generic/data-quality/repo/stored";
 import { refreshDerivedForWrite } from "~/server/generic/derived/service/refresh";
@@ -141,6 +143,140 @@ const capture = (
 
 describe("Shipment retained evidence", () => {
   const ctx = withTestDb();
+  it.each([3, 16])("batches carrier edits for %i shipments", async (size) => {
+    const carrier = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic parcel service",
+    });
+    const rows: Pick<typeof shipment.$inferSelect, "id" | "shortcode">[] = [];
+    for (let i = 0; i < size; i++) {
+      const trackingNumber = `EXAMPLE-PARCEL-${i}`;
+      if (i === 1) {
+        const { shipmentIds } = await recordShipmentEvidence(
+          ctx.db,
+          capture("sample", [packet(trackingNumber)]),
+          ctx.actor,
+        );
+        const [row] = await updateShipmentWhere(
+          ctx.db,
+          {
+            extraTrackingNumbers: [
+              {
+                trackingNumber,
+                carrierId: carrier.shortcode,
+                carrierName: null,
+              },
+            ],
+          },
+          eq(shipment.shortcode, shipmentIds[0]!),
+        );
+        rows.push(row!);
+      } else
+        rows.push(
+          await insertWithShortcode(ctx.db, "shipment", {
+            name: trackingNumber,
+            carrierId: i === 0 ? carrier.id : null,
+          }),
+        );
+    }
+    const ids = rows.map((row) => parseShortcodeFor("shipment", row.shortcode));
+    const data = { carrierId: carrier.shortcode };
+    const subjects = rows.map((row) => `shipment:${row.id}`);
+    const snapshot = async (db: typeof ctx.db) => {
+      const database = getDb(db);
+      return {
+        shipments: await database
+          .select({
+            id: shipment.id,
+            carrierId: shipment.carrierId,
+            extras: shipment.extraTrackingNumbers,
+            seller: shipment.resolvedSellerVendorId,
+          })
+          .from(shipment)
+          .where(inArray(shipment.shortcode, ids))
+          .orderBy(shipment.id),
+        decisions: await database
+          .select({
+            subject: decision.subject,
+            field: decision.field,
+            value: decision.value,
+            actorKind: decision.actorKind,
+            actorId: decision.actorId,
+          })
+          .from(decision)
+          .where(inArray(decision.subject, subjects))
+          .orderBy(decision.subject, decision.field),
+        audits: await database
+          .select({ id: auditLog.entityId, changes: auditLog.changes })
+          .from(auditLog)
+          .where(
+            inArray(
+              auditLog.entityId,
+              rows.map((row) => row.id),
+            ),
+          )
+          .orderBy(auditLog.entityId, auditLog.createdAt, auditLog.id),
+      };
+    };
+    const before = await snapshot(ctx.db);
+    const missing = "SHIP-23456";
+    await expectStatementBudget(
+      async () => {
+        await expect(
+          executeEntity(buildKernelContext(ctx.db, ctx.actor.userId), {
+            action: "bulkUpdate",
+            entity: "shipment",
+            ids: [...ids, missing],
+            data,
+          }),
+        ).rejects.toThrow(missing);
+      },
+      { statements: 9, parameters: 2 },
+    );
+    expect(await snapshot(ctx.db)).toEqual(before);
+
+    // Roll back the single saves so the batch starts from exactly the same rows.
+    let singles: Awaited<ReturnType<typeof snapshot>> | undefined;
+    const rollback = new Error("roll back reference saves");
+    await expect(
+      withTransactionDatabase(ctx.db, async (tx) => {
+        const kernel = buildKernelContext(tx, ctx.actor.userId);
+        for (const id of ids)
+          await executeEntity(kernel, {
+            action: "update",
+            entity: "shipment",
+            id,
+            data,
+          });
+        singles = await snapshot(tx);
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+    await expectStatementBudget(
+      () =>
+        executeEntity(buildKernelContext(ctx.db, ctx.actor.userId), {
+          action: "bulkUpdate",
+          entity: "shipment",
+          ids,
+          data,
+        }),
+      { statements: 20, parameters: 14 },
+    );
+    const saved = await snapshot(ctx.db);
+    expect(saved).toEqual(singles);
+    expect(saved.audits.length - before.audits.length).toBe(size - 1);
+    expect(saved.decisions).toHaveLength((size - 1) * 2);
+    for (const row of saved.shipments) {
+      expect(row).toMatchObject({ carrierId: carrier.id, extras: [] });
+      expect(
+        saved.decisions
+          .filter((d) => d.subject === `shipment:${row.id}`)
+          .map((d) => d.field),
+      ).toEqual(
+        row.id === rows[0]!.id ? [] : ["carrierId", "extraTrackingNumbers"],
+      );
+    }
+  });
+
   const setCarrierFixture = async (
     code: string,
     carrierId: (typeof shipment.$inferSelect)["carrierId"],
@@ -3683,18 +3819,20 @@ describe("Shipment retained evidence", () => {
       await expect(
         editShipmentReferences(
           ctx.db,
-          {
-            shipmentId: parseShortcodeFor("shipment", code),
-            extraTrackingNumbers: [
-              {
-                op: "remove",
-                key: {
-                  trackingNumber: number,
-                  carrierId: falseCarrier.output.id,
+          [
+            {
+              shipmentId: parseShortcodeFor("shipment", code),
+              extraTrackingNumbers: [
+                {
+                  op: "remove",
+                  key: {
+                    trackingNumber: number,
+                    carrierId: falseCarrier.output.id,
+                  },
                 },
-              },
-            ],
-          },
+              ],
+            },
+          ],
           actor,
         ),
       ).rejects.toThrow("interactive member request");

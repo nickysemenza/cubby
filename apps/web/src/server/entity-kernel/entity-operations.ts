@@ -1054,7 +1054,7 @@ const buildEntityOperations = <
                 await updateRow(rowContext, { id, data: prepared.patch });
                 return {};
               },
-              replay: (error) => !isUnsettledWriteFailure(error),
+              replay: (error) => policyRefusalOf(error) !== null,
               isolate: (error) => policyRefusalOf(error) !== null,
             });
             for (const [index, outcome] of outcomes.entries()) {
@@ -1265,7 +1265,10 @@ const buildEntityOperations = <
               // savepoints; if a product set write refuses, return null from
               // updateMany so each item replays in its own transaction.
               replay: (error) =>
-                !isUnsettledWriteFailure(error) && binding.entity !== "product",
+                money
+                  ? policyRefusalOf(error) !== null
+                  : !isUnsettledWriteFailure(error) &&
+                    binding.entity !== "product",
               // Every row owns its savepoint; money refusals isolate here while
               // unexpected money failures fall back to per-item transactions.
               isolate: (error) =>
