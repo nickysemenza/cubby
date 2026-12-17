@@ -630,12 +630,15 @@ export async function loadPurchaseQualityCheckHooks() {
 }
 
 export async function loadShipmentQualityCheckHooks() {
+  const { parcelItemProblems } =
+    await import("~/domains/shipment/server/repo/item-integrity");
   const {
     reconcileShipmentTimeline,
     shipmentEventSummary,
     shipmentMilestones,
   } = await import("~/domains/shipment/server/repo/timeline");
   return {
+    parcelItemProblems,
     reconcileShipmentTimeline,
     shipmentEventSummary,
     shipmentMilestones,

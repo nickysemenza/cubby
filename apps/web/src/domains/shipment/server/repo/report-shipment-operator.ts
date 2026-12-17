@@ -56,6 +56,8 @@ import {
 } from "~/server/generic/entity-report/repo/operator-baseline";
 import { externalAccountStub } from "~/server/generic/external-account/client";
 
+import { parcelItemProblems } from "./item-integrity";
+
 /** No new scan this long on an undelivered, unclosed parcel reads as stalled. */
 const QUIET_DAYS = 7;
 /** A due tracking-page check this late means the poller is not running (mailbox-discovery runs every 2h). */
@@ -535,6 +537,7 @@ export async function shipmentOperatorReport(
       carrier: vendorTable.name,
       carrierCode: vendorTable.shortcode,
       purchase: purchaseTable.shortcode,
+      purchaseId: purchaseTable.id,
       orderId: shipmentTable.orderId,
     })
     .from(shipmentTable)
@@ -559,6 +562,7 @@ export async function shipmentOperatorReport(
     sources,
     links,
     items,
+    itemProblems,
     shopOrders,
     registrations,
     parcelMembers,
@@ -600,12 +604,17 @@ export async function shipmentOperatorReport(
         expenseTable,
         and(
           eq(expenseTable.id, shipmentItem.expenseId),
+          eq(expenseTable.productId, shipmentItem.productId),
+          shipment.purchaseId
+            ? eq(expenseTable.purchaseId, shipment.purchaseId)
+            : sql`false`,
           notDeleted(expenseTable),
         ),
       )
       .where(eq(shipmentItem.shipmentId, shipment.id))
       .orderBy(productTable.name)
       .limit(50),
+    parcelItemProblems(db, [shipment.id]),
     operatorRows(
       db,
       shopRow,
@@ -648,6 +657,8 @@ export async function shipmentOperatorReport(
     coveredByParcel ? [] : links,
   ))
     raise(to, problem);
+  const itemProblem = itemProblems.get(shipment.id);
+  if (itemProblem) raise("warning", itemProblem);
   if (missingCarrier) raise("warning", "Carrier not recognized");
   const trackingApi = trackingApiSection({
     code,

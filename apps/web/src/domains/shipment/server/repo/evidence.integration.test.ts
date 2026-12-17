@@ -48,6 +48,7 @@ import {
   entityExternalId,
   shopOrder,
   shipment,
+  qualitySnapshot,
   shipmentItem,
   shipmentObservation,
   shipmentPackageObservation,
@@ -65,6 +66,8 @@ import {
   user,
 } from "~/server/db/schema";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { liveFailingChecks } from "~/server/generic/data-quality/repo/stored";
+import { refreshDerivedForWrite } from "~/server/generic/derived/service/refresh";
 import { getEntityGraph } from "~/server/generic/entity-graph/repo/entity-graph";
 import { getConnectedRecords } from "~/server/generic/entity-links/repo/connected-records";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
@@ -72,6 +75,7 @@ import {
   createProductIdentityFixture,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
+import { derivedComputes } from "~/server/workflows/derived-computes";
 
 import {
   carrierCaptureEvidence,
@@ -92,6 +96,7 @@ import {
   prepareShipmentEvidenceCapture,
 } from "./evidence";
 import { clearPreparedSourceCaptures } from "./evidence-intake";
+import { shipmentOperatorReport } from "./report-shipment-operator";
 import { readShipmentTimeline } from "./timeline";
 
 const packet = (number = "EXAMPLE-123"): ShipmentEvidence => ({
@@ -2511,6 +2516,119 @@ describe("Shipment retained evidence", () => {
     expect(await db.select().from(shipmentItem)).toMatchObject([
       { productId: cup.entityId, expenseId: linked!.id, quantity: 1 },
     ]);
+    const code = parcel.shipmentIds[0]!;
+    const broken = async () =>
+      (
+        await liveFailingChecks(ctx.db, [
+          { entity: "shipment", shortcode: code },
+        ])
+      )
+        .get(code)
+        ?.has("shipment_item_integrity");
+    expect(await broken()).toBe(false);
+    await db
+      .update(shipmentItem)
+      .set({ quantity: 6 })
+      .where(eq(shipmentItem.expenseId, linked!.id));
+    expect(await broken()).toBe(true);
+    expect(
+      JSON.stringify(await shipmentOperatorReport(ctx.db, code)),
+    ).toContain("Parcel quantities exceed the linked purchase line");
+    await db
+      .update(shipmentItem)
+      .set({ quantity: 1 })
+      .where(eq(shipmentItem.expenseId, linked!.id));
+    expect(await broken()).toBe(false);
+    await db
+      .update(shipmentItem)
+      .set({ expenseId: saved!.id })
+      .where(eq(shipmentItem.expenseId, linked!.id));
+    expect(await broken()).toBe(true);
+    expect(
+      JSON.stringify(await shipmentOperatorReport(ctx.db, code)),
+    ).not.toContain(line.output.id);
+    await db
+      .update(shipmentItem)
+      .set({ expenseId: linked!.id })
+      .where(eq(shipmentItem.expenseId, saved!.id));
+    const [other] = await db
+      .select({ id: shipment.id })
+      .from(shipment)
+      .where(eq(shipment.shortcode, second.shipmentIds[0]!));
+    const [extra] = await db
+      .insert(shipmentItem)
+      .values({
+        shipmentId: other!.id,
+        expenseId: linked!.id,
+        productId: cup.entityId,
+        quantity: 1,
+      })
+      .returning();
+    const refresh = async (removed: boolean) => {
+      const result = await refreshDerivedForWrite(ctx.db, derivedComputes, [
+        {
+          table: "ShipmentItem",
+          ids: [extra!.id],
+          columns: ["shipmentId", "expenseId", "quantity"],
+          created: !removed,
+          ...(removed
+            ? { previous: { expenseId: [linked!.id], shipmentId: [other!.id] } }
+            : {}),
+        },
+      ]);
+      expect(result.broad).not.toContain("shipment.dataQuality");
+      const snapshots = await db
+        .select({ checks: qualitySnapshot.checks })
+        .from(qualitySnapshot)
+        .where(eq(qualitySnapshot.kind, "shipment"));
+      return snapshots.map((row) => row.checks.shipment_item_integrity);
+    };
+    expect(await refresh(false)).toEqual(["gap", "gap"]);
+    await db
+      .update(shipmentItem)
+      .set({ quantity: null })
+      .where(eq(shipmentItem.id, extra!.id));
+    expect(await broken()).toBe(true);
+    await db
+      .update(shipmentItem)
+      .set({ quantity: 1 })
+      .where(eq(shipmentItem.id, extra!.id));
+    await db
+      .update(shipment)
+      .set({ purpose: "return" })
+      .where(eq(shipment.id, other!.id));
+    expect(await broken()).toBe(false);
+    const returnCode = second.shipmentIds[0]!;
+    const returnBroken = async () =>
+      (
+        await liveFailingChecks(ctx.db, [
+          { entity: "shipment", shortcode: returnCode },
+        ])
+      )
+        .get(returnCode)
+        ?.has("shipment_item_integrity");
+    await db
+      .update(expense)
+      .set({ productQuantity: -1, cost: -1200n })
+      .where(eq(expense.id, linked!.id));
+    expect(await returnBroken()).toBe(false);
+    await db
+      .update(shipmentItem)
+      .set({ quantity: 2 })
+      .where(eq(shipmentItem.id, extra!.id));
+    expect(await returnBroken()).toBe(true);
+    await db
+      .update(expense)
+      .set({ productQuantity: 1, cost: linked!.cost })
+      .where(eq(expense.id, linked!.id));
+    await db
+      .update(shipment)
+      .set({ purpose: "incoming" })
+      .where(eq(shipment.id, other!.id));
+    expect(await broken()).toBe(true);
+    await db.delete(shipmentItem).where(eq(shipmentItem.id, extra!.id));
+    expect(await refresh(true)).toEqual(["pass", "pass"]);
+    expect(await broken()).toBe(false);
     await db
       .update(shipmentItem)
       .set({ expenseId: null })
