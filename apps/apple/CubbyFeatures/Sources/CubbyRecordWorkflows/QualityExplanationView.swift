@@ -48,8 +48,10 @@ struct QualityExplanationView: View {
                     segments: quality.segments, label: "Quality checks", selection: $inspection.check)
                 readout
             }
-            Text(breakdown.summary).font(.callout.monospacedDigit())
-                .fixedSize(horizontal: false, vertical: true)
+            if breakdown.checks.isEmpty {
+                Text(breakdown.summary).font(.callout.monospacedDigit())
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if !counted.isEmpty { countedChecks }
             if !diagnostics.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
@@ -206,11 +208,11 @@ private struct QualityCheckRow: View {
                 }) {
                     CurrentCheckValue(reading: reading, inspection: inspection, expanded: isOpen)
                 }
-                if isOpen || check.state == .gap {
+                if isOpen {
                     Text(check.description).font(.callout)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if let shown = control ?? (check.exception == nil ? nil : check) {
+                if isOpen, let shown = control ?? (check.exception == nil ? nil : check) {
                     QualityExceptionControl(
                         check: shown, allowsActions: control != nil, inspection: inspection)
                 }
@@ -240,19 +242,41 @@ private struct QualityCheckRow: View {
             Image(symbol)
                 .foregroundStyle(ink)
                 .cubbyIconSlot(relativeTo: .callout)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(check.label).font(.callout.weight(check.state == .gap ? .semibold : .regular))
-                    .foregroundStyle(CubbyTokens.foreground)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(check.stateLabel).font(.caption).foregroundStyle(ink)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                    checkLabel.fixedSize()
+                    Spacer(minLength: 0)
+                    status.fixedSize()
+                    points.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    checkLabel
+                    HStack(alignment: .firstTextBaseline) {
+                        status
+                        Spacer(minLength: 0)
+                        points
+                    }
+                }
             }
-            Spacer(minLength: CubbyTokens.Space.sm)
-            Text(contribution)
-                .font(.callout.monospacedDigit())
-                .foregroundStyle(CubbyTokens.graphiteSecondary)
         }
         .frame(minHeight: CubbyTokens.hitTarget)
         .contentShape(Rectangle())
+    }
+
+    private var checkLabel: some View {
+        Text(check.label).font(.callout.weight(check.state == .gap ? .semibold : .regular))
+            .foregroundStyle(CubbyTokens.foreground)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var status: some View {
+        Text(check.stateLabel).font(.caption).foregroundStyle(ink)
+    }
+
+    private var points: some View {
+        Text(contribution).font(.callout.monospacedDigit())
+            .foregroundStyle(CubbyTokens.graphiteSecondary)
+            .frame(minWidth: 58, alignment: .trailing)
     }
 
     private var symbol: CubbyIcon {
