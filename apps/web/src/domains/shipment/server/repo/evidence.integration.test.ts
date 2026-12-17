@@ -761,6 +761,7 @@ describe("Shipment retained evidence", () => {
     "two bills",
     "confirmed incoming",
     "merchant conflict",
+    "label receipt",
   ])(
     "matches a tracking mirror to an exported postal label (%s)",
     async (scenario) => {
@@ -846,12 +847,15 @@ describe("Shipment retained evidence", () => {
           eq(shipment.trackingNumber, number),
           ctx.actor,
         );
-      if (scenario === "merchant conflict") {
-        const purchase = await insertWithShortcode(ctx.db, "purchase", {
-          vendorId: world.vendor.id,
-          purchaserOverrideId: world.party.id,
-          orderId: "OTHER-123",
-        });
+      if (scenario === "merchant conflict" || scenario === "label receipt") {
+        const purchase =
+          scenario === "label receipt"
+            ? order
+            : await insertWithShortcode(ctx.db, "purchase", {
+                vendorId: world.vendor.id,
+                purchaserOverrideId: world.party.id,
+                orderId: "OTHER-123",
+              });
         const original = await retainedMailFixture(ctx.db, {
           ledgerPartyId: world.party.id,
           messageId: "conflicting-merchant",
@@ -865,8 +869,8 @@ describe("Shipment retained evidence", () => {
           .values({
             orderMailId: original.id,
             event: "shipped",
-            sourceKey: "OTHER-123",
-            orderId: "OTHER-123",
+            sourceKey: purchase.orderId!,
+            orderId: purchase.orderId!,
           })
           .returning();
         await publishEmailLinkDecision(ctx.db, {
@@ -882,8 +886,9 @@ describe("Shipment retained evidence", () => {
       await convergeShipmentsPage(ctx.db, null);
       await convergeShipmentsPage(ctx.db, null);
       const [row] = await getDb(ctx.db).select().from(shipment);
-      expect(row?.purchaseId).toBe(scenario === "exact" ? order.id : null);
-      expect(row?.purpose).toBe(scenario === "exact" ? "outgoing" : "incoming");
+      const matched = scenario === "exact" || scenario === "label receipt";
+      expect(row?.purchaseId).toBe(matched ? order.id : null);
+      expect(row?.purpose).toBe(matched ? "outgoing" : "incoming");
     },
   );
 
@@ -893,6 +898,8 @@ describe("Shipment retained evidence", () => {
     "expired",
     "ordinary read",
     "generic subject",
+    "wrapper failure",
+    "merchant failure",
   ])("recovers tracking during maintenance (%s)", async (scenario) => {
     const world = await memberImportWorld(ctx.db, ctx.actor);
     const original = await retainedMailFixture(ctx.db, {
@@ -930,6 +937,28 @@ describe("Shipment retained evidence", () => {
           .where(eq(email.orderMailId, original.id))
       )[0]!;
     const calls: string[] = [];
+    if (scenario === "wrapper failure" || scenario === "merchant failure") {
+      await refreshStaleMailKeysPage(ctx.db, null, (db, input) =>
+        registerDiscoveredTrackingLinks(db, input, {
+          egress: null,
+          fetcher: async (url) => {
+            if (scenario === "wrapper failure") throw new Error("Offline");
+            if (String(url).startsWith("https://app.sendcutsend.com/"))
+              return new Response(null, { status: 503 });
+            return new Response(null, {
+              status: 302,
+              headers: {
+                location:
+                  "https://app.sendcutsend.com/public#/tracker?code=syntheticSecret0000",
+              },
+            });
+          },
+        }),
+      );
+    }
+    expect((await read()).structuredSignals?.trackingLinksChecked).not.toBe(
+      true,
+    );
     const page = await refreshStaleMailKeysPage(ctx.db, null, (db, input) =>
       registerDiscoveredTrackingLinks(db, input, {
         egress: null,

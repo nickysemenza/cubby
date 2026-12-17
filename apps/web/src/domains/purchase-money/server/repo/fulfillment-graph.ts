@@ -622,8 +622,8 @@ async function resolveCarrierOnlyPurchase(
         AND NOT ${isNotificationSenderSql(sql`"Email"`)}
         AND ("Email"."trackingKeys" @> jsonb_build_array(jsonb_build_object('number', ${number}::text))
           OR "Email"."structuredSignals"->'resolvedTracking' @> jsonb_build_array(jsonb_build_object('number', ${number}::text)))
-    )
-    SELECT p.id AS "purchaseId", false AS outgoing,
+    ), receipts AS (
+    SELECT p.id AS "purchaseId", count(DISTINCT "Email".id) AS matched,
       bool_and(coalesce(${purchaseOwnerMatchesPartySql({
         purchaserOverrideId: sql`p."purchaserOverrideId"`,
         accountPartyId: sql`account."ledgerPartyId"`,
@@ -658,6 +658,8 @@ async function resolveCarrierOnlyPurchase(
         WHERE held.active AND held."purchaseId" = p.id AND held.decision <> ${"linked"}
       )
     GROUP BY p.id
+    ), matches AS (
+    SELECT "purchaseId", false AS outgoing, compatible FROM receipts
     ${
       input.checkoutId
         ? sql`
@@ -688,7 +690,10 @@ async function resolveCarrierOnlyPurchase(
       -- A purchased postal label proves direction for a tracking-only mirror.
       -- No carrier inbox, checkout, conflicting receipt or member edit may be overridden.
       SELECT DISTINCT p.id, true,
-        NOT EXISTS (SELECT 1 FROM candidates)
+        (NOT EXISTS (SELECT 1 FROM candidates) OR EXISTS (
+          SELECT 1 FROM receipts r WHERE r."purchaseId" = p.id
+            AND r.matched = (SELECT count(*) FROM candidates)
+        ))
         AND ${!input.requiredEmailId && !input.checkoutId}::boolean
         AND NOT EXISTS (SELECT 1 FROM "Decision" d WHERE d.subject = ${"shipment:" + input.shipmentId}
           AND d.channel = ${decisionChannel.enum.assignment} AND d.slot = 'purpose')
@@ -719,6 +724,9 @@ async function resolveCarrierOnlyPurchase(
     `
         : sql.empty()
     }
+    )
+    SELECT "purchaseId", bool_or(outgoing) AS outgoing, bool_and(compatible) AS compatible
+    FROM matches GROUP BY "purchaseId"
     LIMIT 2
   `);
   const [match, rival] = rows.rows;

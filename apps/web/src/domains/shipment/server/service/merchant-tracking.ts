@@ -34,7 +34,7 @@ export async function merchantTracking(
   sender: string,
   orderKeys: readonly string[],
   fetcher?: typeof fetch,
-): Promise<Proof[]> {
+): Promise<Proof[] | null> {
   const url = new URL(target);
   if (
     url.username ||
@@ -92,7 +92,9 @@ export async function merchantTracking(
       !response.headers.get("content-type")?.includes("application/json")
     ) {
       await response.body?.cancel();
-      return [];
+      return response.status >= 500 || [408, 429].includes(response.status)
+        ? null
+        : [];
     }
     const bytes = await readResponseWithLimit(response, 512_000);
     const { data } = publicOrder.parse(
@@ -107,7 +109,7 @@ export async function merchantTracking(
       return carrier ? [{ order, number, carrier }] : [];
     });
   } catch {
-    // SILENT: expired public links leave the original Email as the only evidence.
-    return [];
+    // SILENT: maintenance retries failed reads within the link lifetime.
+    return null;
   }
 }

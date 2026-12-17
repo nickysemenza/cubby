@@ -541,13 +541,14 @@ export async function storeResolvedTracking(
   checksum: string,
   signals: EmailStructuredSignals,
   proofs: NonNullable<EmailStructuredSignals["resolvedTracking"]>,
+  checked: boolean,
 ) {
   await getDb(db)
     .update(email)
     .set({
       structuredSignals: {
         ...signals,
-        trackingLinksChecked: true,
+        trackingLinksChecked: checked,
         ...(proofs.length ? { resolvedTracking: proofs } : {}),
       },
       updatedAt: sql`${email.updatedAt}`,

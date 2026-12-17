@@ -41,6 +41,7 @@ import {
   type TrackingLinkRow,
 } from "~/domains/shipment/server/repo/tracking-links";
 import {
+  isBrandedSendgrid,
   redactTrackingUrl,
   TRACKING_LINK_LIFETIME_MS,
 } from "~/domains/shipment/server/repo/tracking-portals";
@@ -105,6 +106,7 @@ async function registerEmailTrackingLinks(
     ]),
   );
 
+  let checked = true;
   for (const candidate of retainedTrackingLinks(mail).slice(
     0,
     MAX_EMAIL_LINKS,
@@ -116,13 +118,26 @@ async function registerEmailTrackingLinks(
         entityId: parseShortcodeFor("email", message.shortcode),
       },
     });
-    if (resolved.wrapped && resolved.finalUrl && message.signals) {
-      for (const proof of await merchantTracking(
+    if (resolved.outcome === "failed") checked = false;
+    const wrapper = resolved.wrapped ? new URL(candidate.href) : null;
+    if (
+      wrapper &&
+      isBrandedSendgrid(wrapper) &&
+      resolved.finalUrl &&
+      message.signals &&
+      ((wrapper.hostname === "link.order.homedepot.com" &&
+        new URL(resolved.finalUrl).hostname.endsWith(".homedepot.com")) ||
+        (wrapper.hostname.endsWith(".sendcutsend.com") &&
+          new URL(resolved.finalUrl).hostname === "app.sendcutsend.com"))
+    ) {
+      const found = await merchantTracking(
         resolved.finalUrl,
         message.sender ?? "",
         message.orderKeys ?? [],
         ports.fetcher,
-      )) {
+      );
+      if (found === null) checked = false;
+      for (const proof of found ?? []) {
         proofs.set(proof.order + ":" + proof.number, proof);
         if (!resolved.trackingNumbers.includes(proof.number))
           resolved.trackingNumbers.push(proof.number);
@@ -159,6 +174,7 @@ async function registerEmailTrackingLinks(
       mail.rawChecksum,
       message.signals,
       [...proofs.values()],
+      checked,
     );
   }
   return { unwrapped, links };
