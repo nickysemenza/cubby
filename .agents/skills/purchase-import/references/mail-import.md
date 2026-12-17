@@ -101,44 +101,28 @@ recovery when Code Mode is unavailable.
      duplicate and linking remains ambiguous, use the typed Purchase question
      above for a sole order and Vendor. Never create a duplicate to bypass review.
 3. Decide what the Email is:
-   - **A pre-payment notice** that says it is not a receipt and that a
-     receipt follows (a charge summary, payment pending): resolve it
-     `unresolved` with category `source_held` naming the receipt it waits for.
-     When `known.purchases` already holds that order's receipt Purchase,
-     `linked` it there instead. For a scheduled debit whose original prints a
-     Vendor, amount and calendar day, search retained statement evidence first.
-     When the debit has yet to appear, name that payment as the wake evidence.
-     Preserve the notice as evidence and let the posted charge supply the
-     movement.
-   - **Quotes and holds**. Read the revisions and correspondence together.
-     A sales order number, priced options, a balance due or a request to hold
-     goods for inspection does not establish an order. Look for acceptance,
-     a confirmed order, payment or fulfillment. For a priced quote, preserve
-     the original and resolve it as `unresolved` with category `source_held`
-     naming the missing order confirmation.
-   - **Deposits and installments**. Check the invoice's order reference and
-     posted allocations at the Vendor, even when the invoice number differs.
-     Link a payment on a booked order as evidence. If only a request to pay
-     is available and no order is confirmed, wait for the confirmation or
-     posted charge under `source_held`. Keep the full item costs once.
-     A deferred balance is neither a discount nor a second acquisition.
-     Keep independently contracted progress payments separate.
-   - **An order with priced lines** (confirmation, receipt, invoice): import it.
-     A USD confirmation that prints its total and item names but no item
-     prices imports the same way, as `needs_review` with reason
-     `unpriced_itemization` and null line amounts
-     ([extraction](extraction.md)); never resolve it unresolved for the missing
-     item prices. A Purchase in `known.purchases` with `imported: false` and no
-     Expenses is an order a notice created while waiting for its details: it is
-     this confirmation's target, never an already imported order.
-     Check the receipt's printed seller against `known.senderVendor` before
-     using that mapping. If clear seller evidence names someone else, resolve
-     the actual seller by `vendorId` or `vendor.name`; never reuse the sender's
-     Vendor merely to make the mapping fit. Accepted conflicting evidence
-     suspends sender proof without rewriting earlier Purchases.
-     Name the Vendor by `vendorId`: `known.senderVendor.id`, or else the
-     Vendor `search` / `entity_read` finds; or by `vendor.name` exactly as
-     the Email names the seller.
+   - **Pre-payment notices** promising a receipt. Use `linked` if
+     `known.purchases` has the receipt. Otherwise resolve as `unresolved`,
+     category `source_held`, naming the missing receipt. For scheduled debits
+     with Vendor, amount and date, check statements first. Wait on a missing
+     charge. Only the posted debit records movement.
+   - **Quotes, inspection holds and payment requests**. Check revisions and
+     correspondence. Even a numbered, priced sales order needs acceptance,
+     payment or fulfillment evidence. Otherwise preserve it under `source_held`
+     pending confirmation or payment.
+   - **Installments**. Check the order reference and Vendor allocations
+     even when invoice numbers differ. Link deposits and balances to the
+     booked order. Count items once, without discounting deferred balances.
+     Keep separately contracted progress payments distinct.
+   - **Confirmed orders**. Import priced lines. For USD totals with named
+     but unpriced items use `needs_review`, `unpriced_itemization` and null
+     amounts ([extraction](extraction.md)). Never defer for missing prices.
+     Target a matching `known.purchases` entry with `imported: false` and
+     no Expenses to complete the notice's order.
+     Check the printed seller before using `known.senderVendor.id`. If absent
+     or contradicted, use the actual seller's `vendorId` from `search` or
+     `entity_read`, or exact printed `vendor.name`. Accepted conflicting
+     evidence suspends sender proof and preserves earlier Purchases.
      For an ordinary complete Email body without attachments or omitted content,
      call `import_extracted_order` once with `source` (kind `mail`, the claim's mailboxId,
      messageId and read checksum), the Vendor, the target Purchase when
