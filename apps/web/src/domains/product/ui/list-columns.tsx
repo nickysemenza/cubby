@@ -6,6 +6,7 @@ import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 
 import {
   PaidPriceCell,
+  PriceComparison,
   PaidPriceSeries,
 } from "~/domains/product/ui/paid-price-series";
 import { ProductCostValue } from "~/entity/display/product-cost-value";
@@ -446,7 +447,11 @@ export const productListOverride = defineListOverride<
           add(
             columnHelper.display({
               id: "paidPrices",
-              header: "Paid / item",
+              header: () => (
+                <span className="flex items-center gap-2">
+                  Paid / item <PriceComparison />
+                </span>
+              ),
               size: 192,
               minSize: 166,
               meta: attachCubbyColumnMeta({
@@ -660,5 +665,9 @@ function ProductListHydration({
   );
   useEffect(() => onKitIds(stableKitIds), [onKitIds, stableKitIds]);
   const ids = useMemo(() => uniq(data.map((row) => row.id)), [data]);
-  return <PaidPriceSeries ids={ids}>{children}</PaidPriceSeries>;
+  return (
+    <PaidPriceSeries ids={ids} rows={data}>
+      {children}
+    </PaidPriceSeries>
+  );
 }

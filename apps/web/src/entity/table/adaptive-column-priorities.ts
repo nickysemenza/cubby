@@ -44,9 +44,9 @@ const priorities: Readonly<Record<string, readonly string[]>> = {
   task: ["status", "dueDate", "assigneeId", "projectId"],
   planting: ["status", "locationId", "sowedOn", "expectedHarvestStart"],
   product: [
-    "primaryPlacement",
     "paidPrices",
     "unitPrice",
+    "primaryPlacement",
     "categoryId",
     "owners",
   ],

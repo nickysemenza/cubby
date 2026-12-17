@@ -202,7 +202,7 @@ export async function loadProductPaidPrices(
         FROM "Expense" kpe
         LEFT JOIN "Purchase" po ON po.id = kpe."purchaseId" AND ${sql.raw(liveAliasSqlText("po"))}
         WHERE kpe."productId" = p.id AND ${sql.raw(ACTUAL_PRINCIPAL_PRODUCT_LINES)}
-          AND kpe.date IS NOT NULL AND kpe."costMinor" >= 0 AND kpe."productQuantity" > 0
+          AND coalesce(po.date, kpe.date) IS NOT NULL AND kpe."costMinor" >= 0 AND kpe."productQuantity" > 0
         ORDER BY coalesce(po.date, kpe.date) DESC, kpe.id DESC
         LIMIT 24
       ) paid

@@ -1,7 +1,15 @@
+import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ProductPaidPrice } from "@cubby/schemas/product";
 import { useQueries, type UseQueryResult } from "@tanstack/react-query";
 import { chunk, groupBy } from "es-toolkit";
-import { createContext, useContext, useMemo, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { product } from "~/integrations/tanstack-query/generated/domains/product.gen";
@@ -12,6 +20,7 @@ import {
   type SeriesCursor,
 } from "~/ui/data-ink/series-cursor";
 import { SparkLine } from "~/ui/data-ink/spark-line";
+import { SearchField } from "~/ui/forms/search-field";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { LazyPopover, PopoverTitle } from "~/ui/primitives/popover";
 
@@ -70,9 +79,11 @@ function pricePoints(
   };
 }
 
+type ProductRow = EntityFieldEnvelopeRead<"product", "list">;
 const Prices = createContext<
   | (ReturnType<typeof groupPrices> & {
       selection: SeriesCursor;
+      rows: ProductRow[];
       pending: boolean;
       failed: boolean;
     })
@@ -81,9 +92,11 @@ const Prices = createContext<
 
 export function PaidPriceSeries({
   ids,
+  rows = [],
   children,
 }: {
   ids: string[];
+  rows?: ProductRow[];
   children: ReactNode;
 }) {
   const selection = useSeriesCursor();
@@ -95,7 +108,7 @@ export function PaidPriceSeries({
   });
   const grouped = useMemo(() => groupPrices(lines), [lines]);
   return (
-    <Prices.Provider value={{ ...grouped, selection, pending, failed }}>
+    <Prices.Provider value={{ ...grouped, rows, selection, pending, failed }}>
       {children}
     </Prices.Provider>
   );
@@ -156,7 +169,7 @@ export function PaidPriceCell({ id }: { id: string }) {
                 " per item"
               }
             >
-              <span>{day ? formatUnitPrice(day.price) : "—"}</span>
+              <span>{formatUnitPrice(day.price)}</span>
               <span className="text-2xs text-muted-foreground">
                 {points.length === 1 ? date : date.slice(5)}
               </span>
@@ -197,6 +210,134 @@ export function PaidPriceCell({ id }: { id: string }) {
           )}
         />
       )}
+    </div>
+  );
+}
+
+export function PriceComparison() {
+  return (
+    <LazyPopover
+      stopPropagation
+      contentClassName="w-[min(35rem,calc(100vw-1rem))] normal-case text-left font-sans font-normal tracking-normal"
+      trigger={
+        <button
+          type="button"
+          className="text-link hover:underline pointer-coarse:min-h-11"
+        >
+          Compare
+        </button>
+      }
+      content={() => <CompareLoadedProducts />}
+    />
+  );
+}
+
+function CompareLoadedProducts() {
+  const context = useContext(Prices);
+  const [base, setBase] = useState<string>();
+  const [term, setTerm] = useState("");
+  const rows = context?.rows ?? [];
+  const reference = rows.find((row) => row.id === base) ?? rows[0];
+  if (!reference || !context) return <p>No products to compare.</p>;
+  const prices = fieldValueOf(reference.fields.unitPrice);
+  const mass = prices?.perGram != null;
+  const basis = mass ? "100 g" : prices?.natural?.unit;
+  const compare = rows.map((row) => {
+    const value = fieldValueOf(row.fields.unitPrice);
+    const unit = mass
+      ? value?.perGram == null
+        ? null
+        : value.perGram * 100
+      : basis && value?.natural?.unit === basis
+        ? value.natural.price
+        : null;
+    const history = context.byProduct.get(row.id);
+    const paid = history?.points.at(-1);
+    const cost = fieldValueOf(row.fields.cost);
+    const valuation = cost?.kind === "item" ? cost.amount : null;
+    return {
+      row,
+      paid,
+      valuation,
+      unit,
+      reason: !value || !basis ? "No basis" : "Incompatible",
+    };
+  });
+  const anchor = compare.find((item) => item.row.id === reference.id);
+  const matches = compare
+    .filter(
+      ({ row }) =>
+        row.id !== reference.id &&
+        row.name.toLowerCase().includes(term.trim().toLowerCase()),
+    )
+    .sort(
+      (a, b) =>
+        (a.unit ?? Infinity) - (b.unit ?? Infinity) ||
+        a.row.name.localeCompare(b.row.name),
+    );
+  return (
+    <div className="grid gap-2 text-sm">
+      <PopoverTitle>Compare loaded products</PopoverTitle>
+      <SearchField
+        label="Find an alternative"
+        value={term}
+        onChange={setTerm}
+      />
+      <p className="text-xs text-muted-foreground">
+        Select a reference. Unit prices use current valuations. Paid is the
+        latest receipt per pack. {basis === "each" && "Pack sizes may differ."}
+      </p>
+      <div className="max-h-[50vh] overflow-auto text-xs tabular-nums">
+        <div className="sticky top-0 grid grid-cols-[minmax(0,1.4fr)_1fr_1fr_1fr] gap-1 border-b border-border bg-sheet py-1 text-right font-medium">
+          <span className="text-left">Reference + {matches.length}</span>
+          <span>{basis ? "Per " + basis : "Unit price"}</span>
+          <span>Valuation</span>
+          <span>Paid</span>
+        </div>
+        {[anchor, ...matches].map(
+          (item) =>
+            item && (
+              <button
+                type="button"
+                key={item.row.id}
+                onClick={() => setBase(item.row.id)}
+                aria-pressed={item === anchor}
+                className="grid w-full grid-cols-[minmax(0,1.4fr)_1fr_1fr_1fr] items-baseline gap-1 border-b border-border py-2 text-right wrap-anywhere hover:bg-row-hover aria-pressed:bg-well pointer-coarse:min-h-11"
+              >
+                <span className="text-left">
+                  {item === anchor ? "✓ " : ""}
+                  {item.row.name}
+                </span>
+                <span>
+                  {item.unit === null
+                    ? item.reason
+                    : formatUnitPrice(item.unit)}
+                </span>
+                <span>
+                  {item.valuation == null
+                    ? "—"
+                    : formatUnitPrice(item.valuation)}
+                </span>
+                <span>
+                  {item.paid ? (
+                    <>
+                      {formatUnitPrice(item.paid.price)}
+                      <span className="block text-muted-foreground">
+                        {item.paid.date}
+                      </span>
+                    </>
+                  ) : context.pending ? (
+                    "Loading…"
+                  ) : context.failed ? (
+                    "Unavailable"
+                  ) : (
+                    "—"
+                  )}
+                </span>
+              </button>
+            ),
+        )}
+      </div>
     </div>
   );
 }
