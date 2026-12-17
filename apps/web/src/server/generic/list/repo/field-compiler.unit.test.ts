@@ -1,3 +1,5 @@
+import { DatabaseSync } from "node:sqlite";
+
 import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
 import { allEntities, entityManifest } from "@cubby/schemas/entity-manifest";
 import { and, sql } from "drizzle-orm";
@@ -369,6 +371,46 @@ describe("list field compiler", () => {
     await expect(read(listPrepare(async () => []))).rejects.toThrow(
       /load it with sharedListPrepare/,
     );
+  });
+
+  it("compiles repository membership as an owner semi-join and groups nonmatching owners before the anti-join", () => {
+    const set = rowSetSql("expense", "allocationShares", "Expense", {
+      allocationShares: sql`SELECT owner, value FROM synthetic_allocations`,
+    });
+    const condition = sql`row_set.value = 1`;
+    const matches = whereSql(set.matches(condition));
+    expect(matches).toContain("EXISTS (SELECT 1");
+    expect(matches).toContain('row_set."owner" = "Expense"."id"');
+    expect(matches).toContain("AND (row_set.value = 1)");
+
+    const optional = whereSql(set.matchesOrEmpty(condition));
+    expect(optional).toContain("NOT EXISTS (");
+    expect(optional).toContain('GROUP BY row_set."owner"');
+    expect(optional).toContain(
+      "HAVING NOT bool_or(COALESCE(row_set.value = 1, false))",
+    );
+    expect(optional).toContain('nonmatching."owner" = "Expense"."id"');
+    expect(optional.match(/synthetic_allocations/g)).toHaveLength(1);
+
+    using db = new DatabaseSync(":memory:");
+    db.aggregate("bool_or", {
+      start: 0,
+      step: (matched, value) => Number(Boolean(matched || value)),
+    });
+    db.exec(`
+      CREATE TABLE "Expense" (id INTEGER PRIMARY KEY);
+      CREATE TABLE synthetic_allocations (owner INTEGER, value INTEGER);
+      INSERT INTO "Expense" VALUES (1), (2), (3), (4), (5);
+      INSERT INTO synthetic_allocations VALUES
+        (2, 1), (3, 0), (4, 1), (4, 0), (4, NULL), (5, NULL), (NULL, 0);
+    `);
+    const matching = (predicate: string) =>
+      db
+        .prepare(`SELECT id FROM "Expense" WHERE ${predicate} ORDER BY id`)
+        .all()
+        .map((row) => row.id);
+    expect(matching(matches)).toEqual([2, 4]);
+    expect(matching(optional)).toEqual([1, 2, 4]);
   });
 
   // A row set's table, `where` columns and terminals are checked when its

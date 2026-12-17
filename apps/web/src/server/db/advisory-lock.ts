@@ -19,7 +19,8 @@ type AdvisoryLockNamespace =
   | "vendor-name"
   | "inventory-receive"
   | "meal-slot"
-  | "health-type";
+  | "health-type"
+  | "health-member";
 
 /**
  * The text a transaction lock hashes. Suggestion slots that guard the same
@@ -52,14 +53,20 @@ export async function advisoryXactLocks(
   `);
 }
 
-/** Transaction locks use JSON keys to keep namespaces and values unambiguous. */
+/**
+ * Transaction locks use JSON keys to keep namespaces and values unambiguous.
+ * A `shared` lock admits other shared holders and excludes the exclusive one.
+ */
 export async function advisoryXactLock(
   tx: Pick<RepositoryQueryClient, "execute">,
   namespace: AdvisoryLockNamespace,
   key: string,
+  mode: "exclusive" | "shared" = "exclusive",
 ): Promise<void> {
   const identity = advisoryLockKey(namespace, key);
   await tx.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtextextended(${identity}, 0))`,
+    mode === "shared"
+      ? sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(${identity}, 0))`
+      : sql`SELECT pg_advisory_xact_lock(hashtextextended(${identity}, 0))`,
   );
 }

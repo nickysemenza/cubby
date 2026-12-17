@@ -51,6 +51,7 @@ export type CronGateSlotOptions = {
 
 export type CronGateJobKey =
   | "mailbox-discovery"
+  | "tracking-link-poll"
   | "parcel-sync"
   | "calendar-sync"
   | "shop-sync"

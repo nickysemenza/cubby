@@ -1349,6 +1349,18 @@ export const financialTransactionRepository = defineRepository(
         data,
         ctx.actorContext,
       ),
+    // Bulk edits and homogeneous MCP batches share one set of locks and reads.
+    updateMany: async (ctx, updates) => {
+      const ids = await updateFinancialTransactions(
+        ctx.db,
+        updates.map(({ id, data }) => ({ shortcode: id, data })),
+        ctx.actorContext,
+      );
+      return ids.map((entityId, index) => ({
+        entityId,
+        shortcode: updates[index]!.id,
+      }));
+    },
     merge: {
       input: mergeFinancialTransactionsInput,
       output: mergeFinancialTransactionsOut.extend({

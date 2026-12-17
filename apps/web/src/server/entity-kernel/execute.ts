@@ -44,6 +44,7 @@ import {
   entityResolveResultSchema,
   type entityQueryResultSchema,
 } from "./contracts";
+import type { UpdateManyOutcome } from "./entity-operations";
 import { resolveNames } from "./resolve";
 
 function refuseCreateOnlyFields(command: EntityCommand): void {
@@ -398,4 +399,46 @@ export async function executeEntityMutationRead(
       fields,
     });
   throw new Error("Requested mutation output requires create or update");
+}
+
+/**
+ * Independent `update` commands on one entity as one set-based write (see
+ * `updateMany` in `entity-operations.ts`). Each command keeps its own outcome
+ * and the result {@link executeEntity} (or, for `reference`,
+ * {@link executeEntityMutationRead} with `["id"]`) would publish for it.
+ * Returns `null` when the commands cannot run as one unit; the caller then
+ * runs each on its own.
+ */
+export async function executeEntityUpdates(
+  context: EntityKernelContext,
+  rawCommands: readonly EntityCommand[],
+  detail: "reference" | "full",
+): Promise<UpdateManyOutcome[] | null> {
+  const parsed = rawCommands.map((rawCommand) => {
+    try {
+      refuseCreateOnlyFields(rawCommand);
+      const command = entityCommandSchema.parse(rawCommand);
+      if (command.action !== "update")
+        throw new Error("A set-based update takes only update commands");
+      return { ok: true as const, command };
+    } catch (error) {
+      return { ok: false as const, error };
+    }
+  });
+  const entity = parsed.find((entry) => entry.ok)?.command.entity;
+  if (
+    !entity ||
+    parsed.some((entry) => entry.ok && entry.command.entity !== entity)
+  )
+    return null;
+  const commands = parsed.flatMap((entry) => (entry.ok ? [entry.command] : []));
+  const outcomes = await ENTITY_KERNEL_OPERATIONS[entity].updateMany(context, {
+    items: commands.map((command) => ({ id: command.id, data: command.data })),
+    detail,
+  });
+  if (!outcomes) return null;
+  let next = 0;
+  return parsed.map((entry) =>
+    entry.ok ? outcomes[next++]! : { ok: false, error: entry.error },
+  );
 }

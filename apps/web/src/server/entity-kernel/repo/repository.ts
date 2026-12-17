@@ -713,6 +713,8 @@ export type RepositorySpec<
   scaffold: EntityListScaffold;
   create?: EntityRepository<E, SchemasFor<E>>["create"];
   update?: EntityRepository<E, SchemasFor<E>>["update"];
+  /** `update` for many records at once; see {@link EntityRepository.updateMany}. */
+  updateMany?: EntityRepository<E, SchemasFor<E>>["updateMany"];
   updatePolicy?: { recordFields: readonly string[] };
   /**
    * An entity-specific delete. Omit it to delete by the declared
@@ -878,7 +880,10 @@ export function defineRepository<
   // Only the actions the declaration grants reach the kernel; a readOnly
   // entity's spec may still carry methods its own workflows use.
   if (declared("create")) repository.create = create;
-  if (declared("update")) repository.update = update;
+  if (declared("update")) {
+    repository.update = update;
+    if (spec.updateMany) repository.updateMany = spec.updateMany;
+  }
   if (declared("delete"))
     repository.delete = async (ctx, ids) => {
       // Every DB touch inside the delete goes through the transaction-bound

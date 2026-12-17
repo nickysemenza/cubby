@@ -263,6 +263,7 @@ export class RecipeCostingService {
   private async loadContext(
     recipes: RecipeCostingInput[],
     extraDecisions: readonly (RecipeDecisions | null | undefined)[] = [],
+    known?: ReadonlyMap<string, CostingRecipeGraph>,
   ): Promise<{
     ingMap: Record<string, CostingIngredient>;
     recipeMap: Record<string, CostingRecipeGraph>;
@@ -270,7 +271,7 @@ export class RecipeCostingService {
     return withTrace(
       TraceNames.service("recipeCosting", "loadContext"),
       async (span) => {
-        const recipeMap = await getSubRecipeClosure(this.db, recipes);
+        const recipeMap = await getSubRecipeClosure(this.db, recipes, known);
 
         const ingredientIds = uniq([
           ...collectCostingIngredientIds([
@@ -644,33 +645,41 @@ export class RecipeCostingService {
           "chunk.size": CHUNK,
           "chunk.count": chunkCount,
         });
+        // Chunked graph reads keep each chunk's row order; the costing context
+        // (sub-recipe closure, ingredients, USDA lookups) and the engine call
+        // are shared by the whole page, and a page recipe that is another's
+        // sub-recipe is not read again for the closure.
+        const chunks: CostingRecipeGraph[][] = [];
+        for (let i = 0; i < ids.length; i += CHUNK) {
+          chunks.push(
+            await getRecipesForCosting(this.db, ids.slice(i, i + CHUNK)),
+          );
+        }
+        const recipes = chunks.flat();
+        const totalsMap = await withTrace(
+          TraceNames.service("recipeCosting", "computeTotals"),
+          async (computeSpan) => {
+            computeSpan.setAttribute("recipe.count", recipes.length);
+            return this.computePreparedTotals(
+              recipes,
+              await this.loadContext(
+                recipes,
+                [],
+                new Map(recipes.map((recipe) => [recipe.id, recipe])),
+              ),
+            );
+          },
+        );
         let wouldChange = 0;
         let scanned = 0;
         const changedRecipeIds: RecipeShortcode[] = [];
-        for (let i = 0; i < ids.length; i += CHUNK) {
-          const chunkIds = ids.slice(i, i + CHUNK);
-          await withTrace(
-            TraceNames.service("recipeCosting", "computeTotalsChunk"),
-            async (chunkSpan) => {
-              chunkSpan.setAttributes({
-                "chunk.index": i / CHUNK,
-                "chunk.recipe_count": chunkIds.length,
-              });
-              const recipes = await getRecipesForCosting(this.db, chunkIds);
-              const totalsMap = await this.computeTotals(recipes);
-              for (const r of recipes) {
-                scanned++;
-                const computed = totalsMap.get(r.id);
-                if (
-                  computed &&
-                  !isEqual(r.totals, toStoredTotals(computed.totals))
-                ) {
-                  wouldChange++;
-                  changedRecipeIds.push(r.id);
-                }
-              }
-            },
-          );
+        for (const r of recipes) {
+          scanned++;
+          const computed = totalsMap.get(r.id);
+          if (computed && !isEqual(r.totals, toStoredTotals(computed.totals))) {
+            wouldChange++;
+            changedRecipeIds.push(r.id);
+          }
         }
         const lastId = ids.at(-1);
         const nextCursor =

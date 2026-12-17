@@ -62,10 +62,21 @@ import {
  * Automated callers respect per-host cooldowns after a 429/503 and the daily
  * Browser Run cap; an admin probe bypasses both. Telemetry is best-effort and
  * a no-op where the egress binding is absent.
+ *
+ * A wall-clock budget (`wallTimeoutMs`, or the caller's default) bounds both
+ * tiers together: the direct tier leaves room for the browser, Browser Run
+ * gets only what is left, and is skipped when too little remains.
  */
 
 const DEFAULT_DIRECT_TIMEOUT_MS = 10_000;
 const DEFAULT_BROWSER_TIMEOUT_MS = 25_000;
+/** Callers that answer a member inline share one budget across both tiers. */
+const CALLER_WALL_TIMEOUT_MS: Partial<Record<WebFetchCaller, number>> = {
+  product_enrichment: 9_000,
+};
+/** Browser Run is not started with less of the wall budget than this. */
+export const MIN_BROWSER_BUDGET_MS = 3_000;
+const MIN_DIRECT_BUDGET_MS = 1_000;
 const HOST_COOLDOWN_MS = 15 * 60_000;
 const PREVIEW_CHARS = 16_384;
 /** Statuses that mean "blocked or busy", worth retrying in a real browser. */
@@ -172,6 +183,10 @@ export type WebFetchRequest = {
   bypassBudget?: boolean;
   /** False keeps the fetch on the direct tier. */
   useBrowser?: boolean;
+  /** Wall-clock budget across both tiers; defaults per caller, else unbounded. */
+  wallTimeoutMs?: number;
+  /** Abandons the fetch: the direct request is aborted and Browser Run is cut short. */
+  signal?: AbortSignal;
 };
 
 export type WebFetchPorts = {
@@ -365,7 +380,28 @@ type FetchRun = {
   result: WebFetchResult;
   /** The outcome a direct-tier refusal records (`auth_wall`), when it names one. */
   rejectOutcome: WebFetchOutcome | null;
+  /** When the wall budget runs out (epoch ms), or null when unbounded. */
+  deadline: number | null;
+  /** Aborts on the caller's signal or at the deadline. */
+  signal: AbortSignal;
 };
+
+const remainingMs = (run: FetchRun): number =>
+  run.deadline === null ? Number.POSITIVE_INFINITY : run.deadline - Date.now();
+
+const browserMayFollow = (run: FetchRun): boolean =>
+  run.tierChoice === "auto" && run.browser !== null && !run.browserRefused;
+
+/** The direct timeout: the requested one, leaving Browser Run its minimum. */
+function directTimeoutMs(run: FetchRun): number {
+  const requested = run.request.directTimeoutMs ?? DEFAULT_DIRECT_TIMEOUT_MS;
+  if (run.deadline === null) return requested;
+  const reserve = browserMayFollow(run) ? MIN_BROWSER_BUDGET_MS : 0;
+  return Math.max(
+    MIN_DIRECT_BUDGET_MS,
+    Math.min(requested, remainingMs(run) - reserve),
+  );
+}
 
 const isBlockedUrl = (error: unknown) =>
   error instanceof ExternalFetchError && error.code === "blocked-url";
@@ -543,7 +579,8 @@ async function runDirectTier(run: FetchRun): Promise<boolean> {
       headers: request.headers ?? {
         Accept: "text/html, text/markdown;q=0.9, text/plain;q=0.8, */*;q=0.1",
       },
-      timeoutMs: request.directTimeoutMs ?? DEFAULT_DIRECT_TIMEOUT_MS,
+      timeoutMs: directTimeoutMs(run),
+      signal: run.signal,
       fetcher: cookieJarFetcher(
         run.fetcher,
         new EphemeralCookieJar(),
@@ -593,12 +630,36 @@ function renderedFailureOutcome(
   return "error";
 }
 
-/** Tier 2: Browser Run within the daily budget. */
+/** Why Browser Run is not worth starting: the fetch was abandoned or its budget is spent. */
+function browserSkipReason(run: FetchRun): string | null {
+  if (run.request.signal?.aborted)
+    return "Browser Run skipped: the fetch was cancelled";
+  const left = remainingMs(run);
+  if (left < MIN_BROWSER_BUDGET_MS)
+    return `Browser Run skipped: ${Math.max(0, Math.round(left))}ms of the wall-clock budget left`;
+  return null;
+}
+
+/** Tier 2: Browser Run within the daily budget and what is left of the wall budget. */
 async function runBrowserTier(
   run: FetchRun,
   browser: BrowserRunBinding,
 ): Promise<WebFetchResult> {
   const { request, result, egress } = run;
+  const skip = browserSkipReason(run);
+  if (skip) {
+    result.browser.failure = skip;
+    result.tiers.push({
+      tier: "browser_run",
+      status: null,
+      bytes: 0,
+      durationMs: 0,
+      rejectReason: skip,
+    });
+    return result.direct.attempted
+      ? directOutcome(run)
+      : finish(run, run.signal.aborted ? "timeout" : "error", skip);
+  }
   const budget = egress
     ? await egressCall(
         "checkAndReserveBrowserBudget",
@@ -626,7 +687,14 @@ async function runBrowserTier(
       browser,
       action,
       run.validated,
-      request.browserTimeoutMs ?? DEFAULT_BROWSER_TIMEOUT_MS,
+      Math.max(
+        1,
+        Math.min(
+          request.browserTimeoutMs ?? DEFAULT_BROWSER_TIMEOUT_MS,
+          remainingMs(run),
+        ),
+      ),
+      run.signal,
     );
     result.browserMsUsed = rendered.browserMsUsed;
     const document = webFetchDocument({
@@ -735,9 +803,28 @@ export async function fetchWebResource(
   const validated = validateExternalHttpUrl(request.url);
   const url = validated.toString();
   const host = validated.hostname.toLowerCase();
+  const started = Date.now();
+  const wall = request.wallTimeoutMs ?? CALLER_WALL_TIMEOUT_MS[request.caller];
+  const controller = new AbortController();
+  const cancel = () => controller.abort(request.signal?.reason);
+  request.signal?.addEventListener("abort", cancel, { once: true });
+  if (request.signal?.aborted) cancel();
+  const timer =
+    wall === undefined
+      ? undefined
+      : setTimeout(
+          () =>
+            controller.abort(
+              new DOMException(
+                `Web fetch timed out after its ${wall}ms wall-clock budget`,
+                "TimeoutError",
+              ),
+            ),
+          wall,
+        );
   const run: FetchRun = {
     request,
-    started: Date.now(),
+    started,
     validated,
     url,
     host,
@@ -756,6 +843,8 @@ export async function fetchWebResource(
     fetcher: ports.fetcher ?? fetch,
     result: emptyResult(url),
     rejectOutcome: null,
+    deadline: wall === undefined ? null : started + wall,
+    signal: controller.signal,
   };
   try {
     return await climbLadder(run);
@@ -763,6 +852,9 @@ export async function fetchWebResource(
     // An SSRF refusal is recorded, then rethrown to the caller.
     if (isBlockedUrl(error)) await finish(run, "error", getErrorMessage(error));
     throw error;
+  } finally {
+    clearTimeout(timer);
+    request.signal?.removeEventListener("abort", cancel);
   }
 }
 

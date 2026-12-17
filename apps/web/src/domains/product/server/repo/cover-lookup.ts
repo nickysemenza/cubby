@@ -39,7 +39,7 @@ import {
 } from "~/domains/product/server/repo/order-line-cover";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { withMoneyLock } from "~/server/db/money-lock";
+import { withMoneyScope } from "~/server/db/money-lock";
 import {
   repositoryAfterCommit,
   repositoryQueries,
@@ -447,8 +447,9 @@ type PublishOutcome =
  * Publish a staged cover in one transaction: lock the request and the Product,
  * re-check the input identity, attach, and record the Product/Image endpoints
  * and the attachment's input (code and source URL) on the request. An
- * order-line request first takes the money lock, as relinks do, so its binding
- * re-read cannot interleave with a rebind. The image was fetched before.
+ * order-line request first takes the Product's money scope: a relink holds
+ * `cubby:money` exclusively, so its binding re-read cannot interleave with a
+ * rebind. The image was fetched before.
  */
 export async function publishProductCoverLookup(
   tx: Database,
@@ -457,7 +458,7 @@ export async function publishProductCoverLookup(
   actor: ActorContext,
 ): Promise<PublishOutcome> {
   if (isOrderLineCoverCode(claim.lookupCode))
-    return withMoneyLock(tx, (locked) =>
+    return withMoneyScope(tx, [`product:${claim.productId}`], (locked) =>
       publishLocked(locked, claim, staged, actor),
     );
   return publishLocked(tx, claim, staged, actor);

@@ -133,9 +133,10 @@ export async function archiveMember(
   return { id: owner.id, shortcode: owner.shortcode, owner: true };
 }
 
-// Connection changes take the member row exclusively. Uploads share it, so a
-// disconnect or erase still waits for in-flight pages, while pages for different
-// types commit in parallel.
+// Connection changes take the member's health lock exclusively. Uploads share
+// it, so a disconnect or erase still waits for in-flight pages, while pages for
+// different types commit in parallel. The lock is advisory, never the
+// LedgerParty row, so health pages never queue mail admission or member edits.
 async function ownerWrite<T>(
   context: AuthenticatedOperationContext,
   run: (db: Database, id: LedgerPartyId) => Promise<T>,
@@ -153,10 +154,29 @@ async function ownerWrite<T>(
           eq(ledgerParty.kind, "member"),
           notDeleted(ledgerParty),
         ),
-      )
-      .for(lock);
+      );
     if (!owner) denied();
-    return run(db, owner.id);
+    await advisoryXactLock(
+      getDb(db),
+      "health-member",
+      owner.id,
+      lock === "share" ? "shared" : "exclusive",
+    );
+    // Re-check liveness under the advisory lock so an erase, disconnect, or
+    // soft-delete that committed while we waited refuses this write.
+    const [verified] = await getDb(db)
+      .select({ id: ledgerParty.id })
+      .from(ledgerParty)
+      .where(
+        and(
+          eq(ledgerParty.id, owner.id),
+          eq(ledgerParty.userId, actor.userId),
+          eq(ledgerParty.kind, "member"),
+          notDeleted(ledgerParty),
+        ),
+      );
+    if (!verified) denied();
+    return run(db, verified.id);
   });
 }
 async function checkInstall(

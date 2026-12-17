@@ -1,0 +1,203 @@
+import { testShortcode } from "@cubby/schemas/testing";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import { AppError, createAppError } from "~/server/errors/app-error";
+import type { Principal } from "~/server/http/authenticate";
+import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
+
+import {
+  type AttachFileBatchContext,
+  runAttachFileBatch,
+} from "./attach-file-batch";
+
+const attachFilesToEntities = vi.hoisted(() => vi.fn());
+const boundTransaction = vi.hoisted(() => vi.fn());
+
+vi.mock("~/domains/image/server/repo/image-storage", () => ({
+  attachFilesToEntities,
+}));
+vi.mock("~/server/db/helpers/core", () => ({ boundTransaction }));
+
+const product = testShortcode("product", "batch-target");
+const otherProduct = testShortcode("product", "batch-other");
+const purchase = testShortcode("purchase", "batch-money");
+const upload = (seed: string) => testShortcode("image", seed);
+
+const response = (imageId: string) => ({ imageId, reused: false });
+
+function harness(headers?: Headers) {
+  const principal = {
+    context: { headers: new Headers(), db: { scope: "batch" } },
+  } as unknown as Principal;
+  let runs = 0;
+  let refuseBeforeRun: unknown = null;
+  const context: AttachFileBatchContext = {
+    principal,
+    itemPrincipal: () => principal,
+    resultDetail: "full",
+    headers,
+    runOperation: async <T>(
+      run: (context: AuthenticatedOperationContext) => Promise<T>,
+    ) => {
+      if (refuseBeforeRun) throw refuseBeforeRun;
+      runs += 1;
+      return run({
+        db: { scope: "operation" },
+        actorContext: { userId: "synthetic-user" },
+      } as unknown as AuthenticatedOperationContext);
+    },
+  };
+  return {
+    context,
+    runs: () => runs,
+    refuse: (error: unknown) => {
+      refuseBeforeRun = error;
+    },
+  };
+}
+
+describe("runAttachFileBatch", () => {
+  beforeEach(() => {
+    attachFilesToEntities.mockReset();
+    boundTransaction.mockReset();
+    boundTransaction.mockReturnValue(undefined);
+  });
+
+  it("runs every eligible file as one operation and keeps per-index outcomes", async () => {
+    const refusal = createAppError(
+      "IMAGE_PRECONDITION_FAILED",
+      "count changed",
+    );
+    attachFilesToEntities.mockResolvedValue([
+      { ok: true, response: response("IMG-AAAA") },
+      { ok: false, error: refusal },
+      { ok: false, error: new Error("socket closed") },
+      { ok: false, error: new Error("rolled back"), unpublished: true },
+    ]);
+    const { context, runs } = harness();
+
+    const outcomes = await runAttachFileBatch(
+      [
+        { entityId: product, uploadId: upload("first") },
+        { entityId: product, uploadId: upload("second") },
+        { entityId: otherProduct, url: "https://images.example/a.png" },
+        { entityId: otherProduct, url: "https://images.example/b.png" },
+      ],
+      context,
+    );
+
+    expect(runs()).toBe(1);
+    expect(attachFilesToEntities).toHaveBeenCalledTimes(1);
+    expect(
+      attachFilesToEntities.mock.calls[0]?.[1].map(
+        (input: { entityKind: string }) => input.entityKind,
+      ),
+    ).toEqual(["product", "product", "product", "product"]);
+    expect(outcomes?.[0]).toEqual({
+      ok: true,
+      produced: response("IMG-AAAA"),
+    });
+    expect(outcomes?.[1]).toEqual({ ok: false, error: refusal });
+    // Storage failures surface as the handler's declared reason.
+    expect(outcomes?.[2]).toMatchObject({
+      ok: false,
+      error: expect.objectContaining({ reason: "IMAGE_UPLOAD_FAILED" }),
+    });
+    expect(outcomes?.[2]).toEqual({
+      ok: false,
+      error: expect.any(AppError),
+    });
+    // Nothing committed for a rolled-back file: it reruns on its own.
+    expect(outcomes?.[3]).toBeUndefined();
+  });
+
+  it("leaves money targets and late count preconditions on the per-item path", async () => {
+    attachFilesToEntities.mockImplementation(async (_db, inputs: unknown[]) =>
+      inputs.map((_, position) => ({
+        ok: true,
+        response: response(`IMG-${position}`),
+      })),
+    );
+    const { context } = harness();
+
+    const outcomes = await runAttachFileBatch(
+      [
+        { entityId: product, url: "https://images.example/1.png" },
+        {
+          entityId: purchase,
+          url: "https://images.example/2.png",
+          documentKind: "receipt",
+        },
+        { entityId: otherProduct, url: "https://images.example/3.png" },
+        {
+          entityId: otherProduct,
+          url: "https://images.example/4.png",
+          expectedImageCount: 1,
+        },
+        { entityId: product, url: "https://images.example/5.png" },
+      ],
+      context,
+    );
+
+    expect(
+      attachFilesToEntities.mock.calls[0]?.[1].map(
+        (input: { url: string }) => input.url,
+      ),
+    ).toEqual(["https://images.example/1.png", "https://images.example/5.png"]);
+    expect(outcomes?.map((outcome) => outcome?.ok)).toEqual([
+      true,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    ]);
+  });
+
+  it("falls back whole when receipts, a bound transaction or a repeated upload need item order", async () => {
+    const items = [
+      { entityId: product, uploadId: upload("first") },
+      { entityId: product, uploadId: upload("second") },
+    ];
+    const keyed = harness(new Headers({ "idempotency-key": "synthetic-key" }));
+    expect(await runAttachFileBatch(items, keyed.context)).toBeNull();
+
+    boundTransaction.mockReturnValueOnce({ transaction: true });
+    expect(await runAttachFileBatch(items, harness().context)).toBeNull();
+
+    expect(
+      await runAttachFileBatch(
+        [items[0], { entityId: otherProduct, uploadId: upload("first") }],
+        harness().context,
+      ),
+    ).toBeNull();
+
+    // One eligible file gains nothing from a shared write.
+    expect(
+      await runAttachFileBatch(
+        [items[0], { entityId: purchase, uploadId: upload("money") }],
+        harness().context,
+      ),
+    ).toBeNull();
+    expect(attachFilesToEntities).not.toHaveBeenCalled();
+  });
+
+  it("falls back when the runner refuses before work, and never repeats started work", async () => {
+    const items = [
+      { entityId: product, url: "https://images.example/1.png" },
+      { entityId: product, url: "https://images.example/2.png" },
+      { entityId: purchase, url: "https://images.example/3.png" },
+    ];
+    const refused = harness();
+    refused.refuse(new Error("write gate closed"));
+    expect(await runAttachFileBatch(items, refused.context)).toBeNull();
+
+    const failure = new Error("deadline exceeded");
+    attachFilesToEntities.mockRejectedValue(failure);
+    const outcomes = await runAttachFileBatch(items, harness().context);
+    expect(outcomes).toEqual([
+      { ok: false, error: failure },
+      { ok: false, error: failure },
+      undefined,
+    ]);
+  });
+});

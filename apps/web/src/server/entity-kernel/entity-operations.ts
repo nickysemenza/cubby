@@ -1,7 +1,3 @@
-import {
-  declaredClassificationPolicies,
-  columnClassificationPolicy,
-} from "@cubby/schemas/classification-field-policy";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { isGalleryEntity } from "@cubby/schemas/entity-manifest";
 import { entityMutationItem } from "@cubby/schemas/entity-mutation";
@@ -25,13 +21,21 @@ import {
   type PaginationParams,
 } from "@cubby/schemas/pagination";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
 import type { TimelineEntity } from "~/entity/generated/entity-timelines.gen";
 import { scopedChangeIds } from "~/lib/doorbell";
 import { deleteStoredObjects } from "~/server/clients/s3";
-import { runAfterCommit } from "~/server/db/helpers/core";
-import { withEntityWrite } from "~/server/db/money-lock";
+import {
+  runAfterCommit,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
+import {
+  isMoneyEntity,
+  withEntityWrite,
+  withMoneyLock,
+} from "~/server/db/money-lock";
 import { runWithStagedUploads } from "~/server/entity-kernel/plugins";
 import {
   canUpdateColumns,
@@ -46,12 +50,9 @@ import {
   auditRecordEmoji,
   normalizeSavedRecordEmoji,
 } from "~/server/entity-kernel/repo/entity-emoji";
-import {
-  AppError,
-  createAppError,
-  isPolicyRefusal,
-} from "~/server/errors/app-error";
-import { findPgError, translateDatabaseError } from "~/server/errors/db-errors";
+import { isShortcodeEntity } from "~/server/entity-kernel/repo/entity-identity";
+import { AppError, createAppError } from "~/server/errors/app-error";
+import { findPgError } from "~/server/errors/db-errors";
 import { ENTITY_REPOSITORY_READ_SCHEMAS } from "~/server/generated/entity-bindings.gen";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
@@ -62,7 +63,10 @@ import {
   withChildCounts,
   withDisplayImages,
 } from "~/server/generic/list/repo/list-read-adapters";
-import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import {
+  resolveLiveShortcode,
+  resolveLiveShortcodes,
+} from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
 import type {
@@ -87,7 +91,19 @@ import {
   parseSchema,
   parseSorts,
 } from "./list-input";
-import { readMutationReceiptFields } from "./repo/mutation-receipt";
+import {
+  readMutationReceiptFields,
+  readMutationReceiptFieldsMany,
+} from "./repo/mutation-receipt";
+import {
+  groupIdenticalPatches,
+  isUnsettledWriteFailure,
+  planUpdateRoute,
+  policyRefusalOf,
+  type RowOutcome,
+  runUpdatePlan,
+  writesRecordEmoji,
+} from "./update-rows";
 
 type EntityListInput<TFilters = unknown> = {
   filters: TFilters;
@@ -510,6 +526,68 @@ const buildUpdateOperation =
     };
   };
 
+const record = z.record(z.string(), z.unknown());
+const galleryEditKeys = [
+  "pendingImageIds",
+  "removeImageIds",
+  "imageOrder",
+] as const;
+
+/** A kernel context whose database and services are bound to `db`. */
+const boundContext = (
+  context: EntityKernelContext,
+  db: EntityKernelContext["db"],
+): EntityKernelContext => ({
+  ...context,
+  db,
+  services: {
+    ...context.services,
+    recipeCosting: context.services.recipeCosting.bindTo(db),
+  },
+});
+
+/** Money writers confirmed to wrap their own update in a savepoint (`withTransaction`). */
+const OWN_ROW_SAVEPOINT_ENTITIES = new Set([
+  "purchase",
+  "financialTransaction",
+  "expense",
+  "shipment",
+]);
+
+/**
+ * Savepoints inside one update-many transaction. A set attempt always owns
+ * one, so a refusal rolls the whole set back before it replays. Writers that
+ * already open their own savepoint skip a duplicate savepoint; every other
+ * record owns one here so a refusal never leaves partial writes committed.
+ */
+const updateScopes = (entity: string, db: EntityKernelContext["db"]) => ({
+  setScope: <R>(run: (db: EntityKernelContext["db"]) => Promise<R>) =>
+    withTransactionDatabase(db, run),
+  rowScope: <R>(run: (db: EntityKernelContext["db"]) => Promise<R>) =>
+    OWN_ROW_SAVEPOINT_ENTITIES.has(entity)
+      ? run(db)
+      : withTransactionDatabase(db, run),
+});
+
+/** A record a set-based update wrote, as a single update's receipt names it. */
+type UpdateManyWrite = {
+  entityId: string;
+  shortcode: string;
+  warnings?: readonly string[];
+  detachedImageKeys?: string[];
+};
+
+export type UpdateManyOutcome =
+  | {
+      ok: true;
+      result:
+        | z.infer<typeof entityMutationReadResultSchema>
+        | z.infer<typeof entityBrowserMutationResultSchema>;
+    }
+  | { ok: false; error: unknown };
+
+const canonicalCode = (code: string) => parseShortcode(code)?.shortcode ?? code;
+
 const buildEntityOperations = <
   const E extends EntityKernelEntity,
   const S extends EntityBindingSchemas,
@@ -519,8 +597,141 @@ const buildEntityOperations = <
   readMode: Read,
 ) => {
   const update = buildUpdateOperation(binding, readMode);
-  // Each bulk row owns a savepoint so a policy refusal can roll back just that row.
+  // A bulk record whose emoji the kernel persists runs the whole update path.
   const updateRow = buildUpdateOperation(binding, false, true);
+
+  /**
+   * A record's patch as its repository writer takes it: collection patches
+   * resolved against the record's current value, then the update contract.
+   * A patch carrying the record emoji stays with the kernel's update path.
+   */
+  const repositoryUpdateInput = async (
+    context: EntityKernelContext,
+    id: string,
+    patch: Readonly<Record<string, unknown>>,
+    bulk: boolean,
+  ) => {
+    const updateSchema = presentSchema<S["updateInput"]>(
+      binding.schemas.updateInput,
+    );
+    const parsedId = parseSchema<S["id"], string>(binding.schemas.id, id);
+    const patches = await resolveCollectionPatches(
+      context,
+      binding,
+      parsedId,
+      patch,
+      { bulk },
+    );
+    const merged = patches.size
+      ? { ...patch, ...Object.fromEntries(patches) }
+      : { ...patch };
+    if (writesRecordEmoji(binding.entity, merged))
+      return { kernelOwned: true as const, id: parsedId, patch: merged };
+    return {
+      kernelOwned: false as const,
+      id: parsedId,
+      patch: merged,
+      data: parseSchema(
+        updateSchema,
+        repositoryRecordInput(
+          binding.entity,
+          parseSchema(
+            updateSchema,
+            normalizeRecordEmoji(binding.entity, merged),
+          ),
+        ),
+      ),
+    };
+  };
+  type RepositoryUpdate = Extract<
+    Awaited<ReturnType<typeof repositoryUpdateInput>>,
+    { kernelOwned: false }
+  >;
+  const repositoryUpdate = () => {
+    const run = binding.repository.update;
+    if (!run)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `${ENTITY_LABEL[binding.entity]} does not support update`,
+      );
+    return run;
+  };
+  /** One record through the repository's normal update. */
+  const writeOne = async (
+    context: EntityKernelContext,
+    prepared: RepositoryUpdate,
+  ): Promise<UpdateManyWrite> => {
+    const result = await repositoryUpdate()(
+      context,
+      ["id"],
+      prepared.id,
+      prepared.data,
+    );
+    return {
+      entityId: result.entityId,
+      shortcode: z.string().parse(result.output.id),
+      warnings: result.warnings,
+      detachedImageKeys: result.detachedImageKeys,
+    };
+  };
+  /** Many records through the repository's set-based update. */
+  const writeMany = async (
+    context: EntityKernelContext,
+    prepared: readonly Awaited<ReturnType<typeof repositoryUpdateInput>>[],
+  ): Promise<UpdateManyWrite[]> => {
+    const run = binding.repository.updateMany;
+    if (!run) throw new Error(`${binding.entity} has no set-based update`);
+    const updates = prepared.map((row) => {
+      if (row.kernelOwned)
+        throw new Error("A kernel-owned field cannot join a set-based update");
+      return { id: row.id, data: row.data };
+    });
+    return (await run(context, updates)).map((result) => ({
+      entityId: result.entityId,
+      shortcode: result.shortcode,
+      warnings: result.warnings,
+      detachedImageKeys: result.detachedImageKeys,
+    }));
+  };
+  /** Ordinary column patches, one audited statement per distinct patch. */
+  const writeColumnGroups = async (
+    context: EntityKernelContext,
+    rows: readonly { id: string; patch: Readonly<Record<string, unknown>> }[],
+  ): Promise<UpdateManyWrite[]> => {
+    const results: UpdateManyWrite[] = [];
+    for (const group of groupIdenticalPatches(rows.map((row) => row.patch))) {
+      const patch = rows[group[0]!]!.patch;
+      if (
+        !canUpdateColumns(
+          binding.entity,
+          patch,
+          binding.repository.updatePolicy,
+        )
+      )
+        throw new Error(`${binding.entity} patch is not column-patchable`);
+      const { updatedIds, updatedShortcodes } = await updateColumns(
+        context,
+        binding.entity,
+        group.map((index) => rows[index]!.id),
+        patch,
+      );
+      const written = new Map(
+        updatedShortcodes.map((shortcode, index) => [
+          canonicalCode(shortcode),
+          { entityId: updatedIds[index]!, shortcode },
+        ]),
+      );
+      for (const index of group) {
+        const saved = written.get(canonicalCode(rows[index]!.id));
+        if (!saved)
+          throw new Error(
+            `Column update did not report ${binding.entity} ${rows[index]!.id}`,
+          );
+        results[index] = saved;
+      }
+    }
+    return results;
+  };
   return {
     get: defineEntityGet(binding),
     list: async (context: EntityKernelContext, input: EntityListInput) => {
@@ -762,50 +973,32 @@ const buildEntityOperations = <
         presentSchema<S["bulkUpdateInput"]>(schema),
         input.data,
       );
-      if (
-        !Object.values(
-          z.record(z.string(), z.unknown()).parse(validatedData),
-        ).some((value) => value !== undefined)
-      )
+      const patch = record.parse(validatedData);
+      if (!Object.values(patch).some((value) => value !== undefined))
         throw createAppError(
           "CONSTRAINT_VIOLATION",
           "A bulk patch must supply at least one field.",
         );
-      const fields = Object.keys(
-        z.record(z.string(), z.unknown()).parse(validatedData),
-      );
-      const governed = fields.some(
-        (field) =>
-          Object.values(declaredClassificationPolicies).some(
-            (policy) =>
-              policy.target.entity === binding.entity &&
-              policy.fields.some((item) => item.field === field),
-          ) ||
-          (columnClassificationPolicy("spendingCategory.productExpectation")
-            .target.entity === binding.entity &&
-            field ===
-              columnClassificationPolicy("spendingCategory.productExpectation")
-                .target.field),
-      );
+      const route = planUpdateRoute({
+        entity: binding.entity,
+        patches: [patch],
+        updatePolicy: binding.repository.updatePolicy,
+        updateMany: !!binding.repository.updateMany,
+      });
       let offending: string | undefined;
       let updated: {
         updatedReferences: { entity: E; id: string }[];
         skipped: { entity: E; id: string; message: string }[];
+        detachedImageKeys: string[];
       };
       try {
         const runBulk = async (db: EntityKernelContext["db"]) => {
-          const writeContext = {
-            ...context,
-            db,
-            services: {
-              ...context.services,
-              recipeCosting: context.services.recipeCosting.bindTo(db),
-            },
-          };
+          const writeContext = boundContext(context, db);
           const updatedReferences: { entity: E; id: string }[] = [];
           const skipped: { entity: E; id: string; message: string }[] = [];
+          const detachedImageKeys: string[] = [];
           if (
-            !governed &&
+            route === "columns" &&
             canUpdateColumns(
               binding.entity,
               validatedData,
@@ -825,51 +1018,60 @@ const buildEntityOperations = <
               })),
             );
           } else {
-            for (const id of input.ids) {
-              offending = id;
-              try {
-                const runRow = async (rowDb: EntityKernelContext["db"]) => {
-                  const rowContext = {
-                    ...writeContext,
-                    db: rowDb,
-                    services: {
-                      ...writeContext.services,
-                      recipeCosting:
-                        context.services.recipeCosting.bindTo(rowDb),
-                    },
-                  };
-                  const parsedId = parseSchema<S["id"], string>(
-                    binding.schemas.id,
-                    id,
+            // A refused record is skipped; any other failure aborts the bulk.
+            const outcomes = await runUpdatePlan<
+              string,
+              { detachedImageKeys?: string[] },
+              EntityKernelContext["db"]
+            >({
+              rows: input.ids,
+              route,
+              ...updateScopes(binding.entity, db),
+              writeSet: async (setDb, ids) => {
+                const setContext = boundContext(context, setDb);
+                const updates = [];
+                for (const id of ids) {
+                  offending = id;
+                  updates.push(
+                    await repositoryUpdateInput(setContext, id, patch, true),
                   );
-                  const data = Object.assign(
-                    {},
-                    validatedData,
-                    Object.fromEntries(
-                      await resolveCollectionPatches(
-                        rowContext,
-                        binding,
-                        parsedId,
-                        validatedData,
-                        { bulk: true },
-                      ),
-                    ),
-                  );
-                  await updateRow(rowContext, { id, data });
-                };
-                await withEntityWrite(db, binding.entity, runRow);
+                }
+                offending = undefined;
+                return writeMany(setContext, updates);
+              },
+              writeRow: async (rowDb, id) => {
+                offending = id;
+                const rowContext = boundContext(context, rowDb);
+                const prepared = await repositoryUpdateInput(
+                  rowContext,
+                  id,
+                  patch,
+                  true,
+                );
+                if (!prepared.kernelOwned)
+                  return writeOne(rowContext, prepared);
+                // The kernel persists the record emoji around the writer.
+                await updateRow(rowContext, { id, data: prepared.patch });
+                return {};
+              },
+              replay: (error) => !isUnsettledWriteFailure(error),
+              isolate: (error) => policyRefusalOf(error) !== null,
+            });
+            for (const [index, outcome] of outcomes.entries()) {
+              const id = input.ids[index]!;
+              if (outcome.ok) {
                 updatedReferences.push({ entity: binding.entity, id });
-              } catch (error) {
-                const refusal = isPolicyRefusal(error)
-                  ? error
-                  : translateDatabaseError(error);
-                if (!isPolicyRefusal(refusal)) throw error;
+                detachedImageKeys.push(
+                  ...(outcome.value.detachedImageKeys ?? []),
+                );
+              } else
                 skipped.push({
                   entity: binding.entity,
                   id,
-                  message: refusal.message,
+                  message:
+                    policyRefusalOf(outcome.error)?.message ??
+                    getErrorMessage(outcome.error),
                 });
-              }
             }
           }
           if (updatedReferences.length)
@@ -877,9 +1079,15 @@ const buildEntityOperations = <
               kind: "source",
               categories: [binding.entity],
             });
-          return { updatedReferences, skipped };
+          return { updatedReferences, skipped, detachedImageKeys };
         };
-        updated = await withEntityWrite(context.db, binding.entity, runBulk);
+        // Row-by-row bulk updates on Product acquire per-product money scopes
+        // inside savepoints; hold exclusive cubby:money up front so rows join
+        // it cleanly instead of acquiring scopes in arbitrary order.
+        updated =
+          binding.entity === "product" && route === "rows"
+            ? await withMoneyLock(context.db, runBulk)
+            : await withEntityWrite(context.db, binding.entity, runBulk);
       } catch (error) {
         const pg = findPgError(error);
         const message = `Bulk ${binding.entity} update failed${offending ? ` at row ${offending}` : ""}; ${input.ids.length} selected rows. ${pg ? `SQLSTATE ${pg.code}: ${pg.message ?? ""} ${pg.detail ?? ""}. ` : ""}${getErrorMessage(error)}`;
@@ -894,12 +1102,273 @@ const buildEntityOperations = <
           });
         throw new Error(message, { cause: error });
       }
+      await deleteDetachedObjects(context, updated.detachedImageKeys);
       return entityBulkUpdateResultSchema.parse({
         action: "bulkUpdate",
         entity: binding.entity,
         updatedReferences: updated.updatedReferences,
         skipped: updated.skipped,
         sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
+      });
+    },
+    /**
+     * Independent single-record updates of this entity as one set-based
+     * write: one transaction, one set of locks, and batched identity and
+     * receipt reads. Each record keeps its own outcome and the result a
+     * single `update` (or `updateRead(["id"])` for `reference`) would publish.
+     * Returns `null` when this set cannot run as one unit; the caller then
+     * runs each update on its own.
+     */
+    updateMany: async (
+      context: EntityKernelContext,
+      input: {
+        items: readonly { id: string; data: unknown }[];
+        detail: "reference" | "full";
+      },
+    ): Promise<UpdateManyOutcome[] | null> => {
+      const schema = binding.schemas.updateInput;
+      if (!schema || !binding.repository.update) return null;
+      const updateSchema = presentSchema<S["updateInput"]>(schema);
+      const prepared: (
+        | {
+            ok: true;
+            id: string;
+            submitted: Readonly<Record<string, unknown>>;
+            patch: Readonly<Record<string, unknown>>;
+          }
+        | { ok: false; error: unknown }
+      )[] = [];
+      for (const item of input.items) {
+        const data = record.safeParse(item.data).data;
+        // The kernel's own identity writes and staged uploads stay per record.
+        if (
+          data &&
+          (writesRecordEmoji(binding.entity, data) ||
+            galleryEditKeys.some((key) => data[key] !== undefined))
+        )
+          return null;
+        try {
+          const submitted = record.parse(item.data);
+          const id = z
+            .string()
+            .parse(parseSchema<S["id"], string>(binding.schemas.id, item.id));
+          prepared.push({
+            ok: true,
+            id,
+            submitted,
+            patch: record.parse(
+              parseSchema(
+                updateSchema,
+                repositoryRecordInput(
+                  binding.entity,
+                  parseSchema(
+                    updateSchema,
+                    normalizeRecordEmoji(binding.entity, submitted),
+                  ),
+                ),
+              ),
+            ),
+          });
+        } catch (error) {
+          prepared.push({ ok: false, error });
+        }
+      }
+      const rows = prepared.flatMap((row) => (row.ok ? [row] : []));
+      const route = planUpdateRoute({
+        entity: binding.entity,
+        patches: rows.map((row) => row.patch),
+        updatePolicy: binding.repository.updatePolicy,
+        updateMany: !!binding.repository.updateMany,
+      });
+      const money = isMoneyEntity(binding.entity);
+      // Ordinary records already update concurrently one by one.
+      if (!rows.length || (route === "rows" && !money)) return null;
+      const full = input.detail === "full";
+      const fieldsOf = (row: (typeof rows)[number]) =>
+        Object.keys(row.submitted).filter((key) => key !== "id");
+      let written: {
+        outcomes: RowOutcome<UpdateManyWrite>[];
+        before: Map<string, SavedFields>;
+        after: Map<string, SavedFields>;
+      };
+      try {
+        written = await withEntityWrite(
+          context.db,
+          binding.entity,
+          async (db) => {
+            const live =
+              full && isShortcodeEntity(binding.entity)
+                ? await resolveLiveShortcodes(
+                    db,
+                    rows.map((row) => row.id),
+                    binding.entity,
+                  )
+                : new Map<string, string>();
+            const receiptsFor = (
+              entries: readonly {
+                entityId: string | undefined;
+                fields: readonly string[];
+              }[],
+            ) =>
+              readMutationReceiptFieldsMany(
+                db,
+                binding.entity,
+                entries.flatMap(({ entityId, fields }) =>
+                  entityId ? [{ entityId, fields }] : [],
+                ),
+                { scaffold: binding.repository.scaffold },
+              );
+            const before = full
+              ? await receiptsFor(
+                  rows.map((row) => ({
+                    entityId: live.get(row.id),
+                    fields: fieldsOf(row),
+                  })),
+                )
+              : new Map<string, SavedFields>();
+            const outcomes = await runUpdatePlan({
+              rows,
+              route,
+              ...updateScopes(binding.entity, db),
+              writeSet: async (setDb, set) => {
+                const setContext = boundContext(context, setDb);
+                if (route === "columns")
+                  return writeColumnGroups(
+                    setContext,
+                    set.map((row) => ({ id: row.id, patch: row.patch })),
+                  );
+                const updates = [];
+                for (const row of set)
+                  updates.push(
+                    await repositoryUpdateInput(
+                      setContext,
+                      row.id,
+                      row.patch,
+                      false,
+                    ),
+                  );
+                return writeMany(setContext, updates);
+              },
+              writeRow: async (rowDb, row) => {
+                const rowContext = boundContext(context, rowDb);
+                const prepared = await repositoryUpdateInput(
+                  rowContext,
+                  row.id,
+                  row.patch,
+                  false,
+                );
+                if (prepared.kernelOwned)
+                  throw new Error("The record emoji stays with update");
+                return writeOne(rowContext, prepared);
+              },
+              // Product row writers take per-product shared money scopes inside
+              // savepoints; if a product set write refuses, return null from
+              // updateMany so each item replays in its own transaction.
+              replay: (error) =>
+                !isUnsettledWriteFailure(error) && binding.entity !== "product",
+              // Every row owns its savepoint; money refusals isolate here while
+              // unexpected money failures fall back to per-item transactions.
+              isolate: (error) =>
+                money
+                  ? policyRefusalOf(error) !== null
+                  : !isUnsettledWriteFailure(error),
+            });
+            const saved = outcomes.flatMap((outcome) =>
+              outcome.ok ? [outcome.value] : [],
+            );
+            if (saved.length)
+              await recordChange(db, {
+                kind: "source",
+                categories: [binding.entity],
+                changes: {
+                  [binding.entity]: scopedChangeIds(
+                    binding.entity,
+                    saved.map((value) => value.shortcode),
+                  ),
+                },
+              });
+            const after = full
+              ? await receiptsFor(
+                  outcomes.flatMap((outcome, index) =>
+                    outcome.ok
+                      ? [
+                          {
+                            entityId: outcome.value.entityId,
+                            fields: fieldsOf(rows[index]!),
+                          },
+                        ]
+                      : [],
+                  ),
+                )
+              : new Map<string, SavedFields>();
+            return { outcomes, before, after };
+          },
+        );
+      } catch (error) {
+        // Nothing committed: each update replays on its own and reports its
+        // own failure, unless the outcome itself is unknown.
+        if (isUnsettledWriteFailure(error)) throw error;
+        return null;
+      }
+      await deleteDetachedObjects(
+        context,
+        written.outcomes.flatMap((outcome) =>
+          outcome.ok ? (outcome.value.detachedImageKeys ?? []) : [],
+        ),
+      );
+      let next = 0;
+      return prepared.map((row): UpdateManyOutcome => {
+        if (!row.ok) return row;
+        const outcome = written.outcomes[next++]!;
+        if (!outcome.ok) return outcome;
+        const { entityId, shortcode, warnings } = outcome.value;
+        const submittedFields = Object.keys(row.submitted);
+        try {
+          if (!full)
+            return {
+              ok: true,
+              result: entityMutationReadResultSchema.parse({
+                action: "update",
+                entity: binding.entity,
+                item: { id: shortcode },
+                ...appliedMutation(
+                  binding.entity,
+                  submittedFields,
+                  [],
+                  warnings,
+                ),
+              }),
+            };
+          const after = written.after.get(entityId);
+          if (!after)
+            throw new Error(
+              `Saved ${binding.entity} is no longer live: ${entityId}`,
+            );
+          const before = written.before.get(entityId);
+          return {
+            ok: true,
+            result: entityBrowserMutationResultSchema.parse({
+              action: "update",
+              entity: binding.entity,
+              item: entityMutationItem.parse(after),
+              ...appliedMutation(
+                binding.entity,
+                submittedFields,
+                before
+                  ? unappliedFields(
+                      binding.entity,
+                      row.submitted,
+                      before,
+                      after,
+                    )
+                  : [],
+                warnings,
+              ),
+            }),
+          };
+        } catch (error) {
+          return { ok: false, error };
+        }
       });
     },
   };

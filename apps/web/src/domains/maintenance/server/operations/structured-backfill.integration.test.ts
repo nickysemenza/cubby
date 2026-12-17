@@ -1,0 +1,248 @@
+/**
+ * Failures: the set-based backfill overwrote a member-held field, gave a
+ * Product a Brand another Product holds under its name, lost the AuditLog undo
+ * rows, grew statements with the page, or a unique violation aborted the page
+ * instead of replaying it per Product.
+ */
+import type { VendorId } from "@cubby/schemas/identifiers";
+import { and, eq, inArray } from "drizzle-orm";
+import { expectStatementBudget } from "tooling/test/statement-budget";
+import { withTestDb } from "tooling/test/test-setup";
+import { describe, expect, it } from "vite-plus/test";
+
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { getDb } from "~/server/db/helpers/core";
+import { auditLog, product } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
+
+import { writeBackfillPage } from "./converge-product-identity";
+import {
+  applyBackfillPage,
+  loadBackfillGuards,
+  resolveExplicitBrands,
+  type AgreedStructuredIdentity,
+  type BackfillProductRow,
+} from "./structured-backfill";
+
+const agreed = (
+  fields: Partial<AgreedStructuredIdentity>,
+): AgreedStructuredIdentity => ({
+  brandId: null,
+  model: null,
+  color: null,
+  size: null,
+  sizeSystem: null,
+  ...fields,
+});
+
+const pageRow = (row: {
+  id: string;
+  shortcode: string;
+  name: string;
+}): BackfillProductRow => ({
+  id: row.id,
+  shortcode: row.shortcode,
+  name: row.name,
+  brandId: null,
+  model: null,
+  color: null,
+  size: null,
+  sizeSystem: null,
+});
+
+describe("structured identity backfill page", () => {
+  const ctx = withTestDb();
+
+  it("fills empty fields set-based, skipping held fields and Brand peers, with audit rows", async () => {
+    const brand = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Ridge Works",
+    });
+    const brandId = brand.id as VendorId;
+    await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Peer Name",
+      brandId,
+    });
+    const shell = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Trail Shell",
+    });
+    const fleece = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Fleece",
+    });
+    const peer = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Peer Name",
+    });
+    // A member cleared the fleece's color: backfill must never refill it.
+    await getDb(ctx.db)
+      .insert(decision)
+      .values({
+        channel: "assignment",
+        kind: "none",
+        subject: `product:${fleece.id}`,
+        slot: "color",
+        field: "color",
+        value: null,
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+      });
+    const rows = [shell, fleece, peer]
+      .map(pageRow)
+      .sort((a, b) => a.id.localeCompare(b.id));
+    const identities = new Map([
+      [
+        shell.id,
+        agreed({ brandId, model: "TS-100", size: "M", sizeSystem: "US" }),
+      ],
+      [fleece.id, agreed({ model: "FL-2", color: "Navy" })],
+      [peer.id, agreed({ brandId, color: "Olive" })],
+    ]);
+
+    const result = await expectStatementBudget(
+      () => applyBackfillPage(ctx.db, ctx.actor, rows, identities, 50),
+      { statements: 12, parameters: 40 },
+    );
+
+    expect(result.written.sort()).toEqual(
+      [shell.id, fleece.id, peer.id].sort(),
+    );
+    expect(result.skippedMemberCleared).toBe(1);
+    expect(result.skippedCollisions).toBe(1);
+    const after = new Map(
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(product)
+          .where(inArray(product.id, [shell.id, fleece.id, peer.id]))
+      ).map((row) => [row.id, row]),
+    );
+    expect(after.get(shell.id)).toMatchObject({
+      brandId,
+      model: "TS-100",
+      size: "M",
+      sizeSystem: "US",
+    });
+    expect(after.get(fleece.id)).toMatchObject({ model: "FL-2", color: null });
+    expect(after.get(peer.id)).toMatchObject({
+      brandId: null,
+      color: "Olive",
+    });
+
+    const audits = await getDb(ctx.db)
+      .select()
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entityKind, "product"),
+          inArray(auditLog.entityId, [shell.id, fleece.id, peer.id]),
+          eq(auditLog.action, "update"),
+        ),
+      );
+    expect(audits).toHaveLength(3);
+    const shellAudit = audits.find((row) => row.entityId === shell.id);
+    expect(shellAudit?.changes).toMatchObject({
+      brandId: { from: null, to: brandId },
+      model: { from: null, to: "TS-100" },
+    });
+
+    const brandDecisions = await getDb(ctx.db)
+      .select()
+      .from(decision)
+      .where(
+        and(
+          eq(decision.channel, "assignment"),
+          eq(decision.slot, "brandId"),
+          inArray(decision.subject, [
+            `product:${shell.id}`,
+            `product:${fleece.id}`,
+            `product:${peer.id}`,
+          ]),
+        ),
+      );
+    expect(brandDecisions.map((row) => [row.subject, row.kind])).toEqual([
+      [`product:${shell.id}`, "set"],
+    ]);
+  });
+
+  it("replays the page per Product when the set write hits a unique violation", async () => {
+    const lamp = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Desk Lamp",
+    });
+    const rows = [pageRow(lamp)];
+    const identities = new Map([[lamp.id, agreed({ model: "DL-7" })]]);
+    let attempted = 0;
+    const outcome = await writeBackfillPage(
+      ctx.db,
+      ctx.actor,
+      rows,
+      identities,
+      50,
+      async () => {
+        attempted += 1;
+        throw Object.assign(new Error("duplicate key value"), {
+          code: "23505",
+          constraint: "Product_name_brandId_key",
+        });
+      },
+    );
+
+    expect(attempted).toBe(1);
+    expect(outcome).toMatchObject({ scanned: 1, updated: 1 });
+    const [row] = await getDb(ctx.db)
+      .select({ model: product.model })
+      .from(product)
+      .where(eq(product.id, lamp.id));
+    expect(row?.model).toBe("DL-7");
+    const audits = await getDb(ctx.db)
+      .select({ id: auditLog.id })
+      .from(auditLog)
+      .where(
+        and(eq(auditLog.entityKind, "product"), eq(auditLog.entityId, lamp.id)),
+      );
+    expect(audits.length).toBeGreaterThan(0);
+  });
+  it("resolves every explicit brand in one statement, and reads guards without locks for a dry run", async () => {
+    const maker = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Canyon Gear",
+      aliases: ["Canyon Gear Co"],
+    });
+    await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Twin One",
+      aliases: ["Synthetic Twin"],
+    });
+    await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Twin Two",
+      aliases: ["Synthetic Twin"],
+    });
+    const resolved = await expectStatementBudget(
+      () =>
+        resolveExplicitBrands(ctx.db, [
+          "Synthetic Canyon Gear",
+          "Canyon Gear Co",
+          "Synthetic Twin",
+          "Synthetic Unknown Maker",
+        ]),
+      { statements: 1, parameters: 40 },
+    );
+    expect(Object.fromEntries(resolved)).toEqual({
+      "Synthetic Canyon Gear": maker.id,
+      "Canyon Gear Co": maker.id,
+      "Synthetic Twin": null,
+      "Synthetic Unknown Maker": null,
+    });
+
+    const kettle = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Kettle",
+    });
+    const identities = new Map([
+      [kettle.id, agreed({ brandId: maker.id as VendorId, model: "K-1" })],
+    ]);
+    const guards = await loadBackfillGuards(
+      ctx.db,
+      [pageRow(kettle)],
+      identities,
+      { lock: false },
+    );
+    expect(guards.current.get(kettle.id)?.name).toBe("Synthetic Kettle");
+    expect([...guards.liveBrands]).toEqual([maker.id]);
+    expect(guards.brandPeers.size).toBe(0);
+  });
+});

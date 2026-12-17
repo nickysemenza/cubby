@@ -24,6 +24,7 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 import {
   getUploadedImageProcessingSource,
   createImageProcessingJob,
+  createImageProcessingJobs,
   imageNotProcessable,
 } from "./image-processing";
 import {
@@ -108,6 +109,68 @@ export async function ensureCurrentImageWork(
     if (id) jobIds.push(id);
   }
   return jobIds;
+}
+
+/**
+ * {@link ensureCurrentImageWork}'s default kinds for many verified images in
+ * a fixed number of statements: subject-lift eligibility is read for the whole
+ * set, then every job is found or created together.
+ */
+export async function ensureCurrentImageWorkForImages(
+  db: Database,
+  images: readonly { id: ImageId; sha256: string }[],
+  runId?: RunId | null,
+): Promise<ImageJobId[]> {
+  if (images.length === 0) return [];
+  const ids = [...new Set(images.map((row) => row.id))];
+  const q = unwrapDb(db);
+  const sources = await q
+    .select({
+      id: image.id,
+      source: image.source,
+      useOriginal: image.useOriginal,
+      contentType: image.contentType,
+    })
+    .from(image)
+    .where(and(inArray(image.id, ids), notDeleted(image)));
+  const sourceEligible = new Set(
+    sources
+      .filter((row) => isImageSourceEligibleForAutomaticSubjectLift(row))
+      .map((row) => row.id),
+  );
+  const liftable = new Set<string>();
+  if (sourceEligible.size > 0) {
+    const attachments = await q
+      .select({
+        imageId: entityAttachment.imageId,
+        entityKind: entityAttachment.entityKind,
+        purpose: entityAttachment.purpose,
+      })
+      .from(entityAttachment)
+      .where(
+        and(
+          inArray(entityAttachment.imageId, [...sourceEligible]),
+          notDeleted(entityAttachment),
+        ),
+      );
+    for (const attachment of attachments)
+      if (isAttachmentEligibleForAutomaticSubjectLift(attachment))
+        liftable.add(attachment.imageId);
+  }
+  return createImageProcessingJobs(
+    db,
+    images.flatMap((row) =>
+      (["identify_image", "describe_image", "subject_lift"] as const)
+        .filter((kind) => kind !== "subject_lift" || liftable.has(row.id))
+        .map((kind) => ({
+          imageId: row.id,
+          kind,
+          sourceContentHash: row.sha256,
+          processorRevision: PROCESSORS[kind],
+          runId,
+        })),
+    ),
+  );
 }
 
 /** Schedule automatic subject lift when existing uploaded images gain a catalog attachment. */

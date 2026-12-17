@@ -28,6 +28,7 @@ import {
   rangeConditions,
   shortcodeSetCondition,
   textArrayMatches,
+  uuidArrayParam,
 } from "~/server/db/helpers/query";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import {
@@ -161,6 +162,40 @@ export const requestedIdsSql = (
     : selected;
 };
 
+/** Undefined means a synchronous caller has not prepared every requested code. */
+export type ResolvedReferenceIds = (
+  target: ShortcodeEntity,
+  codes: readonly string[],
+) => readonly string[] | undefined;
+
+export const referenceIdsMatch = (
+  column: AnyColumn | SQL,
+  ids: readonly string[],
+): SQL =>
+  ids.length === 1
+    ? sql`${column} = ${ids[0]}::uuid`
+    : ids.length > 1
+      ? sql`${column} = ANY(${uuidArrayParam(ids)})`
+      : sql`false`;
+
+export const requestedReferenceMatch = (
+  column: AnyColumn | SQL,
+  target: ShortcodeEntity,
+  codes: readonly string[],
+  includeDescendants: boolean,
+  resolve?: ResolvedReferenceIds,
+): SQL => {
+  const ids = resolve?.(target, codes);
+  if (ids === undefined)
+    return sql`${column} IN ${requestedIdsSql(target, codes, includeDescendants)}`;
+  if (ids.length > 0 && includeDescendants && isHierarchyEntity(target))
+    return sql`${column} IN ${hierarchyDescendantsSql(
+      target,
+      sql`(SELECT unnest(${uuidArrayParam(ids)}))`,
+    )}`;
+  return referenceIdsMatch(column, ids);
+};
+
 /**
  * An id filter over a foreign-key column: the column is in the set of ids
  * whose public shortcode was requested, including descendants of a
@@ -174,6 +209,7 @@ const referencePredicate = (
   codes: readonly string[] | undefined,
   includeDescendants: boolean,
   presence: PresenceFilter,
+  resolve?: ResolvedReferenceIds,
 ): SQL | undefined => {
   const target = Object.keys(SHORTCODE_TABLE).find(
     (key): key is ShortcodeEntity => key === reference,
@@ -188,7 +224,13 @@ const referencePredicate = (
   return or(
     codes === undefined || codes.length === 0
       ? undefined
-      : sql`${column} IN ${requestedIdsSql(target, codes, includeDescendants)}`,
+      : requestedReferenceMatch(
+          column,
+          target,
+          codes,
+          includeDescendants,
+          resolve,
+        ),
     presence === undefined
       ? undefined
       : presence === "has"
@@ -296,6 +338,7 @@ export interface DeclaredFilterSet {
   readonly subtree?: (
     key: string,
   ) => { key: string; default: boolean } | undefined;
+  readonly resolveReferenceIds?: ResolvedReferenceIds;
   readonly extra?: (
     values: ListFilterValues,
     excluding: boolean,
@@ -375,6 +418,7 @@ const columnPredicate = (
         optionalTextList.parse(value),
         includesDescendants(set, key, values),
         presence,
+        set.resolveReferenceIds,
       );
     case "range": {
       if (descriptor.wire.kind !== "range")

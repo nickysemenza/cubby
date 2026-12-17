@@ -456,10 +456,11 @@ async function runScheduledJob(
           });
         }
         await dispatchDueCloudImageJobs(db, 8);
-        // Public tracking pages re-poll on their own 6h/12h/24h schedule.
-        await pollDueTrackingLinks(db, { limit: 6, budgetMs: 90_000 });
         break;
       }
+      case "tracking-link-poll":
+        await pollDueTrackingLinks(db, { limit: 6, budgetMs: 90_000 });
+        break;
       case "parcel-sync":
         await runParcelSync(db, "hourly");
         break;

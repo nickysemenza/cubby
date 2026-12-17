@@ -3,7 +3,7 @@ import type {
   WebFetchBudgetDecision,
   WebFetchHostCooldown,
 } from "@cubby/schemas/web-fetch";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { WebFetchEgressClient } from "../repo/egress-client";
 import type { BrowserRunBinding } from "./browser-run";
@@ -285,6 +285,132 @@ describe("semantic escalation", () => {
       },
     );
     expect(probe.outcome).toBe("ok");
+  });
+});
+
+describe("wall-clock budget", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("gives Browser Run only what the direct tier left of the shared budget", async () => {
+    vi.useFakeTimers();
+    const fetchResponse = vi.fn(async () => {
+      vi.advanceTimersByTime(2_000);
+      return html("Blocked", { status: 403 });
+    });
+    const browser = browserMock(
+      "# Synthetic Kettle\n\nA rendered synthetic page.",
+      "https://shop.example.test/kettle",
+    );
+
+    const result = await fetchWebResource(
+      { url: "https://shop.example.test/kettle", caller: "product_enrichment" },
+      { fetchResponse, browser: browser.binding, egress: null },
+    );
+
+    expect(result.outcome).toBe("ok");
+    // 9s budget, 3s held back for the browser.
+    expect(fetchResponse).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        timeoutMs: 6_000,
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(browser.quickAction).toHaveBeenCalledWith(
+      "markdown",
+      expect.objectContaining({
+        gotoOptions: expect.objectContaining({ timeout: 7_000 }),
+        actionTimeout: 7_000,
+      }),
+    );
+  });
+
+  it("skips Browser Run when too little of the budget remains", async () => {
+    vi.useFakeTimers();
+    const fetchResponse = vi.fn(async () => {
+      vi.advanceTimersByTime(6_500);
+      throw new Error("The operation timed out");
+    });
+    const browser = browserMock("# ok", "https://shop.example.test/slow");
+
+    const result = await fetchWebResource(
+      { url: "https://shop.example.test/slow", caller: "product_enrichment" },
+      { fetchResponse, browser: browser.binding, egress: null },
+    );
+
+    expect(result.outcome).toBe("timeout");
+    expect(browser.quickAction).not.toHaveBeenCalled();
+    expect(result.browser.attempted).toBe(false);
+    expect(result.tiers.map((tier) => [tier.tier, tier.rejectReason])).toEqual([
+      ["direct_http", "direct fetch failed: The operation timed out"],
+      [
+        "browser_run",
+        "Browser Run skipped: 2500ms of the wall-clock budget left",
+      ],
+    ]);
+  });
+
+  it("aborts the in-flight direct request when the budget runs out", async () => {
+    vi.useFakeTimers();
+    let seen: AbortSignal | undefined;
+    const fetchResponse = vi.fn(
+      (_url: string | URL, init?: RequestInit) =>
+        new Promise<Response>((_, reject) => {
+          seen = init?.signal ?? undefined;
+          seen?.addEventListener("abort", () => reject(seen?.reason), {
+            once: true,
+          });
+        }),
+    );
+    const browser = browserMock("# ok", "https://shop.example.test/hang");
+
+    const pending = fetchWebResource(
+      {
+        url: "https://shop.example.test/hang",
+        caller: "product_enrichment",
+        wallTimeoutMs: 4_000,
+      },
+      { fetchResponse, browser: browser.binding, egress: null },
+    );
+    await vi.advanceTimersByTimeAsync(4_000);
+    const result = await pending;
+
+    expect(seen?.aborted).toBe(true);
+    expect(result.outcome).toBe("timeout");
+    expect(browser.quickAction).not.toHaveBeenCalled();
+  });
+
+  it("cuts Browser Run short at the deadline", async () => {
+    vi.useFakeTimers();
+    const fetchResponse = vi.fn(async () => html("Blocked", { status: 403 }));
+    const quickAction = vi.fn(() => new Promise<Response>(() => undefined));
+    // SAFETY: test double implements the single `quickAction` method the gateway calls.
+    const binding = { quickAction } as unknown as BrowserRunBinding;
+
+    const pending = fetchWebResource(
+      { url: "https://shop.example.test/stuck", caller: "product_enrichment" },
+      { fetchResponse, browser: binding, egress: null },
+    );
+    await vi.advanceTimersByTimeAsync(9_000);
+    const result = await pending;
+
+    expect(quickAction).toHaveBeenCalledTimes(1);
+    expect(result.outcome).toBe("timeout");
+    expect(result.durationMs).toBeLessThanOrEqual(9_000);
+  });
+
+  it("leaves callers without a budget on their per-tier timeouts", async () => {
+    const fetchResponse = vi.fn(async () => html(READABLE_HTML));
+    await fetchWebResource(
+      { url: "https://shop.example.test/page", caller: "tracking_page" },
+      { fetchResponse, browser: null, egress: null },
+    );
+    expect(fetchResponse).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ timeoutMs: 10_000 }),
+    );
   });
 });
 

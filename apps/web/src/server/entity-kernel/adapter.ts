@@ -160,6 +160,17 @@ interface EntityRepositoryWriteResult<E extends EntitySchemaBindingEntity> {
   warnings?: readonly string[];
 }
 
+/** One record of a set-based update, in the order it was requested. */
+interface EntityRepositoryUpdateManyResult<
+  E extends EntitySchemaBindingEntity,
+> {
+  entityId: EntityInternalId<E>;
+  /** The record's public id, as a single update's `["id"]` receipt names it. */
+  shortcode: string;
+  detachedImageKeys?: string[];
+  warnings?: readonly string[];
+}
+
 type PresentSchemaOutput<S> = ZodOutput<Extract<S, ZodSchema>>;
 
 /**
@@ -210,6 +221,19 @@ export type EntityRepository<
     id: ZodOutput<S["id"]>,
     data: PresentSchemaOutput<S["updateInput"]>,
   ): Promise<EntityRepositoryWriteResult<E>>;
+  /**
+   * The same writes as `update`, for many records under one set of locks and
+   * set-based statements. It succeeds or refuses as a whole; the kernel
+   * attributes a refusal by replaying the set through `update` record by
+   * record. Results follow input order.
+   */
+  updateMany?(
+    ctx: EntityKernelContext,
+    updates: readonly {
+      id: ZodOutput<S["id"]>;
+      data: PresentSchemaOutput<S["updateInput"]>;
+    }[],
+  ): Promise<readonly EntityRepositoryUpdateManyResult<E>[]>;
   delete?(
     ctx: EntityKernelContext,
     ids: ZodOutput<S["id"]>[],
