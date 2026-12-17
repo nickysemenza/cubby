@@ -81,6 +81,7 @@ async function readPurchaseRepairRunContext(
   context: AuthenticatedRequestContext,
   runId: RunId,
   generation?: string,
+  afterPurchase?: string,
 ) {
   return withTransactionDatabase(context.db, async (tx) => {
     const auth = await loadAgentMcpAuth(
@@ -102,7 +103,7 @@ async function readPurchaseRepairRunContext(
         "RUN_CONTROL_REFUSED",
         "The private repair Run's authorization is no longer current.",
       );
-    return loadPurchaseRepairContext(tx, runId);
+    return loadPurchaseRepairContext(tx, runId, afterPurchase);
   });
 }
 
@@ -254,6 +255,7 @@ export const runHandlers = implementOperationDomain(runContract, {
         context,
         actor.runId,
         actor.generation,
+        input.afterPurchase,
       );
     }
     if (!input.runId)
@@ -264,6 +266,8 @@ export const runHandlers = implementOperationDomain(runContract, {
     return readPurchaseRepairRunContext(
       context,
       await resolveOrThrow(context.db, "run", input.runId),
+      undefined,
+      input.afterPurchase,
     );
   },
   workSnapshot: async (context, input) => {

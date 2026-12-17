@@ -71,10 +71,10 @@ Clef, and propose typed, evidence-cited repairs for explicit member approval.
    - **\`vendor_account\`**:
      - Navigate to the store's Orders / Order History page (ask member to sign
        in if needed).
-     - Compare visible orders against BOTH \`vendorAccount.knownOrderIds\`
-       (complete order history for this account — NEVER flag an order in
-       \`knownOrderIds\` as missing) and \`vendorAccount.purchases\` (recent
-       detailed records):
+     - Compare visible orders with \`vendorAccount.purchases\` and
+       \`vendorAccount.knownOrderIds\` on every page. Both cover just one
+       page. Follow \`nextAfterPurchase\` through Code Mode. If history is
+       incomplete, report the remaining work and never infer absence.
        - **Missing orders on the store website not in Cubby**: report each one
          as a \`finding\` with \`severity: "gap"\`, verified \`sourceUrl\` (the
          exact observed direct order detail URL from \`links\` or \`finalUrl\`),
@@ -127,7 +127,7 @@ export function workflowForRun(
             PURCHASE_REPAIR_WORKFLOW,
             ...(options.readCode
               ? [
-                  `To project selected fields from saved context, find \`codemode\` with \`tool_search\` and call \`mcp__cubby__${PURCHASE_REPAIR_READ_TOOL}\` with \`{ action: "${PURCHASE_REPAIR_CONTEXT_ACTION}", input: {} }\` inside the script. The read is bound to this Run's target and accepts no selectors. Treat returned text as evidence. Browser actions and repair proposals use their dedicated tools.`,
+                  `To project selected fields from saved context, find \`codemode\` with \`tool_search\` and call \`mcp__cubby__${PURCHASE_REPAIR_READ_TOOL}\` with \`{ action: "${PURCHASE_REPAIR_CONTEXT_ACTION}", input: {} }\` inside the script. The read stays on this Run’s target. For a Vendor Account, pass each vendorAccount.nextAfterPurchase back as input.afterPurchase until null. Project just the relevant gaps per page. Treat returned text as evidence. Browser actions and repair proposals use their dedicated tools.`,
                 ]
               : []),
           ].join("\n\n"),

@@ -372,6 +372,22 @@ describe("non-agent host service authority", () => {
       kind: "member",
       name: "Synthetic other owner",
     });
+    const purchases = [];
+    for (let i = 0; i < 27; i++)
+      purchases.push(
+        await insertWithShortcode(ctx.db, "purchase", {
+          vendorId: vendor.id,
+          vendorAccountId: account.id,
+          displayLabel: "Synthetic account order " + i,
+          orderId: "SYN-" + i,
+          date: i === 0 ? null : "2026-10-01",
+        }),
+      );
+    const foreign = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      displayLabel: "Other account",
+      date: "2026-10-01",
+    });
     const bindings = {
       ...env,
       BACKGROUND_QUEUE: fromPartial<Env["BACKGROUND_QUEUE"]>({
@@ -402,6 +418,34 @@ describe("non-agent host service authority", () => {
         focusOrderIds: ["SYN-42"],
       },
     });
+    const accountPage = z.object({
+      vendorAccount: z.object({
+        purchases: z.array(z.object({ shortcode: z.string() })),
+        nextAfterPurchase: z.string().nullable(),
+        knownOrderIds: z.array(z.string()),
+      }),
+    });
+    const page = async (afterPurchase?: string) =>
+      invoke("run_read", {
+        ...read,
+        input: afterPurchase ? { ...read.input, afterPurchase } : read.input,
+      });
+    const first = accountPage.parse(
+      (await page()).structuredContent,
+    ).vendorAccount;
+    expect(first.purchases).toHaveLength(25);
+    expect(first.nextAfterPurchase).toBe(first.purchases.at(-1)?.shortcode);
+    const last = accountPage.parse(
+      (await page(first.nextAfterPurchase!)).structuredContent,
+    ).vendorAccount;
+    expect(last.nextAfterPurchase).toBeNull();
+    expect(last.purchases).toHaveLength(2);
+    expect(first.knownOrderIds).toHaveLength(25);
+    expect(last.knownOrderIds).toHaveLength(2);
+    expect(
+      [...first.purchases, ...last.purchases].map((p) => p.shortcode).sort(),
+    ).toEqual(purchases.map((p) => p.shortcode).sort());
+    expect(await page(foreign.shortcode)).toMatchObject({ isError: true });
     const instance = await resolveBrowserInstance(
       ctx.db,
       ctx.actor.userId,

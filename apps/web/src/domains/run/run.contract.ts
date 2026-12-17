@@ -320,9 +320,12 @@ export const runContract = defineContract(
     }),
     repairContext: query({
       description:
-        "Read saved evidence for a private Chrome repair Run you own. Members supply its Run shortcode. A delegated repair Run omits the shortcode to read its own target.",
+        "Read saved evidence for a private Chrome repair Run you own. Members supply its Run shortcode. A delegated repair Run omits the Run shortcode. For Vendor Accounts pass each nextAfterPurchase as afterPurchase until null.",
       readPolicy: "strong",
-      input: z.strictObject({ runId: runShortcode.optional() }),
+      input: z.strictObject({
+        runId: runShortcode.optional(),
+        afterPurchase: purchaseShortcode.optional(),
+      }),
       output: purchaseRepairContextMcpResult,
     }),
     workSnapshot: query({
