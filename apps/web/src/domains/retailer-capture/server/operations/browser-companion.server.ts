@@ -21,7 +21,7 @@ export const browserCompanionHandlers = implementOperationDomain(
       ]);
       return {
         settings,
-        grants: grants.map(grantSummary),
+        grants: await Promise.all(grants.map(grantSummary)),
       };
     },
     revokeGrant: async (context, input) => {

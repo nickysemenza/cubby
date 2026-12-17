@@ -76,7 +76,12 @@ import {
 } from "~/server/errors/app-error";
 import { reportServerError } from "~/server/errors/report-error";
 
-import { configEtag, etagMatches } from "../policy/browser-policy";
+import {
+  browserBaseLabel,
+  browserDisplayLabel,
+  configEtag,
+  etagMatches,
+} from "../policy/browser-policy";
 import {
   GrantFenceError,
   type CaptureMember,
@@ -333,7 +338,9 @@ function presentedExpectedGrantId(
 function presentedBrowserLabel(headers: Headers): string | undefined {
   const raw = headers.get(BROWSER_LABEL_HEADER)?.trim();
   if (!raw) return undefined;
-  return raw.replace(/[\r\n\t]+/gu, " ").slice(0, 80);
+  return browserBaseLabel(raw)
+    .replace(/[\r\n\t]+/gu, " ")
+    .slice(0, 80);
 }
 
 const json = (body: unknown, status: number, headers: Headers) => {
@@ -582,7 +589,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
           ok: true,
           grant: {
             grantId: lookup.grant.id,
-            deviceLabel: lookup.grant.deviceLabel,
+            deviceLabel: await browserDisplayLabel(lookup.grant),
             member: lookup.member,
             memberName: lookup.memberName,
           },
@@ -647,7 +654,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         );
       const body: BrowserCompanionGrantStatus = {
         status: lookup.kind === "active" ? "active" : "revoked",
-        deviceLabel: lookup.grant.deviceLabel,
+        deviceLabel: await browserDisplayLabel(lookup.grant),
         memberName: lookup.kind === "active" ? lookup.memberName : null,
         lastCaptureAt: lookup.grant.lastCaptureAt?.toISOString() ?? null,
         captureCount: lookup.grant.captureCount,

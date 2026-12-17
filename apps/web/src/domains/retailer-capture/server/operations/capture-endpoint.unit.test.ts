@@ -546,7 +546,7 @@ describe("the extension's own key", () => {
     });
     expect(await response.json()).toMatchObject({
       status: "active",
-      deviceLabel: "Synthetic laptop",
+      deviceLabel: expect.stringMatching(/^Synthetic laptop #[A-F0-9]{8}$/u),
       memberName: "Synthetic member",
     });
   });

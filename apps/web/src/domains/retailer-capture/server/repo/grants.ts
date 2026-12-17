@@ -38,6 +38,8 @@ import {
 } from "~/server/generated/entity-table-definitions.gen";
 import { vendor } from "~/server/generated/identity-storage-tables.gen";
 
+import { browserDisplayLabel } from "../policy/browser-policy";
+
 /** The member a Browser Companion key or Cubby session speaks for. */
 export type CaptureMember = { userId: UserId; ledgerPartyId: LedgerPartyId };
 
@@ -447,9 +449,11 @@ export async function revokeMemberGrant(
   return rows.length > 0;
 }
 
-export const grantSummary = (row: GrantRow): BrowserCompanionGrantSummary => ({
+export const grantSummary = async (
+  row: GrantRow,
+): Promise<BrowserCompanionGrantSummary> => ({
   id: row.id,
-  deviceLabel: row.deviceLabel,
+  deviceLabel: await browserDisplayLabel(row),
   extensionVersion: row.extensionVersion,
   grantedOrigins: row.grantedOrigins,
   createdAt: row.createdAt.toISOString(),

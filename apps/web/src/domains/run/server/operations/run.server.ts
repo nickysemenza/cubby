@@ -20,6 +20,10 @@ import {
   loadSavedOrderContext,
   startPurchaseRepairRun,
 } from "~/domains/retailer-capture/server/operations/browser-repair";
+import {
+  requestMemberPage,
+  readMemberPage,
+} from "~/domains/retailer-capture/server/operations/member-browser";
 import { runContract } from "~/domains/run/run.contract";
 import { configuredPublicManualRunner } from "~/domains/run/server/operations/research-pickup-handler";
 import { joinActiveManualRun } from "~/domains/run/server/repo/active-manual-run";
@@ -87,13 +91,15 @@ async function memberParty(context: AuthenticatedRequestContext) {
   return party;
 }
 
-async function withPrivateRepairRead<T>(
+async function withPrivateRepair<T>(
   context: AuthenticatedRequestContext,
   shortcode: z.output<typeof runShortcode> | undefined,
   read: (
     db: Parameters<typeof loadPurchaseRepairContext>[0],
     id: RunId,
+    dispatch: string | null,
   ) => Promise<T>,
+  lock: true | "no key update" = true,
 ) {
   const actor = context.actorContext;
   const delegated = actor.agentId?.startsWith("pi:");
@@ -118,7 +124,7 @@ async function withPrivateRepairRead<T>(
       tx,
       runId,
       PURCHASE_AGENT_OAUTH_CLIENT_ID,
-      true,
+      lock,
     );
     if (
       auth.deletedAt ||
@@ -133,7 +139,11 @@ async function withPrivateRepairRead<T>(
         "RUN_CONTROL_REFUSED",
         "The private repair Run's authorization is no longer current.",
       );
-    return read(tx, runId);
+    return read(
+      tx,
+      runId,
+      auth.status === "running" && auth.grantId ? auth.dispatchEventId : null,
+    );
   });
 }
 
@@ -305,8 +315,23 @@ export const runHandlers = implementOperationDomain(runContract, {
     );
     return { runId: result.runShortcode, created: result.created };
   },
+  browser: async (context, input) => {
+    requireMemberControl(context.actorContext);
+    return withPrivateRepair(
+      context,
+      input.runId,
+      (tx, id, dispatch) => requestMemberPage(tx, id, dispatch, input),
+      "no key update",
+    );
+  },
+  browserPage: async (context, input) => {
+    requireMemberControl(context.actorContext);
+    return withPrivateRepair(context, input.runId, (tx, id, dispatch) =>
+      readMemberPage(tx, id, dispatch, input.pageRef),
+    );
+  },
   repairProducts: async (context, { runId, items }) =>
-    withPrivateRepairRead(context, runId, (tx, id) =>
+    withPrivateRepair(context, runId, (tx, id) =>
       searchRepairProductCandidates(tx, id, { items }),
     ),
   repairContext: async (context, input) => {
@@ -333,7 +358,7 @@ export const runHandlers = implementOperationDomain(runContract, {
       );
       return repairContextPage(result, input.evidenceCursor);
     }
-    const result = await withPrivateRepairRead(context, input.runId, (tx, id) =>
+    const result = await withPrivateRepair(context, input.runId, (tx, id) =>
       loadPurchaseRepairContext(tx, id, input.afterPurchase),
     );
     return repairContextPage(result, input.evidenceCursor);

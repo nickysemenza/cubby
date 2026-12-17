@@ -598,6 +598,18 @@ export async function enqueueBrowserCommand(
       databaseForTransaction(tx),
       loaded.member.ledgerPartyId,
     );
+    const [bound] = await tx
+      .select({ grantId: browserAgentCommand.targetGrantId })
+      .from(browserAgentCommand)
+      .where(
+        and(
+          eq(browserAgentCommand.runId, runId),
+          eq(browserAgentCommand.generation, input.generation),
+          isNotNull(browserAgentCommand.targetGrantId),
+        ),
+      )
+      .limit(1);
+    const targetGrantId = loaded.input.targetGrantId ?? bound?.grantId ?? null;
     const [existing] = await tx
       .select()
       .from(browserAgentCommand)
@@ -714,7 +726,7 @@ export async function enqueueBrowserCommand(
       expectedHost: parsedUrl.hostname.toLowerCase(),
       sectionHint: input.sectionHint ?? null,
       status: "pending",
-      targetGrantId: loaded.input.targetGrantId ?? null,
+      targetGrantId,
       expiresAt,
       createdAt: now,
       updatedAt: now,
@@ -748,7 +760,7 @@ async function canDeliverObservation(
     loaded.member.ledgerPartyId !== row.ledgerPartyId
   )
     return false;
-  const grantId = loaded.input.targetGrantId;
+  const grantId = loaded.input.targetGrantId ?? row.targetGrantId;
   if (
     grantId &&
     (await withTransaction(db, (tx) =>
@@ -1010,6 +1022,7 @@ export async function claimNextBrowserCommand(
       .update(browserAgentCommand)
       .set({
         status: "claimed",
+        targetGrantId: grant.grantId,
         claimedByGrantId: grant.grantId,
         claimToken,
         claimExpiresAt,
@@ -1027,6 +1040,21 @@ export async function claimNextBrowserCommand(
       return { command: null, pendingCount: 0 };
     }
 
+    // Keep this dispatch on the first browser, including work already queued
+    // and retries after a lease expires. Enqueue shares the member lock.
+    if (!chosen.command.targetGrantId) {
+      await q
+        .update(browserAgentCommand)
+        .set({ targetGrantId: grant.grantId })
+        .where(
+          and(
+            eq(browserAgentCommand.runId, chosen.command.runId),
+            eq(browserAgentCommand.generation, chosen.command.generation),
+            eq(browserAgentCommand.status, "pending"),
+            isNull(browserAgentCommand.targetGrantId),
+          ),
+        );
+    }
     return {
       command: {
         id: chosen.command.id,
@@ -1254,7 +1282,8 @@ export async function reportBrowserCommandResult(
     };
   });
 
-  if (settled.signal) {
+  // A direct member request has no sleeping Pi task. Its caller reads the receipt.
+  if (settled.signal && !settled.signal.taskId.startsWith("member:")) {
     const delivered = await deliverPurchaseRepairSignal({
       runId: settled.signal.runId,
       signalKind: "browser_command",
