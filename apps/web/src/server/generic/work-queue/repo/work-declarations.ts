@@ -104,7 +104,7 @@ const gapFilters = (scope: WorkScope, entity: GapEntity) => {
     ),
   );
   if (!checks.size) return null;
-  if (scope.record?.quality) {
+  if (scope.record?.quality && !scope.visiblePurchase) {
     const quality = scope.record.quality;
     const waiting = waitingRecordChecks(scope);
     return [...quality.gaps, ...quality.relatedGaps].some(
@@ -121,10 +121,12 @@ const gapColumns = (
   entity: ScoredEntity,
   checks: readonly DataCheck[],
   ownGap: (check: DataCheck) => SQL,
+  computed: ReadonlySet<DataCheck>,
 ) => {
   const own = new Set<DataCheck>(dataChecksByEntity[entity].options);
   const waiting = waitingRecordChecks(scope);
   const failed = (check: DataCheck): SQL => {
+    if (scope.visiblePurchase && computed.has(check)) return ownGap(check);
     if (waiting.has(check)) return sql`false`;
     if (scope.record?.quality)
       return sql`${[...scope.record.quality.gaps, ...scope.record.quality.relatedGaps].some((gap) => gap.check === check)}`;
@@ -190,12 +192,18 @@ export function qualityPublicationRead(
 ) {
   const publication = alias(qualitySnapshot, `work_${entity}_quality`);
   const table = storedEntryFor(entity).table;
-  const computed = scope.record
-    ? []
-    : checks.flatMap((check) => {
-        const expression = liveQualityGap(entity, check, table);
-        return expression ? [{ check, expression }] : [];
-      });
+  const computed =
+    scope.record && !scope.visiblePurchase
+      ? []
+      : checks.flatMap((check) => {
+          const expression = liveQualityGap(
+            entity,
+            check,
+            table,
+            scope.visiblePurchase,
+          );
+          return expression ? [{ check, expression }] : [];
+        });
   const computedChecks = new Set(computed.map(({ check }) => check));
   const live = computed.length
     ? sql`LATERAL (SELECT ${sql.join(
@@ -209,9 +217,15 @@ export function qualityPublicationRead(
   const ownGap = (check: DataCheck) =>
     computedChecks.has(check)
       ? sql`live_checks.${sql.identifier(check)}`
-      : (liveQualityGap(entity, check, table) ??
+      : (liveQualityGap(entity, check, table, scope.visiblePurchase) ??
         sql`coalesce(${publication.checks}->>${check} = ${entityQualityCheckState.enum.gap}, false)`);
-  const { failed, ...columns } = gapColumns(scope, entity, checks, ownGap);
+  const { failed, ...columns } = gapColumns(
+    scope,
+    entity,
+    checks,
+    ownGap,
+    computedChecks,
+  );
   return {
     publication,
     live,
@@ -227,7 +241,9 @@ export function qualityPublicationRead(
     // possible reason text available for the queue's scoped completeness read.
     missingInputs:
       scope.record?.quality ||
-      checks.every((check) => liveQualityGap(entity, check, table))
+      checks.every((check) =>
+        liveQualityGap(entity, check, table, scope.visiblePurchase),
+      )
         ? sql`false`
         : isNull(publication.checks),
     missingColumns: {

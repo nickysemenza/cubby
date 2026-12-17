@@ -175,12 +175,12 @@ const PRICING_OWN_MEASURES = `(sum(kpe."costMinor") FILTER (WHERE kpe."productQu
          count(*) FILTER (WHERE kpe."productQuantity" IS NOT NULL) AS "knownExpenseCount",
          count(*) FILTER (WHERE kpe."productQuantity" IS NULL) AS "unknownExpenseCount"`;
 
-const ACTUAL_PRINCIPAL_PRODUCT_LINES = `NOT ${serviceProductSqlText('kpe."productId"')}
-     AND ${liveAliasSqlText("kpe")}
+const PRINCIPAL_PRODUCT_FACTS = `NOT ${serviceProductSqlText('kpe."productId"')}
      AND ${actualExpenseSql("kpe")}
      AND kpe."lineKind" = 'principal'
      AND NOT EXISTS (SELECT 1 FROM "Purchase" kpp WHERE kpp.id = kpe."purchaseId" AND ${liveAliasSqlText("kpp")} AND kpp."lifecycleDisposition" = 'cancelled')`;
 
+const ACTUAL_PRINCIPAL_PRODUCT_LINES = `${liveAliasSqlText("kpe")} AND ${PRINCIPAL_PRODUCT_FACTS}`;
 const PRICING_OWN_PREDICATES = `${ACTUAL_PRINCIPAL_PRODUCT_LINES}
      AND kpe."costMinor" > 0`;
 
@@ -461,6 +461,20 @@ export const loadIngredientIdsForProducts = async (
 
 /** Divide, round to cents — shared by the sort twin and the filter twin below. */
 const PROJECTED_DERIVED_PRICE = `CASE WHEN bool_or(${serviceProductSqlText("ka.target")}) THEN NULL ELSE round((${PROJECTED_KNOWN_COST} / NULLIF(${PROJECTED_KNOWN_UNITS}, 0))::numeric, 2)::double precision END`;
+
+/** A member can establish price availability from a visible purchase of the
+ * item or any live kit ancestor. Unknown quantities cannot produce a price. */
+export function hasVisibleProductPrice(
+  id: SQL,
+  visible: (id: SQL, bookingCode: SQL) => SQL,
+) {
+  return sql`EXISTS (
+    ${kitAncestorCteSql(sql`SELECT ${id}, ${id}, 1::numeric, 1::numeric, 0`)}
+    SELECT FROM kit_anc ka JOIN "Expense" kpe ON kpe."productId" = ka."productId"
+    WHERE ${notDeleted("kpe")} AND ${sql.raw(PRINCIPAL_PRODUCT_FACTS)} AND kpe."costMinor" > 0 AND kpe."productQuantity" <> 0
+      AND ${visible(sql`kpe."purchaseId"`, sql`kpe."bookingTransactionCode"`)}
+  )`;
+}
 
 /**
  * Correlated SQL for Product root-list sorting and aggregation.

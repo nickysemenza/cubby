@@ -11,6 +11,7 @@ import { SQL, sql, type SQLWrapper } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
+import type { PurchaseVisibility } from "~/server/generic/data-quality/repo/stored-registry";
 
 /**
  * What one read admits. Sources apply it inside their own WHERE, so counts
@@ -33,6 +34,8 @@ export interface WorkScope {
     workClass?: string;
   };
   readonly memberPartyId?: string | null;
+  readonly memberOnly?: boolean;
+  readonly visiblePurchase?: PurchaseVisibility;
   readonly view?: WorkQueueInput["view"];
   /** The record a detail strip reads; a source with another entity skips. */
   readonly record?: {

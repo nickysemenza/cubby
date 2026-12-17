@@ -3,10 +3,12 @@ import {
   scoredEntities,
 } from "@cubby/schemas/data-quality";
 import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { workQueueComposition } from "~/domains/work/server/service/work-queue-composition";
 import { householdDaysAgo } from "~/lib/household-date";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
@@ -31,6 +33,7 @@ import {
   publishQualityFixtures,
   publishAllQualityFixtures,
 } from "~/server/testing/quality.fixtures";
+import { createIngredientFixture } from "~/server/testing/repo.fixtures";
 import type { DirectPageClaim } from "~/server/workflows/background-tasks/direct-page";
 
 import { readRecordWorkQueueWith, readWorkCausesWith } from "./work-queue";
@@ -254,6 +257,199 @@ describe("Work quality coverage", () => {
     expect(await page("quality-settlement:purchase///evidence_wait")).toEqual(
       [],
     );
+  });
+
+  it("keeps private purchases out of other members' catalog reasons, counts and details", async () => {
+    const buyer = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic buyer",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const viewer = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic viewer",
+      kind: "member",
+    });
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Amazon synthetic fixture",
+    });
+    const account = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: buyer.id,
+    });
+    const product = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic lamp",
+    });
+    const composition = await workQueueComposition();
+    const page = async (
+      party: typeof buyer,
+      input: { reason?: string; cause?: string },
+    ) =>
+      readWorkCausesWith(ctx.db, composition, {
+        memberPartyId: party.id,
+        memberOnly: true,
+        recordsOnly: true,
+        input,
+      });
+    const location = await insertFieldsFixture(ctx.db, "location", {
+      name: "Synthetic room",
+      type: "room",
+    });
+    await insertFieldsFixture(ctx.db, "inventory", {
+      productId: product.id,
+      locationId: location.id,
+      amountValue: 1,
+      amountUnit: "each",
+      placement: "stock",
+    });
+    const checks = [
+      "amazon_asin",
+      "vendor_order_evidence",
+      "vendor_logo",
+      "vendor_website",
+    ];
+    const publish = async () => {
+      await publishQualityFixtures(ctx.db, "product");
+      await publishQualityFixtures(ctx.db, "vendor");
+    };
+    await publish();
+    for (const reason of checks)
+      expect((await page(viewer, { reason })).causes).toEqual([]);
+    const price = (party: typeof buyer) =>
+      page(party, { reason: "product_price" }).then((p) => p.causes);
+    expect(await price(viewer)).toMatchObject([{ count: 1 }]);
+    for (let n = 0; n < 3; n++) {
+      const order = await insertFieldsFixture(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        vendorAccountId: account.id,
+        date: householdDaysAgo(2),
+      });
+      await insertFieldsFixture(ctx.db, "expense", {
+        name: "Synthetic line",
+        cost: 1200n,
+        date: householdDaysAgo(2),
+        productQuantity: 1,
+        purchaseId: order.id,
+        productId: product.id,
+        lineKind: "principal",
+        costType: "materials",
+        future: false,
+      });
+    }
+    await publish();
+    for (const reason of checks) {
+      const owned = await page(buyer, { reason });
+      expect(owned.causes).toMatchObject([{ count: 1 }]);
+      expect((await page(viewer, { reason })).causes).toEqual([]);
+      const cause = owned.causes[0]!.key;
+      const foreign = await page(viewer, { cause });
+      for (const item of foreign.items) {
+        expect(item.reasonKeys).not.toContain(reason);
+        expect(item.assessments?.map((a) => a.check) ?? []).not.toContain(
+          reason,
+        );
+      }
+    }
+    expect(await price(viewer)).toMatchObject([{ count: 1 }]);
+    expect(await price(buyer)).toEqual([]);
+    await getDb(ctx.db).insert(dataExceptionRecord).values({
+      entityId: product.id,
+      entityKind: "product",
+      check: "amazon_asin",
+      reason: "unavailable",
+      note: "Synthetic search",
+    });
+    await publish();
+    const parked = { cause: "waiting:product///evidence_wait" };
+    expect((await page(buyer, parked)).items).toMatchObject([
+      { reasonKeys: ["amazon_asin"] },
+    ]);
+    expect((await page(viewer, parked)).items).toEqual([]);
+    for (const id of [product.shortcode, vendor.shortcode]) {
+      const record = await readRecordWorkQueueWith(ctx.db, composition, {
+        memberPartyId: viewer.id,
+        memberOnly: true,
+        id,
+      });
+      for (const item of record.items)
+        expect(item.reasonKeys.filter((key) => checks.includes(key))).toEqual(
+          [],
+        );
+    }
+  });
+
+  it("keeps private purchases and standalone bookings from reopening another member's nutrition wait", async () => {
+    const buyer = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic buyer",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const viewer = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic viewer",
+      kind: "member",
+    });
+    const bank = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic account",
+      identity: { kind: "bank_account", accountType: "checking" },
+      ledgerPartyId: buyer.id,
+    });
+    const day = householdDaysAgo(2);
+    const charge = await seedBankTransaction(ctx.db, {
+      accountId: bank.id,
+      kind: "purchase",
+      status: "posted",
+      amount: moneyToMinor(10),
+      postedDate: day,
+      transactionDate: day,
+      merchant: "Synthetic food",
+    });
+    const ingredient = await createIngredientFixture(
+      ctx.db,
+      { name: "Synthetic food", aliases: [] },
+      ctx.actor,
+    );
+    const product = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic package",
+      ingredientId: ingredient.entityId,
+    });
+    await getDb(ctx.db)
+      .insert(dataExceptionRecord)
+      .values({
+        entityKind: "product",
+        entityId: product.id,
+        check: "product_nutrition",
+        reason: "unavailable",
+        note: "Synthetic search",
+        updatedAt: new Date("2020-01-01"),
+      });
+    const composition = await workQueueComposition();
+    const read = async (party: typeof viewer, reason: string) =>
+      (
+        await readWorkCausesWith(ctx.db, composition, {
+          memberOnly: true,
+          memberPartyId: party.id,
+          recordsOnly: true,
+          input: { reason },
+        })
+      ).causes.map((c) => c.key);
+    await publishQualityFixtures(ctx.db, "product");
+    const wait = ["waiting:product///evidence_wait"];
+    expect(await read(viewer, "product_nutrition")).toEqual(wait);
+    await insertFieldsFixture(ctx.db, "expense", {
+      name: "Synthetic booked item",
+      cost: moneyToMinor(10),
+      date: day,
+      bookingTransactionCode: charge.shortcode,
+      productQuantity: 1,
+      productId: product.id,
+      lineKind: "principal",
+      costType: "materials",
+      future: false,
+    });
+    await publishQualityFixtures(ctx.db, "product");
+    expect(await read(viewer, "product_nutrition")).toEqual(wait);
+    expect(await read(viewer, "product_package_size")).toEqual([]);
+    expect(await read(buyer, "product_nutrition")).not.toEqual(wait);
+    expect(await read(buyer, "product_package_size")).toHaveLength(1);
   });
 
   it("keeps Shop leads separate from complete orders and surfaces broken purchase links", async () => {
