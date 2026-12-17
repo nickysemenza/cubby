@@ -39,7 +39,8 @@ export type Connection = {
 };
 
 export type ActivityRecord = {
-  pausedCarrier?: "ups" | "usps" | "fedex";
+  retryCarrier?: (typeof carrierSites)[number] | null;
+  pausedCarrier?: (typeof carrierSites)[number]; // Pre-upgrade activity
   /** `order:<host>:<order key>` for orders, otherwise a unique id. */
   key: string;
   kind: "order" | "clip" | "background";
@@ -690,7 +691,7 @@ export function isAllowedCaptureOrigin(origin: string): boolean {
   }
 }
 
-const carrierSites = ["ups", "usps", "fedex"] as const;
+export const carrierSites = ["ups", "usps", "fedex"] as const;
 export async function enabledCarriers(grantId: string) {
   const key = "parcelReview:" + grantId;
   const value: unknown = (await chrome.storage.local.get(key))[key];

@@ -1,3 +1,4 @@
+import { browserCarrierOrigins } from "@cubby/schemas/browser-repair";
 /** The toolbar popup, persistent side panel, and options page. */
 import {
   readEvidenceDocument,
@@ -51,6 +52,7 @@ import {
   type SessionState,
   verificationTabs,
   orderProfile,
+  carrierSites,
   enabledCarriers,
 } from "./state.ts";
 import type { UpdaterStatus } from "./updater.ts";
@@ -2547,15 +2549,26 @@ function activityRow(
   meta.append(status);
   const grantId = state.config?.config.grant.id;
   const resumeParcel = record.entityShortcode;
-  // Older builds recorded the pause only in the activity explanation.
+  // Older builds stored only a display domain and explanation for failed reads.
+  const retryCarrier =
+    record.retryCarrier !== undefined
+      ? record.retryCarrier
+      : (record.pausedCarrier ??
+        (record.detail.startsWith("Check stopped: ")
+          ? carrierSites.find((site) =>
+              record.title.startsWith(
+                displayDomain(browserCarrierOrigins[site]) + " · ",
+              ),
+            )
+          : undefined));
   if (
     grantId &&
     !state.paused &&
     resumeParcel &&
     record.key === "evidence:" + resumeParcel &&
-    (record.pausedCarrier ||
-      record.detail.startsWith("Tracking paused.") ||
-      record.detail.startsWith("Check stopped: No tracking number found"))
+    (retryCarrier ||
+      (record.retryCarrier === undefined &&
+        record.detail.startsWith("Tracking paused.")))
   ) {
     const retry = element("button", {
       className: "secondary",
@@ -2569,7 +2582,7 @@ function activityRow(
       const enabled = await enabledCarriers(grantId);
       if (
         !enabled.length ||
-        (record.pausedCarrier && !enabled.includes(record.pausedCarrier))
+        (retryCarrier && !enabled.includes(retryCarrier))
       ) {
         feedback.textContent =
           "Enable the carrier in settings after verification.";

@@ -2306,10 +2306,13 @@ async function executeEvidenceClaim(
       connection,
       {
         key: "evidence:" + claim.run,
-        ...(paused &&
-          claim.target.kind === "carrier_tracking" && {
-            pausedCarrier: claim.target.carrier,
-          }),
+        retryCarrier:
+          claim.automatic &&
+          result.kind === "refused" &&
+          (paused || result.reason === "unavailable") &&
+          claim.target.kind === "carrier_tracking"
+            ? claim.target.carrier
+            : null,
         kind: "background",
         at: new Date().toISOString(),
         title: displayDomain(url) + " · " + detail,
