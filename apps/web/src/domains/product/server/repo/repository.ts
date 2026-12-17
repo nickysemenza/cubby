@@ -16,6 +16,7 @@ import {
 import { createProductReceiptActions } from "~/domains/product/server/repo/write/product-writes";
 import { productSchemaBindings } from "~/entity/generated/entity-schema-bindings.product.gen";
 import type { Database } from "~/server/db";
+import { boundTransaction } from "~/server/db/helpers/core";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import {
@@ -23,7 +24,13 @@ import {
   resolveLiveShortcodes,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-import { deleteProducts, productScaffold, readProduct } from "./crud";
+import {
+  followUpProductUpdates,
+  productAuditFields,
+  deleteProducts,
+  productScaffold,
+  readProduct,
+} from "./crud";
 import { mergeProducts, previewMergeProducts } from "./merge";
 
 const productShortcodes = bindShortcodeResolver("product");
@@ -50,6 +57,19 @@ async function linkedProductIngredientIds(db: Database, shortcodes: string[]) {
 export const productRepository = defineRepository("product", {
   schemas: productSchemaBindings,
   updatePolicy: { recordFields: ["price", "fdc_id", "labelNutrition", "kind"] },
+  afterColumnUpdates: async (ctx, edits) => {
+    const tx = boundTransaction(ctx.db);
+    if (!tx) throw new Error("Product column updates require a transaction");
+    await followUpProductUpdates(
+      tx,
+      ctx.actorContext,
+      edits.map(({ id, patch, changedFields }) => ({
+        id,
+        patch,
+        changed: productAuditFields.some((key) => changedFields.includes(key)),
+      })),
+    );
+  },
   scaffold: productScaffold,
   create: async (ctx, _fields, data) => {
     const { output, entityId } = await createProductWithReadSideEffects(

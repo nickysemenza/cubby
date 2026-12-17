@@ -206,6 +206,7 @@ export async function bulkPatchEntities<
   shortcodes: readonly string[],
   data: D,
 ): Promise<{
+  changedFields: Map<string, string[]>;
   updatedIds: EntityId<E>[];
   updatedShortcodes: ShortcodeFor<E>[];
 }> {
@@ -295,6 +296,12 @@ export async function bulkPatchEntities<
       },
     });
     return {
+      changedFields: new Map(
+        auditEntries.map((entry) => [
+          entry.entityId,
+          Object.keys(entry.changes),
+        ]),
+      ),
       updatedIds: before.map((row) => parseEntityId(spec.entity, row.id)),
       updatedShortcodes,
     };
