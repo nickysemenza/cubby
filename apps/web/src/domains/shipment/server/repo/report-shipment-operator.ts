@@ -801,7 +801,7 @@ export async function shipmentOperatorReport(
       key: "operator:items",
       title: "Items in this box",
       empty: shipment.purchase
-        ? "No parcel-level items recorded; the whole Purchase stands for it."
+        ? "No items linked to this parcel. Open the purchase to see the full order."
         : "No parcel-level items recorded.",
       rows: [
         ...items.map((item): ReportRecordRow => ({

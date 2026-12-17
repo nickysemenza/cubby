@@ -392,8 +392,8 @@ it("excludes stale historical non-terminal shipments from arriving and keeps out
     {
       shortcode: todayOut,
       outForDelivery: true,
-      itemSummary: "Synthetic Air Filter + 1 more",
-      itemCount: 2,
+      itemSummary: null,
+      itemCount: 0,
     },
     {
       shortcode: inTransit,

@@ -4,17 +4,13 @@ import { shipmentRawOut as rawShipmentOut } from "@cubby/schemas/entity-contract
 import {
   parseEntityId,
   parseShortcodeFor,
-  type PurchaseId,
   type ShipmentId,
   type ShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-import {
-  loadProductsByPurchaseIds,
-  type ProductPill,
-} from "~/domains/purchase/server/repo/purchase-product-pills";
+import { type ProductPill } from "~/domains/purchase/server/repo/purchase-product-pills";
 import {
   shipmentDisplayName,
   shipmentPlaceholders,
@@ -58,47 +54,29 @@ const loadShipmentProducts = async (
   const out = new Map<ShipmentId, ProductPill[]>();
   if (shipmentIds.length === 0) return out;
 
-  const q = unwrapDb(db);
-  const [rows, parcelRows] = await Promise.all([
-    q
-      .select({ id: shipment.id, purchaseId: shipment.purchaseId })
-      .from(shipment)
-      .where(inArray(shipment.id, shipmentIds)),
-    q
-      .select({
-        shipmentId: shipmentItem.shipmentId,
-        shortcode: product.shortcode,
-        name: product.name,
-      })
-      .from(shipmentItem)
-      .innerJoin(product, eq(product.id, shipmentItem.productId))
-      .where(
-        and(inArray(shipmentItem.shipmentId, shipmentIds), notDeleted(product)),
-      )
-      .orderBy(asc(shipmentItem.createdAt), asc(shipmentItem.id)),
-  ]);
-
-  const byParcel = new Map<ShipmentId, ProductPill[]>();
+  // The purchase link supplies order context. Only parcel memberships can
+  // identify contents, including after a member removes the last item.
+  const parcelRows = await unwrapDb(db)
+    .select({
+      shipmentId: shipmentItem.shipmentId,
+      shortcode: product.shortcode,
+      name: product.name,
+    })
+    .from(shipmentItem)
+    .innerJoin(product, eq(product.id, shipmentItem.productId))
+    .where(
+      and(inArray(shipmentItem.shipmentId, shipmentIds), notDeleted(product)),
+    )
+    .orderBy(asc(shipmentItem.createdAt), asc(shipmentItem.id));
   for (const row of parcelRows) {
-    const list = byParcel.get(row.shipmentId) ?? [];
+    const list = out.get(row.shipmentId) ?? [];
     list.push({
       id: parseShortcodeFor("product", row.shortcode),
       name: row.name,
     });
-    byParcel.set(row.shipmentId, list);
+    out.set(row.shipmentId, list);
   }
 
-  const fallbackPurchaseIds = rows.flatMap((row): PurchaseId[] =>
-    row.purchaseId && !byParcel.has(row.id) ? [row.purchaseId] : [],
-  );
-  const byPurchase = await loadProductsByPurchaseIds(db, fallbackPurchaseIds);
-  for (const row of rows) {
-    const parcel = byParcel.get(row.id);
-    out.set(
-      row.id,
-      parcel ?? (row.purchaseId ? (byPurchase.get(row.purchaseId) ?? []) : []),
-    );
-  }
   return out;
 };
 

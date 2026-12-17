@@ -1,6 +1,5 @@
 import { emailProvider } from "@cubby/schemas/email-fields";
 import { entityRefKey } from "@cubby/schemas/entity";
-import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import type { LedgerPartyId, UserId } from "@cubby/schemas/identifiers";
 import { nutrientKey } from "@cubby/schemas/nutrition";
 import { householdPulseData } from "@cubby/schemas/observability";
@@ -141,7 +140,6 @@ export function readVitals(db: Database, now: Date) {
 }
 
 const event = shipmentEventKind.enum;
-const lineKind = expenseLineKindSchema.enum;
 const arrivalRow = shape.arriving.element
   .omit({
     vendorName: true,
@@ -159,11 +157,8 @@ const arrivalRow = shape.arriving.element
     carrierId: z.string().nullable(),
     sellerName: z.string().nullable(),
     shipmentName: z.string().nullable(),
-    topItem: z.string().nullable(),
-    purchaseLabel: z.string().nullable(),
     etaCandidates: z.array(etaCandidateSchema).nullable().optional(),
     boxItems: shape.arriving.element.shape.items.nullable(),
-    boxItemCount: z.int(),
   });
 /** How many of a box's items the Pulse names. */
 const BOX_ITEMS_SHOWN = 4;
@@ -171,16 +166,10 @@ const BOX_ITEMS_SHOWN = 4;
 function summarizeItems(
   topItem: string | null,
   itemCount: number,
-  purchaseLabel: string | null,
-  vendorName: string,
 ): string | null {
   const lead = topItem?.trim();
   if (lead) {
     return itemCount > 1 ? `${lead} + ${itemCount - 1} more` : lead;
-  }
-  const label = purchaseLabel?.trim();
-  if (label && label.toLowerCase() !== vendorName.trim().toLowerCase()) {
-    return label;
   }
   return null;
 }
@@ -236,8 +225,7 @@ export async function readArrivals(
       carrier.name AS carrier,a."trackingNumber" AS "trackingNumber",coalesce(a.status,${event.unknown}) AS status,a."statusDay"::text AS "statusDay",a."outForDelivery",
       coalesce(a.status=${event.delayed},false) AS delayed,a.eta::text AS "etaDate",
       a."etaCandidates",
-      coalesce(it."itemCount",0)::int AS "itemCount",it."topItem",p."displayLabel" AS "purchaseLabel",
-      coalesce(box."itemCount",0)::int AS "boxItemCount",box.items AS "boxItems",coalesce(box.receivable,'[]'::jsonb) AS receivable,
+      coalesce(box."itemCount",0)::int AS "itemCount",box.items AS "boxItems",coalesce(box.receivable,'[]'::jsonb) AS receivable,
       jsonb_build_object('hasEmail',coalesce(src.mail,false) OR EXISTS(SELECT FROM (${purchaseAssociatedEmailsSql(sql`p.id`)}) m WHERE m."ledgerPartyId"=${member}::uuid),
         'hasShop',coalesce(src.shop,false) OR EXISTS(SELECT FROM "ShopOrder" so WHERE so."linkedPurchaseId"=p.id AND so."ledgerPartyId"=${member}::uuid AND so.source<>${shopOrderSource.enum.shipment} AND ${notDeleted("so")}),
         'hasCharge',EXISTS(SELECT FROM "FinancialTransactionAllocation" fa JOIN "FinancialTransaction" f ON f.id=fa."transactionId" AND ${notDeleted("f")} WHERE fa."purchaseId"=p.id AND ${notDeleted("fa")}),
@@ -254,13 +242,6 @@ export async function readArrivals(
       WHERE o."shipmentId"=a.id AND o."supersededById" IS NULL
     ) src ON true
     LEFT JOIN "Purchase" p ON p.id=a."purchaseId" AND ${notDeleted("p")}
-    LEFT JOIN LATERAL (
-      SELECT count(*)::int AS "itemCount",
-        (array_agg(coalesce(nullif(btrim(pr.name),''),nullif(btrim(e.name),'')) ORDER BY e."costMinor" DESC NULLS LAST,e.id))[1] AS "topItem"
-      FROM "Expense" e LEFT JOIN "Product" pr ON pr.id=e."productId" AND ${notDeleted("pr")}
-      WHERE e."purchaseId"=p.id AND ${notDeleted("e")} AND e."lineKind" IN (${lineKind.principal},${lineKind.unclassified})
-    ) it ON true
-    -- A box's own items (ShipmentItem) beat the whole Purchase: a split order shows each box's share.
     LEFT JOIN LATERAL (
       SELECT count(*)::int AS "itemCount",
         (jsonb_agg(jsonb_build_object('productShortcode',pr.shortcode,'name',pr.name,'quantity',si.quantity) ORDER BY si."createdAt",si.id)
@@ -298,11 +279,9 @@ export async function readArrivals(
       carrierId,
       sellerName,
       shipmentName,
-      topItem,
-      purchaseLabel,
       etaCandidates,
       boxItems,
-      boxItemCount,
+      itemCount,
       ...rest
     }) => {
       const cover = covers?.displayCovers.get(
@@ -312,8 +291,6 @@ export async function readArrivals(
         ? covers?.displayCovers.get(entityRefKey("vendor", carrierId))?.image
         : null;
       const items = boxItems ?? [];
-      // A box with known contents names its own items; otherwise the order's lead line.
-      const itemCount = boxItemCount > 0 ? boxItemCount : rest.itemCount;
       const vendorName =
         sellerName?.trim() ||
         shipmentDisplayName({
@@ -338,12 +315,7 @@ export async function readArrivals(
         etaWindow: eta.window,
         itemCount,
         items: items.slice(0, BOX_ITEMS_SHOWN),
-        itemSummary: summarizeItems(
-          items[0]?.name ?? topItem,
-          itemCount,
-          purchaseLabel,
-          vendorName,
-        ),
+        itemSummary: summarizeItems(items[0]?.name ?? null, itemCount),
         imageUrl: cover?.representations?.preferred ?? cover?.url ?? null,
         imageIsBrandMark: cover?.sourceClass === "brand-mark",
         carrierImageUrl:
