@@ -635,9 +635,7 @@ export function usualAmounts(params: {
       return {
         subject,
         ledgerPartyId,
-        ...(subject.kind === "product"
-          ? { lastConfirmedAmount: lastConfirmedAmount(eaten) }
-          : {}),
+        lastConfirmedAmount: lastConfirmedAmount(eaten),
         usualAmount:
           learnUsualServing(recent, params.mealType) ??
           learnUsualServing(eaten, params.mealType),

@@ -1171,7 +1171,8 @@ function CatalogFoodAmounts({
               mappings,
               selectedProduct?.food,
             )
-          : (history?.usualAmount ?? repeatAmount ?? { value: 100, unit: "g" }),
+          : (history?.lastConfirmedAmount ??
+              repeatAmount ?? { value: 100, unit: "g" }),
       );
     }
   }

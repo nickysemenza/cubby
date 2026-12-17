@@ -244,7 +244,7 @@ export function RecipeLogEditor(props: RecipeLogEditorProps) {
       initialAmounts={eaters.map(
         ({ id }) =>
           usualAmounts.data?.amounts.find((row) => row.ledgerPartyId === id)
-            ?.usualAmount ??
+            ?.lastConfirmedAmount ??
           (eaters.length === 1 ? props.fallbackAmount : null) ?? {
             value: 1,
             unit:

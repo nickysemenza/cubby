@@ -772,7 +772,7 @@ const diaryUsualAmount = z
     lastConfirmedAmount: mealFoodAmount
       .optional()
       .describe(
-        "Latest logged product amount for this person within the history window, excluding assumed meals",
+        "Latest logged amount for this food or recipe for this person within the history window, excluding assumed meals",
       ),
     subject: diaryHistorySubject,
     ledgerPartyId: ledgerPartyShortcode,

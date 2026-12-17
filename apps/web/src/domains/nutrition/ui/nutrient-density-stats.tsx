@@ -70,13 +70,13 @@ export function computeNutrientDensityFigures(
   nutrients: NutrientsPer100,
   mappings: UnitMapping[],
   price: number | null,
+  basis = usdaNutrientBasis(mappings),
 ): NutrientDensityFigures {
   const kcal = getNutrientValueByKey(nutrients, "kcal");
   const protein = getNutrientValueByKey(nutrients, "protein");
   const proteinDensity =
     protein != null && kcal != null ? proteinPer100Kcal(protein, kcal) : null;
 
-  const basis = usdaNutrientBasis(mappings);
   const basisAmountPerEach = resolveBasisAmountPerEach(mappings, basis);
   const proteinGramsPerEach =
     basisAmountPerEach != null && protein != null
@@ -115,9 +115,11 @@ export function NutrientDensityStats({
   mappings,
   price,
   mappingProduct,
+  basis,
   canSeeStoredMappings = true,
 }: {
   nutrients: NutrientsPer100;
+  basis?: "g" | "ml";
   mappings: UnitMapping[];
   /** Per-each price to convert, or null when nothing is priced (nothing to show). */
   price: number | null;
@@ -142,7 +144,7 @@ export function NutrientDensityStats({
     costPerGramProtein,
     needsWeightMapping,
     missingMappingKind,
-  } = computeNutrientDensityFigures(nutrients, mappings, price);
+  } = computeNutrientDensityFigures(nutrients, mappings, price, basis);
 
   if (proteinDensity == null && price == null) return null;
 

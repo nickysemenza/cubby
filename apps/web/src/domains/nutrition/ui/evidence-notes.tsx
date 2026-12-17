@@ -12,15 +12,15 @@ export function EvidenceNotes({
   return (
     <>
       {supplements.length
-        ? `Verified USDA match fills ${supplements.map((key) => TIER1_NUTRIENTS[key].displayName).join(", ")}. Reported values replace inferred zeros.`
+        ? `Estimated from the verified USDA match for ${supplements.map((key) => TIER1_NUTRIENTS[key].displayName).join(", ")}. Printed label values take priority.`
         : "Only package label nutrients were used."}
       {differences.map(({ key, label, usda }) => {
         const { displayName, unit } = TIER1_NUTRIENTS[key];
         return (
           <span key={key} className="block">
             {displayName} per 100 g · label {trimAmount(label)}{" "}
-            {unit.toLowerCase()} used · USDA {trimAmount(usda)}{" "}
-            {unit.toLowerCase()}
+            {unit === "UG" ? "µg" : unit.toLowerCase()} used · USDA{" "}
+            {trimAmount(usda)} {unit === "UG" ? "µg" : unit.toLowerCase()}
           </span>
         );
       })}

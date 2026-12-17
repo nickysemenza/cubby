@@ -39,6 +39,7 @@ import { labelEvidence, sameLabelFacts } from "./nutrition-label-evidence";
 import type { FoodLookup } from "./nutrition-usda";
 import {
   BRANDED_REVIEW_PREFIX,
+  losesReportedNutrients,
   matchesBrandedLabel,
   matchesBrandedVariant,
   matchesFood,
@@ -197,7 +198,11 @@ async function inputs(
       } else if (!matchesFood(summary, barcodes, target.name, ing.name)) {
         throw stale();
       }
-      if (replacesReference) deliberate.add(target.id);
+      if (replacesReference) {
+        if (!target.food || losesReportedNutrients(target.food, summary))
+          throw stale();
+        deliberate.add(target.id);
+      }
       matches.set(target.id, summary);
     }
   }

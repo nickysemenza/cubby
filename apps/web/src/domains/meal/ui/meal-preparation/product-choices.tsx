@@ -1,6 +1,7 @@
 import type { ProductShortcode } from "@cubby/schemas/identifiers";
 import { hasKnownEstimate } from "@cubby/schemas/nutrition";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
+import { getNutrientValueByKey } from "@cubby/schemas/usda-food";
 import { useQueries, useQuery } from "@tanstack/react-query";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -8,6 +9,7 @@ import { useRecipeCostingData } from "~/entity/hooks/use-recipe-costing-data";
 import { Picker } from "~/entity/picker/picker";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { productEvidence } from "~/lib/label-nutrition";
+import { productServingGrams } from "~/lib/meal-food-nutrition";
 import { formatCurrency } from "~/lib/number-format";
 import { formatKcal } from "~/lib/nutrition-format";
 import type { RecipeCostingIngredient } from "~/lib/recipe-costing";
@@ -174,7 +176,7 @@ export function MealRecipeProductChoices({
               />
             )}
             {products.length > 0 && (
-              <Disclosure summary="Product nutrition details">
+              <Disclosure keepFolded summary="Product nutrition details">
                 <ProductRange
                   source={source}
                   decisions={decisions}
@@ -211,10 +213,11 @@ type LinkedProduct = RecipeCostingIngredient["product"][number];
 function productDetail(product: LinkedProduct) {
   const label = product.labelNutrition;
   const evidence = productEvidence(label, product.food);
-  const kcal = evidence.nutrients[1008];
-  const protein = evidence.nutrients[1003];
-  const carbs = evidence.nutrients[1005];
-  const fat = evidence.nutrients[1004];
+  const kcal = getNutrientValueByKey(evidence.nutrients, "kcal");
+  const protein = getNutrientValueByKey(evidence.nutrients, "protein");
+  const carbs = getNutrientValueByKey(evidence.nutrients, "carbs");
+  const fat = getNutrientValueByKey(evidence.nutrients, "fat");
+  const serving = productServingGrams(product);
   const nutrients = [
     kcal != null && formatKcal(kcal),
     protein != null && `${formatAmount(protein, "g")} protein`,
@@ -234,7 +237,7 @@ function productDetail(product: LinkedProduct) {
       ? (label.source ?? "Nutrition label")
       : product.food && `USDA · ${product.food.foodInfo.description}`,
     nutrients ? `${nutrients} per ${basis}` : "Nutrition unavailable",
-    label && `Label serving ${formatAmount(label.servingGrams, "g")}`,
+    serving != null && `1 serving · ${formatAmount(serving, "g")}`,
     product.price != null && formatCurrency(product.price),
     product.primaryGtin && `GTIN ${product.primaryGtin}`,
   ]

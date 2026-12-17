@@ -441,7 +441,7 @@ export function FoodAmountEditor({
           value: option,
           label:
             !portions.has(option) &&
-            equivalent &&
+            (equivalent?.unit === "g" || equivalent?.unit === "ml") &&
             (equivalent.unit !== option || equivalent.value !== 1)
               ? `${option} · ${formatServingSize(equivalent.value, equivalent.unit)}`
               : option,

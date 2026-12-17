@@ -196,7 +196,7 @@ function FoodEntryForm({
               pending: save.isPending,
               disabled:
                 !selectedEater ||
-                calculation.waitingForProductDefault ||
+                calculation.waitingForDefault ||
                 (kind === "product" && !productItem) ||
                 (kind === "ingredient" && !ingredientItem),
               onClick: submit,
@@ -457,14 +457,15 @@ function useFoodAmount(
       enabled: draft.kind === "ingredient" && draft.ingredientItem != null,
     }),
   );
+  const subject =
+    draft.kind === "product" && draft.productItem
+      ? { kind: "product" as const, productId: draft.productItem.id }
+      : draft.kind === "ingredient" && draft.ingredientItem
+        ? { kind: "ingredient" as const, ingredientId: draft.ingredientItem.id }
+        : null;
   const usualInput =
-    draft.kind === "product" && draft.productItem && eaterId && !draft.original
-      ? {
-          subjects: [
-            { kind: "product" as const, productId: draft.productItem.id },
-          ],
-          ledgerPartyIds: [eaterId],
-        }
+    subject && eaterId && !draft.original
+      ? { subjects: [subject], ledgerPartyIds: [eaterId] }
       : null;
   const usual = useQuery({
     queryKey: usualInput
@@ -525,14 +526,13 @@ function useFoodAmount(
           : [],
     [source],
   );
+  const confirmed = usual.data?.amounts[0]?.lastConfirmedAmount;
   const amount =
-    source?.kind === "product" && !draft.amountEdited
-      ? productFoodDefault(
-          usual.data?.amounts[0]?.lastConfirmedAmount,
-          mappings,
-          source.product.food,
-        )
-      : draft.amount;
+    draft.amountEdited || draft.original
+      ? draft.amount
+      : source?.kind === "product"
+        ? productFoodDefault(confirmed, mappings, source.product.food)
+        : (confirmed ?? draft.amount);
   const estimate =
     amount && source ? calculateFoodAmount(amount, source) : null;
   return {
@@ -544,10 +544,10 @@ function useFoodAmount(
     suggestedUnits: mappings.length
       ? foodAmountUnits(mappings)
       : NO_SUGGESTED_UNITS,
-    waitingForProductDefault:
+    waitingForDefault:
       !!usualInput &&
       !draft.amountEdited &&
-      (usual.isLoading || product.isLoading),
+      (usual.isLoading || product.isLoading || ingredient.isLoading),
   };
 }
 

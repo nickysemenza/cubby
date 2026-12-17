@@ -107,12 +107,14 @@ async function setup(options?: {
         {
           subject,
           ledgerPartyId: first,
-          usualAmount: { value: 150, unit: "g" },
+          usualAmount: { value: 240, unit: "g" },
+          lastConfirmedAmount: { value: 150, unit: "g" },
         },
         {
           subject,
           ledgerPartyId: second,
-          usualAmount: { value: 1, unit: "serving" },
+          usualAmount: { value: 2, unit: "serving" },
+          lastConfirmedAmount: { value: 1, unit: "serving" },
         },
       ],
     },
