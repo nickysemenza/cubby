@@ -146,15 +146,16 @@ flowchart TD
   class Err reject
 ```
 
-## Telemetry and MCP usage (`env.TELEMETRY`)
+## Telemetry, Agent Tracing, and MCP usage (`env.TELEMETRY`, `env.OTLP`)
 
-Request-level DB operation telemetry (`db_op`) and MCP tool invocations (`mcp_tool_call`) emit fire-and-forget data points to Workers Analytics Engine (`cubby_telemetry`), keeping analytics writes off Neon.
+Request-level DB operation telemetry (`db_op`) and MCP tool invocations (`mcp_tool_call`) emit fire-and-forget data points to Workers Analytics Engine (`cubby_telemetry`), keeping analytics writes off Neon. Hosted Pi (`PurchaseImportRunAgent` via `agents/observability/pi`) and single-shot `pi-ai` completions (`tracePiCompletion` via `agents/observability`) export full-content OpenTelemetry GenAI spans through the native `env.OTLP` binding to Cloudflare Agent Tracing (`cf o11y agents traces`), decoupled from the 1% Workers Traces sampling rate.
 
 ```mermaid
 flowchart LR
   MCP["POST /api/mcp<br/>tool dispatch"] -- "writeDataPoint<br/>index1 = mcp_tool_call" --> AE[("Workers Analytics Engine<br/>cubby_telemetry")]
   Ops["HTTP / Queue / Cron<br/>DB operations"] -- "writeDataPoint<br/>index1 = db_op" --> AE
-  Ops -- "logs + traces" --> O11y[("Workers Observability<br/>+ Grafana sink")]
+  Ops -- "logs + 1% traces" --> O11y[("Workers Observability<br/>+ Grafana sink")]
+  Pi["Hosted Pi +<br/>single-shot pi-ai"] -- "env.OTLP<br/>GenAI spans" --> AgentO11y[("Cloudflare Agent Tracing<br/>cf o11y agents traces")]
   AE -- "Analytics Engine SQL API<br/>(AI_GATEWAY_API_KEY)" --> Usage["mcp.usageDashboard<br/>mcp.usageActivity"]
   Usage --> UI(["Web app<br/>/system/infra?view=usage"])
 
@@ -163,9 +164,9 @@ flowchart LR
   classDef platform fill:#fff7ed,stroke:#c2410c
   classDef store fill:#f2fbf2,stroke:#4a9a4a
   class UI client
-  class MCP,Ops,Usage entry
+  class MCP,Ops,Pi,Usage entry
   class AE platform
-  class O11y store
+  class O11y,AgentO11y store
 ```
 
 ## Search, embeddings, and document indexing (`VECTORIZE`, `DOCS_SEARCH`, `env.AI`)

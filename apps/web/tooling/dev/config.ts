@@ -33,6 +33,7 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
     "IMAGES",
     "BROWSER",
     "VECTORIZE",
+    "OTLP",
     "HYPERDRIVE",
     "HYPERDRIVE_CACHED",
     "HYPERDRIVE_BACKGROUND",

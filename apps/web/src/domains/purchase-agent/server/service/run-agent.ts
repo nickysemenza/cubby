@@ -56,6 +56,7 @@ import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-searc
 import * as Sentry from "@sentry/cloudflare";
 import { Agent } from "agents";
 import { PiHarness, type PiHarnessContext } from "agents/harness/pi";
+import { piTracing, type PiTracing } from "agents/observability/pi";
 import { z } from "zod";
 
 import { sleep } from "~/lib/retry";
@@ -66,7 +67,6 @@ import {
 import type { GatewayResponseInfo } from "~/server/ai/gateway-request";
 import { exhaustedFunding, piTokenUsage } from "~/server/ai/pi-providers";
 import { createLogger } from "~/server/observability/log";
-import { piTelemetry } from "~/server/observability/pi";
 
 import {
   BrowserCommandSignal,
@@ -264,6 +264,8 @@ export class PurchaseImportRunAgent
   private primaryModel: SupportedChatModel | undefined;
   /** The funded providers pi requests through; set when pi opens. */
   private piModels: MutableModels | undefined;
+  /** Cloudflare Agent Tracing instance for `env.OTLP`, when configured. */
+  private piTracer: PiTracing | undefined;
   private requestOutcomeUnknown = false;
   private requestGeneration: string | undefined;
   private requestStartedAt = 0;
@@ -417,6 +419,11 @@ export class PurchaseImportRunAgent
     if (this.identity()) await this.harness.abort();
   }
 
+  /** Flush pending OTLP agent spans; safe when tracing is disabled or unopened. */
+  flushTracing(): Promise<void> {
+    return this.piTracer ? this.piTracer.flush() : Promise.resolve();
+  }
+
   private services(): RunServices {
     return this.agentEnv.services;
   }
@@ -566,46 +573,54 @@ export class PurchaseImportRunAgent
     // A cold start reinstalls the run's tools before pi resumes any task, so
     // a recovered tool call never finds its tool missing.
     if (identity) await this.installRunExtensions(identity);
-    return Harness.open(
-      storage,
-      {
-        models,
-        registry: this.registry,
-        telemetry: await piTelemetry({
-          attributes: () => ({
-            "cubby.run.id": this.identity()?.runId,
-            "cubby.run.kind": this.identity()?.purpose,
-          }),
-          identity: () => {
-            const current = this.identity();
-            return {
-              agentName: current?.purpose
-                ? `purchase-import:${current.purpose}`
-                : "PurchaseImportRunAgent",
-              agentId: "PurchaseImportRunAgent",
-              conversationId: current?.runId,
-            };
-          },
-        }),
-        settings: {
-          // The coordinator works one tool at a time; see cubby-ai-provider.
-          toolExecution: "sequential",
-          retry: { maxRetries: 3 },
-          // pi caches an idle conversation's whole context read; a parked
-          // Mail Run must not hold it in the 128 MiB isolate for minutes.
-          contextRetentionMs: 15_000,
-        },
-        onReport: (error) => this.report(error),
-        // agents ≥0.32 / pi-durable ≥1.4: pass onWake so sleeps hibernate the DO
-        // instead of retaining in-memory timers.
-        onWake: (wake) => {
-          this.wakeChanged.resolve();
-          this.wakeChanged = Promise.withResolvers<void>();
-          onWake(wake);
-        },
+    const harnessOptions = {
+      models,
+      registry: this.registry,
+      settings: {
+        // The coordinator works one tool at a time; see cubby-ai-provider.
+        toolExecution: "sequential" as const,
+        retry: { maxRetries: 3 },
+        // pi caches an idle conversation's whole context read; a parked
+        // Mail Run must not hold it in the 128 MiB isolate for minutes.
+        contextRetentionMs: 15_000,
       },
+      onReport: (error: unknown) => this.report(error),
+      // agents ≥0.32 / pi-durable ≥1.4: pass onWake so sleeps hibernate the DO
+      // instead of retaining in-memory timers.
+      onWake: (wake: Parameters<PiHarnessContext["onWake"]>[0]) => {
+        this.wakeChanged.resolve();
+        this.wakeChanged = Promise.withResolvers<void>();
+        onWake(wake);
+      },
+    };
+    const otlpExporter = this.agentEnv.otlpExporter;
+    if (!otlpExporter) return Harness.open(storage, harnessOptions, open);
+    this.piTracer ??= piTracing({
+      exporter: otlpExporter,
+      content: true,
+      agentId: "PurchaseImportRunAgent",
+      agentName: () => {
+        const current = this.identity();
+        return current?.purpose
+          ? `purchase-import:${current.purpose}`
+          : "PurchaseImportRunAgent";
+      },
+      conversationId: () => this.identity()?.runId ?? this.name,
+      attributes: () => ({
+        "cubby.run.id": this.identity()?.runId,
+        "cubby.run.kind": this.identity()?.purpose,
+      }),
+      onError: (warning) => {
+        log.warn("purchase agent tracing warning", { warning });
+      },
+    });
+    const harness = await Harness.open(
+      storage,
+      this.piTracer.instrument(harnessOptions),
       open,
     );
+    this.piTracer.observe(harness);
+    return harness;
   }
 
   private async installRunExtensions(identity: RunIdentity): Promise<void> {

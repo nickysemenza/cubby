@@ -18,6 +18,7 @@ it("derives retry bindings from the selected ports without retaining production 
       IMAGES: bindings.images({}),
       BROWSER: bindings.browser({}),
       VECTORIZE: bindings.vectorize({ name: "synthetic-production-index" }),
+      OTLP: bindings.otlp(),
       ACCESS_TOKEN: bindings.secret(),
     },
     exports: { Store: exports.durableObject({ storage: "sqlite" }) },
@@ -41,5 +42,6 @@ it("derives retry bindings from the selected ports without retaining production 
   expect(runtimeBindings.get("IMAGES")).toBeUndefined();
   expect(runtimeBindings.get("BROWSER")).toBeUndefined();
   expect(worker.env.VECTORIZE).toBeUndefined();
+  expect(runtimeBindings.get("OTLP")).toBeUndefined();
   expect(runtimeBindings.get("ACCESS_TOKEN")).toBeUndefined();
 });

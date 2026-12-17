@@ -242,6 +242,8 @@ export interface PurchaseAgentEnvironment {
    * without waiting out production's interval.
    */
   settlementPollMs?: number;
+  /** Cloudflare Agent Tracing OTLP sink (`env.OTLP`), absent in local dev/tests. */
+  otlpExporter?: import("agents/observability/pi").OTLPSink;
 }
 
 /** The narrowed environment of the dispatch handler, which serves every Run. */
