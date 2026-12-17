@@ -1,4 +1,4 @@
-import type { ScoredEntity } from "@cubby/schemas/data-quality";
+import { scoredEntities, type ScoredEntity } from "@cubby/schemas/data-quality";
 import { entitySchema } from "@cubby/schemas/entity";
 import { NUTRITION_TOTALS_CALCULATION_VERSION } from "@cubby/schemas/nutrition";
 import type { SearchableEntity } from "@cubby/schemas/search";
@@ -130,21 +130,31 @@ const workInputUnpublished = (
  * publication made by a newer Worker during rollout. */
 export async function enumerateOutdatedQuality(
   db: Database,
-  kind: ScoredEntity,
+  start: ScoredEntity,
   after: string | undefined,
   limit: number,
+  deadline?: number,
 ) {
-  const { rulesVersion } = storedEntryFor(kind);
-  const result = await withBackgroundStatementTimeout(db, (tx) =>
-    getDb(tx).execute<{ id: string }>(sql`
-      SELECT e.id FROM "Entity" e
-      LEFT JOIN "QualitySnapshot" q ON q."entityId" = e.id AND q.kind = e.kind
-      WHERE e.kind = ${kind} AND ${notDeleted("e")} AND e."mergedIntoId" IS NULL
-        ${after ? sql`AND e.id > ${after}::uuid` : sql``}
-        AND (q."entityId" IS NULL OR q."rulesVersion" < ${rulesVersion})
-      ORDER BY e.id LIMIT ${limit}`),
-  );
-  return result.rows.map((row) => row.id);
+  // A current kind costs one indexed probe, not a separate queue delivery.
+  // Stop at the first publication page. Never carry a UUID into another kind.
+  return withBackgroundStatementTimeout(db, async (tx) => {
+    for (const kind of scoredEntities.slice(scoredEntities.indexOf(start))) {
+      const { rulesVersion } = storedEntryFor(kind);
+      const result = await getDb(tx).execute<{ id: string }>(sql`
+        SELECT e.id FROM "Entity" e
+        LEFT JOIN "QualitySnapshot" q ON q."entityId" = e.id AND q.kind = e.kind
+        WHERE e.kind = ${kind} AND ${notDeleted("e")} AND e."mergedIntoId" IS NULL
+          ${kind === start && after ? sql`AND e.id > ${after}::uuid` : sql``}
+          AND (q."entityId" IS NULL OR q."rulesVersion" < ${rulesVersion})
+        ORDER BY e.id LIMIT ${limit}`);
+      if (
+        result.rows.length ||
+        (deadline !== undefined && Date.now() >= deadline)
+      )
+        return { kind, ids: result.rows.map((row) => row.id) };
+    }
+    return null;
+  });
 }
 
 /** Enumerate one bounded page; the Pass owns attempts and position. */

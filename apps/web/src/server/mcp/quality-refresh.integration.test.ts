@@ -79,9 +79,6 @@ describe("Quality refresh", () => {
       });
       ids.push(row.id);
     }
-    await db
-      .delete(qualitySnapshot)
-      .where(inArray(qualitySnapshot.entityId, ids));
     const snapshots = () =>
       db
         .select()
@@ -107,7 +104,16 @@ describe("Quality refresh", () => {
       }
       return n;
     };
-    expect(await drain()).toBe(scoredEntities.length + 1);
+    // Publish the test database's seeded entities before counting deliveries.
+    await drain();
+    await db
+      .delete(qualitySnapshot)
+      .where(inArray(qualitySnapshot.entityId, ids));
+    jobs.push({ kind: "derived_quality", version: 4 });
+    // Two publication pages and one scan of the remaining current kinds.
+    expect(await drain()).toBe(3);
+    jobs.push({ kind: "derived_quality", version: 4 });
+    expect(await drain()).toBe(1);
     const first = await snapshots();
     expect(first).toHaveLength(ids.length);
     const obsolete = first[0]!;
@@ -125,9 +131,7 @@ describe("Quality refresh", () => {
         processed: 200,
       },
     });
-    expect(await drain("derived_catch_up")).toBe(
-      scoredEntities.length - scoredEntities.indexOf("product"),
-    );
+    expect(await drain("derived_catch_up")).toBe(2);
     const second = await snapshots();
     expect(second[0]?.rulesVersion).toBe(obsolete.rulesVersion);
     expect(second.slice(1)).toEqual(first.slice(1));

@@ -36,6 +36,7 @@ type Projection = {
   /** False before the first dispatch reached this agent. */
   present?: boolean;
   running: boolean;
+  retry?: AgentConversation["retry"];
   settlements: readonly AgentConversationSettlement[];
   contextCalls: ReadonlyMap<string, ContextBreakdown>;
   /** The in-flight assistant partial, committed at most every 100 ms. */
@@ -370,6 +371,7 @@ export function projectConversation({
   entries,
   present = true,
   running,
+  retry,
   settlements,
   contextCalls,
   partial,
@@ -471,9 +473,11 @@ export function projectConversation({
         true,
       ),
     );
+  const waiting = present && running && retry && retry.at > retry.from;
   return {
+    ...(waiting ? { retry: { from: retry.from, at: retry.at } } : {}),
     status: !present ? "absent" : running ? "running" : "idle",
-    generating: Boolean(partial),
+    generating: Boolean(partial) && !waiting,
     messages,
     settlements: attachSettlementToolCalls(messages, settlements),
   };

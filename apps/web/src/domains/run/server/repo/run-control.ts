@@ -742,9 +742,16 @@ export async function controlRun(
       const lifecycle = await runPurposeLifecycle(locked.purpose);
       if (!lifecycle)
         throw new Error("Only agent import runs can be started again");
-      const sourceTargets = await lifecycle.targets(tx, scope.runId);
-      if (sourceTargets.length === 0)
-        throw new Error("This run has no inputs to start again");
+      const sourceTargets = (await lifecycle.targets(tx, scope.runId)).filter(
+        (target) => target.transferable !== false,
+      );
+      const ownershipRefusal = runControlRefusal("restart", {
+        ...locked,
+        hasSuccessor: false,
+        hasOwnedInputs: sourceTargets.length > 0,
+      });
+      if (ownershipRefusal)
+        throw createAppError("RUN_CONTROL_REFUSED", ownershipRefusal);
       const successorId = runEntityId.parse(crypto.randomUUID());
       const dispatchEventId = crypto.randomUUID();
       const successor = await insertWithShortcode(tx, "run", {
@@ -927,9 +934,16 @@ export async function controlRun(
       if (!lifecycle) throw new Error("Only agent import runs can be retried");
       const unresolvedTargets = (
         await lifecycle.targets(tx, scope.runId)
-      ).filter((target) => UNRESOLVED_TARGET_STATES.has(target.state));
+      ).filter(
+        (target) =>
+          target.transferable !== false &&
+          UNRESOLVED_TARGET_STATES.has(target.state),
+      );
       if (!unresolvedTargets.length)
-        throw new Error("This Run has no unresolved targets to retry");
+        throw createAppError(
+          "RUN_CONTROL_REFUSED",
+          "This Run has no unresolved targets to retry",
+        );
       const successorInput =
         lifecycle.retryInput?.(locked.input, unresolvedTargets) ?? locked.input;
       const successor = await insertWithShortcode(tx, "run", {

@@ -109,6 +109,8 @@ export const agentConversationSchema = z.object({
   status: z.enum(["absent", "idle", "running"]),
   /** True while an in-flight model generation partial is actively streaming. */
   generating: z.boolean().optional(),
+  /** Durable model retry window in epoch milliseconds, independent of UI mount time. */
+  retry: z.object({ from: z.number(), at: z.number() }).optional(),
   messages: z.array(agentConversationMessageSchema),
   settlements: z.array(agentConversationSettlementSchema),
   /**

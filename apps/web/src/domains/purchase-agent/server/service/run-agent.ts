@@ -1723,6 +1723,7 @@ export class PurchaseImportRunAgent
       ...projectConversation({
         entries,
         running: live?.run !== undefined,
+        retry: live?.generation?.retry,
         settlements,
         contextCalls,
         partial,

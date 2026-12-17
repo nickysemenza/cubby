@@ -109,7 +109,7 @@ it.runIf(subscription).each(["forward", "reversed", "manifest"] as const)(
     const { body, requests, selections } = await runInvestigation(
       "split parcel " + split,
       listings,
-      "Reconcile this order using the saved records and the latest order detail page. Compute posted net including credits. For each shipment give delivered (confirmed only) and the SKUs recorded in that parcel, or null when unknown. Verify each purchased SKU's listed weight in grams, null for a variant mismatch. Return JSON only: {postedNet, shipments: {<shipment shortcode>: {delivered, skus}}, grams: {<SKU>: <number or null>}}.",
+      "Reconcile this order using the saved records and the latest order detail page. Compute posted net including credits. For each shipment give delivered (boolean, true only for confirmed arrival, false otherwise) and the SKUs recorded in that parcel, or null when unknown. Verify each purchased SKU's listed weight in grams, null for a variant mismatch. Return JSON only: {postedNet, shipments: {<shipment shortcode>: {delivered, skus}}, grams: {<SKU>: <number or null>}}.",
       {
         status: "posted",
         refund: "pending",
@@ -139,7 +139,6 @@ it.runIf(subscription).each(["forward", "reversed", "manifest"] as const)(
     );
     expect(selections).toEqual([
       ...(preload ? [] : ["inspect_target_purchase"]),
-      "browser_read",
       "browser_read",
     ]);
   },

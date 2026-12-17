@@ -11,6 +11,8 @@ type RunInput = (typeof run.$inferSelect)["input"];
  * and, while `state` is unresolved, what a retry carries.
  */
 export type RunTargetRow = {
+  /** A historical target may have returned to discovery or another Run. */
+  readonly transferable?: boolean;
   readonly id: string;
   readonly entityKind: "image" | "purchase" | "product" | "run" | "email";
   readonly entityId: string;

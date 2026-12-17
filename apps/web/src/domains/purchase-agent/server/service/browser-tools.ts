@@ -318,6 +318,7 @@ async function recordObservationPage(
   }, context);
 }
 
+const PAGE_PREVIEW_BYTES = 8000;
 function summarizeObservationForModel(
   pageRef: string,
   obs: BrowserCommandObservation,
@@ -328,7 +329,8 @@ function summarizeObservationForModel(
     // short listing truncated makes Pi ask for evidence it has already seen.
     const encoder = new TextEncoder();
     const full = summarizeObservationForModel(pageRef, obs);
-    if (encoder.encode(JSON.stringify(full)).byteLength <= 8000) return full;
+    if (encoder.encode(JSON.stringify(full)).byteLength <= PAGE_PREVIEW_BYTES)
+      return full;
     const preview = {
       pageRef,
       url: obs.finalUrl,
@@ -349,9 +351,19 @@ function summarizeObservationForModel(
       identifiers: obs.identifiers,
       text: obs.text.slice(0, 1200),
     };
-    return encoder.encode(JSON.stringify(listing)).byteLength <= 8000
-      ? listing
-      : preview;
+    for (const candidate of [listing, preview]) {
+      if (
+        encoder.encode(JSON.stringify(candidate)).byteLength <=
+        PAGE_PREVIEW_BYTES
+      )
+        return candidate;
+    }
+    return {
+      pageRef,
+      kind: obs.kind,
+      challenge: { detected: obs.challenge.detected },
+      truncated: true,
+    };
   }
 
   return {
@@ -638,10 +650,10 @@ const readInput = z.object({
   urls: z
     .array(z.url().max(2048))
     .min(1)
-    .max(5)
+    .max(BROWSER_COMMAND_MAX_OBSERVATIONS)
     .optional()
     .describe(
-      "Instead of url, group up to five independent approved listing URLs in one turn. Returns compact evidence in request order. Stops on a refusal or challenge.",
+      "Group only the approved pages needed for the task in one turn. Skip the order page for listing-only questions. Returns compact evidence in request order. Stops on a refusal or challenge.",
     ),
   compact: z
     .boolean()
@@ -661,7 +673,7 @@ const readSchema = z.toJSONSchema(readInput);
 // One Chrome tab per investigation. Each child retains the single-page command,
 // grant checks and timeout. Rejoining by key after each wake needs no second
 // copy of the evidence and cannot issue an extra visit.
-async function readListings(
+async function readApprovedPages(
   urls: string[],
   reason: string,
   api: ToolExecutionApi,
@@ -1056,8 +1068,14 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "browser_read",
         description:
-          "Read an approved HTTPS page through connected Chrome. For several known listings, pass urls once for compact previews. For full text, tables, identifiers, verified links and staged images, pass one url. Use browser_follow for links discovered on a page.",
+          "Read an approved HTTPS page through connected Chrome. When both order and listing pages are needed, send all known approved URLs together in urls for compact previews. For full text, tables, identifiers, verified links and staged images, pass one url. Use browser_follow for links discovered on a page.",
         parameters: readSchema,
+        // Each child is bounded above. Allow room for the complete group and
+        // wrapper so a full response cannot lose the final page to truncation.
+        outputLimits: {
+          maxBytes:
+            BROWSER_COMMAND_MAX_OBSERVATIONS * PAGE_PREVIEW_BYTES + 1024,
+        },
         replay: "safe",
         execute: async (rawArgs, api, context) => {
           const parsed = readInput.parse(rawArgs);
@@ -1067,7 +1085,7 @@ export function browserRepairExtension(input: {
                 { error: "Choose url or urls." },
                 { isError: true },
               );
-            return readListings(parsed.urls, parsed.reason, api, context);
+            return readApprovedPages(parsed.urls, parsed.reason, api, context);
           }
           let targetUrl =
             parsed.url ??

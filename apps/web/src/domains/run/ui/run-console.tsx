@@ -564,6 +564,7 @@ export const RunConsoleSummary: EntitySummaryComponent<"run"> = ({
                 messages={messages}
                 settlements={settlements}
                 live={data.active && conversation?.status === "running"}
+                retry={conversation?.retry}
                 generating={Boolean(conversation?.generating)}
                 staleHeartbeat={annunciator.staleHeartbeat}
                 now={data.now}

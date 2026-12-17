@@ -4,7 +4,12 @@
 import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
 import { MAIL_READ_RESPONSE_MAX_BYTES } from "@cubby/schemas/mailbox-research";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import {
+  codemodeSection,
+  discover,
+} from "@earendil-works/pi-codemode/discovery";
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
+import { discoveryCatalog } from "@earendil-works/pi-durable/codemode";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -14,6 +19,7 @@ import {
 } from "~/domains/purchase-import/server/repo/gmail/read-content";
 import { wrapAiGatewayError } from "~/server/ai/gateway-error";
 import { createAppError } from "~/server/errors/app-error";
+import { purchaseAgentToolCatalog } from "~/server/mcp/agent-tool-catalog";
 import { describeToolError } from "~/server/mcp/tools/tool-error";
 
 import { BrowserCommandSignal, browserRepairExtension } from "./browser-tools";
@@ -25,6 +31,7 @@ import {
   mailWriterOutcome,
   stampGeneration,
 } from "./cubby-mcp";
+import { codeCatalogTool } from "./tool-protocol";
 import {
   AttachmentImages,
   handoffWork,
@@ -916,3 +923,45 @@ it("advances across saved cover listings only between distinct browser tasks", a
     expect.objectContaining({ url: first }),
   );
 });
+
+it.each(["mail_import", "photo_inventory", "purchase_repair"] as const)(
+  "discovers scoped %s reads without expanding the script catalog",
+  (purpose) => {
+    const extension = cubbyMcpExtension(
+      purchaseAgentToolCatalog(purpose),
+      vi.fn(),
+    );
+    const callable =
+      extension.tools?.filter((t) => codeCatalogTool(t.name, purpose)) ?? [];
+    const catalog = discoveryCatalog(
+      fromPartial({ extensions: [extension], callable }),
+    );
+    const name = "mcp__cubby__run_read";
+    const repair = purpose === "purchase_repair";
+    const matches = discover(catalog, "api", [
+      repair ? name : { query: "run", namespace: "cubby" },
+    ]);
+    expect(matches).toContain(name);
+    expect(catalog.tools.map((t) => t.name)).not.toContain(
+      "mcp__cubby__purchase_import",
+    );
+    expect(
+      catalog.tools.every(
+        (t) => t.namespace === (repair ? undefined : "cubby"),
+      ),
+    ).toBe(true);
+    expect(catalog.tools.map((t) => t.name)).toEqual(
+      purpose === "purchase_repair" ? [name] : callable.map((t) => t.name),
+    );
+    const flat = codemodeSection(
+      {
+        tools: catalog.tools.map((t) => ({ ...t, namespace: undefined })),
+        namespaces: [],
+      },
+      0,
+    );
+    const grouped = codemodeSection(catalog, 0);
+    expect(grouped).toContain(repair ? name : "cubby");
+    expect(grouped?.length).toBeLessThanOrEqual(flat?.length ?? 0);
+  },
+);

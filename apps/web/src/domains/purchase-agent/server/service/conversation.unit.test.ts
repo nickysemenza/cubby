@@ -333,3 +333,15 @@ describe("work-item handoffs in the transcript", () => {
     ).toEqual(claim);
   });
 });
+
+it("projects only the active retry clock and leaves provider errors out", () => {
+  const retry = { from: 100, at: 300, error: "synthetic provider error" };
+  const args = { entries: [], settlements: [], contextCalls: new Map(), retry };
+  expect(projectConversation({ ...args, running: true }).retry).toEqual({
+    from: 100,
+    at: 300,
+  });
+  expect(
+    projectConversation({ ...args, running: false }).retry,
+  ).toBeUndefined();
+});
