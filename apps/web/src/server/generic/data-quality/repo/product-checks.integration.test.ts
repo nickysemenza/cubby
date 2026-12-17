@@ -360,7 +360,12 @@ describe("stored Product quality", () => {
     expect(quality.exceptions).toContainEqual(
       expect.objectContaining({ check: "product_price", state: "active" }),
     );
-    expect(quality.gaps.map((gap) => gap.check)).not.toContain("product_price");
+    expect(quality.gaps.map((gap) => gap.check)).toContain("product_price");
+    expect(
+      (await record()).items.filter((row) =>
+        row.reasonKeys.includes("product_price"),
+      ),
+    ).toMatchObject([{ executor: "external" }]);
     await clearDataException(
       ctx.db,
       { entityId: item.id, check: "product_price" },

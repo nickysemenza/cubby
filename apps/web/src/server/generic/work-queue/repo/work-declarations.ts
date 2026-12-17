@@ -80,7 +80,7 @@ export function waitingRecordChecks(scope: WorkScope) {
       .filter(
         (e) =>
           e.state === "active" &&
-          isWaitingQualityReason(e.reason) &&
+          isWaitingQualityReason(e.reason, e.check) &&
           quality.gaps.some((gap) => gap.check === e.check),
       )
       .map((e) => e.check),

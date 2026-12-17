@@ -6,7 +6,6 @@ import {
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { entitySummary } from "@cubby/schemas/entity-summary";
-import { researchChecks } from "@cubby/schemas/work-queue-policy";
 import { and, getTableColumns, sql, type SQL } from "drizzle-orm";
 
 import { workAcceptedOrderOwners } from "~/domains/purchase/server/repo/work-owners";
@@ -15,7 +14,10 @@ import { vendorAccountLabelSql } from "~/server/db/computed/vendor-account-label
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
-import { waitingQualityReasons } from "~/server/generic/data-quality/repo/exception-reasons";
+import {
+  canWaitForEvidence,
+  waitingQualitySql,
+} from "~/server/generic/data-quality/repo/exception-reasons";
 import { liveQualityRow } from "~/server/generic/data-quality/repo/registry";
 import { currentQualityException } from "~/server/generic/data-quality/repo/sql";
 import {
@@ -138,7 +140,7 @@ export function qualityWorkSources(
       (check) => !routed.has(check),
     );
     const parked = dataChecksByEntity[entity].options.filter((check) =>
-      researchChecks.has(check),
+      canWaitForEvidence(check),
     );
     if (!checks.length && !parked.length) return [];
     const { table } = storedEntryFor(entity);
@@ -246,7 +248,7 @@ export function qualityWorkSources(
           FROM "DataException"
           ${!live && cases.length ? sql`JOIN ${table} ON ${table.id}="DataException"."entityId"` : sql``}
           ${live ? sql`` : sql`LEFT JOIN "QualitySnapshot" q ON q."entityId"="DataException"."entityId" AND q.kind="DataException"."entityKind"`}
-          WHERE "DataException"."entityKind"=${entity} AND "DataException".reason=ANY(${textArrayParam([...waitingQualityReasons])})
+          WHERE "DataException"."entityKind"=${entity} AND ${waitingQualitySql(sql`"DataException"`)}
           AND "DataException"."check"=ANY(${textArrayParam(live ?? parked)})
           AND ${live ? sql`"DataException"."entityId"=${scope.record?.entityId}::uuid` : waitingNow}
           GROUP BY "DataException"."entityId"

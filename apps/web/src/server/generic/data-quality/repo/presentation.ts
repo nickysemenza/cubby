@@ -78,7 +78,7 @@ export const evaluateRow = (
   // A research hold suppresses reclaims without supplying missing evidence.
   const waiting = new Set(
     row.exceptions
-      .filter((e) => isWaitingQualityReason(e.reason))
+      .filter((e) => isWaitingQualityReason(e.reason, e.check))
       .map((e) => e.check),
   );
   const gaps: Array<Omit<DataQualityGap, "check"> & { check: DataCheck }> = [];
@@ -105,7 +105,8 @@ export const evaluateRow = (
       targetId,
       state:
         dataCheckExemptible[exception.check] &&
-        (!isResearchOutcome(exception.reason) ||
+        ((!isResearchOutcome(exception.reason) &&
+          !isWaitingQualityReason(exception.reason, exception.check)) ||
           row.checks[exception.check] === "waived")
           ? "active"
           : "stale",

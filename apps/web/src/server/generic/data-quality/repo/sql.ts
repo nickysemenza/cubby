@@ -28,7 +28,7 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   researchDuplicateReason,
   researchDistinctReason,
-  researchWaitReasons,
+  waitingQualitySql,
 } from "~/server/generic/data-quality/repo/exception-reasons";
 import type { ScoredTable } from "~/server/generic/data-quality/repo/registry";
 
@@ -142,8 +142,7 @@ export const currentQualityException = () => {
             AND ${changedAuditFields(textArrayParam(["name", "brandId", "model", "externalIds"]))})
     ) WHEN ${dataExceptionRecord.reason} = ${researchDuplicateReason}
         THEN ${openResearchDuplicateSql(outer(dataExceptionRecord.entityKind), outer(dataExceptionRecord.entityId))}
-        WHEN ${dataExceptionRecord.reason} IN
-        (${researchWaitReasons[0]}, ${researchWaitReasons[1]}) THEN NOT (
+        WHEN ${waitingQualitySql(sql`"DataException"`)} THEN NOT (
           EXISTS (SELECT FROM "AuditLog" change
             WHERE change."entityKind" = ${outer(dataExceptionRecord.entityKind)}
               AND change."entityId" = ${outer(dataExceptionRecord.entityId)}

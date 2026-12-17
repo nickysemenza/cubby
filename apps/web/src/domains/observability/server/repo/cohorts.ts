@@ -18,7 +18,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
-import { waitingQualityReasons } from "~/server/generic/data-quality/repo/exception-reasons";
+import { waitingQualitySql } from "~/server/generic/data-quality/repo/exception-reasons";
 import { heldHistoryChecks } from "~/server/generic/data-quality/repo/stored-sql";
 
 import { reportRows } from "./query";
@@ -56,7 +56,7 @@ export async function readCohorts(db: Database) {
  waits AS MATERIALIZED (
  SELECT wait."entityId", array_agg(wait."check") AS keys
  FROM "DataException" wait
- WHERE wait.reason = ANY(${textArrayParam([...waitingQualityReasons])})
+ WHERE ${waitingQualitySql(sql`wait`)}
  GROUP BY wait."entityId"),
  patterns AS MATERIALIZED (
  SELECT q.kind, w.keys AS waits, CASE WHEN mail.id IS NOT NULL

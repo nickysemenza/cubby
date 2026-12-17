@@ -86,7 +86,10 @@ export const buildQualityBreakdown = (
 ): z.infer<typeof qualityBreakdown> => {
   const waiting = new Set(
     recorded
-      .filter((e) => e.state === "active" && isWaitingQualityReason(e.reason))
+      .filter(
+        (e) =>
+          e.state === "active" && isWaitingQualityReason(e.reason, e.check),
+      )
       .map((e) => e.check),
   );
   const terms = qualityTerms(
@@ -130,7 +133,7 @@ export const buildQualityBreakdown = (
       weightLabel: dataCheckAssessed[check] ? "Check" : "Diagnostic",
       description: dataCheckMessage[check],
       exceptionReasons: exceptionReasonsFor(check)
-        .filter((reason) => !isWaitingQualityReason(reason))
+        .filter((reason) => !isWaitingQualityReason(reason, check))
         .map((reason) => ({
           reason,
           label: dataExceptionReasonLabel[reason],
