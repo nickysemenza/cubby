@@ -6,12 +6,14 @@ import type {
   ReportRecordRow,
 } from "@cubby/schemas/entity-report";
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
 import { retailerShortlistInput } from "@cubby/schemas/retailer-capture";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { purchaseAssociatedEmailsSql } from "~/domains/email/server/repo/email-sql";
 import { settlementTransactionSql } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
+import { brokenCancellationIds } from "~/domains/purchase-money/server/repo/cancellation-integrity";
 import { loadPurchaseEffectiveDeliveryStatuses } from "~/domains/shipment/server/repo/delivery-state";
 import { readRetailerShortlist } from "~/domains/work/server/repo/retailer-shortlist";
 import { formatCurrency } from "~/lib/number-format";
@@ -28,6 +30,7 @@ import { readPurchaseById } from "./purchase";
 
 const purchaseRow = z.object({
   id: z.uuid(),
+  cancelled: z.boolean(),
   importRun: z.string().nullable(),
 });
 
@@ -72,7 +75,7 @@ export async function purchaseOperatorReport(
   const [purchase] = await operatorRows(
     db,
     purchaseRow,
-    sql`SELECT p.id::text AS id,
+    sql`SELECT p.id::text AS id, p."lifecycleDisposition" = ${purchaseLifecycleDisposition.enum.cancelled} AS cancelled,
       r.shortcode AS "importRun"
     FROM "Purchase" p LEFT JOIN "Run" r ON r.id = p."runId"
     WHERE p.shortcode = ${code} AND ${notDeleted("p")} LIMIT 1`,
@@ -83,8 +86,8 @@ export async function purchaseOperatorReport(
         { kind: "note", text: "This Purchase is deleted.", tone: "muted" },
       ],
     };
-  const [detail, sources, settlements, shipments, delivery] = await Promise.all(
-    [
+  const [detail, sources, settlements, shipments, delivery, broken] =
+    await Promise.all([
       readPurchaseById(db, parseEntityId("purchase", purchase.id)),
       operatorRows(
         db,
@@ -122,8 +125,11 @@ export async function purchaseOperatorReport(
         .orderBy(shipment.shortcode)
         .limit(20),
       loadPurchaseEffectiveDeliveryStatuses(db, [purchase.id]),
-    ],
-  );
+      brokenCancellationIds(
+        db,
+        purchase.cancelled ? [parseEntityId("purchase", purchase.id)] : [],
+      ),
+    ]);
   const effective = delivery.get(purchase.id) ?? null;
   const importRun = purchase.importRun;
   const ranked = sources
@@ -147,6 +153,10 @@ export async function purchaseOperatorReport(
     financial.status === "pending" || financial.status === "partly_settled";
   let health: OperatorHealth = linesOff || settlementOff ? "warning" : "ok";
   const notes: string[] = [];
+  if (broken.size) {
+    health = "warning";
+    notes.push("Cancellation reversals are incomplete");
+  }
   if (linesOff) notes.push("Vendor lines disagree with the receipt");
   if (settlementOff)
     notes.push("Settlement disagrees with the booked evidence");
@@ -157,11 +167,13 @@ export async function purchaseOperatorReport(
   const summary = [
     linesOff || settlementOff
       ? "Money not conserved"
-      : unsettled
-        ? "Awaiting settlement"
-        : financial.status === "unknown" && detail.reconciliation !== "match"
-          ? "Insufficient evidence"
-          : "Money conserved",
+      : broken.size
+        ? "Review cancellation"
+        : unsettled
+          ? "Awaiting settlement"
+          : financial.status === "unknown" && detail.reconciliation !== "match"
+            ? "Insufficient evidence"
+            : "Money conserved",
     effective ? `Delivery ${effective.replaceAll("_", " ")}` : null,
     ...notes,
   ]

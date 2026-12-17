@@ -20,7 +20,7 @@ import { paperworkReconciles } from "~/server/generic/data-quality/repo/checks/p
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const PURCHASE_QUALITY_RULES_VERSION = 9;
+const PURCHASE_QUALITY_RULES_VERSION = 10;
 type PurchaseQualityRecord = Awaited<
   ReturnType<typeof loadPurchaseQualityRecords>
 >[number];
@@ -94,6 +94,10 @@ export const purchaseChecks = defineStoredEntityChecks({
         ),
       ),
     ),
+    cancellation_integrity: when(
+      (r) => r.lifecycleDisposition === "cancelled",
+      observed((r) => !r.brokenCancellation),
+    ),
     settlement_mismatch: observed((r) => !r.settlementMismatch),
     settlement_party_conflict: observed((r) => !r.partyConflict),
     settlement_tender_conflict: observed((r) => !r.tenderConflict),
@@ -107,6 +111,7 @@ async function loadPurchaseQualityRecords(
 ) {
   if (!ids.length) return [];
   const {
+    brokenCancellationIds,
     hasExplainedPartialSettlement,
     emailLinkDecisionsForPurchasesSql,
     partialSettlementProofTotalSql,
@@ -337,8 +342,13 @@ async function loadPurchaseQualityRecords(
         sql`${purchase.id} IN (SELECT id FROM ${requested})`,
       ),
     );
+  const broken = await brokenCancellationIds(
+    db,
+    rows.filter((r) => r.lifecycleDisposition === "cancelled").map((r) => r.id),
+  );
   return rows.map((row) => ({
     ...row,
+    brokenCancellation: broken.has(row.id),
     settlementMismatch:
       row.settleableUnpricedCount === 0 &&
       row.hasSettlement &&

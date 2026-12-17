@@ -581,6 +581,7 @@ export async function loadProductCategoryQualityCheckHooks() {
 
 export async function loadPurchaseQualityCheckHooks() {
   const [
+    { brokenCancellationIds },
     { emailLinkDecisionsForPurchasesSql },
     {
       hasExplainedPartialSettlement,
@@ -603,6 +604,7 @@ export async function loadPurchaseQualityCheckHooks() {
       purchaseHasPrimaryDocumentSql,
     },
   ] = await Promise.all([
+    import("~/domains/purchase-money/server/repo/cancellation-integrity"),
     import("~/domains/email/server/repo/email-decision-sql"),
     import("~/domains/financial-transaction/server/repo/financial-reconciliation"),
     import("~/domains/financial-transaction/server/repo/settlement-conflicts"),
@@ -610,6 +612,7 @@ export async function loadPurchaseQualityCheckHooks() {
     import("~/domains/purchase/server/repo/purchase-evidence-policy"),
   ]);
   return {
+    brokenCancellationIds,
     emailLinkDecisionsForPurchasesSql,
     hasExplainedPartialSettlement,
     partialSettlementProofTotalSql,

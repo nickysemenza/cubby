@@ -44,6 +44,7 @@ import {
   purchase,
 } from "~/server/db/schema";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { purchaseChecks } from "~/server/generic/data-quality/repo/checks/purchase";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";
@@ -65,6 +66,7 @@ import {
   updatePurchase,
 } from "./purchase";
 import { purchaseProductsRelationAdapter } from "./purchase-products";
+import { purchaseOperatorReport } from "./report-purchase-operator";
 
 // Full-filter totals must include unloaded purchases and credits, without summing stated totals.
 describe("purchase list totals", () => {
@@ -144,6 +146,20 @@ describe("purchase list totals", () => {
       lifecycleDisposition: "cancelled",
       statedTotal: 0,
     });
+    const id = await purchaseUuid(ctx.db, row.id);
+    const integrity = async () =>
+      (await purchaseChecks.evaluate(ctx.db, [id]))[0]!.checks
+        .cancellation_integrity;
+    expect(await integrity()).toBe("pass");
+    // Simulate a damaged historical link. Signed spending still nets to zero.
+    await getDb(ctx.db)
+      .update(expense)
+      .set({ offsetsExpenseId: null })
+      .where(eq(expense.id, await expenseUuid(ctx.db, offset.output.id)));
+    expect(await integrity()).toBe("gap");
+    const report = await purchaseOperatorReport(ctx.db, row.id);
+    expect(report.operator?.health).toBe("warning");
+    expect(report.operator?.summary).toContain("Cancellation reversals");
   });
 
   it("sums live ledger rows across pages and respects the purchase filter", async () => {
