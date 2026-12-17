@@ -2,6 +2,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { vi, it, expect } from "vite-plus/test";
 
+import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
+
 import { AgentTranscript } from "./agent-transcript";
 
 it("keeps nested Code Mode reads visible after a script error", async () => {
@@ -139,5 +141,75 @@ it("shows Pi notes immediately and loads one nested result only on expansion", a
     );
   } finally {
     vi.unstubAllGlobals();
+  }
+});
+
+it("renders shimmering live Thinking timer when generating and groups consecutive reads with entity pills", () => {
+  const harness = createBrowserTestHarness();
+  try {
+    const now = Date.parse("2026-09-01T00:00:09.000Z");
+    render(
+      <AgentTranscript
+        live
+        generating
+        now={now}
+        settlements={[]}
+        messages={[
+          {
+            id: "live-1",
+            role: "assistant",
+            purpose: "coordinator",
+            display: "Now",
+            createdAt: "2026-09-01T00:00:00.000Z",
+            parts: [
+              {
+                type: "tool",
+                toolName: "entity_read.get",
+                toolCallId: "r1",
+                input: { entity: "purchase", id: "PUR-4K7M" },
+                state: "output-available",
+                output: { id: "PUR-4K7M" },
+                durationMs: 110,
+                refs: [
+                  {
+                    entity: "purchase",
+                    id: "PUR-4K7M",
+                    label: "Synthetic Order",
+                  },
+                ],
+              },
+              {
+                type: "tool",
+                toolName: "entity_read.list",
+                toolCallId: "r2",
+                input: { entity: "expense", purchaseId: "PUR-4K7M" },
+                state: "output-available",
+                output: { items: [] },
+                durationMs: 90,
+                refs: [
+                  {
+                    entity: "purchase",
+                    id: "PUR-4K7M",
+                    label: "Synthetic Order",
+                  },
+                ],
+              },
+              {
+                type: "reasoning",
+                text: "Checking remaining line items.",
+                startedAt: "2026-09-01T00:00:05.000Z",
+              },
+            ],
+          },
+        ]}
+      />,
+      { wrapper: harness.wrapper },
+    );
+
+    expect(screen.getByText("Thinking 0:04")).toBeTruthy();
+    expect(screen.getByText("Read 2 records")).toBeTruthy();
+    expect(screen.getByText("Synthetic Order")).toBeTruthy();
+  } finally {
+    harness.dispose();
   }
 });

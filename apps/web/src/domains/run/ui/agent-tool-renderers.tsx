@@ -1,4 +1,10 @@
+import type { AgentConversationEntityRef } from "@cubby/schemas/agent-conversation";
 import { countLabel } from "@cubby/schemas/values/pluralize";
+import {
+  PUBLIC_SHORTCODE_PREFIXES,
+  SHORTCODE_BODY_PATTERN,
+  parseShortcode,
+} from "@cubby/schemas/values/shortcode";
 import type { ReactNode } from "react";
 import { z } from "zod";
 
@@ -9,6 +15,27 @@ import { EmptyState } from "~/ui/primitives/empty-state";
 
 const jsonValue = z.json();
 type JsonValue = z.infer<typeof jsonValue>;
+
+export type ToolCategory =
+  | "search"
+  | "read"
+  | "write"
+  | "browser"
+  | "photo"
+  | "code"
+  | "control"
+  | "other";
+
+export interface ToolPresentation {
+  category: ToolCategory;
+  /** Human-readable verb phrase for completed or active state. */
+  verb: string;
+  activeVerb: string;
+  /** Whether adjacent calls in this category can collapse into a single summary beat. */
+  groupable: boolean;
+  /** Plural noun for grouped beats (e.g. "queries", "records"). */
+  groupUnit: string;
+}
 
 /** A recorded call under its display name (`tool.action`). */
 export type ToolCall = {
@@ -322,6 +349,291 @@ export function toolRenderer(name: string): ToolRenderer | undefined {
 
 export function toolSummary(call: ToolCall): string | null {
   return toolRenderer(call.name)?.summary?.(call) ?? scalarSummary(call.input);
+}
+
+const TOOL_PRESENTATIONS: Record<string, ToolPresentation> = {
+  "search.global": {
+    category: "search",
+    verb: "Searched",
+    activeVerb: "Searching",
+    groupable: true,
+    groupUnit: "query",
+  },
+  "search.similar": {
+    category: "search",
+    verb: "Compared similar",
+    activeVerb: "Comparing",
+    groupable: true,
+    groupUnit: "query",
+  },
+  "entity_read.search": {
+    category: "search",
+    verb: "Searched",
+    activeVerb: "Searching",
+    groupable: true,
+    groupUnit: "query",
+  },
+  "entity_read.get": {
+    category: "read",
+    verb: "Read",
+    activeVerb: "Reading",
+    groupable: true,
+    groupUnit: "record",
+  },
+  "entity_read.list": {
+    category: "read",
+    verb: "Listed",
+    activeVerb: "Listing",
+    groupable: true,
+    groupUnit: "list",
+  },
+  "entity_read.resolve": {
+    category: "search",
+    verb: "Resolved",
+    activeVerb: "Resolving",
+    groupable: true,
+    groupUnit: "lookup",
+  },
+  "finance_read.match": {
+    category: "search",
+    verb: "Matched ledger",
+    activeVerb: "Matching ledger",
+    groupable: true,
+    groupUnit: "match",
+  },
+  "product_enrichment_read.search": {
+    category: "search",
+    verb: "Searched catalog",
+    activeVerb: "Searching catalog",
+    groupable: true,
+    groupUnit: "query",
+  },
+  "product_enrichment_read.fetch_page_markdown": {
+    category: "browser",
+    verb: "Fetched page",
+    activeVerb: "Fetching page",
+    groupable: false,
+    groupUnit: "page",
+  },
+  "run_read.run_context": {
+    category: "read",
+    verb: "Loaded run context",
+    activeVerb: "Loading run context",
+    groupable: true,
+    groupUnit: "read",
+  },
+  "run_read.repair_context": {
+    category: "read",
+    verb: "Loaded repair context",
+    activeVerb: "Loading repair context",
+    groupable: true,
+    groupUnit: "read",
+  },
+  "run_read.repair_products": {
+    category: "read",
+    verb: "Read repair products",
+    activeVerb: "Reading repair products",
+    groupable: true,
+    groupUnit: "read",
+  },
+  "run_read.product_candidates": {
+    category: "search",
+    verb: "Checked candidates",
+    activeVerb: "Checking candidates",
+    groupable: true,
+    groupUnit: "lookup",
+  },
+  "image_read.status": {
+    category: "photo",
+    verb: "Checked image analysis",
+    activeVerb: "Checking image analysis",
+    groupable: true,
+    groupUnit: "check",
+  },
+  "entity.create": {
+    category: "write",
+    verb: "Created",
+    activeVerb: "Creating",
+    groupable: false,
+    groupUnit: "record",
+  },
+  "entity.update": {
+    category: "write",
+    verb: "Updated",
+    activeVerb: "Updating",
+    groupable: false,
+    groupUnit: "record",
+  },
+  "entity.commands": {
+    category: "write",
+    verb: "Applied changes",
+    activeVerb: "Applying changes",
+    groupable: false,
+    groupUnit: "batch",
+  },
+  "purchase_import.prepare": {
+    category: "write",
+    verb: "Prepared order",
+    activeVerb: "Preparing order",
+    groupable: false,
+    groupUnit: "order",
+  },
+  "purchase_import.commit": {
+    category: "write",
+    verb: "Committed import",
+    activeVerb: "Committing import",
+    groupable: false,
+    groupUnit: "import",
+  },
+  "run.propose_groups": {
+    category: "photo",
+    verb: "Proposed photo groups",
+    activeVerb: "Proposing photo groups",
+    groupable: false,
+    groupUnit: "proposal",
+  },
+  claim_next_import_work: {
+    category: "control",
+    verb: "Claimed work",
+    activeVerb: "Claiming work",
+    groupable: false,
+    groupUnit: "claim",
+  },
+  codemode: {
+    category: "code",
+    verb: "Ran script",
+    activeVerb: "Running script",
+    groupable: false,
+    groupUnit: "script",
+  },
+};
+
+export function toolPresentation(name: string): ToolPresentation {
+  const exact = TOOL_PRESENTATIONS[name];
+  if (exact) return exact;
+  if (name.startsWith("search.") || name.includes("_search")) {
+    return {
+      category: "search",
+      verb: "Searched",
+      activeVerb: "Searching",
+      groupable: true,
+      groupUnit: "query",
+    };
+  }
+  if (
+    name.includes("_read.") ||
+    name.endsWith(".get") ||
+    name.endsWith(".list") ||
+    name.endsWith(".status")
+  ) {
+    return {
+      category: "read",
+      verb: "Read",
+      activeVerb: "Reading",
+      groupable: true,
+      groupUnit: "read",
+    };
+  }
+  if (
+    name.includes("browser") ||
+    name.includes("chrome") ||
+    name.includes("page") ||
+    name.includes("screenshot")
+  ) {
+    return {
+      category: "browser",
+      verb: "Browsed",
+      activeVerb: "Reading page",
+      groupable: false,
+      groupUnit: "page",
+    };
+  }
+  if (name.includes("image") || name.includes("photo")) {
+    return {
+      category: "photo",
+      verb: "Processed photo",
+      activeVerb: "Processing photo",
+      groupable: false,
+      groupUnit: "photo",
+    };
+  }
+  if (
+    name.startsWith("entity.") ||
+    name.includes("commit") ||
+    name.includes("propose") ||
+    name.includes("update") ||
+    name.includes("create") ||
+    name.includes("apply")
+  ) {
+    return {
+      category: "write",
+      verb: "Updated",
+      activeVerb: "Updating",
+      groupable: false,
+      groupUnit: "change",
+    };
+  }
+  return {
+    category: "other",
+    verb: name,
+    activeVerb: name,
+    groupable: false,
+    groupUnit: "call",
+  };
+}
+
+const CLIENT_SHORTCODE_RE = new RegExp(
+  `\\b(?:${PUBLIC_SHORTCODE_PREFIXES.join("|")})${SHORTCODE_BODY_PATTERN}\\b`,
+  "gu",
+);
+
+/** Fallback shortcode extraction when a historical snapshot lacks server-side `refs[]`. */
+export function fallbackToolRefs(
+  call: ToolCall,
+  limit = 4,
+): AgentConversationEntityRef[] {
+  const seen = new Set<string>();
+  const out: AgentConversationEntityRef[] = [];
+  const scan = (val: unknown, depth = 0) => {
+    if (out.length >= limit || depth > 4 || val == null) return;
+    if (typeof val === "string") {
+      const exact = parseShortcode(val);
+      if (exact) {
+        if (!seen.has(exact.shortcode)) {
+          seen.add(exact.shortcode);
+          out.push({ entity: exact.type, id: exact.shortcode });
+        }
+        return;
+      }
+      if (val.length <= 800) {
+        for (const match of val.matchAll(CLIENT_SHORTCODE_RE)) {
+          if (out.length >= limit) break;
+          const parsed = parseShortcode(match[0]);
+          if (parsed && !seen.has(parsed.shortcode)) {
+            seen.add(parsed.shortcode);
+            out.push({ entity: parsed.type, id: parsed.shortcode });
+          }
+        }
+      }
+      return;
+    }
+    if (Array.isArray(val)) {
+      for (const item of val) {
+        if (out.length >= limit) break;
+        scan(item, depth + 1);
+      }
+      return;
+    }
+    if (typeof val === "object") {
+      for (const entry of Object.values(val)) {
+        if (out.length >= limit) break;
+        scan(entry, depth + 1);
+      }
+    }
+  };
+  scan(call.output);
+  scan(call.input);
+  return out;
 }
 
 function ResultList({

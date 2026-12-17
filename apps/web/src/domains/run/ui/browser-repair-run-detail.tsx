@@ -225,6 +225,27 @@ function RunMediaThumb({
   );
 }
 
+function actionEntityIds(
+  action: BrowserRepairAction,
+  outcome: BrowserRepairActionOutcome | undefined,
+): Set<string> {
+  const ids = new Set<string>();
+  if (action.purchaseShortcode) ids.add(action.purchaseShortcode);
+  if (action.kind === "link_expense_product") {
+    ids.add(action.expenseShortcode);
+    if (outcome?.entityShortcode) ids.add(outcome.entityShortcode);
+    if (action.existingProductShortcode)
+      ids.add(action.existingProductShortcode);
+  }
+  if (
+    action.kind === "attach_product_cover" ||
+    action.kind === "update_product_metadata"
+  ) {
+    ids.add(action.productShortcode);
+  }
+  return ids;
+}
+
 function ChangeRowItem({
   runPublicId,
   action,
@@ -235,6 +256,8 @@ function ChangeRowItem({
   canUndo,
   undoingKey,
   stagedImages,
+  highlighted,
+  onHoverEntityIds,
   onToggle,
   onUndo,
 }: {
@@ -247,11 +270,14 @@ function ChangeRowItem({
   canUndo: boolean;
   undoingKey: string | null;
   stagedImages: BrowserLiveState["stagedImages"];
+  highlighted?: boolean;
+  onHoverEntityIds?: (ids: ReadonlySet<string>) => void;
   onToggle: (id: string) => void;
   onUndo: (ids: string[]) => void;
 }) {
   const mediaKey = stagedMediaKeyOf(action);
   const subtitle = compactActionSubtitle(action);
+  const entityIds = actionEntityIds(action, outcome);
   const statusGlyph =
     effectiveStatus === "applied"
       ? "✓"
@@ -262,13 +288,26 @@ function ChangeRowItem({
           : "·";
   const statusCls =
     effectiveStatus === "applied"
-      ? "inline-grid size-4 shrink-0 place-items-center rounded bg-emerald-700 text-2xs font-bold text-white"
+      ? "inline-grid size-4 shrink-0 place-items-center rounded bg-positive text-2xs font-bold text-primary-foreground"
       : effectiveStatus === "failed"
-        ? "inline-grid size-4 shrink-0 place-items-center rounded bg-amber-600 text-2xs font-bold text-white"
+        ? "inline-grid size-4 shrink-0 place-items-center rounded bg-warning text-2xs font-bold text-primary-foreground"
         : "inline-grid size-4 shrink-0 place-items-center rounded bg-muted text-2xs font-semibold text-muted-foreground";
 
   return (
-    <div className="flex items-center gap-2.5 px-3 py-2 text-xs">
+    <div
+      data-highlighted={highlighted ? "true" : undefined}
+      onMouseEnter={
+        onHoverEntityIds && entityIds.size > 0
+          ? () => onHoverEntityIds(entityIds)
+          : undefined
+      }
+      onMouseLeave={
+        onHoverEntityIds && entityIds.size > 0
+          ? () => onHoverEntityIds(new Set())
+          : undefined
+      }
+      className={`flex items-center gap-2.5 px-3 py-2 text-xs transition-colors ${highlighted ? "bg-row-selected/60" : ""}`}
+    >
       {isPendingReview ? (
         <input
           id={`repair-action-${action.id}`}
@@ -681,7 +720,7 @@ function InterventionBanner({
   onAction: (action: "continue" | "cancel") => void;
 }) {
   return (
-    <div className="border-b border-border bg-amber-50/70 px-3 py-2.5">
+    <div className="border-b border-warning/30 bg-warning-surface px-3 py-2.5">
       <Stack gap="xs">
         <Row justify="between" align="center" wrap gap="xs">
           <strong className="text-xs">Action needed in Chrome</strong>
@@ -904,10 +943,14 @@ export function BrowserRepairRunView({
   run,
   browserState,
   onRefresh,
+  highlightedEntityIds,
+  onHoverEntityIds,
 }: {
   run: RunDetail;
   browserState: BrowserLiveState | undefined;
   onRefresh?: () => void;
+  highlightedEntityIds?: ReadonlySet<string>;
+  onHoverEntityIds?: (ids: ReadonlySet<string>) => void;
 }) {
   const queryClient = useQueryClient();
   const { status: chromeStatus } = useChromeBridgeStatus();
@@ -1221,6 +1264,11 @@ export function BrowserRepairRunView({
                 effectiveStatus === "applied" &&
                 Boolean(outcome?.undo?.reversible && !outcome.undo.undoneAt);
 
+              const rowIds = actionEntityIds(action, outcome);
+              const rowHighlighted =
+                Boolean(highlightedEntityIds?.size) &&
+                [...rowIds].some((id) => highlightedEntityIds?.has(id));
+
               return (
                 <ChangeRowItem
                   key={action.id}
@@ -1233,6 +1281,8 @@ export function BrowserRepairRunView({
                   canUndo={canUndo}
                   undoingKey={undoingKey}
                   stagedImages={browserState.stagedImages}
+                  highlighted={rowHighlighted}
+                  onHoverEntityIds={onHoverEntityIds}
                   onToggle={toggleAction}
                   onUndo={(ids) => void handleUndo(ids)}
                 />

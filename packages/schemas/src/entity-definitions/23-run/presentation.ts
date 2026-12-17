@@ -23,6 +23,7 @@ export const runPresentation = defineEntityPresentation({
   },
   progress: { field: "progressMeter", note: "outcomeLine" },
   detail: {
+    defaultLens: "summary",
     lines: [
       { label: "Why", field: "whyLine" },
       { label: "What", field: "whatLine" },

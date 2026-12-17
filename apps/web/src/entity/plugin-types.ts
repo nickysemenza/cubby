@@ -36,7 +36,10 @@ import type {
   DetailSlotComponent,
 } from "~/entity/entity-detail/detail-slots";
 import type { SectionActionComponent } from "~/entity/entity-detail/section-actions";
-import type { LazyEntitySummaryComponent } from "~/entity/entity-detail/summary-contract";
+import type {
+  LazyEntityRecordComponent,
+  LazyEntitySummaryComponent,
+} from "~/entity/entity-detail/summary-contract";
 import type { ListSlotComponent } from "~/entity/entity-list/list-slot-types";
 import type { ListEntity } from "~/entity/model/list-contracts";
 import type { PresentationCoverage } from "~/entity/presentation-coverage";
@@ -120,6 +123,7 @@ type DetailExtensions<E extends Entity> = [E] extends [GenericDetailEntity]
       readonly detailEditOverride?: DetailEditOverride<DetailRecordOf<E>>;
       readonly recordOverview?: DetailSlot<E>;
       readonly detailSummary?: LazyEntitySummaryComponent<E>;
+      readonly detailRecord?: LazyEntityRecordComponent<E>;
     }
   : {
       readonly headerAction?: undefined;
@@ -128,6 +132,7 @@ type DetailExtensions<E extends Entity> = [E] extends [GenericDetailEntity]
       readonly detailEditOverride?: undefined;
       readonly recordOverview?: undefined;
       readonly detailSummary?: undefined;
+      readonly detailRecord?: undefined;
     };
 
 type CreateFromTermHandler = (
@@ -200,6 +205,7 @@ export interface AnyEntityWebPlugin {
   readonly detailEditOverride?: DetailEditOverride<never>;
   readonly recordOverview?: DetailSlot<never>;
   readonly detailSummary?: LazyEntitySummaryComponent<never>;
+  readonly detailRecord?: LazyEntityRecordComponent<never>;
   readonly controlRenderers?: Readonly<
     Partial<
       Record<

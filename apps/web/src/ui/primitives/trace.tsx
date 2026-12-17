@@ -24,16 +24,19 @@ function Trace({ className, ...props }: React.ComponentProps<"div">) {
 function TraceLine({
   className,
   status,
+  highlighted,
   ...props
 }: React.ComponentProps<"span"> & {
   status?: "running" | "error" | "pending";
+  highlighted?: boolean;
 }) {
   return (
     <span
       data-slot="trace-line"
       data-status={status}
+      data-highlighted={highlighted ? "true" : undefined}
       className={cn(
-        "flex w-fit max-w-full min-w-0 items-center gap-1.5 font-mono text-xs/5 text-muted-foreground transition-colors data-[status=error]:text-destructive data-[status=pending]:opacity-60",
+        "flex w-fit max-w-full min-w-0 items-center gap-1.5 rounded-chip px-1 py-0.5 font-sans text-sm/5 text-muted-foreground transition-colors data-[highlighted=true]:bg-row-selected data-[highlighted=true]:text-foreground data-[status=error]:text-destructive data-[status=pending]:opacity-60",
         className,
       )}
       {...props}

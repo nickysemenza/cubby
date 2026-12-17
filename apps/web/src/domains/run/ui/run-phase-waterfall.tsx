@@ -101,57 +101,181 @@ const SPAN_LABEL: Record<SpanKind, string> = {
   hold: "Held",
 };
 
+export interface WaterfallMarker {
+  id: string;
+  atMs: number;
+  label: string;
+  kind: "turn" | "error" | "outcome";
+}
+
 /**
  * The Run's phase waterfall: the step strip for step-ledger Runs and one
- * lane per phase with compute drawn solid and holds hatched.
+ * lane per phase with compute drawn solid and holds hatched. Supports
+ * time-axis ticks, a live `now` hairline, beat markers, and Clock Lock scrub.
  */
 export function RunPhaseWaterfall({
   health,
   overview,
   waitUntil,
   now,
+  markers,
+  cursorMs,
+  onSelectTime,
+  onSelectMarker,
+  compact = false,
 }: {
   health: RunHealth;
   overview?: RunOverview | null;
   /** When the open hold lifts, for its lane's trailing text. */
   waitUntil: string | null;
   now: number;
+  /** Optional turn/beat markers placed along the shared time axis. */
+  markers?: readonly WaterfallMarker[];
+  /** Currently locked or hovered timestamp (ms since epoch) for Clock Lock. */
+  cursorMs?: number | null;
+  onSelectTime?: (atMs: number | null) => void;
+  onSelectMarker?: (markerId: string) => void;
+  compact?: boolean;
 }) {
   const { lanes, start, span } = phaseLanes(health, now);
+  const hasRange = Number.isFinite(start) && lanes.length > 0;
+  const end = hasRange ? start + span : now;
+  const liveRun = health.verdict !== "ended";
+  const pctOf = (atMs: number) =>
+    Math.max(0, Math.min(100, ((atMs - start) / span) * 100));
+  const cursorPct =
+    hasRange && cursorMs !== null && cursorMs !== undefined
+      ? pctOf(cursorMs)
+      : null;
+
   return (
-    <div className="grid min-w-0 gap-3" data-testid="run-phase-waterfall">
+    <div className="grid min-w-0 gap-2.5" data-testid="run-phase-waterfall">
       {overview ? <StepSummary overview={overview} /> : null}
       {lanes.length ? (
         <div className="grid min-w-0 gap-1">
+          <div className="grid min-w-0 grid-cols-[minmax(0,9rem)_minmax(4rem,1fr)_auto] items-center gap-x-3 text-2xs text-muted-foreground tabular-nums">
+            <span className="font-medium">Phase</span>
+            <div className="flex items-center justify-between font-mono">
+              <span>0s</span>
+              <span>{formatDuration(Math.round(span / 2))}</span>
+              <span>
+                {liveRun
+                  ? `now (${formatDuration(span)})`
+                  : formatDuration(span)}
+              </span>
+            </div>
+            <span className="text-right font-mono">Elapsed</span>
+          </div>
           <ul aria-label="Run phases" className="grid min-w-0">
             {lanes.map((lane) => (
               <li
                 key={lane.phase}
-                className="grid min-h-(--table-row-height) min-w-0 grid-cols-[minmax(0,9rem)_minmax(4rem,1fr)_auto] items-center gap-x-3 border-b border-border text-sm"
+                className={cn(
+                  "grid min-w-0 grid-cols-[minmax(0,9rem)_minmax(4rem,1fr)_auto] items-center gap-x-3 border-b border-border text-sm",
+                  compact ? "min-h-7 py-0.5" : "min-h-(--table-row-height)",
+                )}
               >
-                <span className="truncate" title={lane.phase}>
+                <span
+                  className="truncate text-xs font-medium text-foreground"
+                  title={lane.phase}
+                >
                   {humanizeKey(lane.phase)}
                 </span>
-                <span
-                  aria-hidden
-                  className="relative h-2.5 min-w-0 overflow-hidden rounded-[2px] bg-muted"
-                >
-                  {lane.spans.map((item) => (
-                    <span
-                      key={item.key}
-                      title={`${SPAN_LABEL[item.kind]}${item.hold ? ` · ${waitCauseLabel(item.hold)}` : ""} · ${formatDuration(item.durationMs)}`}
-                      className={cn(
-                        "absolute inset-y-0 min-w-0.5",
-                        SPAN_CLASS[item.kind],
-                      )}
-                      style={{
-                        left: `${((item.start - start) / span) * 100}%`,
-                        width: `${((item.end - item.start) / span) * 100}%`,
-                        ...(item.kind === "hold" ? HATCH : undefined),
+                {onSelectTime ? (
+                  <div
+                    className="relative h-3 min-w-0 cursor-crosshair overflow-hidden rounded-[2px] bg-muted focus-within:ring-2 focus-within:ring-ring"
+                    onMouseMove={(event) => {
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      if (rect.width <= 0) return;
+                      const ratio = Math.max(
+                        0,
+                        Math.min(1, (event.clientX - rect.left) / rect.width),
+                      );
+                      onSelectTime(start + ratio * span);
+                    }}
+                  >
+                    <input
+                      type="range"
+                      aria-label={`${humanizeKey(lane.phase)} timeline position`}
+                      min={0}
+                      max={Math.max(1, Math.round(span))}
+                      step={Math.max(100, Math.round(span / 40))}
+                      value={
+                        cursorMs !== null && cursorMs !== undefined
+                          ? Math.round(
+                              Math.max(0, Math.min(span, cursorMs - start)),
+                            )
+                          : 0
+                      }
+                      onChange={(event) => {
+                        onSelectTime(start + Number(event.currentTarget.value));
                       }}
+                      className="absolute inset-0 z-10 h-full w-full cursor-crosshair opacity-0"
                     />
-                  ))}
-                </span>
+                    {lane.spans.map((item) => (
+                      <span
+                        key={item.key}
+                        title={`${SPAN_LABEL[item.kind]}${item.hold ? ` · ${waitCauseLabel(item.hold)}` : ""} · ${formatDuration(item.durationMs)}`}
+                        className={cn(
+                          "absolute inset-y-0 min-w-0.5",
+                          SPAN_CLASS[item.kind],
+                        )}
+                        style={{
+                          left: `${((item.start - start) / span) * 100}%`,
+                          width: `${((item.end - item.start) / span) * 100}%`,
+                          ...(item.kind === "hold" ? HATCH : undefined),
+                        }}
+                      />
+                    ))}
+                    {liveRun && end >= start ? (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-y-0 right-0 w-0.5 bg-running"
+                      />
+                    ) : null}
+                    {cursorPct !== null ? (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-y-0 w-0.5 bg-link"
+                        style={{ left: `${cursorPct}%` }}
+                      />
+                    ) : null}
+                  </div>
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className="relative h-3 min-w-0 overflow-hidden rounded-[2px] bg-muted"
+                  >
+                    {lane.spans.map((item) => (
+                      <span
+                        key={item.key}
+                        title={`${SPAN_LABEL[item.kind]}${item.hold ? ` · ${waitCauseLabel(item.hold)}` : ""} · ${formatDuration(item.durationMs)}`}
+                        className={cn(
+                          "absolute inset-y-0 min-w-0.5",
+                          SPAN_CLASS[item.kind],
+                        )}
+                        style={{
+                          left: `${((item.start - start) / span) * 100}%`,
+                          width: `${((item.end - item.start) / span) * 100}%`,
+                          ...(item.kind === "hold" ? HATCH : undefined),
+                        }}
+                      />
+                    ))}
+                    {liveRun && end >= start ? (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-y-0 right-0 w-0.5 bg-running"
+                      />
+                    ) : null}
+                    {cursorPct !== null ? (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-y-0 w-0.5 bg-link"
+                        style={{ left: `${cursorPct}%` }}
+                      />
+                    ) : null}
+                  </span>
+                )}
                 <span className="font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums">
                   {formatDuration(lane.computeMs)}
                   {lane.holdMs ? ` + ${formatDuration(lane.holdMs)} held` : ""}
@@ -170,7 +294,48 @@ export function RunPhaseWaterfall({
               </li>
             ))}
           </ul>
-          <WaterfallLegend />
+          {markers && markers.length > 0 && hasRange ? (
+            <div className="grid min-w-0 grid-cols-[minmax(0,9rem)_minmax(4rem,1fr)_auto] items-center gap-x-3 pt-0.5">
+              <span className="text-2xs text-muted-foreground">
+                Agent beats
+              </span>
+              <div className="relative h-3.5 min-w-0">
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-x-0 top-1/2 h-px bg-border"
+                />
+                {markers.map((marker) => (
+                  <button
+                    key={marker.id}
+                    type="button"
+                    title={marker.label}
+                    aria-label={marker.label}
+                    onClick={() => onSelectMarker?.(marker.id)}
+                    className={cn(
+                      "absolute top-1/2 size-2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-card transition-transform hover:scale-125 focus-visible:ring-2 focus-visible:ring-ring",
+                      marker.kind === "error"
+                        ? "bg-destructive"
+                        : marker.kind === "outcome"
+                          ? "bg-positive"
+                          : "bg-link",
+                    )}
+                    style={{ left: `${pctOf(marker.atMs)}%` }}
+                  />
+                ))}
+                {cursorPct !== null ? (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0 w-0.5 bg-link"
+                    style={{ left: `${cursorPct}%` }}
+                  />
+                ) : null}
+              </div>
+              <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                {formatCount(markers.length)}
+              </span>
+            </div>
+          ) : null}
+          {!compact ? <WaterfallLegend /> : null}
         </div>
       ) : (
         <p className="text-sm text-muted-foreground">
