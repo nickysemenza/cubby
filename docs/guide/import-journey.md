@@ -119,6 +119,8 @@ The purchase import service owns the admission, settlement, retry and coverage c
 
 ## Chrome Capture and Pi
 
+See [how Chrome, Pi and AI Gateway work together](cloudflare-platform.md#how-chrome-pi-and-ai-gateway-work-together) for the wider system.
+
 Suppose a receipt is missing a product photo. A member can save the order page
 from [Cubby Capture](../../apps/chrome/README.md), or start a Run and let Pi
 look for the photo. The store session stays in Chrome. Cubby hosts Pi and
