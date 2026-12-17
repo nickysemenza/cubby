@@ -1,3 +1,9 @@
+import {
+  dataCheckLabel,
+  dataCheckPresentation,
+  dataCheckKind,
+  dataExceptionReasonLabel,
+} from "@cubby/schemas/data-quality";
 import type { WorkCauseQueueOutput } from "@cubby/schemas/work-queue";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -136,6 +142,60 @@ export function RecentShipmentChecks() {
   );
 }
 
+type Assessment = NonNullable<
+  WorkCauseQueueOutput["items"][number]["assessments"]
+>[number];
+function assessmentLabel({ state, check }: Assessment) {
+  if (state === "passed")
+    return dataCheckKind[check] === "defect" ? "Passed" : "Found";
+  return {
+    confirmed_absent: "Confirmed absent",
+    waiting: "Waiting",
+    unresolved: "Unresolved",
+    not_applicable: "Not applicable",
+    excepted: "Accepted exception",
+    unknown: "Unknown",
+  }[state];
+}
+
+function CheckDetails({ checks }: { checks: Assessment[] }) {
+  return (
+    <div className="basis-full">
+      <Disclosure summary="Check details">
+        <dl className="grid gap-1 py-1 text-xs">
+          {checks.map((result) => (
+            <div
+              key={result.check}
+              className="flex flex-wrap justify-between gap-x-4"
+            >
+              <dt>
+                {result.state === "passed"
+                  ? dataCheckPresentation[result.check].satisfiedLabel
+                  : dataCheckLabel[result.check]}
+              </dt>
+              <dd className="flex flex-wrap gap-x-2">
+                <span>{assessmentLabel(result)}</span>
+                {result.reason &&
+                  dataExceptionReasonLabel[result.reason] !==
+                    assessmentLabel(result) && (
+                    <span className="text-muted-foreground">
+                      {dataExceptionReasonLabel[result.reason]}
+                    </span>
+                  )}
+                {result.recordedAt && (
+                  <time dateTime={result.recordedAt}>
+                    {result.recordedAt.slice(0, 10)}
+                  </time>
+                )}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </Disclosure>
+    </div>
+  );
+}
+
 function CheckRecords({
   group,
   recent = false,
@@ -204,6 +264,9 @@ function CheckRecords({
         >
           Ask Pi
         </Link>
+      )}
+      {!recent && !!row.assessments?.length && (
+        <CheckDetails checks={row.assessments} />
       )}
     </div>
   );

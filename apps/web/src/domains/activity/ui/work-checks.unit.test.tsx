@@ -69,6 +69,17 @@ it.each([
         shared: true,
         gaps: [],
         dataQuality: null,
+        assessments: [
+          {
+            check: "order_id",
+            state: "confirmed_absent",
+            reason: "not_issued",
+            recordedAt: "2026-01-01T00:00:00.000Z",
+          },
+          { check: "purchase_date", state: "passed" },
+          { check: "purchase_itemization", state: "not_applicable" },
+          { check: "purchase_display_image", state: "unknown" },
+        ],
         amount: null,
         date: null,
         link: { kind: "record" },
@@ -82,6 +93,15 @@ it.each([
     );
     expect(await screen.findByText(label)).toBeVisible();
     expect(screen.getByText("Verify the order receipt.")).toBeVisible();
+    fireEvent.click(screen.getByText("Check details"));
+    for (const text of [
+      "Confirmed absent",
+      "Found",
+      "Not applicable",
+      "Unknown",
+      "Never issued",
+    ])
+      expect(screen.getByText(text)).toBeVisible();
   },
 );
 

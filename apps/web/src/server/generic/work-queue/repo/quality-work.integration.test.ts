@@ -246,6 +246,17 @@ describe("Work quality coverage", () => {
       expect(live?.gaps.map((g) => g.check).sort()).toEqual(
         row.gaps.map((g) => g.check).sort(),
       );
+      expect(row.assessments).toEqual(
+        expect.arrayContaining([
+          { check: "planting_location", state: "unresolved" },
+          { check: "planting_lifecycle", state: "passed" },
+          {
+            check: "planting_finished",
+            state:
+              row.id === rows[1]!.shortcode ? "unresolved" : "not_applicable",
+          },
+        ]),
+      );
       expect(row.reasonKeys).toContain(reason);
       expect(row.reasonKeys.includes("planting_finished")).toBe(
         row.id === rows[1]!.shortcode,

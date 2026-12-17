@@ -65,6 +65,7 @@ export const gapDeclaration = (
   link: { kind: "record" as const },
   carriesGaps: true,
   inputLabel: `${entitySummary[entity].singular} quality checks`,
+  assessmentChecks: workQueueGapChecks(gapView(entity)),
   reasons: workQueueGapChecks(gapView(entity)).map((check) => ({
     key: check,
     label: dataCheckMessage[check],

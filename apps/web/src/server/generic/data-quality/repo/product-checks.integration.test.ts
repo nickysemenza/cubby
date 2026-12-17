@@ -20,10 +20,12 @@ import {
   detachProductComponents,
 } from "~/domains/product/server/repo/product-components";
 import { fetchProductPageMarkdownForProduct } from "~/domains/product/server/repo/public-urls";
+import { workQueueComposition } from "~/domains/work/server/service/work-queue-composition";
 import { readRecordWorkQueue } from "~/domains/work/server/service/work-queue-read";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { compileProblemFilters } from "~/server/generic/problems/repo/problem-filter-semantics";
+import { readWorkCausesWith } from "~/server/generic/work-queue/repo/work-queue";
 import {
   drainFixtureDerivedWrites,
   drainStoredDerived,
@@ -185,6 +187,37 @@ describe("stored Product quality", () => {
       },
       ctx.actor,
     );
+    const composition = await workQueueComposition();
+    const shared = { memberOnly: true, memberPartyId: null };
+    const imageSummary = await readWorkCausesWith(ctx.db, composition, {
+      ...shared,
+      input: { reason: "product_image" },
+    });
+    const imageWork = await readWorkCausesWith(ctx.db, composition, {
+      ...shared,
+      input: { cause: imageSummary.causes[0]!.key },
+    });
+    const details = imageWork.items
+      .find((row) => row.id === item.id)
+      ?.assessments?.map((result) => result.check);
+    expect(details).toContain("product_image");
+    expect(details).not.toContain("amazon_asin");
+    const explanation = async () => {
+      const view = { memberOnly: false, memberPartyId: null };
+      const { causes } = await readWorkCausesWith(ctx.db, composition, {
+        ...view,
+        input: { reason: "product_category" },
+      });
+      const cause = causes.find((group) => group.source === "research:product");
+      if (!cause) throw new Error("Expected product category work");
+      const { items } = await readWorkCausesWith(ctx.db, composition, {
+        ...view,
+        input: { cause: cause.key },
+      });
+      return items
+        .find((row) => row.id === item.id)
+        ?.assessments?.find((entry) => entry.check === check);
+    };
     const quality = async () =>
       (
         await loadDataQualities(ctx.db, "product", [item.entityId], "stored")
@@ -199,13 +232,21 @@ describe("stored Product quality", () => {
     expect((await quality()).exceptions).toContainEqual(
       expect.objectContaining({ check, state: "active" }),
     );
+    expect(await explanation()).toEqual({
+      check,
+      state: "confirmed_absent",
+      reason: "not_issued",
+      recordedAt: expect.any(String),
+    });
     await updateProduct(ctx.db, item.entityId, { model: "EX-101" }, ctx.actor);
     await refresh();
     expect((await quality()).exceptions).toContainEqual(
       expect.objectContaining({ check, state: "stale" }),
     );
+    expect(await explanation()).toEqual({ check, state: "passed" });
     await updateProduct(ctx.db, item.entityId, { model: null }, ctx.actor);
     await refresh();
+    expect(await explanation()).toEqual({ check, state: "unresolved" });
     const reopened = await quality();
     expect(reopened.exceptions).toContainEqual(
       expect.objectContaining({ check, state: "stale" }),

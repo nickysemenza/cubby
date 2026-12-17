@@ -90,6 +90,8 @@ export interface WorkSource {
   readonly id: string;
   /** Preserve source reasons and keys when record quality adds gap details. */
   readonly preserveReason?: boolean;
+  /** Checks with the same record authority as this source, including resolved ones. */
+  readonly assessmentChecks?: readonly DataCheck[];
   /** Candidate preparation only builds SQL and may share a summary round trip. */
   readonly setBased?: true;
   readonly family: WorkFamily;

@@ -1112,7 +1112,7 @@ async function renderOrderHistoryControls(
     );
   }
   for (const [index, profile] of profiles.entries()) {
-    const row = element("div");
+    const row = element("div", { className: "actions" });
     const change = async (action: "pause" | "revoke") => {
       const result = await updateOrderHistoryProfile(
         grantId,

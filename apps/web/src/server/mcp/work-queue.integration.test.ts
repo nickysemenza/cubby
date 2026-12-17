@@ -87,6 +87,13 @@ describe("Work causes MCP", () => {
     expect(first.items).toMatchObject([
       { entity: "vendorAccount", displayImages: [] },
     ]);
+    expect(first.items[0]?.assessments).toEqual(
+      expect.arrayContaining([
+        { check: "vendoraccount_display_image", state: "unresolved" },
+        { check: "vendor_account_vendor", state: "passed" },
+        { check: "vendor_account_member", state: "passed" },
+      ]),
+    );
     if (!first.nextCursor) throw new Error("Work continuation missing");
     const continuation = { ...page, cursor: first.nextCursor };
     const second = output.parse((await read(continuation)).structuredContent);
