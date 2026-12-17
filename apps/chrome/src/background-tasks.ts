@@ -1542,6 +1542,7 @@ function agentLinksFromBundle(
       ...(text ? { text } : {}),
     })),
   ];
+  const navigation = new Set<string>();
   const classified: {
     ref: string;
     label: string;
@@ -1569,10 +1570,13 @@ function agentLinksFromBundle(
               /\/orders?\b/iu.test(parsed.pathname)
             ? "order"
             : "other";
+    if ("navigation" in link && link.navigation) navigation.add(cleanHref);
     classified.push({ ref: "", label, href: cleanHref, kind });
   }
   const rank = { receipt: 0, order: 1, product: 2, other: 3 } as const;
-  classified.sort((a, b) => rank[a.kind] - rank[b.kind]);
+  const priority = (link: (typeof classified)[number]) =>
+    navigation.has(link.href) ? -1 : rank[link.kind];
+  classified.sort((a, b) => priority(a) - priority(b));
   return classified.slice(0, 40).map((entry, idx) => ({
     ...entry,
     ref: `l${idx + 1}`,

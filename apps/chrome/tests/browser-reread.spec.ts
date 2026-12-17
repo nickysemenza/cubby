@@ -287,3 +287,61 @@ for (const scenario of [
       await harness.cleanup();
     }
   });
+
+test("a crowded unfamiliar storefront keeps history and its next page reachable", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  const url = "https://books.example.com/shelf";
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    const offers = Array.from(
+      { length: 55 },
+      (_, i) => `<a href="/products/${i}">Book ${i}</a>`,
+    ).join(" ");
+    await harness.serve(
+      url,
+      `<main><h1>Reading room</h1>${offers}</main>
+    <nav aria-label="Account"><a href="/archive">Purchase history</a></nav>
+    <nav aria-label="Pages">
+      <a href="/shelf/older" rel="next" aria-label="Earlier entries">&rarr;</a>
+      <a href="/shelf/older" rel="next">Older purchases</a>
+      <a href="/shelf/side-effect" rel="next" aria-label="Submit payment">Next</a>
+      <a href="/shelf/inert" rel="next" aria-disabled="true">More</a>
+      <a href="/shelf/transfer" rel="next">Send message</a>
+      <a href="/shelf/hidden" rel="next" hidden>Next</a>
+      <a href="https://elsewhere.example.com/entries" rel="next">Next</a>
+      <a href="/shelf?token=secret" rel="next">Next</a>
+    </nav>`,
+    );
+    mock.commands.push({
+      id: crypto.randomUUID(),
+      claimToken: crypto.randomUUID(),
+      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+      kind: "read",
+      url,
+      expectedHost: "books.example.com",
+      sectionHint: null,
+      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
+    });
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    const result = mock.results[0];
+    if (result?.outcome !== "completed")
+      throw new Error("Missing storefront observation");
+    const links = result.observation.links;
+    expect(
+      links
+        .filter((link) => link.kind !== "product")
+        .map((link) => [link.href, link.label]),
+    ).toEqual([
+      ["https://books.example.com/archive", "Purchase history"],
+      ["https://books.example.com/shelf/older", "Earlier entries"],
+    ]);
+    expect(links.length).toBeLessThanOrEqual(40);
+    expect(links.some((link) => link.kind === "product")).toBe(true);
+  } finally {
+    await harness.cleanup();
+  }
+});
