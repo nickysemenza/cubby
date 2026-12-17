@@ -148,9 +148,10 @@ export const decisionCurrentState = pgTable(
     slot: text("slot").notNull(),
     subjectType: text("subjectType").notNull(),
     subjectKey: text("subjectKey").notNull(),
-    decisionId: uuid("decisionId")
-      .notNull()
-      .references(() => decision.id, { onDelete: "cascade" }),
+    // Maintained synchronously by statement-level `"Decision"` triggers rather
+    // than an FK constraint so concurrent deletes in the same slot cannot
+    // deadlock between a runner-up's tuple lock and an FK `FOR KEY SHARE` check.
+    decisionId: uuid("decisionId").notNull(),
     field: text("field"),
     kind: text("kind").$type<DecisionKind>().notNull(),
     value: jsonb("value").$type<KernelJson>(),

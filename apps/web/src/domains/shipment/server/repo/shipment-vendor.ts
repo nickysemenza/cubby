@@ -9,10 +9,7 @@ import { sql, type SQL } from "drizzle-orm";
 
 import { acceptedOrderPurchasesSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import {
-  DERIVED_BROAD_ENTITY_ID,
-  derivedWriteOpSchema,
-} from "~/server/db/derived-write-schema";
+import { DERIVED_BROAD_ENTITY_ID } from "~/server/db/derived-write-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
@@ -157,6 +154,8 @@ const SHIPMENT_SELLER_DIRTY_COMPUTES = sql`
   'shipment.seller',
   'table:Shipment',
   'table:ShipmentObservation',
+  'table:ShipmentObservationCapture',
+  'table:ShipmentSourceCapture',
   'table:Purchase',
   'table:ShopOrder',
   'table:Email',
@@ -166,7 +165,6 @@ const SHIPMENT_SELLER_DIRTY_COMPUTES = sql`
 const DERIVED_BROAD_ENTITY_ID_SQL = sql.raw(
   `'${DERIVED_BROAD_ENTITY_ID}'::uuid`,
 );
-const DERIVED_DELETE_OP_SQL = sqlEnumConstant(derivedWriteOpSchema, "delete");
 const SHIPMENT_INCOMING_PURPOSE_SQL = sqlEnumConstant(
   shipmentPurpose,
   "incoming",
@@ -195,16 +193,17 @@ const SHIPMENT_SELLER_DIRTY_SQL = sql`EXISTS (
         (
           d.compute = 'table:ShipmentObservation'
           AND (
-            EXISTS (
-              SELECT 1 FROM "ShipmentObservation" so
-              WHERE so.id = d."entityId"
-                AND so."shipmentId" = ${outer(shipment.id)}
-            )
-            OR coalesce(d.previous->'shipmentId', '[]'::jsonb) ? (${outer(shipment.id)})::text
-            OR d.op = ${DERIVED_DELETE_OP_SQL}
+            d.columns IS NULL
+            OR d.columns && ARRAY['shipmentId', 'sourceCaptureId', 'supersededById']::text[]
           )
         )
-        OR d.compute IN ('table:ShopOrder', 'table:Email', 'table:Vendor')
+        OR d.compute IN (
+          'table:ShipmentObservationCapture',
+          'table:ShipmentSourceCapture',
+          'table:ShopOrder',
+          'table:Email',
+          'table:Vendor'
+        )
       )
     )
 )`;

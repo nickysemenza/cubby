@@ -36,10 +36,24 @@ describe("agent tool catalog", () => {
     },
   );
 
-  it("publishes only private target context to a repair Run and its scripts", () => {
+  it("publishes only private context and catalog matches to a repair Run and its scripts", () => {
     const tools = purchaseAgentToolCatalog("purchase_repair");
     expect(tools.map(({ name }) => name)).toEqual(["run_read"]);
     expect(tools[0]?.description).toContain("- repair_context:");
+    expect(tools[0]?.description).toContain("- repair_products:");
+    for (const purpose of [
+      "purchase_repair",
+      "mail_import",
+      "photo_inventory",
+    ] as const) {
+      expect(
+        scriptActionDisposition(
+          "mcp__cubby__run_read",
+          "repair_products",
+          purpose,
+        ),
+      ).toBe(purpose === "purchase_repair" ? "read" : "refused");
+    }
     for (const catalog of [tools, compiled.tools]) {
       const description = catalog.find(
         (tool) => tool.name === "run_read",

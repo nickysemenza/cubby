@@ -12,6 +12,18 @@ const digest = (origin: string) =>
 
 for (const [scenario, markup, valid] of [
   ["signed account", nav, true],
+  [
+    "profile with trailing slash",
+    nav.replace('/customer-42"', '/customer-42/"'),
+    true,
+  ],
+  [
+    "conflicting profile nested in an order",
+    '<nav aria-label="My account" data-account-id="customer-42"><article>' +
+      self +
+      "</article></nav>",
+    false,
+  ],
   ["transparent account", '<div style="opacity:0">' + nav + "</div>", false],
   [
     "transparent account name",
@@ -205,6 +217,48 @@ for (const origin of ["https://www.amazon.com", "https://www.ebay.com"]) {
     },
   );
 }
+
+test("an older account grant cannot override a conflicting current profile", async ({
+  page,
+}) => {
+  const url = "https://www.ebay.com/orders";
+  const legacy = '<nav id="gh-ug"><a href="/usr/customer-42">Profile</a></nav>';
+  await page.route("**/*", (route) =>
+    route.fulfill({ contentType: "text/html", body: legacy + nav }),
+  );
+  await page.goto(url);
+  const read = (target: object) =>
+    page.evaluate(
+      `(${readEvidenceDocument.toString()})("${url}",${JSON.stringify(target)})`,
+    );
+  const identity = await sha256Hex("ebay:customer-42");
+  expect(await read({ kind: "enroll_order" })).toEqual({
+    kind: "profile",
+    identity,
+  });
+  for (const marker of [
+    nav.replaceAll("customer-42", "customer-99"),
+    nav.replace(
+      'data-account-id="customer-42"',
+      'data-account-id="customer-99"',
+    ),
+    nav + nav.replaceAll("customer-42", "customer-99"),
+  ]) {
+    await page.setContent(legacy + marker);
+    expect(await read({ kind: "enroll_order" })).toEqual({
+      kind: "refused",
+      reason: "identity",
+    });
+    expect(
+      await read({
+        kind: "missing_order",
+        page: 1,
+        orderNumber: "SO-4567",
+        accountIdentityDigest: identity,
+      }),
+    ).toEqual({ kind: "refused", reason: "identity" });
+  }
+});
 
 test("a generic profile cannot resolve conflicting previous identities", async ({
   page,

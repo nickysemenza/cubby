@@ -7,6 +7,10 @@ import {
 } from "@cubby/schemas/values/client-constants";
 import { z } from "zod";
 
+import {
+  redactAgentValue,
+  type AgentJsonValue,
+} from "~/domains/purchase-agent/server/service/transcript-value";
 import { overlayLiveBrowserRepairState } from "~/domains/retailer-capture/server/repo/browser-repair-state";
 import {
   controlRun,
@@ -23,6 +27,7 @@ import type {
 
 const ACTIVE_STATUSES = new Set<string>(ACTIVE_RUN_STATUSES);
 
+const detailSuffix = /^calls\/[a-f0-9]{64}$/u;
 const allowedSuffix = /^(?:|abort|stream)$/u;
 
 const FOREIGN_RUN = "Import Run does not belong to this member";
@@ -119,7 +124,10 @@ export async function proxyPurchaseAgentRequest(input: {
   });
   if (!scope) return Response.json({ error: FOREIGN_RUN }, { status: 403 });
   const suffix = input.suffix?.replace(/^\/+|\/+$/gu, "") ?? "";
-  if (!allowedSuffix.test(suffix)) {
+  if (
+    !allowedSuffix.test(suffix) &&
+    !(input.request.method === "GET" && detailSuffix.test(suffix))
+  ) {
     return Response.json(
       { error: "Agent resource was not found" },
       { status: 404 },
@@ -194,7 +202,9 @@ export function createPurchaseAgentRequest(
 ): Request {
   const read = request.method === "GET" || request.method === "HEAD";
   const internal = new URL(
-    read && suffix !== "stream" ? "/transcript" : `/${suffix}`,
+    read && suffix !== "stream" && !detailSuffix.test(suffix)
+      ? "/transcript"
+      : `/${suffix}`,
     "https://purchase-agent.internal",
   );
   internal.search = new URL(request.url).search;
@@ -341,26 +351,4 @@ export function redactAgentEventLine(line: string) {
     // structured tool payload to redact. Never rewrite their wire format.
     return line;
   }
-}
-
-const SECRET_KEY = /(?:authorization|cookie|password|secret|token)$/iu;
-const BINARY_VALUE = /^(?:data:|[A-Za-z0-9+/]{4096,}={0,2}$)/u;
-
-type AgentJsonValue = z.infer<ReturnType<typeof z.json>>;
-
-function redactAgentValue(value: AgentJsonValue): AgentJsonValue {
-  const array = z.array(z.json()).safeParse(value);
-  if (array.success) return array.data.map(redactAgentValue);
-  const text = z.string().safeParse(value);
-  if (text.success) {
-    return BINARY_VALUE.test(text.data) ? "[binary omitted]" : text.data;
-  }
-  const object = z.record(z.string(), z.json()).safeParse(value);
-  if (!object.success) return value;
-  return Object.fromEntries(
-    Object.entries(object.data).map(([key, child]) => [
-      key,
-      SECRET_KEY.test(key) ? "[redacted]" : redactAgentValue(child),
-    ]),
-  );
 }

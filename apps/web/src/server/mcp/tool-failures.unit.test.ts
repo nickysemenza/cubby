@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { SENTRY_IGNORED_ERRORS } from "~/lib/sentry-noise";
-import { createAppError } from "~/server/errors/app-error";
+import { AppError, createAppError } from "~/server/errors/app-error";
 import { withErrorReporting } from "~/server/errors/report-error";
 
 import {
@@ -475,6 +475,34 @@ describe("MCP HTTP handler", () => {
         sentryUrl: expect.stringContaining("sentry-event-http"),
       },
     });
+  });
+
+  it("answers a retryable 503 only before the call was read", async () => {
+    const outage = new AppError({
+      code: "SERVICE_UNAVAILABLE",
+      reason: "AUTH_VERIFICATION_UNAVAILABLE",
+      message: "Synthetic key-set outage",
+    });
+    const before = await handle(
+      post(toolCall({ action: "create" })),
+      async () => {
+        throw outage;
+      },
+    );
+    expect(before.status).toBe(503);
+    expect(before.headers.get("Retry-After")).toBe("5");
+    expect(before.headers.get("WWW-Authenticate")).toBeNull();
+    expect(rpcError.parse(await before.json()).error.message).toContain(
+      "Cubby is temporarily unavailable",
+    );
+
+    // The write may have run, so nothing may invite an automatic replay.
+    const after = await handle(
+      post(toolCall({ action: "create" })),
+      failAfterBody(outage),
+    );
+    expect(after.status).toBe(500);
+    expect(after.headers.get("Retry-After")).toBeNull();
   });
 
   describe("with the real Sentry SDK", () => {

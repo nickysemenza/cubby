@@ -1168,53 +1168,6 @@ export function browserRepairExtension(input: {
       }),
 
       defineTool({
-        name: "search_product_candidates",
-        description:
-          "Search Cubby's full Product catalog by item name, brand, and vendor SKU using bulk candidate matching and external-ID collision checks. ALWAYS call this before proposing createProduct so you reuse existing Products and avoid duplicates.",
-        parameters: {
-          type: "object",
-          properties: {
-            items: {
-              type: "array",
-              minItems: 1,
-              maxItems: 20,
-              items: {
-                type: "object",
-                properties: {
-                  name: { type: "string" },
-                  brand: { type: "string" },
-                  sku: { type: "string" },
-                },
-                required: ["name"],
-                additionalProperties: false,
-              },
-            },
-          },
-          required: ["items"],
-          additionalProperties: false,
-        },
-        replay: "safe",
-        execute: async (rawArgs) => {
-          const parsed = z
-            .object({
-              items: z
-                .array(
-                  z.object({
-                    name: z.string().trim().min(1).max(300),
-                    brand: z.string().trim().max(120).optional(),
-                    sku: z.string().trim().max(120).optional(),
-                  }),
-                )
-                .min(1)
-                .max(20),
-            })
-            .parse(rawArgs);
-          const out = await services().searchRepairProductCandidates(parsed);
-          return jsonResult(out);
-        },
-      }),
-
-      defineTool({
         name: "propose_purchase_repair",
         description:
           "Record your cited investigation findings and concrete, safe repair actions for the target Purchase. Safe reversible Tier 1-2 repairs (verified order URLs, missing Clef-verified covers, exact Product links/creates after catalog lookup) apply automatically with instant Undo. Ambiguous, overwrite, or financial items stay held for member approval.",

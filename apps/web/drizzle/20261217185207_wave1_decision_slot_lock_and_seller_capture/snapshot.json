@@ -1,0 +1,36 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "2afbc811-bf36-465c-8e54-55b25a4807bc",
+  "prevIds": [
+    "303d382e-36c9-411a-a50f-8d4de2c3f22d"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "DecisionCurrentState"
+      ],
+      "writes": [
+        "s|fk|public.DecisionCurrentState.DecisionCurrentState_decisionId_Decision_id_fkey",
+        "n|fk|public.DecisionCurrentState.DecisionCurrentState_decisionId_Decision_id_fkey",
+        "e|fk|public.DecisionCurrentState.DecisionCurrentState_decisionId_Decision_id_fkey",
+        "n|con|public.DecisionCurrentState.DecisionCurrentState_decisionId_Decision_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.DecisionCurrentState",
+        "n|sch|public",
+        "e|col|public.DecisionCurrentState.decisionId"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"DecisionCurrentState\",\"DecisionCurrentState_decisionId_Decision_id_fkey\"]"
+    }
+  ]
+}

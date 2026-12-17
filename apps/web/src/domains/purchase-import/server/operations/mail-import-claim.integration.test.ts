@@ -74,7 +74,7 @@ import { requeueRecentUnsettled } from "../repo/mail-tracking-recovery";
 import { MAIL_IMPORT_RULE_REVISION } from "../service/mail-import-rule";
 import { preparePurchaseImport } from "./import-orders";
 import { claimMailImportWork } from "./mail-import-claim";
-import { resolveMail, settleMail } from "./mail-tool";
+import { readMail, resolveMail, settleMail } from "./mail-tool";
 import { retainedMailFixture } from "./order-import.fixtures";
 
 const mailboxId = "synthetic-rule-mailbox";
@@ -127,11 +127,13 @@ describe("Mail import claim", () => {
       bodyText: string,
       from = sender,
       bodyHtml: string | null = null,
+      receivedAt?: Date,
     ) =>
       retainedMailFixture(ctx.db, {
         ledgerPartyId: party.id,
         mailboxId,
         messageId,
+        ...(receivedAt ? { receivedAt } : {}),
         sender: from,
         subject,
         checksum: await sha256Hex(
@@ -209,6 +211,180 @@ describe("Mail import claim", () => {
     };
     return { party, seller, order, retain, itemize };
   }
+
+  it("returns sender context without ranking by a missing order key", async () => {
+    const { party, retain } = await world();
+    const notice = await retain("notice", "Dispatch", "On the way");
+    await retain("sibling", "Earlier notice", "Sent");
+    const context = await readMailClaimContext(ctx.db, {
+      mailboxId: notice.mailboxId,
+      emailId: notice.emailId,
+      ledgerPartyId: party.id,
+      receivedAt: notice.receivedAt,
+      threadId: null,
+      sender: notice.sender,
+      orderKeys: [],
+      trackingNumbers: [],
+    });
+    expect(context.siblings).toEqual([
+      expect.objectContaining({
+        subject: "Earlier notice",
+        sharedOrderKey: false,
+      }),
+    ]);
+  });
+
+  it("offers a nearby retained confirmation without order keys as read-only evidence ahead of later mail", async () => {
+    const { party, retain } = await world();
+    const notice = await retain("notice", "Delivered", "Synthetic show");
+    const at = notice.receivedAt!.getTime();
+    const receipt = await retain(
+      "confirmation",
+      "Confirmation",
+      "Synthetic show, two seats",
+      sender,
+      null,
+      new Date(at - 516000),
+    );
+    const blocked = await retain("blocked", "Excluded", "Unrelated");
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ status: "excluded" })
+      .where(eq(emailTable.id, blocked.emailId));
+    for (let n = 0; n < 9; n++)
+      await retain(
+        "later-" + n,
+        "Later notice " + n,
+        "Another show",
+        sender,
+        null,
+        new Date(at + (n + 1) * 3600000),
+      );
+    const context = await readMailClaimContext(ctx.db, {
+      mailboxId,
+      emailId: notice.emailId,
+      ledgerPartyId: party.id,
+      receivedAt: notice.receivedAt,
+      threadId: null,
+      sender: notice.sender,
+      orderKeys: [],
+      trackingNumbers: [],
+    });
+    const lead = context.siblings.find((row) => row.subject === "Confirmation");
+    expect(lead).toMatchObject({
+      sharedOrderKey: false,
+      sameThread: false,
+      mailRead: { mailboxId, messageId: receipt.messageId },
+    });
+    expect(
+      context.siblings.find((row) => row.subject === "Excluded")?.mailRead,
+    ).toBeUndefined();
+    const ref = lead?.mailRead;
+    if (!ref) throw new Error("Missing confirmation");
+    const { pi } = await admit(party, [notice]);
+    await expect(readMail(ctx.db, ref, pi)).resolves.toMatchObject({
+      boundToRun: false,
+      content: { bodyText: "Synthetic show, two seats" },
+    });
+    await expect(
+      resolveMail(
+        ctx.db,
+        {
+          ...ref,
+          checksum: receipt.rawChecksum,
+          disposition: {
+            kind: "unresolved",
+            category: "unknown",
+            reason: "Synthetic context",
+          },
+        },
+        pi,
+      ),
+    ).rejects.toThrow(/did not admit/);
+  });
+
+  it("ranks retained order-key leads ahead of unrelated sender traffic without crossing mailboxes", async () => {
+    const { party, retain } = await world();
+    const notice = await retain("delivery", "Delivered", "Order SYN-4900");
+    const proof = await retain(
+      "receipt",
+      "Exact order",
+      "Order SYN-4900",
+      "seller@other.example",
+    );
+    const stale = await retain(
+      "stale",
+      "Old key",
+      "Other order",
+      "stale@other.example",
+    );
+    const other = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId: "another-mailbox",
+      messageId: "other",
+      subject: "Other mailbox",
+      sender: "relay@other.example",
+      checksum: "e".repeat(64),
+      receivedAt: notice.receivedAt,
+    });
+    for (const row of [proof, stale, other]) {
+      await getDb(ctx.db)
+        .update(emailTable)
+        .set({
+          orderKeys: ["syn4900"],
+          mailKeysChecksum: row === stale ? "0".repeat(64) : row.rawChecksum,
+        })
+        .where(eq(emailTable.orderMailId, row.id));
+    }
+    for (let i = 0; i < 9; i++)
+      await retain("noise-" + i, "Other delivery " + i, "Unrelated");
+    const context = await readMailClaimContext(ctx.db, {
+      mailboxId: notice.mailboxId,
+      emailId: notice.emailId,
+      ledgerPartyId: party.id,
+      receivedAt: notice.receivedAt,
+      threadId: null,
+      sender: notice.sender,
+      orderKeys: ["syn4900"],
+      trackingNumbers: [],
+    });
+    expect(context.siblings).toHaveLength(8);
+    expect(context.siblings[0]).toMatchObject({
+      subject: "Exact order",
+      sameThread: false,
+      sharedOrderKey: true,
+    });
+    expect(
+      context.siblings
+        .slice(1)
+        .every((row) => row.subject?.startsWith("Other delivery")),
+    ).toBe(true);
+    const { pi } = await admit(party, [notice]);
+    const ref = context.siblings[0]?.mailRead;
+    expect(ref).toEqual({ mailboxId, messageId: proof.messageId });
+    if (!ref) throw new Error("Missing contextual mail read");
+    await expect(readMail(ctx.db, ref, pi)).resolves.toMatchObject({
+      boundToRun: false,
+      checksum: proof.rawChecksum,
+      content: { bodyText: "Order SYN-4900" },
+    });
+    await expect(
+      resolveMail(
+        ctx.db,
+        {
+          ...ref,
+          checksum: proof.rawChecksum,
+          disposition: {
+            kind: "unresolved",
+            category: "unknown",
+            reason: "Synthetic context",
+          },
+        },
+        pi,
+      ),
+    ).rejects.toThrow(/did not admit/);
+    expect(context.siblings.slice(1).every((row) => !row.mailRead)).toBe(true);
+  });
 
   async function admit(
     party: {
@@ -418,6 +594,7 @@ describe("Mail import claim", () => {
       "FedEx Tracking <TrackingUpdates@fedex.com>",
     );
     const context = {
+      mailboxId: notice.mailboxId,
       emailId: notice.emailId,
       receivedAt: notice.receivedAt,
       threadId: null,

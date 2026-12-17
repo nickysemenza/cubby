@@ -188,24 +188,24 @@ export async function setSenderAttribution(
   await recordChange(db, { kind: "source", categories: ["vendor", "email"] });
 }
 
-/** Senders one bootstrap page learns; a full page asks for another. */
+/** Senders one bootstrap page can learn. */
 const LEARN_PAGE = 50;
 
 /**
  * Bootstrap existing accepted receipts without a parallel mapping registry or
- * source rewrite, one page at a time. `more` is set when the page filled.
+ * source rewrite, one page at a time. Return only addresses learned in this pass.
  */
 export async function learnAcceptedSenders(
   db: Db,
   actor: ActorContext,
   knownAttributions?: Awaited<ReturnType<typeof readSenderAttributions>>,
-): Promise<{ more: boolean }> {
+): Promise<string[]> {
   const proofs = knownAttributions ?? (await readSenderAttributions(db));
   const candidates = proofs.flatMap((proof) => {
     const code = proof.evidence[0]?.vendorId;
     return proof.state === "unmapped" && code ? [{ proof, code }] : [];
   });
-  if (!candidates.length) return { more: false };
+  if (!candidates.length) return [];
 
   const client = unwrapDb(db);
   const vendors = await client
@@ -239,9 +239,10 @@ export async function learnAcceptedSenders(
     .slice(0, LEARN_PAGE);
   for (const { proof } of eligible)
     await lockSenderAttributionAddress(db, proof.sender);
-  let learned = 0;
+  const learned: string[] = [];
   for (const { proof, vendorId } of eligible) {
-    if (await learnFromProof(db, proof, vendorId, actor)) learned++;
+    if (await learnFromProof(db, proof, vendorId, actor))
+      learned.push(proof.sender);
   }
-  return { more: learned === LEARN_PAGE };
+  return learned;
 }

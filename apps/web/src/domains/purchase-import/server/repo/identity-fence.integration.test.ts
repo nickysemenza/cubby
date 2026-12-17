@@ -539,7 +539,7 @@ describe("member prepare and commit identity fences", () => {
         await withTransaction(ctx.db, (tx) =>
           learnAcceptedSenders(tx, ctx.actor, page),
         ),
-      ).toEqual({ more: false });
+      ).toEqual([second]);
       expect((await senderProofVendor(ctx.db, second))?.vendor.id).toBe(betaId);
       const paymentSender = "notices@synthetic-issuer.example";
       await importReceipt("synthetic-platform-order", paymentSender, beta.id);
@@ -592,12 +592,10 @@ describe("member prepare and commit identity fences", () => {
         "excluded",
       ]);
       await withDatabaseOperationMetrics(async (metrics) => {
-        expect(await learnAcceptedSenders(ctx.db, ctx.actor, [])).toEqual({
-          more: false,
-        });
+        expect(await learnAcceptedSenders(ctx.db, ctx.actor, [])).toEqual([]);
         expect(
           await learnAcceptedSenders(ctx.db, ctx.actor, conflicted),
-        ).toEqual({ more: false });
+        ).toEqual([]);
         expect(metrics.queryCount).toBe(0);
       });
       await withTransaction(ctx.db, (tx) =>

@@ -160,6 +160,10 @@ async function jsonRpcFailure<TError>(failure: {
     { operation: "mcp", authenticated, headers },
   ).publicError;
   const tooLarge = detail.reason === "MCP_REQUEST_TOO_LARGE";
+  // 503 invites a client or proxy to replay the request, so answer it only
+  // before the call was read: after that, a write may already have run.
+  const replayable =
+    failure.body === undefined && detail.code === "SERVICE_UNAVAILABLE";
   // SILENT: the write classification only adds a re-read hint to an error
   // that is already being reported; failing to classify omits the hint.
   const writes = await callWrites(tool, action).catch(() => undefined);
@@ -186,7 +190,9 @@ async function jsonRpcFailure<TError>(failure: {
         data: scrubStrings({ ...detail, elapsedMs }),
       },
     },
-    { status: tooLarge ? 413 : 500 },
+    replayable
+      ? { status: 503, headers: { "Retry-After": "5" } }
+      : { status: tooLarge ? 413 : 500 },
   );
 }
 

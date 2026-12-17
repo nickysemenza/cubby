@@ -1,6 +1,7 @@
 import {
   type AgentImportRunPurpose,
   PURCHASE_REPAIR_CONTEXT_ACTION,
+  PURCHASE_REPAIR_PRODUCTS_ACTION,
   PURCHASE_REPAIR_READ_TOOL,
 } from "@cubby/schemas/import-run-agent";
 import photoWorkflow from "cubby/agent-skills/photo-inventory-import/references/run-workflow.md?raw";
@@ -123,8 +124,9 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
    - Ignore boilerplate Return Policy / Money-Back Guarantee / FAQ prose unless
      the order itself actually shows a refund, cancellation, or return.
    - Before proposing \`createProduct\` on any \`link_expense_product\` action,
-     ALWAYS call \`search_product_candidates\` with the item's receipt title,
-     brand, and SKU so you reuse an existing Product whenever one matches.
+     use \`tool_search\` to find \`mcp__cubby__${PURCHASE_REPAIR_READ_TOOL}\`.
+     Call it directly or in Code Mode with \`{action:"${PURCHASE_REPAIR_PRODUCTS_ACTION}",input:{items:[{name,brand,sku}]}}\`.
+     Batch up to 20 receipt titles with optional brand and SKU. Check collisions before creating a Product.
 6. Call \`propose_purchase_repair\` with a crisp summary, cited \`findings\`, and
    typed \`actions\`.
    - Safe reversible Tier 1–2 actions (verified order URLs, missing Clef-verified

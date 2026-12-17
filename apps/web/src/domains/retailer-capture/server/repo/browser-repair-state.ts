@@ -4,6 +4,7 @@ import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import {
+  browserAgentCommand,
   browserCompanionGrant,
   browserMediaReservation,
   browserRepairProposal,
@@ -12,6 +13,9 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { image as imageTable } from "~/server/db/schema";
+
+import { browserPageReference } from "../policy/browser-page-reference";
+import { browserDisplayLabel } from "../policy/browser-policy";
 
 /**
  * Overlays live PostgreSQL proposal state (Undo, status transitions),
@@ -27,49 +31,80 @@ export async function overlayLiveBrowserRepairState(
 ): Promise<BrowserLiveState> {
   const q = repositoryQueries(db);
   const stagedKeys = Object.keys(browserState.stagedImages ?? {});
-  const [pgProposal, pgScreenshots, liveImageRows] = await Promise.all([
-    q
-      .select({
-        id: browserRepairProposal.id,
-        piTaskId: browserRepairProposal.piTaskId,
-        status: browserRepairProposal.status,
-        proposal: browserRepairProposal.proposal,
-        approvedActionIds: browserRepairProposal.approvedActionIds,
-        applyResult: browserRepairProposal.applyResult,
-      })
-      .from(browserRepairProposal)
-      .where(eq(browserRepairProposal.runId, runId))
-      .orderBy(desc(browserRepairProposal.createdAt))
-      .limit(1)
-      .then((rows) => rows[0] ?? null),
-    q
-      .select({
-        imageShortcode: browserRunScreenshot.imageShortcode,
-        pageUrl: browserRunScreenshot.pageUrl,
-        title: browserRunScreenshot.title,
-        note: browserRunScreenshot.note,
-        createdAt: browserRunScreenshot.createdAt,
-      })
-      .from(browserRunScreenshot)
-      .where(eq(browserRunScreenshot.runId, runId))
-      .orderBy(desc(browserRunScreenshot.createdAt))
-      .limit(20),
-    stagedKeys.length > 0
-      ? q
-          .select({
-            id: imageTable.id,
-            shortcode: imageTable.shortcode,
-            status: imageTable.status,
-          })
-          .from(imageTable)
-          .where(
-            and(
-              inArray(imageTable.shortcode, stagedKeys),
-              notDeleted(imageTable),
+  const [commands, pgProposal, pgScreenshots, liveImageRows] =
+    await Promise.all([
+      q
+        .select({
+          browser: {
+            id: browserCompanionGrant.id,
+            deviceLabel: browserCompanionGrant.deviceLabel,
+          },
+          kind: browserAgentCommand.kind,
+          status: browserAgentCommand.status,
+          id: browserAgentCommand.id,
+          host: browserAgentCommand.expectedHost,
+          task: browserAgentCommand.piTaskId,
+        })
+        .from(browserAgentCommand)
+        .leftJoin(
+          browserCompanionGrant,
+          and(
+            eq(browserCompanionGrant.id, browserAgentCommand.targetGrantId),
+            eq(browserCompanionGrant.userId, browserAgentCommand.userId),
+            eq(
+              browserCompanionGrant.ledgerPartyId,
+              browserAgentCommand.ledgerPartyId,
             ),
-          )
-      : Promise.resolve([]),
-  ]);
+          ),
+        )
+        .where(eq(browserAgentCommand.runId, runId))
+        .orderBy(
+          desc(browserAgentCommand.createdAt),
+          desc(browserAgentCommand.id),
+        )
+        .limit(8),
+      q
+        .select({
+          id: browserRepairProposal.id,
+          piTaskId: browserRepairProposal.piTaskId,
+          status: browserRepairProposal.status,
+          proposal: browserRepairProposal.proposal,
+          approvedActionIds: browserRepairProposal.approvedActionIds,
+          applyResult: browserRepairProposal.applyResult,
+        })
+        .from(browserRepairProposal)
+        .where(eq(browserRepairProposal.runId, runId))
+        .orderBy(desc(browserRepairProposal.createdAt))
+        .limit(1)
+        .then((rows) => rows[0] ?? null),
+      q
+        .select({
+          imageShortcode: browserRunScreenshot.imageShortcode,
+          pageUrl: browserRunScreenshot.pageUrl,
+          title: browserRunScreenshot.title,
+          note: browserRunScreenshot.note,
+          createdAt: browserRunScreenshot.createdAt,
+        })
+        .from(browserRunScreenshot)
+        .where(eq(browserRunScreenshot.runId, runId))
+        .orderBy(desc(browserRunScreenshot.createdAt))
+        .limit(20),
+      stagedKeys.length > 0
+        ? q
+            .select({
+              id: imageTable.id,
+              shortcode: imageTable.shortcode,
+              status: imageTable.status,
+            })
+            .from(imageTable)
+            .where(
+              and(
+                inArray(imageTable.shortcode, stagedKeys),
+                notDeleted(imageTable),
+              ),
+            )
+        : Promise.resolve([]),
+    ]);
 
   let availableStagedImages: BrowserLiveState["stagedImages"];
   if (stagedKeys.length > 0 && browserState.stagedImages) {
@@ -141,6 +176,22 @@ export async function overlayLiveBrowserRepairState(
   const { stagedImages: _staleStagedImages, ...restState } = browserState;
   return {
     ...restState,
+    browserCommands: await Promise.all(
+      commands.map(
+        async ({ id, task, browser, ...command }) =>
+          ({
+            pageRef: await browserPageReference(id),
+            deviceLabel: browser ? await browserDisplayLabel(browser) : null,
+            ...command,
+            source:
+              task === "seed"
+                ? "Capture"
+                : task.startsWith("member:")
+                  ? "Member"
+                  : ("Pi" as const),
+          }) as const,
+      ),
+    ),
     ...(availableStagedImages ? { stagedImages: availableStagedImages } : {}),
     ...(screenshots.length > 0 ? { screenshots } : {}),
     latestProposal,

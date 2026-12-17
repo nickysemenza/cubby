@@ -44,7 +44,12 @@ recovery when Code Mode is unavailable.
 2. The claim's `read` is the Email's first `mcp__cubby__purchase_import_read` `mail_read`
    read; `readError` instead names why Cubby could not read it. Call
    `purchase_import_read` `mail_read` only for an attachment's original (`attachmentId`,
-   when the order details live in a PDF or image) or a later page. Note the
+   when the order details live in a PDF or image), a later page, or a relevant
+   `known.siblings[].mailRead` reference. Before reporting a missing receipt,
+   read likely confirmations once, even when the notice has no order number.
+   Sender, thread and timing are leads only. Compare the actual contents and
+   verify each original independently. A contextual read grants no right to
+   import or resolve that sibling. Note the
    read's `checksum`; item `images` give the exact `src` for a line's
    `imageUrl`. When `content.nextByteOffset` is not null,
    read again with `byteOffset` set to it until it is null before extracting

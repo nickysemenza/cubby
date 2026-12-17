@@ -718,6 +718,23 @@ async function detect(tabId: number): Promise<Detected | null> {
       challenge: true,
     };
   }
+  // Route competing order IDs to the account Pi action. Never send
+  // speculative candidates, a receipt snippet or a private path in context.
+  if (inspection.kind === "order" && inspection.conflictingOrderIds) {
+    return {
+      kind: "order_list",
+      title: bundle.title,
+      pageUrl: bundle.pageUrl,
+      canonicalUrl: null,
+      identifiers: [],
+      image: null,
+      orderId: null,
+      candidateOrderIds: [],
+      orderLocatorUrl: null,
+      passiveDecision: inspection.passiveDecision,
+      ...(bundle.passiveContext?.multiRecordView ? { multiRecord: true } : {}),
+    };
+  }
   // Only include a short text snippet for recognized commerce/recipe pages;
   // generic web apps and multi-record views (mail, docs, portals, statements)
   // never transmit snippets or auto-context payloads.

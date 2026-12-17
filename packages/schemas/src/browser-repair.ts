@@ -117,6 +117,47 @@ export type BrowserCommandObservation = z.infer<
   typeof browserCommandObservation
 >;
 
+const browserPageRef = z.string().regex(/^page_[a-f0-9]{32}$/u);
+const browserRequest = {
+  runId: runShortcode,
+  requestKey: z.string().trim().min(1).max(96),
+  reason: z.string().trim().min(1).max(240),
+};
+export const memberBrowserCommand = z.discriminatedUnion("kind", [
+  z.strictObject({
+    ...browserRequest,
+    kind: z.literal("read"),
+    url: z.string().url().max(2048).optional(),
+  }),
+  z.strictObject({
+    ...browserRequest,
+    kind: z.literal("follow"),
+    pageRef: browserPageRef,
+    linkRef: browserCommandLink.shape.ref,
+  }),
+  z.strictObject({
+    ...browserRequest,
+    kind: z.literal("reread"),
+    pageRef: browserPageRef,
+    sectionHint: z.string().trim().min(1).max(200).optional(),
+  }),
+]);
+export const memberBrowserReceipt = z.object({
+  pageRef: browserPageRef,
+  status: browserCommandStatus,
+  deviceLabel: z.string().nullable(),
+});
+export const memberBrowserPageInput = z.strictObject({
+  runId: runShortcode,
+  pageRef: browserPageRef,
+});
+export const memberBrowserPage = memberBrowserReceipt.extend({
+  observation: browserCommandObservation
+    .extend({ images: z.array(browserCommandImage.omit({ src: true })) })
+    .nullable(),
+  errorCode: z.string().nullable(),
+});
+
 /** One leased browser command delivered to Chrome on `POST /api/capture/commands/next`. */
 const browserAgentCommandClaim = z.object({
   id: z.uuid(),
@@ -542,6 +583,18 @@ export const browserInterventionKind = z.enum([
  * sign-in interventions, and repair approval cards in real time over SSE.
  */
 export const browserLiveStateSchema = z.object({
+  browserCommands: z
+    .array(
+      z.object({
+        pageRef: browserPageRef,
+        deviceLabel: z.string().nullable(),
+        kind: browserCommandKind,
+        status: browserCommandStatus,
+        source: z.enum(["Member", "Pi", "Capture"]),
+        host: z.string(),
+      }),
+    )
+    .optional(),
   mode: purchaseRepairMode.optional(),
   purchaseShortcode: z.string().optional(),
   vendorAccountShortcode: z.string().optional(),

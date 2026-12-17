@@ -1,6 +1,6 @@
 import {
   type AgentImportRunPurpose,
-  PURCHASE_REPAIR_CONTEXT_ACTION,
+  PURCHASE_REPAIR_READ_ACTIONS,
   PURCHASE_REPAIR_READ_TOOL,
 } from "@cubby/schemas/import-run-agent";
 import { CUBBY_MCP_SCRIPT_READS } from "@cubby/schemas/mcp-tools";
@@ -28,11 +28,10 @@ export function scriptActionDisposition(
   purpose: AgentImportRunPurpose,
 ) {
   if (!codeCatalogTool(name, purpose)) return "refused";
-  const isRepairContext =
-    name === repairReadTool && action === PURCHASE_REPAIR_CONTEXT_ACTION;
-  if (purpose === "purchase_repair")
-    return isRepairContext ? "read" : "refused";
-  if (isRepairContext) return "refused";
+  const isRepairRead =
+    name === repairReadTool && PURCHASE_REPAIR_READ_ACTIONS.has(action);
+  if (purpose === "purchase_repair") return isRepairRead ? "read" : "refused";
+  if (isRepairRead) return "refused";
   const tool = name.slice(CUBBY_MCP_TOOL_PREFIX.length);
   return scriptReads.has(tool + "." + action) ? "read" : "refused";
 }
@@ -41,6 +40,8 @@ type ScriptState = {
   deadline: number;
   calls: Record<string, string>;
   resultSizes: Record<string, number>;
+  // Older tasks have only the preview in Pi's journal.
+  details?: Record<string, { detailRef: string } | { detailMissing: string }>;
   returnedBytes: number;
   stopped: string;
 };

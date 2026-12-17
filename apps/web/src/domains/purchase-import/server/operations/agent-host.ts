@@ -491,6 +491,19 @@ class PurchaseImportRunAgentHost
         return (await agent).fetch(request);
       }, retired());
     }
+    if (request.method === "GET" && /^\/calls\/[a-f0-9]{64}$/u.test(pathname)) {
+      return this.admit(
+        async () => {
+          const { storedCallDetail } =
+            await import("~/domains/purchase-agent/server/service/call-detail");
+          return storedCallDetail(
+            this.ctx.storage.sql,
+            pathname.slice("/calls/".length),
+          );
+        },
+        new Response(null, { status: 404 }),
+      );
+    }
     if (request.method === "GET" && pathname === "/pending-intervention") {
       return this.admit(
         async () => {

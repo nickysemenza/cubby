@@ -16,9 +16,14 @@ import {
 } from "~/domains/purchase-import/server/repo/undo-import";
 import {
   loadPurchaseRepairContext,
+  searchRepairProductCandidates,
   loadSavedOrderContext,
   startPurchaseRepairRun,
 } from "~/domains/retailer-capture/server/operations/browser-repair";
+import {
+  requestMemberPage,
+  readMemberPage,
+} from "~/domains/retailer-capture/server/operations/member-browser";
 import { runContract } from "~/domains/run/run.contract";
 import { configuredPublicManualRunner } from "~/domains/run/server/operations/research-pickup-handler";
 import { joinActiveManualRun } from "~/domains/run/server/repo/active-manual-run";
@@ -86,19 +91,40 @@ async function memberParty(context: AuthenticatedRequestContext) {
   return party;
 }
 
-async function readPurchaseRepairRunContext(
+async function withPrivateRepair<T>(
   context: AuthenticatedRequestContext,
-  runId: RunId,
-  generation?: string,
-  afterPurchase?: string,
-  evidenceCursor?: Parameters<typeof repairContextPage>[1],
+  shortcode: z.output<typeof runShortcode> | undefined,
+  read: (
+    db: Parameters<typeof loadPurchaseRepairContext>[0],
+    id: RunId,
+    dispatch: string | null,
+  ) => Promise<T>,
+  lock: true | "no key update" = true,
 ) {
-  const result = await withTransactionDatabase(context.db, async (tx) => {
+  const actor = context.actorContext;
+  const delegated = actor.agentId?.startsWith("pi:");
+  if (
+    delegated
+      ? shortcode || !actor.runId || !actor.generation
+      : !shortcode ||
+        !isDirectMember(actor) ||
+        (actor.channel !== "web" && actor.channel !== "mcp")
+  ) {
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "Supply your private repair Run shortcode. Delegated reads use only their current Run.",
+    );
+  }
+  const runId = delegated
+    ? actor.runId!
+    : await resolveOrThrow(context.db, "run", shortcode!);
+  const generation = delegated ? actor.generation : undefined;
+  return withTransactionDatabase(context.db, async (tx) => {
     const auth = await loadAgentMcpAuth(
       tx,
       runId,
       PURCHASE_AGENT_OAUTH_CLIENT_ID,
-      true,
+      lock,
     );
     if (
       auth.deletedAt ||
@@ -113,9 +139,12 @@ async function readPurchaseRepairRunContext(
         "RUN_CONTROL_REFUSED",
         "The private repair Run's authorization is no longer current.",
       );
-    return loadPurchaseRepairContext(tx, runId, afterPurchase);
+    return read(
+      tx,
+      runId,
+      auth.status === "running" && auth.grantId ? auth.dispatchEventId : null,
+    );
   });
-  return repairContextPage(result, evidenceCursor);
 }
 
 /** Store the public selection. The Run resolves it in bounded pages. */
@@ -286,27 +315,27 @@ export const runHandlers = implementOperationDomain(runContract, {
     );
     return { runId: result.runShortcode, created: result.created };
   },
+  browser: async (context, input) => {
+    requireMemberControl(context.actorContext);
+    return withPrivateRepair(
+      context,
+      input.runId,
+      (tx, id, dispatch) => requestMemberPage(tx, id, dispatch, input),
+      "no key update",
+    );
+  },
+  browserPage: async (context, input) => {
+    requireMemberControl(context.actorContext);
+    return withPrivateRepair(context, input.runId, (tx, id, dispatch) =>
+      readMemberPage(tx, id, dispatch, input.pageRef),
+    );
+  },
+  repairProducts: async (context, { runId, items }) =>
+    withPrivateRepair(context, runId, (tx, id) =>
+      searchRepairProductCandidates(tx, id, { items }),
+    ),
   repairContext: async (context, input) => {
     const actor = context.actorContext;
-    if (actor.agentId?.startsWith("pi:")) {
-      if (
-        input.runId ||
-        input.purchaseShortcode ||
-        !actor.runId ||
-        !actor.generation
-      )
-        throw createAppError(
-          "RUN_CONTROL_REFUSED",
-          "A repair Run can read only its current target and accepts no Run selector.",
-        );
-      return readPurchaseRepairRunContext(
-        context,
-        actor.runId,
-        actor.generation,
-        input.afterPurchase,
-        input.evidenceCursor,
-      );
-    }
     if (input.purchaseShortcode) {
       if (
         input.runId ||
@@ -329,18 +358,10 @@ export const runHandlers = implementOperationDomain(runContract, {
       );
       return repairContextPage(result, input.evidenceCursor);
     }
-    if (!input.runId)
-      throw createAppError(
-        "RUN_CONTROL_REFUSED",
-        "Supply your repair Run or Purchase shortcode.",
-      );
-    return readPurchaseRepairRunContext(
-      context,
-      await resolveOrThrow(context.db, "run", input.runId),
-      undefined,
-      input.afterPurchase,
-      input.evidenceCursor,
+    const result = await withPrivateRepair(context, input.runId, (tx, id) =>
+      loadPurchaseRepairContext(tx, id, input.afterPurchase),
     );
+    return repairContextPage(result, input.evidenceCursor);
   },
   workSnapshot: async (context, input) => {
     const party = await context.currentParty();

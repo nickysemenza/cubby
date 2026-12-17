@@ -14,6 +14,18 @@ import {
   withTransactionDatabase,
   runAfterCommit,
 } from "~/server/db/helpers/core";
+import {
+  activeMoneyLockOwner,
+  instrumentTransactionForMoneyLock,
+  MoneyLockUpgradeError,
+  noteDirectMoneyLockHold,
+  readDirectMoneyLockEntry,
+  readMoneyLockParent,
+  reserveMoneyLockHold,
+  type MoneyLockEntry,
+  type MoneyLockHold,
+  type MoneyLockReservation,
+} from "~/server/db/money-lock-state";
 
 /** Native SQL builders without the assembled relational schema or pool ownership. */
 export type RepositoryQueryClient = Pick<
@@ -58,7 +70,7 @@ export function repositoryQueries(
 }
 
 /** Open a native transaction or a savepoint on the caller's client. */
-export function repositorySavepoint<T>(
+export async function repositorySavepoint<T>(
   db: RepositoryQueryInput | Pick<RepositoryQueryClient, "execute">,
   run: (tx: RepositoryQueryTransaction) => Promise<T>,
 ): Promise<T> {
@@ -72,7 +84,11 @@ export function repositorySavepoint<T>(
       run: (tx: RepositoryQueryTransaction) => Promise<R>,
     ): Promise<R>;
   };
-  return client.transaction(run);
+  instrumentTransactionForMoneyLock(client);
+  return client.transaction(async (tx) => {
+    instrumentTransactionForMoneyLock(tx);
+    return run(tx);
+  });
 }
 
 /** Reuse the request/transaction runtime; projection never owns another client. */
@@ -103,37 +119,40 @@ export function repositoryTransactionDatabase<T>(
 /** Exclusive for graph restructuring, shared beneath keyed money scopes. */
 export const MONEY_LOCK_KEY = "cubby:money";
 
-/**
- * What one transaction holds of the money lock: exclusive `cubby:money`, or
- * shared `cubby:money` plus the exclusive scope keys it took beneath it.
- */
-export type MoneyLockHold =
-  | { readonly mode: "exclusive" }
-  | { readonly mode: "shared"; readonly scopes: ReadonlySet<string> };
+export {
+  MoneyLockUpgradeError,
+  type MoneyLockEntry,
+  type MoneyLockHold,
+  type MoneyLockReservation,
+};
 
 type MoneyLockHandle =
   | RepositoryQueryInput
   | Pick<RepositoryQueryClient, "execute">;
 
-/**
- * Native transaction clients whose (sub)transaction took a money lock. The
- * lock lives until that subtransaction ends, so its descendants hold it too.
- * Pool clients are never recorded: a lock taken outside a transaction ends
- * with its statement.
- */
-const moneyLockHolds = new WeakMap<object, MoneyLockHold>();
-
 const moneyLockClient = (db: MoneyLockHandle): object =>
   "execute" in db ? db : repositoryQueries(db);
 
-/** The money lock this handle's transaction (or an ancestor) already holds. */
-export function repositoryMoneyLockHold(
+/** The money lock entry (including in-flight pending acquisition) for this handle or an ancestor. */
+export function repositoryMoneyLockEntry(
   db: MoneyLockHandle,
-): MoneyLockHold | undefined {
-  for (let client: object | undefined = moneyLockClient(db); client;) {
-    const hold = moneyLockHolds.get(client);
-    if (hold) return hold;
-    if (!("rollback" in client)) return undefined;
+): MoneyLockEntry | undefined {
+  const seen = new Set<object>();
+  for (
+    let client: object | undefined = activeMoneyLockOwner(moneyLockClient(db));
+    client;
+  ) {
+    if (seen.has(client)) return undefined;
+    seen.add(client);
+    const entry = readDirectMoneyLockEntry(client);
+    if (entry) return entry;
+    if (!("rollback" in client) && !readMoneyLockParent(client))
+      return undefined;
+    const directParent = readMoneyLockParent(client);
+    if (directParent) {
+      client = directParent;
+      continue;
+    }
     // SAFETY: a native client carrying `rollback` is a Drizzle transaction.
     const parent = parentTransactionDatabase(
       client as RepositoryQueryTransaction,
@@ -143,35 +162,27 @@ export function repositoryMoneyLockHold(
   return undefined;
 }
 
+/** The money lock this handle's transaction (or an ancestor) already holds. */
+export function repositoryMoneyLockHold(
+  db: MoneyLockHandle,
+): MoneyLockHold | undefined {
+  return repositoryMoneyLockEntry(db)?.hold;
+}
+
 /** Record what the handle's own transaction now holds; pool handles hold nothing. */
 export function repositoryNoteMoneyLockHold(
   db: MoneyLockHandle,
   hold: MoneyLockHold,
 ): void {
-  const client = moneyLockClient(db);
-  if (!("rollback" in client)) return;
-  const current = moneyLockHolds.get(client);
-  if (current?.mode === "exclusive") return;
-  moneyLockHolds.set(
-    client,
-    hold.mode === "shared" && current?.mode === "shared"
-      ? { mode: "shared", scopes: new Set([...current.scopes, ...hold.scopes]) }
-      : hold,
-  );
+  noteDirectMoneyLockHold(moneyLockClient(db), hold);
 }
 
-/**
- * Upgrading shared `cubby:money` to exclusive waits for every other shared
- * holder, and two upgraders wait on each other forever. Refuse it at the call
- * site instead of letting Postgres pick a deadlock victim.
- */
-export class MoneyLockUpgradeError extends Error {
-  override name = "MoneyLockUpgradeError";
-  constructor(detail: string) {
-    super(
-      `Money lock upgrade refused: ${detail}. Take the exclusive money lock (withMoneyLock) before any money scope in this transaction.`,
-    );
-  }
+/** Synchronously reserve a money lock hold before issuing its SQL lock query. */
+export function repositoryReserveMoneyLockHold(
+  db: MoneyLockHandle,
+  hold: MoneyLockHold,
+): MoneyLockReservation {
+  return reserveMoneyLockHold(moneyLockClient(db), hold);
 }
 
 /**
@@ -182,19 +193,28 @@ export class MoneyLockUpgradeError extends Error {
 export async function repositoryAcquireExclusiveMoneyLock(
   db: MoneyLockHandle,
 ): Promise<"acquired" | "joined"> {
-  const hold = repositoryMoneyLockHold(db);
-  if (hold?.mode === "exclusive") return "joined";
-  if (hold)
+  const entry = repositoryMoneyLockEntry(db);
+  if (entry?.hold.mode === "exclusive") {
+    if (entry.pending) await entry.pending;
+    return "joined";
+  }
+  if (entry)
     throw new MoneyLockUpgradeError(
-      `this transaction holds shared money scopes ${[...hold.scopes].join(", ") || "(none)"}`,
+      `this transaction holds shared money scopes ${[...entry.hold.scopes].join(", ") || "(none)"}`,
     );
   const client = moneyLockClient(db);
-  // SAFETY: moneyLockClient returns a native client, which can execute SQL.
-  await (client as Pick<RepositoryQueryClient, "execute">).execute(
-    sql`SELECT pg_advisory_xact_lock(hashtext(${MONEY_LOCK_KEY}))`,
-  );
-  repositoryNoteMoneyLockHold(db, { mode: "exclusive" });
-  return "acquired";
+  const reservation = reserveMoneyLockHold(client, { mode: "exclusive" });
+  try {
+    // SAFETY: moneyLockClient returns a native client, which can execute SQL.
+    await (client as Pick<RepositoryQueryClient, "execute">).execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext(${MONEY_LOCK_KEY}))`,
+    );
+    reservation.commit();
+    return "acquired";
+  } catch (error) {
+    reservation.cancel(error);
+    throw error;
+  }
 }
 
 const WRITE_LIMITS_MARK = "cubby.write_limits";

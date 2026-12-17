@@ -1028,6 +1028,7 @@ async function settleByRule(
     ...known,
     // Sibling notices, ShopOrders and Shipments a lifecycle link starts from.
     ...(await readMailClaimContext(db, {
+      mailboxId: mail.mailboxId,
       emailId: source.email.id,
       ledgerPartyId: mail.ledgerPartyId,
       threadId: mail.threadId,

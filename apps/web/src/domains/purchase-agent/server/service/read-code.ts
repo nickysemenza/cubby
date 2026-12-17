@@ -48,6 +48,7 @@ const nestedCalls = z.object({
 export function readCodeExtension(
   sandbox: CodemodeSandboxBase,
   purpose: AgentImportRunPurpose,
+  save: SaveCallDetail,
 ) {
   const extension = createCodemodeExtension({
     sandbox,
@@ -59,7 +60,9 @@ export function readCodeExtension(
   return {
     ...extension,
     name: "cubby.read-code",
-    tools: extension.tools?.map((tool) => boundedReadCodeTool(tool, purpose)),
+    tools: extension.tools?.map((tool) =>
+      boundedReadCodeTool(tool, purpose, save),
+    ),
     wraps: [
       wrapSection("codemode", (section) => ({
         ...section,
@@ -83,9 +86,15 @@ export function readCodeExtension(
   };
 }
 
+type SaveCallDetail = (
+  ref: string,
+  value: unknown,
+) => "saved" | "limit" | "unavailable";
+
 function boundedReadCodeTool(
   tool: ToolRegistration,
   purpose: AgentImportRunPurpose,
+  save: SaveCallDetail,
 ): ToolRegistration {
   return {
     ...tool,
@@ -209,6 +218,9 @@ function boundedReadCodeTool(
           const bytes = new TextEncoder().encode(
             JSON.stringify(result.structuredOutput ?? result.diagnostics ?? []),
           ).byteLength;
+          const ref = await sha256Hex(
+            JSON.stringify([api.taskId, key, fingerprint]),
+          );
           const overflow = await api.commit(async (tx) => {
             const state = await tx.doc(ScriptAdmission, api.taskId);
             if (!Object.hasOwn(state.resultSizes, key)) {
@@ -223,9 +235,26 @@ function boundedReadCodeTool(
               state.returnedBytes > 1024 * 1024
             )
               state.stopped = "script_result_limit";
-            return state.stopped;
+            if (state.stopped) return state.stopped;
+            // Pi can replay the journal without running executeTool again.
+            // Keep just the locator alongside the size in the existing task commit.
+            state.details ??= {};
+            if (!state.details[key]) {
+              const outcome = save(ref, {
+                name,
+                args,
+                result: result.structuredOutput ?? null,
+                diagnostics: result.diagnostics ?? [],
+              });
+              state.details[key] =
+                outcome === "saved"
+                  ? { detailRef: ref }
+                  : { detailMissing: outcome };
+            }
+            return "";
           }, ctx);
-          return overflow ? failNested(overflow) : result;
+          if (overflow) return failNested(overflow);
+          return result;
         };
         const call = serial.then(execute);
         serial = call.then(
@@ -266,6 +295,20 @@ function boundedReadCodeTool(
       // Pi retains detailed call records outside the model-visible content.
       // The Run projection exposes them; the model only needs counts and errors.
       const state = await api.snapshot(ScriptAdmission, api.taskId, context);
+      const trace = z
+        .looseObject({ calls: z.array(z.looseObject({ id: z.number() })) })
+        .safeParse(result.details);
+      if (trace.success)
+        result = {
+          ...result,
+          details: {
+            ...trace.data,
+            calls: trace.data.calls.map((row) => ({
+              ...row,
+              ...state?.details?.["c" + row.id],
+            })),
+          },
+        };
       if (state?.stopped) return { ...result, ...failTool(state.stopped) };
       const details = nestedCalls.safeParse(result.details);
       return details.success

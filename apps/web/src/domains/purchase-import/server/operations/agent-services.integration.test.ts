@@ -35,8 +35,10 @@ import {
   readBrowserRunStatusForGrant,
   undoBrowserRepairProposal,
 } from "~/domains/retailer-capture/server/operations/browser-repair";
+import { overlayLiveBrowserRepairState } from "~/domains/retailer-capture/server/repo/browser-repair-state";
 import { coverReceipt } from "~/domains/retailer-capture/server/repo/cover-receipt";
 import {
+  grantSummary,
   resolveBrowserInstance,
   revokeMemberGrant,
 } from "~/domains/retailer-capture/server/repo/grants";
@@ -259,6 +261,38 @@ describe("non-agent host service authority", () => {
       action: "repair_context",
       input: { runId: owned.shortcode },
     };
+    const lookup = {
+      ...read,
+      action: "repair_products",
+      input: { items: [{ name: target.name }] },
+    };
+    const memberLookup = {
+      action: lookup.action,
+      input: { ...lookup.input, runId: owned.shortcode },
+    };
+    const products = await invoke("run_read", lookup);
+    expect(products.structuredContent).toMatchObject({
+      entries: [
+        {
+          query: target.name,
+          candidates: expect.arrayContaining([
+            expect.objectContaining({ shortcode: target.shortcode }),
+          ]),
+        },
+      ],
+    });
+    expect(
+      (await memberInvoke("run_read", memberLookup)).structuredContent,
+    ).toEqual(products.structuredContent);
+    await expect(
+      invoke("run_read", { ...lookup, input: memberLookup.input }),
+    ).resolves.toMatchObject({ isError: true });
+    await expect(
+      invoke("run_read", {
+        ...lookup,
+        input: { ...lookup.input, vendorId: "VEN-SYN23" },
+      }),
+    ).resolves.toMatchObject({ isError: true });
     const memberResult = await memberInvoke("run_read", memberRead);
     expect(memberResult.structuredContent).toMatchObject({
       targetKind: "product",
@@ -364,6 +398,12 @@ describe("non-agent host service authority", () => {
       .set({ ledgerPartyId: otherParty.id })
       .where(eq(run.id, owned.id));
     await expect(invoke("run_read", read)).rejects.toThrow(/401|Unauthorized/);
+    await expect(memberInvoke("run_read", memberLookup)).resolves.toMatchObject(
+      { isError: true },
+    );
+    await expect(invoke("run_read", lookup)).rejects.toThrow(
+      /401|Unauthorized/,
+    );
     await expect(memberInvoke("run_read", memberRead)).resolves.toMatchObject({
       isError: true,
     });
@@ -561,6 +601,20 @@ describe("non-agent host service authority", () => {
       .update(externalSource)
       .set({ vendorId: vendor.id, issuer: true })
       .where(eq(externalSource.slug, source));
+    const matched = await memberClient()("run_read", {
+      action: "repair_products",
+      input: {
+        runId: owned.shortcode,
+        items: [{ name: "Different title", sku: code }],
+      },
+    });
+    expect(matched.structuredContent).toMatchObject({
+      entries: [
+        {
+          skuCollision: { productShortcode: item.shortcode, externalId: code },
+        },
+      ],
+    });
     expect(await snapshot()).toMatchObject({
       purchase: {
         products: [
@@ -630,6 +684,72 @@ describe("non-agent host service authority", () => {
       .insert(decision)
       .values({ ...head, kind: "none", at: new Date("2026-09-03") });
     expect(await read()).toMatchObject({ status: "queued" });
+    const connect = async () => {
+      const instance = await resolveBrowserInstance(
+        ctx.db,
+        ctx.actor.userId,
+        crypto.randomUUID(),
+        { autoRegister: true },
+      );
+      if (instance.kind !== "active")
+        throw new Error("Expected active browser");
+      return {
+        grantId: instance.grant.id,
+        deviceLabel: (await grantSummary(instance.grant)).deviceLabel,
+        member: instance.member,
+        memberName: instance.memberName,
+      };
+    };
+    const one = await connect();
+    const two = await connect();
+    expect(one.deviceLabel).toMatch(/^Chrome #[A-F0-9]{8}$/u);
+    expect(one.deviceLabel).not.toBe(two.deviceLabel);
+    const invoke = memberClient();
+    const request = {
+      runId: owned.shortcode,
+      kind: "read",
+      requestKey: "cup",
+      reason: "Read the cup listing",
+      url,
+    };
+    const start = () => invoke("run", { action: "browser", input: request });
+    const result = await start();
+    expect(result.isError).not.toBe(true);
+    const { pageRef } = z
+      .object({ pageRef: z.string() })
+      .parse(result.structuredContent);
+    expect((await start()).structuredContent).toMatchObject({
+      pageRef,
+      status: "pending",
+    });
+    const page = () =>
+      invoke("run_read", {
+        action: "browser_page",
+        input: { runId: owned.shortcode, pageRef },
+      });
+    expect((await claimNextBrowserCommand(ctx.db, one)).command).toBeTruthy();
+    expect((await claimNextBrowserCommand(ctx.db, two)).command).toBeNull();
+    expect((await page()).structuredContent).toMatchObject({
+      deviceLabel: one.deviceLabel,
+      observation: null,
+    });
+    const overlay = await overlayLiveBrowserRepairState(ctx.db, owned.id, {
+      observationsUsed: 0,
+      maxObservations: 8,
+      visitedPages: [],
+      pendingIntervention: null,
+      latestProposal: null,
+    });
+    expect(overlay.browserCommands).toContainEqual(
+      expect.objectContaining({
+        source: "Member",
+        pageRef,
+        deviceLabel: one.deviceLabel,
+      }),
+    );
+    expect(overlay.browserCommands).toContainEqual(
+      expect.objectContaining({ source: "Pi", deviceLabel: one.deviceLabel }),
+    );
     const nextPage = url + "/details";
     await db
       .update(browserAgentCommand)
@@ -655,17 +775,50 @@ describe("non-agent host service authority", () => {
           observedAt: new Date().toISOString(),
         },
       })
-      .where(
-        and(
-          eq(browserAgentCommand.runId, owned.id),
-          eq(browserAgentCommand.status, "pending"),
-        ),
-      );
+      .where(eq(browserAgentCommand.runId, owned.id));
+    expect((await page()).structuredContent).toMatchObject({
+      status: "completed",
+      observation: { title: "Synthetic cup" },
+    });
+    const cached = () =>
+      invoke("run", {
+        action: "browser",
+        input: { ...request, requestKey: "reuse-cup" },
+      });
+    const reused = (await cached()).structuredContent;
+    expect(reused).toMatchObject({ status: "completed" });
+    await db
+      .update(browserAgentCommand)
+      .set({ completedAt: new Date(Date.now() - 600_000) })
+      .where(eq(browserAgentCommand.runId, owned.id));
+    expect((await cached()).structuredContent).toEqual(reused);
+    const follow = (linkRef: string) =>
+      invoke("run", {
+        action: "browser",
+        input: {
+          runId: owned.shortcode,
+          kind: "follow",
+          requestKey: "details",
+          reason: "Verify details",
+          pageRef,
+          linkRef,
+        },
+      });
+    expect((await follow("bogus")).isError).toBe(true);
+    expect((await follow("1")).structuredContent).toMatchObject({
+      status: "pending",
+      deviceLabel: one.deviceLabel,
+    });
+    expect((await claimNextBrowserCommand(ctx.db, two)).command).toBeNull();
     expect(await read("follow", nextPage)).toMatchObject({ status: "queued" });
     await db
       .insert(decision)
       .values({ ...slot, kind: "none", at: new Date("2026-09-02") });
     expect(JSON.stringify(await snapshot())).not.toContain(url);
+    expect((await page()).structuredContent).toMatchObject({
+      status: "cancelled",
+      observation: null,
+    });
     expect(await read()).toMatchObject({ status: "refused" });
     expect(await read("reread")).toMatchObject({ status: "refused" });
     expect(await read("follow", nextPage)).toMatchObject({ status: "refused" });
@@ -684,6 +837,40 @@ describe("non-agent host service authority", () => {
       value: line.id,
     });
     expect(JSON.stringify(await snapshot())).toContain(url);
+    const [observed] = await db
+      .select({ observation: browserAgentCommand.observation })
+      .from(browserAgentCommand)
+      .where(
+        and(
+          eq(browserAgentCommand.runId, owned.id),
+          eq(browserAgentCommand.status, "completed"),
+        ),
+      );
+    if (!observed?.observation) throw new Error("Missing test observation");
+    await db
+      .update(browserAgentCommand)
+      .set({
+        observation: {
+          ...observed.observation,
+          challenge: { detected: true, reason: "login_required" },
+        },
+      })
+      .where(
+        and(
+          eq(browserAgentCommand.runId, owned.id),
+          eq(browserAgentCommand.status, "completed"),
+        ),
+      );
+    expect((await page()).structuredContent).toMatchObject({
+      errorCode: "challenge",
+      observation: null,
+    });
+    await db
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(eq(run.id, owned.id));
+    expect((await page()).isError).toBe(true);
+    expect((await start()).isError).toBe(true);
   }, 60000);
   it("checks an older product URL directly without granting another member's link", async () => {
     const { owned, party } = await services();
@@ -2312,6 +2499,73 @@ describe("non-agent host service authority", () => {
         billingReason: "plan",
       },
     });
+  }, 60_000);
+
+  it("stops a broken mail query once, preserving retry for transient failures and fencing stale dispatches", async () => {
+    const { party, env } = await services();
+    const owned = await startAgentRunFixture(ctx.db, {
+      ledgerPartyId: party.id,
+    });
+    const host = runServicesFor(env, testExecutionCtx, owned.id);
+    await getDb(ctx.db)
+      .update(run)
+      .set({
+        input: {
+          kind: "mail_research",
+          sources: [
+            { orderMailId: crypto.randomUUID(), checksum: "b".repeat(64) },
+          ],
+        },
+      })
+      .where(eq(run.id, owned.id));
+    const mail = await import("./mail-import-claim");
+    const claim = vi.spyOn(mail, "claimMailImportWork");
+    const fault = (code: string) =>
+      new Error("Synthetic query with private parameters", {
+        cause: Object.assign(new Error("driver failure"), { code }),
+      });
+    const state = async () =>
+      (
+        await getDb(ctx.db)
+          .select({
+            status: run.status,
+            detail: run.dispatchError,
+            failure: run.failureCode,
+          })
+          .from(run)
+          .where(eq(run.id, owned.id))
+      )[0];
+    try {
+      claim.mockRejectedValueOnce(fault("40001"));
+      await expect(
+        host.claimNextWork({ operationId: "serialization" }),
+      ).rejects.toThrow("Synthetic query");
+      expect((await state())?.status).toBe("running");
+      claim.mockImplementationOnce(async () => {
+        await getDb(ctx.db)
+          .update(run)
+          .set({ dispatchEventId: crypto.randomUUID() })
+          .where(eq(run.id, owned.id));
+        throw fault("42601");
+      });
+      expect(
+        await host.claimNextWork({ operationId: "old-generation" }),
+      ).toEqual({ kind: "stopped" });
+      expect((await state())?.status).toBe("running");
+      claim.mockRejectedValueOnce(fault("42601"));
+      const ref = { operationId: "syntax-failure" };
+      expect(await host.claimNextWork(ref)).toEqual({ kind: "stopped" });
+      expect(await state()).toEqual({
+        status: "failed",
+        failure: "agent_failed",
+        detail:
+          "Mail claim failed with PostgreSQL 42601. Retry after the query is fixed.",
+      });
+      expect(await host.claimNextWork(ref)).toEqual({ kind: "stopped" });
+      expect(claim).toHaveBeenCalledTimes(3);
+    } finally {
+      claim.mockRestore();
+    }
   }, 60_000);
 
   it("records coordinator progress for a Mail import agent Run", async () => {

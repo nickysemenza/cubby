@@ -601,6 +601,7 @@ function TerminalAgentSurface({ run }: { run: RunDetail }) {
         <>
           <AgentOverview run={run} conversation={history.data} />
           <AgentTranscript
+            runId={run.publicId}
             messages={history.data.messages}
             settlements={history.data.settlements}
             live={history.data.status === "running"}
@@ -756,6 +757,7 @@ function ActiveAgentSurface({ run }: { run: RunDetail }) {
       ) : null}
       <AgentOverview run={run} conversation={agent.conversation} />
       <AgentTranscript
+        runId={run.publicId}
         messages={messages}
         settlements={agent.conversation?.settlements ?? []}
         live={agent.conversation?.status === "running"}
@@ -880,8 +882,7 @@ export function RunImportAgentStopped({ record }: { record: RunOut }) {
 /**
  * Dedicated high-density Run detail slot for `purchase_repair` Runs.
  * Surfaces decisions, applied changes (with instant Undo), and Evidence right
- * at the top; folds transcript, token accounting, and restart inputs under
- * Diagnostics so ordinary runs fit above the fold.
+ * at the top, followed by the live trace and optional diagnostics.
  */
 export function RunBrowserRepair({ record }: { record: RunOut }) {
   return (
@@ -930,11 +931,20 @@ function BrowserRepairRunWorkspace({ run }: { run: RunDetail }) {
         browserState={conversation?.browserState}
         onRefresh={refresh}
       />
+      {messages.length || settlements.length ? (
+        <AgentTranscript
+          runId={run.publicId}
+          messages={messages}
+          settlements={settlements}
+          live={active && conversation?.status === "running"}
+        />
+      ) : history.isError || liveSnapshot.error ? (
+        <StatusText>Pi activity could not load.</StatusText>
+      ) : active ? (
+        <StatusText>Waiting for Pi activity…</StatusText>
+      ) : null}
       <Panel tone="default">
-        <Disclosure
-          trace
-          summary="Diagnostics · transcript, tokens & restart inputs"
-        >
+        <Disclosure trace summary="Diagnostics · tokens & restart inputs">
           <Stack gap="md" className="pt-2">
             {messages.length > 0 ? (
               <>
@@ -943,11 +953,6 @@ function BrowserRepairRunWorkspace({ run }: { run: RunDetail }) {
                   piUsage={modelUsage}
                   recorded={undefined}
                   settled={!active}
-                />
-                <AgentTranscript
-                  messages={messages}
-                  settlements={settlements}
-                  live={active}
                 />
               </>
             ) : null}
