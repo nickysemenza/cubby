@@ -27,6 +27,7 @@ import { withWorkerdRuntime } from "tooling/workerd/workerd-runtime";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { encodeOrderMailContent } from "~/domains/mail/server/repo/order-mail-content-storage";
 import {
   storedMailOutcome,
@@ -45,6 +46,9 @@ import {
   email as emailTable,
   expense,
   product as productTable,
+  purchase,
+  shipment,
+  shipmentObservation,
   runOperation,
   run as runTable,
 } from "~/server/db/schema";
@@ -218,6 +222,70 @@ const syntheticAttemptLimit = {
     category: "attempt_limit",
   },
 };
+const parcelOrder = "SYN-4021";
+const trackingNumber = "SYN-PARCEL-4021";
+function parcelNotice(event: "shipped" | "delivered", minute: number) {
+  return {
+    sender: syntheticOwnOrder.sender,
+    headers: syntheticOwnOrder.headers,
+    subject: `Order ${parcelOrder} ${event}`,
+    receivedAt: `2026-09-22T18:0${minute}:00Z`,
+    bodyText:
+      event === "shipped"
+        ? `Order ${parcelOrder} has shipped.`
+        : `Order ${parcelOrder} delivered September 22, 2026. Synthetic Carrier tracking number ${trackingNumber}.`,
+    baseline: {
+      kind: "linked",
+      event,
+      purchases: [{ orderId: parcelOrder, vendor: "Synthetic Shop" }],
+    },
+  };
+}
+const parcelCase = {
+  ...parcelNotice("shipped", 0),
+  owner: syntheticOwnOrder.owner,
+  followingEmails: [parcelNotice("delivered", 1), parcelNotice("delivered", 2)],
+};
+function parcelDisposition(id: string, tracked: boolean) {
+  const carrier = {
+    carrierId: null,
+    carrierName: "Synthetic Carrier",
+    trackingNumber,
+  };
+  return {
+    kind: "linked",
+    purchaseIds: [id],
+    event: tracked ? "delivered" : "shipped",
+    ...(tracked && {
+      shipments: [
+        {
+          purchaseId: id,
+          shipments: [
+            {
+              ...carrier,
+              shipmentId: null,
+              sourceShipmentKey: trackingNumber,
+              distinctPackageEvidence: null,
+              extraTrackingNumbers: [],
+              purpose: "incoming",
+              observations: [
+                {
+                  ...carrier,
+                  sourceEventKey: null,
+                  kind: "delivered",
+                  timeBasis: "stated_event",
+                  time: { kind: "date", value: "2026-09-22" },
+                  rawStatus: "delivered",
+                  location: null,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }),
+  };
+}
 const synthetic = [
   {
     ...syntheticInquiry,
@@ -238,6 +306,7 @@ const synthetic = [
   },
   syntheticOwnOrder,
   ...(scripted ? [syntheticAttemptLimit] : []),
+  ...(scripted || subscription ? [parcelCase] : []),
 ];
 async function readInput() {
   if (!inputUrl) return synthetic;
@@ -356,19 +425,20 @@ describe("isolated Mail coordinator replay", () => {
           diagnostics: report.diagnostics,
           usage: subscription ? null : (report.usage ?? null),
           // A known subtotal is not a complete cost when usage is unpriced.
-          unpricedCalls:
-            report.usage?.filter(
-              (row) =>
-                row.standardCost === null &&
-                // Match AI accounting's failed-without-usage distinction.
-                !(
-                  row.status === "failed" &&
-                  row.inputTokens === null &&
-                  row.outputTokens === null &&
-                  row.cacheReadTokens === null &&
-                  row.cacheWriteTokens === null
-                ),
-            ).length ?? null,
+          unpricedCalls: subscription
+            ? null
+            : (report.usage?.filter(
+                (row) =>
+                  row.standardCost === null &&
+                  // Match AI accounting's failed-without-usage distinction.
+                  !(
+                    row.status === "failed" &&
+                    row.inputTokens === null &&
+                    row.outputTokens === null &&
+                    row.cacheReadTokens === null &&
+                    row.cacheWriteTokens === null
+                  ),
+              ).length ?? null),
         })),
         /** Known standard cost of every Run-scoped feature, not just coordination. */
         knownStandardUsd: subscription
@@ -383,8 +453,8 @@ describe("isolated Mail coordinator replay", () => {
             })),
         limitations: [
           "Mechanical parity is not a human quality grade; review disagreements through authenticated MCP.",
-          "Only supplied originals are copied. Existing Purchases, catalog, attachments and other Emails are absent.",
-          "Gmail and object storage are unreachable; unavailable evidence must remain unresolved.",
+          "Only supplied originals and explicit fixture records are present.",
+          "Live Gmail and production object storage are unreachable; unavailable evidence must remain unresolved.",
           "Actual models include funding recovery; a substituted run does not establish the requested model's quality.",
         ],
       }),
@@ -392,7 +462,7 @@ describe("isolated Mail coordinator replay", () => {
   });
   for (const [index, sample] of cases.entries())
     it(
-      `replays case ${index + 1}`,
+      `replays case ${index + 1}${!inputUrl && sample.subject === parcelCase.subject ? " parcel lifecycle" : ""}`,
       async () => {
         attempted.add(index);
         const caseStartedAt = Date.now();
@@ -409,12 +479,20 @@ describe("isolated Mail coordinator replay", () => {
         let initialProductCount = 0;
         const queueCapture = captureBackgroundQueue();
         try {
-          const { party } = await memberImportWorld(ctx.db, ctx.actor, {
+          const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor, {
             memberName: sample.owner?.name,
             ...((scripted || subscription) && {
               vendor: { name: "Synthetic Shop" },
             }),
           });
+          const parcelTarget =
+            (scripted || subscription) && sample.subject === parcelCase.subject
+              ? await createPurchaseEventRecord(ctx.db, "purchase", {
+                  vendorId: vendor.id,
+                  orderId: parcelOrder,
+                  purchaserOverrideId: party.id,
+                })
+              : null;
           for (const name of sample.catalogProducts ?? []) {
             const product = await insertFieldsFixture(ctx.db, "product", {
               name,
@@ -562,6 +640,35 @@ describe("isolated Mail coordinator replay", () => {
                       : null;
                   }),
                 );
+                if (parcelTarget && status === "completed") {
+                  const db = getDb(ctx.db);
+                  const orders = await db.select().from(purchase);
+                  const costs = await db.select().from(expense);
+                  const parcels = await db.select().from(shipment);
+                  const events = await db.select().from(shipmentObservation);
+                  if (
+                    orders.length !== 1 ||
+                    orders[0]?.id !== parcelTarget.id ||
+                    orders[0].purchaserOverrideId !== party.id ||
+                    costs.length !== 0
+                  )
+                    throw new Error(
+                      "Parcel notices changed the original purchase, buyer or expenses",
+                    );
+                  if (
+                    parcels.length !== 1 ||
+                    parcels[0]?.purchaseId !== parcelTarget.id ||
+                    !events.length ||
+                    events.some(
+                      ({ event }) =>
+                        event.kind !== "delivered" ||
+                        event.trackingNumber !== trackingNumber,
+                    )
+                  )
+                    throw new Error(
+                      "Expected one parcel with the original delivery and tracking evidence",
+                    );
+                }
                 const following = sources
                   .slice(1)
                   .map((source, sourceIndex) => ({
@@ -813,10 +920,15 @@ describe("isolated Mail coordinator replay", () => {
                             mailboxId,
                             messageId: from("claim", "email.messageId"),
                             checksum: from("claim", "read.checksum"),
-                            disposition: {
-                              kind: "unresolved",
-                              reason: "Synthetic missing itemization",
-                            },
+                            disposition: parcelTarget
+                              ? parcelDisposition(
+                                  parcelTarget.shortcode,
+                                  sourceIndex > 0,
+                                )
+                              : {
+                                  kind: "unresolved",
+                                  reason: "Synthetic missing itemization",
+                                },
                           },
                         ),
                         call(`next-${sourceIndex}`, "claim_next_import_work"),
@@ -896,6 +1008,8 @@ describe("isolated Mail coordinator replay", () => {
                   diagnose = async () => [
                     "Subscription-backed synthetic coordinator. Provider billing and tokens unavailable.",
                     "Subscription turns: " + peer.turns(),
+                    "Selected tools by turn: " +
+                      JSON.stringify(peer.selections()),
                     ...harness
                       .getLogs()
                       .filter((log) => log.level === "error")

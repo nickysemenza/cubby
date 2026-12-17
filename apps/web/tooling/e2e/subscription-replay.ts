@@ -53,6 +53,7 @@ export async function subscriptionReplayTurn(
   body: unknown,
   decide: Decide,
   signal = new AbortController().signal,
+  onSelection?: (names: string[]) => void,
 ): Promise<Response> {
   const wire = route(path);
   if (!wire) return new Response("Unsupported replay route", { status: 404 });
@@ -119,6 +120,7 @@ export async function subscriptionReplayTurn(
   if (!result.text && calls.length === 0)
     throw new Error("Replay model returned an empty turn");
 
+  onSelection?.(calls.map(({ name }) => name));
   const events: string[] = [];
   const send = (type: string, fields: object = {}) => {
     const event = wire === "messages" ? `event: ${type}\n` : "";
@@ -322,6 +324,7 @@ export async function startSubscriptionReplay({
   };
   let turns = 0;
   let completed = 0;
+  const selections: string[][] = [];
   const decide: Decide = async (prompt, signal, names) => {
     if (turns >= maxTurns)
       throw new Error("Subscription replay turn limit reached");
@@ -411,6 +414,7 @@ export async function startSubscriptionReplay({
         JSON.parse(Buffer.concat(chunks).toString("utf8")),
         decide,
         abort.signal,
+        (names) => selections.push(names),
       );
       if (turn.ok) completed += 1;
       response
@@ -461,6 +465,7 @@ export async function startSubscriptionReplay({
       },
       turns: () => turns,
       completed: () => completed,
+      selections: () => selections,
       close,
     };
   } catch (error) {

@@ -303,6 +303,12 @@ export default {
       url.pathname === "/anthropic/v1/messages"
         ? respondWithMessages(output)
         : respondWithToolCall(output);
+    if (feature === "run-summary") {
+      calls.push({ feature, matched: feature });
+      return respond({
+        text: "The synthetic Run ended. See its original results for details.",
+      });
+    }
     if (feature === "image-description" && fixture.imageDescription) {
       calls.push({ feature, matched: "image-description" });
       return respond(imageDescriptionResult.parse(fixture.imageDescription));
