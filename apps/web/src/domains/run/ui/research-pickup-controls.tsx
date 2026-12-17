@@ -1,7 +1,4 @@
-import {
-  type ProductShortcode,
-  type RunShortcode,
-} from "@cubby/schemas/identifiers";
+import { type ProductShortcode } from "@cubby/schemas/identifiers";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { z } from "zod";
@@ -9,6 +6,7 @@ import { z } from "zod";
 import { publicManualCase } from "~/contracts/public-manual-case";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
+import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import {
   publicManualIdentity,
   publicManualRunnerPath,
@@ -33,8 +31,7 @@ type MemberAction =
       action: "queue";
       product: ProductShortcode;
       identity: PublicManualIdentity;
-    }
-  | { action: "hand_back"; run: RunShortcode };
+    };
 
 async function requestPickupSettings(path: string, init?: RequestInit) {
   const response = await fetch(path, { ...init, credentials: "same-origin" });
@@ -69,6 +66,15 @@ export function ResearchPickupControls() {
         ),
       ),
   });
+  const handBack = useMutation(
+    runOperations.handBackManual.mutationOptions({
+      onMutate: () => setShowError(false),
+      onError: () => setShowError(true),
+      onSettled: async () => {
+        await settings.refetch();
+      },
+    }),
+  );
   const update = useMutation({
     mutationFn: async (action: MemberAction) =>
       requestPickupSettings(memberUrl, {
@@ -83,6 +89,7 @@ export function ResearchPickupControls() {
     },
     onError: () => setShowError(true),
   });
+  const busy = update.isPending || handBack.isPending;
   const data = settings.data;
   if (settings.isPending) return <output>Loading manual pickup…</output>;
   if (settings.isError || !data)
@@ -109,7 +116,7 @@ export function ResearchPickupControls() {
           <Button
             variant="outline"
             type="button"
-            disabled={update.isPending}
+            disabled={busy}
             onClick={() =>
               update.mutate({
                 action: "set_enabled",
@@ -139,7 +146,7 @@ export function ResearchPickupControls() {
             label="Product missing a manual"
             value={selection}
             setValue={setSelection}
-            disabled={update.isPending}
+            disabled={busy}
             placeholder="Choose a product"
           />
           {selection && preview.isPending && (
@@ -158,7 +165,7 @@ export function ResearchPickupControls() {
                 </p>
                 <Button
                   type="button"
-                  disabled={update.isPending}
+                  disabled={busy}
                   onClick={() => {
                     if (preview.data?.identity)
                       update.mutate({
@@ -204,10 +211,8 @@ export function ResearchPickupControls() {
                 <Button
                   variant="link"
                   type="button"
-                  disabled={update.isPending}
-                  onClick={() =>
-                    update.mutate({ action: "hand_back", run: row.run })
-                  }
+                  disabled={busy}
+                  onClick={() => handBack.mutate({ runId: row.run })}
                 >
                   Continue manually
                 </Button>

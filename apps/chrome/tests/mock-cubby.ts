@@ -493,9 +493,16 @@ export async function startMockCubby(): Promise<MockCubby> {
         );
       const manual = { command: null, pendingCount: 0 };
       if (!handleEvidence || !request) return send(200, manual);
-      const answer = await handleEvidence(
-        pending ? { ...request, pendingOnly: true } : request,
-      );
+      const answer = await handleEvidence({
+        ...request,
+        ...(pending && { pendingOnly: true }),
+        ...(!legacyEvidence &&
+          "histories" in poll && {
+            histories: evidenceClaimRequest.shape.histories.parse(
+              poll.histories,
+            ),
+          }),
+      });
       return reply(path, browserEvidenceResponse, answer, (_status, result) =>
         send(200, {
           ...manual,

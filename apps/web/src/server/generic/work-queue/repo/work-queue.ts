@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 
 import {
   dataCheck,
+  isWaitingQualityReason,
+  type DataCheck,
   type DataQuality,
   scoredEntities,
   type ScoredEntity,
@@ -38,10 +40,15 @@ import { getDb } from "~/server/db/helpers/core";
 import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { resolvePublicEntityDisplayImageLists } from "~/server/entity-kernel/repo/entity-display-image";
+import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import {
   loadDataQualities,
   loadPageDataQualities,
 } from "~/server/generic/data-quality/repo/hydrate";
+import {
+  evaluateLiveQuality,
+  type StoredEvaluation,
+} from "~/server/generic/data-quality/repo/stored";
 import {
   compileDeclaredFilters,
   type DeclaredFilterSet,
@@ -358,14 +365,17 @@ async function queryRecordWork(
     items.filter((item) => !preserved.has(item)),
     record,
     (item, quality, gaps) => {
-      item.dataQuality = {
-        status: quality.status,
-        score: quality.score,
-        passed: quality.passed,
-        missing: quality.missing,
-        exempt: quality.exempt,
-        gaps: quality.gaps,
-      };
+      // The aggregate includes checks other sources may route to a different
+      // member. Even the total alone can disclose a change in settlement.
+      if (!read.memberOnly)
+        item.dataQuality = {
+          status: quality.status,
+          score: quality.score,
+          passed: quality.passed,
+          missing: quality.missing,
+          exempt: quality.exempt,
+          gaps: quality.gaps,
+        };
       if (gaps) {
         item.gaps = gaps;
         item.reasonKeys = gaps.map((gap) => gap.check);
@@ -1078,7 +1088,7 @@ function causePosition(input: CauseInput, read: CauseRead) {
     scope,
     position,
     seek: after
-      ? sql`AND ${position(sql`amount`, sql`date`, sql`key`)} >
+      ? sql`AND ${position(sql`amount`, sql`date`, sql`page_key`)} >
           ${position(sql`${after.amount}`, sql`${after.date}`, sql`${after.key}`)}`
       : sql``,
   };
@@ -1108,17 +1118,25 @@ async function selectCausePage(
   read: CauseRead,
 ) {
   const { scope, position, seek } = causePosition(input, read);
-  const order = position(sql`amount`, sql`date`, sql`key`);
+  const order = position(sql`amount`, sql`date`, sql`page_key`);
+  // Some sources use internal UUIDs as tie-breakers. Use the same public key
+  // for the row and cursor so decoding the cursor cannot expose the UUID.
+  const pageKey = read.memberOnly
+    ? sql`CASE WHEN key ~* ${"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"}
+        THEN 'work:' || md5(key) ELSE key END`
+    : sql`key`;
   const result = await getDb(db).execute(
     sql`
-    WITH ${membersCte}, records AS NOT MATERIALIZED (${causeRelation(prepared, filters)}),
+    WITH ${membersCte}, records AS NOT MATERIALIZED (
+      SELECT *, ${pageKey} AS page_key FROM (${causeRelation(prepared, filters)}) candidates
+    ),
     page AS MATERIALIZED (
       SELECT * FROM records
       WHERE NOT input_incomplete ${input.cause ? sql`AND cause_key = ${input.cause}` : sql``} ${seek}
       ORDER BY ${order} LIMIT ${input.limit + 1}
     )
     SELECT
-      key, entity, id, name, family, executor, reason, reason_keys AS "reasonKeys", shared, amount, date::text, cause,
+      page_key AS key, entity, id, name, family, executor, reason, reason_keys AS "reasonKeys", shared, amount, date::text, cause,
       coalesce((SELECT jsonb_agg(jsonb_build_object('id', member.shortcode, 'name', member.name)
         ORDER BY member.name, member.shortcode)
         FROM members member WHERE member.shortcode = ANY(page.owner_codes)), '[]'::jsonb) AS owners
@@ -1140,6 +1158,66 @@ async function selectCausePage(
           })
         : null,
   };
+}
+
+type WorkAssessment = NonNullable<WorkQueueRow["assessments"]>[number];
+
+function explainAssessment(
+  row: StoredEvaluation | undefined,
+  check: DataCheck,
+): WorkAssessment {
+  const state = row?.checks[check];
+  if (state === "pass") return { check, state: "passed" };
+  if (state === "not_applicable") return { check, state };
+  if (state === "gap") return { check, state: "unresolved" };
+  const receipt =
+    state === "waived" && row?.exceptions.find((item) => item.check === check);
+  if (!receipt) return { check, state: "unknown" };
+  const { reason, recordedAt } = receipt;
+  return {
+    check,
+    reason,
+    recordedAt,
+    state: isWaitingQualityReason(reason, check)
+      ? "waiting"
+      : reason === "not_issued"
+        ? "confirmed_absent"
+        : reason === "not_applicable"
+          ? "not_applicable"
+          : "excepted",
+  };
+}
+
+/** One bounded evaluator batch for an opened cause. The summary and unrelated
+ * sources do not read records, and the client cannot supply check names. */
+async function attachAssessments(
+  db: Database,
+  source: WorkSource,
+  items: WorkQueueRow[],
+) {
+  const checks = source.assessmentChecks;
+  const entity = scoredEntities.find((kind) => kind === source.entity);
+  if (!entity || !checks?.length || !items.length) return;
+  const ids = await resolveLiveShortcodes(
+    db,
+    items.flatMap((item) =>
+      item.entity === entity && item.id ? [item.id] : [],
+    ),
+    entity,
+  );
+  const rows = await evaluateLiveQuality(db, storedEntryFor(entity), [
+    ...ids.values(),
+  ]);
+  const byCode = new Map(rows.map((row) => [row.shortcode, row]));
+  for (const item of items) {
+    if (item.entity !== entity || !item.id) continue;
+    const row = byCode.get(item.id);
+    const visible = new Set(checks);
+    for (const gap of item.gaps) visible.add(gap.check);
+    item.assessments = [...visible].map((check) =>
+      explainAssessment(row, check),
+    );
+  }
 }
 
 async function hydrateCausePage(
@@ -1164,6 +1242,7 @@ async function hydrateCausePage(
       ),
     }),
   );
+  await attachAssessments(db, source, items);
   if (!memberOnly) await attachDisplayImages(db, items);
   return items;
 }

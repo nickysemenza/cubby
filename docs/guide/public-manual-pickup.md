@@ -4,6 +4,8 @@ A member can allow one runner to look up missing manuals for Products with a sav
 
 Open **Research pickup settings** in **Work → Decide** or in a background Run’s diagnostics to manage permission and cases. **Revoke permission** is available whenever you have saved permission, even if the runner is offline or has changed. Revoking permission ends your pending searches and discards their leases. You can also hand back an individual case and continue through the Product in the UI or an authorized member MCP session.
 
+To take over one pending case, choose **Continue manually**. In a member MCP session, read `run_read.work_snapshot` and check that `publicManual.status` is `pending`. On the owner's request, call `run.hand_back_manual` with that Run’s `runId`. Both paths release the claim and reject late results. Read the snapshot again to confirm the status is `manual`. The saved permission and other cases stay in place.
+
 If the saved brand, model, or Product revision changes, the previous candidate appears as historical evidence. You can queue a new search while the manual gap is open.
 
 ## Runner configuration

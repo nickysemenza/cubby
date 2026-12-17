@@ -13,6 +13,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { writeProductConversionCoverageProjection } from "~/domains/product/server/repo/conversion-coverage";
 import { loadWorkDiagnosticFacts } from "~/domains/work/server/repo/work-diagnostic-facts";
 import { diagnosticWorkSources } from "~/domains/work/server/service/work-diagnostics";
+import { decodeBase64UrlText } from "~/lib/base64";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
@@ -198,6 +199,58 @@ describe("composed Work queue engine", () => {
     vi.mocked(unrelated.candidates).mockClear();
     await read([recordSource, unrelated], { entityPresence: "none" });
     expect(unrelated.candidates).not.toHaveBeenCalled();
+  });
+
+  it("keeps private row IDs out of member Work items and cursors", async () => {
+    const member = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic Work member",
+      userId: ctx.actor.userId,
+    });
+    const privateIds = [crypto.randomUUID(), crypto.randomUUID()];
+    const refs = ["PRD-AAAAA", "PRD-BBBBB"];
+    const source = fakeSource(
+      "private-key",
+      privateIds.map((id, index) => ({
+        key: `synthetic:${id}`,
+        name: "Synthetic record",
+        recordId: refs[index],
+        reasons: ["a"],
+        owners: [member.id],
+      })),
+      { entity: "product", family: "research" },
+    );
+    const readCauses = (
+      input: Parameters<typeof readWorkCausesWith>[2]["input"],
+    ) =>
+      readWorkCausesWith(
+        ctx.db,
+        { sources: [source], deferrals: [] },
+        {
+          input,
+          memberPartyId: member.id,
+          memberOnly: true,
+          recordsOnly: true,
+        },
+      );
+    const { causes } = await readCauses({});
+    const cause = causes[0]?.key;
+    if (!cause) throw new Error("Work cause missing");
+    const first = await readCauses({ cause, limit: 1 });
+    if (!first.nextCursor) throw new Error("Work continuation missing");
+    const second = await readCauses({
+      cause,
+      limit: 1,
+      cursor: first.nextCursor,
+    });
+    expect(second.nextCursor).toBeNull();
+    const items = [...first.items, ...second.items];
+    expect(new Set(items.map((item) => item.id))).toEqual(new Set(refs));
+    expect(new Set(items.map((item) => item.key)).size).toBe(2);
+    for (const id of privateIds) {
+      expect(JSON.stringify(items)).not.toContain(id);
+      expect(decodeBase64UrlText(first.nextCursor)).not.toContain(id);
+    }
   });
 
   it("keeps finished cause counts when one source runs out of time", async () => {

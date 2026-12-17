@@ -79,7 +79,22 @@ edits or decisions.
 
 ## Order and parcel evidence opt-ins
 
-Under **Capture settings** in Chrome, enroll Amazon or eBay separately with
+Open a signed-in order list in Chrome. In **Capture settings → Order history**,
+choose **Enable checks for this account**. The control requires a matching
+Cubby Vendor Account and a history address without a query or fragment.
+Chrome keeps the history path locally. The enrollment sent to Cubby contains
+the account reference, site origin and digests for the profile and address.
+Capture verifies the signed-in profile and checks it again on every page.
+It follows a visible link to the next numbered page on the same path.
+It never sends the sought order number as a search query.
+
+**Pause checks** keeps the enrollment. To resume, open the saved history
+page with the original account and choose **Verify this account**.
+**Stop checking** removes the enrollment. A browser grant can hold up to
+20 account enrollments. Sites without a verifiable account marker require
+manual review.
+
+The existing Amazon and eBay controls remain available separately. Choose
 **Use this account** while the signed-in store page on `www.amazon.com` or
 `www.ebay.com` is the active tab. Checks are tied to the verified account in
 that browser. They look for an exact order in bounded history. A miss means

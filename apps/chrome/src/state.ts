@@ -1,3 +1,7 @@
+import {
+  browserHistoryProfile,
+  type BrowserHistoryProfile,
+} from "@cubby/schemas/browser-repair";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 /**
  * What the extension keeps on this Chrome profile, and nothing more.
@@ -716,6 +720,115 @@ export async function orderProfile(grantId: string, site: "amazon" | "ebay") {
   return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value)
     ? value
     : undefined;
+}
+
+type LegacySite = Parameters<typeof orderProfile>[1];
+const MAX_ORDER_HISTORY_PROFILES = 20;
+const orderHistoryKey = (grantId: string) => "orderHistoryProfiles:" + grantId;
+
+export async function orderHistoryProfiles(
+  grantId: string,
+): Promise<BrowserHistoryProfile[]> {
+  const key = orderHistoryKey(grantId);
+  const stored: unknown = (await chrome.storage.local.get(key))[key];
+  const profiles: BrowserHistoryProfile[] = [];
+  if (!Array.isArray(stored)) return profiles;
+  for (const entry of stored) {
+    const parsed = browserHistoryProfile.safeParse(entry);
+    if (
+      parsed.success &&
+      !profiles.some(
+        (profile) =>
+          profile.vendorAccount === parsed.data.vendorAccount ||
+          profile.accountIdentityDigest === parsed.data.accountIdentityDigest,
+      )
+    ) {
+      profiles.push(parsed.data);
+      if (profiles.length === MAX_ORDER_HISTORY_PROFILES) break;
+    }
+  }
+  return profiles;
+}
+
+export function updateOrderHistoryProfile(
+  grantId: string,
+  profile: BrowserHistoryProfile,
+  action: "enroll" | "pause" | "resume" | "revoke",
+  legacyOrderSites: readonly LegacySite[],
+  validate?: (state: ExtensionState) => Promise<boolean>,
+) {
+  return writeInOrder(async () => {
+    const stored = await orderHistoryProfiles(grantId);
+    const existing = stored.find(
+      (entry) => entry.vendorAccount === profile.vendorAccount,
+    );
+    const digest = profile.accountIdentityDigest;
+    const pauseKey = evidencePauseKey(grantId, digest);
+    if (action === "enroll") {
+      if (!browserHistoryProfile.safeParse(profile).success) return "changed";
+      const legacy = await Promise.all(
+        legacyOrderSites.map((site) => orderProfile(grantId, site)),
+      );
+      if (
+        existing ||
+        legacy.includes(digest) ||
+        stored.some((entry) => entry.accountIdentityDigest === digest)
+      )
+        return "enrolled";
+      if (stored.length >= MAX_ORDER_HISTORY_PROFILES) return "limit";
+    } else if (
+      !existing ||
+      existing.historyUrl !== profile.historyUrl ||
+      existing.accountIdentityDigest !== digest
+    ) {
+      return "changed";
+    }
+    const state = await readState();
+    if (!isActiveGrant(state, null, grantId)) return "changed";
+    if (
+      (action === "enroll" || action === "resume") &&
+      (state.paused || !validate || !(await validate(state)))
+    )
+      return "changed";
+    const key = orderHistoryKey(grantId);
+    if (action === "enroll") {
+      await chrome.storage.local.set({
+        [key]: [...stored, profile],
+        [pauseKey]: false,
+      });
+    } else if (action === "revoke") {
+      await chrome.storage.local.set({
+        [key]: stored.filter((entry) => entry !== existing),
+      });
+      await chrome.storage.local.remove(pauseKey);
+    } else {
+      await chrome.storage.local.set({ [pauseKey]: action === "pause" });
+    }
+    return "updated";
+  });
+}
+
+export function enableLegacyOrderProfile(
+  grantId: string,
+  site: LegacySite,
+  digest: string,
+  expected: string | undefined,
+) {
+  return writeInOrder(async () => {
+    const profiles = await orderHistoryProfiles(grantId);
+    if (profiles.some((profile) => profile.accountIdentityDigest === digest))
+      return "enrolled";
+    if (
+      (await orderProfile(grantId, site)) !== expected ||
+      !isActiveGrant(await readState(), null, grantId)
+    )
+      return "changed";
+    await chrome.storage.local.set({
+      [site + ":" + grantId]: digest,
+      [evidencePauseKey(grantId, digest)]: false,
+    });
+    return "updated";
+  });
 }
 
 type VerificationTab = {

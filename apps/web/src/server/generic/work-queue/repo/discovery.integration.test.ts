@@ -402,6 +402,48 @@ describe("household Work discovery", () => {
       ).items.flatMap((item) => item.reasonKeys);
     expect(await invoiceReasons(false)).toContain("paperwork_mismatch");
     expect(await invoiceReasons(true)).not.toContain("paperwork_mismatch");
+    // A source-owned check must not carry the entire household score or
+    // another member's settlement result in its drill-down.
+    const scoped = await readRecordWorkQueueWith(ctx.db, composition, {
+      ...viewer,
+      id: invoice.shortcode,
+    });
+    expect(scoped.items.length).toBeGreaterThan(0);
+    expect(scoped.items.every((item) => item.dataQuality === null)).toBe(true);
+    expect(JSON.stringify(scoped.items)).not.toContain("paperwork_mismatch");
+    const checks = await readWorkCausesWith(ctx.db, composition, {
+      ...viewer,
+      input: { reason: "purchase_display_image" },
+    });
+    const detail = await readWorkCausesWith(ctx.db, composition, {
+      ...viewer,
+      input: { cause: checks.causes[0]!.key },
+    });
+    const invoiceRow = detail.items.find(
+      (item) => item.id === invoice.shortcode,
+    );
+    expect(invoiceRow?.assessments).toContainEqual({
+      check: "purchase_display_image",
+      state: "unresolved",
+    });
+    expect(JSON.stringify(invoiceRow?.assessments)).not.toContain(
+      "paperwork_mismatch",
+    );
+    expect(JSON.stringify(invoiceRow?.assessments)).not.toContain(
+      "settlement_reference",
+    );
+    const orderRow = detail.items.find((item) => item.id === order.shortcode);
+    expect(orderRow?.assessments).toContainEqual(
+      expect.objectContaining({
+        check: "purchase_itemization",
+        state: "waiting",
+        reason: "history_expired",
+        recordedAt: expect.any(String),
+      }),
+    );
+    expect(JSON.stringify(orderRow?.assessments)).not.toContain(
+      "synthetic archive",
+    );
     const waitReasons = async (memberOnly: boolean) =>
       (
         await readRecordWorkQueueWith(ctx.db, composition, {

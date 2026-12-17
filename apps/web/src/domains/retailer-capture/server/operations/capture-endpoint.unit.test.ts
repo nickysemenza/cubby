@@ -833,13 +833,20 @@ describe("capture browser evidence protocol", () => {
       version: 1,
       ebayProfile: "1".repeat(64),
     };
+    const histories = [
+      {
+        vendorAccount: "VACCT-SHP22",
+        history: { origin: "https://studio.example", key: "3".repeat(64) },
+        accountIdentityDigest: "2".repeat(64),
+      },
+    ];
     const next = await call(
-      { pendingEvidence: pending, receiptCharges: true },
+      { pendingEvidence: pending, histories, receiptCharges: true },
       { [BROWSER_GRANT_HEADER]: GRANT_ID },
     );
     expect(browserEvidence).toHaveBeenLastCalledWith(
       expect.objectContaining({ grantId: GRANT_ID }),
-      { ...pending, pendingOnly: true },
+      { ...pending, pendingOnly: true, histories },
       undefined,
       undefined,
     );

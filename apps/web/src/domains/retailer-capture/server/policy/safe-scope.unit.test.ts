@@ -11,6 +11,18 @@ import { isAllowedBrowserHost, resolveBrowserSettings } from "./browser-policy";
 describe("safe page URL verifier", () => {
   it.each([
     "https://shop.example.test/orders/%2Fcancel",
+    "https://shop.example.test/orders/%2562uy",
+    "https://shop.example.test/cart",
+    "https://shop.example.test/orders/magic",
+    "https://shop.example.test/orders/returns",
+    "https://shop.example.test/orders/verify-token",
+    "https://shop.example.test/pay",
+    "https://shop.example.test/orders/place_order",
+    "https://shop.example.test/profile/edit-address",
+    "https://shop.example.test/orders/send_message",
+    "https://shop.example.test/orders/return",
+    "https://shop.example.test/orders/%5Ccancel",
+    "https://shop.example.test/orders/view?id=edit",
     "https://shop.example.test/orders/1%2Fcancel",
     "https://shop.example.test/orders/%63ancel",
     "https://shop.example.test/orders/%2563ancel",
@@ -43,6 +55,8 @@ describe("safe page URL verifier", () => {
     "https://shop.example.test/orders/view?id=5550001",
     "https://shop.example.test/products/blue%20widget?variant=9",
     "https://shop.example.test/authors/synthetic",
+    "https://shop.example.test/history/payments",
+    "https://shop.example.test/orders/edition",
     "https://shop.example.test/history?page=22",
   ])("keeps %s", (url) => {
     expect(verifiedPageUrl(url)).toBe(url);

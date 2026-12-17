@@ -3,6 +3,7 @@ import {
   dataCheckFacet,
   dataChecksByEntity,
   scoredEntities,
+  type DataCheck,
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
@@ -79,6 +80,21 @@ const visibility = {
   | "parties"
   | keyof typeof workRecordOwners
 >;
+
+// Catalog rows are shared, but some checks apply only after a private
+// purchase. Only explain independent facts alongside another open check.
+// The research views already restrict their details to the same predicate.
+const sharedCatalogDetails: Partial<
+  Record<ScoredEntity, readonly DataCheck[]>
+> = {
+  product: [
+    "product_name",
+    "product_image",
+    "product_cutout",
+    "product_display_image",
+  ],
+  vendor: ["vendor_display_image", "vendor_order_evidence_conflict"],
+};
 
 function qualityRouting(entity: ScoredEntity, id: SQL) {
   const authority = visibility[entity];
@@ -197,6 +213,17 @@ export function qualityWorkSources(
             owners: workRecordOwners.purchase.tender(sql`${table.id}`),
           }
         : fields;
+    // Paperwork reconciles against posted refunds as well as invoice totals.
+    const requiresTender = (check: (typeof checks)[number]) =>
+      entity === "purchase" &&
+      (check === "paperwork_mismatch" ||
+        dataCheckFacet[check] === "settlement");
+    // Explanations inherit the same authority boundary as candidate selection.
+    const assessmentChecks = (tender: boolean) =>
+      sharedCatalogDetails[entity] ??
+      dataChecksByEntity[entity].options.filter(
+        (check) => requiresTender(check) === tender,
+      );
     const scopedSource = (
       keys: typeof checks,
       tender: boolean,
@@ -204,6 +231,7 @@ export function qualityWorkSources(
       if (!keys.length) return [];
       const source: WorkSource = {
         ...common,
+        assessmentChecks: assessmentChecks(tender),
         id: (tender ? "quality-settlement:" : "quality:") + entity,
         executor: entity === "deviceInstall" ? "external" : "agent",
         inputLabel: label + " quality checks",
@@ -223,11 +251,6 @@ export function qualityWorkSources(
       };
       return [source];
     };
-    // Paperwork reconciles against posted refunds as well as invoice totals.
-    const requiresTender = (check: (typeof checks)[number]) =>
-      entity === "purchase" &&
-      (check === "paperwork_mismatch" ||
-        dataCheckFacet[check] === "settlement");
     // Group waits only within one authority. A source owner may see
     // the itemization wait without seeing a different payer's evidence.
     const waitingSource = (
@@ -237,6 +260,7 @@ export function qualityWorkSources(
       if (!keys.length) return [];
       const waiting: WorkSource = {
         ...common,
+        assessmentChecks: assessmentChecks(tender),
         id: (tender ? "waiting:settlement:" : "waiting:") + entity,
         executor: "external",
         preserveReason: true,

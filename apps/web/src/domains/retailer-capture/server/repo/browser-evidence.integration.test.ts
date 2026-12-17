@@ -101,6 +101,146 @@ describe("browser evidence acquisition", () => {
     };
   }
 
+  it("follows only the next observed history page for a matching account, grant and origin", async () => {
+    const { db, vendor, account, send, approval } =
+      await setup("studio.example");
+    const origin = "https://studio.example";
+    const history = { origin, key: await sha256Hex(origin + "/ledger") };
+    const profile = {
+      history,
+      vendorAccount: parseShortcodeFor("vendorAccount", account.shortcode),
+      accountIdentityDigest: await sha256Hex("synthetic studio buyer"),
+    };
+    const request = { action: "claim", version, histories: [profile] } as const;
+    const orderId = "SO-4567";
+    await insert(db, "purchase", {
+      displayLabel: "Synthetic supplies",
+      date: new Date().toISOString().slice(0, 10),
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      orderId,
+    });
+    expect(
+      await send({
+        ...request,
+        histories: [
+          {
+            ...profile,
+            history: { ...history, origin: "https://unrelated.example" },
+          },
+        ],
+      }),
+    ).toMatchObject({ claim: null });
+    const first = await send({ ...request, histories: [profile] });
+    if (
+      first.action !== "claim" ||
+      !first.claim ||
+      first.claim.target.kind !== "missing_order"
+    )
+      throw new Error("Missing generic history claim");
+    const { target, run, lease } = first.claim;
+    expect(target).toMatchObject({ ...profile, orderNumber: orderId, page: 1 });
+    expect(browserEvidenceDestination(target)?.href).toBe(origin + "/");
+    const report = (nextPage?: number, finalUrl = origin + "/") =>
+      send({
+        action: "report",
+        version,
+        run,
+        lease,
+        result: {
+          kind: "missing_order",
+          finalUrl,
+          orderFound: false,
+          hasNextPage: true,
+          accountIdentityDigest: profile.accountIdentityDigest,
+          nextPage,
+        },
+      });
+    for (const page of [undefined, 1, 3])
+      expect(await report(page)).toMatchObject({ accepted: false });
+    expect(await report(2, origin + "/ledger/private")).toMatchObject({
+      accepted: false,
+    });
+    expect(await report(2)).toMatchObject({ accepted: true });
+    const drain = { action: "claim", version, pendingOnly: true } as const;
+    expect(
+      await send({ ...drain, amazonProfile: profile.accountIdentityDigest }),
+    ).toMatchObject({ claim: null });
+    for (const wrong of [
+      { ...profile, history: { ...history, key: await sha256Hex("other") } },
+      { ...profile, accountIdentityDigest: approval.accountIdentityDigest },
+    ]) {
+      expect(await send({ ...drain, histories: [wrong] })).toMatchObject({
+        claim: null,
+      });
+    }
+    const second = await send({ ...drain, histories: [profile] });
+    if (second.action !== "claim" || !second.claim)
+      throw new Error("Lost continuation");
+    expect(second.claim.run).toBe(run);
+    expect(second.claim.target).toMatchObject({ page: 2, history });
+    expect(
+      await send({
+        action: "report",
+        version,
+        run,
+        lease: second.claim.lease,
+        result: {
+          kind: "missing_order",
+          finalUrl: origin + "/",
+          orderFound: true,
+          hasNextPage: false,
+          accountIdentityDigest: profile.accountIdentityDigest,
+        },
+      }),
+    ).toMatchObject({ accepted: true });
+    expect(await send({ ...request, histories: [profile] })).toMatchObject({
+      claim: null,
+    });
+  });
+
+  it("replaces an enrolled history lease when a manual check needs a different route", async () => {
+    const { db, vendor, account, approval, send } = await setup();
+    await insert(db, "purchase", {
+      displayLabel: "Synthetic replacement",
+      date: new Date().toISOString().slice(0, 10),
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      orderId: orderNumber,
+    });
+    const first = await send({
+      action: "claim",
+      version,
+      histories: [
+        {
+          vendorAccount: approval.vendorAccount,
+          accountIdentityDigest: approval.accountIdentityDigest,
+          history: {
+            origin: "https://www.ebay.com",
+            key: await sha256Hex("local path"),
+          },
+        },
+      ],
+    });
+    if (first.action !== "claim" || !first.claim)
+      throw new Error("Expected enrolled history");
+    const manual = await send({ action: "approve", version, approval });
+    if (manual.action !== "approve" || !manual.run)
+      throw new Error("Missing manual successor");
+    expect(manual.run).not.toBe(first.claim.run);
+    expect(
+      await send({
+        action: "check",
+        version,
+        run: first.claim.run,
+        lease: first.claim.lease,
+      }),
+    ).toMatchObject({ accepted: false });
+    expect(await send({ action: "claim", version })).toMatchObject({
+      claim: { run: manual.run },
+    });
+  });
+
   it("shares one quiet case, leases only to the approved profile, and resumes after every verified page", async () => {
     const { db, actor, other, approval, send: request } = await setup();
     const now = at("2026-12-16T08:00:00Z"); // Midnight. Explicit checks still run.
@@ -615,8 +755,9 @@ describe("browser evidence acquisition", () => {
     expect(await send(request)).toMatchObject({ claim: null });
   });
 
-  it("retries an unavailable automatic history in the same case within its attempt budget", async () => {
-    const { send, request } = await missingOrder();
+  it("exhausts a transient history once per source and follows new purchase evidence on the same profile", async () => {
+    const { db, q, vendor, account, send, request, orderId } =
+      await missingOrder();
     const first = await send(request);
     if (first.action !== "claim" || !first.claim)
       throw new Error("Missing history claim");
@@ -652,6 +793,63 @@ describe("browser evidence acquisition", () => {
       expect(retry.claim.lease).not.toBe(lease);
       lease = retry.claim.lease;
     }
+    const later = at("2026-12-15T19:00:00Z");
+    expect(await send(request, later)).toMatchObject({ claim: null });
+    const added = await insert(db, "purchase", {
+      displayLabel: "New unitemized order",
+      date: new Date().toISOString().slice(0, 10),
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      orderId,
+    });
+    expect(
+      await send({ ...request, amazonProfile: "b".repeat(64) }, later),
+    ).toMatchObject({ claim: null });
+    const successor = await send(request, later);
+    if (successor.action !== "claim" || !successor.claim)
+      throw new Error("Expected fresh purchase check");
+    expect(successor.claim.run).not.toBe(code);
+    const [prior] = await q.select().from(run).where(eq(run.shortcode, code));
+    const [next] = await q
+      .select()
+      .from(run)
+      .where(eq(run.shortcode, successor.claim.run));
+    expect(prior).toMatchObject({ status: "failed", clientKey: null });
+    expect(next).toMatchObject({
+      predecessorRunId: prior!.id,
+      input: { attempts: 1 },
+    });
+    expect(await send(request, later)).toMatchObject({ claim: null });
+    // Reverting to the original mail wait cannot grant another budget.
+    let current = successor.claim;
+    for (const minute of [0, 6, 17]) {
+      const time = new Date(later.getTime() + minute * 60000);
+      if (minute) {
+        const resumed = await send(drain, time);
+        if (resumed.action !== "claim" || !resumed.claim)
+          throw new Error("Expected purchase retry");
+        current = resumed.claim;
+      }
+      expect(
+        await send(
+          {
+            action: "report",
+            version,
+            run: current.run,
+            lease: current.lease,
+            result: { kind: "refused", reason: "timeout" },
+          },
+          time,
+        ),
+      ).toMatchObject({ accepted: true });
+    }
+    await q
+      .update(purchase)
+      .set({ orderId: null })
+      .where(eq(purchase.id, added.id));
+    expect(await send(request, at("2026-12-15T20:00:00Z"))).toMatchObject({
+      claim: null,
+    });
   });
 
   it("does not retry a refused mail lookup by alternating enrolled profiles", async () => {

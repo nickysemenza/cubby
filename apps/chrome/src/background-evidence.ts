@@ -452,7 +452,13 @@ export async function readEvidenceDocument(
     // Match a single explicit order key. An action, duplicate alias or
     // redirect parameter cannot establish the order even on a known route.
     const detailReference = (link: HTMLAnchorElement) => {
-      if (!show(link)) return;
+      if (
+        !show(link) ||
+        link.closest(
+          'form,[download],[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"],[role="button"],[contenteditable]',
+        )
+      )
+        return;
       const url = URL.parse(link.href);
       if (!url || url.username || url.password || url.hash || url.port) return;
       // Previously enrolled histories can display a detail reference on
@@ -462,9 +468,13 @@ export async function readEvidenceDocument(
         url.origin === "https://vod.ebay.com" &&
         url.pathname === "/vod/FetchOrderDetails";
       if (!legacyReference && url.origin !== expected.origin) return;
-      const label = (link.getAttribute("aria-label") || link.innerText).trim();
+      const visible = link.innerText.trim();
+      const label = (link.getAttribute("aria-label") || visible).trim();
       if (
-        !/^(?:(?:view|see|show|open)\s+)?(?:(?:order|purchase)\s+)?(?:details?|summary|receipt)(?:\s+again)?$/iu.test(
+        /\b(?:buy|pay|cart|cancel|return|refund|submit|send|message|edit|delete|checkout)\b/iu.test(
+          visible,
+        ) ||
+        !/^(?:(?:view|see|show|open)\s+)?(?:(?:order|purchase)\s+)?(?:details?|summary|receipt|invoice)(?:\s+again)?$/iu.test(
           label,
         ) ||
         !/^\/[a-z0-9/_-]+$/iu.test(url.pathname) ||
@@ -502,9 +512,31 @@ export async function readEvidenceDocument(
 
     // A partial history view without continuation cannot prove absence.
     if (amazon) return { kind: "refused", reason: "unavailable" };
-    const next = main.querySelector<HTMLAnchorElement>(
-      "a[rel='next'], a.pagination__next",
+    const nextLinks = [
+      ...main.querySelectorAll<HTMLAnchorElement>("a[href]"),
+    ].filter(
+      (link) =>
+        show(link) &&
+        !link.closest(
+          '[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"]',
+        ) &&
+        (link.relList.contains("next") ||
+          /^(?:next(?: page)?|older (?:orders|purchases)|[›»→❯>])$/iu.test(
+            (link.getAttribute("aria-label") || link.innerText).trim(),
+          )),
     );
+    const next = nextLinks[0];
+    if (
+      nextLinks.some(
+        (link) =>
+          link.href !== next?.href ||
+          link.closest('form,[download],[role="button"]') ||
+          /\b(?:buy|cart|pay|cancel|return|refund|submit|send|message|edit|change|delete|checkout)\b/iu.test(
+            (link.getAttribute("aria-label") ?? "") + " " + link.innerText,
+          ),
+      )
+    )
+      return { kind: "refused", reason: "unavailable" };
     const explicitEmpty = [...main.querySelectorAll("p, h2, h3")].some(
       (element) =>
         show(element) &&
@@ -518,10 +550,7 @@ export async function readEvidenceDocument(
       kind: "order",
       identity,
       orderFound: false,
-      nextPageUrl:
-        next && show(next) && next.getAttribute("aria-disabled") !== "true"
-          ? next.href
-          : null,
+      nextPageUrl: next?.href ?? null,
     };
   }
 

@@ -166,23 +166,78 @@ async function orderBinding(
   return binding?.allowed ?? null;
 }
 
+// A bookmark can shorten a visit to an already approved storefront. It
+// cannot authorize a new origin, an order query or a different account.
+export const accountSiteColumns = {
+  website: vendor.website,
+  history: sql<string | null>`${vendor.agentHints}->>'ordersListUrl'`,
+};
+
+function historyBookmark(
+  site: { website: string | null; history: string | null } | undefined,
+) {
+  const home = parseVerifiedBrowserUrl(site?.website);
+  const bookmark = site?.history;
+  if (!home || !bookmark || bookmark.length > 2048 || /[?#]/u.test(bookmark))
+    return null;
+  const page = parseVerifiedBrowserUrl(bookmark);
+  return page && page.origin === home.origin ? page.href : null;
+}
+
+export async function accountHistoryPage(
+  db: Database,
+  target: BrowserTarget,
+  site: Parameters<typeof historyBookmark>[0],
+) {
+  const url = historyBookmark(site);
+  // Even an eligible individual order is not the account's history index.
+  return url && (await orderBinding(db, target, url)) === null ? url : null;
+}
+
+// Apply the same decision on enqueue, lease and report. Stored URLs and
+// links were normalized before publication. Query the exact evidence without
+// transferring earlier page text, tables or images to the Worker.
 async function commandStillAllowed(
   db: Database,
   target: BrowserTarget,
-  command: { kind: string; url: string },
+  command: Pick<
+    typeof browserAgentCommand.$inferSelect,
+    "runId" | "generation" | "kind" | "url"
+  >,
 ) {
-  if (target.input.targetKind !== "vendor_account") return true;
-  return command.kind === "read"
-    ? (await collectAuthorizedStartUrls(db, target, command.url)).has(
-        command.url,
-      )
-    : (await orderBinding(db, target, command.url)) !== false;
+  const { runId, generation, kind, url } = command;
+  const bound = await orderBinding(db, target, url);
+  if (bound === false) return false;
+  if (kind !== "follow") {
+    if (bound || (await collectAuthorizedStartUrls(db, target)).has(url))
+      return true;
+    if (kind === "read") return false;
+  }
+  const observation = browserAgentCommand.observation;
+  const [proof] = await repositoryQueries(db)
+    .select({ id: browserAgentCommand.id })
+    .from(browserAgentCommand)
+    .where(
+      and(
+        eq(browserAgentCommand.runId, runId),
+        eq(browserAgentCommand.generation, generation),
+        eq(browserAgentCommand.status, "completed"),
+        isNotNull(observation),
+        kind === "follow"
+          ? sql`${observation}->'links' @> ${JSON.stringify([{ href: url }])}::jsonb`
+          : or(
+              eq(browserAgentCommand.url, url),
+              sql`${observation}->>'finalUrl' = ${url}`,
+            ),
+      ),
+    )
+    .limit(1);
+  return !!proof;
 }
 
 async function collectAuthorizedStartUrls(
   db: Database,
   loaded: BrowserTarget,
-  target: string,
 ): Promise<Set<string>> {
   const urls = new Set<string>();
   const add = (raw: string | null | undefined) => {
@@ -198,14 +253,13 @@ async function collectAuthorizedStartUrls(
   const q = repositoryQueries(db);
   if (loaded.input.targetKind === "vendor_account") {
     const vendorId = parseEntityId("vendor", loaded.input.vendorId);
-    const bound = await orderBinding(db, loaded, target);
-    if (bound !== null) return new Set(bound ? [target] : []);
     const [vendorRow] = await q
-      .select({ website: vendor.website })
+      .select(accountSiteColumns)
       .from(vendor)
       .where(and(eq(vendor.id, vendorId), notDeleted(vendor)))
       .limit(1);
     add(vendorRow?.website);
+    add(historyBookmark(vendorRow));
 
     return urls;
   }
@@ -450,83 +504,22 @@ export async function enqueueBrowserCommand(
       reason: `Host ${parsedUrl.hostname} is outside this Purchase's approved origins or is denied.`,
     };
   }
-  const normalizedTarget = parsedUrl.toString();
   if (
-    input.kind !== "read" &&
-    (await orderBinding(db, loaded, normalizedTarget)) === false
-  )
-    return {
-      status: "refused" as const,
-      reason: "This order is outside the current account selection.",
+    !(await commandStillAllowed(db, loaded, {
+      runId,
+      generation: input.generation,
+      kind: input.kind,
+      url: parsedUrl.href,
+    }))
+  ) {
+    const reasons = {
+      read: "browser_read requires an authorized starting URL in the current selection. Use browser_follow for observed links.",
+      follow:
+        "browser_follow requires a verified link observed in this Run and within the current selection.",
+      reread:
+        "browser_reread requires an authorized starting URL or a previously visited page within the current selection.",
     };
-  if (input.kind === "read") {
-    const startUrls = await collectAuthorizedStartUrls(
-      db,
-      loaded,
-      normalizedTarget,
-    );
-    if (!startUrls.has(normalizedTarget)) {
-      return {
-        status: "refused" as const,
-        reason:
-          "browser_read may only open authorized starting URLs for this Purchase. Use browser_follow for discovered page links or ask_member(kind='missing_url') for a new URL.",
-      };
-    }
-  } else if (input.kind === "follow") {
-    const observedRows = await repositoryQueries(db)
-      .select({ observation: browserAgentCommand.observation })
-      .from(browserAgentCommand)
-      .where(
-        and(
-          eq(browserAgentCommand.runId, runId),
-          eq(browserAgentCommand.generation, input.generation),
-          eq(browserAgentCommand.status, "completed"),
-        ),
-      );
-    const observedLink = observedRows.some((row) =>
-      (row.observation?.links ?? []).some(
-        (link) =>
-          parseVerifiedBrowserUrl(link.href)?.toString() === normalizedTarget,
-      ),
-    );
-    if (!observedLink) {
-      return {
-        status: "refused" as const,
-        reason:
-          "browser_follow may only navigate to a verified link observed on an earlier page in this Run.",
-      };
-    }
-  } else {
-    const [startUrls, priorRows] = await Promise.all([
-      collectAuthorizedStartUrls(db, loaded, normalizedTarget),
-      repositoryQueries(db)
-        .select({
-          url: browserAgentCommand.url,
-          observation: browserAgentCommand.observation,
-        })
-        .from(browserAgentCommand)
-        .where(
-          and(
-            eq(browserAgentCommand.runId, runId),
-            eq(browserAgentCommand.generation, input.generation),
-          ),
-        ),
-    ]);
-    const seenBefore =
-      startUrls.has(normalizedTarget) ||
-      priorRows.some(
-        (row) =>
-          parseVerifiedBrowserUrl(row.url)?.toString() === normalizedTarget ||
-          parseVerifiedBrowserUrl(row.observation?.finalUrl)?.toString() ===
-            normalizedTarget,
-      );
-    if (!seenBefore) {
-      return {
-        status: "refused" as const,
-        reason:
-          "browser_reread may only re-read an authorized starting URL or a page already visited in this Run.",
-      };
-    }
+    return { status: "refused" as const, reason: reasons[input.kind] };
   }
 
   return withTransaction(db, async (tx) => {
@@ -546,6 +539,17 @@ export async function enqueueBrowserCommand(
       .limit(1);
 
     if (existing) {
+      if (
+        existing.generation !== input.generation ||
+        existing.piTaskId !== input.piTaskId ||
+        existing.url !== parsedUrl.href ||
+        existing.kind !== input.kind ||
+        existing.sectionHint !== (input.sectionHint ?? null)
+      )
+        return {
+          status: "refused" as const,
+          reason: "Command identity has changed.",
+        };
       if (existing.status === "completed" && existing.observation) {
         return {
           status: "already_completed" as const,
@@ -553,7 +557,11 @@ export async function enqueueBrowserCommand(
           observation: existing.observation,
         };
       }
-      if (existing.status === "failed" || existing.status === "expired") {
+      if (
+        existing.status === "failed" ||
+        existing.status === "expired" ||
+        existing.status === "cancelled"
+      ) {
         return {
           status: "already_failed" as const,
           commandId: existing.id,
@@ -587,7 +595,7 @@ export async function enqueueBrowserCommand(
             eq(browserAgentCommand.generation, input.generation),
             eq(browserAgentCommand.piTaskId, "seed"),
             eq(browserAgentCommand.status, "completed"),
-            eq(browserAgentCommand.url, normalizedTarget),
+            eq(browserAgentCommand.url, parsedUrl.href),
           ),
         )
         .limit(1);

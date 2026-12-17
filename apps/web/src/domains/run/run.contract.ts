@@ -312,6 +312,14 @@ export const runContract = defineContract(
         nextCursor: z.number().int().nonnegative().nullable(),
       }),
     }),
+    handBackManual: mutation({
+      description:
+        "Continue a pending public manual search yourself. Ends only your selected Run's pickup and rejects late results. The runner stays enabled. Check run_read.work_snapshot first and use only on member request.",
+      destructive: true,
+      input: z.strictObject({ runId: runShortcode }),
+      output: z.object({ runId: runShortcode }),
+      invalidates: ["runOnly"],
+    }),
     startRepair: mutation({
       description:
         "Start or join a private Chrome investigation by Purchase, Vendor Account or Product shortcode. Supply vendorShortcode with reconciliation to use your own active Vendor Account. For a Purchase or Vendor Account set reconciliation.mode to fill_gaps to reuse current evidence or refresh_all to revisit prior successes. Optional inclusive from and to on accounts exclude undated purchases. Use investigate to inspect or repair for verified reversible corrections. For a public barcode search specify Product, investigate and publicResearch without a URL. Returns the Run shortcode for work_snapshot.",

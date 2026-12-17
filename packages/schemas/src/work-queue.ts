@@ -4,7 +4,7 @@ import { z } from "zod";
 import { incompleteWorkDiagnosticSource } from "./work-diagnostic-facts";
 
 import { plainDate } from "./base-entity";
-import { dataCheck, dataQuality } from "./data-quality";
+import { dataCheck, dataQuality, dataException } from "./data-quality";
 import { displayImagesField } from "./display-images";
 import { shortcodeEntities } from "./generated/entity-roster.gen";
 import { entityRoster } from "./generated/entity-roster.gen";
@@ -155,6 +155,25 @@ const workQueueRowSchema = z
     shared: z.boolean(),
     /** The saved view's checks this record currently fails. */
     gaps: z.array(workQueueGapSchema),
+    /** Only the checks this source is authorized to explain. No free-form notes. */
+    assessments: z
+      .array(
+        z.object({
+          check: dataCheck,
+          state: z.enum([
+            "passed",
+            "confirmed_absent",
+            "not_applicable",
+            "excepted",
+            "waiting",
+            "unresolved",
+            "unknown",
+          ]),
+          reason: dataException.shape.reason.optional(),
+          recordedAt: z.iso.datetime().optional(),
+        }),
+      )
+      .optional(),
     dataQuality: dataQuality
       .pick({
         status: true,
