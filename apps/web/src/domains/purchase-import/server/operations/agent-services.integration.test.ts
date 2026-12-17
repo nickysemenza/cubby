@@ -35,6 +35,7 @@ import {
   readBrowserRunStatusForGrant,
   undoBrowserRepairProposal,
 } from "~/domains/retailer-capture/server/operations/browser-repair";
+import { overlayLiveBrowserRepairState } from "~/domains/retailer-capture/server/repo/browser-repair-state";
 import { coverReceipt } from "~/domains/retailer-capture/server/repo/cover-receipt";
 import {
   resolveBrowserInstance,
@@ -682,6 +683,70 @@ describe("non-agent host service authority", () => {
       .insert(decision)
       .values({ ...head, kind: "none", at: new Date("2026-09-03") });
     expect(await read()).toMatchObject({ status: "queued" });
+    const connect = async () => {
+      const instance = await resolveBrowserInstance(
+        ctx.db,
+        ctx.actor.userId,
+        crypto.randomUUID(),
+        { autoRegister: true },
+      );
+      if (instance.kind !== "active")
+        throw new Error("Expected active browser");
+      return {
+        grantId: instance.grant.id,
+        deviceLabel: instance.grant.deviceLabel,
+        member: instance.member,
+        memberName: instance.memberName,
+      };
+    };
+    const one = await connect();
+    const two = await connect();
+    const invoke = memberClient();
+    const request = {
+      runId: owned.shortcode,
+      kind: "read",
+      requestKey: "cup",
+      reason: "Read the cup listing",
+      url,
+    };
+    const start = () => invoke("run", { action: "browser", input: request });
+    const result = await start();
+    expect(result.isError).not.toBe(true);
+    const { pageRef } = z
+      .object({ pageRef: z.string() })
+      .parse(result.structuredContent);
+    expect((await start()).structuredContent).toMatchObject({
+      pageRef,
+      status: "pending",
+    });
+    const page = () =>
+      invoke("run_read", {
+        action: "browser_page",
+        input: { runId: owned.shortcode, pageRef },
+      });
+    expect((await claimNextBrowserCommand(ctx.db, one)).command).toBeTruthy();
+    expect((await claimNextBrowserCommand(ctx.db, two)).command).toBeNull();
+    expect((await page()).structuredContent).toMatchObject({
+      deviceLabel: one.deviceLabel,
+      observation: null,
+    });
+    const overlay = await overlayLiveBrowserRepairState(ctx.db, owned.id, {
+      observationsUsed: 0,
+      maxObservations: 8,
+      visitedPages: [],
+      pendingIntervention: null,
+      latestProposal: null,
+    });
+    expect(overlay.browserCommands).toContainEqual(
+      expect.objectContaining({
+        source: "Member",
+        pageRef,
+        deviceLabel: one.deviceLabel,
+      }),
+    );
+    expect(overlay.browserCommands).toContainEqual(
+      expect.objectContaining({ source: "Pi", deviceLabel: one.deviceLabel }),
+    );
     const nextPage = url + "/details";
     await db
       .update(browserAgentCommand)
@@ -707,17 +772,38 @@ describe("non-agent host service authority", () => {
           observedAt: new Date().toISOString(),
         },
       })
-      .where(
-        and(
-          eq(browserAgentCommand.runId, owned.id),
-          eq(browserAgentCommand.status, "pending"),
-        ),
-      );
+      .where(eq(browserAgentCommand.runId, owned.id));
+    expect((await page()).structuredContent).toMatchObject({
+      status: "completed",
+      observation: { title: "Synthetic cup" },
+    });
+    const follow = (linkRef: string) =>
+      invoke("run", {
+        action: "browser",
+        input: {
+          runId: owned.shortcode,
+          kind: "follow",
+          requestKey: "details",
+          reason: "Verify details",
+          pageRef,
+          linkRef,
+        },
+      });
+    expect((await follow("bogus")).isError).toBe(true);
+    expect((await follow("1")).structuredContent).toMatchObject({
+      status: "pending",
+      deviceLabel: one.deviceLabel,
+    });
+    expect((await claimNextBrowserCommand(ctx.db, two)).command).toBeNull();
     expect(await read("follow", nextPage)).toMatchObject({ status: "queued" });
     await db
       .insert(decision)
       .values({ ...slot, kind: "none", at: new Date("2026-09-02") });
     expect(JSON.stringify(await snapshot())).not.toContain(url);
+    expect((await page()).structuredContent).toMatchObject({
+      status: "cancelled",
+      observation: null,
+    });
     expect(await read()).toMatchObject({ status: "refused" });
     expect(await read("reread")).toMatchObject({ status: "refused" });
     expect(await read("follow", nextPage)).toMatchObject({ status: "refused" });
@@ -736,6 +822,40 @@ describe("non-agent host service authority", () => {
       value: line.id,
     });
     expect(JSON.stringify(await snapshot())).toContain(url);
+    const [observed] = await db
+      .select({ observation: browserAgentCommand.observation })
+      .from(browserAgentCommand)
+      .where(
+        and(
+          eq(browserAgentCommand.runId, owned.id),
+          eq(browserAgentCommand.status, "completed"),
+        ),
+      );
+    if (!observed?.observation) throw new Error("Missing test observation");
+    await db
+      .update(browserAgentCommand)
+      .set({
+        observation: {
+          ...observed.observation,
+          challenge: { detected: true, reason: "login_required" },
+        },
+      })
+      .where(
+        and(
+          eq(browserAgentCommand.runId, owned.id),
+          eq(browserAgentCommand.status, "completed"),
+        ),
+      );
+    expect((await page()).structuredContent).toMatchObject({
+      errorCode: "challenge",
+      observation: null,
+    });
+    await db
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(eq(run.id, owned.id));
+    expect((await page()).isError).toBe(true);
+    expect((await start()).isError).toBe(true);
   }, 60000);
   it("checks an older product URL directly without granting another member's link", async () => {
     const { owned, party } = await services();

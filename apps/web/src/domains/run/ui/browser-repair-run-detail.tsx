@@ -386,6 +386,16 @@ function EvidenceDrawer({
         defaultOpen={defaultOpen}
       >
         <Stack gap="sm" className="pt-2">
+          {browserState.browserCommands?.map((command) => (
+            <div
+              key={command.pageRef}
+              className="text-xs text-muted-foreground"
+            >
+              {command.source} · {command.kind} · {command.host} ·{" "}
+              {command.status}
+              {command.deviceLabel ? " · " + command.deviceLabel : ""}
+            </div>
+          ))}
           {browserState.visitedPages.length > 0 ? (
             <div className="flex flex-wrap gap-1.5 text-xs">
               {browserState.visitedPages.map((page) => (

@@ -45,6 +45,8 @@ const memberControls = new Set<string>([
   "maintenance.do_sql_write",
   "maintenance_read.do_sql_read",
   "image.create_file_upload",
+  "run.browser",
+  "run_read.browser_page",
   "image.retry",
   "imports.fetch_logo",
   "nutrition.import_from_url",
