@@ -197,21 +197,96 @@ describe("projectConversation", () => {
     expect(assistant.parts[0]).toEqual({
       type: "reasoning",
       text: "Claim work first.",
+      startedAt: "2026-10-04T10:00:00.000Z",
+      durationMs: 1_000,
     });
     expect(assistant.parts[1]).toMatchObject({
       type: "tool",
       toolName: "claim_next_import_work",
       state: "output-available",
       output: { kind: "order" },
+      startedAt: "2026-10-04T10:00:01.000Z",
       durationMs: 2_000,
     });
     expect(assistant.parts[2]).toMatchObject({
       type: "tool",
       toolName: "mcp__cubby__purchase_import",
       state: "input-available",
+      startedAt: "2026-10-04T10:00:01.000Z",
     });
     expect(assistant.metadata?.contextBreakdown?.calls).toHaveLength(1);
     expect(assistant.metadata?.usage?.cacheReadTokens).toBe(100);
+    expect(assistant.metadata?.costMicros).toBe(300_000);
+    expect(assistant.metadata?.contextWindow).toBe(200_000);
+    expect(projected.generating).toBe(false);
+  });
+
+  it("extracts entity refs on tools and binds settlements to tool calls", () => {
+    const withRefs = projectConversation({
+      entries: [
+        {
+          id: entryId(20),
+          conversationId: root,
+          kind: "pi.assistant",
+          model: [
+            {
+              role: "assistant",
+              api: "openai-responses",
+              provider: "openai",
+              model: "gpt-6.1-sol",
+              usage,
+              stopReason: "toolUse",
+              timestamp: Date.parse("2026-10-04T10:10:00Z"),
+              content: [
+                {
+                  type: "toolCall",
+                  id: "call-ref",
+                  name: "mcp__cubby__entity_read",
+                  arguments: {
+                    action: "get",
+                    id: "PUR-4K7M",
+                    operationId: "op-ref",
+                  },
+                },
+              ],
+            },
+          ],
+        },
+        {
+          id: entryId(21),
+          conversationId: root,
+          kind: "pi.tool-result",
+          model: [
+            {
+              role: "toolResult",
+              toolCallId: "call-ref",
+              toolName: "mcp__cubby__entity_read",
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    id: "PRD-3M8Q",
+                    name: "Synthetic Filter",
+                  }),
+                },
+              ],
+              isError: false,
+              timestamp: Date.parse("2026-10-04T10:10:02Z"),
+            },
+          ],
+        },
+      ],
+      running: true,
+      settlements: [{ operationId: "op-ref", outcome: "done" }],
+      contextCalls: new Map(),
+    });
+    expect(agentConversationSchema.parse(withRefs)).toEqual(withRefs);
+    const toolPart = withRefs.messages[0]?.parts[0];
+    expect(toolPart?.type === "tool" ? toolPart.refs : []).toEqual([
+      { entity: "product", id: "PRD-3M8Q", label: "Synthetic Filter" },
+      { entity: "purchase", id: "PUR-4K7M" },
+    ]);
+    expect(withRefs.settlements[0]?.toolCallId).toBe("call-ref");
   });
 });
 

@@ -94,7 +94,7 @@ const SPECIMEN_SPECS = {
   examples: [
     [
       "workflows",
-      "Tasks, receipt import, feedback and activity",
+      "Tasks, receipt import, agent trace, feedback and activity",
       { files: [] },
     ],
   ],

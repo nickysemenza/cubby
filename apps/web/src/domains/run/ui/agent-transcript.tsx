@@ -1,34 +1,49 @@
 import type {
+  AgentConversationEntityRef,
   AgentConversationMessage,
   AgentConversationPart,
   AgentConversationSettlement,
 } from "@cubby/schemas/agent-conversation";
-import { contextBreakdownSchema } from "@cubby/schemas/context-breakdown";
+import { machineryCostLabel } from "@cubby/schemas/field-envelope-presentation";
+import { countLabel } from "@cubby/schemas/values/pluralize";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { useQuery } from "@tanstack/react-query";
+import { cn } from "cn";
 import {
   createContext,
-  useContext,
   Fragment,
+  useContext,
+  useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
 import { z } from "zod";
 
 import { displayToolAction } from "~/domains/run/ui/agent-tool-names";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { isBrowserRoutedEntity } from "~/entity/entities";
 import { MarkdownText } from "~/entity/prose/markdown";
 import { mcpReadTiming, mcpSpan } from "~/lib/mcp-read-timing";
 import { formatCompactCount, formatCount } from "~/lib/number-format";
+import { RecordPillHost } from "~/ui/domain/record-pill";
 import { AttachmentIcon } from "~/ui/icons/attachment.gen";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { CloseIcon } from "~/ui/icons/close.gen";
+import { CodeIcon } from "~/ui/icons/code.gen";
 import { CollapseIcon } from "~/ui/icons/collapse.gen";
+import { DocumentIcon } from "~/ui/icons/document.gen";
+import { EditIcon } from "~/ui/icons/edit.gen";
 import { FlaggedIcon } from "~/ui/icons/flagged.gen";
 import { MoveDownIcon } from "~/ui/icons/move-down.gen";
 import { NotificationIcon } from "~/ui/icons/notification.gen";
 import { PersonIcon } from "~/ui/icons/person.gen";
+import { PhotosIcon } from "~/ui/icons/photos.gen";
+import { SearchIcon } from "~/ui/icons/search.gen";
 import { ThinkingIcon } from "~/ui/icons/thinking.gen";
 import { ToolsIcon } from "~/ui/icons/tools.gen";
+import { WebIcon } from "~/ui/icons/web.gen";
 import { Button } from "~/ui/primitives/button";
 import {
   CodeBlock,
@@ -50,39 +65,262 @@ import {
 
 import { agentUrl } from "./agent-observation";
 import {
+  fallbackToolRefs,
   formatToolValue,
+  toolPresentation,
   toolRenderer,
   toolSummary,
   type ToolCall,
+  type ToolCategory,
 } from "./agent-tool-renderers";
+import { formatLiveTimer } from "./run-annunciator";
 
-type ToolPart = Extract<AgentConversationPart, { type: "tool" }>;
+export type ToolPart = Extract<AgentConversationPart, { type: "tool" }>;
+type ReasoningPart = Extract<AgentConversationPart, { type: "reasoning" }>;
 
-/** Within this many pixels of the end, new rows keep the pane pinned. */
+export type TraceFilter = "all" | "tools" | "thinking" | "errors" | "writes";
+
+export type AgentTranscriptInspection =
+  | {
+      kind: "tool";
+      messageId: string;
+      part: ToolPart;
+      actionName: string;
+    }
+  | {
+      kind: "reasoning";
+      messageId: string;
+      part: ReasoningPart;
+    }
+  | {
+      kind: "signal";
+      message: AgentConversationMessage;
+    };
+
+/** Within this many pixels of the end, new rows keep a contained pane pinned. */
 const TranscriptRun = createContext<string | undefined>(undefined);
 const BOTTOM_SLACK_PX = 24;
 
+interface GroupedToolSegment {
+  kind: "group";
+  key: string;
+  category: ToolCategory;
+  verb: string;
+  groupUnit: string;
+  parts: ToolPart[];
+  refs: AgentConversationEntityRef[];
+  totalDurationMs: number | null;
+}
+
+interface SinglePartSegment {
+  kind: "part";
+  key: string;
+  part: AgentConversationPart;
+  index: number;
+}
+
+type BeatSegment = GroupedToolSegment | SinglePartSegment;
+
+function refsOfToolPart(part: ToolPart): AgentConversationEntityRef[] {
+  if (part.refs && part.refs.length > 0) return part.refs;
+  const call: ToolCall = {
+    name: displayToolAction(part.toolName, part.input),
+    input: part.input,
+    output: part.output,
+  };
+  return fallbackToolRefs(call, 4);
+}
+
+function dedupeRefs(
+  lists: readonly (readonly AgentConversationEntityRef[])[],
+  limit = 4,
+): AgentConversationEntityRef[] {
+  const seen = new Set<string>();
+  const out: AgentConversationEntityRef[] = [];
+  for (const list of lists) {
+    for (const ref of list) {
+      if (out.length >= limit) return out;
+      if (seen.has(ref.id)) continue;
+      seen.add(ref.id);
+      out.push(ref);
+    }
+  }
+  return out;
+}
+
 /**
- * The run agent's conversation as one dense log: assistant prose, one line
- * per tool call (expandable to its payloads), wake signals and settlements.
- * `live` pins the pane to the newest row until the member scrolls away.
+ * Groups consecutive successful read/search tool calls (without attached
+ * settlements) into crisp single-line summary beats so transcripts read like
+ * structured reasoning rather than raw RPC logs.
+ */
+function segmentMessageParts(
+  message: AgentConversationMessage,
+  settlementsAfter: ReadonlyMap<string, AgentConversationSettlement[]>,
+): BeatSegment[] {
+  const segments: BeatSegment[] = [];
+  let buffer: ToolPart[] = [];
+  let bufferCategory: ToolCategory | null = null;
+  let bufferVerb = "";
+  let bufferUnit = "read";
+
+  const flush = () => {
+    if (buffer.length === 0) return;
+    if (buffer.length === 1) {
+      const only = buffer[0]!;
+      segments.push({
+        kind: "part",
+        key: only.toolCallId,
+        part: only,
+        index: -1,
+      });
+    } else {
+      const refs = dedupeRefs(buffer.map(refsOfToolPart), 4);
+      const durations = buffer
+        .map((p) => p.durationMs)
+        .filter((d): d is number => d !== undefined);
+      const totalDurationMs =
+        durations.length > 0 ? durations.reduce((sum, d) => sum + d, 0) : null;
+      segments.push({
+        kind: "group",
+        key: `group:${buffer[0]!.toolCallId}:${buffer.length}`,
+        category: bufferCategory ?? "read",
+        verb: bufferVerb,
+        groupUnit: bufferUnit,
+        parts: [...buffer],
+        refs,
+        totalDurationMs,
+      });
+    }
+    buffer = [];
+    bufferCategory = null;
+  };
+
+  message.parts.forEach((part, index) => {
+    if (part.type !== "tool") {
+      flush();
+      segments.push({
+        kind: "part",
+        key: `${message.id}:${index}`,
+        part,
+        index,
+      });
+      return;
+    }
+    const actionName = displayToolAction(part.toolName, part.input);
+    const presentation = toolPresentation(actionName);
+    const hasSettlement =
+      (settlementsAfter.get(part.toolCallId)?.length ?? 0) > 0;
+    const canGroup =
+      presentation.groupable &&
+      part.state === "output-available" &&
+      !hasSettlement;
+
+    if (canGroup) {
+      if (buffer.length === 0 || bufferCategory === presentation.category) {
+        buffer.push(part);
+        bufferCategory = presentation.category;
+        bufferVerb = presentation.category === "search" ? "Searched" : "Read";
+        bufferUnit = presentation.category === "search" ? "query" : "record";
+        return;
+      }
+      flush();
+      buffer.push(part);
+      bufferCategory = presentation.category;
+      bufferVerb = presentation.category === "search" ? "Searched" : "Read";
+      bufferUnit = presentation.category === "search" ? "query" : "record";
+      return;
+    }
+    flush();
+    segments.push({
+      kind: "part",
+      key: part.toolCallId,
+      part,
+      index,
+    });
+  });
+
+  flush();
+  return segments;
+}
+
+function messageMatchesFilter(
+  message: AgentConversationMessage,
+  filter: TraceFilter,
+): boolean {
+  if (filter === "all") return true;
+  if (message.role === "signal") return false;
+  if (message.role === "user") return true;
+  if (filter === "thinking")
+    return message.parts.some((p) => p.type === "reasoning" && p.text.trim());
+  if (filter === "tools") return message.parts.some((p) => p.type === "tool");
+  if (filter === "errors")
+    return message.parts.some(
+      (p) => p.type === "tool" && p.state === "output-error",
+    );
+  if (filter === "writes")
+    return message.parts.some((p) => {
+      if (p.type !== "tool") return false;
+      const cat = toolPresentation(
+        displayToolAction(p.toolName, p.input),
+      ).category;
+      return cat === "write" || cat === "photo";
+    });
+  return true;
+}
+
+/**
+ * The run agent's conversation rendered with thinking-state beats:
+ * shimmering live `Thinking 0:04` settling to `Thought for Ns`, hairline
+ * reasoning rail, human-verb grouped tool steps with inline EntityRefLink
+ * pills, and raw payloads demoted behind an expandable tab.
  */
 export function AgentTranscript({
   runId,
   messages,
   settlements,
   live,
+  generating = false,
+  staleHeartbeat = false,
+  now,
+  contained = false,
+  hideHeader = false,
+  filter = "all",
+  highlightedEntityIds,
+  activeMessageId,
+  onHoverEntityIds,
+  onInspectPart,
 }: {
   runId?: string;
   messages: readonly AgentConversationMessage[];
   settlements: readonly AgentConversationSettlement[];
   live: boolean;
+  generating?: boolean;
+  staleHeartbeat?: boolean;
+  now?: number;
+  /** When true, constrains height and scrolls internally (Telemetry Deck). */
+  contained?: boolean;
+  hideHeader?: boolean;
+  filter?: TraceFilter;
+  highlightedEntityIds?: ReadonlySet<string>;
+  activeMessageId?: string | null;
+  onHoverEntityIds?: (ids: ReadonlySet<string>) => void;
+  onInspectPart?: (target: AgentTranscriptInspection) => void;
 }) {
   const paneRef = useRef<HTMLDivElement>(null);
   const [pinned, setPinned] = useState(true);
+  const [localNow, setLocalNow] = useState(() => Date.now());
+  const effectiveNow = now ?? localNow;
+
+  // Tick once per second only when live without an external clock.
+  const needsLocalClock = now === undefined && live && !staleHeartbeat;
+  useEffect(() => {
+    if (!needsLocalClock) return;
+    setLocalNow(Date.now());
+    const id = setInterval(() => setLocalNow(Date.now()), 1_000);
+    return () => clearInterval(id);
+  }, [needsLocalClock]);
+
   const lastMessage = messages.at(-1);
-  // The whole snapshot is replaced on every stream frame; the newest message
-  // is where rows grow, so its parts and their states are what move the tail.
   const tailKey = `${messages.length}:${lastMessage?.parts.length ?? 0}:${
     lastMessage?.parts
       .map((part) =>
@@ -94,46 +332,112 @@ export function AgentTranscript({
       )
       .join() ?? ""
   }`;
+
   useLayoutEffect(() => {
     const pane = paneRef.current;
-    if (!pane || !live || !pinned) return;
+    if (!contained || !pane || !live || !pinned) return;
     pane.scrollTop = pane.scrollHeight;
-  }, [tailKey, live, pinned]);
+  }, [tailKey, contained, live, pinned]);
+
+  useEffect(() => {
+    if (!activeMessageId) return;
+    const node = document.getElementById(`trace-msg-${activeMessageId}`);
+    node?.scrollIntoView({
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? "instant"
+        : "smooth",
+      block: "nearest",
+    });
+  }, [activeMessageId]);
+
+  const placed = useMemo(
+    () => placeSettlements(messages, settlements),
+    [messages, settlements],
+  );
+
+  const visibleMessages = useMemo(
+    () => messages.filter((m) => messageMatchesFilter(m, filter)),
+    [messages, filter],
+  );
 
   if (messages.length === 0 && settlements.length === 0)
     return <StatusText>No agent messages have been recorded yet.</StatusText>;
 
-  const placed = placeSettlements(messages, settlements);
+  const activityText = live
+    ? staleHeartbeat
+      ? "Waiting for heartbeat"
+      : currentActivity(lastMessage)
+    : "History";
+
   return (
     <TranscriptRun.Provider value={runId}>
-      <div className="relative">
-        <div className="flex items-center justify-between gap-2 py-2 text-xs text-muted-foreground">
-          <span className="font-medium text-foreground">Pi activity</span>
-          <output className="flex min-w-0 items-center gap-1.5">
-            {live ? <Spinner aria-hidden="true" /> : null}
-            {live ? currentActivity(lastMessage) : "History"}
-          </output>
-        </div>
+      <div className="relative min-w-0">
+        {!hideHeader ? (
+          <div className="flex items-center justify-between gap-2 pb-2 text-xs text-muted-foreground">
+            <span className="font-medium text-foreground">Agent trace</span>
+            <output className="flex min-w-0 items-center gap-1.5">
+              {live && !staleHeartbeat ? <Spinner aria-hidden="true" /> : null}
+              <span
+                className={cn(
+                  "truncate",
+                  live && generating && !staleHeartbeat && "thinking-shimmer",
+                )}
+              >
+                {activityText}
+              </span>
+            </output>
+          </div>
+        ) : null}
         <div
           ref={paneRef}
-          className="max-h-[70vh] overflow-auto border-y border-border py-1"
+          className={cn(
+            "min-w-0 border-t border-border py-1",
+            contained && "max-h-[70vh] overflow-auto border-b",
+          )}
           aria-label="Agent conversation transcript"
-          onScroll={(event) => {
-            const pane = event.currentTarget;
-            setPinned(
-              pane.scrollHeight - pane.scrollTop - pane.clientHeight <=
-                BOTTOM_SLACK_PX,
-            );
-          }}
+          onScroll={
+            contained
+              ? (event) => {
+                  const pane = event.currentTarget;
+                  setPinned(
+                    pane.scrollHeight - pane.scrollTop - pane.clientHeight <=
+                      BOTTOM_SLACK_PX,
+                  );
+                }
+              : undefined
+          }
         >
-          {messages.map((message) => (
-            <TranscriptMessage
-              key={message.id}
-              message={message}
-              live={live}
-              settlementsAfter={placed.afterTool}
-            />
-          ))}
+          {visibleMessages.length === 0 ? (
+            <StatusText className="py-3">
+              No trace entries match this filter.
+            </StatusText>
+          ) : (
+            visibleMessages.map((message, idx) => {
+              const isLatestAssistant =
+                idx === visibleMessages.length - 1 &&
+                message.role === "assistant";
+              return (
+                <TranscriptMessage
+                  key={message.id}
+                  message={message}
+                  live={live}
+                  isActivelyGenerating={
+                    live &&
+                    isLatestAssistant &&
+                    (generating || message.id === "live")
+                  }
+                  staleHeartbeat={staleHeartbeat}
+                  now={effectiveNow}
+                  filter={filter}
+                  settlementsAfter={placed.afterTool}
+                  highlightedEntityIds={highlightedEntityIds}
+                  isFocused={activeMessageId === message.id}
+                  onHoverEntityIds={onHoverEntityIds}
+                  onInspectPart={onInspectPart}
+                />
+              );
+            })
+          )}
           {placed.trailing.length ? (
             <Trace className="py-1">
               {placed.trailing.map((settlement) => (
@@ -145,7 +449,7 @@ export function AgentTranscript({
             </Trace>
           ) : null}
         </div>
-        {live && !pinned ? (
+        {contained && live && !pinned ? (
           <Button
             type="button"
             size="sm"
@@ -168,16 +472,22 @@ export function AgentTranscript({
 
 function currentActivity(message: AgentConversationMessage | undefined) {
   const part = message?.parts.at(-1);
-  if (part?.type === "tool" && part.state === "input-available")
-    return displayToolAction(part.toolName, part.input);
+  if (part?.type === "tool" && part.state === "input-available") {
+    const actionName = displayToolAction(part.toolName, part.input);
+    const presentation = toolPresentation(actionName);
+    return presentation.activeVerb !== actionName
+      ? presentation.activeVerb
+      : actionName;
+  }
   if (part?.type === "reasoning") return "Thinking";
   if (part?.type === "text" && message?.role === "assistant") return "Writing";
   return "Working";
 }
 
 /**
- * Settlements carry no timestamp, so each one follows the last tool call
- * whose payload names its operation; the rest close the transcript.
+ * Places each settlement directly after its tool call. Uses the server-bound
+ * `toolCallId` in O(1) when present; falls back to string scan only for older
+ * retained snapshots.
  */
 function placeSettlements(
   messages: readonly AgentConversationMessage[],
@@ -185,109 +495,344 @@ function placeSettlements(
 ) {
   const afterTool = new Map<string, AgentConversationSettlement[]>();
   const trailing: AgentConversationSettlement[] = [];
-  const tools = messages.flatMap((message) =>
-    message.parts.flatMap((part) =>
-      part.type === "tool"
-        ? [
-            {
-              id: part.toolCallId,
-              text: `${JSON.stringify(part.input)}${JSON.stringify(part.output ?? null)}`,
-            },
-          ]
-        : [],
-    ),
-  );
+  if (settlements.length === 0) return { afterTool, trailing };
+
+  const unresolved: AgentConversationSettlement[] = [];
   for (const settlement of settlements) {
-    const tool = tools
-      .filter(({ text }) => text.includes(settlement.operationId))
-      .at(-1);
-    if (!tool) {
-      trailing.push(settlement);
-      continue;
+    if (settlement.toolCallId) {
+      const existing = afterTool.get(settlement.toolCallId);
+      if (existing) existing.push(settlement);
+      else afterTool.set(settlement.toolCallId, [settlement]);
+    } else {
+      unresolved.push(settlement);
     }
-    afterTool.set(tool.id, [...(afterTool.get(tool.id) ?? []), settlement]);
+  }
+
+  if (unresolved.length > 0) {
+    const tools = messages.flatMap((message) =>
+      message.parts.flatMap((part) =>
+        part.type === "tool"
+          ? [
+              {
+                id: part.toolCallId,
+                text: `${JSON.stringify(part.input)}${JSON.stringify(part.output ?? null)}`,
+              },
+            ]
+          : [],
+      ),
+    );
+    for (const settlement of unresolved) {
+      const tool = tools
+        .filter(({ text }) => text.includes(settlement.operationId))
+        .at(-1);
+      if (!tool) {
+        trailing.push(settlement);
+        continue;
+      }
+      const existing = afterTool.get(tool.id);
+      if (existing) existing.push(settlement);
+      else afterTool.set(tool.id, [settlement]);
+    }
   }
   return { afterTool, trailing };
+}
+
+function collectMessageEntityIds(
+  message: AgentConversationMessage,
+): Set<string> {
+  const ids = new Set<string>();
+  for (const part of message.parts) {
+    if (part.type === "tool") {
+      for (const ref of refsOfToolPart(part)) ids.add(ref.id);
+    }
+  }
+  return ids;
+}
+
+function setsOverlap(
+  a: ReadonlySet<string>,
+  b: ReadonlySet<string> | undefined,
+): boolean {
+  if (!b || b.size === 0 || a.size === 0) return false;
+  for (const item of a) if (b.has(item)) return true;
+  return false;
 }
 
 function TranscriptMessage({
   message,
   live,
+  isActivelyGenerating,
+  staleHeartbeat,
+  now,
+  filter,
   settlementsAfter,
+  highlightedEntityIds,
+  isFocused,
+  onHoverEntityIds,
+  onInspectPart,
 }: {
   message: AgentConversationMessage;
   live: boolean;
+  isActivelyGenerating: boolean;
+  staleHeartbeat: boolean;
+  now: number;
+  filter: TraceFilter;
   settlementsAfter: ReadonlyMap<string, AgentConversationSettlement[]>;
+  highlightedEntityIds?: ReadonlySet<string>;
+  isFocused?: boolean;
+  onHoverEntityIds?: (ids: ReadonlySet<string>) => void;
+  onInspectPart?: (target: AgentTranscriptInspection) => void;
 }) {
-  if (message.role === "signal") return <SignalLine message={message} />;
+  const messageEntityIds = useMemo(
+    () => collectMessageEntityIds(message),
+    [message],
+  );
+  const segments = useMemo(
+    () =>
+      message.role === "assistant"
+        ? segmentMessageParts(message, settlementsAfter)
+        : [],
+    [message, settlementsAfter],
+  );
+
+  if (message.role === "signal") {
+    return (
+      <SignalLine
+        message={message}
+        onInspect={
+          onInspectPart
+            ? () => onInspectPart({ kind: "signal", message })
+            : undefined
+        }
+      />
+    );
+  }
+
   const member = message.role === "user";
+  const isCrossHighlighted =
+    isFocused || setsOverlap(messageEntityIds, highlightedEntityIds);
+
   return (
     <article
-      className={
+      id={`trace-msg-${message.id}`}
+      data-highlighted={isCrossHighlighted ? "true" : undefined}
+      className={cn(
         member
-          ? "my-2 ml-auto grid w-fit max-w-[92%] min-w-0 gap-1 rounded-well bg-well px-3 py-2"
-          : "grid min-w-0 gap-1 py-2"
-      }
+          ? "my-2 ml-auto w-fit max-w-[90%] min-w-0 rounded-well border border-border bg-well px-3 py-2"
+          : "min-w-0 border-b border-border/60 py-2.5 last:border-b-0",
+        !member &&
+          isCrossHighlighted &&
+          "bg-row-selected/50 -mx-2 rounded-well px-2",
+      )}
       aria-label={`${message.purpose} · ${message.display}`}
     >
-      {member ? (
-        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <PersonIcon aria-hidden="true" className="size-3.5" />
-          <span className="font-medium text-foreground">{message.purpose}</span>
-          <span>{message.display}</span>
-        </p>
-      ) : null}
-      <Trace>
-        {message.parts.map((part, index) => {
-          if (part.type !== "tool")
-            return (
-              // A recorded message's parts are positional and append-only.
-              // oxlint-disable-next-line react/no-array-index-key
-              <MessagePart key={`${message.id}:${index}`} part={part} />
-            );
-          return (
-            <Fragment key={part.toolCallId}>
-              <ToolStep part={part} live={live} />
-              {settlementsAfter.get(part.toolCallId)?.map((settlement) => (
-                <SettlementLine
-                  key={settlement.operationId}
-                  settlement={settlement}
-                />
-              ))}
-            </Fragment>
-          );
-        })}
-      </Trace>
-      {member ? null : <TurnMetadata message={message} />}
+      <div
+        className={cn(member ? "grid min-w-0 gap-1" : "grid min-w-0 gap-1.5")}
+        onMouseEnter={
+          onHoverEntityIds && messageEntityIds.size > 0
+            ? () => onHoverEntityIds(messageEntityIds)
+            : undefined
+        }
+        onMouseLeave={
+          onHoverEntityIds && messageEntityIds.size > 0
+            ? () => onHoverEntityIds(new Set())
+            : undefined
+        }
+      >
+        {member ? (
+          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <PersonIcon aria-hidden="true" className="size-3.5" />
+            <span className="font-medium text-foreground">
+              {message.purpose}
+            </span>
+            <span className="font-mono text-2xs tabular-nums">
+              {message.display}
+            </span>
+          </p>
+        ) : null}
+        <Trace className="gap-1">
+          {member
+            ? message.parts.map((part, index) =>
+                part.type === "tool" || part.type === "reasoning" ? null : (
+                  // oxlint-disable-next-line react/no-array-index-key
+                  <MessagePart key={`${message.id}:${index}`} part={part} />
+                ),
+              )
+            : segments.map((segment, segIndex) => {
+                if (segment.kind === "group") {
+                  if (filter === "thinking" || filter === "errors") return null;
+                  if (filter === "writes") return null;
+                  return (
+                    <GroupedToolBeat
+                      key={segment.key}
+                      segment={segment}
+                      messageId={message.id}
+                      live={live}
+                      highlightedEntityIds={highlightedEntityIds}
+                      onInspectPart={onInspectPart}
+                    />
+                  );
+                }
+                const { part } = segment;
+                if (part.type === "reasoning") {
+                  if (filter !== "all" && filter !== "thinking") return null;
+                  const isStreamingReasoning =
+                    isActivelyGenerating && segIndex === segments.length - 1;
+                  return (
+                    <ReasoningBeat
+                      key={segment.key}
+                      part={part}
+                      streaming={isStreamingReasoning}
+                      staleHeartbeat={staleHeartbeat}
+                      now={now}
+                      onInspect={
+                        onInspectPart
+                          ? () =>
+                              onInspectPart({
+                                kind: "reasoning",
+                                messageId: message.id,
+                                part,
+                              })
+                          : undefined
+                      }
+                    />
+                  );
+                }
+                if (part.type !== "tool") {
+                  if (filter !== "all") return null;
+                  return <MessagePart key={segment.key} part={part} />;
+                }
+                if (filter === "thinking") return null;
+                if (filter === "errors" && part.state !== "output-error")
+                  return null;
+                if (filter === "writes") {
+                  const cat = toolPresentation(
+                    displayToolAction(part.toolName, part.input),
+                  ).category;
+                  if (cat !== "write" && cat !== "photo") return null;
+                }
+                return (
+                  <Fragment key={part.toolCallId}>
+                    <ToolStep
+                      part={part}
+                      messageId={message.id}
+                      live={live}
+                      highlightedEntityIds={highlightedEntityIds}
+                      onInspectPart={onInspectPart}
+                    />
+                    {settlementsAfter
+                      .get(part.toolCallId)
+                      ?.map((settlement) => (
+                        <SettlementLine
+                          key={settlement.operationId}
+                          settlement={settlement}
+                        />
+                      ))}
+                  </Fragment>
+                );
+              })}
+        </Trace>
+        {member ? null : <TurnMetadata message={message} />}
+      </div>
     </article>
+  );
+}
+
+function ReasoningBeat({
+  part,
+  streaming,
+  staleHeartbeat,
+  now,
+  onInspect,
+}: {
+  part: ReasoningPart;
+  streaming: boolean;
+  staleHeartbeat: boolean;
+  now: number;
+  onInspect?: () => void;
+}) {
+  const trimmed = part.text.trim();
+  if (!trimmed) return null;
+
+  const firstLine = trimmed.split("\n")[0] ?? trimmed;
+  const startedMs = part.startedAt ? Date.parse(part.startedAt) : null;
+  const liveElapsedMs =
+    streaming && startedMs !== null && Number.isFinite(startedMs)
+      ? Math.max(0, now - startedMs)
+      : null;
+
+  const label = streaming
+    ? staleHeartbeat
+      ? "Thinking (heartbeat stale)"
+      : liveElapsedMs !== null
+        ? `Thinking ${formatLiveTimer(liveElapsedMs)}`
+        : "Thinking…"
+    : part.durationMs !== undefined && part.durationMs > 0
+      ? `Thought for ${formatDuration(part.durationMs)}`
+      : "Thought";
+
+  // Keep streaming thoughts open; collapse settled multi-line thoughts with a
+  // crisp single-line preview right on the hairline header.
+  return (
+    <TraceCollapsible defaultOpen={streaming}>
+      <div className="flex min-w-0 items-center gap-1.5">
+        <TraceCollapsibleTrigger className="min-w-0">
+          <TraceLine status={streaming ? "running" : undefined}>
+            <TraceIcon>
+              <ThinkingIcon />
+            </TraceIcon>
+            <TraceTitle
+              className={cn(
+                "shrink-0 font-sans text-xs font-medium",
+                streaming && !staleHeartbeat
+                  ? "thinking-shimmer"
+                  : "text-foreground-secondary",
+              )}
+            >
+              {label}
+            </TraceTitle>
+            {!streaming ? (
+              <>
+                <span aria-hidden="true" className="text-muted-foreground/60">
+                  ·
+                </span>
+                <span className="min-w-0 truncate text-xs text-muted-foreground">
+                  {firstLine}
+                </span>
+              </>
+            ) : null}
+          </TraceLine>
+        </TraceCollapsibleTrigger>
+        {onInspect ? (
+          <button
+            type="button"
+            onClick={onInspect}
+            className="ml-auto shrink-0 rounded-chip px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-well hover:text-foreground"
+          >
+            Inspect
+          </button>
+        ) : null}
+      </div>
+      <TraceCollapsibleContent className="border-l border-border/80 pl-3">
+        <p className="font-sans text-xs/5 whitespace-pre-wrap text-muted-foreground">
+          {part.text}
+        </p>
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
   );
 }
 
 function MessagePart({
   part,
 }: {
-  part: Exclude<AgentConversationPart, { type: "tool" }>;
+  part: Exclude<AgentConversationPart, { type: "tool" | "reasoning" }>;
 }) {
-  if (part.type === "text")
-    return <MarkdownText className="py-0.5">{part.text}</MarkdownText>;
-  if (part.type === "reasoning") {
+  if (part.type === "text") {
     if (!part.text.trim()) return null;
     return (
-      <TraceCollapsible defaultOpen>
-        <TraceCollapsibleTrigger>
-          <TraceLine>
-            <TraceIcon>
-              <ThinkingIcon />
-            </TraceIcon>
-            <TraceTitle className="font-sans italic">Thinking</TraceTitle>
-          </TraceLine>
-        </TraceCollapsibleTrigger>
-        <TraceCollapsibleContent>
-          <p className="text-xs whitespace-pre-wrap text-muted-foreground">
-            {part.text}
-          </p>
-        </TraceCollapsibleContent>
-      </TraceCollapsible>
+      <MarkdownText className="py-0.5 text-sm/relaxed text-foreground">
+        {part.text}
+      </MarkdownText>
     );
   }
   return (
@@ -298,6 +843,114 @@ function MessagePart({
       <TraceTitle>{part.filename ?? "Agent attachment"}</TraceTitle>
       <TraceDescription>{part.mediaType}</TraceDescription>
     </TraceLine>
+  );
+}
+
+function CategoryIcon({ category }: { category: ToolCategory }) {
+  switch (category) {
+    case "search":
+      return <SearchIcon />;
+    case "read":
+      return <DocumentIcon />;
+    case "write":
+      return <EditIcon />;
+    case "browser":
+      return <WebIcon />;
+    case "photo":
+      return <PhotosIcon />;
+    case "code":
+      return <CodeIcon />;
+    default:
+      return <ToolsIcon />;
+  }
+}
+
+function InlineEntityRefs({
+  refs,
+  max = 3,
+}: {
+  refs: readonly AgentConversationEntityRef[];
+  max?: number;
+}) {
+  const routable = refs.flatMap((ref) => {
+    const parsed = parseShortcode(ref.id);
+    if (!parsed || !isBrowserRoutedEntity(parsed.type)) return [];
+    return [{ entity: parsed.type, id: parsed.shortcode, label: ref.label }];
+  });
+  if (routable.length === 0) return null;
+  const shown = routable.slice(0, max);
+  const extra = routable.length - shown.length;
+  return (
+    <RecordPillHost host="mixed">
+      <span className="inline-flex flex-wrap items-center gap-1">
+        {shown.map((ref) => (
+          <EntityRefLink
+            key={ref.id}
+            entity={ref.entity}
+            id={ref.id}
+            name={ref.label}
+          />
+        ))}
+        {extra > 0 ? (
+          <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+            +{extra}
+          </span>
+        ) : null}
+      </span>
+    </RecordPillHost>
+  );
+}
+
+function GroupedToolBeat({
+  segment,
+  messageId,
+  live,
+  highlightedEntityIds,
+  onInspectPart,
+}: {
+  segment: GroupedToolSegment;
+  messageId: string;
+  live: boolean;
+  highlightedEntityIds?: ReadonlySet<string>;
+  onInspectPart?: (target: AgentTranscriptInspection) => void;
+}) {
+  const highlighted = segment.refs.some((ref) =>
+    highlightedEntityIds?.has(ref.id),
+  );
+  return (
+    <TraceCollapsible>
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        <TraceCollapsibleTrigger className="min-w-0">
+          <TraceLine highlighted={highlighted}>
+            <TraceIcon>
+              <CategoryIcon category={segment.category} />
+            </TraceIcon>
+            <TraceTitle className="shrink-0 font-medium text-foreground">
+              {segment.verb}{" "}
+              {countLabel(segment.parts.length, segment.groupUnit)}
+            </TraceTitle>
+            {segment.totalDurationMs !== null ? (
+              <TraceDescription className="font-mono text-2xs">
+                {formatDuration(segment.totalDurationMs)}
+              </TraceDescription>
+            ) : null}
+          </TraceLine>
+        </TraceCollapsibleTrigger>
+        <InlineEntityRefs refs={segment.refs} max={3} />
+      </div>
+      <TraceCollapsibleContent>
+        {segment.parts.map((part) => (
+          <ToolStep
+            key={part.toolCallId}
+            part={part}
+            messageId={messageId}
+            live={live}
+            highlightedEntityIds={highlightedEntityIds}
+            onInspectPart={onInspectPart}
+          />
+        ))}
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
   );
 }
 
@@ -324,12 +977,29 @@ const codeDetails = z.object({
   }),
 });
 
-function ToolStep({ part, live }: { part: ToolPart; live: boolean }) {
+function ToolStep({
+  part,
+  messageId,
+  live,
+  highlightedEntityIds,
+  onInspectPart,
+}: {
+  part: ToolPart;
+  messageId: string;
+  live: boolean;
+  highlightedEntityIds?: ReadonlySet<string>;
+  onInspectPart?: (target: AgentTranscriptInspection) => void;
+}) {
+  const [showRaw, setShowRaw] = useState(false);
+  const actionName = displayToolAction(part.toolName, part.input);
   const call: ToolCall = {
-    name: displayToolAction(part.toolName, part.input),
+    name: actionName,
     input: part.input,
     output: part.output,
   };
+  const presentation = toolPresentation(actionName);
+  const refs = useMemo(() => refsOfToolPart(part), [part]);
+  const highlighted = refs.some((ref) => highlightedEntityIds?.has(ref.id));
   const failed = part.state === "output-error";
   const pending = part.state === "input-available";
   const rendered =
@@ -344,45 +1014,86 @@ function ToolStep({ part, live }: { part: ToolPart; live: boolean }) {
   const summary = nested
     ? `${nested.length} nested ${nested.length === 1 ? "call" : "calls"}`
     : toolSummary(call);
+  const headline =
+    pending && live ? presentation.activeVerb : presentation.verb;
+  const showRawToolName = headline !== call.name;
+
   return (
     <TraceCollapsible defaultOpen={failed}>
-      <TraceCollapsibleTrigger>
-        <TraceLine
-          status={
-            failed
-              ? "error"
-              : pending
-                ? live
-                  ? "running"
-                  : "pending"
-                : undefined
-          }
-        >
-          <TraceIcon>
-            {failed ? (
-              <CloseIcon />
-            ) : pending && live ? (
-              <Spinner size="sm" aria-label="Running" />
-            ) : pending ? (
-              <ToolsIcon />
-            ) : (
-              <CheckIcon className="text-positive" />
-            )}
-          </TraceIcon>
-          <TraceTitle className="shrink-0 font-medium text-foreground">
-            {call.name}
-          </TraceTitle>
-          {summary ? <TraceTitle>{summary}</TraceTitle> : null}
-          {part.durationMs !== undefined ? (
-            <TraceDescription>
-              {formatDuration(part.durationMs)}
-            </TraceDescription>
-          ) : pending && !live ? (
-            <TraceDescription>no result</TraceDescription>
-          ) : null}
-        </TraceLine>
-      </TraceCollapsibleTrigger>
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        <TraceCollapsibleTrigger className="min-w-0">
+          <TraceLine
+            highlighted={highlighted}
+            status={
+              failed
+                ? "error"
+                : pending
+                  ? live
+                    ? "running"
+                    : "pending"
+                  : undefined
+            }
+          >
+            <TraceIcon>
+              {failed ? (
+                <CloseIcon />
+              ) : pending && live ? (
+                <Spinner size="sm" aria-label="Running" />
+              ) : pending ? (
+                <CategoryIcon category={presentation.category} />
+              ) : presentation.category === "write" ? (
+                <CheckIcon className="text-positive" />
+              ) : (
+                <CategoryIcon category={presentation.category} />
+              )}
+            </TraceIcon>
+            <TraceTitle className="shrink-0 font-medium text-foreground">
+              {headline}
+            </TraceTitle>
+            {summary ? (
+              <TraceTitle className="text-xs text-muted-foreground">
+                {summary}
+              </TraceTitle>
+            ) : showRawToolName ? (
+              <TraceTitle className="font-mono text-2xs text-muted-foreground">
+                {call.name}
+              </TraceTitle>
+            ) : null}
+            {part.durationMs !== undefined ? (
+              <TraceDescription className="font-mono text-2xs">
+                {formatDuration(part.durationMs)}
+              </TraceDescription>
+            ) : pending && !live ? (
+              <TraceDescription className="font-mono text-2xs">
+                no result
+              </TraceDescription>
+            ) : null}
+          </TraceLine>
+        </TraceCollapsibleTrigger>
+        <InlineEntityRefs refs={refs} max={3} />
+        {onInspectPart ? (
+          <button
+            type="button"
+            onClick={() =>
+              onInspectPart({
+                kind: "tool",
+                messageId,
+                part,
+                actionName,
+              })
+            }
+            className="ml-auto shrink-0 rounded-chip px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-well hover:text-foreground"
+          >
+            Inspect
+          </button>
+        ) : null}
+      </div>
       <TraceCollapsibleContent>
+        {showRawToolName ? (
+          <p className="font-mono text-2xs text-muted-foreground">
+            {call.name}
+          </p>
+        ) : null}
         {failed ? (
           <CodeBlock className="border-destructive/30 text-destructive">
             <CodeBlockHeader label="Error" value={part.errorText ?? ""} />
@@ -408,14 +1119,21 @@ function ToolStep({ part, live }: { part: ToolPart; live: boolean }) {
           } catch {
             // SILENT: A truncated preview is shown verbatim below.
           }
+          const nestedAction = displayToolAction(row.name, input);
+          const nestedPres = toolPresentation(nestedAction);
           return (
             <TraceCollapsible key={row.id} defaultOpen={row.status === "error"}>
               <TraceCollapsibleTrigger>
                 <TraceLine
                   status={row.status === "error" ? "error" : undefined}
                 >
-                  <TraceTitle>{displayToolAction(row.name, input)}</TraceTitle>
-                  <TraceDescription>
+                  <TraceIcon>
+                    <CategoryIcon category={nestedPres.category} />
+                  </TraceIcon>
+                  <TraceTitle className="font-mono text-xs text-foreground">
+                    {nestedAction}
+                  </TraceTitle>
+                  <TraceDescription className="font-mono text-2xs">
                     {row.status}
                     {row.durationMs !== undefined
                       ? " · " + formatDuration(row.durationMs)
@@ -447,16 +1165,20 @@ function ToolStep({ part, live }: { part: ToolPart; live: boolean }) {
         {rendered ? (
           <>
             {rendered}
-            <TraceCollapsible>
-              <TraceCollapsibleTrigger>
-                <TraceLine>
-                  <TraceTitle>Raw arguments and result</TraceTitle>
-                </TraceLine>
-              </TraceCollapsibleTrigger>
-              <TraceCollapsibleContent>
-                <ToolPayloads part={part} />
-              </TraceCollapsibleContent>
-            </TraceCollapsible>
+            <div className="pt-0.5">
+              <button
+                type="button"
+                onClick={() => setShowRaw((open) => !open)}
+                className="text-2xs font-medium text-muted-foreground hover:text-foreground"
+              >
+                {showRaw ? "Hide payload" : "Payload (raw JSON)"}
+              </button>
+              {showRaw ? (
+                <div className="mt-1.5 grid gap-1.5">
+                  <ToolPayloads part={part} />
+                </div>
+              ) : null}
+            </div>
           </>
         ) : (
           <ToolPayloads part={part} />
@@ -509,7 +1231,7 @@ function CallDetail({ reference }: { reference: string }) {
   );
 }
 
-function ToolPayloads({ part }: { part: ToolPart }) {
+export function ToolPayloads({ part }: { part: ToolPart }) {
   return (
     <>
       <ToolPayload label="Arguments" value={part.input} />
@@ -539,7 +1261,13 @@ function ToolPayload({
   );
 }
 
-function SignalLine({ message }: { message: AgentConversationMessage }) {
+function SignalLine({
+  message,
+  onInspect,
+}: {
+  message: AgentConversationMessage;
+  onInspect?: () => void;
+}) {
   const signal = message.signal;
   const compaction = signal?.type === "compaction";
   const attributes = signal?.attributes
@@ -558,27 +1286,56 @@ function SignalLine({ message }: { message: AgentConversationMessage }) {
   );
   if (!detailText) {
     return (
-      <TraceLine className="px-2 py-1" aria-label={`${message.purpose} signal`}>
-        <TraceIcon>
-          {compaction ? <CollapseIcon /> : <NotificationIcon />}
-        </TraceIcon>
-        <TraceTitle>{title}</TraceTitle>
-        <TraceDescription>{message.display}</TraceDescription>
-      </TraceLine>
+      <div className="flex items-center gap-1.5 border-b border-border/50 py-1">
+        <TraceLine
+          className="px-1 py-0.5 text-xs"
+          aria-label={`${message.purpose} signal`}
+        >
+          <TraceIcon>
+            {compaction ? <CollapseIcon /> : <NotificationIcon />}
+          </TraceIcon>
+          <TraceTitle>{title}</TraceTitle>
+          <TraceDescription className="font-mono text-2xs">
+            {message.display}
+          </TraceDescription>
+        </TraceLine>
+        {onInspect ? (
+          <button
+            type="button"
+            onClick={onInspect}
+            className="ml-auto shrink-0 rounded-chip px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-well hover:text-foreground"
+          >
+            Inspect
+          </button>
+        ) : null}
+      </div>
     );
   }
   return (
-    <TraceCollapsible>
-      <TraceCollapsibleTrigger
-        className="px-2 py-1"
-        aria-label={`${message.purpose} signal`}
-      >
-        <TraceIcon>
-          {compaction ? <CollapseIcon /> : <NotificationIcon />}
-        </TraceIcon>
-        <TraceTitle>{title}</TraceTitle>
-        <TraceDescription>{message.display}</TraceDescription>
-      </TraceCollapsibleTrigger>
+    <TraceCollapsible className="border-b border-border/50 py-1">
+      <div className="flex items-center gap-1.5">
+        <TraceCollapsibleTrigger
+          className="px-1 py-0.5"
+          aria-label={`${message.purpose} signal`}
+        >
+          <TraceIcon>
+            {compaction ? <CollapseIcon /> : <NotificationIcon />}
+          </TraceIcon>
+          <TraceTitle className="text-xs">{title}</TraceTitle>
+          <TraceDescription className="font-mono text-2xs">
+            {message.display}
+          </TraceDescription>
+        </TraceCollapsibleTrigger>
+        {onInspect ? (
+          <button
+            type="button"
+            onClick={onInspect}
+            className="ml-auto shrink-0 rounded-chip px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-well hover:text-foreground"
+          >
+            Inspect
+          </button>
+        ) : null}
+      </div>
       <TraceCollapsibleContent>
         <CodeBlock>
           <CodeBlockHeader label="handoff" value={detailText} />
@@ -599,10 +1356,10 @@ function SettlementLine({
       <TraceIcon>
         <FlaggedIcon />
       </TraceIcon>
-      <TraceTitle className="shrink-0">
+      <TraceTitle className="shrink-0 text-xs">
         Settled {settlement.operationId}
       </TraceTitle>
-      <TraceDescription>
+      <TraceDescription className="text-xs">
         {settlement.reason ??
           (settlement.outcome === "done" ? "Done" : "Unanswered")}
       </TraceDescription>
@@ -613,37 +1370,33 @@ function SettlementLine({
 function TurnMetadata({ message }: { message: AgentConversationMessage }) {
   const usage = message.metadata?.usage;
   const model = message.metadata?.model;
-  const breakdown = contextBreakdownSchema.safeParse(
-    message.metadata?.contextBreakdown,
-  ).data;
-  const context = breakdown?.calls
-    .map(({ sections }) =>
-      [
-        `instructions ${formatCompactCount(sections.instructions, 1)}`,
-        `tool schemas ${formatCompactCount(sections.agentToolSchemas + sections.mcpToolSchemas, 1)}`,
-        `conversation ${formatCompactCount(sections.conversation, 1)}`,
-        `tool results ${formatCompactCount(
-          Object.values(sections.toolResults).reduce((sum, n) => sum + n, 0),
-          1,
-        )}`,
-      ].join(" · "),
-    )
-    .join("\n");
+  const costMicros = message.metadata?.costMicros;
+  const contextWindow = message.metadata?.contextWindow;
+  const totalIn = usage
+    ? usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens
+    : 0;
+  const cachePct =
+    totalIn > 0 && usage?.cacheReadTokens
+      ? Math.round((usage.cacheReadTokens / totalIn) * 100)
+      : null;
+  const ctxPct =
+    contextWindow && totalIn > 0
+      ? Math.min(100, Math.round((totalIn / contextWindow) * 100))
+      : null;
+
   const facts = [
-    message.purpose,
-    message.display,
     model,
     usage ? `${formatCompactCount(usage.inputTokens, 1)} in` : null,
     usage ? `${formatCompactCount(usage.outputTokens, 1)} out` : null,
-    usage?.cacheReadTokens
-      ? `${formatCompactCount(usage.cacheReadTokens, 1)} cached`
-      : null,
+    cachePct ? `${cachePct}% cached` : null,
+    costMicros ? machineryCostLabel(costMicros) : null,
+    ctxPct ? `${ctxPct}% ctx` : null,
   ].filter(Boolean);
+
+  if (facts.length === 0) return null;
+
   return (
-    <p
-      className="text-xs/4 text-muted-foreground tabular-nums"
-      title={context ? `Context: ${context}` : undefined}
-    >
+    <p className="font-mono text-2xs text-muted-foreground tabular-nums">
       {facts.join(" · ")}
     </p>
   );

@@ -49,7 +49,7 @@ export function PhotoCornerPill({
   return (
     <span className="pointer-events-none absolute top-1.5 left-1.5 z-10 inline-flex items-center gap-1 rounded-full bg-background/80 px-2 py-0.5 text-2xs font-medium text-foreground shadow-xs backdrop-blur-sm">
       {isCover || pinned ? (
-        <PrimaryIcon weight="fill" className="size-2.5 text-amber-500" />
+        <PrimaryIcon weight="fill" className="size-2.5 text-warning" />
       ) : null}
       {label}
     </span>

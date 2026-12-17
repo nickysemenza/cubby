@@ -1,5 +1,11 @@
+import type { AgentConversationMessage } from "@cubby/schemas/agent-conversation";
+import type { RunHealth } from "@cubby/schemas/run-health";
 import { useId, useState, type ReactNode } from "react";
 
+import { AgentTranscript } from "~/domains/run/ui/agent-transcript";
+import type { AnnunciatorTile } from "~/domains/run/ui/run-annunciator";
+import { AnnunciatorStrip } from "~/domains/run/ui/run-deck";
+import { RunPhaseWaterfall } from "~/domains/run/ui/run-phase-waterfall";
 import { formatCalendarDay } from "~/lib/date-format";
 import { useColorScheme } from "~/lib/hooks/use-appearance";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
@@ -433,6 +439,466 @@ function Controls({ scheme }: { scheme: Scheme }) {
   );
 }
 
+type AgentSampleMode = "live" | "held" | "done";
+
+const AGENT_SAMPLE_NOW = Date.parse("2026-04-06T18:05:09.000Z");
+
+const AGENT_SAMPLE_TILES: Record<AgentSampleMode, readonly AnnunciatorTile[]> =
+  {
+    live: [
+      {
+        id: "state",
+        label: "State",
+        value: "Running",
+        detail: "Reconciling lines",
+        severity: "info",
+        firstOut: false,
+      },
+      {
+        id: "heartbeat",
+        label: "Heartbeat",
+        value: "6 s ago",
+        detail: "Progress 8 s ago",
+        severity: "quiet",
+        firstOut: false,
+        ratio: 0.95,
+      },
+      {
+        id: "lease",
+        label: "Lease",
+        value: "purchase-worker",
+        detail: "Until 6:06 PM",
+        severity: "quiet",
+        firstOut: false,
+      },
+      {
+        id: "gate",
+        label: "Gate",
+        value: "Open",
+        severity: "quiet",
+        firstOut: false,
+      },
+      {
+        id: "wake",
+        label: "Next wake",
+        value: "—",
+        severity: "quiet",
+        firstOut: false,
+      },
+      {
+        id: "passes",
+        label: "Passes",
+        value: "2 ok",
+        severity: "quiet",
+        firstOut: false,
+      },
+      {
+        id: "cost",
+        label: "AI cost",
+        value: "$0.04",
+        detail: "84% cached",
+        severity: "quiet",
+        firstOut: false,
+      },
+      {
+        id: "context",
+        label: "Context",
+        value: "32%",
+        detail: "64k / 200k",
+        severity: "quiet",
+        firstOut: false,
+        ratio: 0.32,
+      },
+    ],
+    held: [
+      {
+        id: "state",
+        label: "State",
+        value: "Held",
+        detail: "Rate limit",
+        severity: "warning",
+        firstOut: false,
+      },
+      {
+        id: "heartbeat",
+        label: "Heartbeat",
+        value: "14 s ago",
+        detail: "Progress 42 s ago",
+        severity: "quiet",
+        firstOut: false,
+        ratio: 0.88,
+      },
+      {
+        id: "lease",
+        label: "Lease",
+        value: "purchase-worker",
+        detail: "Until 6:06 PM",
+        severity: "quiet",
+        firstOut: false,
+      },
+      {
+        id: "gate",
+        label: "Gate",
+        value: "Rate limited",
+        detail: "Corner Market · 2× 429",
+        severity: "fault",
+        firstOut: true,
+      },
+      {
+        id: "wake",
+        label: "Next wake",
+        value: "+45 s",
+        detail: "6:06 PM · cron",
+        severity: "warning",
+        firstOut: false,
+      },
+      {
+        id: "passes",
+        label: "Passes",
+        value: "1 stuck",
+        detail: "sync (3/3)",
+        severity: "fault",
+        firstOut: false,
+      },
+      {
+        id: "cost",
+        label: "AI cost",
+        value: "$0.08",
+        detail: "79% cached",
+        severity: "quiet",
+        firstOut: false,
+      },
+      {
+        id: "context",
+        label: "Context",
+        value: "88%",
+        detail: "176k / 200k",
+        severity: "warning",
+        firstOut: false,
+        ratio: 0.88,
+      },
+    ],
+    done: [
+      {
+        id: "state",
+        label: "State",
+        value: "Ended",
+        severity: "quiet",
+        firstOut: false,
+      },
+      {
+        id: "heartbeat",
+        label: "Heartbeat",
+        value: "Ended",
+        severity: "quiet",
+        firstOut: false,
+      },
+      {
+        id: "lease",
+        label: "Lease",
+        value: "Released",
+        severity: "quiet",
+        firstOut: false,
+      },
+      {
+        id: "gate",
+        label: "Gate",
+        value: "Clear",
+        severity: "quiet",
+        firstOut: false,
+      },
+      {
+        id: "wake",
+        label: "Next wake",
+        value: "—",
+        severity: "quiet",
+        firstOut: false,
+      },
+      {
+        id: "passes",
+        label: "Passes",
+        value: "3 ok",
+        severity: "quiet",
+        firstOut: false,
+      },
+      {
+        id: "cost",
+        label: "AI cost",
+        value: "$0.06",
+        detail: "86% cached",
+        severity: "quiet",
+        firstOut: false,
+      },
+      {
+        id: "context",
+        label: "Context",
+        value: "41%",
+        detail: "82k / 200k",
+        severity: "quiet",
+        firstOut: false,
+        ratio: 0.41,
+      },
+    ],
+  };
+
+const AGENT_SAMPLE_PHASES: readonly RunHealth["phases"][number][] = [
+  {
+    phase: "fetch_evidence",
+    label: "fetch_evidence",
+    startedAt: "2026-04-06T18:02:00.000Z",
+    endedAt: "2026-04-06T18:03:20.000Z",
+    durationMs: 80_000,
+    state: "ended",
+    waitCause: null,
+  },
+  {
+    phase: "reconcile",
+    label: "reconcile",
+    startedAt: "2026-04-06T18:03:20.000Z",
+    endedAt: "2026-04-06T18:04:40.000Z",
+    durationMs: 80_000,
+    state: "held",
+    waitCause: "rate_limit",
+  },
+  {
+    phase: "apply_changes",
+    label: "apply_changes",
+    startedAt: "2026-04-06T18:04:40.000Z",
+    endedAt: "2026-04-06T18:05:09.000Z",
+    durationMs: 29_000,
+    state: "active",
+    waitCause: null,
+  },
+];
+
+const AGENT_SAMPLE_HEALTH: Record<AgentSampleMode, RunHealth> = {
+  live: {
+    verdict: "progressing",
+    waitingOn: null,
+    heartbeatAgeS: 6,
+    lastProgressAgeS: 8,
+    lease: {
+      executor: "purchase-worker",
+      deadline: "2026-04-06T18:06:00.000Z",
+      expired: false,
+    },
+    nextWakeAt: null,
+    wakeSource: null,
+    lastTool: null,
+    stallReason: null,
+    cost: {
+      micros: 42_000,
+      tokensIn: 64_000,
+      tokensOut: 1_200,
+      byTier: { standard: 42_000, flex: 0 },
+    },
+    phases: [...AGENT_SAMPLE_PHASES],
+    lastWatchdogNudgeAt: null,
+    externalGate: null,
+    debug: { passes: [] },
+  },
+  held: {
+    verdict: "held",
+    waitingOn: {
+      cause: "rate_limit",
+      until: "2026-04-06T18:05:54.000Z",
+      detail: "Corner Market",
+    },
+    heartbeatAgeS: 14,
+    lastProgressAgeS: 42,
+    lease: {
+      executor: "purchase-worker",
+      deadline: "2026-04-06T18:06:00.000Z",
+      expired: false,
+    },
+    nextWakeAt: "2026-04-06T18:05:54.000Z",
+    wakeSource: "cron",
+    lastTool: null,
+    stallReason: null,
+    cost: {
+      micros: 80_000,
+      tokensIn: 176_000,
+      tokensOut: 2_100,
+      byTier: { standard: 80_000, flex: 0 },
+    },
+    phases: [...AGENT_SAMPLE_PHASES],
+    lastWatchdogNudgeAt: null,
+    externalGate: null,
+    debug: { passes: [] },
+  },
+  done: {
+    verdict: "ended",
+    waitingOn: null,
+    heartbeatAgeS: null,
+    lastProgressAgeS: null,
+    lease: null,
+    nextWakeAt: null,
+    wakeSource: null,
+    lastTool: null,
+    stallReason: null,
+    cost: {
+      micros: 60_000,
+      tokensIn: 82_000,
+      tokensOut: 1_800,
+      byTier: { standard: 60_000, flex: 0 },
+    },
+    phases: AGENT_SAMPLE_PHASES.map((phase) => ({ ...phase, state: "ended" })),
+    lastWatchdogNudgeAt: null,
+    externalGate: null,
+    debug: { passes: [] },
+  },
+};
+
+function agentSampleMessages(
+  mode: AgentSampleMode,
+): AgentConversationMessage[] {
+  return [
+    {
+      id: "sink-msg-1",
+      role: "assistant",
+      purpose: "coordinator",
+      display: "6:04 PM",
+      createdAt: "2026-04-06T18:04:30.000Z",
+      metadata: {
+        costMicros: 42_000,
+        contextWindow: 200_000,
+        usage: {
+          inputTokens: 12_000,
+          outputTokens: 480,
+          cacheReadTokens: 52_000,
+          cacheWriteTokens: 0,
+        },
+      },
+      parts: [
+        {
+          type: "reasoning",
+          text: "Comparing the Corner Market receipt subtotal against existing purchase lines before writing updates.",
+          startedAt: "2026-04-06T18:04:31.000Z",
+          durationMs: 3_200,
+        },
+        {
+          type: "tool",
+          toolName: "entity_read.get",
+          toolCallId: "sink-tc-1",
+          input: { entity: "purchase", id: "PUR-4K7M" },
+          state: "output-available",
+          output: { id: "PUR-4K7M", statedTotal: 24.5 },
+          durationMs: 120,
+          refs: [
+            {
+              entity: "purchase",
+              id: "PUR-4K7M",
+              label: "Corner Market receipt",
+            },
+          ],
+        },
+        {
+          type: "tool",
+          toolName: "entity_read.list",
+          toolCallId: "sink-tc-2",
+          input: { entity: "expense", purchaseId: "PUR-4K7M" },
+          state: "output-available",
+          output: { items: [{ id: "EXP-2B9Q", cost: 24.5 }] },
+          durationMs: 90,
+          refs: [
+            {
+              entity: "purchase",
+              id: "PUR-4K7M",
+              label: "Corner Market receipt",
+            },
+          ],
+        },
+        ...(mode === "live"
+          ? [
+              {
+                type: "reasoning" as const,
+                text: "Checking whether the tax line should stay grouped with produce.",
+                startedAt: "2026-04-06T18:05:05.000Z",
+              },
+            ]
+          : [
+              {
+                type: "tool" as const,
+                toolName: "entity.update",
+                toolCallId: "sink-tc-3",
+                input: {
+                  entity: "purchase",
+                  id: "PUR-4K7M",
+                  data: { statedTotal: 24.5 },
+                },
+                state: "output-available" as const,
+                output: { ok: true },
+                durationMs: 145,
+                refs: [
+                  {
+                    entity: "purchase",
+                    id: "PUR-4K7M",
+                    label: "Corner Market receipt",
+                  },
+                ],
+              },
+              {
+                type: "text" as const,
+                text: "Updated the Corner Market receipt total and matched its posted expense.",
+              },
+            ]),
+      ],
+    },
+  ];
+}
+
+function AgentRunConsoleSample() {
+  const [mode, setMode] = useState<AgentSampleMode>("live");
+  const [cursorMs, setCursorMs] = useState<number | null>(null);
+  return (
+    <Sample
+      title="Agent run console & annunciator"
+      action={
+        <div className="flex flex-wrap items-center gap-1">
+          {(
+            [
+              ["live", "Live thinking"],
+              ["held", "Held · 1st-out"],
+              ["done", "Settled"],
+            ] as const
+          ).map(([value, label]) => (
+            <Button
+              key={value}
+              type="button"
+              size="sm"
+              variant={mode === value ? "secondary" : "ghost"}
+              aria-pressed={mode === value}
+              onClick={() => setMode(value)}
+            >
+              {label}
+            </Button>
+          ))}
+        </div>
+      }
+    >
+      <div className="grid min-w-0 gap-3 p-3">
+        <AnnunciatorStrip tiles={AGENT_SAMPLE_TILES[mode]} mode="full" />
+        <RunPhaseWaterfall
+          health={AGENT_SAMPLE_HEALTH[mode]}
+          waitUntil={AGENT_SAMPLE_HEALTH[mode].waitingOn?.until ?? null}
+          now={AGENT_SAMPLE_NOW}
+          compact
+          cursorMs={cursorMs}
+          onSelectTime={setCursorMs}
+        />
+        <AgentTranscript
+          messages={agentSampleMessages(mode)}
+          settlements={[]}
+          live={mode === "live"}
+          generating={mode === "live"}
+          now={AGENT_SAMPLE_NOW}
+          contained
+        />
+      </div>
+    </Sample>
+  );
+}
+
 export function KitchenSinkExamples() {
   const scheme = useColorScheme();
   const [revision, reset] = useState(0);
@@ -455,6 +921,7 @@ export function KitchenSinkExamples() {
       >
         <Tasks scheme={scheme} />
         <Controls scheme={scheme} />
+        <AgentRunConsoleSample />
         <div className="sink-pair grid gap-3">
           <Sample title="Colors">
             <div className="grid grid-cols-4 gap-3 p-3 text-xs text-muted-foreground">

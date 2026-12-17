@@ -7,6 +7,7 @@ import {
 } from "@cubby/schemas/run-fields";
 import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { useMutation } from "@tanstack/react-query";
+import { lazy } from "react";
 
 import { detailSlot, headerAction, named } from "~/domains/plugin-helpers";
 import { VerbMenuItem } from "~/entity/actions/action-verb-ui";
@@ -179,6 +180,12 @@ export const plugin = defineEntityWebPlugin("run")({
     "ai-usage": runReportSlot("ai-usage"),
     changes: detailSlot(() => named(import("./slots"), "RunChanges")),
   },
+  detailSummary: lazy(() =>
+    named(import("./run-console"), "RunConsoleSummary"),
+  ),
+  detailRecord: lazy(() =>
+    named(import("./run-telemetry-deck"), "RunTelemetryDeck"),
+  ),
   headerAction: headerAction<"run">(() =>
     named(import("./detail-actions"), "RunDetailActions"),
   ),

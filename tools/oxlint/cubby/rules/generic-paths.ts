@@ -923,14 +923,14 @@ export const noInlineRgbaShadowRule = createClassTextRule({
     /(?:^|\s)(?:[a-z0-9[\]-]+:)*shadow-\[[^\]]*rgba?\(/u.test(text),
 });
 
-/** Hardcoded hex/oklch/rgb/hsl color utilities in components. */
+/** Hardcoded hex/oklch/rgb/hsl or Tailwind named palette color utilities in components. */
 export const noHardcodedColorClassRule = createClassTextRule({
   description: "Use semantic design tokens instead of hardcoded color classes.",
   messageId: "hardcodedColor",
   message:
-    "Use semantic palette/tone tokens from brand.css or styles.css instead of hardcoded hex/oklch/rgb/hsl color classes.",
+    "Use semantic palette/tone tokens from brand.css or styles.css instead of hardcoded hex/oklch/rgb/hsl or Tailwind named palette color classes.",
   match: (text) =>
-    /(?:^|\s)(?:[a-z0-9[\]-]+:)*(?:bg|text|border|fill|stroke|ring|from|to|via)-\[(?:#|oklch|rgb|hsl)/iu.test(
+    /(?:^|\s)(?:[a-z0-9[\]-]+:)*(?:bg|text|border|fill|stroke|ring|from|to|via)-(?:\[(?:#|oklch|rgb|hsl)|(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}(?:\/[0-9[\].]+)?(?:\s|$))/iu.test(
       text,
     ),
 });
