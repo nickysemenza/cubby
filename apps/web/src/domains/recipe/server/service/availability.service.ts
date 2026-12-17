@@ -15,6 +15,7 @@ import type {
   DecisionNode,
   DisplayUnit,
   IngredientAvailability,
+  MatchingStock,
   NeedVia,
   QuantityIssue,
   QuantityPresentation,
@@ -135,6 +136,8 @@ type NeedGroup = {
   amountedContributions: AmountedContribution[];
   /** Absent when this ingredient was only ever mentioned without an amount. */
   result: WAvailabilityGroupResult | undefined;
+  /** `result.stock` with each product named. */
+  stock: MatchingStock[];
 };
 
 const fromWDisplayUnit = (u: WDisplayUnit): DisplayUnit => ({
@@ -180,6 +183,30 @@ const primaryCategoryNameOf = (
   return null;
 };
 
+/** A result's stock, named from the ingredient whose products it was scored on. */
+const matchingStockFor = (
+  result: WAvailabilityGroupResult | undefined,
+  scoredOn: AvailabilityIngredient | undefined,
+): MatchingStock[] =>
+  (result?.stock ?? []).map((source) => {
+    const productId = parseShortcodeFor("product", source.product_id);
+    const quantities = source.quantities;
+    return {
+      productId,
+      name: scoredOn?.product.find((p) => p.id === productId)?.name ?? null,
+      quantities: quantities
+        ? {
+            onHand: quantities.on_hand,
+            reserved: quantities.reserved,
+            opening: quantities.opening,
+            used: quantities.used,
+            left: quantities.left,
+          }
+        : null,
+      incomparable: source.incomparable.map(fromWAmount),
+    };
+  });
+
 /** Exact product choices get a row of their own beside the flexible lines. */
 const needGroupKey = (
   c: Pick<NeedContribution, "ingredientId" | "productId">,
@@ -220,6 +247,15 @@ export const needGroupsFor = (
     categoryName: primaryCategoryNameOf(ingredient),
     usuallyOnHand: ingredient?.usuallyOnHand ?? false,
   };
+  const stockOf = (scored: WAvailabilityGroupResult | undefined) => {
+    const alternateId = ingredientShortcode.safeParse(
+      scored?.satisfied_by_alternate_id,
+    ).data;
+    return matchingStockFor(
+      scored,
+      alternateId ? ingMap.get(alternateId) : ingredient,
+    );
+  };
   const pick = <T>(list: readonly T[], indices: readonly number[]): T[] =>
     indices.flatMap((index) => list.slice(index, index + 1));
 
@@ -239,6 +275,7 @@ export const needGroupsFor = (
       contributions: all.filter((c) => !movedContributions.has(c)),
       amountedContributions: pick(withAmount, kept),
       result: result && { ...result, sources: pick(result.sources, kept) },
+      stock: stockOf(result),
     },
     ...splits.map((split) => {
       const contributions = pick(withAmount, split.need_indices);
@@ -255,6 +292,7 @@ export const needGroupsFor = (
           ...split.result,
           sources: pick(split.result.sources, split.need_indices),
         },
+        stock: stockOf(split.result),
       };
     }),
   ];
@@ -280,6 +318,10 @@ const aggregatedNeedSources = (group: NeedGroup): AggregatedNeed["sources"] => {
       needUpperValue: source?.need_upper_value ?? null,
       amount: contribution.amount,
       via: contribution.via,
+      allocation: source?.allocation ?? null,
+      unallocatedReason: contribution.amount
+        ? (source?.unallocated ?? null)
+        : ("missingAmount" as const),
     };
   });
 };
@@ -350,6 +392,7 @@ const aggregatedNeedForGroup = (group: NeedGroup): AggregatedNeed[] => {
           ? null
           : fromWPresentation(group.result?.presentation),
       satisfiedByOptionIndex: group.result?.satisfied_by_option_index ?? null,
+      stock: group.stock,
       // `evaluate_group` builds `sources` positionally 1:1 with the needs it
       // was handed (including under an incoherent basis, which zeroes the
       // values but keeps the vector), so zip by index. `lineIndex` is no longer
@@ -1354,6 +1397,9 @@ export class AvailabilityService {
    * Aggregate ingredient needs across many planned recipes (the meal-planning
    * shopping list). Each line is a recipe to make at a scale; needs are scaled
    * and summed per ingredient, sub-recipes expanded by yield.
+   *
+   * Stock is allocated to the needs in the order of `lines`, so a plan passes
+   * them in meal order.
    *
    * `sources[].lineIndex` indexes back into `lines`, so the caller can
    * attribute each contribution to its meal/recipe; `sources[].via` names the

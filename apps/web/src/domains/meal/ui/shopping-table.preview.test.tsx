@@ -4,12 +4,14 @@ import {
 } from "@cubby/schemas/meal";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, beforeEach, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
-import { buildShoppingRows } from "./shopping-model";
+import { ShoppingCard } from "./shopping-card";
+import { ShoppingMatrix } from "./shopping-matrix";
+import { buildShoppingColumns, buildShoppingRows } from "./shopping-model";
 import { ShoppingTable } from "./shopping-table";
 
 const items = [
@@ -47,11 +49,67 @@ const items = [
     ],
   }),
 ];
+const exact = (value: number) => ({ least: value, most: value });
+const turn = (
+  index: number,
+  recipeName: string,
+  [opening, used, left, unmet]: [number, number, number, number],
+) =>
+  shoppingListContribution.parse({
+    mealId: "MEL-4K7M",
+    mealName: `Synthetic dinner ${index + 1}`,
+    date: `2026-06-${15 + index}`,
+    mealRecipeId: `00000000-0000-4000-8000-00000000000${index + 1}`,
+    recipeId: "RCP-4K7M",
+    recipeName,
+    scale: 1,
+    needValue: used + unmet,
+    amount: { value: used + unmet, unit: "g" },
+    lineIndex: index,
+    via: [],
+    allocation: {
+      demand: exact(used + unmet),
+      opening: exact(opening),
+      used: exact(used),
+      left: exact(left),
+      unmet: exact(unmet),
+    },
+  });
+const stockedItems = [
+  shoppingListItem.parse({
+    ...items[0],
+    name: "Synthetic flour",
+    needValue: 450,
+    haveValue: 300,
+    shortfall: 150,
+    stock: [
+      {
+        productId: "PRD-4K7M",
+        name: "Synthetic bread flour",
+        quantities: {
+          onHand: 380,
+          reserved: exact(80),
+          opening: exact(300),
+          used: exact(300),
+          left: exact(0),
+        },
+        incomparable: [{ value: 1, unit: "bag" }],
+      },
+    ],
+    perMeal: [
+      turn(0, "Synthetic bread", [300, 200, 100, 0]),
+      turn(1, "Synthetic pizza", [100, 100, 0, 50]),
+      turn(2, "Synthetic buns", [0, 0, 0, 100]),
+    ],
+  }),
+];
 const excluded: ReadonlySet<string> = new Set();
 function ShoppingFixture({
   initialGroupByCategory = false,
+  listItems = items,
 }: {
   initialGroupByCategory?: boolean;
+  listItems?: typeof items;
 }) {
   const [checked, setChecked] = useState<ReadonlySet<string>>(() => new Set());
   const [groupByCategory, setGroupByCategory] = useState(
@@ -66,7 +124,7 @@ function ShoppingFixture({
         Toggle category
       </button>
       <ShoppingTable
-        rows={buildShoppingRows(items, checked)}
+        rows={buildShoppingRows(listItems, checked)}
         excluded={excluded}
         groupByCategory={groupByCategory}
         onToggleCheck={(key) =>
@@ -114,6 +172,90 @@ it.each([1440, 402])(
     ).toBeChecked();
   },
 );
+
+it.each([1440, 402])(
+  "shows each meal's turn at the stock and one shared tick at width %s",
+  async (width) => {
+    await page.viewport(width, 900);
+    render(<ShoppingFixture listItems={stockedItems} />, {
+      wrapper: harness.wrapper,
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Expand" }),
+    );
+    expect(
+      await screen.findByRole("link", { name: "Synthetic bread flour" }),
+    ).toHaveAttribute("href", "/products/PRD-4K7M");
+    expect(screen.getByText("80 g held")).toBeInTheDocument();
+    expect(screen.getByText("1 bag not counted")).toBeInTheDocument();
+    expect(screen.getByText("From stock")).toBeInTheDocument();
+    expect(screen.getByText("50 g short")).toBeInTheDocument();
+    expect(screen.getByText("100 g short")).toBeInTheDocument();
+
+    // Two meals run short, and both act on the ingredient's one list entry.
+    const actions = () =>
+      screen.getAllByRole("button", {
+        name: /short\. Synthetic flour in cart$/,
+      });
+    expect(actions()).toHaveLength(2);
+    await userEvent.click(actions()[0]!);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("checkbox", { name: "Check Synthetic flour" }),
+      ).toBeChecked(),
+    );
+    for (const action of actions())
+      expect(action).toHaveAttribute("aria-pressed", "true");
+    await userEvent.click(actions()[1]!);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("checkbox", { name: "Check Synthetic flour" }),
+      ).not.toBeChecked(),
+    );
+  },
+);
+
+it("explains the same turns on the phone card and in the matrix", async () => {
+  const [row] = buildShoppingRows(stockedItems, excluded);
+  const onToggleCheck = vi.fn();
+  await page.viewport(402, 900);
+  const card = render(
+    <ShoppingCard
+      row={row!}
+      excluded={excluded}
+      onToggleCheck={onToggleCheck}
+    />,
+    { wrapper: harness.wrapper },
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Stock by meal" }));
+  // The fold opens with a transition.
+  await waitFor(() =>
+    expect(screen.getByText("Uses 100 g of 100 g, leaves 0 g")).toBeVisible(),
+  );
+  expect(screen.getByText("80 g held · 1 bag not counted")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: /^50 g short/ }));
+  expect(onToggleCheck).toHaveBeenCalledOnce();
+  card.unmount();
+
+  await page.viewport(1440, 900);
+  const { columns, groups } = buildShoppingColumns(
+    { meals: [], items: stockedItems },
+    excluded,
+  );
+  render(
+    <ShoppingMatrix
+      rows={[row!]}
+      columns={columns}
+      groups={groups}
+      unexpanded={[]}
+      excluded={excluded}
+      onToggleCheck={onToggleCheck}
+    />,
+    { wrapper: harness.wrapper },
+  );
+  expect(await screen.findByText("50 g short")).toBeVisible();
+  expect(screen.getByText("100 g short")).toBeVisible();
+});
 
 it("auto-expands category headers when toggling into category grouping", async () => {
   await page.viewport(1440, 900);

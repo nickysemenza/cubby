@@ -458,6 +458,19 @@ describe("exact products and alternates", () => {
       ["Rice", "ok", 80, [1]],
     ]);
     expect(new Set(rows.map((row) => row.key)).size).toBe(2);
+    // Each row names the stock it was scored on, the alternate's included.
+    expect(
+      rows.map((row) =>
+        row.stock.map((s) => [s.name, s.quantities?.used, s.quantities?.left]),
+      ),
+    ).toEqual([
+      [["Limes", { least: 60, most: 60 }, { least: 0, most: 0 }]],
+      [["Rice", { least: 80, most: 80 }, { least: 420, most: 420 }]],
+    ]);
+    expect(rows[0]?.result?.sources[0]?.allocation?.unmet).toEqual({
+      least: 40,
+      most: 40,
+    });
   });
 
   it("shares a shelf only between groups that name the same product", () => {

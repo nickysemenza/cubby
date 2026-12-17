@@ -173,6 +173,68 @@ export const needRowLabel = (
     : row.name;
 };
 
+/** A quantity in the row's `basisUnit`, known only between two bounds. They are equal when it is exact. */
+const stockRangeOut = z.object({
+  least: z.number().nonnegative(),
+  most: z.number().nonnegative(),
+});
+export type StockRange = z.infer<typeof stockRangeOut>;
+
+/**
+ * One contribution's turn at the row's stock. Contributions take turns in meal
+ * order, so each opens with what the one before it left and no stock is counted
+ * twice. When exact, `opening = used + left` and `demand = used + unmet`.
+ */
+const needAllocationOut = z.object({
+  /**
+   * What this contribution adds to the plan. Below its `needValue` when an
+   * earlier one already takes the source for another part (lime zest, then juice).
+   */
+  demand: stockRangeOut,
+  opening: stockRangeOut,
+  used: stockRangeOut,
+  left: stockRangeOut,
+  unmet: stockRangeOut,
+});
+
+/** Why a contribution has no `allocation`. */
+const unallocatedReason = z.enum([
+  "missingAmount",
+  "optional",
+  "unmeasured",
+  "incompatibleNeeds",
+  "incomparableStock",
+]);
+export type UnallocatedReason = z.infer<typeof unallocatedReason>;
+
+/** The allocation half of a contribution, shared by every shape that carries one. */
+export const contributionAllocation = {
+  allocation: needAllocationOut.nullable().optional(),
+  unallocatedReason: unallocatedReason.nullable().optional(),
+};
+
+/** One product whose stock can meet a row's need. */
+const matchingStockOut = z.object({
+  productId: productShortcode,
+  name: z.string().nullable(),
+  /** Null when none of this product's stock compares with the need. */
+  quantities: z
+    .object({
+      /** Recorded stock, in the row's `basisUnit`. */
+      onHand: z.number().nonnegative(),
+      /** Held by other rows of this list that are served first, such as an exact product choice. */
+      reserved: stockRangeOut,
+      /** What they left for this one. */
+      opening: stockRangeOut,
+      used: stockRangeOut,
+      left: stockRangeOut,
+    })
+    .nullable(),
+  /** Recorded entries left out of `quantities` because their unit does not convert. */
+  incomparable: z.array(amount),
+});
+export type MatchingStock = z.infer<typeof matchingStockOut>;
+
 export const aggregatedNeedOut = z.object({
   /**
    * Unique among the rows, and stable for check-off. The ingredient id unless
@@ -220,6 +282,8 @@ export const aggregatedNeedOut = z.object({
   presentation: quantityPresentationOut.nullable(),
   /** Option index of the alternate ingredient that satisfied/improved coverage. */
   satisfiedByOptionIndex: z.number().int().nonnegative().nullable().optional(),
+  /** The stock behind `haveValue`, one entry per product, in the order it is used. */
+  stock: z.array(matchingStockOut).optional(),
   sources: z.array(
     z.object({
       lineIndex: z.number().int(),
@@ -235,6 +299,7 @@ export const aggregatedNeedOut = z.object({
       /** The authored quantity, retained even when it cannot be summed. */
       amount: amount.nullable(),
       via: z.array(needViaOut),
+      ...contributionAllocation,
     }),
   ),
 });

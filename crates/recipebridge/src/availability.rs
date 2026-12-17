@@ -154,6 +154,75 @@ pub enum WAvailabilityStatus {
     Unconvertible,
 }
 
+/// A quantity known only between two bounds, equal when it is exact.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+pub struct WStockRange {
+    pub least: f64,
+    pub most: f64,
+}
+
+/// One need's turn at the group's stock, in the basis unit.
+///
+/// Needs take turns in the order the caller sent them. With exact figures
+/// `opening = used + left` and `demand = used + unmet`, and each need opens
+/// with what the one before it left. With ranges every bound is the furthest
+/// the figure can be, so the bounds of two figures need not add up.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+pub struct WNeedAllocation {
+    /// What this need adds to the plan. Less than the source's `need_value`
+    /// when an earlier need already takes the source for another part
+    /// ([`combine_co_products`]).
+    pub demand: WStockRange,
+    pub opening: WStockRange,
+    pub used: WStockRange,
+    pub left: WStockRange,
+    pub unmet: WStockRange,
+}
+
+/// Why a need has no allocation.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+#[serde(rename_all = "camelCase")]
+pub enum WUnallocatedReason {
+    /// Optional lines never claim stock.
+    Optional,
+    /// A seasoning without a usable amount.
+    Unmeasured,
+    /// The group's needs have no one comparable unit.
+    IncompatibleNeeds,
+    /// There is stock, but none of it compares with the need.
+    IncomparableStock,
+}
+
+/// One product's comparable stock as a group found and left it.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+pub struct WStockQuantities {
+    /// Recorded stock, before any group in the scope drew on it.
+    pub on_hand: f64,
+    /// What groups served earlier hold of it, such as an exact product choice.
+    pub reserved: WStockRange,
+    /// What they left for this one.
+    pub opening: WStockRange,
+    pub used: WStockRange,
+    pub left: WStockRange,
+}
+
+/// One product whose stock can meet a group's needs.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+pub struct WStockSource {
+    pub product_id: String,
+    /// Null when none of this product's stock compares with the need.
+    #[serde(default)]
+    #[cfg_attr(feature = "wasm", tsify(type = "WStockQuantities | null"))]
+    pub quantities: Option<WStockQuantities>,
+    /// Entries left out of `quantities` because their unit does not convert.
+    pub incomparable: Vec<WAmount>,
+}
+
 /// One need's contribution, in the basis unit, tagged with its line index.
 #[derive(Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
@@ -170,6 +239,12 @@ pub struct WAvailabilitySource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional))]
     pub need_upper_value: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub allocation: Option<WNeedAllocation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub unallocated: Option<WUnallocatedReason>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,6 +315,11 @@ pub struct WAvailabilityGroupResult {
     )]
     pub presentation: Option<WQuantityPresentation>,
     pub sources: Vec<WAvailabilitySource>,
+    /// The stock behind `have_value`, one entry per product with any on hand,
+    /// in the order it is drawn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub stock: Vec<WStockSource>,
     /// Present when a substitutable alternate ingredient satisfied or improved
     /// availability for this group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1146,7 +1226,33 @@ fn co_product_part(need: &WAvailabilityNeed) -> Option<&str> {
         .filter(|part| !part.is_empty() && !part.eq_ignore_ascii_case("whole"))
 }
 
-/// A group's total need from its per-need values (already in the basis unit).
+#[derive(Clone, Copy, Default)]
+struct Bounds {
+    least: f64,
+    most: f64,
+}
+
+impl Bounds {
+    fn plus(self, other: Self) -> Self {
+        Self {
+            least: self.least + other.least,
+            most: self.most + other.most,
+        }
+    }
+
+    /// The same bounds without negative or float-noise remainders.
+    fn settled(self) -> WStockRange {
+        let settle = |value: f64| {
+            if value > COVERAGE_EPSILON { value } else { 0.0 }
+        };
+        WStockRange {
+            least: settle(self.least),
+            most: settle(self.most),
+        }
+    }
+}
+
+/// What a group needs from its source as its needs are added one at a time.
 ///
 /// Whole-ingredient needs sum. Needs for the same part sum too: two recipes'
 /// lime juice both squeeze limes. Different parts come out of the same source
@@ -1156,40 +1262,110 @@ fn co_product_part(need: &WAvailabilityNeed) -> Option<&str> {
 /// `whole_sum + max over parts(part_sum)`
 ///
 /// With no co-product parts this is the plain sum.
-fn combine_co_products(
-    needs: &[&WAvailabilityNeed],
-    values: impl Iterator<Item = Option<f64>>,
-) -> f64 {
-    let mut whole_sum = 0.0_f64;
+#[derive(Default)]
+struct Demand<'a> {
+    whole: Bounds,
     // A handful of parts at most; first-appearance order keeps the fold stable.
-    let mut part_sums: Vec<(&str, f64)> = Vec::new();
-    for (need, value) in needs.iter().zip(values) {
-        let Some(value) = value else {
-            continue;
-        };
-        match co_product_part(need) {
-            None => whole_sum += value,
-            Some(part) => {
-                match part_sums
-                    .iter_mut()
-                    .find(|(seen, _)| seen.eq_ignore_ascii_case(part))
-                {
-                    Some((_, sum)) => *sum += value,
-                    None => part_sums.push((part, value)),
-                }
-            }
-        }
-    }
-    let parts_max = part_sums
-        .iter()
-        .map(|(_, sum)| *sum)
-        .fold(0.0_f64, f64::max);
-    whole_sum + parts_max
+    parts: Vec<(&'a str, Bounds)>,
 }
 
-struct Bounds {
-    least: f64,
-    most: f64,
+impl<'a> Demand<'a> {
+    fn largest_part(&self, except: Option<usize>) -> Bounds {
+        self.parts
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| Some(*index) != except)
+            .fold(Bounds::default(), |largest, (_, (_, sum))| Bounds {
+                least: largest.least.max(sum.least),
+                most: largest.most.max(sum.most),
+            })
+    }
+
+    fn total(&self) -> Bounds {
+        self.whole.plus(self.largest_part(None))
+    }
+
+    /// Add one need and return how much it raises the total.
+    fn add(&mut self, need: &'a WAvailabilityNeed, value: Bounds) -> Bounds {
+        let Some(part) = co_product_part(need) else {
+            self.whole = self.whole.plus(value);
+            return value;
+        };
+        let index = self
+            .parts
+            .iter()
+            .position(|(seen, _)| seen.eq_ignore_ascii_case(part))
+            .unwrap_or_else(|| {
+                self.parts.push((part, Bounds::default()));
+                self.parts.len() - 1
+            });
+        let others = self.largest_part(Some(index));
+        let own = self.parts[index].1;
+        self.parts[index].1 = own.plus(value);
+        // Only what rises past the other parts is new. The rise grows with this
+        // part and shrinks with the others, so each bound pairs opposite ends.
+        let raises = |own: f64, value: f64, others: f64| (own + value - others).clamp(0.0, value);
+        Bounds {
+            least: raises(own.least, value.least.max(0.0), others.most),
+            most: raises(own.most, value.most.max(0.0), others.least),
+        }
+    }
+}
+
+/// A source's need as bounds, or `None` when it has no usable figure.
+fn source_bounds(source: &WAvailabilitySource) -> Option<Bounds> {
+    let least = source.need_value?;
+    Some(Bounds {
+        least,
+        most: source.need_upper_value.unwrap_or(least),
+    })
+}
+
+/// A group's total need from its per-need values ([`Demand`]).
+fn combine_co_products(needs: &[&WAvailabilityNeed], sources: &[WAvailabilitySource]) -> Bounds {
+    let mut demand = Demand::default();
+    for (need, source) in needs.iter().zip(sources) {
+        if let Some(value) = source_bounds(source) {
+            demand.add(need, value);
+        }
+    }
+    demand.total()
+}
+
+/// Give each need its turn at `stock`, in order, so one shelf is never promised
+/// twice. Changing the order moves stock between needs; the totals stay put.
+fn allocate_in_order(
+    needs: &[&WAvailabilityNeed],
+    sources: &mut [WAvailabilitySource],
+    stock: Bounds,
+) {
+    let remaining = |claimed: Bounds| Bounds {
+        least: (stock.least - claimed.most).max(0.0),
+        most: (stock.most - claimed.least).max(0.0),
+    };
+    let mut demand = Demand::default();
+    for (need, source) in needs.iter().zip(sources) {
+        let Some(value) = source_bounds(source) else {
+            continue;
+        };
+        let opening = remaining(demand.total());
+        let added = demand.add(need, value);
+        source.allocation = Some(WNeedAllocation {
+            demand: added.settled(),
+            opening: opening.settled(),
+            used: Bounds {
+                least: opening.least.min(added.least),
+                most: opening.most.min(added.most),
+            }
+            .settled(),
+            left: remaining(demand.total()).settled(),
+            unmet: Bounds {
+                least: added.least - opening.most,
+                most: added.most - opening.least,
+            }
+            .settled(),
+        });
+    }
 }
 
 /// One on-hand entry's full amount in the basis unit, when convertible.
@@ -1207,38 +1383,74 @@ struct StockLedger {
 }
 
 impl StockLedger {
-    fn left(&self, product_id: &str, entry: usize) -> &Bounds {
+    fn left(&self, product_id: &str, entry: usize) -> Bounds {
         self.left
             .get(&(product_id.to_string(), entry))
-            .unwrap_or(&Bounds {
+            .copied()
+            .unwrap_or(Bounds {
                 least: 1.0,
                 most: 1.0,
             })
     }
 
-    fn draw(&mut self, products: &[WAvailabilityProduct], evaluation: &Evaluation) {
+    fn keep(&mut self, product_id: &str, entry: usize, left: Bounds) {
+        // Without an id there is nothing to recognize the product by.
+        if !product_id.is_empty() {
+            self.left.insert((product_id.to_string(), entry), left);
+        }
+    }
+
+    /// Take the evaluated need out of the stock it was scored against, and
+    /// record on the result which products it came from.
+    fn draw(&mut self, products: &[WAvailabilityProduct], evaluation: &mut Evaluation) {
         let mut least_wanted = evaluation.need.least.max(0.0);
-        let mut most_wanted = evaluation.need.most;
+        let mut most_wanted = evaluation.need.most.max(0.0);
+        let mut drawn: Vec<StockDraw> = Vec::new();
         for stock in &evaluation.stock {
-            if most_wanted <= 0.0 {
-                break;
-            }
             let Some(value) = stock.value.filter(|value| *value > 0.0) else {
                 continue;
             };
             let id = &products[stock.product].product.id;
-            if id.is_empty() {
-                continue;
-            }
-            let left = self.left(id, stock.entry);
+            let share = self.left(id, stock.entry);
+            let opening = Bounds {
+                least: share.least * value,
+                most: share.most * value,
+            };
+            let used = Bounds {
+                least: opening.least.min(least_wanted),
+                most: opening.most.min(most_wanted),
+            };
             // The most stock remains when the least demand meets the most
             // available stock. The opposite bounds give the least left.
-            let least = (left.least - most_wanted / value).max(0.0);
-            let most = (left.most - least_wanted / value).max(0.0);
-            most_wanted = (most_wanted - left.least * value).max(0.0);
-            least_wanted = (least_wanted - left.most * value).max(0.0);
-            self.left
-                .insert((id.clone(), stock.entry), Bounds { least, most });
+            let left = Bounds {
+                least: (opening.least - most_wanted).max(0.0),
+                most: (opening.most - least_wanted).max(0.0),
+            };
+            most_wanted = (most_wanted - opening.least).max(0.0);
+            least_wanted = (least_wanted - opening.most).max(0.0);
+            self.keep(
+                id,
+                stock.entry,
+                Bounds {
+                    least: left.least / value,
+                    most: left.most / value,
+                },
+            );
+            match drawn.iter_mut().find(|draw| draw.product == stock.product) {
+                Some(draw) => {
+                    draw.on_hand += value;
+                    draw.opening = draw.opening.plus(opening);
+                    draw.used = draw.used.plus(used);
+                    draw.left = draw.left.plus(left);
+                }
+                None => drawn.push(StockDraw {
+                    product: stock.product,
+                    on_hand: value,
+                    opening,
+                    used,
+                    left,
+                }),
+            }
         }
         // After drawing comparable stock, any remaining demand could use
         // some or all of an entry that could not be converted.
@@ -1249,14 +1461,59 @@ impl StockLedger {
                 .filter(|stock| stock.value.is_none())
             {
                 let id = &products[stock.product].product.id;
-                if !id.is_empty() {
-                    let most = self.left(id, stock.entry).most;
-                    self.left
-                        .insert((id.clone(), stock.entry), Bounds { least: 0.0, most });
-                }
+                let most = self.left(id, stock.entry).most;
+                self.keep(id, stock.entry, Bounds { least: 0.0, most });
             }
         }
+        evaluation.result.stock = stock_sources(products, &evaluation.stock, &drawn);
     }
+}
+
+/// What one group took from one product, in the basis unit.
+struct StockDraw {
+    product: usize,
+    on_hand: f64,
+    opening: Bounds,
+    used: Bounds,
+    left: Bounds,
+}
+
+fn stock_sources(
+    products: &[WAvailabilityProduct],
+    entries: &[StockEntry],
+    drawn: &[StockDraw],
+) -> Vec<WStockSource> {
+    products
+        .iter()
+        .enumerate()
+        .filter_map(|(index, product)| {
+            let quantities =
+                drawn
+                    .iter()
+                    .find(|draw| draw.product == index)
+                    .map(|draw| WStockQuantities {
+                        on_hand: draw.on_hand,
+                        reserved: Bounds {
+                            least: draw.on_hand - draw.opening.most,
+                            most: draw.on_hand - draw.opening.least,
+                        }
+                        .settled(),
+                        opening: draw.opening.settled(),
+                        used: draw.used.settled(),
+                        left: draw.left.settled(),
+                    });
+            let incomparable: Vec<WAmount> = entries
+                .iter()
+                .filter(|stock| stock.product == index && stock.value.is_none())
+                .filter_map(|stock| product.on_hand.get(stock.entry).cloned())
+                .collect();
+            (quantities.is_some() || !incomparable.is_empty()).then(|| WStockSource {
+                product_id: product.product.id.clone(),
+                quantities,
+                incomparable,
+            })
+        })
+        .collect()
 }
 
 struct Evaluation {
@@ -1328,14 +1585,15 @@ fn evaluate_against(
                 need_upper_value: high
                     .and_then(finite)
                     .filter(|high| need_value.is_some_and(|low| *high > low)),
+                allocation: None,
+                unallocated: None,
             }
         })
         .collect();
-    let need_total = combine_co_products(needs, sources.iter().map(|s| s.need_value));
-    let need_upper_total = combine_co_products(
-        needs,
-        sources.iter().map(|s| s.need_upper_value.or(s.need_value)),
-    );
+    let Bounds {
+        least: need_total,
+        most: need_upper_total,
+    } = combine_co_products(needs, &sources);
 
     let any_entries = products.iter().any(|p| !p.on_hand.is_empty());
     // Only the stock that could remain can rule out a mandatory purchase.
@@ -1380,6 +1638,7 @@ fn evaluate_against(
             for s in &mut sources {
                 s.need_value = None;
                 s.need_upper_value = None;
+                s.unallocated = Some(WUnallocatedReason::IncompatibleNeeds);
             }
             (
                 WAvailabilityStatus::Unconvertible,
@@ -1398,6 +1657,16 @@ fn evaluate_against(
             any_convertible.then_some(have.most),
         ),
     };
+
+    if need_value.is_some() {
+        if status == WAvailabilityStatus::Unconvertible {
+            for s in &mut sources {
+                s.unallocated = Some(WUnallocatedReason::IncomparableStock);
+            }
+        } else {
+            allocate_in_order(needs, &mut sources, have);
+        }
+    }
 
     let covered_by_inventory = status == WAvailabilityStatus::Ok;
     let covered = covered_by_inventory || usually_on_hand;
@@ -1454,6 +1723,7 @@ fn evaluate_against(
         checkout_cost,
         presentation,
         sources,
+        stock: Vec::new(),
         satisfied_by_alternate_id,
         satisfied_by_option_index,
         alternate_splits: Vec::new(),
@@ -1504,6 +1774,16 @@ fn align_sources(
                 line_index: need.line_index,
                 need_value: None,
                 need_upper_value: None,
+                allocation: None,
+                // A required need left out here moved to an alternate, whose
+                // own result carries its allocation.
+                unallocated: if need.optional {
+                    Some(WUnallocatedReason::Optional)
+                } else if is_required_need(need) {
+                    None
+                } else {
+                    Some(WUnallocatedReason::Unmeasured)
+                },
             })
         })
         .collect()
@@ -1570,6 +1850,7 @@ fn evaluate_group(
             checkout_cost: None,
             presentation: None,
             sources: align_sources(group, &[], Vec::new()),
+            stock: Vec::new(),
             satisfied_by_alternate_id: None,
             satisfied_by_option_index: None,
             alternate_splits: Vec::new(),
@@ -1605,7 +1886,7 @@ fn evaluate_group(
         if eligible.is_empty() {
             continue;
         }
-        let candidate = evaluate(&eligible, Some(alternate), ledger);
+        let mut candidate = evaluate(&eligible, Some(alternate), ledger);
         if eligible.len() == remaining.len() {
             if is_better_candidate(&candidate.result, &best.result) {
                 best = candidate;
@@ -1618,7 +1899,7 @@ fn evaluate_group(
         let covers = candidate.result.status == WAvailabilityStatus::Ok
             || (candidate.result.covered && !best.result.covered);
         if covers && best.result.satisfied_by_alternate_id.is_none() {
-            ledger.draw(&alternate.products, &candidate);
+            ledger.draw(&alternate.products, &mut candidate);
             remaining.retain(|(index, _)| !eligible.iter().any(|(moved, _)| moved == index));
             splits.push(WAlternateSplit {
                 need_indices: eligible
@@ -1630,7 +1911,7 @@ fn evaluate_group(
             best = evaluate(&remaining, None, ledger);
         }
     }
-    ledger.draw(best_products, &best);
+    ledger.draw(best_products, &mut best);
     best.result.alternate_splits = splits;
     best.result
 }
@@ -1640,7 +1921,8 @@ fn evaluate_group(
 ///
 /// Groups in one `stock_scope` draw on the same shelf in this order: exact
 /// product choices, then groups with a single ingredient, then groups that can
-/// fall back to an alternate. Results keep the input order.
+/// fall back to an alternate. Results keep the input order. Within a group,
+/// needs draw in the order sent, so a plan sends them in meal order.
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn evaluate_availability(input: WAvailabilityInput) -> WAvailabilityResult {
     let mut order: Vec<(usize, &WAvailabilityGroup)> = input.groups.iter().enumerate().collect();
@@ -3465,6 +3747,267 @@ mod tests {
         assert_eq!(second.status, WAvailabilityStatus::Short);
         assert!(close(second.shortfall, 10.0));
         assert!(close(second.shortfall_upper, 50.0));
+    }
+
+    fn allocations(result: &WAvailabilityGroupResult) -> Vec<WNeedAllocation> {
+        result
+            .sources
+            .iter()
+            .filter_map(|source| source.allocation)
+            .collect()
+    }
+
+    fn exactly(value: f64) -> WStockRange {
+        WStockRange {
+            least: value,
+            most: value,
+        }
+    }
+
+    fn near(actual: WStockRange, expected: WStockRange) -> bool {
+        (actual.least - expected.least).abs() < 1e-6 && (actual.most - expected.most).abs() < 1e-6
+    }
+
+    /// Exact figures balance, and each need opens with what the last one left.
+    fn assert_conserved(result: &WAvailabilityGroupResult, opening: f64) {
+        let mut open = opening;
+        for turn in allocations(result) {
+            assert!(near(turn.opening, exactly(open)), "{turn:?}");
+            assert!(near(
+                exactly(turn.used.least + turn.left.least),
+                turn.opening
+            ));
+            assert!(near(
+                exactly(turn.used.least + turn.unmet.least),
+                turn.demand
+            ));
+            open = turn.left.least;
+        }
+    }
+
+    #[test]
+    fn needs_draw_one_shelf_in_the_order_sent() {
+        let plan = |needs: [(f64, u32); 3]| {
+            eval(group(
+                "flour",
+                false,
+                needs
+                    .into_iter()
+                    .map(|(grams, line)| need(grams, "g", line))
+                    .collect(),
+                vec![
+                    product("brand-a", vec![], vec![amt(100.0, "g"), amt(50.0, "g")]),
+                    product("brand-b", vec![], vec![amt(150.0, "g")]),
+                ],
+            ))
+        };
+        let g = plan([(200.0, 0), (150.0, 1), (80.0, 2)]);
+        let turns = allocations(&g);
+        assert_eq!(
+            turns
+                .iter()
+                .map(|t| (t.opening.most, t.used.most, t.left.most, t.unmet.most))
+                .collect::<Vec<_>>(),
+            [
+                (300.0, 200.0, 100.0, 0.0),
+                (100.0, 100.0, 0.0, 50.0),
+                (0.0, 0.0, 0.0, 80.0),
+            ]
+        );
+        assert_conserved(&g, 300.0);
+        assert_eq!(g.shortfall, Some(130.0));
+
+        // Reordering moves who goes short, never how much stock there is.
+        for order in [
+            [(80.0, 2), (200.0, 0), (150.0, 1)],
+            [(150.0, 1), (80.0, 2), (200.0, 0)],
+            [(80.0, 2), (150.0, 1), (200.0, 0)],
+        ] {
+            let moved = plan(order);
+            assert_conserved(&moved, 300.0);
+            let total = |pick: fn(&WNeedAllocation) -> f64| {
+                allocations(&moved).iter().map(pick).sum::<f64>()
+            };
+            assert!((total(|t| t.used.most) - 300.0).abs() < 1e-6);
+            assert!((total(|t| t.unmet.most) - 130.0).abs() < 1e-6);
+            assert_eq!(moved.shortfall, g.shortfall);
+            assert_eq!(moved.stock, g.stock);
+        }
+
+        // Equal needs keep the order they were sent in.
+        let tied = plan([(200.0, 7), (200.0, 3), (200.0, 5)]);
+        assert_eq!(
+            tied.sources
+                .iter()
+                .map(|s| (s.line_index, s.allocation.expect("turn").used.most))
+                .collect::<Vec<_>>(),
+            [(7, 200.0), (3, 100.0), (5, 0.0)]
+        );
+    }
+
+    #[test]
+    fn stock_lists_each_product_and_what_other_rows_hold() {
+        let flour = |id: &str, on_hand: Vec<WAmount>| product(id, vec![], on_hand);
+        let out = evaluate_availability(WAvailabilityInput {
+            groups: vec![
+                scoped(group(
+                    "flour",
+                    false,
+                    vec![need(60.0, "g", 0), need(60.0, "g", 2)],
+                    vec![
+                        flour("brand-a", vec![amt(100.0, "g")]),
+                        flour("brand-b", vec![amt(50.0, "g"), amt(1.0, "bag")]),
+                        flour("brand-c", vec![]),
+                    ],
+                )),
+                WAvailabilityGroup {
+                    pinned: true,
+                    ..scoped(group(
+                        "flour|brand-a",
+                        false,
+                        vec![need(80.0, "g", 1)],
+                        vec![flour("brand-a", vec![amt(100.0, "g")])],
+                    ))
+                },
+            ],
+        });
+        let [flexible, pinned] = out.groups.as_slice() else {
+            panic!("two groups in input order");
+        };
+        let quantities =
+            |result: &WAvailabilityGroupResult, at: usize| result.stock[at].quantities.expect("g");
+        // The exact choice holds 80 g even though its meal comes second.
+        assert_eq!(quantities(pinned, 0).used, exactly(80.0));
+        let a = quantities(flexible, 0);
+        assert_eq!(a.on_hand, 100.0);
+        assert!(near(a.reserved, exactly(80.0)));
+        assert!(near(a.opening, exactly(20.0)));
+        assert!(near(a.left, exactly(0.0)));
+        let b = quantities(flexible, 1);
+        assert!(near(b.used, exactly(50.0)));
+        assert_eq!(b.reserved, exactly(0.0));
+        assert_eq!(flexible.stock[1].incomparable, vec![amt(1.0, "bag")]);
+        assert_eq!(flexible.stock.len(), 2);
+        assert_conserved(flexible, 70.0);
+        // Across both rows, each product gives out no more than it holds.
+        assert!(quantities(pinned, 0).used.most + a.used.most <= 100.0 + 1e-6);
+        assert!(close(flexible.shortfall, 50.0));
+    }
+
+    #[test]
+    fn ranged_needs_allocate_between_honest_bounds() {
+        let g = eval(group(
+            "tomatoes",
+            false,
+            vec![ranged(20.0, 80.0, "g", 0), need(50.0, "g", 1)],
+            vec![product("a", vec![], vec![amt(100.0, "g")])],
+        ));
+        let turns = allocations(&g);
+        let range = |least: f64, most: f64| WStockRange { least, most };
+        assert_eq!(turns[0].used, range(20.0, 80.0));
+        assert_eq!(turns[0].left, range(20.0, 80.0));
+        assert_eq!(turns[0].unmet, exactly(0.0));
+        assert_eq!(turns[1].opening, range(20.0, 80.0));
+        assert_eq!(turns[1].used, range(20.0, 50.0));
+        assert_eq!(turns[1].left, range(0.0, 30.0));
+        assert_eq!(turns[1].unmet, range(0.0, 30.0));
+        assert_eq!((g.shortfall, g.shortfall_upper), (Some(0.0), Some(30.0)));
+        assert_eq!(g.stock[0].quantities.expect("g").left, range(0.0, 30.0));
+    }
+
+    #[test]
+    fn co_product_parts_claim_the_source_once() {
+        let g = eval(group(
+            "limes",
+            false,
+            vec![
+                part_need(400.0, "g", 0, "zest"),
+                part_need(520.0, "g", 1, "juice"),
+                part_need(100.0, "g", 2, "zest"),
+                need(50.0, "g", 3),
+            ],
+            vec![product("limes", vec![], vec![amt(500.0, "g")])],
+        ));
+        let demands: Vec<f64> = allocations(&g).iter().map(|t| t.demand.most).collect();
+        // Juice only adds what the zested limes cannot give.
+        assert_eq!(demands, [400.0, 120.0, 0.0, 50.0]);
+        assert_eq!(g.need_value, Some(570.0));
+        assert_conserved(&g, 500.0);
+        assert_eq!(g.shortfall, Some(70.0));
+
+        // Ranged parts overlap by an unknown amount, so the bounds stay wide.
+        let g = eval(group(
+            "limes",
+            false,
+            vec![
+                WAvailabilityNeed {
+                    co_product_part: Some("zest".into()),
+                    ..ranged(1.0, 10.0, "g", 0)
+                },
+                WAvailabilityNeed {
+                    co_product_part: Some("juice".into()),
+                    ..ranged(5.0, 6.0, "g", 1)
+                },
+            ],
+            vec![],
+        ));
+        let juice = allocations(&g)[1].demand;
+        assert_eq!((juice.least, juice.most), (0.0, 5.0));
+    }
+
+    #[test]
+    fn needs_without_an_allocation_say_why() {
+        let reasons = |result: WAvailabilityGroupResult| -> Vec<_> {
+            assert!(allocations(&result).len() < result.sources.len());
+            result.sources.iter().map(|s| s.unallocated).collect()
+        };
+        let stock = |unit: &str| vec![product("a", vec![], vec![amt(1.0, unit)])];
+        let optional = WAvailabilityNeed {
+            optional: true,
+            ..need(5.0, "g", 0)
+        };
+        let pinch = WAvailabilityNeed {
+            usage: Some(IngredientUsage::Seasoning),
+            ..need(0.0, "g", 1)
+        };
+        assert_eq!(
+            reasons(eval(group(
+                "salt",
+                false,
+                vec![optional, pinch, need(1.0, "g", 2)],
+                stock("g"),
+            ))),
+            [
+                Some(WUnallocatedReason::Optional),
+                Some(WUnallocatedReason::Unmeasured),
+                None,
+            ]
+        );
+        assert_eq!(
+            reasons(eval(group(
+                "mixed",
+                false,
+                vec![need(2.0, "cup", 0), need(3.0, "g", 1)],
+                stock("g"),
+            ))),
+            [Some(WUnallocatedReason::IncompatibleNeeds); 2]
+        );
+        let unknown = eval(group(
+            "greens",
+            false,
+            vec![need(3.0, "g", 0)],
+            stock("bunch"),
+        ));
+        assert_eq!(unknown.stock[0].quantities, None);
+        assert_eq!(unknown.stock[0].incomparable, vec![amt(1.0, "bunch")]);
+        assert_eq!(
+            reasons(unknown),
+            [Some(WUnallocatedReason::IncomparableStock)]
+        );
+        // Nothing on the shelf is knowledge: the whole need is unmet.
+        let none = eval(group("rice", false, vec![need(3.0, "g", 0)], vec![]));
+        assert_eq!(allocations(&none)[0].unmet, exactly(3.0));
+        assert!(none.stock.is_empty());
     }
 
     #[test]

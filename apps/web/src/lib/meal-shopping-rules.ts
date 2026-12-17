@@ -1,5 +1,9 @@
 import type { AggregatedNeed } from "@cubby/schemas/availability";
 import type { ShoppingListItem } from "@cubby/schemas/meal";
+import {
+  type MealType,
+  mealTypeRank,
+} from "@cubby/schemas/meal-classification";
 
 import type { DualCostItemInput } from "./quantity-presentation-core";
 
@@ -12,6 +16,21 @@ const TAP_WATER_NAMES = new Set([
   "boiling water",
   "ice water",
 ]);
+
+/**
+ * The order meals take stock in: by day, then by slot like the calendar. The
+ * sort is stable, so one slot's meals keep the order they were read in.
+ */
+export const inStockOrder = <
+  T extends { date: string; mealType: MealType | null },
+>(
+  meals: readonly T[],
+): T[] =>
+  meals.toSorted(
+    (a, b) =>
+      a.date.localeCompare(b.date) ||
+      mealTypeRank(a.mealType) - mealTypeRank(b.mealType),
+  );
 
 type ShoppingNeed = Omit<AggregatedNeed, "sources">;
 

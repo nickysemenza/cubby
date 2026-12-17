@@ -2,6 +2,7 @@ import {
   type IngredientAvailabilityStatus,
   needRowLabel,
   type NeedVia,
+  type StockRange,
 } from "@cubby/schemas/availability";
 import type {
   MealRecipeId,
@@ -65,6 +66,67 @@ export const visibleContributions = (
   excluded: ReadonlySet<string>,
 ): ShoppingListContribution[] =>
   item.perMeal.filter((c) => !excluded.has(c.mealId));
+
+const sumRanges = (ranges: readonly StockRange[]): StockRange => ({
+  least: ranges.reduce((sum, range) => sum + range.least, 0),
+  most: ranges.reduce((sum, range) => sum + range.most, 0),
+});
+
+/**
+ * What a row's meals take from stock and leave behind, or null when none of it
+ * compares with the need. Each contribution already carries its own turn; this
+ * only reads the last one's remainder and totals the products drawn on.
+ */
+export const rowStockUse = (
+  item: Pick<ShoppingListItem, "stock" | "perMeal">,
+): { used: StockRange; left: StockRange } | null => {
+  const left = item.perMeal.findLast((c) => c.allocation)?.allocation?.left;
+  const drawn = (item.stock ?? []).flatMap((s) =>
+    s.quantities ? [s.quantities.used] : [],
+  );
+  return left && drawn.length > 0 ? { used: sumRanges(drawn), left } : null;
+};
+
+/** What a group of contributions goes without, or null when none is allocated. */
+export const unmetAcross = (
+  contributions: readonly ShoppingListContribution[],
+): StockRange | null => {
+  const unmet = contributions.flatMap((c) =>
+    c.allocation ? [c.allocation.unmet] : [],
+  );
+  return unmet.length > 0 ? sumRanges(unmet) : null;
+};
+
+/** Stock reaches some of a row's need, so which meal goes short is worth saying. */
+export const isPartlyStocked = (item: ShoppingListItem): boolean => {
+  const allocated = item.perMeal.flatMap((c) => c.allocation ?? []);
+  return (
+    allocated.some((turn) => turn.used.most > 0) &&
+    allocated.some((turn) => turn.unmet.most > 0)
+  );
+};
+
+/**
+ * A short meal can act on the list when its row is something to buy. Every
+ * short meal of a row shares that row's one entry, so acting twice adds nothing.
+ */
+export const hasShortfallAction = (
+  row: ShoppingRow,
+  contribution: ShoppingListContribution,
+): boolean =>
+  row.item.membership === "buy" &&
+  !isAssumedTapWater(row) &&
+  (contribution.allocation?.unmet.most ?? 0) > 0;
+
+/** A row's visible contributions, keyed: one line can reach an ingredient twice. */
+export const keyedContributions = (
+  row: ShoppingRow,
+  excluded: ReadonlySet<string>,
+): { id: string; contribution: ShoppingListContribution }[] =>
+  visibleContributions(row.item, excluded).map((contribution, index) => ({
+    id: `${row.key}::${contribution.lineIndex}:${contribution.via.map((v) => v.recipeId).join("/")}:${index}`,
+    contribution,
+  }));
 
 export const isAssumedTapWater = (row: ShoppingRow): boolean =>
   row.item.membership !== "covered" && isAssumedTapWaterItem(row.item);
@@ -138,10 +200,10 @@ export type ShoppingMealGroup = {
  * `meals[]` carries no recipes, so the planned lines only appear inside
  * `items[].perMeal`.
  *
- * Ordered by `meals[]` (date-sorted by the server) rather than by whichever
- * ingredient happened to mention a line first, then by recipe name. Keyed on
- * `lineIndex`, so a meal that plans the same recipe twice stays two columns
- * instead of silently collapsing into one.
+ * Ordered by `meals[]` rather than by whichever ingredient happened to mention
+ * a line first, then by planned line: left to right is the order stock is used
+ * in. Keyed on `lineIndex`, so a meal that plans the same recipe twice stays
+ * two columns instead of silently collapsing into one.
  */
 export const buildShoppingColumns = (
   data: Pick<ShoppingListOut, "meals" | "items">,
@@ -174,8 +236,7 @@ export const buildShoppingColumns = (
     (a, b) =>
       (mealOrder.get(a.mealId) ?? Number.MAX_SAFE_INTEGER) -
         (mealOrder.get(b.mealId) ?? Number.MAX_SAFE_INTEGER) ||
-      a.recipeName.localeCompare(b.recipeName) ||
-      a.key.localeCompare(b.key),
+      Number(a.key) - Number(b.key),
   );
 
   // Consecutive runs only — the sort above already puts a meal's lines
