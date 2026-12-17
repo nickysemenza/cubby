@@ -28,7 +28,13 @@ const first = "https://store.example/one";
 const second = "https://store.example/two";
 const third = "https://store.example/three";
 
-it.each(["challenge", "refusal", "complete"])(
+const approved = [
+  first,
+  second,
+  third,
+  ...Array.from({ length: 5 }, (_, i) => first + "-" + i),
+];
+it.each(["challenge", "refusal", "complete", "full"])(
   "uses one Pi turn for independent listings and respects %s",
   async (mode) => {
     const faux = fauxProvider();
@@ -65,7 +71,7 @@ it.each(["challenge", "refusal", "complete"])(
             kind: "product",
             links: [],
             images: [],
-            text: "Synthetic".repeat(4000),
+            text: mode === "full" ? "X".repeat(7000) : "Synthetic".repeat(4000),
             identifiers: {},
             challenge: { detected: mode === "challenge" && url === second },
           },
@@ -98,7 +104,7 @@ it.each(["challenge", "refusal", "complete"])(
       () =>
         fauxAssistantMessage(
           fauxToolCall("browser_read", {
-            urls: [first, first, second, third],
+            urls: mode === "full" ? approved : [first, first, second, third],
             reason: "Inspect missing variants",
           }),
           { stopReason: "toolUse" },
@@ -137,16 +143,22 @@ it.each(["challenge", "refusal", "complete"])(
       );
       expect((await submission.wait(context)).status).toBe("done");
       expect(visited).toEqual(
-        mode === "complete" ? [first, second, third] : [first, second],
+        mode === "full"
+          ? approved
+          : mode === "complete"
+            ? [first, second, third]
+            : [first, second],
       );
       expect(transcript).toContain("Listing 1");
       expect(transcript).not.toContain("Synthetic".repeat(200));
       expect(transcript).toContain(
-        mode === "complete"
-          ? "Listing 3"
-          : mode === "refusal"
-            ? "Grant ended"
-            : "stoppedAt",
+        mode === "full"
+          ? "Listing 8"
+          : mode === "complete"
+            ? "Listing 3"
+            : mode === "refusal"
+              ? "Grant ended"
+              : "stoppedAt",
       );
     } finally {
       await pi.close(context);

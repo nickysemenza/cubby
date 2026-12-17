@@ -140,7 +140,6 @@ it.runIf(subscription).each(["forward", "reversed", "manifest"] as const)(
     expect(selections).toEqual([
       ...(preload ? [] : ["inspect_target_purchase"]),
       "browser_read",
-      "browser_read",
     ]);
   },
   180000,
