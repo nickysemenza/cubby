@@ -133,9 +133,9 @@ source access. Apply that fence before counts or paging. **Me** includes shared
 work. **No value** selects unresolved owners. Reason uses stable source, gap
 and Problem keys. A record details view scopes the same work read to its record.
 
-Pending Suggestions open scoped review from their affected records. Financial
-Account proposals follow that account. Planned Purchases are deferred across
-families. A Purchase row's amount sums its live Expenses, including credits.
+Open Pending Suggestions on their records and account proposals on the account.
+Purchase gaps wait while the date is in the future or every line is planned.
+An undated Purchase with no lines stays actionable. Purchase amounts sum live Expenses, including credits.
 
 ## Package and nutrition proposals
 

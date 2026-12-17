@@ -111,7 +111,7 @@ type RecordRead = {
 const workQueueRowFields = workQueueOutSchema.shape.items.element.shape;
 type WorkQualityRow = Pick<
   WorkQueueRow,
-  "entity" | "id" | "reason" | "reasonKeys"
+  "entity" | "id" | "reason" | "reasonKeys" | "executor"
 >;
 type SetRowQuality<Row> = (
   row: Row,
@@ -461,7 +461,8 @@ async function stateRowQuality<
         gaps.set(check, { check, message: gap.message });
     }
     const rowGaps = [...gaps.values()];
-    if (rowGaps.length) {
+    // External sources explain why the record has to wait.
+    if (rowGaps.length && item.executor !== workExecutor.enum.external) {
       // Messages are sentences, so the plain-text reason reads as prose.
       item.reason = [...new Set(rowGaps.map((gap) => gap.message))].join(" ");
     }

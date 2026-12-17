@@ -8,13 +8,16 @@ import {
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { entitySummary } from "@cubby/schemas/entity-summary";
+import { workExecutor } from "@cubby/schemas/work-queue";
 import { and, getTableColumns, sql, type SQL } from "drizzle-orm";
 
+import { isPlannedPurchase } from "~/domains/purchase/server/repo/work-deferral";
 import { workAcceptedOrderOwners } from "~/domains/purchase/server/repo/work-owners";
 import { statementWorkOwners } from "~/domains/transaction-import/server/repo/work-sources";
 import { vendorAccountLabelSql } from "~/server/db/computed/vendor-account-label";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { purchase } from "~/server/db/schema";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import {
   canWaitForEvidence,
@@ -229,25 +232,49 @@ export function qualityWorkSources(
       tender: boolean,
     ): WorkSource[] => {
       if (!keys.length) return [];
+      const planned =
+        entity === "purchase" ? isPlannedPurchase(purchase) : undefined;
       const source: WorkSource = {
         ...common,
         assessmentChecks: assessmentChecks(tender),
         id: (tender ? "quality-settlement:" : "quality:") + entity,
-        executor: entity === "deviceInstall" ? "external" : "agent",
+        executor: planned
+          ? "dynamic"
+          : entity === "deviceInstall"
+            ? "external"
+            : "agent",
+        ...(planned && { executors: ["agent", "external"] as const }),
         inputLabel: label + " quality checks",
         reasons: keys.map((check) => ({
           key: check,
           check,
           label: dataCheckMessage[check],
         })),
-        candidates: async (db, scope) =>
-          selectWorkGapCandidates(db, source, {
+        candidates: async (db, scope) => {
+          const readGap = qualityPublicationRead(scope, entity, keys);
+          return selectWorkGapCandidates(db, source, {
             table,
-            readGap: qualityPublicationRead(scope, entity, keys),
+            readGap,
             where: and(liveQualityRow(table), recordScope(scope, id)),
             ctes,
-            columns: scopedFields(tender),
-          }),
+            columns: {
+              ...scopedFields(tender),
+              // An empty roster admits household work. A broken binding
+              // contains NULL instead, and payment still needs an owner.
+              ...(planned &&
+                !tender &&
+                scope.memberPartyId && {
+                  shared: sql`CASE WHEN ${planned} THEN cardinality(${fields.owners}) = 0 ELSE false END`,
+                }),
+              ...(planned && {
+                executor: sql`CASE WHEN ${planned} THEN ${workExecutor.enum.external} ELSE ${workExecutor.enum.agent} END`,
+              }),
+            },
+            ...(planned && {
+              reason: sql`CASE WHEN ${planned} THEN 'Waiting for this planned purchase to take place. ' ELSE '' END || ${readGap.columns.reason}`,
+            }),
+          });
+        },
       };
       return [source];
     };

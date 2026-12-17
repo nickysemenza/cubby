@@ -204,7 +204,7 @@ describe("financial Work sources", () => {
       memberOnly: false,
     });
 
-  it("shows past purchase gaps without authorizing repairs or including planned orders", async () => {
+  it("shows planned purchase gaps as waiting and keeps repairs unavailable", async () => {
     const vendor = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic Work facts vendor",
     });
@@ -243,9 +243,22 @@ describe("financial Work sources", () => {
     await drainStoredDerived(ctx.db);
     const research = await read("purchase_vendor_account");
     expect(new Set(research.items.map((row) => row.id))).toEqual(
-      new Set([order.shortcode, empty.shortcode]),
+      new Set([order.shortcode, empty.shortcode, planned.shortcode]),
     );
-    expect(research.meta.totalCount).toBe(2);
+    expect(research.meta.totalCount).toBe(3);
+    expect(
+      new Set(
+        research.items
+          .filter((row) => row.executor === "agent")
+          .map((row) => row.id),
+      ),
+    ).toEqual(new Set([order.shortcode, empty.shortcode]));
+    expect(
+      research.items.find((row) => row.id === planned.shortcode),
+    ).toMatchObject({
+      executor: "external",
+      reason: expect.stringContaining("planned"),
+    });
     for (const item of research.items) {
       expect(item.actions).toEqual([]);
       expect(item.reasonKeys).toContain("purchase_vendor_account");
@@ -253,15 +266,17 @@ describe("financial Work sources", () => {
     expect(
       research.items.find((row) => row.id === order.shortcode)?.amount,
     ).toBe(23);
-    expect(
-      (
-        await readRecordWorkQueue(ctx.db, {
-          id: planned.shortcode,
-          memberPartyId: null,
-          memberOnly: false,
-        })
-      ).items,
-    ).toEqual([]);
+    const record = await readRecordWorkQueue(ctx.db, {
+      id: planned.shortcode,
+      memberPartyId: null,
+      memberOnly: false,
+    });
+    expect(record.items.length).toBeGreaterThan(0);
+    for (const item of record.items) {
+      expect(item.executor).toBe("external");
+      expect(item.actions).toEqual([]);
+      expect(item.reason).toContain("planned");
+    }
   });
 
   it("routes transfer grace to external and declares the guided pairing action", async () => {
