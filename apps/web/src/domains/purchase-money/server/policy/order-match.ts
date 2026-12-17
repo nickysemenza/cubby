@@ -406,6 +406,23 @@ export function matchOrderToExistingPurchases(
   return { kind: "create_new" };
 }
 
+/** Only a sole, fully allocated posting can identify a bank lump. */
+export function resolveBankLumpTie(
+  match: Extract<OrderMatchDecision, { kind: "ambiguous" }>,
+  postedTransactionId: string,
+): OrderMatchDecision {
+  const proved = match.candidates.filter(
+    (c) =>
+      c.allocationTransactionIds.length === 1 &&
+      c.allocationTransactionIds[0] === postedTransactionId &&
+      c.allocationAccounts.length === 1 &&
+      !c.allocationAccounts[0]!.storedValue,
+  );
+  return match.reason === "multiple_bank_purchases" && proved.length === 1
+    ? { kind: "enrich_bank_purchase", purchase: proved[0]! }
+    : match;
+}
+
 export function matchOrderObservation(
   input: OrderMatchInput,
   candidates: readonly OrderPurchaseMatchCandidate[],

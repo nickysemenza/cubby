@@ -265,77 +265,114 @@ describe("order source retraction and revision", () => {
     sourceEvent: "cancelled",
   };
 
-  it("offers one actionable choice for an ambiguous receipt and enriches only the selected purchase", async () => {
-    const w = await world(null);
-    const orders: (typeof purchase.$inferSelect)[] = [];
-    for (const day of ["01", "02"]) {
-      const order = await insertWithShortcode(ctx.db, "purchase", {
-        vendorId: w.vendor.id,
-        purchaserOverrideId: w.party.id,
-        date: "2026-09-" + day,
-        statedTotal: 4000n,
-      });
-      orders.push(order);
-      await insertSettlementTransaction(ctx.db, {
-        purchaseId: order.id,
-        accountId: w.card.id,
-        kind: "purchase",
-        status: "posted",
-        amount: 40,
-        transactionDate: order.date,
-        postedDate: order.date,
-        merchant: "SYNTHETIC WORKSHOP",
-      });
-      await insertWithShortcode(ctx.db, "expense", {
-        purchaseId: order.id,
-        name: "Synthetic unitemized debit",
-        lineKind: "principal",
-        lineBasis: "allocation",
-        economicRole: "vendor",
-        cost: 4000n,
-        date: order.date,
-        costType: "services",
-      });
-    }
-    await getDb(ctx.db)
-      .insert(sourceOrderObservation)
-      .values({
+  it.each(["absent", "unique", "shared"] as const)(
+    "resolves an ambiguous receipt only with unique card proof or a member choice (%s)",
+    async (proof) => {
+      const w = await world(null);
+      const account = await insertWithShortcode(ctx.db, "financialAccount", {
+        name: "Synthetic second account",
+        identity: { kind: "credit_card", network: "visa" },
         ledgerPartyId: w.party.id,
-        vendorId: w.vendor.id,
-        sourceKind: "vendor_export",
-        sourceExternalKey: "synthetic:ambiguous",
-        orderKey: "synthetic:ambiguous",
-        checksum: "c".repeat(64),
-        contentFingerprint: "c".repeat(64),
-        productBindings: [],
-        extraction: { status: "ready", candidate: confirmation },
+        cardNumbers: [
+          {
+            last4: "4321",
+            kind: "primary",
+            note: null,
+            validFrom: null,
+            validTo: null,
+          },
+        ],
       });
-    await w.converge();
-    const db = getDb(ctx.db);
-    const cards = await db.select().from(needsYouQuestion);
-    expect(cards).toHaveLength(1);
-    const card = cards[0]!;
-    const selected = orders[1]!;
-    const action = card.actions.find((a) =>
-      a.label.includes(selected.shortcode),
-    )!;
-    await answerNeedsYouQuestion(ctx.db, ctx.actor, {
-      questionId: card.id,
-      actionId: action.id,
-    });
-    await w.converge();
-    expect(
-      (await db.select().from(sourceOrderObservation)).map((o) => o.purchaseId),
-    ).toEqual([selected.id]);
-    const after = await w.state();
-    expect(after.purchases).toHaveLength(2);
-    expect(
-      after.expenses.filter((e) => e.purchaseId === selected.id),
-    ).toHaveLength(2);
-    expect(
-      after.expenses.filter((e) => e.purchaseId === orders[0]!.id),
-    ).toHaveLength(1);
-  });
+      const orders: (typeof purchase.$inferSelect)[] = [];
+      for (const day of ["01", "02"]) {
+        const order = await insertWithShortcode(ctx.db, "purchase", {
+          vendorId: w.vendor.id,
+          purchaserOverrideId: w.party.id,
+          date: "2026-09-" + day,
+          statedTotal: 4000n,
+        });
+        orders.push(order);
+        await insertSettlementTransaction(ctx.db, {
+          purchaseId: order.id,
+          accountId:
+            day === "02" || proof === "shared" ? account.id : w.card.id,
+          kind: "purchase",
+          status: "posted",
+          amount: 40,
+          transactionDate: order.date,
+          postedDate: order.date,
+          merchant: "SYNTHETIC WORKSHOP",
+        });
+        await insertWithShortcode(ctx.db, "expense", {
+          purchaseId: order.id,
+          name: "Synthetic unitemized debit",
+          lineKind: "principal",
+          lineBasis: "allocation",
+          economicRole: "vendor",
+          cost: 4000n,
+          date: order.date,
+          costType: "services",
+        });
+      }
+      await getDb(ctx.db)
+        .insert(sourceOrderObservation)
+        .values({
+          ledgerPartyId: w.party.id,
+          vendorId: w.vendor.id,
+          sourceKind: "vendor_export",
+          sourceExternalKey: "synthetic:ambiguous",
+          orderKey: "synthetic:ambiguous",
+          checksum: "c".repeat(64),
+          contentFingerprint: "c".repeat(64),
+          productBindings: [],
+          extraction: {
+            status: "ready",
+            candidate:
+              proof === "absent"
+                ? confirmation
+                : {
+                    ...confirmation,
+                    payments: [
+                      {
+                        ...confirmation.payments[0]!,
+                        cardLastFour: "4321",
+                        tender: "card",
+                      },
+                    ],
+                  },
+          },
+        });
+      await w.converge();
+      const db = getDb(ctx.db);
+      const cards = await db.select().from(needsYouQuestion);
+      const selected = orders[1]!;
+      expect(cards).toHaveLength(proof === "unique" ? 0 : 1);
+      if (proof !== "unique") {
+        const card = cards[0]!;
+        const action = card.actions.find((a) =>
+          a.label.includes(selected.shortcode),
+        )!;
+        await answerNeedsYouQuestion(ctx.db, ctx.actor, {
+          questionId: card.id,
+          actionId: action.id,
+        });
+      }
+      await w.converge();
+      expect(
+        (await db.select().from(sourceOrderObservation)).map(
+          (o) => o.purchaseId,
+        ),
+      ).toEqual([selected.id]);
+      const after = await w.state();
+      expect(after.purchases).toHaveLength(2);
+      expect(
+        after.expenses.filter((e) => e.purchaseId === selected.id),
+      ).toHaveLength(2);
+      expect(
+        after.expenses.filter((e) => e.purchaseId === orders[0]!.id),
+      ).toHaveLength(1);
+    },
+  );
   it("waits for posting before restoring a cancelled purchase without creating a competing lump", async () => {
     const w = await world(null);
     await w.mail("confirm", confirmation);

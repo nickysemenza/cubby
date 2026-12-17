@@ -100,6 +100,7 @@ import {
   type OrderMatchInput,
   type OrderPurchaseMatchCandidate,
   type OrderMatchDecision,
+  resolveBankLumpTie,
   receiptTarget,
 } from "~/domains/purchase-money/server/policy/order-match";
 import {
@@ -3217,7 +3218,7 @@ async function checkOrderBankProof(
     >;
     booking: ReturnType<typeof orderBookingInput>;
     purchaserId: LedgerPartyId | null;
-    ownPurchaseId: PurchaseId;
+    ownPurchaseId: PurchaseId | null;
   },
 ): Promise<Array<{
   tx: typeof financialTransaction.$inferSelect;
@@ -3292,7 +3293,12 @@ async function checkOrderBankProof(
   const txById = new Map<string, typeof financialTransaction.$inferSelect>();
   for (const row of rawTxs) {
     const rowAllocs = allocsByTx.get(row.id) ?? [];
-    if (rowAllocs.some((a) => a.purchaseId !== ownPurchaseId)) continue;
+    // During a tie, include competing charges even if already claimed elsewhere.
+    if (
+      ownPurchaseId !== null &&
+      rowAllocs.some((a) => a.purchaseId !== ownPurchaseId)
+    )
+      continue;
     // Bank proof always requires the row's merchant text to name the seller.
     const charge = await sellerCompatibleCharge(tx, {
       row,
@@ -3316,6 +3322,15 @@ async function checkOrderBankProof(
   for (const leg of matched) {
     const matchedTx = txById.get(leg.transactionId);
     if (!matchedTx) return null;
+    if (ownPurchaseId === null) {
+      const allocations = allocsByTx.get(matchedTx.id);
+      if (
+        matchedTx.status !== "posted" ||
+        allocations?.length !== 1 ||
+        allocations[0]?.amountMinor !== leg.amountMinor
+      )
+        return null;
+    }
     result.push({ tx: matchedTx, amountMinor: leg.amountMinor });
   }
   return result;
@@ -7627,6 +7642,31 @@ async function reviewOrderMatch(
   };
 }
 
+async function matchReceiptPayment(
+  tx: Database,
+  match: OrderMatchDecision,
+  input: Omit<Parameters<typeof checkOrderBankProof>[1], "ownPurchaseId">,
+): Promise<OrderMatchDecision> {
+  const { payments } = input.candidate;
+  const payment = payments[0];
+  if (
+    match.kind !== "ambiguous" ||
+    match.reason !== "multiple_bank_purchases" ||
+    payments.length !== 1 ||
+    !payment?.cardLastFour ||
+    !payment.chargedAt ||
+    payment.tender === "stored_value"
+  )
+    return match;
+  const proof = await checkOrderBankProof(tx, {
+    ...input,
+    ownPurchaseId: null,
+  });
+  return proof?.length === 1
+    ? resolveBankLumpTie(match, proof[0]!.tx.id)
+    : match;
+}
+
 async function reconcileRegularOrderObservationTarget(
   tx: Database,
   observation: typeof sourceOrderObservation.$inferSelect,
@@ -7752,7 +7792,14 @@ async function reconcileRegularOrderObservationTarget(
       gaps: [makeGap("decision", reason, "purchaseEvent.order.receipt-target")],
     };
   }
-  const { match, purchaserId, purchaserOverrideId, vendorAccountId } = target;
+  const { purchaserId, purchaserOverrideId, vendorAccountId } = target;
+  const match = await matchReceiptPayment(tx, target.match, {
+    effectiveVendorId,
+    vendorRow,
+    candidate,
+    booking: initialBooking,
+    purchaserId,
+  });
   if (match.kind === "ambiguous")
     return reviewOrderMatch(tx, observation, ctx, purchaserId, match);
 
