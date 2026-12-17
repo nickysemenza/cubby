@@ -583,8 +583,9 @@ package struct EntityDetailView: View {
 /// Plain-data detail rendering, shared by the real screen and `#Preview`s so neither needs a
 /// network round trip to render. One continuous list on every platform: hero, action bar,
 /// glance, Needs you, the lead section, Properties, open standalone sections, Relations,
-/// Evidence, Activity, then the Operator inspector. At 700 points or wider on Mac and iPad, Properties moves into the
-/// system inspector column beside the record.
+/// Evidence, Activity, then the Operator inspector. At 700 points or wider on Mac and iPad,
+/// Properties moves into the system inspector column beside the record. A pinned explanation takes
+/// that column over, and Properties returns to the list until it is unpinned.
 struct EntityDetailContent: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
@@ -612,6 +613,9 @@ struct EntityDetailContent: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage("detail.showsPropertiesInspector") private var showsInspector = true
+    /// The field whose explanation is pinned, kept across records so the next one opens on it too.
+    @SceneStorage("detail.inspector.field") private var pinnedField = ""
+    @State private var dock = InspectorDock()
     @State private var wide = false
     @State private var timeline: EntityTimelineOut?
     @State private var timelineError: String?
@@ -650,13 +654,29 @@ struct EntityDetailContent: View {
 
     private var hasProperties: Bool { bands.properties.contains { !isKnownEmpty($0) } }
 
-    /// Properties sits in the inspector only where the system draws it as a trailing column.
-    private var usesInspector: Bool {
+    /// Whether the system draws the inspector as a trailing column here.
+    private var seatsColumn: Bool {
         #if os(iOS)
-            wide && horizontalSizeClass == .regular && showsInspector && hasProperties
+            wide && horizontalSizeClass == .regular
         #else
-            wide && showsInspector && hasProperties
+            wide
         #endif
+    }
+
+    /// Properties sits in the column unless an explanation is pinned there.
+    private var usesInspector: Bool {
+        seatsColumn && showsInspector && hasProperties && dock.visible == nil
+    }
+
+    /// Opens the pinned field on this record when it has one. A record without it shows its
+    /// Properties and the choice waits for the next record that does.
+    private func seatInspector() {
+        dock.hasRoom = seatsColumn
+        dock.onFieldChange = { pinnedField = $0 ?? "" }
+        guard seatsColumn, dock.pinned == nil, let field = descriptor.field(pinnedField),
+            field.explanation != nil
+        else { return }
+        dock.pin(InspectionTrail(FieldInspection(field: field, subject: subject)))
     }
 
     private var shouldShowActivity: Bool {
@@ -667,32 +687,50 @@ struct EntityDetailContent: View {
     var body: some View {
         record
             .inspector(
-                isPresented: Binding(get: { usesInspector }, set: { showsInspector = $0 })
+                isPresented: Binding(
+                    get: { usesInspector || dock.visible != nil },
+                    set: { shown in
+                        if !shown { dock.unpin() }
+                        showsInspector = shown
+                    })
             ) {
-                Form {
-                    propertySections(anchored: false)
-                    propertiesFoot
+                Group {
+                    if let trail = dock.visible {
+                        FieldInspectorColumn(trail: trail, dock: dock)
+                    } else {
+                        Form {
+                            propertySections(anchored: false)
+                            propertiesFoot
+                        }
+                        .formStyle(.grouped)
+                        .navigationLinkIndicatorVisibility(.hidden)
+                        .accessibilityIdentifier("detail.\(descriptor.key.rawValue).properties")
+                    }
                 }
-                .formStyle(.grouped)
-                .navigationLinkIndicatorVisibility(.hidden)
-                .inspectorColumnWidth(min: 260, ideal: 320, max: 420)
-                .accessibilityIdentifier("detail.\(descriptor.key.rawValue).properties")
+                .inspectorColumnWidth(min: 280, ideal: 340, max: 480)
             }
+            .environment(dock)
             // Measured outside the inspector, so showing the column never changes the answer.
             .onGeometryChange(for: Bool.self) {
                 $0.size.width >= Self.inspectorMinimumWidth
             } action: {
                 wide = $0
             }
+            .onChange(of: seatsColumn, initial: true) { _, _ in seatInspector() }
             .toolbar {
                 if wide, hasProperties {
                     ToolbarItem {
                         Button {
-                            showsInspector.toggle()
+                            if dock.visible != nil {
+                                dock.unpin()
+                                showsInspector = true
+                            } else {
+                                showsInspector.toggle()
+                            }
                         } label: {
                             Label("Properties", icon: .inspector)
                         }
-                        .help(showsInspector ? "Hide Properties" : "Show Properties")
+                        .help(usesInspector ? "Hide Properties" : "Show Properties")
                         .accessibilityIdentifier("detail.properties.toggle")
                     }
                 }
@@ -1063,8 +1101,10 @@ struct EntityDetailContent: View {
                         view
                     } label: {
                         if let field = section.explanationField.flatMap(descriptor.field) {
+                            // The click belongs to the disclosure; Explain stays in its menu.
                             FieldExplanationLabel(
-                                field: field, subject: subject, labelOverride: section.title)
+                                field: field, subject: subject, labelOverride: section.title,
+                                opensOnClick: false)
                         } else {
                             Text(section.title ?? section.id)
                         }

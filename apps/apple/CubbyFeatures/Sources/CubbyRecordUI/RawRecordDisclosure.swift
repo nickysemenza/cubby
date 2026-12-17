@@ -16,7 +16,7 @@ package struct RawRecordDisclosure: View {
         SheetCard(padding: CubbyTokens.Space.md) {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 Text("Raw record").cubbyEyebrow()
-                Text(prettyJSON)
+                Text(RawEvidence.json(raw))
                     .font(.cubbyCode)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
                     .textSelection(.enabled)
@@ -25,14 +25,5 @@ package struct RawRecordDisclosure: View {
             }
             .tint(CubbyTokens.graphiteSecondary)
         }
-    }
-
-    private var prettyJSON: String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(raw), let string = String(data: data, encoding: .utf8) else {
-            return "{}"
-        }
-        return string
     }
 }

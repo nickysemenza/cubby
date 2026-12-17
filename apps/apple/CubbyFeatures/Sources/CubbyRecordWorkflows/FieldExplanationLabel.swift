@@ -4,8 +4,9 @@ import CubbyKit
 import CubbyRecordUI
 import SwiftUI
 
-/// A manifest-owned explanation affordance shared by every generated detail field. The popover
-/// presents product language from the descriptor and keeps resolver/read-path internals out of UI.
+/// A manifest-owned explanation affordance shared by every generated detail field. On Mac,
+/// resting the pointer on it reads the value and where it came from, and a click opens the
+/// inspector; on touch the row's long press does.
 package struct FieldExplanationLabel: View {
     let field: FieldDescriptor
     let subject: EntityRef
@@ -13,9 +14,14 @@ package struct FieldExplanationLabel: View {
     var emptyLabel = false
     var surface = "detail"
     var iconOnly = false
+    /// The record the value is read from, so the pointer's help can name it.
+    var raw: JSONValue? = nil
+    /// False where the label already has a click of its own (a disclosure).
+    var opensOnClick = true
     package init(
         field: FieldDescriptor, subject: EntityRef, labelOverride: String? = nil, emptyLabel: Bool = false,
-        surface: String = "detail", iconOnly: Bool = false
+        surface: String = "detail", iconOnly: Bool = false, raw: JSONValue? = nil,
+        opensOnClick: Bool = true
     ) {
         self.field = field
         self.subject = subject
@@ -23,6 +29,8 @@ package struct FieldExplanationLabel: View {
         self.emptyLabel = emptyLabel
         self.surface = surface
         self.iconOnly = iconOnly
+        self.raw = raw
+        self.opensOnClick = opensOnClick
     }
 
     package var body: some View {
@@ -32,10 +40,28 @@ package struct FieldExplanationLabel: View {
             .accessibilityIdentifier(
                 "field.explanation.\(subject.entity.rawValue).\(subject.id).\(field.key)"
             )
-            .modifier(FieldExplanationPresenter(field: field, subject: subject, surface: surface))
             #if os(macOS)
-                .help(field.explanation?.description ?? field.label)
+                .modifier(
+                    FieldExplanationPresenter(
+                        field: field, subject: subject, surface: surface, opensOnClick: opensOnClick)
+                )
+                .help(reading)
+            #else
+                .modifier(FieldExplanationPresenter(field: field, subject: subject, surface: surface))
             #endif
+    }
+
+    /// The actual value, who decided it, then what the field means.
+    private var reading: String {
+        let envelope = raw.flatMap { FieldEnvelope.of($0, field: field) }
+        let value =
+            raw.flatMap { EntityFieldValue.text(in: $0, field: field, surface: surface) }
+            ?? envelope?.emptyLabel(field: field)
+        let state = envelope?.state(field: field).label
+        return [
+            [value, state].compactMap { $0 }.joined(separator: " · "),
+            field.explanation?.description ?? field.label,
+        ].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 }
 

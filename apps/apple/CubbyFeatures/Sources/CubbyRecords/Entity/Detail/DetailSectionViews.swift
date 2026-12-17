@@ -780,7 +780,7 @@ struct FieldsSectionView: View {
             } label: {
                 FieldExplanationLabel(
                     field: field,
-                    subject: EntityRef(entity: descriptor.key, id: row.id))
+                    subject: EntityRef(entity: descriptor.key, id: row.id), raw: row.raw)
             }
         } else if let value = displayText(field), isProse(field, value: value) {
             proseRow(field, value: value)
@@ -825,7 +825,7 @@ struct FieldsSectionView: View {
             } label: {
                 FieldExplanationLabel(
                     field: field,
-                    subject: EntityRef(entity: descriptor.key, id: row.id))
+                    subject: EntityRef(entity: descriptor.key, id: row.id), raw: row.raw)
             }
         }
     }
@@ -839,7 +839,8 @@ struct FieldsSectionView: View {
 
     private func proseRow(_ field: FieldDescriptor, value: String) -> some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            FieldExplanationLabel(field: field, subject: EntityRef(entity: descriptor.key, id: row.id))
+            FieldExplanationLabel(
+                field: field, subject: EntityRef(entity: descriptor.key, id: row.id), raw: row.raw)
             Text(value)
                 .font(.body)
                 .foregroundStyle(CubbyTokens.foreground)
@@ -874,7 +875,7 @@ struct FieldsSectionView: View {
         } label: {
             FieldExplanationLabel(
                 field: field,
-                subject: EntityRef(entity: descriptor.key, id: row.id))
+                subject: EntityRef(entity: descriptor.key, id: row.id), raw: row.raw)
         }
     }
 }

@@ -158,7 +158,10 @@ private struct ProjectReportLens: View {
                 StackedBreakdownView(title: "Net spend by vendor", rows: vendors.breakdownRows)
             }
             if let projects = reports.chart("By project"), projects.bars.count > 1 {
-                StackedBreakdownView(title: "Net spend by project", rows: projects.breakdownRows) { row in
+                StackedBreakdownView(
+                    title: "Net spend by project", rows: projects.breakdownRows,
+                    canOpen: { projects.record(for: $0) != nil }
+                ) { row in
                     if let ref = projects.record(for: row) { open(ref) }
                 }
             }
@@ -256,7 +259,8 @@ private struct ProjectFinancialsLens: View {
                 )
                 StackedBreakdownView(
                     rows: chart.breakdownRows, totalLabel: "Net spend",
-                    totalText: reports.analytics?.presentation?.figure("Net")?.text
+                    totalText: reports.analytics?.presentation?.figure("Net")?.text,
+                    canOpen: { chart.record(for: $0) != nil }
                 ) { row in
                     if let ref = chart.record(for: row) { open(ref) }
                 }

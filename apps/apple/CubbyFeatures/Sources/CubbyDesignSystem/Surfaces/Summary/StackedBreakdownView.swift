@@ -25,61 +25,82 @@ package struct SummaryBreakdownRow: Identifiable, Hashable {
 }
 
 /// A proportional segmented bar over aligned rows: each row's swatch, label, share and mono value,
-/// then a total under a hairline. Tapping a row highlights its segment; the caller may also open
-/// the row's record. Rows past `limit` fold into a "+N more" line rather than shrinking slivers.
+/// then a total under a hairline. The bar and the rows read as one: a segment read on the bar marks
+/// its row and the other way round. A row the caller gives an action for opens its record. Rows past
+/// `limit` fold behind "Show all" rather than shrinking slivers.
 package struct StackedBreakdownView: View {
     private let title: String?
     private let rows: [SummaryBreakdownRow]
     private let totalLabel: String
     private let totalText: String?
     private let limit: Int
+    private let canOpen: (SummaryBreakdownRow) -> Bool
     private let onSelect: ((SummaryBreakdownRow) -> Void)?
-    @State private var highlighted: String?
+    @State private var selection = MarkSelection()
+    @State private var expanded = false
 
     package init(
         title: String? = nil, rows: [SummaryBreakdownRow], totalLabel: String = "Total",
-        totalText: String? = nil, limit: Int = 6, onSelect: ((SummaryBreakdownRow) -> Void)? = nil
+        totalText: String? = nil, limit: Int = 6,
+        canOpen: @escaping (SummaryBreakdownRow) -> Bool = { _ in true },
+        onSelect: ((SummaryBreakdownRow) -> Void)? = nil
     ) {
         self.title = title
         self.rows = rows
         self.totalLabel = totalLabel
         self.totalText = totalText
         self.limit = limit
+        self.canOpen = canOpen
         self.onSelect = onSelect
     }
 
     private var total: Double { rows.reduce(0) { $0 + max($1.value, 0) } }
-    private var shown: [SummaryBreakdownRow] { Array(rows.prefix(limit)) }
+    /// A segment read on the bar shows its row even while the list is folded.
+    private var shown: [SummaryBreakdownRow] {
+        expanded
+            ? rows
+            : rows.enumerated().filter { $0.offset < limit || $0.element.id == selection.active }
+                .map(\.element)
+    }
 
     package var body: some View {
         if !rows.isEmpty {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 if let title { SummaryBlockHeader(title) }
-                SummaryProportionBar(
+                AllocationBar(
                     segments: rows.map {
                         SummarySplitSegment(
                             $0.label, value: max($0.value, 0), valueText: $0.valueText, tone: $0.tone,
                             id: $0.id)
                     },
-                    highlighted: highlighted
-                )
-                .environment(\.summaryProportionLegendHidden, true)
+                    label: title ?? "Breakdown", selection: $selection)
                 VStack(spacing: 0) {
                     ForEach(shown) { row in
+                        let opens = onSelect != nil && canOpen(row)
                         BreakdownRowView(
-                            row: row, share: total > 0 ? max(row.value, 0) / total : nil,
-                            highlighted: highlighted == row.id
+                            // A credit is not a share of what was spent.
+                            row: row,
+                            share: total > 0 && row.value >= 0
+                                ? AllocationBar.share(row.value, of: total) : nil,
+                            highlighted: selection.active == row.id, opens: opens
                         ) {
-                            highlighted = highlighted == row.id ? nil : row.id
-                            onSelect?(row)
+                            if opens { onSelect?(row) } else { selection.toggle(row.id) }
+                        }
+                        .onHover { inside in
+                            if inside {
+                                selection.preview(row.id)
+                            } else if selection.preview == row.id {
+                                selection.preview(nil)
+                            }
                         }
                         SheetCardDivider(inset: 0)
                     }
                 }
                 if rows.count > limit {
-                    Text("+\(rows.count - limit) more")
+                    Button(expanded ? "Show fewer" : "Show all \(rows.count)") { expanded.toggle() }
+                        .buttonStyle(.borderless)
                         .font(.caption)
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        .frame(minHeight: CubbyTokens.hitTarget)
                 }
                 if let totalText {
                     HStack {
@@ -98,8 +119,9 @@ package struct StackedBreakdownView: View {
 
 private struct BreakdownRowView: View {
     let row: SummaryBreakdownRow
-    let share: Double?
+    let share: String?
     let highlighted: Bool
+    let opens: Bool
     let action: () -> Void
 
     var body: some View {
@@ -109,7 +131,7 @@ private struct BreakdownRowView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(row.label)
                         .font(.subheadline)
-                        .foregroundStyle(CubbyTokens.foreground)
+                        .foregroundStyle(opens ? CubbyTokens.interaction : CubbyTokens.foreground)
                         .lineLimit(2)
                     if let detail = row.detail, !detail.isEmpty {
                         Text(detail).font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary).lineLimit(
@@ -118,7 +140,7 @@ private struct BreakdownRowView: View {
                 }
                 Spacer(minLength: CubbyTokens.Space.sm)
                 if let share {
-                    Text(share.formatted(.percent.precision(.fractionLength(0))))
+                    Text(share)
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
@@ -136,9 +158,4 @@ private struct BreakdownRowView: View {
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(highlighted ? .isSelected : [])
     }
-}
-
-extension EnvironmentValues {
-    /// A breakdown draws its own aligned rows, so its proportion bar hides the inline legend.
-    @Entry var summaryProportionLegendHidden = false
 }

@@ -22,6 +22,8 @@ package final class DetailQualityModel {
     package private(set) var failing: [Check] = []
     /// How many checks the record is scored on; nil until its breakdown has been read.
     package private(set) var checkCount: Int?
+    /// The explained breakdown with every check by name; nil until it has been read.
+    package private(set) var score: QualityScore?
     package private(set) var error: String?
 
     package init(subject: EntityRef, client: CubbyClient, failing: [Check] = []) {
@@ -41,12 +43,14 @@ package final class DetailQualityModel {
         guard status == "needs_data" || status == "defect" else {
             failing = []
             checkCount = nil
+            score = nil
             error = nil
             return
         }
         do {
             let explanation = try await client.fieldExplanation(subject: subject, field: Self.fieldKey)
             checkCount = explanation.qualityBreakdown?.checks.count
+            score = explanation.qualityBreakdown.map(QualityScore.init(breakdown:))
             failing = (explanation.qualityBreakdown?.checks ?? []).filter {
                 // Diagnostics remain visible in the checklist.
                 $0.state == .gap && ($0.weight > 0 || $0.kind == .defect)

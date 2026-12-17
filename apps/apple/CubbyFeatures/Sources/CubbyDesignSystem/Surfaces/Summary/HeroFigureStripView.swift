@@ -132,30 +132,35 @@ struct SummaryVerticalRule: View {
 }
 
 /// A thin proportional bar with a legend: each segment's share of the whole, with its label and
-/// value. The legend carries the meaning; the bar is shape and hidden from accessibility.
+/// value. Reading a segment (hover, tap, arrows) names its share beneath and quiets the others; the
+/// legend always carries the same values in words.
 package struct SummaryProportionBar: View {
     private let segments: [SummarySplitSegment]
     private let caption: String?
-    private let highlighted: String?
-    @ScaledMetric(relativeTo: .caption) private var height: CGFloat = 8
-    @Environment(\.summaryProportionLegendHidden) private var legendHidden
+    private let label: String
+    @State private var selection = MarkSelection()
 
-    package init(segments: [SummarySplitSegment], caption: String? = nil, highlighted: String? = nil) {
+    package init(segments: [SummarySplitSegment], caption: String? = nil, label: String = "Split") {
         self.segments = segments.filter { $0.value > 0 }
         self.caption = caption
-        self.highlighted = highlighted
+        self.label = label
     }
 
     private var total: Double { segments.reduce(0) { $0 + $1.value } }
+    private var active: SummarySplitSegment? { segments.first { $0.id == selection.active } }
 
     package var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            bar
-            if !legendHidden { legend }
-            if let caption, !caption.isEmpty {
-                Text(caption).font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
+            AllocationBar(segments: segments, label: label, selection: $selection)
+            legend
+            if let line = reading ?? caption, !line.isEmpty {
+                Text(line).font(.caption.monospacedDigit()).foregroundStyle(CubbyTokens.graphiteSecondary)
             }
         }
+    }
+
+    private var reading: String? {
+        active.map { "\($0.label) · \(AllocationBar.share($0.value, of: total)) of the total" }
     }
 
     private var legend: some View {
@@ -167,27 +172,10 @@ package struct SummaryProportionBar: View {
                     Text(segment.valueText).font(.caption.monospacedDigit())
                         .foregroundStyle(CubbyTokens.foreground)
                 }
+                .opacity(active == nil || active?.id == segment.id ? 1 : 0.5)
                 .accessibilityElement(children: .combine)
             }
         }
-    }
-
-    private var bar: some View {
-        GeometryReader { proxy in
-            let gaps = CGFloat(max(segments.count - 1, 0))
-            let usable = max(proxy.size.width - gaps, 0)
-            HStack(spacing: 1) {
-                ForEach(segments) { segment in
-                    Rectangle()
-                        .fill(segment.tone.color)
-                        .opacity(highlighted == nil || highlighted == segment.id ? 1 : 0.35)
-                        .frame(width: total > 0 ? usable * segment.value / total : 0)
-                }
-            }
-        }
-        .frame(height: height)
-        .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip / 2, style: .continuous))
-        .accessibilityHidden(true)
     }
 }
 

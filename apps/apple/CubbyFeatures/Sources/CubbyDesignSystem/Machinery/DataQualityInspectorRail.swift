@@ -26,8 +26,9 @@ package struct InspectorFact: Identifiable, Hashable {
     }
 }
 
-/// The validation and action rail beside a selected record: the live quality meter, the
-/// `Gaps` cards, and a provenance summary. It is presentation only: the caller loads the record and supplies every value, so the
+/// The validation and action rail beside a selected record: the score with one segment per counted
+/// check, the `Gaps` cards, and a provenance summary. Picking a segment marks its gap and the
+/// other way round. It is presentation only: the caller loads the record and supplies every value, so the
 /// same rail fills the Mac `.inspector` and a Dossier column.
 package struct DataQualityInspectorRail<Header: View>: View {
     package typealias Gap = InspectorGap
@@ -38,24 +39,33 @@ package struct DataQualityInspectorRail<Header: View>: View {
     /// The status word ("Needs data", "Complete").
     package let statusLabel: String?
     package let gaps: [Gap]
+    /// The counted checks behind the score; empty while nothing is counted.
+    package var segments: [ScoreSegment] = []
+    /// `5 of 6 · 1 exempt`.
+    package var tally: String? = nil
     package var provenance: [Fact] = []
     package var isLoading = false
     package var error: String? = nil
+    package var onExplain: (() -> Void)? = nil
     package var onOpenDossier: (() -> Void)? = nil
     private let header: Header
+    @State private var selection = MarkSelection()
 
     package init(
-        score: Double?, statusLabel: String?, gaps: [Gap],
-        provenance: [Fact] = [], isLoading: Bool = false, error: String? = nil,
-        onOpenDossier: (() -> Void)? = nil,
+        score: Double?, statusLabel: String?, gaps: [Gap], segments: [ScoreSegment] = [],
+        tally: String? = nil, provenance: [Fact] = [], isLoading: Bool = false, error: String? = nil,
+        onExplain: (() -> Void)? = nil, onOpenDossier: (() -> Void)? = nil,
         @ViewBuilder header: () -> Header
     ) {
         self.score = score
         self.statusLabel = statusLabel
         self.gaps = gaps
+        self.segments = segments
+        self.tally = tally
         self.provenance = provenance
         self.isLoading = isLoading
         self.error = error
+        self.onExplain = onExplain
         self.onOpenDossier = onOpenDossier
         self.header = header()
     }
@@ -96,24 +106,35 @@ package struct DataQualityInspectorRail<Header: View>: View {
                     .font(.cubbyFigure)
                     .foregroundStyle(CubbyTokens.foreground)
                 if let statusLabel {
-                    Text(statusLabel).font(.subheadline).foregroundStyle(meterTint)
+                    Text(statusLabel).font(.subheadline)
+                        .foregroundStyle(
+                            gaps.isEmpty ? CubbyTokens.graphiteSecondary : CubbyTokens.warningInk)
+                }
+                Spacer(minLength: 0)
+                if let tally {
+                    Text(tally).font(.caption.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
             }
-            ProgressView(value: min(max((score ?? 0) / 100, 0), 1))
-                .tint(meterTint)
-                .accessibilityLabel("Quality score")
-                .accessibilityValue(score.map { "\(Int($0.rounded())) of 100" } ?? "Not scored")
+            .accessibilityElement(children: .combine)
+            if !segments.isEmpty {
+                SegmentedScoreBar(segments: segments, label: "Quality checks", selection: $selection)
+                Text(segments.first { $0.id == selection.active }?.title ?? "One segment per counted check")
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .lineLimit(1)
+                    .accessibilityHidden(true)
+            }
+            if let onExplain {
+                Button("Explain score", action: onExplain)
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+                    .frame(minHeight: CubbyTokens.hitTarget)
+            }
             if let error {
                 Text(error).font(.caption).foregroundStyle(CubbyTokens.destructive)
             }
         }
-    }
-
-    private var meterTint: Color {
-        guard let score else { return CubbyTokens.graphiteSecondary }
-        if score >= 90 { return CubbyTokens.positive }
-        if score >= 60 { return CubbyTokens.warning }
-        return CubbyTokens.urgency
     }
 
     private var gapsTray: some View {
@@ -125,17 +146,30 @@ package struct DataQualityInspectorRail<Header: View>: View {
                     .padding(.horizontal, CubbyTokens.Space.xs)
             } else {
                 ForEach(gaps) { gap in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(gap.label).font(.subheadline.weight(.medium))
-                        if let detail = gap.detail, !detail.isEmpty {
-                            Text(detail).font(.caption).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
+                    Button {
+                        selection.toggle(gap.id)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(gap.label).font(.subheadline.weight(.medium))
+                            if let detail = gap.detail, !detail.isEmpty {
+                                Text(detail).font(.caption).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(CubbyTokens.Space.sm)
+                        .sunroomSurface(.sheet)
+                        .overlay(alignment: .leading) {
+                            if selection.active == gap.id {
+                                Rectangle().fill(CubbyTokens.interaction).frame(width: 3)
+                            }
+                        }
+                        .contentShape(Rectangle())
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(CubbyTokens.Space.sm)
-                    .sunroomSurface(.sheet)
+                    .buttonStyle(.plain)
+                    .onHover { selection.preview($0 ? gap.id : nil) }
                     .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(selection.active == gap.id ? .isSelected : [])
                 }
             }
         } accessory: {
@@ -159,13 +193,14 @@ package struct DataQualityInspectorRail<Header: View>: View {
 
 package extension DataQualityInspectorRail where Header == EmptyView {
     init(
-        score: Double?, statusLabel: String?, gaps: [Gap],
-        provenance: [Fact] = [], isLoading: Bool = false, error: String? = nil,
-        onOpenDossier: (() -> Void)? = nil
+        score: Double?, statusLabel: String?, gaps: [Gap], segments: [ScoreSegment] = [],
+        tally: String? = nil, provenance: [Fact] = [], isLoading: Bool = false, error: String? = nil,
+        onExplain: (() -> Void)? = nil, onOpenDossier: (() -> Void)? = nil
     ) {
         self.init(
-            score: score, statusLabel: statusLabel, gaps: gaps,
-            provenance: provenance, isLoading: isLoading, error: error, onOpenDossier: onOpenDossier,
+            score: score, statusLabel: statusLabel, gaps: gaps, segments: segments, tally: tally,
+            provenance: provenance, isLoading: isLoading, error: error, onExplain: onExplain,
+            onOpenDossier: onOpenDossier,
             header: { EmptyView() })
     }
 }

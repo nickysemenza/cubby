@@ -11,7 +11,8 @@ extension EnvironmentValues {
 }
 
 /// One row menu owns Explain and the assignment actions; a parent menu masks a nested label's
-/// context menu on iOS. Explain opens the one Why this value surface.
+/// context menu on iOS. Explain opens the one inspector: on top of the explanation it was asked
+/// from, in the docked column when one is pinned, otherwise in a popover on the field.
 package struct FieldExplanationPresenter: ViewModifier {
     let field: FieldDescriptor
     let subject: EntityRef
@@ -19,8 +20,12 @@ package struct FieldExplanationPresenter: ViewModifier {
     var menuActions: AnyView? = nil
     /// The editor already owns staging; its explanation is read-only.
     var allowsActions = true
+    /// A pointer click on the content opens the explanation (Mac field labels).
+    var opensOnClick = false
     @Environment(\.fieldExplanationListFilters) private var listFilters
-    @State private var showingExplanation = false
+    @Environment(InspectorDock.self) private var dock: InspectorDock?
+    @Environment(InspectionTrail.self) private var trail: InspectionTrail?
+    @State private var opened: InspectionTrail?
 
     /// Only an unambiguous declared list scope can explain a contextual value.
     private var explanationScope: EntityRef? {
@@ -34,17 +39,18 @@ package struct FieldExplanationPresenter: ViewModifier {
 
     package init(
         field: FieldDescriptor, subject: EntityRef, surface: String = "detail", menuActions: AnyView? = nil,
-        allowsActions: Bool = true
+        allowsActions: Bool = true, opensOnClick: Bool = false
     ) {
         self.field = field
         self.subject = subject
         self.surface = surface
         self.menuActions = menuActions
         self.allowsActions = allowsActions
+        self.opensOnClick = opensOnClick
     }
 
     package func body(content: Content) -> some View {
-        content
+        trigger(content)
             .accessibilityAction(named: Text("Explain")) { presentExplanation() }
             .contextMenu {
                 if field.explanation != nil {
@@ -56,25 +62,128 @@ package struct FieldExplanationPresenter: ViewModifier {
                 }
                 menuActions
             }
-            .onChange(of: subject) { _, _ in showingExplanation = false }
-            .onChange(of: explanationScope) { _, _ in showingExplanation = false }
-            .popover(isPresented: $showingExplanation) {
-                NavigationStack {
-                    WhyThisValueView(
-                        field: field, subject: subject, surface: surface,
-                        scope: explanationScope, allowsActions: allowsActions
-                    ) {
-                        showingExplanation = false
-                    }
-                    .id(subject.stableKey + field.key + (explanationScope?.stableKey ?? ""))
-                    .navigationDestination(for: Route.self) { RouteDestinationView(route: $0) }
-                }
-            }
+            .onChange(of: subject) { _, _ in opened = nil }
+            .onChange(of: explanationScope) { _, _ in opened = nil }
+            .popover(item: $opened) { FieldInspectorPanel(trail: $0) { opened = nil } }
+    }
+
+    @ViewBuilder private func trigger(_ content: Content) -> some View {
+        if opensOnClick, field.explanation != nil {
+            Button(action: presentExplanation) { content }
+                .buttonStyle(ExplainableLabelStyle())
+                .accessibilityHint("Explains this value")
+        } else {
+            content
+        }
     }
 
     private func presentExplanation() {
         guard field.explanation != nil else { return }
-        showingExplanation = true
+        opened = InspectionTrail.open(
+            FieldInspection(
+                field: field, subject: subject, surface: surface, scope: explanationScope,
+                allowsActions: allowsActions),
+            from: trail, dock: dock)
+    }
+}
+
+/// A field label that opens its explanation: a dotted rule under the pointer, nothing at rest.
+private struct ExplainableLabelStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { Face(configuration: configuration) }
+
+    private struct Face: View {
+        let configuration: Configuration
+        @State private var hovering = false
+
+        var body: some View {
+            configuration.label
+                .underline(hovering, pattern: .dot)
+                .opacity(configuration.isPressed ? 0.6 : 1)
+                .contentShape(Rectangle())
+                .onHover { hovering = $0 }
+        }
+    }
+}
+
+extension InspectionTrail {
+    /// Opens `inspection` where the reader already is: on the explanation it was asked from, or in
+    /// the docked column. Returns a trail only when the caller must present one itself.
+    package static func open(
+        _ inspection: FieldInspection, from trail: InspectionTrail? = nil, dock: InspectorDock?
+    ) -> InspectionTrail? {
+        if let trail {
+            trail.push(inspection)
+            return nil
+        }
+        if let dock, dock.visible != nil {
+            dock.show(inspection)
+            return nil
+        }
+        return InspectionTrail(inspection)
+    }
+}
+
+// MARK: - Panel
+
+/// The inspector as a popover (a sheet on iPhone): the same content the docked column shows, with
+/// its own navigation so a source record opens in place and Back returns to the evidence.
+package struct FieldInspectorPanel: View {
+    let trail: InspectionTrail
+    let onClose: () -> Void
+    @Environment(InspectorDock.self) private var dock: InspectorDock?
+
+    package init(trail: InspectionTrail, onClose: @escaping () -> Void) {
+        self.trail = trail
+        self.onClose = onClose
+    }
+
+    package var body: some View {
+        NavigationStack {
+            WhyThisValueView(
+                trail: trail,
+                onPin: dock?.hasRoom == true
+                    ? {
+                        dock?.pin(trail)
+                        onClose()
+                    } : nil,
+                onClose: onClose
+            )
+            // Only the evidence joins the trail; a record opened from it starts its own.
+            .environment(trail)
+            .navigationDestination(for: Route.self) { RouteDestinationView(route: $0) }
+        }
+        #if os(macOS)
+            .frame(
+                minWidth: 360, idealWidth: 480, maxWidth: 560, minHeight: 320, idealHeight: 620,
+                maxHeight: 760
+            )
+            .accessibilityElement(children: .contain)
+        #else
+            .frame(idealWidth: 400, idealHeight: 620)
+            .presentationDetents([.medium, .large])
+        #endif
+        .accessibilityIdentifier("field.explanation.popover")
+        .presentationCompactAdaptation(.sheet)
+        .restorePresentationColorScheme()
+    }
+}
+
+/// The inspector docked beside the record. Its links open in the record's own navigation, so Back
+/// returns to the record with the inspector as it was.
+package struct FieldInspectorColumn: View {
+    let trail: InspectionTrail
+    let dock: InspectorDock
+
+    package init(trail: InspectionTrail, dock: InspectorDock) {
+        self.trail = trail
+        self.dock = dock
+    }
+
+    package var body: some View {
+        WhyThisValueView(trail: trail, docked: true, onClose: { dock.unpin() })
+            .environment(trail)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("field.explanation.docked")
     }
 }
 
@@ -83,30 +192,15 @@ package struct FieldExplanationPresenter: ViewModifier {
 /// The unified explanation (web `WhyValueContents`): the effective result, the record's own
 /// choice and the actions its current controls allow, the source stack, interpretation, quality
 /// checks and technical details. Actions open the ordinary editor with the declared patch
-/// staged; Save remains the only write, and the editor re-reads the record first.
+/// staged; Save remains the only write, and the editor re-reads the record first. Everything the
+/// reader has selected or drafted lives in the trail, so moving it between hosts keeps it.
 package struct WhyThisValueView: View {
-    let field: FieldDescriptor
-    let subject: EntityRef
-    var surface = "detail"
-    var scope: EntityRef? = nil
-    var allowsActions = true
+    let trail: InspectionTrail
+    var docked = false
+    var onPin: (() -> Void)? = nil
     let onClose: () -> Void
 
     @Environment(AppModel.self) private var appModel
-    private enum CheckFilter: String, CaseIterable {
-        case all = "All"
-        case missing = "Missing"
-        case passed = "Passed"
-        case exempt = "Exempt"
-    }
-
-    @State private var checkFilter = CheckFilter.all
-    @State private var resolved: FieldExplanationOutput?
-    @State private var resolvedRaw: JSONValue?
-    @State private var authorityPending = false
-    @State private var authorityNotice: String?
-    @State private var authorityError: ErrorDiagnostic?
-    @State private var loadError: ErrorDiagnostic?
     @State private var editor: EditorRequest?
 
     private struct EditorRequest: Identifiable, Hashable {
@@ -114,17 +208,20 @@ package struct WhyThisValueView: View {
         var id: String { action?.id ?? "set" }
     }
 
-    private var notAssessed: Bool { field.key == "dataQuality" && field.readKey == nil }
+    private var inspection: FieldInspection { trail.current }
+    private var field: FieldDescriptor { inspection.field }
+    private var subject: EntityRef { inspection.subject }
+    private var surface: String { inspection.surface }
+    private var allowsActions: Bool { inspection.allowsActions }
+    private var resolved: FieldExplanationOutput? { inspection.explanation }
 
     package init(
-        field: FieldDescriptor, subject: EntityRef, surface: String = "detail", scope: EntityRef? = nil,
-        allowsActions: Bool = true, onClose: @escaping () -> Void
+        trail: InspectionTrail, docked: Bool = false, onPin: (() -> Void)? = nil,
+        onClose: @escaping () -> Void
     ) {
-        self.field = field
-        self.subject = subject
-        self.surface = surface
-        self.scope = scope
-        self.allowsActions = allowsActions
+        self.trail = trail
+        self.docked = docked
+        self.onPin = onPin
         self.onClose = onClose
     }
 
@@ -132,136 +229,123 @@ package struct WhyThisValueView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 header
-                if notAssessed {
+                if inspection.notAssessed {
                     notAssessedContent
-                } else if let resolved {
-                    content(resolved)
-                } else if let loadError {
-                    InlineLoadFailure(diagnostic: loadError) { await load() }
                 } else {
-                    ProgressView().controlSize(.small)
-                        .accessibilityLabel("Loading explanation")
+                    if let loadError = inspection.loadError {
+                        InlineLoadFailure(diagnostic: loadError, isRetrying: inspection.isLoading) {
+                            await inspection.load(appModel)
+                        }
+                        if resolved != nil {
+                            Text("Showing the last explanation that loaded.")
+                                .font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
+                        }
+                    }
+                    if let resolved {
+                        content(resolved)
+                    } else if inspection.loadError == nil {
+                        ProgressView().controlSize(.small)
+                            .accessibilityLabel("Loading explanation")
+                    }
                 }
             }
             .padding(CubbyTokens.Space.md)
-            .frame(idealWidth: 340, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // Each step scrolls and reads as its own page.
+            .id(inspection.id)
         }
-        #if os(macOS)
-            .frame(
-                minWidth: 360, idealWidth: 480, maxWidth: 560, minHeight: 320, idealHeight: 620,
-                maxHeight: 760
-            )
-            .accessibilityElement(children: .contain)
-        #endif
-        .accessibilityIdentifier("field.explanation.popover")
-        .presentationCompactAdaptation(.sheet)
-        .restorePresentationColorScheme()
-        .task(id: subject.stableKey + field.key) {
-            authorityNotice = nil
-            authorityError = nil
-            await load()
+        .task(id: inspection.id) { await inspection.loadIfNeeded(appModel) }
+        .onChange(of: appModel.entityMutationRevision) { _, _ in
+            // The inspection's own writes already read the answer back.
+            guard !inspection.isLoading, inspection.depends(on: appModel.entityMutationKeys) else { return }
+            Task { await inspection.load(appModel) }
         }
         .sheet(item: $editor) { request in
             EntityEditorSheet(
                 key: subject.entity, mode: .update(id: subject.id), resolutionAction: request.action,
-                onSaved: { _ in
-                    appModel.recordEntityMutation(keys: [subject.entity])
-                    reload()
-                })
+                // The mutation refreshes the explanation with the rest of the record.
+                onSaved: { _ in appModel.recordEntityMutation(keys: [subject.entity]) })
         }
     }
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text("Why this value · \(resolved?.label ?? field.label)").font(.headline)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer()
-            Button(action: onClose) {
-                Image(.close)
-                    .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
-                    .contentShape(Rectangle())
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            if let previous = trail.previous {
+                Button {
+                    trail.back()
+                } label: {
+                    Label("Back to \(previous.field.label)", icon: .back)
+                        .frame(minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .font(.callout)
+                .accessibilityIdentifier("field.explanation.back")
             }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.cancelAction)
-            .accessibilityLabel("Close field explanation")
-            .accessibilityIdentifier("field.explanation.close")
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                Text("Why this value · \(resolved?.label ?? field.label)").font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                if inspection.isLoading, resolved != nil {
+                    ProgressView().controlSize(.mini).accessibilityLabel("Refreshing explanation")
+                }
+                Spacer()
+                if let onPin {
+                    headerButton(.pin, "Pin beside the record", action: onPin)
+                        .accessibilityIdentifier("field.explanation.pin")
+                }
+                if docked {
+                    headerButton(.unpin, "Unpin and show Properties", action: onClose)
+                        .accessibilityIdentifier("field.explanation.unpin")
+                } else {
+                    headerButton(.close, "Close field explanation", action: onClose)
+                        // Escape releases a locked check before it closes the inspector.
+                        .keyboardShortcut(inspection.check.isLocked ? nil : .cancelAction)
+                        .accessibilityIdentifier("field.explanation.close")
+                }
+            }
+            if trail.previous != nil, subject != trail.steps.first?.subject {
+                RecordReferenceLink(
+                    ref: RecordReference(entity: subject.entity, id: subject.id), showsMark: true
+                )
+                .font(.callout)
+            }
         }
+    }
+
+    private func headerButton(_ icon: CubbyIcon, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(icon)
+                .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel(label)
     }
 
     /// Hands a suggested field over through `fieldAuthority.apply`: Keep or "Wrong, clear it" on
     /// Cubby's value, Let Cubby decide on a person's (web `FieldOriginLine`).
     @ViewBuilder
     private func authorityActions(_ origin: FieldOrigin) -> some View {
-        let actions = Self.authorityActions(origin)
-        if allowsActions, !actions.isEmpty, authorityNotice == nil {
+        let actions = FieldAuthorityChoice.offered(by: origin)
+        if allowsActions, !actions.isEmpty, inspection.authorityNotice == nil {
             HStack(spacing: CubbyTokens.Space.sm) {
                 ForEach(actions, id: \.self) { action in
-                    Button(Self.authorityLabel(action)) {
-                        Task { await applyAuthority(action) }
+                    Button(action.label) {
+                        Task { await inspection.applyAuthority(action, appModel) }
                     }
                     .buttonStyle(.borderless)
                     .font(.caption)
-                    .disabled(authorityPending)
+                    .disabled(inspection.authorityPending)
                     .accessibilityIdentifier("field.explanation.authority.\(action.rawValue)")
                 }
             }
         }
-        if let authorityNotice {
-            Text(authorityNotice).font(.caption).foregroundStyle(.secondary)
+        if let notice = inspection.authorityNotice {
+            Text(notice).font(.caption).foregroundStyle(.secondary)
         }
-        if let authorityError {
-            DiagnosticMessage(diagnostic: authorityError)
-        }
-    }
-
-    enum AuthorityAction: String, Hashable {
-        case keep, clear, release
-    }
-
-    /// The actions a field's origin offers, mirroring web `FieldOriginLine`.
-    static func authorityActions(_ origin: FieldOrigin) -> [AuthorityAction] {
-        switch origin.holder {
-        case .cubby:
-            // A handed-back value is the member's: Keep takes it back, there is nothing to clear.
-            return origin.released ? [.keep] : [.keep, .clear]
-        case .person:
-            return origin.apply == .auto && !origin.fillOnly ? [.release] : []
-        case .open, .unrecognized:
-            return []
-        }
-    }
-
-    static func authorityLabel(_ action: AuthorityAction) -> String {
-        switch action {
-        case .keep: "Keep"
-        case .clear: FieldEnvelopePresentation.vetoLabel
-        case .release: FieldEnvelopePresentation.resetLabel
-        }
-    }
-
-    static func authorityNotice(_ action: AuthorityAction) -> String {
-        switch action {
-        case .keep: "Kept."
-        case .clear: "Cleared. Cubby will try again."
-        case .release: "Cubby decides this now. Your value stays until it finds a better one."
-        }
-    }
-
-    private func applyAuthority(_ action: AuthorityAction) async {
-        authorityPending = true
-        authorityError = nil
-        defer { authorityPending = false }
-        do {
-            _ = try await appModel.client.applyFieldAuthority(
-                .init(
-                    entity: .init(rawValue: subject.entity.rawValue), id: subject.id, field: field.key,
-                    action: .init(rawValue: action.rawValue)))
-            authorityNotice = Self.authorityNotice(action)
-            appModel.recordEntityMutation(keys: [subject.entity])
-            reload()
-        } catch  where error.isCancellation {
-        } catch {
-            authorityError = appModel.handleInlineError(error, context: "fieldAuthority.apply")
+        if let error = inspection.authorityError {
+            DiagnosticMessage(diagnostic: error)
         }
     }
 
@@ -295,9 +379,10 @@ package struct WhyThisValueView: View {
     }
 
     @ViewBuilder
-    private func content(_ explanation: FieldExplanationOutput, showsChoice: Bool = true) -> some View {
+    private func content(_ explanation: FieldExplanationOutput) -> some View {
         let envelope = (try? JSONValue(encoding: explanation.envelope)).flatMap(FieldEnvelope.init)
-        if showsChoice, let envelope {
+        publicationNotice(explanation.publication)
+        if let envelope {
             explainedResult(envelope, origin: explanation.origin)
             choice(envelope)
             if case .cached = envelope.result {
@@ -306,7 +391,7 @@ package struct WhyThisValueView: View {
                 )
                 .font(.caption).foregroundStyle(.secondary)
             }
-        } else if showsChoice {
+        } else {
             Text("Unsupported field state").font(.headline).foregroundStyle(CubbyTokens.warning)
             ExplanationEvidenceValue(value: (try? JSONValue(encoding: explanation.envelope)) ?? .null)
         }
@@ -376,7 +461,16 @@ package struct WhyThisValueView: View {
             DisplayImageChainStack(chain: imageChain, subject: subject)
         }
         if let breakdown = explanation.qualityBreakdown {
-            qualityBreakdown(breakdown)
+            Divider()
+            sectionLabel("Quality checks")
+            QualityExplanationView(
+                breakdown: breakdown, currentControls: explanation.currentQualityControls,
+                inspection: inspection)
+        }
+        let unlisted = CurrentQualityControls.unlisted(in: explanation)
+        if !unlisted.isEmpty {
+            Divider()
+            CurrentQualityControls(checks: unlisted, inspection: inspection)
         }
         if explanation.truncated {
             Text("Evidence is bounded; the displayed sources are not an exhaustive list.")
@@ -384,14 +478,38 @@ package struct WhyThisValueView: View {
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
         }
         ForEach(Array(explanation.actions.enumerated()), id: \.offset) { _, action in
-            if action.kind == "edit_source" {
+            if action.kind == "editSource" {
                 NavigationLink(
-                    action.label,
-                    value: Route.entityDetail(action.target.entityKind, id: action.target.entityId))
+                    value: Route.entityDetail(action.target.entityKind, id: action.target.entityId)
+                ) {
+                    Label(action.label, icon: .open)
+                        .foregroundStyle(CubbyTokens.interaction)
+                        .frame(minHeight: CubbyTokens.hitTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
         }
         technicalDetails(explanation, envelope: envelope)
         if let envelope { freshness(envelope) }
+    }
+
+    /// Whether the evidence below still describes the published value.
+    @ViewBuilder
+    private func publicationNotice(_ publication: FieldExplanationOutputPublication?) -> some View {
+        switch publication {
+        case .superseded(let notice):
+            Label(notice.reason, icon: .warning)
+                .font(.callout).foregroundStyle(CubbyTokens.warningInk)
+            Button("Refresh value and explanation") {
+                appModel.recordEntityMutation(keys: [subject.entity])
+            }
+            .buttonStyle(.borderless)
+        case .unavailable(let notice):
+            Text(notice.reason).font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
+        case .current, .unrecognized, nil:
+            EmptyView()
+        }
     }
 
     @ViewBuilder
@@ -674,60 +792,11 @@ package struct WhyThisValueView: View {
 
     // MARK: Quality, details, freshness
 
-    @ViewBuilder
-    private func qualityBreakdown(_ breakdown: QualityBreakdown) -> some View {
-        Divider()
-        sectionLabel("Quality checks")
-        if let score = breakdown.score {
-            Text(
-                "\(score)/100 · \(breakdown.passed) of \(breakdown.passed + breakdown.missing) · \(breakdown.exempt) exempt"
-            )
-            .font(.headline.monospacedDigit())
-        } else if breakdown.exempt > 0 {
-            Text("All exempt · \(breakdown.exempt)").font(.headline)
-        } else {
-            Text("Not assessed").font(.headline)
-        }
-        Text(breakdown.summary).font(.callout.monospacedDigit())
-        Picker("Filter checks", selection: $checkFilter) {
-            ForEach(CheckFilter.allCases, id: \.self) { filter in
-                Text(filter.rawValue).tag(filter)
-            }
-        }
-        .pickerStyle(.segmented)
-        let visible = breakdown.checks.filter { check in
-            if check.weight == 0 { return true }
-            switch checkFilter {
-            case .all: return true
-            case .missing: return check.state == .gap
-            case .passed: return check.state == .satisfied
-            case .exempt: return check.state == .excepted
-            }
-        }
-        if visible.isEmpty { Text("No checks in this view.").foregroundStyle(.secondary) }
-        ForEach(visible, id: \.check) { check in
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                Text(check.label).font(.callout.weight(.semibold))
-                Text("\(check.stateLabel) · \(check.weightLabel)")
-                    .font(.caption).foregroundStyle(.secondary)
-                if check.state == .gap { Text(check.description).font(.callout) }
-                DataExceptionControl(
-                    draft: .init(entityID: subject.id, check: DataCheck(rawValue: check.check)),
-                    isGap: check.state == .gap,
-                    options: check.exceptionReasons.map { .init(reason: $0.reason, label: $0.label) },
-                    recorded: check.exception.map { ($0.reason, $0.note, $0.state == .stale) },
-                    onChanged: reload
-                )
-                Text("\(check.facet) · \(check.check)").font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
     private func technicalDetails(_ explanation: FieldExplanationOutput, envelope: FieldEnvelope?)
         -> some View
     {
-        DisclosureGroup {
+        @Bindable var inspection = inspection
+        return DisclosureGroup(isExpanded: $inspection.showsTechnicalDetails) {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(explanation.rule.description).font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
@@ -748,8 +817,19 @@ package struct WhyThisValueView: View {
                         Text(caveat).font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                DisclosureGroup("Raw evidence and check identifiers") {
-                    RawRecordDisclosure(raw: resolvedRaw ?? .null)
+                if case .value(.some(let evidence)) = explanation.resolutionEvidence,
+                    let outcome = evidence.outcome
+                {
+                    Text("Outcome: \(FieldKeyWords.spaced(outcome.rawValue))").font(.caption)
+                }
+                DisclosureGroup(
+                    "Raw evidence and check identifiers", isExpanded: $inspection.showsRawEvidence
+                ) {
+                    if inspection.showsRawEvidence {
+                        RawEvidenceView(
+                            raw: inspection.raw ?? .null, lines: inspection.rawLines,
+                            query: $inspection.evidenceQuery)
+                    }
                 }
                 .font(.caption)
             }
@@ -806,145 +886,7 @@ package struct WhyThisValueView: View {
         .font(.callout)
     }
 
-    private func sectionLabel(_ text: String) -> some View {
-        Text(text.uppercased()).font(.caption2.weight(.semibold)).tracking(0.6)
-            .foregroundStyle(CubbyTokens.graphiteSecondary)
-            .accessibilityAddTraits(.isHeader)
-    }
-
-    // MARK: Loading
-
-    private func reload() {
-        resolved = nil
-        resolvedRaw = nil
-        Task { await load() }
-    }
-
-    private func load() async {
-        guard !notAssessed, resolved == nil else { return }
-        loadError = nil
-        do {
-            let result = try await appModel.client.fieldExplanationWithRaw(
-                subject: subject, field: field.key, surface: surface, scope: scope)
-            try Task.checkCancellation()
-            resolved = result.explanation
-            resolvedRaw = result.raw
-        } catch  where error.isCancellation {
-        } catch {
-            guard !Task.isCancelled else { return }
-            loadError = appModel.handleInlineError(error, context: "detail.fieldExplanation")
-        }
-    }
-}
-
-/// Quality exceptions use the existing server commands; failed saves retain the person's draft.
-private struct DataExceptionControl: View {
-    struct Draft {
-        let entityID: String
-        let check: DataCheck
-    }
-
-    struct Option {
-        let reason: DataExceptionReason
-        let label: String
-    }
-
-    let draft: Draft
-    let isGap: Bool
-    let options: [Option]
-    let recorded: (DataExceptionReason, String, Bool)?
-    let onChanged: () -> Void
-    @Environment(AppModel.self) private var appModel
-    @State private var editing = false
-    @State private var reason: DataExceptionReason?
-    @State private var note = ""
-    @State private var saving = false
-    @State private var saveError: ErrorDiagnostic?
-
-    private var knownCheck: Bool { DataCheck.allCases.contains(draft.check) }
-    private var permittedOptions: [Option] {
-        options.filter { DataExceptionReason.allCases.contains($0.reason) }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            if let recorded {
-                Text(recorded.2 ? "Exception needs review" : "Recorded exception")
-                    .font(.caption.weight(.medium))
-                Text("\(recorded.0.rawValue): \(recorded.1)").font(.caption)
-            }
-            if editing {
-                Picker("Exception reason", selection: $reason) {
-                    Text("Choose a reason").tag(DataExceptionReason?.none)
-                    ForEach(permittedOptions, id: \.reason) { option in
-                        Text(option.label).tag(Optional(option.reason))
-                    }
-                }
-                TextField("Exception note", text: $note, axis: .vertical)
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityLabel("Exception note")
-                HStack {
-                    Button("Save exception") { Task { await save() } }
-                        .disabled(
-                            saving || reason == nil
-                                || note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("Cancel") { editing = false }
-                        .disabled(saving)
-                }
-            } else if knownCheck && (isGap || recorded != nil) && !permittedOptions.isEmpty {
-                Button(recorded == nil ? "Record exception" : "Edit exception") {
-                    reason = recorded.flatMap { value in
-                        permittedOptions.contains(where: { $0.reason == value.0 }) ? value.0 : nil
-                    }
-                    note = recorded?.1 ?? ""
-                    saveError = nil
-                    editing = true
-                }
-            }
-            if knownCheck && recorded != nil {
-                Button("Clear exception") { Task { await clear() } }.disabled(saving)
-            }
-            if let saveError {
-                ActionFailureNotice(title: "Couldn’t update exception", diagnostic: saveError)
-            }
-            if saving { ProgressView().controlSize(.small).accessibilityLabel("Saving exception") }
-        }
-        .buttonStyle(.borderless)
-    }
-
-    private func save() async {
-        guard knownCheck, let reason, permittedOptions.contains(where: { $0.reason == reason }) else {
-            return
-        }
-        saving = true
-        saveError = nil
-        defer { saving = false }
-        do {
-            _ = try await appModel.client.setDataException(
-                .init(entityId: draft.entityID, check: draft.check, reason: reason, note: note))
-            editing = false
-            onChanged()
-        } catch  where error.isCancellation {
-        } catch {
-            saveError = appModel.handleInlineError(error, context: "detail.saveException")
-        }
-    }
-
-    private func clear() async {
-        guard knownCheck else { return }
-        saving = true
-        saveError = nil
-        defer { saving = false }
-        do {
-            _ = try await appModel.client.clearDataException(
-                .init(entityId: draft.entityID, check: draft.check))
-            editing = false
-            onChanged()
-        } catch  where error.isCancellation {
-        } catch {
-            saveError = appModel.handleInlineError(error, context: "detail.clearException")
-        }
-    }
+    private func sectionLabel(_ text: String) -> some View { InspectorSectionLabel(text) }
 }
 
 // MARK: - Display image chain

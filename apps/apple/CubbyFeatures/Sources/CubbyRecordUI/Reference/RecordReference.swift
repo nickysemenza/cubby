@@ -26,11 +26,14 @@ package struct RecordReference: Hashable {
     package var imageURL: URL?
     /// The one self-explaining value a chip draws after the name ("$9.36", "Jan 3").
     package var fact: String?
+    /// How the record on screen relates to this one, in the caller's declared words ("Vendor").
+    package var relationship: String?
     package var state: State = .live
 
     package init(
         entity: EntityKey, id: String, title: String? = nil, qualifier: String? = nil,
-        emoji: String? = nil, imageURL: URL? = nil, fact: String? = nil, state: State = .live
+        emoji: String? = nil, imageURL: URL? = nil, fact: String? = nil,
+        relationship: String? = nil, state: State = .live
     ) {
         self.entity = entity
         self.id = id
@@ -39,13 +42,16 @@ package struct RecordReference: Hashable {
         self.fact = fact
         self.emoji = emoji
         self.imageURL = imageURL
+        self.relationship = relationship
         self.state = state
     }
 
-    package init(_ reference: EntityFieldValue.Reference, state: State = .live) {
+    package init(
+        _ reference: EntityFieldValue.Reference, relationship: String? = nil, state: State = .live
+    ) {
         self.init(
             entity: reference.entity, id: reference.id, title: reference.name, emoji: reference.emoji,
-            state: state)
+            relationship: relationship, state: state)
     }
 
     /// The record a link opens: the survivor of a merge, otherwise this one.

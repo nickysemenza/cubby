@@ -202,6 +202,12 @@ private struct DataQualityInspectorRailSpecimen: View {
                         detail: "Match to a USDA FoodData Central record."
                     ),
                 ],
+                segments: [
+                    ScoreSegment(id: "passed", label: "5 checks", state: .pass, weight: 5),
+                    ScoreSegment(id: "gap-1", label: "Barcode", state: .gap),
+                    ScoreSegment(id: "gap-2", label: "Nutrition mapping", state: .gap),
+                ],
+                tally: "5 of 7",
                 provenance: [
                     InspectorFact(label: "Source", value: "EML-7F2A"),
                     InspectorFact(label: "Updated", value: "2h ago"),

@@ -1895,13 +1895,11 @@ package struct EntityListView: View {
         HStack(spacing: CubbyTokens.Space.xs) {
             FieldValueStatus(raw: row.raw, field: field)
             if field.listRenderer == .dataQuality {
-                if EntityRowPresentation.needsData(in: row) {
-                    HStack(spacing: CubbyTokens.Space.xs) {
-                        Circle().fill(CubbyTokens.warning).frame(width: 6, height: 6)
-                        Text("Needs data")
-                    }
-                } else if let status = row.raw.recordValue("dataQuality")?["status"]?.stringValue {
-                    Text(field.valueOptions?.first { $0.value == status }?.label ?? status)
+                if let quality = QualityScore(row: row.raw) {
+                    QualityTableCell(
+                        quality: quality,
+                        label: field.valueOptions?.first { $0.value == quality.status }?.label
+                            ?? quality.statusLabel)
                 }
             } else if let reference = EntityFieldValue.reference(
                 in: row.raw, field: field, surface: "list")

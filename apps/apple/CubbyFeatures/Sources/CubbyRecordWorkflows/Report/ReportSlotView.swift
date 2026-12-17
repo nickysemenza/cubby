@@ -1,4 +1,3 @@
-import Charts
 import CubbyAppCore
 import CubbyAppServices
 import CubbyDesignSystem
@@ -404,75 +403,145 @@ private struct ReportStatsView: View {
 
 // MARK: - Chart
 
+/// A server series, read mark by mark. Labels can repeat, so a mark is named by its place and
+/// label together; a value that names a record is the link to it.
 private struct ReportChartView: View {
     let chart: ReportPresentation.Chart
+    @State private var selection = MarkSelection()
+    @State private var expanded = false
+    private static let foldedRows = 8
+
+    private struct Item: Identifiable {
+        let id: String
+        let bar: ReportPresentation.Bar
+        let tone: SummaryTone
+    }
+
+    /// An untoned part of a whole takes a category hue so its row and segment can be matched.
+    private var items: [Item] {
+        chart.bars.enumerated().map { index, bar in
+            let tone: SummaryTone =
+                switch bar.tone {
+                case .positive: .positive
+                case .warning: .warning
+                case .destructive: .destructive
+                case .muted: .neutral
+                case nil: chart.mark == .stack ? .category(index) : .interaction
+                }
+            return Item(id: "\(index):\(bar.label)", bar: bar, tone: tone)
+        }
+    }
+
+    private var label: String { chart.title ?? "Chart" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             if let title = chart.title { Text(title).cubbyEyebrow() }
-            switch chart.mark {
-            case .stack: stack
-            case .line: line
-            case .bar: bars
+            if chart.bars.isEmpty {
+                Text("No data").font(.footnote).foregroundStyle(.secondary)
+            } else {
+                switch chart.mark {
+                case .stack: stack
+                case .line: line
+                case .bar: rows(items)
+                }
             }
             if let caption = chart.caption {
                 Text(caption).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
-    /// One segmented bar against the estimate marker.
-    private var stack: some View {
-        Chart {
-            ForEach(chart.bars) { bar in
-                BarMark(x: .value("Amount", bar.value))
-                    .foregroundStyle(bar.tone?.color ?? CubbyTokens.interaction)
-                    .accessibilityLabel(bar.label)
-                    .accessibilityValue(bar.text)
-            }
-            if let marker = chart.marker {
-                RuleMark(x: .value("Estimate", marker))
-                    .foregroundStyle(.secondary)
-                    .annotation(position: .top, alignment: .trailing) {
-                        Text("Estimate").font(.caption2).foregroundStyle(.secondary)
+    /// One segmented bar against the estimate marker, then each part in words.
+    @ViewBuilder private var stack: some View {
+        AllocationBar(
+            segments: items.map {
+                SummarySplitSegment(
+                    $0.bar.label, value: $0.bar.value, valueText: $0.bar.text, tone: $0.tone, id: $0.id)
+            },
+            label: label, marker: chart.marker, selection: $selection)
+        if chart.marker != nil {
+            Text("The dark rule marks the estimate.").font(.caption2).foregroundStyle(.secondary)
+        }
+        VStack(spacing: 0) {
+            ForEach(items) { item in
+                linked(item) {
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        SummarySwatch(color: item.tone.color)
+                        Text(item.bar.label)
+                            .foregroundStyle(
+                                item.bar.ref == nil ? CubbyTokens.foreground : CubbyTokens.interaction)
+                        Spacer(minLength: CubbyTokens.Space.sm)
+                        Text(item.bar.text).font(.cubbyData)
                     }
-            }
-        }
-        .chartXScale(domain: 0...max(chart.scaleMax, 1))
-        .chartXAxis(.hidden)
-        .frame(height: 44)
-    }
-
-    private var line: some View {
-        Chart(chart.bars) { bar in
-            LineMark(x: .value("Month", bar.label), y: .value("Amount", bar.value))
-            PointMark(x: .value("Month", bar.label), y: .value("Amount", bar.value))
-                .accessibilityLabel(bar.label)
-                .accessibilityValue(bar.text)
-        }
-        .foregroundStyle(CubbyTokens.interaction)
-        .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) }
-        .frame(height: 160)
-    }
-
-    private var bars: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            Chart(chart.bars) { bar in
-                BarMark(x: .value("Amount", bar.value), y: .value("Label", bar.label))
-                    .foregroundStyle(bar.tone?.color ?? CubbyTokens.interaction)
-                    .accessibilityLabel(bar.label)
-                    .accessibilityValue(bar.text)
-            }
-            .chartXAxis(.hidden)
-            .frame(height: CGFloat(max(chart.bars.count, 1)) * 28)
-            // A bar cannot be a link, so records the bars name are listed beneath it.
-            ForEach(chart.bars.filter { $0.ref != nil }) { bar in
-                if let route = routeTarget(bar.ref) {
-                    NavigationLink(value: route) {
-                        LabeledContent(bar.label) { Text(bar.text).font(.cubbyData) }
-                    }
+                    .font(.subheadline)
+                    .frame(minHeight: CubbyTokens.hitTarget)
+                    .background(selection.active == item.id ? CubbyTokens.well : .clear)
+                    .contentShape(Rectangle())
+                    .accessibilityElement(children: .combine)
                 }
             }
+        }
+    }
+
+    /// The server's order along the axis, its extremes in words, and every point on request.
+    @ViewBuilder private var line: some View {
+        let points = items.map {
+            PeriodPoint(id: $0.id, label: $0.bar.label, value: $0.bar.value, valueText: $0.bar.text)
+        }
+        PeriodSeriesChart(points: points, mark: .line, label: label, selection: $selection, height: 120)
+        HStack {
+            Text(points.first?.label ?? "")
+            Spacer(minLength: CubbyTokens.Space.sm)
+            Text(points.count > 1 ? points.last?.label ?? "" : "")
+        }
+        .font(.caption2).foregroundStyle(.secondary)
+        .accessibilityHidden(true)
+        PeriodReadout(points: points, selection: selection, resting: extent)
+        DisclosureGroup("Values", isExpanded: $expanded) {
+            ForEach(items) { item in
+                linked(item) {
+                    LabeledContent(item.bar.label) { Text(item.bar.text).font(.cubbyData) }
+                }
+            }
+        }
+        .font(.caption)
+    }
+
+    private var extent: String {
+        let sorted = chart.bars.sorted { $0.value < $1.value }
+        guard let low = sorted.first, let high = sorted.last, low.value < high.value else {
+            return chart.bars.last?.text ?? ""
+        }
+        return "Low \(low.text) · High \(high.text)"
+    }
+
+    /// Ranked rows from one shared zero; the row itself opens the record it names.
+    @ViewBuilder private func rows(_ items: [Item]) -> some View {
+        let domain = RankedBarRow.domain(items.map(\.bar.value))
+        ForEach(expanded ? items : Array(items.prefix(Self.foldedRows))) { item in
+            linked(item) {
+                RankedBarRow(
+                    bar: RankedBar(
+                        id: item.id, label: item.bar.label, value: item.bar.value,
+                        valueText: item.bar.text, color: item.tone.color),
+                    domain: domain, linked: item.bar.ref != nil)
+            }
+        }
+        if items.count > Self.foldedRows {
+            Button(expanded ? "Show fewer" : "Show all \(items.count)") { expanded.toggle() }
+                .buttonStyle(.borderless)
+                .font(.caption)
+                .frame(minHeight: CubbyTokens.hitTarget)
+        }
+    }
+
+    @ViewBuilder private func linked(_ item: Item, @ViewBuilder content: () -> some View) -> some View {
+        if let route = routeTarget(item.bar.ref) {
+            NavigationLink(value: route, label: content).buttonStyle(.plain)
+        } else {
+            content()
         }
     }
 }
