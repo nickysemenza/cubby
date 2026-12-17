@@ -82,6 +82,7 @@ import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
   email as emailTable,
   expense,
+  financialTransaction,
   financialTransactionAllocation,
   purchase,
   sourceOrderObservation,
@@ -584,6 +585,60 @@ async function assertExistingOrdersReviewed(
           : null,
     },
   );
+  // An installment invoice can have its own number and arrive months after
+  // the order. Compare the payment date and allocated share, not the order
+  // date or entire charge. Matching money prompts review, never a merge.
+  const paymentDates = new Set([
+    ...(receiptDate ? [receiptDate] : []),
+    ...(mail.receivedAt ? [householdLocalDate(mail.receivedAt)] : []),
+    ...order.payments.flatMap(({ amount, chargedAt }) =>
+      amount === total && chargedAt
+        ? [householdLocalDate(new Date(chargedAt))]
+        : [],
+    ),
+  ]);
+  const installments =
+    total !== null && total > 0 && paymentDates.size > 0
+      ? await getDb(db)
+          .selectDistinct({ id: purchase.shortcode })
+          .from(purchase)
+          .innerJoin(
+            financialTransactionAllocation,
+            eq(financialTransactionAllocation.purchaseId, purchase.id),
+          )
+          .innerJoin(
+            financialTransaction,
+            eq(
+              financialTransaction.id,
+              financialTransactionAllocation.transactionId,
+            ),
+          )
+          .where(
+            and(
+              eq(purchase.vendorId, input.vendorId),
+              notDeleted(purchase),
+              ne(purchase.lifecycleDisposition, "cancelled"),
+              notDeleted(financialTransactionAllocation),
+              notDeleted(financialTransaction),
+              eq(financialTransaction.status, "posted"),
+              eq(financialTransaction.kind, "purchase"),
+              eq(
+                financialTransactionAllocation.amountMinor,
+                moneyToMinor(total),
+              ),
+              sql`${purchase.statedTotal} > ${financialTransactionAllocation.amountMinor}`,
+              or(
+                ...Array.from(paymentDates, (paymentDate) =>
+                  between(
+                    sql<string>`coalesce(${financialTransaction.transactionDate}, ${financialTransaction.postedDate})`,
+                    shiftPlainDate(paymentDate, -RECEIPT_DAYS),
+                    shiftPlainDate(paymentDate, RECEIPT_DAYS),
+                  ),
+                ),
+              ),
+            ),
+          )
+      : [];
   const plausible = candidates.filter(
     (candidate) =>
       !candidate.differentLines &&
@@ -612,10 +667,24 @@ async function assertExistingOrdersReviewed(
     },
     {
       purchases: [],
-      idless: [...new Set([...plausible.map(({ id }) => id), ...woken])],
+      idless: [
+        ...new Set([
+          ...plausible.map(({ id }) => id),
+          ...installments.map(({ id }) => id),
+          ...woken,
+        ]),
+      ],
     },
   );
   if (owner.kind !== "review") return;
+  const payments = installments.filter(({ id }) =>
+    owner.candidates.includes(id),
+  );
+  if (payments.length)
+    throw createAppError(
+      "ORDER_IDENTITY_CANDIDATE",
+      `${payments.map(({ id }) => id).join(", ")} has a posted payment matching this amount near the payment date. Compare the invoice with the full order. Link evidence of an installment to the existing Purchase without replacing its lines. If these are separate orders, a member can mark them distinct with distinctFromPurchases.`,
+    );
   const unreviewed = plausible.filter(({ id }) =>
     owner.candidates.includes(id),
   );

@@ -110,6 +110,19 @@ recovery when Code Mode is unavailable.
      When the debit has yet to appear, name that payment as the wake evidence.
      Preserve the notice as evidence and let the posted charge supply the
      movement.
+   - **Quotes and holds**. Read the revisions and correspondence together.
+     A sales order number, priced options, a balance due or a request to hold
+     goods for inspection does not establish an order. Look for acceptance,
+     a confirmed order, payment or fulfillment. For a priced quote, preserve
+     the original and resolve it as `unresolved` with category `source_held`
+     naming the missing order confirmation.
+   - **Deposits and installments**. Check the invoice's order reference and
+     posted allocations at the Vendor, even when the invoice number differs.
+     Link a payment on a booked order as evidence. If only a request to pay
+     is available and no order is confirmed, wait for the confirmation or
+     posted charge under `source_held`. Keep the full item costs once.
+     A deferred balance is neither a discount nor a second acquisition.
+     Keep independently contracted progress payments separate.
    - **An order with priced lines** (confirmation, receipt, invoice): import it.
      A USD confirmation that prints its total and item names but no item
      prices imports the same way, as `needs_review` with reason
