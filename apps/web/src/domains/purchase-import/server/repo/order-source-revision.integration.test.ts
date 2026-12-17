@@ -302,6 +302,7 @@ describe("order source retraction and revision", () => {
 
   it.each([
     "matched",
+    "prior export",
     "mismatched",
     "extra offset",
     "member cost",
@@ -311,7 +312,25 @@ describe("order source retraction and revision", () => {
     "handles a zero-total cancellation export with %s existing offsets",
     async (scenario) => {
       const w = await world(scenario === "charged" ? 40 : null);
-      await w.mail("confirm", confirmation);
+      if (scenario === "prior export") {
+        await memberImport(ctx.db, ctx.actor, {
+          key: "confirmation-export",
+          orders: [
+            {
+              stableOrderId: "confirmation-export",
+              vendorId: w.vendor.shortcode,
+              source: {
+                kind: "vendor_export",
+                externalKey: "synthetic:confirmation",
+                checksum: await sha256Hex(JSON.stringify(confirmation)),
+              },
+              extraction: { status: "ready", candidate: confirmation },
+            },
+          ],
+        });
+      } else {
+        await w.mail("confirm", confirmation);
+      }
       const before = await w.state();
       expect(before.allocations).toHaveLength(scenario === "charged" ? 1 : 0);
       const order = before.purchases[0]!;
@@ -379,7 +398,9 @@ describe("order source retraction and revision", () => {
           {
             ...original.purchases[0],
             lifecycleDisposition:
-              scenario === "matched" ? "cancelled" : "active",
+              scenario === "matched" || scenario === "prior export"
+                ? "cancelled"
+                : "active",
           },
         ],
       };
