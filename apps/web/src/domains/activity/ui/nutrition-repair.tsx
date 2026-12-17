@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { product } from "~/integrations/tanstack-query/generated/domains/product.gen";
+import { formatServingSize } from "~/lib/number-format";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { showErrorToast } from "~/ui/primitives/error-details";
@@ -100,7 +101,10 @@ export function NutritionRepair({
               {change.label || change.servingGrams ? (
                 <p>
                   1 serving →{" "}
-                  {change.label?.servingGrams ?? change.servingGrams} g
+                  {change.label
+                    ? formatServingSize(change.label.servingGrams)
+                    : change.servingGrams &&
+                      formatServingSize(change.servingGrams)}
                 </p>
               ) : null}
               {change.fdcId ? (

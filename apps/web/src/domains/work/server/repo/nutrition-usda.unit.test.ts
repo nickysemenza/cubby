@@ -5,6 +5,7 @@ import {
   matchesBrandedLabel,
   matchesBrandedVariant,
   matchesFood,
+  servingText,
 } from "./nutrition-usda";
 
 const flakes = foodSummaryCompact.parse({
@@ -28,6 +29,20 @@ const flakes = foodSummaryCompact.parse({
 });
 
 describe("nutrition repair USDA evidence", () => {
+  it("formats USDA float noise without changing the serving used for calculations", () => {
+    const serving = {
+      serving_size: Math.fround(0.6),
+      serving_size_unit: "g",
+      household_serving_fulltext: "1/8 tsp",
+    };
+    const food = foodSummaryCompact.parse({
+      ...flakes,
+      brandedFoodInfo: { ...flakes.brandedFoodInfo, serving },
+    });
+    expect(servingText(food)).toBe("1/8 tsp · 0.6 g");
+    expect(food.brandedFoodInfo?.serving.serving_size).toBe(Math.fround(0.6));
+  });
+
   it("requires the same brand and complete variant", () => {
     expect(
       matchesBrandedVariant(

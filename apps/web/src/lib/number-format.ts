@@ -192,6 +192,16 @@ export function formatCount(value: number, decimals = 0): string {
   return frac ? `${sign}${grouped}.${frac}` : `${sign}${grouped}`;
 }
 
+/** Keep small serving sizes legible without exposing USDA float noise. */
+export function formatServingSize(
+  value: number,
+  unit: "g" | "ml" = "g",
+): string {
+  const amount =
+    value > 0 && value < 0.0001 ? String(value) : formatCount(value, 4);
+  return amount + (unit === "ml" ? " mL" : " g");
+}
+
 /** Format a count in compact notation (e.g. "1.2K"). */
 export function formatCompactCount(
   value: number,

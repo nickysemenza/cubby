@@ -94,7 +94,7 @@ describe("USDA Quick Log", () => {
     const log = vi.fn().mockResolvedValue(false);
     render(<UsdaQuickLog isSubmitting={false} onLog={log} />);
     fireEvent.click(screen.getByRole("button", { name: "Synthetic drink" }));
-    await chooseUnit("serving · 240 ml");
+    await chooseUnit("serving · 240 mL");
     fireEvent.change(screen.getByLabelText("Amount"), {
       target: { value: "2" },
     });

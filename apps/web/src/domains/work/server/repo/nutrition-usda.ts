@@ -14,6 +14,7 @@ import { getProductUsdaSuggestionSource } from "~/domains/product/server/repo/us
 import { isUnknownBrandName } from "~/lib/brand-name-utils";
 import { genericReferenceId } from "~/lib/label-nutrition";
 import { productServingGrams } from "~/lib/meal-food-nutrition";
+import { formatServingSize } from "~/lib/number-format";
 import { referenceName } from "~/lib/produce-reference";
 import { unitMappingsFromFood, usdaServing } from "~/lib/unit-mapping-utils";
 import type { USDAClient } from "~/server/clients/usda";
@@ -25,7 +26,7 @@ export function servingText(food: FoodSummaryCompact) {
   if (!serving) return null;
   return [
     food.brandedFoodInfo?.serving.household_serving_fulltext,
-    serving.value + " " + (serving.unit === "ml" ? "mL" : "g"),
+    formatServingSize(serving.value, serving.unit),
     serving.source === "USDA NLEA serving" ? "USDA reference (NLEA)" : null,
   ]
     .filter(Boolean)

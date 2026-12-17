@@ -23,6 +23,7 @@ import {
   calculateFoodAmount,
   productServingGrams,
 } from "~/lib/meal-food-nutrition";
+import { formatServingSize } from "~/lib/number-format";
 import { servingBasisUnit } from "~/lib/unit-mapping-utils";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -546,7 +547,11 @@ async function review(db: Database, choice: Choice, usda?: FoodLookup) {
     const change = proposal.products.find((p) => p.id === food.id)!;
     function size(f: Food) {
       const grams = productServingGrams(f);
-      return grams ? grams + " g" : f.food ? servingText(f.food) : null;
+      return grams
+        ? formatServingSize(grams)
+        : f.food
+          ? servingText(f.food)
+          : null;
     }
     function serving(f: Food) {
       const amount = size(f);
