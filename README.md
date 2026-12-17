@@ -10,13 +10,17 @@ Cubby is built for our home and nobody else. There are no sign-ups, no tenants, 
 
 ### We build Cubby for our own home
 
-The developer is also a household member. Optimize for the time we spend using, maintaining and fixing Cubby together. Prefer one working setup, useful defaults and a quick path from a surprising result to its evidence, a correction and a way to verify the fix. Keep those tools close to the record and out of the way during everyday use.
+We develop and use Cubby. Optimize for our time using, maintaining and fixing it. Put evidence, correction and verification beside the record. Keep everyday screens quiet.
 
-Before adding a separate build, admin screen, configuration option or service, name the problem it solves for this home. Test the path we actually use, including the installed client. A shared home still has distinct members, private sources and decisions that belong to each person.
+Prefer one working setup. Justify each new service, build or setting with a household need. Test the installed client. Respect each member’s private sources and decisions.
 
 ### Complete household outcomes
 
 Move from processing individual records to completing household outcomes. When an order arrives, follow the evidence until we know what we bought, who bought it, what arrived and how we paid. Reuse what we already know across the household. Keep each fact at its source and make it easy to see and correct wherever we use it.
+
+### One toolset for Pi and every agent
+
+Give Pi the outcome. Let it interpret unfamiliar evidence through shared MCP tools. Domains own permissions, proof, writes and undo. Aim for seconds. Fetch independent facts together, reuse verified work and resume only what changed. Show the source, the actor and the next trigger for every wait.
 
 ### It just works automatically
 
@@ -46,12 +50,12 @@ There are no external API consumers to protect. Refactor, rearchitect, or break 
 
 - **Food, recipes, and nutrition.** Recipes join to stocked Products, staples, unit mappings, and USDA FoodData Central for per-person meal nutrition and recipe cost. Import recipes from URLs with Browser Run scraping or from EPUB cookbooks.
 - **Belongings, photos, and QR labels.** A nested Location tree holds Inventory with printable QR labels, barcode scanning, and deliberate recounts. Photograph a closet or shelf for photo inventory Runs and Visual identify against existing Products.
-- **Orders, mail, and documents.** Gmail discovery, the Cubby Capture Chrome extension, Shop MCP, receipts, and bank statements converge on the same Purchase. Cubby Capture runs in a member's own signed-in Chrome session (with post-DOM classification, URL sanitization, and fingerprinting in shared Rust/WASM) to capture order pages, discover missing or unitemized orders on order lists, enrich product photos and details, and clip recipes or PDFs. PDF invoices and manuals are indexed with OCR and Cloudflare AI Search.
+- **Orders, mail, and documents.** Gmail, Chrome Capture, Shop MCP, receipts and bank statements converge on one Purchase. Capture reads signed-in orders and listings, enriches Products and clips recipes or PDFs. Shared Rust/WASM handles classification, URL safety and fingerprints. OCR and Cloudflare AI Search index invoices and manuals.
 - **Money and spending.** `Expense` is the single spend ledger. Contribution reports compare each member's outlay, transfers, and consumption, spending views split orders line by line, and cash-flow projections add planned expenses and project estimates.
 - **Projects, upkeep, and garden.** Track renovations, annual maintenance, task dependencies, and tool cost per use. Plan garden beds, track plantings from sowed to finished, and log dated notes and harvests with photos.
 - **Calendar, Reminders, and two-way CalDAV.** A 7-view calendar combines meals, tasks, expenses, and project spans. Two-way CalDAV, Apple Reminders (`VTODO` lists), and `webcal://` feeds run from a SQLite Durable Object so Calendar.app and Reminders.app never wake Neon.
 - **Multimodal search.** Global search combines PostgreSQL full-text and trigram matching with 512d EmbeddingGemma 2 text and photo vectors, BGE reranking, PDF AI Search, and visual photo similarity.
-- **Agents and MCP.** In-app Pi and external Claude Code or Codex sessions share one OAuth MCP contract, identical tool authority, and the household playbooks in [.agents/skills/](.agents/skills).
+- **Agents and MCP.** Pi, Claude Code and Codex share [playbooks](.agents/skills/) and MCP operations. Each session acts within its grants.
 
 ## Tenets
 
@@ -64,7 +68,7 @@ These are standing decisions. Any proposal that contradicts one is rejected.
 5. **Cubby acts first, accepted history stands, and nights stay quiet.** [Agent write authority](docs/adr/0031-member-sessions-answer-record-gaps.md#authority) and [open work](docs/guide/work-queue.md#open-work) govern automatic writes, [accepted history stands](docs/adr/0032-accepted-history-stands.md), and [one answer covers its group](docs/guide/entity-connections.md#standing-answers). New automatic work waits from 23:00 to 07:00 Pacific so Neon can sleep.
 6. **Never retain unrelated mail bodies.** Keep sender, subject, and received date for every scanned Email, and drop body and attachments when unrelated.
 7. **Awesome without overkill.** Keep rare imports interactive. Extend an existing workflow before adding a new one. Share code when a second real use removes duplication. Keep daily and device-specific actions native. Link directly to web reviews for rare complex decisions.
-8. **Browser work belongs to Runs.** Give AI the goal and the current page. Let it choose each authorized step, inspect the result, extract evidence and recover when the page changes. Use shared browser tools. Avoid site-specific parsers, selectors and click scripts. Enforce access and ledger rules once across sites. When computer use succeeds in the same session and Cubby fails, treat the gap as a bug.
+8. **Browser work belongs to Runs.** Let AI navigate by evidence, without site-specific parsers, selectors or scripts. Check access at each step. If computer use succeeds in the same session and Cubby fails, treat the gap as a bug.
 
 ### Product direction
 

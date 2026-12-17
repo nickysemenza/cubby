@@ -1,0 +1,73 @@
+# Does Pi finish the job better than computer use?
+
+**Verdict · unproven.** We have no matched end-to-end comparison across all four alternatives. The first test is whether a member can leave after a single signal and return to a correct, verifiable result. A fast suggestion still leaves the work with the member.
+
+This is the living acceptance record for [Pi household outcomes](../plans/pi-household-outcomes.md). Update the affected rows in the change that alters behavior. Recheck after deployment and whenever the model, prompt, tool contract, grant, client, fixture or funding route changes. Keep old measurements in the history. Mark affected proof stale until repeated. Add a regression case when a new failure changes the definition of success.
+
+## What would earn a win?
+
+Compare each alternative separately on the same eligible cases. Keep absolute product goals even if every alternative is slow. These targets are proposed until calibrated against the first matched panel.
+
+| Gate                  | Required result                                                                                                                                                                              | Current evidence |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| G1 Correctness        | Zero unsupported changes, wrong identities, scope leaks, duplicate effects or unexplained ledger drift. No loss of correct field coverage or increase in false matches against any baseline. | Open             |
+| G2 Autonomy           | At least 90% of eligible external outcomes verified without intervention. Zero approval prompts for standing routine work.                                                                   | Open             |
+| G3 Responsiveness     | Warm p95 ≤1 s to useful saved facts and ≤1 s from ready command to browser claim. Measure separately.                                                                                        | Open             |
+| G4 Completion         | Warm active p95 ≤8 s for a Product, ≤20 s for a five-item order, ≤30 s for complex reconciliation. Flag every ordinary order taking ≥60 active seconds.                                      | Open             |
+| G5 Relative speed     | At least 10× faster median paired end-to-end completion with no slower p95. Compare both active and total elapsed time.                                                                      | Open             |
+| G6 Human effort       | At least 100× fewer interventions per 100 verified outcomes. Report total human minutes, approvals, context switches and repeat requests separately.                                         | Open             |
+| G7 Efficiency         | No extra recurring spend. No higher actual cost per verified outcome at matched coverage. No repeated external read on unchanged current evidence.                                           | Open             |
+| G8 Recovery           | Resume on the right trigger, with no repeated effects or lost work. A second identical delivery requires zero additional writes.                                                             | Open             |
+| G9 Explainability     | Every automated change has a source, actor, revision, evidence and tested correction. Every wait has a reason and next trigger.                                                              | Open             |
+| G10 Engineering speed | Measure 10× faster time from reproducible failure to verified fix on comparable changes, including checks and rework. Track release waits separately.                                        | Open             |
+
+A correctness failure blocks rollout. Do not claim overall superiority with a missing baseline, lower coverage, unresolved regression or unmeasured gate. A case where only Pi can finish is a coverage win. Never convert missing data, zero denominators or an unfinished comparison into a speed multiplier.
+
+## Head-to-head panel
+
+| Comparison                                | What it isolates                                          | Matched result |
+| ----------------------------------------- | --------------------------------------------------------- | -------------- |
+| Previous deployed Cubby                   | What the change bought us                                 | Unmeasured     |
+| ChatGPT with the same authorized evidence | Reasoning and manual handoffs                             | Unmeasured     |
+| Codex using Cubby MCP and Code Mode       | Value of Pi orchestration over the same operations        | Unmeasured     |
+| Codex using Chrome or computer use        | Ability to discover, navigate and finish unfamiliar tasks | Unmeasured     |
+
+1. Freeze starting state, task wording, expected facts, acceptable alternatives, forbidden effects and necessary waits **before** a run. Record model/version, effort, tools, effective permissions, account, client, revision, cache state and funding. Give each contender the same starting signal. Count any assistance. Record missing capabilities separately.
+2. Use disposable equivalent fixtures for writes. For live reads, use eligible authorized cases and independent verification. Never repeat a household write for benchmarking. Separate synthetic, eligible historical and fresh installed-client evidence. Hold out unfamiliar layouts. Rotate order, isolate caches and run cold and warm cohorts independently.
+3. Blind the adjudicator to the contender. Grade each required fact, citation, action, side effect, unresolved gap and correction against the frozen answer. Report wrong answers, correct abstentions, false absences and unnecessary escalations. A required decision handled correctly is a safe hold and remains outside autonomous completions.
+4. Start at the first eligible signal. Stop at independent readback. Include retries, tool discovery and human time. Subtract only documented external waits for active time. Count overlapping spans once. Break down scheduling, model, MCP, browser pickup, navigation, reporting, commit and verification. Keep failures, timeouts, offline cases and open ages visible.
+5. Publish the eligible count, paired completions, completion by deadline, median and nearest-rank p95. Report the median of paired baseline/Pi ratios on jointly verified cases. Show small samples as provisional, with raw ranges when fewer than 20 observations support a percentile. Include failed-attempt costs and interventions in the numerator. Report both billed and list costs, tokens, cached tokens, credits, throttles, retries, visits, useful facts per visit and duplicate reads. Unknown cost stays unknown.
+
+## Journey checklist
+
+Each row needs an independent live receipt for the relevant released path. **Local** means a named narrower check passed. **Open** means end-to-end proof is outstanding. **Waiting** needs a specific external trigger. **Failed** records a reproduced miss. **Verified** requires the tested version, environment, observation and independent readback. Mark earlier evidence **Stale** when its assumptions change.
+
+| ID  | Acceptance case                                                                                                                                          | Evidence still required                                                                                                                                   |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| J1  | Start with any one of mail, Shop, a bank charge, Capture, Work or MCP. Deliver duplicate and out-of-order originals with independently verified senders. | Open · same final order, all line items, exact variants, vendor and account, original receipts, linked mail and conserved postings across permutations    |
+| J2  | Split delivery, reused tracking, missing parcel contents, return, cancelled order and later refund                                                       | Open · per-parcel quantities, carrier milestones through delivery, no resurrection, no mistaken allocation, reversal and drift scan                       |
+| J3  | Familiar and unseen authenticated histories, multi-page lists, document, image and changed layout                                                        | Open · generic read-only navigation without site wiring, no false terminal miss, account mismatch refusal and challenge recovery                          |
+| J4  | Multiple devices, takeover, revoked grant, offline wake, interrupted script, lost acknowledgement and stale answer                                       | Open · correct claimant, bounded concurrency, durable resume, no cross-member evidence or repeated effects                                                |
+| J5  | Mail, photo, private browser, Member Pi, direct member portal and scheduled work                                                                         | Local · bounded read test below. Still prove shared scoped MCP discovery, typed actions, nested traces and real dispatch on each surface                  |
+| J6  | Every applicable incomplete entity and missing expected event appears in Work                                                                            | Open · all pages, counts, priorities, owners, silent sources, no private signals through filters, no duplicate questions                                  |
+| J7  | Found, explicitly absent, exempt, unresolved, waiting and conflicting evidence                                                                           | Open · a failed search never closes a gap. Record evidence, scope and expiry. Reopen on contradiction.                                                    |
+| J8  | Reconcile now from Vendor, Vendor Account, Purchase, Work, Capture and MCP                                                                               | Open · additive Fill gaps, explicit Refresh all, inclusive date bounds, join/retry, progress, grouped exceptions, preserved edits                         |
+| J9  | Exact financial link, ambiguous pair, later member edit and dependent undo                                                                               | Open · quiet reversible change, one decision for conflicts, safe stale refusal, frozen panel conservation and fair catch-up                               |
+| J10 | Manufacturer and retailer labels in Chrome and Safari, signed browser evidence and photo fallback                                                        | Open · exact product, package, serving mass, ingredients and nutrients, preserved decisions, meal impact, one question per ingredient, recent meals first |
+| J11 | Barcode with browser closed, manual discovery, handback and late result                                                                                  | Open · cited variant, trusted continuation, rejected stale response, known cost and no private data in public research                                    |
+| J12 | Inspect a changed field and its dependent effects from the record                                                                                        | Open · initiating client, opaque session, executor, nested calls and results, evidence, current source, history and safe correction                       |
+| J13 | Provider outage, credit exhaustion, grant lapse and quiet hours                                                                                          | Open · disclose next retry, respect existing funding, continue independent work and verify recovery                                                       |
+| J14 | Scripted and subscription replay, real installed clients and production                                                                                  | Open · current check results, generated consumer parity, matching deployed SHA, installed behavior and zero new findings in final sweep                   |
+
+## Evidence history
+
+The initial local checks below ran against the code in `b7ca7e3c4e`.
+
+Keep only synthetic details here. Keep private case identifiers, exact household measurements, approvals, logs and remaining waits in the private requirement-to-proof ledger. Use the same G and J identifiers in both. Git history preserves superseded results.
+
+| Date       | Scope                                                                                                            | Result             | What it proves                                                                                                                                                        |
+| ---------- | ---------------------------------------------------------------------------------------------------------------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-17 | J4, J5 · [read-code unit tests](../../apps/web/src/domains/purchase-agent/server/service/read-code.unit.test.ts) | Local · 2 passed   | Three independent children can overlap. A rejected child releases capacity. The call cap remains enforced and replay recovers detail references. No live speed claim. |
+| 2026-12-17 | J1, J14 · `MAIL_REPLAY_READ_CODE=1 pnpm --dir apps/web test:pi-mail`                                             | Local · 4/4 passed | Synthetic scripted coordinator replay including parcel lifecycle completed in 56.61 s for the suite. No subscription or installed-client comparison.                  |
+
+For each comparison append date, tested revision and client, gate IDs, cohort, baseline, sample size, verified/eligible, p50/p95, human effort, cost, regressions, proof location and next trigger. Link the [local replay instructions](import-journey.md#replay-synthetic-mail-locally) when reproducing coordinator behavior.

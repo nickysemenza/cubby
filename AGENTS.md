@@ -5,6 +5,7 @@
 - Evidence: Cubby → official export/API → Capture or Chrome MCP → `pnpm cubby cdp` → member. Log blockers, continue elsewhere. Bookkeeping blockers are bugs.
 - Quiet hours (23:00–07:00 PT) affect unattended crons only.
 - Read [Ethos](README.md#ethos). Trace clients. Justify machinery by failures or deduplication.
+- Update affected [Pi acceptance gates](docs/guide/pi-acceptance.md) with measured evidence or the missing proof when changing a Pi flow.
 - Developers are members. Prefer one setup, contextual recovery and member permissions. Never log out, clear sessions or revoke access.
 - Apple: one builder per checkout. Test targets. Report gaps.
 - Break contracts alongside generated clients and callers.
