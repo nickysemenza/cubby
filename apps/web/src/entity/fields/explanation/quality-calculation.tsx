@@ -1,0 +1,389 @@
+import { dataCheck, dataCheckPresentation } from "@cubby/schemas/data-quality";
+import { displayImagesField } from "@cubby/schemas/display-images";
+import type { Entity } from "@cubby/schemas/entity";
+import { FIELD_STALE_LABEL } from "@cubby/schemas/field-envelope-presentation";
+import type {
+  FieldExplanationOutput,
+  QualityCheckValue,
+} from "@cubby/schemas/field-explanation";
+import { countLabel } from "@cubby/schemas/values/pluralize";
+import { cn } from "cn";
+import { useState, type ReactNode } from "react";
+
+import {
+  contributionOf,
+  type ExplainedCheck,
+  segmentsFromBreakdown,
+} from "~/entity/display/quality-segments";
+import { ExceptionControls } from "~/entity/fields/field-explanation-exception";
+import { useEntityMetadata } from "~/entity/metadata";
+import { dataQualityStatusLabel } from "~/lib/data-quality-options";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import {
+  ContributionLedger,
+  ContributionRow,
+  formatPoints,
+  pointsPerCheck,
+  SegmentedScoreBar,
+} from "~/ui/machinery/score-contribution";
+import { Button } from "~/ui/primitives/button";
+import { NoneValue } from "~/ui/primitives/none-value";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+
+import { DecisionValue } from "./decision-chain";
+import {
+  ExplanationEntityLink,
+  ReadableExplanationValue,
+} from "./explanation-primitives";
+import { ValueSource } from "./value-source";
+
+type Breakdown = NonNullable<FieldExplanationOutput["qualityBreakdown"]>;
+
+const LEDGER_HEADINGS = ["Check", "Current value", "Source", "Points"] as const;
+
+/** Rows share the panel's hairlines instead of sitting in their own box. */
+const FLUSH_LEDGER = "rounded-none border-x-0 bg-transparent";
+
+const stateTone = (check: ExplainedCheck) =>
+  check.state === "gap"
+    ? check.kind === "defect"
+      ? "text-destructive"
+      : "text-warning-ink"
+    : "text-muted-foreground";
+
+/** Structured values summarize in the row; the open row shows them in full. */
+const isStructured = (value: QualityCheckValue["value"]) =>
+  value !== null && typeof value === "object";
+
+function CheckValueSummary({
+  entity,
+  read,
+}: {
+  entity: Entity;
+  read: QualityCheckValue;
+}) {
+  const { value } = read;
+  if (read.references.length > 0)
+    return (
+      <span className="flex flex-wrap gap-x-1.5">
+        {read.references.slice(0, 3).map((reference) => (
+          <ExplanationEntityLink
+            key={reference.entityId}
+            entity={reference.entityKind}
+            id={reference.entityId}
+            name={reference.name}
+          />
+        ))}
+        {read.references.length > 3
+          ? `+${read.references.length - 3} more`
+          : null}
+      </span>
+    );
+  const images =
+    read.field === "displayImages"
+      ? displayImagesField.safeParse(value).data
+      : undefined;
+  if (images?.length)
+    return (
+      <span className="inline-flex items-center gap-1.5">
+        <img
+          src={images[0]?.url}
+          alt=""
+          loading="lazy"
+          className="size-5 shrink-0 rounded-chip object-cover"
+        />
+        {countLabel(images.length, "image")}
+      </span>
+    );
+  if (value === null || (Array.isArray(value) && value.length === 0))
+    return <NoneValue />;
+  if (Array.isArray(value)) {
+    const scalars = value.every((item) => !isStructured(item));
+    return scalars ? (
+      <span className="line-clamp-2 break-words">{value.join(", ")}</span>
+    ) : (
+      countLabel(value.length, "entry")
+    );
+  }
+  if (isStructured(value)) return "Recorded";
+  return (
+    <span className="line-clamp-2 break-words">
+      <DecisionValue entity={entity} field={read.field} value={value} />
+    </span>
+  );
+}
+
+/**
+ * How the score was reached: every check with the value it reads now, where
+ * that value came from and the points it earns. Open gaps lead. The score can
+ * be a cached publication, so the values are labelled as current beside it.
+ */
+export function QualityCalculation({
+  entity,
+  entityId,
+  anchorFor,
+  onClose,
+  focusCheck,
+  breakdown,
+  currentControls,
+  currentValues,
+  envelope,
+  evaluatedAt,
+  revision,
+  renderFieldWhy,
+}: {
+  entity: Entity;
+  entityId: string;
+  anchorFor?: (key: string) => string | undefined;
+  onClose?: () => void;
+  focusCheck?: string;
+  breakdown: Breakdown;
+  currentControls?: readonly ExplainedCheck[];
+  currentValues?: readonly QualityCheckValue[];
+  envelope: FieldExplanationOutput["envelope"];
+  evaluatedAt: string;
+  revision: number;
+  renderFieldWhy: (props: {
+    entity: Entity;
+    id: string;
+    field: string;
+    label: string;
+    trigger: ReactNode;
+  }) => ReactNode;
+}) {
+  const [filter, setFilter] = useState<"all" | ExplainedCheck["state"]>("all");
+  const metadata = useEntityMetadata(entity);
+  const { score, passed, missing, exempt, checks } = breakdown;
+  const counted = passed + missing;
+  const rank = (check: ExplainedCheck) =>
+    check.check === focusCheck
+      ? -1
+      : check.state === "gap"
+        ? check.kind === "defect"
+          ? 0
+          : 1
+        : check.state === "excepted"
+          ? 2
+          : 3;
+  const ordered = checks.toSorted((a, b) => rank(a) - rank(b));
+  const assessed = ordered.filter((check) => check.weight > 0);
+  const diagnostics = ordered.filter((check) => check.weight === 0);
+  const openDiagnostics = diagnostics.filter((check) => check.state === "gap");
+  const visible = assessed.filter(
+    (check) => filter === "all" || check.state === filter,
+  );
+  const [picked, setPicked] = useState<string | null>(focusCheck ?? null);
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => {
+    const first =
+      focusCheck ?? assessed.find((check) => check.state === "gap")?.check;
+    return new Set(first ? [first] : []);
+  });
+  const toggle = (key: string) =>
+    setOpen((current) => {
+      const next = new Set(current);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  const pick = (key: string) => {
+    setPicked((current) => (current === key ? null : key));
+    setFilter("all");
+    setOpen((current) => new Set([...current, key]));
+  };
+  const row = (check: ExplainedCheck) => {
+    const read = currentValues?.find((value) => value.check === check.check);
+    const parsed = dataCheck.safeParse(check.check);
+    const placement = parsed.success
+      ? dataCheckPresentation[parsed.data].placement
+      : null;
+    const field =
+      placement && "field" in placement
+        ? metadata.fields.fields.find((item) => item.key === placement.field)
+        : undefined;
+    const anchor = check.state === "gap" ? anchorFor?.(check.check) : undefined;
+    const controls =
+      currentControls === undefined ||
+      currentControls.some((current) => current.check === check.check);
+    return (
+      <ContributionRow
+        key={check.check}
+        rowKey={check.check}
+        label={<span data-quality-check={check.check}>{check.label}</span>}
+        sublabel={check.weight > 0 ? undefined : check.weightLabel}
+        value={
+          <span className="grid gap-0.5">
+            {check.state === "satisfied" && read ? null : (
+              <span className={stateTone(check)}>{check.stateLabel}</span>
+            )}
+            {read && (check.state === "satisfied" || read.value !== null) ? (
+              <CheckValueSummary entity={entity} read={read} />
+            ) : null}
+          </span>
+        }
+        chain={
+          read?.envelope ? (
+            <span className="text-muted-foreground">
+              <ValueSource envelope={read.envelope} />
+            </span>
+          ) : undefined
+        }
+        contribution={contributionOf(check, breakdown)}
+        highlighted={picked === check.check}
+        expanded={open.has(check.check)}
+        onToggle={() => toggle(check.check)}
+      >
+        <p className="leading-5 text-muted-foreground">
+          {check.state === "gap"
+            ? check.description
+            : `${check.stateLabel}. ${read?.label ?? check.facet}`}
+        </p>
+        {read &&
+        read.field !== "displayImages" &&
+        read.references.length === 0 &&
+        isStructured(read.value) ? (
+          <div className="max-h-48 overflow-y-auto">
+            <ReadableExplanationValue value={read.value} />
+            {read.truncated ? (
+              <p className="text-muted-foreground">
+                This value is shortened here.
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+        <div className="flex flex-wrap items-center gap-1">
+          {field?.explanation && field.key !== "dataQuality"
+            ? renderFieldWhy({
+                entity,
+                id: entityId,
+                field: field.key,
+                label: field.label,
+                trigger: `How ${field.label.toLowerCase()} is determined`,
+              })
+            : null}
+          {anchor ? (
+            <a
+              className="px-2 text-link hover:underline"
+              href={`#${anchor}`}
+              onClick={onClose}
+            >
+              Fix
+            </a>
+          ) : null}
+          {controls ? (
+            <ExceptionControls
+              entityId={entityId}
+              check={
+                currentControls?.find(
+                  (current) => current.check === check.check,
+                ) ?? check
+              }
+              counts={breakdown}
+            />
+          ) : null}
+        </div>
+      </ContributionRow>
+    );
+  };
+  const filters = [
+    ["all", "All", assessed.length],
+    ["gap", "Missing", missing],
+    ["satisfied", "Present", passed],
+    ["excepted", "Exempt", exempt],
+  ] as const;
+  const published = envelope.result.kind === "cached" ? envelope.result : null;
+  return (
+    <section className="grid gap-2.5">
+      <h3 className="sr-only">Score calculation</h3>
+      <div
+        aria-live="polite"
+        className="flex flex-wrap items-baseline gap-x-2.5 tabular-nums"
+      >
+        <strong className="font-mono text-2xl font-normal text-foreground-strong">
+          {score === null
+            ? exempt
+              ? "All exempt"
+              : "Not assessed"
+            : `${score}/100`}
+        </strong>
+        <span
+          className={cn(
+            "text-xs font-medium",
+            breakdown.status === "defect"
+              ? "text-destructive"
+              : breakdown.status === "needs_data"
+                ? "text-warning-ink"
+                : "text-muted-foreground",
+          )}
+        >
+          {dataQualityStatusLabel(breakdown.status)}
+        </span>
+        {published ? (
+          <span className="text-xs text-muted-foreground">
+            Scored <DateDisplay timestamp={published.computedAt} />
+            {published.freshness === "stale" ? ` · ${FIELD_STALE_LABEL}` : null}
+          </span>
+        ) : null}
+      </div>
+      {counted > 0 || exempt > 0 ? (
+        <SegmentedScoreBar
+          segments={segmentsFromBreakdown(breakdown)}
+          label="Score by check"
+          activeKey={picked}
+          onSegmentClick={pick}
+        />
+      ) : null}
+      <fieldset className="flex flex-wrap gap-1" aria-label="Filter checks">
+        {filters.map(([state, label, count]) => (
+          <Button
+            key={state}
+            size="xs"
+            variant={filter === state ? "secondary" : "ghost"}
+            aria-pressed={filter === state}
+            onClick={() => setFilter(state)}
+          >
+            {label} {count}
+          </Button>
+        ))}
+      </fieldset>
+      {visible.length > 0 ? (
+        <ContributionLedger
+          label="Score contributions"
+          headings={LEDGER_HEADINGS}
+          className={FLUSH_LEDGER}
+        >
+          {visible.map(row)}
+        </ContributionLedger>
+      ) : (
+        <p className="text-xs text-muted-foreground">No checks in this view.</p>
+      )}
+      <div className="flex flex-wrap justify-between gap-x-3 text-xs text-muted-foreground tabular-nums">
+        <span>
+          {counted > 0
+            ? `${passed} of ${counted} passed · ${formatPoints(pointsPerCheck(counted))} pts each`
+            : breakdown.summary}
+          {exempt > 0 ? ` · ${exempt} exempt, outside the count` : null}
+          {` · Rules v${revision}`}
+        </span>
+        <span>
+          Values read <DateDisplay timestamp={evaluatedAt} />
+        </span>
+      </div>
+      {diagnostics.length > 0 ? (
+        <Disclosure
+          defaultOpen={
+            openDiagnostics.length > 0 ||
+            diagnostics.some((check) => check.check === focusCheck)
+          }
+          summary={`Outside score · ${countLabel(diagnostics.length, "diagnostic")}${openDiagnostics.length > 0 ? ` · ${openDiagnostics.length} open` : ""}`}
+        >
+          <ContributionLedger
+            label="Diagnostic checks"
+            headings={LEDGER_HEADINGS}
+            className={FLUSH_LEDGER}
+          >
+            {diagnostics.map(row)}
+          </ContributionLedger>
+        </Disclosure>
+      ) : null}
+    </section>
+  );
+}

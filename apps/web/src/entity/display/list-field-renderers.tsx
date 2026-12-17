@@ -3,10 +3,11 @@ import type { Entity } from "@cubby/schemas/entity";
 import { entityKeys } from "@cubby/schemas/entity-roster";
 import { mapRecord } from "@cubby/schemas/values/record";
 import type { QueryClient } from "@tanstack/react-query";
-import { cn } from "cn";
 import { z } from "zod";
 
 import { readRecordField } from "~/entity/entity-references";
+import { WhyValue } from "~/entity/fields/explanation/why-value";
+import { fieldResolutionFor } from "~/entity/fields/field-resolution";
 import { getEntityWebPlugin } from "~/entity/plugin-registry";
 import {
   createCubbyColumnCollection,
@@ -14,8 +15,8 @@ import {
   type CubbyColumnHelper,
 } from "~/ui/data-ink/table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
-import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { VerifiedIcon } from "~/ui/icons/verified.gen";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 import {
   implemented,
@@ -25,16 +26,17 @@ import { DataQualityValue } from "./data-quality-value";
 import type { ListRenderer } from "./list-renderer-types";
 import { progressListRenderer } from "./list-renderers/generic-progress";
 import { stateListRenderer } from "./list-renderers/generic-state";
-import { useQualityDrawer } from "./quality-drawer";
+import { QualityGlance } from "./quality-glance";
 
 /**
  * The one `dataQuality` column every scored entity shares: the 0–100 score,
  * its per-check bar and the points still held back, in its condition tone.
  * Its id is also the sort field: ascending is the worklist (unresolved
- * defects first, then the lowest score), matching the server's order. In a
- * list that hosts Quality drawers the cell opens the row's breakdown inline.
+ * defects first, then the lowest score), matching the server's order. Resting
+ * on the cell peeks at the row's own facts; selecting it opens the inspector.
  */
 
+const recordId = z.object({ id: z.string() });
 const qualityRow = z.object({
   dataQuality: dataQuality
     .pick({
@@ -50,6 +52,7 @@ const qualityRow = z.object({
     .nullish(),
 });
 const createDataQualityColumn = <TRow extends object>(
+  entity: Entity,
   helper: CubbyColumnHelper<TRow>,
   scored = true,
 ): CubbyColumnCollection<TRow> =>
@@ -104,7 +107,8 @@ const createDataQualityColumn = <TRow extends object>(
         }),
         cell: (info) => (
           <QualityCell
-            rowId={info.row.id}
+            entity={entity}
+            record={info.row.original}
             quality={qualityOf(info.row.original)}
             scored={scored}
           />
@@ -113,50 +117,54 @@ const createDataQualityColumn = <TRow extends object>(
     );
   });
 
-/** The cell, and with a drawer host, the toggle for the row's breakdown. */
+/** The score; a scored record's opens the checks behind it. */
 function QualityCell({
-  rowId,
+  entity,
+  record,
   quality,
   scored,
 }: {
-  rowId: string;
+  entity: Entity;
+  record: object;
   quality: z.infer<typeof qualityRow.shape.dataQuality> | undefined;
   scored: boolean;
 }) {
-  const drawer = useQualityDrawer();
-  const value = (
-    <DataQualityValue
-      quality={quality ?? undefined}
-      scored={scored && quality !== null}
-    />
-  );
-  if (!drawer || !scored || !quality || quality.status === "not_assessed")
-    return value;
-  const open = drawer.openIds.has(rowId);
-  return (
-    <button
-      type="button"
-      data-quality-drawer-toggle
-      aria-expanded={open}
-      className="inline-flex min-w-0 items-center gap-0.5 rounded-sm hover:bg-row-hover focus-visible:outline-2 focus-visible:outline-ring"
-      onClick={(event) => {
-        event.stopPropagation();
-        drawer.toggle(rowId);
-      }}
-    >
-      {value}
-      {/* The name keeps the cell's full score description, then the action. */}
-      <span className="sr-only">
-        , {open ? "hide" : "show"} quality breakdown
-      </span>
-      <ChevronDownIcon
-        aria-hidden
-        className={cn(
-          "size-3 shrink-0 text-muted-foreground transition-transform duration-150",
-          !open && "-rotate-90",
-        )}
+  const id = recordId.safeParse(record).data?.id;
+  if (!id || !scored || !quality || quality.status === "not_assessed")
+    return (
+      <DataQualityValue
+        quality={quality ?? undefined}
+        scored={scored && quality !== null}
       />
-    </button>
+    );
+  return (
+    <LazyTooltip
+      hideArrow
+      side="bottom"
+      openDelay={250}
+      className="w-96 max-w-[calc(100vw-2rem)] border border-border bg-sheet p-3 text-foreground"
+      content={() => (
+        <QualityGlance
+          entity={entity}
+          quality={quality}
+          record={record}
+          hint="Select to inspect every check"
+        />
+      )}
+    >
+      <span className="inline-flex min-w-0">
+        <WhyValue
+          entity={entity}
+          id={id}
+          field="dataQuality"
+          label="Quality"
+          surface="list"
+          resolution={fieldResolutionFor(record, "dataQuality")}
+          trigger={<DataQualityValue quality={quality} tooltip={false} />}
+          triggerClassName="inline-flex min-w-0 items-center rounded-sm hover:bg-row-hover focus-visible:outline-2 focus-visible:outline-ring"
+        />
+      </span>
+    </LazyTooltip>
   );
 }
 
@@ -169,7 +177,7 @@ const scoredEntitySet = new Set<string>(scoredEntities);
 export const listRendererCoverage = () =>
   mapRecord(entityKeys, (entity) => ({
     "data-quality": implemented((helper: CubbyColumnHelper<object>) =>
-      createDataQualityColumn(helper, scoredEntitySet.has(entity)),
+      createDataQualityColumn(entity, helper, scoredEntitySet.has(entity)),
     ),
     state: implemented(stateListRenderer(entity)),
     progress: implemented(progressListRenderer(entity)),
@@ -188,7 +196,7 @@ export function listRendererColumns<TRecord extends object>(
   helper: CubbyColumnHelper<TRecord>,
 ): CubbyColumnCollection<TRecord> {
   if (renderer === "data-quality") {
-    return createDataQualityColumn(helper, scoredEntitySet.has(entity));
+    return createDataQualityColumn(entity, helper, scoredEntitySet.has(entity));
   }
   if (renderer === "state") {
     // SAFETY: `stateListRenderer` operates on any record shape for `entity`.

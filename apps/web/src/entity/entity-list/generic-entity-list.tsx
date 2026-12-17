@@ -22,11 +22,6 @@ import {
   createEntityDisplayColumns,
   entityListHiddenColumns,
 } from "~/entity/display/entity-display";
-import {
-  QualityDrawerProvider,
-  QualityRowDrawer,
-  useQualityDrawers,
-} from "~/entity/display/quality-drawer";
 import { entities, entityLabel } from "~/entity/entities";
 import type { StandardEntity } from "~/entity/entity-contracts";
 import { useRememberRecordSequence } from "~/entity/entity-detail/record-sequence";
@@ -38,6 +33,8 @@ import {
   type ListReadProjection,
 } from "~/entity/entity-list/list-read-demand";
 import { ListTotalSummary } from "~/entity/entity-list/list-total-summary";
+import { FieldInspectorProvider } from "~/entity/fields/explanation/field-inspector-context";
+import { useListFieldInspector } from "~/entity/fields/explanation/use-list-field-inspector";
 import { getEntityFilters } from "~/entity/filter-manifest";
 import { compileFilterCodec, sortToParam } from "~/entity/filters";
 import { generatedBrowserCrudEntities } from "~/entity/generated/entity-routes.gen";
@@ -360,7 +357,6 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
   const parts = NO_OVERRIDE.use(EMBEDDED_CONTEXT);
   const { columns: declared } = useListColumns(entity, parts, false);
   const [openIds, setOpenIds] = useState<ReadonlySet<string>>(new Set());
-  const qualityDrawers = useQualityDrawers();
   const helper = useMemo(() => createCubbyColumnHelper<BaseListRow>(), []);
   const columns = useMemo(
     () =>
@@ -473,6 +469,12 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
     preview: {},
     selectable: Boolean(actions),
   });
+  const { closePreview, onRowClick } = list.inspection;
+  const fieldInspector = useListFieldInspector({
+    rows: () => list.workbench.table.getRowModel().rows,
+    onOpen: closePreview,
+    steps: true,
+  });
   const codec = compileFilterCodec(getEntityFilters(queryClient, entity));
   const refresh = list.workbench.refreshControls.onRefresh;
   useEffect(() => {
@@ -501,7 +503,7 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
           : undefined;
   });
   return (
-    <QualityDrawerProvider value={qualityDrawers}>
+    <FieldInspectorProvider value={fieldInspector.open}>
       <Stack gap="sm">
         {actions?.(list)}
         <ListWorkbench
@@ -509,26 +511,14 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
           mode="embedded"
           ariaLabel={`${entities[entity].pluralLabel} table`}
           rowDetail={
-            detail || isScoredEntity(entity)
-              ? {
-                  openIds: new Set([...openIds, ...qualityDrawers.openIds]),
-                  render: (row) => (
-                    <>
-                      {detail && openIds.has(row.id)
-                        ? detail.render(row.original)
-                        : null}
-                      {qualityDrawers.openIds.has(row.id) ? (
-                        <QualityRowDrawer
-                          entity={entity}
-                          id={row.original.id}
-                        />
-                      ) : null}
-                    </>
-                  ),
-                }
+            detail
+              ? { openIds, render: (row) => detail.render(row.original) }
               : undefined
           }
-          onRowClick={list.inspection.onRowClick}
+          onRowClick={(row) => {
+            if (!fieldInspector.retarget(row)) onRowClick(row);
+          }}
+          {...fieldInspector.over({ title: "", onClose: closePreview })}
           emptyState={
             <TableEmptyState entity={entity} table={list.workbench.table} />
           }
@@ -547,7 +537,7 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
         ) : null}
         <list.inspection.PreviewSheet />
       </Stack>
-    </QualityDrawerProvider>
+    </FieldInspectorProvider>
   );
 }
 
@@ -745,20 +735,6 @@ function ServerListBody({
   // The module's hook or a no-op: one call per render either way.
   const useWorkbenchProps = parts.useWorkbench ?? useNoWorkbenchProps;
   const workbenchProps = useWorkbenchProps(list);
-  // A scored list opens a row's Quality breakdown inline from its cell.
-  const qualityDrawers = useQualityDrawers();
-  const qualityRowDetail = useMemo(
-    () =>
-      isScoredEntity(entity)
-        ? {
-            openIds: qualityDrawers.openIds,
-            render: (row: { original: BaseListRow }) => (
-              <QualityRowDrawer entity={entity} id={row.original.id} />
-            ),
-          }
-        : undefined,
-    [entity, qualityDrawers.openIds],
-  );
   const {
     onRowClick,
     onRowOpen,
@@ -772,9 +748,23 @@ function ServerListBody({
     rowOverlay,
     inspectorToggle,
   } = list.inspection;
-  const inspectorTitle = preview
-    ? (preview.name ?? `${entityLabel(preview.entityKind)} ${preview.id}`)
-    : `${entities[entity].label} inspector`;
+  const fieldInspector = useListFieldInspector({
+    rows: () =>
+      renderedView === "table"
+        ? list.workbench.table.getRowModel().rows
+        : list.data.map((original) => ({ id: original.id, original })),
+    onOpen: closePreview,
+    steps: renderedView === "table",
+  });
+  const { currentRowId, inspector } = fieldInspector.over({
+    title: preview
+      ? (preview.name ?? `${entityLabel(preview.entityKind)} ${preview.id}`)
+      : `${entities[entity].label} inspector`,
+    onClose: closePreview,
+    content: floatingInspector,
+    currentRowId: preview?.rowKey ?? preview?.id,
+  });
+  const { content: inspectorPanel, ...cardInspector } = inspector;
   // Bulk actions only exist in List. Do not leave a hidden selection behind
   // when Cards or Compact becomes the active presentation.
   useEffect(() => {
@@ -867,21 +857,18 @@ function ServerListBody({
             />
           )}
           {renderedView === "table" && (
-            <QualityDrawerProvider value={qualityDrawers}>
+            <FieldInspectorProvider value={fieldInspector.open}>
               <ListWorkbench
                 model={workbench}
                 ariaLabel={`${entities[entity].pluralLabel} table`}
-                rowDetail={qualityRowDetail}
-                onRowClick={onRowClick}
+                onRowClick={(row) => {
+                  if (!fieldInspector.retarget(row)) onRowClick(row);
+                }}
                 onRowOpen={onRowOpen}
                 onRowHover={onRowHover}
                 onRowHoverEnd={onRowHoverEnd}
-                currentRowId={preview?.rowKey ?? preview?.id}
-                inspector={{
-                  content: floatingInspector,
-                  title: inspectorTitle,
-                  onClose: closePreview,
-                }}
+                currentRowId={currentRowId}
+                inspector={inspector}
                 rowOverlay={rowOverlay}
                 inspectorToggle={inspectorToggle}
                 {...workbenchProps}
@@ -890,15 +877,14 @@ function ServerListBody({
                   isMobile ? undefined : footerContent(setStatusTarget)
                 }
               />
-            </QualityDrawerProvider>
+            </FieldInspectorProvider>
           )}
           {(renderedView === "shelf" || renderedView === "contact-sheet") && (
-            <>
+            <FieldInspectorProvider value={fieldInspector.open}>
               <FloatingInspectorLayout
-                panel={floatingInspector}
-                title={inspectorTitle}
-                onClose={closePreview}
                 selection={currentCardBox}
+                {...cardInspector}
+                panel={inspectorPanel}
                 className="pe-(--floating-inspector-inset)"
               >
                 <div className="min-w-0">
@@ -923,12 +909,10 @@ function ServerListBody({
                     onRetry={() =>
                       void list.workbench.refreshControls.onRefresh()
                     }
-                    onInspect={(record) =>
-                      inspectRow({
-                        id: record.id,
-                        original: record,
-                      })
-                    }
+                    onInspect={(record) => {
+                      const row = { id: record.id, original: record };
+                      if (!fieldInspector.retarget(row)) inspectRow(row);
+                    }}
                     onRowHover={(record) =>
                       onRowHover({
                         id: record.id,
@@ -938,11 +922,11 @@ function ServerListBody({
                     onRowHoverEnd={(record) =>
                       onRowHoverEnd({ id: record.id, original: record })
                     }
-                    currentRowId={preview?.rowKey ?? preview?.id}
+                    currentRowId={currentRowId}
                   />
                 </div>
               </FloatingInspectorLayout>
-            </>
+            </FieldInspectorProvider>
           )}
           {(renderedView === "shelf" || renderedView === "contact-sheet") &&
             !list.workbench.infiniteScroll && (

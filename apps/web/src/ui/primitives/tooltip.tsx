@@ -81,6 +81,7 @@ function LazyTooltip({
   side = "top",
   sideOffset,
   hideArrow = false,
+  openDelay = 0,
 }: {
   children: ReactElement;
   content: ReactNode | (() => ReactNode);
@@ -88,6 +89,8 @@ function LazyTooltip({
   side?: TooltipPrimitive.Positioner.Props["side"];
   sideOffset?: number;
   hideArrow?: boolean;
+  /** Pointer rest before a rich peek opens; focus always opens at once. */
+  openDelay?: number;
 }) {
   const id = useId();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
@@ -110,6 +113,10 @@ function LazyTooltip({
     }, 100);
   }, [clearCloseTimer]);
   useEffect(() => clearCloseTimer, [clearCloseTimer]);
+  const openTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  useEffect(() => () => clearTimeout(openTimerRef.current), []);
   const trigger = useRender({
     render: children,
     props: {
@@ -118,9 +125,21 @@ function LazyTooltip({
         if (event.pointerType === "touch") return;
         if (event.currentTarget.closest("[data-table-scrolling]")) return;
         clearCloseTimer();
-        setAnchor(event.currentTarget);
+        const target = event.currentTarget;
+        if (openDelay === 0) {
+          setAnchor(target);
+          return;
+        }
+        clearTimeout(openTimerRef.current);
+        openTimerRef.current = setTimeout(() => {
+          if (target.isConnected) setAnchor(target);
+        }, openDelay);
+      },
+      onPointerDown() {
+        clearTimeout(openTimerRef.current);
       },
       onPointerLeave(event: PointerEvent<HTMLElement>) {
+        clearTimeout(openTimerRef.current);
         if (!event.currentTarget.matches(":focus-visible, :has(:focus-visible)"))
           scheduleClose();
       },

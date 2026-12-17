@@ -4,7 +4,7 @@ import { flexRender } from "@tanstack/react-table";
 import { cn } from "cn";
 
 import "~/ui/data-ink/table/table.css";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import {
   useCallback,
   useEffect,
@@ -291,7 +291,10 @@ export interface RTableProps<TItem extends RowData> {
     content: ReactNode;
     title: string;
     onClose: () => void;
-  };
+  } & Pick<
+    ComponentProps<typeof FloatingInspectorLayout>,
+    "pin" | "wide" | "selection" | "returnFocus"
+  >;
 }
 
 function TableInspectorLayout({
@@ -307,7 +310,10 @@ function TableInspectorLayout({
       panel={inspector.content}
       title={inspector.title}
       onClose={inspector.onClose}
-      selection={currentRowBox}
+      selection={inspector.selection ?? currentRowBox}
+      pin={inspector.pin}
+      wide={inspector.wide}
+      returnFocus={inspector.returnFocus}
       className="md:has-[>dialog[data-peek-popover]]:[--floating-inspector-inset:calc(min(var(--side-panel-width),60vw)+2.5rem)]"
     >
       {children}

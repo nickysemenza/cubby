@@ -1,5 +1,4 @@
 import type { Entity } from "@cubby/schemas/entity";
-import { countLabel } from "@cubby/schemas/values/pluralize";
 import { Link } from "@tanstack/react-router";
 import pluralize from "pluralize";
 import { type ReactNode, useMemo } from "react";
@@ -17,7 +16,6 @@ import { Description } from "~/ui/primitives/description";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { DetailSpecPlateLoading } from "~/ui/primitives/loading-skeletons";
 import { Row } from "~/ui/surfaces/row";
-import { Well } from "~/ui/surfaces/sunroom";
 
 import {
   entityDisplayImageKey,
@@ -72,8 +70,9 @@ export type BodyBlock =
   | {
       kind: "quality";
       statusLabel: string;
-      gapCount: number;
-      dense?: boolean;
+      score: number | null;
+      /** Each open gap by its check's name. */
+      gaps: readonly string[];
     };
 
 export type ManifestCardProps = {
@@ -94,6 +93,7 @@ export type ManifestCardProps = {
   showIdentityHeader?: boolean;
 };
 
+const MAX_GAP_NAMES = 3;
 const actionLink =
   "inline-flex items-center gap-1 text-muted-foreground transition-colors hover:text-primary hover:underline";
 const openIcon =
@@ -220,7 +220,7 @@ function BodyBlockView({ block }: { block: BodyBlock }) {
     ))
     .with({ kind: "stats" }, (b) =>
       b.layout === "list" ? (
-        <dl className="divide-y divide-border/60 rounded-sm border border-border/70 bg-card/60 px-2.5 text-xs">
+        <dl className="divide-y divide-border border-t border-border text-xs">
           {b.stats.map((s) => (
             <div
               key={s.label}
@@ -257,27 +257,33 @@ function BodyBlockView({ block }: { block: BodyBlock }) {
       ),
     )
     .with({ kind: "quality" }, (b) => (
-      <Well
-        className={
-          b.dense
-            ? "flex items-center justify-between gap-2 px-2 py-1 text-2xs text-foreground-secondary"
-            : "flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs text-foreground-secondary"
-        }
-      >
-        <span>
-          Data quality ·{" "}
-          <span className="font-medium text-foreground">{b.statusLabel}</span>
-        </span>
-        <span
-          className={
-            b.gapCount > 0
-              ? "font-mono font-semibold text-warning-ink"
-              : "font-mono text-positive"
-          }
-        >
-          {b.gapCount > 0 ? countLabel(b.gapCount, "gap") : "No gaps"}
-        </span>
-      </Well>
+      <div className="grid gap-0.5 border-t border-border pt-1.5 text-xs">
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="text-muted-foreground">Quality</span>
+          <span className="tabular-nums">
+            {b.score === null ? null : (
+              <span className="font-mono text-foreground-strong">
+                {b.score}/100 ·{" "}
+              </span>
+            )}
+            <span
+              className={
+                b.gaps.length > 0 ? "text-warning-ink" : "text-muted-foreground"
+              }
+            >
+              {b.statusLabel}
+            </span>
+          </span>
+        </div>
+        {b.gaps.length > 0 ? (
+          <p className="text-muted-foreground">
+            Open: {b.gaps.slice(0, MAX_GAP_NAMES).join(", ")}
+            {b.gaps.length > MAX_GAP_NAMES
+              ? ` +${b.gaps.length - MAX_GAP_NAMES} more`
+              : null}
+          </p>
+        ) : null}
+      </div>
     ))
     .with({ kind: "products" }, (b) => (
       <div className="flex flex-col gap-1">

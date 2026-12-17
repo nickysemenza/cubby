@@ -8,6 +8,8 @@ import {
 
 import { useFloatingInspectorDrill } from "~/ui/surfaces/floating-inspector";
 
+import { LinkedRecordLead, useLinkedRecord } from "./linked-record-context";
+
 const EntityWorkbenchInspector = lazy(() =>
   import("~/entity/entity-detail/entity-workbench-inspector").then(
     (module) => ({ default: module.EntityWorkbenchInspector }),
@@ -35,6 +37,7 @@ export function useInspectorRecordClick():
     ) => void)
   | null {
   const drill = useFloatingInspectorDrill();
+  const linked = useLinkedRecord();
   return useMemo(() => {
     if (!drill) return null;
     return (event, { entity, id, name }) => {
@@ -56,10 +59,17 @@ export function useInspectorRecordClick():
               id={id}
               seedName={name ?? undefined}
               onClose={drill.close}
+              overviewSupplement={
+                linked ? (
+                  <div className="border-b border-border px-4 py-2">
+                    <LinkedRecordLead id={id} linked={linked} />
+                  </div>
+                ) : undefined
+              }
             />
           </Suspense>
         ),
       });
     };
-  }, [drill]);
+  }, [drill, linked]);
 }
