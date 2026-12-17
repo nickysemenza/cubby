@@ -819,6 +819,31 @@ for (const [route, reason] of [
   });
 }
 
+for (const [label, markup] of [
+  ["visible sign-in", '<form action="/session"><input type="password"></form>'],
+  [
+    "account checkpoint",
+    '<form action="/checkpoint/continue"><input autocomplete="one-time-code"></form>',
+  ],
+] as const) {
+  test(`${label} stops evidence even beside an exact parcel`, async () => {
+    const trackingNumber = "1Z0000000000000000";
+    const fixture = await setup(
+      { kind: "carrier_tracking", carrier: "ups", trackingNumber },
+      `<main><p>Tracking number: ${trackingNumber}</p><p>Delivered</p>${markup}</main>`,
+      { parcelReview: true },
+    );
+    try {
+      await fixture.start();
+      await expect
+        .poll(() => fixture.results)
+        .toEqual([{ kind: "refused", reason: "challenge" }]);
+    } finally {
+      await fixture.harness.cleanup();
+    }
+  });
+}
+
 for (const interactive of [false, true]) {
   test(
     interactive

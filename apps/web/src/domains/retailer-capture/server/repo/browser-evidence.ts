@@ -1096,7 +1096,14 @@ async function transition(
     const saveReport = async (): Promise<BrowserEvidenceResponse> => {
       const result = request.result;
       if (result.kind === "refused") {
-        if (result.reason === "timeout" && input.attempts < ATTEMPT_LIMIT) {
+        // A temporarily empty history can recover on a later load. Keep
+        // the same approval, profile, binding, page and finite retry budget.
+        const transient =
+          result.reason === "timeout" ||
+          (input.automatic &&
+            target.kind === "missing_order" &&
+            result.reason === "unavailable");
+        if (transient && input.attempts < ATTEMPT_LIMIT) {
           await q
             .update(run)
             .set({

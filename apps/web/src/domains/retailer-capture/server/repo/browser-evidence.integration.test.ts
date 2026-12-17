@@ -615,6 +615,45 @@ describe("browser evidence acquisition", () => {
     expect(await send(request)).toMatchObject({ claim: null });
   });
 
+  it("retries an unavailable automatic history in the same case within its attempt budget", async () => {
+    const { send, request } = await missingOrder();
+    const first = await send(request);
+    if (first.action !== "claim" || !first.claim)
+      throw new Error("Missing history claim");
+    const code = first.claim.run;
+    const drain = { ...request, pendingOnly: true } as const;
+    let lease = first.claim.lease;
+    for (const [minute, next] of [
+      ["00", "05"],
+      ["05", "15"],
+      ["15", "30"],
+    ] as const) {
+      const now = at(`2026-12-15T18:${minute}:00Z`);
+      expect(
+        await send(
+          {
+            action: "report",
+            version,
+            run: code,
+            lease,
+            result: { kind: "refused", reason: "unavailable" },
+          },
+          now,
+        ),
+      ).toMatchObject({ accepted: true });
+      expect(await send(drain, now)).toMatchObject({ claim: null });
+      const retry = await send(drain, at(`2026-12-15T18:${next}:01Z`));
+      expect(retry).toMatchObject({
+        claim: next === "30" ? null : { run: code },
+      });
+      if (next === "30") break;
+      if (retry.action !== "claim" || !retry.claim)
+        throw new Error("Missing retry");
+      expect(retry.claim.lease).not.toBe(lease);
+      lease = retry.claim.lease;
+    }
+  });
+
   it("does not retry a refused mail lookup by alternating enrolled profiles", async () => {
     const { send, request } = await missingOrder();
     const response = await send(request);

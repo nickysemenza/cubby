@@ -49,7 +49,6 @@ export async function readEvidenceDocument(
   if (actual.href !== expected.href)
     return { kind: "refused", reason: "redirect" };
 
-  const amazon = expected.origin === "https://www.amazon.com";
   const show = (element: Element) =>
     element.getClientRects().length > 0 &&
     getComputedStyle(element).visibility === "visible";
@@ -62,7 +61,7 @@ export async function readEvidenceDocument(
     )
       return "The page title indicates a sign-in or challenge";
     for (const el of document.querySelectorAll(
-      "form[action*='signin'] input[type='password'], iframe[src*='captcha']",
+      "input[type='password'], input[autocomplete~='one-time-code' i], iframe[src*='captcha' i]",
     )) {
       if (
         !show(el) ||
@@ -91,10 +90,11 @@ export async function readEvidenceDocument(
         ? "Verification frame visible"
         : "Sign-in form visible";
     }
+    // Checkpoints can be hosted on any approved origin. Account proof
+    // and apparently complete history rows never override a challenge.
     if (
-      amazon &&
       document.querySelector(
-        "form[action^='/checkpoint/'], form[action^='https://www.amazon.com/checkpoint/'], a[href^='/checkpoint/continue'], a[href^='https://www.amazon.com/checkpoint/continue'], form[action*='/errors/validateCaptcha'], #captchacharacters, #auth-captcha-image, #auth-mfa-otpcode, #ap_password",
+        "form[action*='/checkpoint/' i], a[href*='/checkpoint/continue' i], form[action*='captcha' i], input[id*='captcha' i], img[id*='captcha' i], input[id*='otpcode' i]",
       )
     )
       return "Account checkpoint";
@@ -106,6 +106,7 @@ export async function readEvidenceDocument(
 
   if (target.kind === "inspect_access") return { kind: "access", badge };
   if (target.kind === "missing_order" || target.kind === "enroll_order") {
+    const amazon = expected.origin === "https://www.amazon.com";
     // The signed-in account menu owns the stable profile link. Names and
     // customer links elsewhere in the document never establish identity.
     const readAccountIds = () => {
