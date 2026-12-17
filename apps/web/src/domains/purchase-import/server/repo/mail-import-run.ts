@@ -2594,10 +2594,17 @@ export async function importPendingEmails(
       options.learnSenders &&
       checkpoint.mailbox === null &&
       knownAttributions.length > 0
-    )
-      await transaction((tx) =>
+    ) {
+      const learned = await transaction((tx) =>
         learnAcceptedSenders(tx, systemActor(), knownAttributions),
       );
+      // These senders were unmapped in the page snapshot. Recheck their
+      // committed proof before grouping waits or admitting a sender retry.
+      if (learned.length)
+        knownAttributions.push(
+          ...(await transaction((tx) => readSenderAttributions(tx, learned))),
+        );
+    }
     const identities = knownAttributions.filter(
       (row) => row.state === "verified" && row.vendorId !== null,
     );

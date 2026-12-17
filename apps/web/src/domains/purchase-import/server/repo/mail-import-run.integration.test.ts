@@ -68,6 +68,7 @@ import {
 } from "../operations/mail-tool";
 import {
   mailSource,
+  memberImport,
   prepareMemberImport,
   retainedMailFixture,
 } from "../operations/order-import.fixtures";
@@ -371,6 +372,108 @@ describe("mail research admission", () => {
   );
   // Unchanged evidence buys no second Run: a sender mapping the holder's
   // coordinator already read is not new, while the order it waits on is.
+  it("learns a sender and reopens its unresolved mail in the same sweep", async () => {
+    const { party, mail } = await source();
+    const seller = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic service merchant",
+    });
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mail.mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId: mail.mailboxId, enabled: true });
+    const [holder] = await admitMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      mailboxId: mail.mailboxId,
+      messageIds: [mail.id],
+      automatic: true,
+    });
+    if (!holder) throw new Error("Missing original holder");
+    await settleMail(ctx.db, {
+      mail,
+      importRunId: holder.row.id,
+      status: "unsettled",
+      detail: "Waiting for the seller",
+      judgment: {
+        kind: "unresolved",
+        category: "missing_evidence",
+        reason: "Waiting for the seller",
+        waitingOn: {
+          kind: "order",
+          orderId: "SYN-WAIT-19",
+          vendorId: seller.id,
+        },
+      },
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(eq(run.id, holder.row.id));
+    // A different order proves the sender without satisfying the order wait.
+    const proof = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId: mail.mailboxId,
+      sender: mail.sender,
+      messageId: "proof-receipt",
+      checksum: "d".repeat(64),
+    });
+    await memberImport(ctx.db, ctx.actor, {
+      key: "proof-receipt",
+      orders: [
+        {
+          stableOrderId: "proof-receipt",
+          vendorId: vendorShortcode.parse(seller.shortcode),
+          source: mailSource(proof),
+          extraction: {
+            status: "ready",
+            candidate: {
+              orderId: "SYN-OTHER-20",
+              orderedAt: "2026-10-01T12:00:00Z",
+              merchant: seller.name,
+              currency: "USD",
+              printedGrandTotal: 10,
+              lines: [
+                {
+                  title: "Synthetic service",
+                  amount: 10,
+                  quantity: 1,
+                  lineKind: "principal",
+                },
+              ],
+              payments: [],
+              allShipmentsDelivered: true,
+            },
+          },
+        },
+      ],
+    });
+    await getDb(ctx.db)
+      .update(vendor)
+      .set({ orderEmailSenders: [], orderEmailSenderPolicies: {} })
+      .where(eq(vendor.id, seller.id));
+    expect(
+      (await importPendingEmails(ctx.db, { learnSenders: true })).errors,
+    ).toEqual([]);
+    const [learned] = await getDb(ctx.db)
+      .select()
+      .from(vendor)
+      .where(eq(vendor.id, seller.id));
+    expect(learned?.orderEmailSenders).toContain(mail.sender);
+    const [current] = await getDb(ctx.db)
+      .select()
+      .from(emailTable)
+      .where(eq(emailTable.orderMailId, mail.id));
+    expect(current?.runId).not.toBe(holder.row.id);
+    if (!current?.runId) throw new Error("Missing successor");
+    expect(await frozenSources(current.runId)).toEqual([
+      { orderMailId: mail.id, checksum: mail.rawChecksum },
+    ]);
+  });
+
   it("readmits a waiting Email when its awaited order arrives, not for a sender mapping its claim already saw", async () => {
     const { party, mail } = await source({
       subject: "Order SYN-WAIT-7 shipped",

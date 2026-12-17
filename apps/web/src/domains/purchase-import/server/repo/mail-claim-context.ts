@@ -1,6 +1,11 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import {
+  mailMessageRef,
+  type MailMessageRef,
+} from "@cubby/schemas/mailbox-research";
 import { and, desc, eq, gte, inArray, lte, ne, or, sql } from "drizzle-orm";
 
+import { retainedMailJoin } from "~/domains/mail/server/repo/retained-mail";
 import { otherMemberPurchaseSql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import { vendorOrderIdsSql } from "~/domains/purchase-money/server/repo/order-identity";
 import {
@@ -13,6 +18,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import {
   email as emailTable,
+  orderMail,
   purchase as purchaseTable,
   shipment as shipmentTable,
   shopOrder as shopOrderTable,
@@ -20,8 +26,8 @@ import {
 
 /**
  * What else the household already holds around one claimed Email, so the
- * coordinator links a lifecycle notice without searching: the sender's and
- * thread's other Emails within two weeks, ShopOrders printing its order
+ * coordinator links a lifecycle notice without searching: nearby Emails sharing an order key,
+ * sender or thread within two weeks, ShopOrders printing its order
  * number, Shipments carrying its tracking numbers, and the open Shipments its
  * order reaches through a Purchase, a ShopOrder or a sibling Email printing the
  * same order number (`orderShipmentIds`). Order-reached Shipments let a
@@ -40,6 +46,9 @@ export type MailClaimContext = {
     receivedAt: string | null;
     status: string;
     sameThread: boolean;
+    sharedOrderKey: boolean;
+    /** Arguments for purchase_import_read.mail_read, independent of roster membership. */
+    mailRead?: MailMessageRef;
   }[];
   shopOrders: {
     id: string;
@@ -65,6 +74,7 @@ export async function readMailClaimContext(
   db: Database,
   input: {
     emailId: string;
+    mailboxId: string;
     ledgerPartyId: string;
     threadId: string | null;
     sender: string | null;
@@ -87,7 +97,27 @@ export async function readMailClaimContext(
           gte(emailTable.receivedAt, new Date(at - SIBLING_WINDOW_MS)),
           lte(emailTable.receivedAt, new Date(at + SIBLING_WINDOW_MS)),
         );
+  // A number can repeat across sellers. Use a fresh key only to rank
+  // research leads, never as sender proof or permission to link an order.
+  const sharedKey =
+    near && input.orderKeys.length
+      ? and(
+          eq(emailTable.classification, "related"),
+          ne(emailTable.status, "excluded"),
+          ne(emailTable.status, "deleted"),
+          eq(emailTable.mailKeysChecksum, emailTable.checksum),
+          eq(orderMail.rawChecksum, emailTable.checksum),
+          input.vendorId
+            ? sql`(${orderMail.vendorId} IS NULL OR ${orderMail.vendorId} = ${input.vendorId}::uuid)`
+            : undefined,
+          sql`jsonb_typeof(${emailTable.orderKeys}) = 'array' AND ${emailTable.orderKeys} ?| ${textArrayParam([...input.orderKeys])}`,
+        )
+      : undefined;
+  const keyMatch = sharedKey
+    ? sql<boolean>`coalesce(${sharedKey},false)`
+    : sql<boolean>`false`;
   const related = or(
+    sharedKey,
     input.threadId ? eq(emailTable.threadId, input.threadId) : undefined,
     input.sender ? eq(emailTable.sender, input.sender) : undefined,
   );
@@ -96,22 +126,30 @@ export async function readMailClaimContext(
       ? database
           .select({
             id: emailTable.shortcode,
+            messageId: emailTable.messageId,
             subject: emailTable.subject,
             receivedAt: emailTable.receivedAt,
             status: emailTable.status,
             threadId: emailTable.threadId,
+            sharedOrderKey: keyMatch,
           })
           .from(emailTable)
+          .leftJoin(orderMail, retainedMailJoin)
           .where(
             and(
               eq(emailTable.ledgerPartyId, ledgerPartyId),
+              eq(emailTable.mailboxId, input.mailboxId),
               ne(emailTable.id, parseEntityId("email", input.emailId)),
               related,
               near,
               notDeleted(emailTable),
             ),
           )
-          .orderBy(desc(emailTable.receivedAt))
+          .orderBy(
+            desc(keyMatch),
+            desc(emailTable.receivedAt),
+            desc(emailTable.id),
+          )
           .limit(SIBLINGS_MAX)
       : [],
     input.orderKeys.length
@@ -186,13 +224,23 @@ export async function readMailClaimContext(
     ...onOrder.filter((row) => !tracked.some((known) => known.id === row.id)),
   ];
   return {
-    siblings: siblings.map((row) => ({
-      id: row.id,
-      subject: row.subject,
-      receivedAt: row.receivedAt?.toISOString() ?? null,
-      status: row.status,
-      sameThread: !!input.threadId && row.threadId === input.threadId,
-    })),
+    siblings: siblings.map((row) => {
+      const ref = row.sharedOrderKey
+        ? mailMessageRef.safeParse({
+            mailboxId: input.mailboxId,
+            messageId: row.messageId,
+          })
+        : null;
+      return {
+        ...(ref?.success ? { mailRead: ref.data } : {}),
+        id: row.id,
+        subject: row.subject,
+        receivedAt: row.receivedAt?.toISOString() ?? null,
+        status: row.status,
+        sharedOrderKey: row.sharedOrderKey,
+        sameThread: !!input.threadId && row.threadId === input.threadId,
+      };
+    }),
     shopOrders,
     shipments,
   };
