@@ -402,6 +402,13 @@ const repairPurchaseSnapshot = z.object({
       brand: z.string().nullable(),
       model: z.string().nullable(),
       hasImage: z.boolean(),
+      identifiers: z.array(
+        z.object({
+          source: z.string(),
+          kind: z.string(),
+          externalId: z.string(),
+        }),
+      ),
       explicitLink: z.boolean(),
       acquisitionConfirmed: z.boolean(),
       gaps: z.array(z.string()).nullable(),

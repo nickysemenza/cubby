@@ -40,7 +40,11 @@ function sliceEvidence(context: Context, start: number, end: number) {
       ...row,
       shipments,
       expenses: take(row.expenses),
-      products: take(row.products),
+      products: row.products.flatMap((product) => {
+        if (!product.identifiers.length) return take([product]);
+        const identifiers = take(product.identifiers);
+        return identifiers.length ? [{ ...product, identifiers }] : [];
+      }),
       linkedTransactions: take(row.linkedTransactions),
       emails: take(row.emails),
       shopOrders: take(row.shopOrders),

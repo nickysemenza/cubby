@@ -1,5 +1,6 @@
 import type { PurchaseId } from "@cubby/schemas/identifiers";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, isNotNull, or, sql } from "drizzle-orm";
+import { groupBy } from "es-toolkit";
 
 import {
   purchaseEmailSourcesSql,
@@ -14,6 +15,7 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   entityLink,
+  entityExternalId,
   expense,
   product,
   financialTransaction,
@@ -27,7 +29,7 @@ import {
   shopOrder,
 } from "~/server/db/schema";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
-import { liveFailingChecks } from "~/server/generic/data-quality/repo/stored";
+import { orderCatalogChecks } from "~/server/generic/data-quality/repo/checks/product";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 
 import type { CaptureMember } from "./grants";
@@ -162,7 +164,7 @@ ORDER BY "Email"."receivedAt" DESC,"Email".shortcode`),
         eq(shipmentObservation.shipmentId, shipment.id),
       )
       .where(and(scope, notDeleted(shipment)))
-      .orderBy(asc(shipment.shortcode)),
+      .orderBy(asc(shipment.shortcode), asc(shipmentObservation.id)),
   ]);
   const shipments = new Map<string, typeof parcels>();
   for (const row of parcels) {
@@ -273,7 +275,13 @@ export async function repairPurchaseEvidence(
           notDeleted(expense),
         ),
       )
-      .where(and(scope, notDeleted(shipment)))
+      .where(
+        and(
+          scope,
+          notDeleted(shipment),
+          or(isNull(shipmentItem.expenseId), isNotNull(expense.id)),
+        ),
+      )
       .orderBy(asc(shipmentItem.id)),
     repairSources(db, member, purchaseIds),
   ]);
@@ -284,24 +292,40 @@ export async function repairPurchaseEvidence(
       ),
     ),
   ];
-  const products = ids.length
-    ? await q
-        .select({
-          id: product.id,
-          shortcode: product.shortcode,
-          name: product.name,
-          model: product.model,
-          brand: productBrandNameSql(product.brandId),
-          hasImage: productHasDisplayableImageSql(sql`${product.id}`),
-        })
-        .from(product)
-        .where(and(inArray(product.id, ids), notDeleted(product)))
-        .orderBy(asc(product.shortcode))
-    : [];
-  const gaps = await liveFailingChecks(
-    db,
-    products.map((row) => ({ entity: "product", shortcode: row.shortcode })),
-  );
+  const [products, identifiers] = ids.length
+    ? await Promise.all([
+        q
+          .select({
+            id: product.id,
+            shortcode: product.shortcode,
+            name: product.name,
+            model: product.model,
+            checks: orderCatalogChecks(),
+            brand: productBrandNameSql(product.brandId),
+            hasImage: productHasDisplayableImageSql(sql`${product.id}`),
+          })
+          .from(product)
+          .where(and(inArray(product.id, ids), notDeleted(product)))
+          .orderBy(asc(product.shortcode)),
+        q
+          .select({
+            id: entityExternalId.entityId,
+            source: entityExternalId.source,
+            kind: entityExternalId.kind,
+            externalId: entityExternalId.externalId,
+          })
+          .from(entityExternalId)
+          .where(
+            and(
+              inArray(entityExternalId.entityId, ids),
+              eq(entityExternalId.entityKind, "product"),
+              notDeleted(entityExternalId),
+            ),
+          )
+          .orderBy(asc(entityExternalId.id)),
+      ])
+    : [[], []];
+  const identifiersByProduct = groupBy(identifiers, (row) => String(row.id));
   const byId = new Map(products.map((row) => [row.id, row]));
   return {
     unlinkedTitles: expenses.flatMap((row) =>
@@ -369,7 +393,7 @@ export async function repairPurchaseEvidence(
             : null,
           productHasImage: forGaps[index]!.productHasImage,
         })),
-        products: products.flatMap(({ id: productId, ...product }) =>
+        products: products.flatMap(({ id: productId, checks, ...product }) =>
           direct.has(productId) || associated.has(productId)
             ? [
                 {
@@ -377,9 +401,16 @@ export async function repairPurchaseEvidence(
                   hasImage: Boolean(product.hasImage),
                   explicitLink: direct.has(productId),
                   acquisitionConfirmed: direct.get(productId) ?? false,
-                  gaps: gaps.has(product.shortcode)
-                    ? [...gaps.get(product.shortcode)!]
-                    : null,
+                  identifiers: (identifiersByProduct[productId] ?? []).map(
+                    ({ source, kind, externalId }) => ({
+                      source,
+                      kind,
+                      externalId,
+                    }),
+                  ),
+                  gaps: Object.entries(checks).flatMap(([key, state]) =>
+                    state === "gap" ? [key] : [],
+                  ),
                 },
               ]
             : [],
