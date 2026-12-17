@@ -1,0 +1,352 @@
+import type { EChartsCoreOption } from "echarts/core";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+
+import { monthLabel } from "~/domains/project/ui/project-formatting";
+import {
+  formatCurrencyAxisTick,
+  orchardAxisStyle,
+  orchardBaseOption,
+  useChartTokens,
+} from "~/lib/chart-theme";
+import type { SunroomPattern } from "~/lib/chart-theme";
+import { formatCurrency } from "~/lib/number-format";
+import { ChartSwatch } from "~/ui/data-ink/chart-card";
+import { EChart, type EChartClickEvent } from "~/ui/data-ink/echarts";
+import { Button } from "~/ui/primitives/button";
+
+export interface MoneyMonth {
+  month: string;
+  /** Historical net spend or projected outflow. Cash-flow net is a separate driver. */
+  value: number | null;
+  running: number;
+  details: {
+    key?: string;
+    color?: string;
+    pattern?: SunroomPattern;
+    label: string;
+    amount: number;
+    open?: () => void;
+  }[];
+  evidence?: ReactNode;
+}
+
+const amount = (value: number | null) =>
+  value === null ? "—" : formatCurrency(value, 2, { fixedCents: true });
+
+export function MoneyTimeline({
+  months,
+  linked = false,
+  projection,
+  onClick,
+}: {
+  months: MoneyMonth[];
+  linked?: boolean;
+  projection?: unknown[];
+  onClick?: (event: EChartClickEvent) => void;
+}) {
+  const tokens = useChartTokens();
+  const [selected, setSelected] = useState<string>();
+  const [rows, setRows] = useState(linked);
+  const [range, setRange] = useState(0);
+  const rail = useRef<HTMLDivElement>(null);
+  const visible = useMemo(
+    () => (range ? months.slice(-range) : months),
+    [months, range],
+  );
+  const focus = visible.findIndex((m) => m.month === selected);
+  const index = focus >= 0 ? focus : projection ? 0 : visible.length - 1;
+  const current = visible[index];
+  const previous = visible[index - 1]?.value;
+  const option = useMemo((): EChartsCoreOption => {
+    const axis = orchardAxisStyle(tokens);
+    const labels = visible.map((m) => monthLabel(m.month));
+    const blue = tokens.resolveColor("var(--brand-domain-finance)");
+    const credit = tokens.resolveColor("var(--positive)");
+    return {
+      ...orchardBaseOption(tokens),
+      animation: false,
+      grid: [
+        { left: 58, right: 12, top: 12, height: 167 },
+        { left: 58, right: 12, top: 210, height: 60 },
+      ],
+      tooltip: { trigger: "axis", showContent: false },
+      axisPointer: { link: [{ xAxisIndex: "all" }] },
+      xAxis: [0, 1].map((gridIndex) => ({
+        ...axis,
+        gridIndex,
+        type: "category",
+        data: labels,
+        axisTick: { show: false },
+        splitLine: { show: false },
+        axisLabel: {
+          ...axis.axisLabel,
+          show: gridIndex === 1,
+          hideOverlap: true,
+        },
+        axisPointer: { type: "shadow", show: true, label: { show: false } },
+      })),
+      yAxis: [0, 1].map((gridIndex) => ({
+        ...axis,
+        gridIndex,
+        type: "value",
+        splitNumber: gridIndex ? 2 : 4,
+        axisLabel: {
+          ...axis.axisLabel,
+          hideOverlap: true,
+          formatter: formatCurrencyAxisTick,
+        },
+      })),
+      series: [
+        ...(projection ?? [
+          {
+            name: "Monthly net",
+            type: "bar",
+            barMaxWidth: 36,
+            data: visible.map((m) => ({
+              value: m.value,
+              itemStyle: { color: (m.value ?? 0) < 0 ? credit : blue },
+            })),
+          },
+        ]),
+        {
+          name: projection ? "Running outflow" : "Running net",
+          type: "line",
+          xAxisIndex: 1,
+          yAxisIndex: 1,
+          step: "end",
+          showSymbol: false,
+          silent: true,
+          lineStyle: {
+            color: blue,
+            width: 2,
+            type: projection ? "dashed" : "solid",
+          },
+          data: visible.map((m) => m.running),
+        },
+      ],
+    };
+  }, [tokens, visible, projection]);
+  useEffect(() => {
+    if (!rows) return;
+    const container = rail.current;
+    const row = container?.children[index];
+    if (
+      container &&
+      row instanceof HTMLElement &&
+      (row.offsetTop < container.scrollTop ||
+        row.offsetTop + row.offsetHeight >
+          container.scrollTop + container.clientHeight)
+    )
+      container.scrollTop = row.offsetTop - container.clientHeight / 2;
+  }, [index, rows, visible]);
+  const peak = visible.reduce<MoneyMonth | undefined>(
+    (best, m) =>
+      m.value !== null && (!best || m.value > (best.value ?? -Infinity))
+        ? m
+        : best,
+    undefined,
+  );
+  if (!current)
+    return <p className="text-sm text-muted-foreground">No dated entries.</p>;
+  function select(i: number) {
+    const m = visible[i];
+    if (m) setSelected(m.month);
+  }
+  return (
+    <section
+      className="@container min-w-0 border-y border-border py-2"
+      aria-label={projection ? "Projection by month" : "Monthly net"}
+    >
+      <div className="flex flex-wrap items-center gap-1">
+        <h3 className="mr-auto text-sm font-semibold">
+          {projection ? "Drivers" : "Monthly net"}
+        </h3>
+        {peak && (
+          <button
+            type="button"
+            className="text-xs text-link hover:underline"
+            onClick={() => setSelected(peak.month)}
+          >
+            Peak {monthLabel(peak.month)} · {amount(peak.value)}
+          </button>
+        )}
+        {!projection &&
+          months.length > 6 &&
+          [6, 12, 0]
+            .filter((n) => n < months.length)
+            .map((n) => (
+              <Button
+                key={n}
+                size="sm"
+                variant={range === n ? "outline" : "ghost"}
+                aria-pressed={range === n}
+                onClick={() => {
+                  setRange(n);
+                  setSelected(undefined);
+                }}
+              >
+                {n ? n + "M" : "All"}
+              </Button>
+            ))}
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-pressed={rows}
+          onClick={() => setRows(!rows)}
+        >
+          Monthly rows
+        </Button>
+      </div>
+      <div className="grid min-w-0 gap-3 @min-[680px]:grid-cols-[minmax(0,1fr)_16rem]">
+        <div className="relative min-w-0">
+          <div className="relative h-[300px]">
+            <EChart
+              option={option}
+              onBucketFocus={select}
+              ariaLabel={
+                projection
+                  ? "Projected and cumulative outflow"
+                  : "Monthly and cumulative net"
+              }
+              interactive={!!onClick}
+              onClick={onClick}
+            />
+            <span className="pointer-events-none absolute top-[184px] left-[58px] text-2xs text-muted-foreground">
+              {projection
+                ? "Cumulative outflow"
+                : "Cumulative net from first posting"}
+            </span>
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-x-0 top-3 bottom-[30px] mr-3 ml-[58px]"
+            >
+              <div
+                className="absolute h-full border-l border-foreground/60"
+                style={{ left: ((index + 0.5) / visible.length) * 100 + "%" }}
+              />
+            </div>
+          </div>
+          <input
+            className="absolute inset-x-0 bottom-0 h-2 w-full cursor-pointer opacity-0 focus-visible:opacity-100"
+            aria-label="Inspect month"
+            type="range"
+            min={0}
+            max={visible.length - 1}
+            value={index}
+            aria-valuetext={
+              monthLabel(current.month) + " " + amount(current.value)
+            }
+            onChange={(e) => select(e.currentTarget.valueAsNumber)}
+          />
+        </div>
+        <div className="min-w-0 text-xs @min-[680px]:border-l @min-[680px]:border-border @min-[680px]:pl-3">
+          <div className="flex items-center justify-between gap-1 py-1 font-semibold">
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label="Previous month"
+              disabled={!index}
+              onClick={() => select(index - 1)}
+            >
+              ‹
+            </Button>
+            {monthLabel(current.month)}
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label="Next month"
+              disabled={index === visible.length - 1}
+              onClick={() => select(index + 1)}
+            >
+              ›
+            </Button>
+          </div>
+          <dl className="divide-y divide-border">
+            {current.details.map(
+              ({ key, label, amount: value, open, color, pattern }) => (
+                <div
+                  key={key ?? label}
+                  className="flex justify-between gap-2 py-1"
+                >
+                  <dt>
+                    {color && (
+                      <ChartSwatch
+                        color={color}
+                        pattern={pattern}
+                        className="mr-1"
+                      />
+                    )}
+                    {open ? (
+                      <button
+                        type="button"
+                        className="text-link hover:underline"
+                        onClick={open}
+                      >
+                        {label}
+                      </button>
+                    ) : (
+                      label
+                    )}
+                  </dt>
+                  <dd className="font-mono tabular-nums">{amount(value)}</dd>
+                </div>
+              ),
+            )}
+            <div className="flex flex-wrap justify-between gap-2 py-1.5">
+              <dt>
+                {current.value === null
+                  ? "No entries"
+                  : projection
+                    ? "Outflow"
+                    : "Month net"}
+              </dt>
+              <dd className="font-mono text-base tabular-nums">
+                {amount(current.value)}
+              </dd>
+            </div>
+            {!projection && current.value !== null && previous != null && (
+              <div className="flex justify-between gap-2 py-1">
+                <dt>Change from prior month</dt>
+                <dd className="font-mono tabular-nums">
+                  {amount(current.value - previous)}
+                </dd>
+              </div>
+            )}
+            <div className="flex justify-between gap-2 py-1">
+              <dt>{projection ? "Running outflow" : "Running net"}</dt>
+              <dd className="font-mono tabular-nums">
+                {amount(current.running)}
+              </dd>
+            </div>
+          </dl>
+          {current.evidence}
+        </div>
+      </div>
+      {rows && (
+        <div className="border-t border-border text-xs">
+          <div className="grid grid-cols-[1fr_1.25fr_1.25fr] px-2 py-1 text-right text-muted-foreground">
+            <span className="text-left">Month</span>
+            <span>{projection ? "Outflow" : "Net"}</span>
+            <span>{projection ? "Cumulative" : "Running net"}</span>
+          </div>
+          <div ref={rail} className="relative max-h-48 overflow-y-auto">
+            {visible.map((m, i) => (
+              <button
+                key={m.month}
+                type="button"
+                aria-pressed={i === index}
+                onClick={() => select(i)}
+                onFocus={() => select(i)}
+                className="grid w-full grid-cols-[1fr_1.25fr_1.25fr] border-t border-border px-2 py-1 text-right font-mono tabular-nums hover:bg-muted aria-pressed:bg-info-surface aria-pressed:text-link"
+              >
+                <span className="text-left">{monthLabel(m.month)}</span>
+                <span>{amount(m.value)}</span>
+                <span>{amount(m.running)}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

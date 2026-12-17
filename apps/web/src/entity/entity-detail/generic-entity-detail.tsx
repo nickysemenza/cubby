@@ -57,6 +57,7 @@ import {
 } from "~/entity/model/row-display-cover";
 import type { DetailHeroActions } from "~/entity/page/entity-page-header";
 import { Page, usePageDetailContext } from "~/entity/page/page";
+import { getEntityWebPlugin } from "~/entity/plugin-registry";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { formatInstant } from "~/lib/date-format";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
@@ -67,6 +68,7 @@ import { KindTag } from "~/ui/domain/kind-tag";
 import { Picker } from "~/ui/forms/picker";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import {
   actionVerbs,
@@ -772,6 +774,12 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
     title: "Operator",
     content: <OperatorSection entity={entity} id={bag.id} />,
   };
+  const overview = getEntityWebPlugin(entity)?.recordOverview;
+  // The registry erases the entity parameter. Both values belong to this entity.
+  const Overview =
+    overview?.applies?.(record as never) === false
+      ? undefined
+      : overview?.component;
   const firstFieldsIndex = detail.sections.findIndex(
     (section) => section.kind === "fields" && onDetailSurface(section, "web"),
   );
@@ -813,7 +821,20 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
           sections={bodySections}
           rawData={record}
           compact={compact}
-          figures={<RecordGlance entity={entity} record={record} />}
+          figures={
+            Overview ? (
+              <>
+                <Suspense fallback={<BandPending />}>
+                  <Overview record={record as never} />
+                </Suspense>
+                <Disclosure summary="Progress, budget and other metrics">
+                  <RecordGlance entity={entity} record={record} />
+                </Disclosure>
+              </>
+            ) : (
+              <RecordGlance entity={entity} record={record} />
+            )
+          }
           needs={
             page ? undefined : (
               <RecordNeedsBar entity={entity} record={record} />

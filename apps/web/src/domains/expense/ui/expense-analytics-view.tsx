@@ -61,6 +61,7 @@ import { expense } from "~/integrations/tanstack-query/generated/domains/expense
 
 import { AllocationShareNote } from "./allocation-share-note";
 import { ExpenseSummaryStrip } from "./expense-summary-strip";
+import { ExpenseTimeline } from "./expense-timeline";
 
 const route = getRouteApi("/_authenticated/(generated)/finance/expenses/");
 
@@ -340,6 +341,7 @@ function ExpenseAnalytics({
             credits.
           </p>
         )}
+        {!embedded && <ExpenseTimeline data={data} />}
         <AllocationShareNote
           filters={filters}
           net={summary.net}
@@ -497,7 +499,7 @@ function ExpenseAnalyticsSections({
   embedded: boolean;
 }) {
   return embedded ? (
-    <Stack gap="lg">
+    <Stack gap="md">
       {sections.map((section) => (
         <Section
           key={section.id}

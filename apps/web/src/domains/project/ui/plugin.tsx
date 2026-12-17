@@ -1,3 +1,4 @@
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { lazy } from "react";
 
 import { detailSlot, listSlotsFrom, named } from "~/domains/plugin-helpers";
@@ -20,6 +21,12 @@ function useSetProjectStatusAction(): EntityActionHandles {
 }
 
 export const plugin = defineEntityWebPlugin("project")({
+  recordOverview: {
+    applies: (record) => fieldValueOf(record.fields.kind) === "residence",
+    component: lazy(() =>
+      named(import("./project-finance"), "ResidenceFinance"),
+    ),
+  },
   detailSlots: {
     schedule: detailSlot(() => named(import("./slots"), "ProjectSchedule")),
     budget: detailSlot(() => named(import("./slots"), "ProjectBudget")),

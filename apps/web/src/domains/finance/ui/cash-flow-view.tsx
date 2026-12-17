@@ -366,6 +366,7 @@ function cashFlowGroups({
         {
           id: "monthly-projection",
           title: "Monthly projection",
+          bare: true,
           ...projection,
         },
         { id: "scenarios", title: "Scenarios", content: scenarios },
@@ -636,7 +637,7 @@ function CashFlowProjection({
       : undefined;
 
   return (
-    <Stack gap="lg">
+    <Stack gap="sm">
       <KeyNumbers
         layout="strip"
         label="Cash flow totals"
@@ -668,6 +669,11 @@ function CashFlowProjection({
             ? [
                 {
                   label: "Scenario outflow",
+                  context:
+                    money(
+                      data.totals.horizonOutflow -
+                        data.totals.currentPlanOutflow,
+                    ) + " change from plan",
                   value: money(data.totals.horizonOutflow),
                   money: true,
                 },
@@ -779,6 +785,27 @@ function ScenarioComparison({
             headClassName: numeric,
             cellClassName: numeric,
             cell: (row) => money(row.outflow),
+          },
+          {
+            id: "change",
+            header: "Outflow change",
+            headClassName: numeric,
+            cellClassName: numeric,
+            cell: (row) => money(row.outflow - row.currentPlanOutflow),
+          },
+          {
+            id: "inflow",
+            header: "Scenario inflow",
+            headClassName: numeric,
+            cellClassName: numeric,
+            cell: (row) => money(row.scenarioInflow),
+          },
+          {
+            id: "net",
+            header: "Modeled net",
+            headClassName: numeric,
+            cellClassName: numeric,
+            cell: (row) => money(row.net),
           },
         ]}
       />
