@@ -18,6 +18,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { createAppError } from "~/server/errors/app-error";
 
 import { browserPageReference as reference } from "../policy/browser-page-reference";
+import { browserDisplayLabel } from "../policy/browser-policy";
 import {
   enqueueBrowserCommand,
   loadActivePurchaseRepairRun,
@@ -40,7 +41,7 @@ async function memberCommand(
     .select({
       id: command.id,
       status: command.status,
-      deviceLabel: grant.deviceLabel,
+      browser: { id: grant.id, deviceLabel: grant.deviceLabel },
       expiresAt: command.expiresAt,
     })
     .from(command)
@@ -54,7 +55,13 @@ async function memberCommand(
     )
     .where(and(eq(command.runId, runId), eq(command.generation, generation)));
   for (const row of rows) {
-    if ((await reference(row.id)) === pageRef) return row;
+    if ((await reference(row.id)) === pageRef)
+      return {
+        ...row,
+        deviceLabel: row.browser
+          ? await browserDisplayLabel(row.browser)
+          : null,
+      };
   }
   throw refused("Unknown page reference for this active Run.");
 }

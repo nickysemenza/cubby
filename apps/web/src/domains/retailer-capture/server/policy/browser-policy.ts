@@ -81,3 +81,20 @@ export function vendorDomainsOf(vendor: {
     ),
   ].sort();
 }
+
+// A short, non-authorizing reference distinguishes profiles with the same
+// platform label. Re-registering a profile gets a new reference.
+export async function browserDisplayLabel(grant: {
+  id: string;
+  deviceLabel: string;
+}) {
+  const tag = (await sha256Hex("browser-display:" + grant.id))
+    .slice(0, 8)
+    .toUpperCase();
+  return browserBaseLabel(grant.deviceLabel) + " #" + tag;
+}
+
+// Older clients echo their last display label when registering again.
+export function browserBaseLabel(label: string) {
+  return label.replace(/ #[A-F0-9]{8}$/u, "");
+}

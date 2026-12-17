@@ -38,6 +38,7 @@ import {
 import { overlayLiveBrowserRepairState } from "~/domains/retailer-capture/server/repo/browser-repair-state";
 import { coverReceipt } from "~/domains/retailer-capture/server/repo/cover-receipt";
 import {
+  grantSummary,
   resolveBrowserInstance,
   revokeMemberGrant,
 } from "~/domains/retailer-capture/server/repo/grants";
@@ -694,13 +695,15 @@ describe("non-agent host service authority", () => {
         throw new Error("Expected active browser");
       return {
         grantId: instance.grant.id,
-        deviceLabel: instance.grant.deviceLabel,
+        deviceLabel: (await grantSummary(instance.grant)).deviceLabel,
         member: instance.member,
         memberName: instance.memberName,
       };
     };
     const one = await connect();
     const two = await connect();
+    expect(one.deviceLabel).toMatch(/^Chrome #[A-F0-9]{8}$/u);
+    expect(one.deviceLabel).not.toBe(two.deviceLabel);
     const invoke = memberClient();
     const request = {
       runId: owned.shortcode,

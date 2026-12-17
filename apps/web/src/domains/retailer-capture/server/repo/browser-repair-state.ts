@@ -15,6 +15,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { image as imageTable } from "~/server/db/schema";
 
 import { browserPageReference } from "../policy/browser-page-reference";
+import { browserDisplayLabel } from "../policy/browser-policy";
 
 /**
  * Overlays live PostgreSQL proposal state (Undo, status transitions),
@@ -34,7 +35,10 @@ export async function overlayLiveBrowserRepairState(
     await Promise.all([
       q
         .select({
-          deviceLabel: browserCompanionGrant.deviceLabel,
+          browser: {
+            id: browserCompanionGrant.id,
+            deviceLabel: browserCompanionGrant.deviceLabel,
+          },
           kind: browserAgentCommand.kind,
           status: browserAgentCommand.status,
           id: browserAgentCommand.id,
@@ -174,9 +178,10 @@ export async function overlayLiveBrowserRepairState(
     ...restState,
     browserCommands: await Promise.all(
       commands.map(
-        async ({ id, task, ...command }) =>
+        async ({ id, task, browser, ...command }) =>
           ({
             pageRef: await browserPageReference(id),
+            deviceLabel: browser ? await browserDisplayLabel(browser) : null,
             ...command,
             source:
               task === "seed"
