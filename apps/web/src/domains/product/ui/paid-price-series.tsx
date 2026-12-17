@@ -99,7 +99,6 @@ export function PaidPriceSeries({
   rows?: ProductRow[];
   children: ReactNode;
 }) {
-  const selection = useSeriesCursor();
   const { lines, pending, failed } = useQueries({
     queries: chunk(ids, 100).map((batch) =>
       product.paidPrices.queryOptions({ ids: batch }),
@@ -107,6 +106,7 @@ export function PaidPriceSeries({
     combine: combinePaidPrices,
   });
   const grouped = useMemo(() => groupPrices(lines), [lines]);
+  const selection = useSeriesCursor((period) => grouped.positions.has(period));
   return (
     <Prices.Provider value={{ ...grouped, rows, selection, pending, failed }}>
       {children}

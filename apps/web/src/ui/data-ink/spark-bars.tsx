@@ -101,8 +101,8 @@ export function PeriodBars({
   points: readonly { period: string; value: number; description: string }[];
   label: string;
 }) {
-  const selection = useSeriesCursor();
   const periods = points.map(({ period }) => period);
+  const selection = useSeriesCursor((period) => periods.includes(period));
   const active = selection.cursor
     ? periods.indexOf(selection.cursor.period)
     : -1;
@@ -120,7 +120,7 @@ export function PeriodBars({
           selection,
           spacing: "bars",
         })}
-        className="inline-flex min-h-7 cursor-crosshair items-center rounded-sm focus-visible:ring-2 focus-visible:ring-ring"
+        className="inline-flex min-h-7 cursor-crosshair touch-pan-y touch-pinch-zoom items-center rounded-sm focus-visible:ring-2 focus-visible:ring-ring"
       >
         <SparkBars
           className="h-6 w-24"

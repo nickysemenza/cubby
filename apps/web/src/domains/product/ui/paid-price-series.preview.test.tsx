@@ -1,10 +1,11 @@
 import { testShortcode } from "@cubby/schemas/testing";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
+import { PeriodBars } from "~/ui/data-ink/spark-bars";
 
 import { PaidPriceSeries, PaidPriceCell } from "./paid-price-series";
 
@@ -67,4 +68,31 @@ it("locks on a real purchase and never substitutes a different date on a sparse 
     restore();
     harness.dispose();
   }
+});
+
+it("restores after a finger scrub and drops a lock outside the filtered axis", async () => {
+  const points = ["May", "June", "July"].map((period, value) => ({
+    period,
+    description: period,
+    value,
+  }));
+  const view = render(<PeriodBars label="Orders" points={points} />);
+  const chart = screen.getByRole("button", { name: "Orders, July" });
+  const { left, right } = chart.getBoundingClientRect();
+  const touch = { pointerType: "touch", pointerId: 2, isPrimary: true };
+  fireEvent.pointerDown(chart, { ...touch, clientX: right });
+  fireEvent.pointerMove(chart, { ...touch, clientX: left });
+  expect(chart.getAttribute("aria-label")).toBe("Orders, May");
+  fireEvent.pointerUp(chart, { ...touch, clientX: left });
+  fireEvent.click(chart, { detail: 1, clientX: left });
+  expect(chart.getAttribute("aria-label")).toBe("Orders, July");
+  expect(chart.getAttribute("aria-pressed")).toBe("false");
+  fireEvent.pointerDown(chart, { ...touch, clientX: left });
+  fireEvent.pointerUp(chart, { ...touch, clientX: left });
+  fireEvent.click(chart, { detail: 1, clientX: left });
+  expect(chart.getAttribute("aria-pressed")).toBe("true");
+  view.rerender(<PeriodBars label="Orders" points={points.slice(1)} />);
+  fireEvent.pointerMove(chart, { pointerType: "mouse", clientX: left });
+  expect(chart.getAttribute("aria-label")).toBe("Orders, June");
+  expect(chart.getAttribute("aria-pressed")).toBe("false");
 });

@@ -1,5 +1,6 @@
 import {
   useState,
+  useRef,
   type FocusEvent,
   type KeyboardEvent,
   type MouseEvent,
@@ -10,9 +11,15 @@ type Cursor = { period: string; locked: boolean } | null;
 
 /** Share one cursor across comparable series. Keys are observation dates or
  * bucket labels, never offsets into another row's (possibly sparse) data. */
-export function useSeriesCursor() {
+export function useSeriesCursor(hasPeriod: (period: string) => boolean) {
   const [cursor, setCursor] = useState<Cursor>(null);
+  // Check the whole axis. A sparse peer can legitimately lack the selected date.
+  if (cursor && !hasPeriod(cursor.period)) setCursor(null);
+  const touch = useRef<{ id: number; start: number; dragging: boolean } | null>(
+    null,
+  );
   return {
+    touch,
     cursor,
     preview(period: string) {
       setCursor((current) =>
@@ -48,7 +55,7 @@ export function seriesControls({
   selection: SeriesCursor;
   spacing: "bars" | ((fraction: number) => number);
 }) {
-  const { cursor, preview, leave, clear, lock } = selection;
+  const { touch, cursor, preview, leave, clear, lock } = selection;
   const last = periods.length - 1;
   const selected = cursor ? periods.indexOf(cursor.period) : last;
   function periodAt(event: MouseEvent<HTMLElement>) {
@@ -69,13 +76,32 @@ export function seriesControls({
         : label + ", " + format(selected),
     "aria-pressed": selected >= 0 && (cursor?.locked ?? false),
     "aria-keyshortcuts": "ArrowLeft ArrowRight Home End Escape",
+    onPointerDown(event: PointerEvent<HTMLButtonElement>) {
+      if (!event.isPrimary) return;
+      touch.current =
+        event.pointerType === "touch"
+          ? { id: event.pointerId, start: event.clientX, dragging: false }
+          : null;
+    },
     onPointerMove(event: PointerEvent<HTMLButtonElement>) {
-      if (event.pointerType === "touch" || cursor?.locked) return;
+      if (event.pointerType === "touch") {
+        const drag = touch.current;
+        if (!drag || drag.id !== event.pointerId) return;
+        if (!drag.dragging && Math.abs(event.clientX - drag.start) < 5) return;
+        drag.dragging = true;
+      }
+      if (cursor?.locked) return;
       const period = periodAt(event);
       if (period !== undefined) preview(period);
     },
     onPointerLeave: leave,
-    onPointerCancel: leave,
+    onPointerUp(event: PointerEvent<HTMLButtonElement>) {
+      if (event.pointerType === "touch") leave();
+    },
+    onPointerCancel() {
+      touch.current = null;
+      leave();
+    },
     onBlur: leave,
     onFocus(event: FocusEvent<HTMLButtonElement>) {
       const period = periods[last];
@@ -84,6 +110,11 @@ export function seriesControls({
     },
     onClick(event: MouseEvent<HTMLButtonElement>) {
       event.stopPropagation();
+      // Browsers may synthesize a tap after a horizontal scrub.
+      if (event.detail && touch.current?.dragging) {
+        touch.current = null;
+        return;
+      }
       const period =
         event.detail === 0
           ? periods[selected < 0 ? last : selected]

@@ -17,7 +17,7 @@ export function PeriodChart({
   source?: (period: string, series?: string) => ReactNode;
   initial?: string;
 }) {
-  const selection = useSeriesCursor();
+  const selection = useSeriesCursor((period) => periods.includes(period));
   const [mark, setMark] = useState<{ period: string; series?: string }>();
   const selected = selection.cursor
     ? periods.indexOf(selection.cursor.period)

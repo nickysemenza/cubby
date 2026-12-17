@@ -38,7 +38,7 @@ export function SparkLine({
         label,
         format: describe,
       })}
-      className="flex h-6 w-11 shrink-0 cursor-crosshair items-center rounded-sm text-chart-1 focus-visible:ring-2 focus-visible:ring-ring md:w-16 pointer-coarse:min-h-10"
+      className="flex h-6 w-11 shrink-0 cursor-crosshair touch-pan-y touch-pinch-zoom items-center rounded-sm text-chart-1 focus-visible:ring-2 focus-visible:ring-ring md:w-16 pointer-coarse:min-h-10"
     >
       <svg
         viewBox="0 0 100 24"
