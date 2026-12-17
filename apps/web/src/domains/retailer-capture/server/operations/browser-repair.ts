@@ -168,6 +168,10 @@ import {
 } from "../policy/browser-policy";
 import { repairLabel } from "../policy/captured-label";
 import { supportsOrderFinding } from "../policy/order-finding";
+import {
+  stagedImageEvidence,
+  browserEvidenceRef,
+} from "../policy/staged-image-evidence";
 import { stageListingReview } from "../repo/captured-label";
 import { type CaptureMember, fenceGrant, withGrantFence } from "../repo/grants";
 import {
@@ -311,13 +315,16 @@ async function computeApprovalHash(input: {
   );
 }
 
-async function collectRunObservedStagedKeys(
+async function collectRunStagedEvidence(
   db: Database,
   runId: RunId,
   generation: string,
-): Promise<Set<string>> {
+) {
   const rows = await repositoryQueries(db)
-    .select({ observation: browserAgentCommand.observation })
+    .select({
+      id: browserAgentCommand.id,
+      observation: browserAgentCommand.observation,
+    })
     .from(browserAgentCommand)
     .where(
       and(
@@ -326,13 +333,7 @@ async function collectRunObservedStagedKeys(
         eq(browserAgentCommand.status, "completed"),
       ),
     );
-  const keys = new Set<string>();
-  for (const row of rows) {
-    for (const img of row.observation?.images ?? []) {
-      if (img.stagedMediaKey) keys.add(img.stagedMediaKey);
-    }
-  }
-  return keys;
+  return stagedImageEvidence(rows);
 }
 
 async function releaseUnusedRunStagedMedia(
@@ -1942,12 +1943,12 @@ export async function verifyStagedImageForRun(
       "Invalid stagedMediaKey.",
     );
   }
-  const observedStagedKeys = await collectRunObservedStagedKeys(
+  const stagedEvidence = await collectRunStagedEvidence(
     db,
     runId,
     loaded.run.dispatchEventId,
   );
-  if (!observedStagedKeys.has(parsedKey.data)) {
+  if (!stagedEvidence.has(parsedKey.data)) {
     throw createAppError(
       "OPERATION_KIND_UNSUPPORTED",
       `Staged media ${parsedKey.data} was not observed in this Run.`,
@@ -2299,6 +2300,7 @@ type RunObservedEvidence = {
   urls: Set<string>;
   pages: RunObservedPageEvidence[];
   observations: BrowserCommandObservation[];
+  stagedEvidence: ReadonlyMap<string, string>;
 };
 
 async function collectRunObservedEvidence(
@@ -2309,6 +2311,7 @@ async function collectRunObservedEvidence(
 ): Promise<RunObservedEvidence> {
   const rows = await repositoryQueries(db)
     .select({
+      id: browserAgentCommand.id,
       url: browserAgentCommand.url,
       observation: browserAgentCommand.observation,
     })
@@ -2414,6 +2417,7 @@ async function collectRunObservedEvidence(
   return {
     urls,
     pages,
+    stagedEvidence: await stagedImageEvidence(rows),
     observations: rows.flatMap((row) =>
       row.observation ? [row.observation] : [],
     ),
@@ -3253,7 +3257,7 @@ function validateProposalActionReferences(
   actions: readonly BrowserRepairAction[],
   runInput: PurchaseRepairRunInput,
   expensesByPurchase: ReadonlyMap<string, ReadonlySet<string>>,
-  observedStagedKeys: ReadonlySet<string>,
+  stagedEvidence: ReadonlyMap<string, string>,
   observedUrls: ReadonlySet<string>,
   settings: Awaited<ReturnType<typeof readMemberSettings>>,
 ) {
@@ -3279,7 +3283,7 @@ function validateProposalActionReferences(
       }
       if (
         action.createProduct?.stagedMediaKey &&
-        !observedStagedKeys.has(action.createProduct.stagedMediaKey)
+        !stagedEvidence.has(action.createProduct.stagedMediaKey)
       ) {
         throw createAppError(
           "OPERATION_KIND_UNSUPPORTED",
@@ -3303,7 +3307,7 @@ function validateProposalActionReferences(
         }
       }
     } else if (action.kind === "attach_product_cover") {
-      if (!observedStagedKeys.has(action.stagedMediaKey)) {
+      if (!stagedEvidence.has(action.stagedMediaKey)) {
         throw createAppError(
           "OPERATION_KIND_UNSUPPORTED",
           `Action ${action.id} references staged media not observed in this Run.`,
@@ -3414,8 +3418,7 @@ export async function saveBrowserRepairProposal(
     input.proposal.actions,
   );
 
-  const [observedStagedKeys, observedEvidence, settings] = await Promise.all([
-    collectRunObservedStagedKeys(db, runId, input.generation),
+  const [observedEvidence, settings] = await Promise.all([
     collectRunObservedEvidence(
       db,
       runId,
@@ -3424,6 +3427,7 @@ export async function saveBrowserRepairProposal(
     ),
     readMemberSettings(db, loaded.member),
   ]);
+  const stagedEvidence = observedEvidence.stagedEvidence;
   const observedUrls = observedEvidence.urls;
 
   const listing = repairLabel(
@@ -3445,7 +3449,7 @@ export async function saveBrowserRepairProposal(
     input.proposal.actions,
     loaded.input,
     expensesByPurchase,
-    observedStagedKeys,
+    stagedEvidence,
     observedUrls,
     settings,
   );
@@ -3484,7 +3488,7 @@ export async function saveBrowserRepairProposal(
     db,
     runId,
     loaded.member,
-    observedStagedKeys,
+    stagedEvidence,
     input.proposal.actions,
   );
   const boundProposal = {
@@ -3522,7 +3526,7 @@ export async function saveBrowserRepairProposal(
       ? await prebindValidatedStagedImages(
           db,
           loaded.member,
-          observedStagedKeys,
+          stagedEvidence,
           boundProposal.stagedMediaDigests,
           boundProposal.actions,
           new Set(partition.autoActionIds),
@@ -4458,7 +4462,7 @@ async function computeStagedMediaDigests(
   db: Database,
   runId: RunId,
   member: CaptureMember,
-  observedStagedKeys: ReadonlySet<string>,
+  stagedEvidence: ReadonlyMap<string, string>,
   actions: readonly BrowserRepairAction[],
 ): Promise<Record<string, string>> {
   const attachProductCodes = new Set<string>();
@@ -4526,7 +4530,7 @@ async function computeStagedMediaDigests(
 
   const digests: Record<string, string> = {};
   for (const [uploadId, expectedProducts] of expectedProductsByKey) {
-    if (!observedStagedKeys.has(uploadId)) {
+    if (!stagedEvidence.has(uploadId)) {
       throw createAppError(
         "OPERATION_KIND_UNSUPPORTED",
         `Staged media ${uploadId} was not observed in this Run.`,
@@ -4696,6 +4700,7 @@ export async function listSettledPurchaseRepairSignals(
 
 type BoundUpload = Awaited<ReturnType<typeof bindStagedImageUpload>>;
 type PreboundStagedImage = {
+  evidenceRef: string;
   uploadId: ImageShortcode;
   reservationId: string;
   grantId: string;
@@ -4707,7 +4712,7 @@ type PreboundStagedImage = {
 async function prebindValidatedStagedImages(
   db: Database,
   member: CaptureMember,
-  observedStagedKeys: ReadonlySet<string>,
+  stagedEvidence: ReadonlyMap<string, string>,
   stagedMediaDigests: Readonly<Record<string, string>> | undefined,
   actions: readonly BrowserRepairAction[],
   approvedSet: ReadonlySet<string>,
@@ -4727,7 +4732,8 @@ async function prebindValidatedStagedImages(
 
   const boundMap = new Map<string, PreboundStagedImage>();
   for (const uploadId of requestedKeys) {
-    if (!observedStagedKeys.has(uploadId)) continue;
+    const evidenceRef = stagedEvidence.get(uploadId);
+    if (!evidenceRef) continue;
     const expectedSha256 = stagedMediaDigests?.[uploadId];
     if (!expectedSha256) continue;
     const stagedId = await resolveLiveShortcode(db, uploadId, "image");
@@ -4773,6 +4779,7 @@ async function prebindValidatedStagedImages(
         },
       });
       boundMap.set(uploadId, {
+        evidenceRef,
         uploadId,
         reservationId: reservation.id,
         grantId: reservation.grantId,
@@ -4794,7 +4801,6 @@ async function attachPreboundImageInTx(
   actor: ActorContext,
   productShortcode: string,
   uploadId: ImageShortcode,
-  sourcePageUrl: string,
 ): Promise<ImageShortcode | null> {
   const entry = preboundMap.get(uploadId);
   if (!entry || entry.linked) return null;
@@ -4821,7 +4827,7 @@ async function attachPreboundImageInTx(
     db,
     entry.bound,
     parseEntityRef("product", productUuid),
-    { actor, sourcePageUrl },
+    { actor, sourcePageUrl: null, evidenceRef: entry.evidenceRef },
   );
   entry.linked = true;
   entry.reused = linked.reused;
@@ -4862,7 +4868,6 @@ type ApplyRepairContext = {
   vendorSlug: string | null;
   expenseByShortcode: Map<string, ApplyExpenseRow>;
   allowedProductShortcodes: Set<string>;
-  sourcePageUrl: string;
   runningNotes: { value: string };
   runningOrderId: { value: string | null };
   decisionSource: "auto" | "member";
@@ -5005,7 +5010,6 @@ async function createProductForLinkAction(
       ctx.actor,
       createdId,
       requestedStagedKey.data,
-      safeProdUrl ?? ctx.sourcePageUrl,
     );
     if (!attachedImageId) {
       throw new Error(
@@ -5747,7 +5751,6 @@ async function applySingleRepairAction(
       ctx.actor,
       action.productShortcode,
       parsedKey.data,
-      ctx.sourcePageUrl,
     );
     return {
       actionId: action.id,
@@ -6266,7 +6269,6 @@ async function executeProposalActionsInTx(opts: {
           expenseByShortcode:
             targetPurchaseState?.expenseByShortcode ?? new Map(),
           allowedProductShortcodes,
-          sourcePageUrl: runInput.initialUrl ?? "https://cubby.invalid/",
           runningNotes,
           runningOrderId,
           decisionSource,
@@ -6388,14 +6390,14 @@ export async function applyBrowserRepairProposal(
     );
   }
 
-  const [observedStagedKeys, settings] = await Promise.all([
-    collectRunObservedStagedKeys(db, runId, input.generation),
+  const [stagedEvidence, settings] = await Promise.all([
+    collectRunStagedEvidence(db, runId, input.generation),
     readMemberSettings(db, loaded.member),
   ]);
   const preboundImages = await prebindValidatedStagedImages(
     db,
     loaded.member,
-    observedStagedKeys,
+    stagedEvidence,
     previewRow.proposal.stagedMediaDigests,
     previewRow.proposal.actions,
     new Set(previewRow.approvedActionIds ?? []),
@@ -7540,14 +7542,18 @@ export async function readBrowserRunStatusForGrant(
     summary: latestProposal?.proposal.summary ?? row.notes ?? null,
     targetLabel,
     targetShortcode,
-    steps: commands.map((cmd) => ({
-      id: cmd.id,
-      kind: cmd.kind,
-      url: cmd.url,
-      title: cmd.observation?.title ?? null,
-      status: cmd.status,
-      capturedAt: cmd.completedAt?.toISOString() ?? null,
-    })),
+    steps: await Promise.all(
+      commands.map(async (cmd) => ({
+        ...(cmd.status === "completed" &&
+          cmd.observation && { evidenceRef: await browserEvidenceRef(cmd.id) }),
+        id: cmd.id,
+        kind: cmd.kind,
+        url: cmd.url,
+        title: cmd.observation?.title ?? null,
+        status: cmd.status,
+        capturedAt: cmd.completedAt?.toISOString() ?? null,
+      })),
+    ),
     screenshots: attachedScreenshots.map((s) => ({
       imageShortcode: s.imageShortcode,
       pageUrl: s.pageUrl,

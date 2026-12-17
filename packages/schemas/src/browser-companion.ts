@@ -780,6 +780,10 @@ export const browserRunStatusOut = z.object({
   steps: z.array(
     z.object({
       id: z.string(),
+      evidenceRef: z
+        .string()
+        .regex(/^[a-f0-9]{64}$/)
+        .optional(),
       kind: z.string(),
       url: z.string(),
       title: z.string().nullable(),

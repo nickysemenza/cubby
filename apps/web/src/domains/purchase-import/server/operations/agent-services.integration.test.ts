@@ -31,6 +31,7 @@ import {
   enqueueBrowserCommand,
   readBrowserCommand,
   startPurchaseRepairRun,
+  readBrowserRunStatusForGrant,
 } from "~/domains/retailer-capture/server/operations/browser-repair";
 import {
   resolveBrowserInstance,
@@ -70,6 +71,7 @@ import {
 import { decision } from "~/server/db/tables/field-provenance";
 import { linkValues } from "~/server/generic/entity-links/repo/entity-links";
 import { requireActor } from "~/server/http/request-context";
+import { sha256CanonicalJson } from "~/server/lib/canonical-json";
 import { handleMcpRequest } from "~/server/mcp/server";
 import { mcpTestPrincipal } from "~/server/testing/mcp-test-utils";
 import { createTestRequestContext } from "~/server/testing/request-context";
@@ -1560,6 +1562,26 @@ describe("non-agent host service authority", () => {
     const seeds = await commands();
     expect(seeds).toHaveLength(1);
     const seed = seeds[0]!;
+    const status = await withCfEnv(bindings, () =>
+      readBrowserRunStatusForGrant(
+        ctx.db,
+        {
+          grantId: instance.grant.id,
+          deviceLabel: instance.grant.deviceLabel,
+          member: instance.member,
+          memberName: instance.memberName,
+        },
+        first.runShortcode,
+      ),
+    );
+    expect(status?.steps).toMatchObject([
+      {
+        evidenceRef: await sha256CanonicalJson([
+          "browserAgentCommand",
+          seed.id,
+        ]),
+      },
+    ]);
     const read = (kind: "read" | "reread" = "read", sectionHint?: string) =>
       enqueueBrowserCommand(ctx.db, runId, {
         kind,

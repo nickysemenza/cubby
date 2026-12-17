@@ -2761,6 +2761,7 @@ export const findAttachmentsByIdempotencyKeys = async (
 /** One verified file and the target it attaches to. */
 export type AttachedImagePublication = {
   params: UploadedImageParams & {
+    evidenceRef?: string;
     expectedImageCount?: number;
     pendingImageId?: ImageId;
     purpose?: ProductImagePurpose;
@@ -2876,6 +2877,7 @@ export const publishAttachedImages = async (
         idempotencyKey: _idempotencyKey,
         pendingImageId,
         purpose: _purpose,
+        evidenceRef: _evidenceRef,
         ...record
       } = publications[index]!.params;
       return { record, pendingImageId };
@@ -2999,6 +3001,9 @@ export const publishAttachedImages = async (
           entityId: entity.id,
           action: "update",
           changes: {
+            ...(params.evidenceRef && {
+              imageEvidence: { from: null, to: params.evidenceRef },
+            }),
             images: {
               from: previousImageId ? [previousImageId] : [],
               to: [imageId],
