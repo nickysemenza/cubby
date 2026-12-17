@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   databaseForTransaction,
@@ -19,7 +19,14 @@ import {
   repositoryQueries,
   repositorySavepoint,
 } from "~/server/db/repository-access.boundary";
-import { findPgError } from "~/server/errors/db-errors";
+import { withRequestDb } from "~/server/db/request-scope";
+import {
+  findPgError,
+  translateDatabaseWriteFailure,
+  withDatabaseWriteOutcome,
+} from "~/server/errors/db-errors";
+
+import * as moneyLockState from "./money-lock-state";
 
 /**
  * The two-tier money lock on a real server: shared `cubby:money` admits
@@ -28,6 +35,69 @@ import { findPgError } from "~/server/errors/db-errors";
  */
 describe("two-tier money lock", () => {
   const ctx = withTestDb();
+
+  it("bounds only the HTTP money lock wait and reports a retryable refusal", async ({
+    onTestFinished,
+  }) => {
+    const cap = vi
+      .spyOn(moneyLockState, "MONEY_LOCK_WAIT_MS", "get")
+      .mockReturnValue(150);
+    onTestFinished(() => cap.mockRestore());
+    const http = (run: () => Promise<void>) =>
+      withRequestDb({ strong: "unused", boundedStale: "unused" }, async () => {
+        await run();
+        return new Response(null);
+      });
+    const keys = ["product:synthetic-wait"];
+    let outside: Promise<string> | undefined;
+    await withMoneyScope(ctx.db, keys, async () => {
+      const started = Promise.withResolvers<void>();
+      outside = withTransaction(ctx.db, async (tx) => {
+        started.resolve();
+        await acquireMoneyScope(tx, keys);
+        return "held";
+      }).catch((error: unknown) => findPgError(error)?.code ?? "failed");
+      await Promise.race([started.promise, outside]);
+      await http(async () => {
+        await withDatabaseWriteOutcome(async () => {
+          let start = 0;
+          const error = await withTransaction(ctx.db, async (tx) => {
+            // Guard against an unbounded wait when the cap regresses.
+            await tx.execute(sql`SET LOCAL statement_timeout = '3s'`);
+            start = performance.now();
+            await acquireMoneyScope(tx, keys);
+          }).catch((cause: unknown) => cause);
+          const elapsed = performance.now() - start;
+          expect(findPgError(error)?.code).toBe("55P03");
+          expect(translateDatabaseWriteFailure(error)).toMatchObject({
+            reason: "DATABASE_WRITE_BUSY",
+          });
+          expect(elapsed).toBeGreaterThan(120);
+          expect(elapsed).toBeLessThan(2500);
+        });
+      });
+    });
+    expect(await outside).toBe("held");
+    await http(async () => {
+      await withMoneyLock(ctx.db, async (tx) => {
+        expect(
+          await repositoryQueries(tx).execute(
+            sql`SHOW lock_timeout`,
+            "objects",
+          ),
+        ).toEqual([{ lock_timeout: "0" }]);
+      });
+    });
+    await http(async () => {
+      await withTransaction(ctx.db, async (tx) => {
+        await tx.execute(sql`SET LOCAL lock_timeout = '75ms'`);
+        await acquireMoneyLock(tx);
+        expect(await tx.execute(sql`SHOW lock_timeout`, "objects")).toEqual([
+          { lock_timeout: "75ms" },
+        ]);
+      });
+    });
+  });
 
   const probe = (scopes: readonly string[] | "exclusive") =>
     withTransactionDatabase(ctx.db, async (tx) => {
