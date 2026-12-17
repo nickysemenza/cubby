@@ -21,7 +21,7 @@ const target = {
   carrier: "fedex",
   trackingNumber: "999000000001",
 } as const;
-const read = `(${readEvidenceDocument.toString()})(location.href,${JSON.stringify(target)},false,true,true)`;
+const read = `(${readEvidenceDocument.toString()})(location.href,${JSON.stringify(target)},false,true)`;
 test("parcel disclosures stay with the progress indicator", async ({
   page,
 }) => {

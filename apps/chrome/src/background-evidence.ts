@@ -2,7 +2,6 @@ import type {
   BrowserEvidenceResult,
   BrowserReceiptPreview as Receipt,
   BrowserEvidenceTarget,
-  BrowserTrackingStatus,
 } from "@cubby/schemas/browser-repair";
 import { BROWSER_TARGET } from "./capture-origins.ts";
 
@@ -22,7 +21,6 @@ type DomRead =
     }
   | { kind: "expanded" }
   | { kind: "parcel_page"; trackingNumber: string; excerpt: string }
-  | { kind: "tracking"; trackingNumber: string; status: BrowserTrackingStatus }
   | (Extract<BrowserEvidenceResult, { kind: "refused" }> & {
       accessIssue?: string;
       disclosureIssue?: string;
@@ -38,7 +36,6 @@ export async function readEvidenceDocument(
     | { kind: "enroll_order" }
     | { kind: "inspect_access" },
   allowReceipt = false,
-  parcelReview = false,
   allowDisclosure = false,
 ): Promise<DomRead> {
   const documentUrl = location.href;
@@ -898,93 +895,7 @@ export async function readEvidenceDocument(
       };
     return { kind: "parcel_page", trackingNumber: id, excerpt };
   };
-  const readLegacyTracking = (): DomRead => {
-    // Compatibility for a Worker deployed before parcel review.
-    const selectors = {
-      ups: {
-        number: "#stApp_trackingNumber, [data-testid='tracking-number']",
-        status: "#stApp_ShpmtProgress, [data-testid='tracking-status']",
-      },
-      usps: {
-        number: ".tracking-number, [data-testid='tracking-number']",
-        status:
-          ".delivery_status .status, .status_feed .status, [data-testid='tracking-status']",
-      },
-      fedex: {
-        number:
-          "[data-testid='tracking-number'], .tracking-number, .tracking-id",
-        status:
-          "[data-testid='tracking-status'], .shipment-status, .status-text",
-      },
-    }[target.carrier];
-    const markers = [...document.querySelectorAll(selectors.number)].filter(
-      show,
-    );
-    const numbers = new Set(
-      markers.map((element) =>
-        (element.textContent ?? "")
-          .replace(/^tracking (?:number|id)\s*:?\s*/iu, "")
-          .replace(/[\s-]/gu, "")
-          .toUpperCase(),
-      ),
-    );
-    numbers.delete("");
-    if (numbers.size !== 1 || !numbers.has(target.trackingNumber))
-      return {
-        kind: "refused",
-        reason: "unavailable",
-        parcelIssue: !numbers.size
-          ? "missing"
-          : numbers.size > 1
-            ? "multiple"
-            : "different",
-      };
-
-    // A search summary and a result for another parcel can coexist. Never
-    // combine independent document-wide hits into one shipment.
-    const result = markers[0]?.parentElement;
-    if (
-      !result ||
-      result === document.body ||
-      markers.some((m) => m.parentElement !== result)
-    )
-      return { kind: "refused", reason: "unavailable" };
-    const labels: Record<string, BrowserTrackingStatus> = {
-      "label created": "label_created",
-      "shipping label created": "label_created",
-      "pre-shipment": "label_created",
-      "in transit": "in_transit",
-      "on the way": "in_transit",
-      "moving through network": "in_transit",
-      "out for delivery": "out_for_delivery",
-      delivered: "delivered",
-      "delivery exception": "exception",
-      exception: "exception",
-      alert: "exception",
-    };
-    // Progress lists also print future milestones. Only use a current step
-    // inside the parcel status itself. Unknown or conflicting labels abstain.
-    const statuses = new Set<BrowserTrackingStatus>();
-    for (const marker of document.querySelectorAll(selectors.status)) {
-      if (!show(marker)) continue;
-      if (marker.parentElement !== result)
-        return { kind: "refused", reason: "unavailable" };
-      const steps = [
-        ...marker.querySelectorAll("[aria-current='step']"),
-      ].filter(show);
-      const label = (steps.length === 1 ? steps[0] : marker)?.textContent
-        ?.trim()
-        .toLowerCase();
-      if (steps.length > 1 || !label || !Object.hasOwn(labels, label))
-        return { kind: "refused", reason: "unavailable" };
-      statuses.add(labels[label]!);
-    }
-    const [status] = statuses;
-    return statuses.size === 1 && status
-      ? { kind: "tracking", trackingNumber: target.trackingNumber, status }
-      : { kind: "refused", reason: "unavailable" };
-  };
-  return parcelReview ? readParcel() : readLegacyTracking();
+  return readParcel();
 }
 
 /** Diagnostic for the page already authorized for inspection. Never report

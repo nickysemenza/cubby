@@ -6,6 +6,7 @@ import {
 import {
   browserEvidenceDestination,
   browserEvidenceUrlMatches,
+  verifiedParcelStatus,
   type BrowserEvidenceClaim,
   type BrowserEvidenceRequest,
   type BrowserEvidenceResult,
@@ -291,7 +292,7 @@ for (const sameOrigin of [false, true]) {
           case "check":
             return { action: "check", version: 1, accepted: true };
           case "report":
-            if (request.result.kind === "carrier_tracking")
+            if (request.result.kind === "parcel_page")
               reports.push(request.run);
             return { action: "report", version: 1, accepted: true };
           default:
@@ -402,12 +403,22 @@ for (const [carrier, trackingNumber] of [
         .poll(() => fixture.results)
         .toEqual([
           {
-            kind: "carrier_tracking",
+            kind: "parcel_page",
             trackingNumber,
-            status: "delivered",
-            finalUrl: browserEvidenceDestination(target)!.href,
+            excerpt: trackingNumber + "\nDelivered",
+            finalUrl: browserEvidenceDestination(target)!.origin,
           },
         ]);
+      const [result] = fixture.results;
+      if (result?.kind !== "parcel_page")
+        throw new Error("Missing parcel excerpt");
+      expect(
+        verifiedParcelStatus(result, {
+          numberQuote: trackingNumber,
+          statusQuote: "Delivered",
+          status: "delivered",
+        }),
+      ).toBe("delivered");
       expect(fixture.harness.mock.clips).toEqual([]);
     } finally {
       await fixture.harness.cleanup();
@@ -431,16 +442,26 @@ test("keeps the parcel binding through a canonical redirect and ignores future m
       .poll(() => fixture.results)
       .toEqual([
         {
-          kind: "carrier_tracking",
+          kind: "parcel_page",
           trackingNumber,
-          status: "in_transit",
+          excerpt: trackingNumber + "\nOn the way",
           finalUrl: browserEvidenceDestination({
             kind: "carrier_tracking",
             carrier: "usps",
             trackingNumber,
-          })!.href,
+          })!.origin,
         },
       ]);
+    const [result] = fixture.results;
+    if (result?.kind !== "parcel_page")
+      throw new Error("Missing parcel excerpt");
+    expect(
+      verifiedParcelStatus(result, {
+        numberQuote: trackingNumber,
+        statusQuote: "On the way",
+        status: "in_transit",
+      }),
+    ).toBe("in_transit");
     expect(fixture.harness.mock.clips).toEqual([]);
   } finally {
     await fixture.harness.cleanup();
@@ -460,6 +481,27 @@ test("a separate progress list cannot resolve an unknown parcel status", async (
     await expect
       .poll(() => fixture.results)
       .toEqual([{ kind: "refused", reason: "unavailable" }]);
+  } finally {
+    await fixture.harness.cleanup();
+  }
+});
+
+test("a server without parcel review cannot trigger a tracking visit", async () => {
+  const fixture = await setup(
+    {
+      kind: "carrier_tracking",
+      carrier: "usps",
+      trackingNumber: "9400000000000000000000",
+    },
+    "<main>Delivered</main>",
+    { parcelReview: false },
+  );
+  try {
+    await fixture.start();
+    await expect
+      .poll(() => fixture.results)
+      .toEqual([{ kind: "refused", reason: "unavailable" }]);
+    expect(fixture.visits()).toBe(0);
   } finally {
     await fixture.harness.cleanup();
   }

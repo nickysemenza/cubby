@@ -2353,7 +2353,7 @@ async function executeEvidenceClaim(
   };
   const outcome = { acknowledged: false, verified: false };
   const report = async (
-    result: BrowserEvidenceResult,
+    result: Exclude<BrowserEvidenceResult, { kind: "carrier_tracking" }>,
     explanation?: string,
   ) => {
     if (!(await localGrant()) || (!handedOff && !stillOwnsTab())) return;
@@ -2392,15 +2392,13 @@ async function executeEvidenceClaim(
                 ". Resume after verification."
             : result.kind === "refused"
               ? "Check stopped: " + (explanation ?? result.reason)
-              : result.kind === "carrier_tracking"
-                ? result.status.replaceAll("_", " ")
-                : result.orderFound
-                  ? receipt
-                    ? "Receipt preview"
-                    : "Order found"
-                  : result.hasNextPage
-                    ? "Checking more orders"
-                    : "Order not found";
+              : result.orderFound
+                ? receipt
+                  ? "Receipt preview"
+                  : "Order found"
+                : result.hasNextPage
+                  ? "Checking more orders"
+                  : "Order not found";
     await appendActivity(
       connection,
       {
@@ -2485,6 +2483,11 @@ async function executeEvidenceClaim(
     await refuse("permission");
     return outcome;
   }
+  const reviewingParcel = claim.target.kind === "carrier_tracking";
+  if (reviewingParcel && !parcelReview) {
+    await refuse("unavailable", "Parcel review is unavailable on this server");
+    return outcome;
+  }
   // Only borrow a matching history document. Never navigate, register for
   // crash cleanup or close a member's tab. The reader checks account identity.
   if (retailer && BROWSER_TARGET === "chrome") {
@@ -2532,8 +2535,7 @@ async function executeEvidenceClaim(
               claimToken: claim.lease,
               grantId,
               exactUrl,
-              allowLoadingParcel:
-                parcelReview && claim.target.kind === "carrier_tracking",
+              allowLoadingParcel: reviewingParcel,
               allowRootRedirect: claim.target.kind === "carrier_tracking",
               beforeNavigate: check,
               evidenceTab: {
@@ -2616,8 +2618,6 @@ async function executeEvidenceClaim(
         return { ...live, url: live.url };
       };
       let expanded = false;
-      const reviewingParcel =
-        parcelReview && claim.target.kind === "carrier_tracking";
       let disclosureIssue: string | undefined;
       // Give a late summary its own opportunity to expand and verify the new view.
       const reads = reviewingParcel ? 6 : 3;
@@ -2672,7 +2672,6 @@ async function executeEvidenceClaim(
               url,
               claim.target,
               allowReceipt,
-              parcelReview,
               !expanded && active === false && attempt < reads - 1,
             ],
           })
@@ -2714,39 +2713,26 @@ async function executeEvidenceClaim(
         if (!after || after.url !== live.url) return;
         if (history && !(await unchanged(read.documentId, live.url)))
           return "miss";
-        if (
-          observation.kind === "tracking" ||
-          observation.kind === "parcel_page"
-        ) {
+        if (observation.kind === "parcel_page") {
           if (!(await unchanged(read.documentId, live.url))) {
             await refuse("unavailable");
             return;
           }
-          if (observation.kind === "parcel_page") {
-            if (
-              !singleParcelExcerpt(
-                observation.excerpt,
-                observation.trackingNumber,
-              )
-            ) {
-              await refuse(
-                "unavailable",
-                "Couldn’t isolate a single tracking number",
-              );
-              return;
-            }
-            await report({
-              ...observation,
-              finalUrl: new URL(after.url).origin,
-            });
+          if (
+            !singleParcelExcerpt(
+              observation.excerpt,
+              observation.trackingNumber,
+            )
+          ) {
+            await refuse(
+              "unavailable",
+              "Couldn’t isolate a single tracking number",
+            );
             return;
           }
           await report({
-            kind: "carrier_tracking",
-            // Legacy Workers verify the original canonical request. Never forward a redirect token.
-            finalUrl: url,
-            trackingNumber: observation.trackingNumber,
-            status: observation.status,
+            ...observation,
+            finalUrl: new URL(after.url).origin,
           });
           return;
         }

@@ -505,7 +505,13 @@ export async function startMockCubby(): Promise<MockCubby> {
             !legacyEvidence &&
             "receiptCharges" in poll &&
             poll.receiptCharges === true && { receiptCharges: true }),
-          ...(parcelReview && { parcelReview: true }),
+          ...(parcelReview &&
+            "parcelReview" in poll &&
+            poll.parcelReview === true &&
+            answer?.action === "claim" &&
+            answer.claim?.target.kind === "carrier_tracking" && {
+              parcelReview: true,
+            }),
         }),
       );
     }
@@ -659,7 +665,7 @@ export async function startMockCubby(): Promise<MockCubby> {
       state.calls.filter((call) => call.path === "/api/capture/" + path),
     commands,
     results,
-    setEvidence(handler, support = false, review = false, legacy = false) {
+    setEvidence(handler, support = false, review = true, legacy = false) {
       legacyEvidence = legacy;
       parcelReview = review;
       receiptPreview = support;
