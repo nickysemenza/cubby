@@ -40,6 +40,8 @@ type ScriptState = {
   deadline: number;
   calls: Record<string, string>;
   resultSizes: Record<string, number>;
+  // Older tasks have only the preview in Pi's journal.
+  details?: Record<string, { detailRef: string } | { detailMissing: string }>;
   returnedBytes: number;
   stopped: string;
 };
