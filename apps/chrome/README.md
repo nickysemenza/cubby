@@ -105,10 +105,13 @@ page with the original account and choose **Verify this account**.
 20 account enrollments. Sites without a verifiable account marker require
 manual review.
 
-The existing Amazon and eBay controls remain available separately. Choose
-**Use this account** while the signed-in store page on `www.amazon.com` or
-`www.ebay.com` is the active tab. Checks are tied to the verified account in
-that browser. They look for an exact order in bounded history. A miss means
+Older enrollments stay tied to their original browser grant and signed-in
+account. Manage them in **Order history**. To resume a paused check, open
+the original store account and choose **Verify this account**. Stopping a
+check removes its enrollment. To enable it again, use the signed-in order
+list and matching Cubby Vendor Account.
+
+A miss means
 the check did not find the order in the pages it read. If receipt preview is
 requested, a matching delivered order with
 one unambiguous structured USD receipt can supply up to 20 item lines.

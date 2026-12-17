@@ -291,3 +291,98 @@ for (const [suffix, scenario] of [
       }
     },
   );
+
+for (const [site, route, menu, path, id] of [
+  [
+    "amazon",
+    "/your-orders/orders",
+    "nav-al-your-account",
+    "/gp/profile/",
+    "amzn1.account.FIXTURE1234",
+  ],
+  ["ebay", "/mye/myebay/purchase", "gh-ug", "/usr/", "fixture-buyer"],
+] as const) {
+  test(`existing ${site} grant retains its digest and resumes only on its account`, async () => {
+    const harness = await launch("consented");
+    try {
+      const url = "https://www." + site + ".com" + route;
+      harness.mock.contexts.set(new URL(url).origin + "/", {
+        vendorAccount: {
+          shortcode: shopAccount.vendorAccountId,
+          vendorName: shopAccount.vendorName,
+        },
+      });
+      const html = await orderList(Object.keys(ORDERS));
+      await harness.serve(
+        url,
+        html.replace(
+          "<main>",
+          `<nav id="${menu}"><a href="${path}${id}X">Profile</a></nav><main>`,
+        ),
+      );
+      const options = await connect(harness);
+      const grant = harness.mock.config.grant.id;
+      const digest = await sha256Hex(site + ":" + id);
+      const key = site + ":" + grant;
+      const pause = "evidencePause:" + grant + ":" + digest;
+      const profiles = "orderHistoryProfiles:" + grant;
+      const stored = () =>
+        harness.worker.evaluate(
+          async (keys) => chrome.storage.local.get(keys),
+          [key, pause, profiles],
+        );
+      await harness.worker.evaluate(
+        async (values) => chrome.storage.local.set(values),
+        { [key]: digest, [pause]: true },
+      );
+      const history = await visit(harness, url);
+      await popupFor(options, history);
+      await options.locator("#settings > summary").click();
+      const section = options.locator("#order-history-profiles");
+      const verify = section.getByRole("button", {
+        name: "Verify this account",
+      });
+      await expect(verify).toBeVisible();
+      await verify.click();
+      await expect(section.getByRole("status")).toHaveText(
+        "Sign in to the original store account to resume.",
+      );
+      expect(await stored()).toEqual({ [key]: digest, [pause]: true });
+      await history
+        .locator("#" + menu + " a")
+        .evaluate((a, href) => a.setAttribute("href", href), path + id);
+      await verify.click();
+      await expect.poll(stored).toEqual({ [key]: digest, [pause]: false });
+      const enable = section.getByRole("button", {
+        name: "Add another account",
+      });
+      await enable.click();
+      await expect(section.getByRole("status")).toHaveText(
+        "This account is already enrolled.",
+      );
+      expect(await stored()).toEqual({ [key]: digest, [pause]: false });
+      await section.getByRole("button", { name: "Pause checks" }).click();
+      await expect.poll(stored).toEqual({ [key]: digest, [pause]: true });
+      await section.getByRole("button", { name: "Stop checking" }).click();
+      await expect.poll(stored).toEqual({});
+      await expect(
+        options.getByRole("button", { name: "Use this account" }),
+      ).toHaveCount(0);
+      await section
+        .getByRole("button", { name: "Enable checks for this account" })
+        .click();
+      await expect.poll(stored).toEqual({
+        [profiles]: [
+          {
+            historyUrl: url,
+            vendorAccount: shopAccount.vendorAccountId,
+            accountIdentityDigest: digest,
+          },
+        ],
+        [pause]: false,
+      });
+    } finally {
+      await harness.cleanup();
+    }
+  });
+}

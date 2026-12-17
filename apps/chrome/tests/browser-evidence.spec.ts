@@ -1404,9 +1404,9 @@ test("an automatic history challenge stops further checks on that profile", asyn
       )
       .toBe(digest);
     await page.reload();
-    await expect(page.locator("#amazon-toggle")).toHaveText(
-      "Verify this account",
-    );
+    await expect(
+      page.locator("#order-history-controls button").first(),
+    ).toHaveText("Verify this account");
     const handoff = page.locator("#open-handoff button");
     await expect(handoff).toHaveText("Open amazon.com");
     const challenge = fixture.harness.context

@@ -724,7 +724,35 @@ export async function orderProfile(grantId: string, site: "amazon" | "ebay") {
     : undefined;
 }
 
-type LegacySite = Parameters<typeof orderProfile>[1];
+// Older grants contain only a digest. Never infer a history address or
+// Vendor Account for them, and never write a new entry in this format.
+type PreviousProfile = {
+  site: Parameters<typeof orderProfile>[1];
+  origin: string;
+  accountIdentityDigest: string;
+};
+export type OrderEnrollment = BrowserHistoryProfile | PreviousProfile;
+async function previousProfiles(grantId: string) {
+  const profiles: PreviousProfile[] = [];
+  for (const site of ["amazon", "ebay"] as const) {
+    const digest = await orderProfile(grantId, site);
+    if (digest)
+      profiles.push({
+        site,
+        origin: "https://www." + site + ".com",
+        accountIdentityDigest: digest,
+      });
+  }
+  return profiles;
+}
+export async function orderEnrollments(
+  grantId: string,
+): Promise<OrderEnrollment[]> {
+  return [
+    ...(await orderHistoryProfiles(grantId)),
+    ...(await previousProfiles(grantId)),
+  ];
+}
 const MAX_ORDER_HISTORY_PROFILES = 20;
 // Only opaque, scoped fingerprints of visible page links survive a restart.
 // Never persist the link, its query, or the sought order in this cache.
@@ -791,27 +819,32 @@ export async function orderHistoryProfiles(
 
 export function updateOrderHistoryProfile(
   grantId: string,
-  profile: BrowserHistoryProfile,
+  profile: OrderEnrollment,
   action: "enroll" | "pause" | "resume" | "revoke",
-  legacyOrderSites: readonly LegacySite[],
   validate?: (state: ExtensionState) => Promise<boolean>,
 ) {
   return writeInOrder(async () => {
     const stored = await orderHistoryProfiles(grantId);
-    const existing = stored.find(
-      (entry) => entry.vendorAccount === profile.vendorAccount,
-    );
     const digest = profile.accountIdentityDigest;
     const pauseKey = evidencePauseKey(grantId, digest);
-    if (action === "enroll") {
+    const previous = "site" in profile;
+    const existing = previous
+      ? undefined
+      : stored.find((entry) => entry.vendorAccount === profile.vendorAccount);
+    if (previous) {
+      if (
+        action === "enroll" ||
+        (await orderProfile(grantId, profile.site)) !== digest
+      )
+        return "changed";
+    } else if (action === "enroll") {
       if (!browserHistoryProfile.safeParse(profile).success) return "changed";
-      const legacy = await Promise.all(
-        legacyOrderSites.map((site) => orderProfile(grantId, site)),
-      );
+      const legacy = await previousProfiles(grantId);
       if (
         existing ||
-        legacy.includes(digest) ||
-        stored.some((entry) => entry.accountIdentityDigest === digest)
+        [...stored, ...legacy].some(
+          (entry) => entry.accountIdentityDigest === digest,
+        )
       )
         return "enrolled";
       if (stored.length >= MAX_ORDER_HISTORY_PROFILES) return "limit";
@@ -819,9 +852,8 @@ export function updateOrderHistoryProfile(
       !existing ||
       existing.historyUrl !== profile.historyUrl ||
       existing.accountIdentityDigest !== digest
-    ) {
+    )
       return "changed";
-    }
     const state = await readState();
     if (!isActiveGrant(state, null, grantId)) return "changed";
     if (
@@ -836,36 +868,17 @@ export function updateOrderHistoryProfile(
         [pauseKey]: false,
       });
     } else if (action === "revoke") {
-      await chrome.storage.local.set({
-        [key]: stored.filter((entry) => entry !== existing),
-      });
+      if (previous) {
+        await chrome.storage.local.remove(profile.site + ":" + grantId);
+      } else {
+        await chrome.storage.local.set({
+          [key]: stored.filter((entry) => entry !== existing),
+        });
+      }
       await chrome.storage.local.remove(pauseKey);
     } else {
       await chrome.storage.local.set({ [pauseKey]: action === "pause" });
     }
-    return "updated";
-  });
-}
-
-export function enableLegacyOrderProfile(
-  grantId: string,
-  site: LegacySite,
-  digest: string,
-  expected: string | undefined,
-) {
-  return writeInOrder(async () => {
-    const profiles = await orderHistoryProfiles(grantId);
-    if (profiles.some((profile) => profile.accountIdentityDigest === digest))
-      return "enrolled";
-    if (
-      (await orderProfile(grantId, site)) !== expected ||
-      !isActiveGrant(await readState(), null, grantId)
-    )
-      return "changed";
-    await chrome.storage.local.set({
-      [site + ":" + grantId]: digest,
-      [evidencePauseKey(grantId, digest)]: false,
-    });
     return "updated";
   });
 }
