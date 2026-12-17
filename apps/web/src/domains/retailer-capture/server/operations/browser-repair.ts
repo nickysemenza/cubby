@@ -181,6 +181,8 @@ import {
 } from "../repo/repair-purchase-evidence";
 import { readMemberSettings } from "../repo/settings";
 import {
+  accountHistoryPage,
+  accountSiteColumns,
   parseVerifiedBrowserUrl,
   isOriginAllowedForRun,
   isForbiddenBrowserHost,
@@ -1475,7 +1477,7 @@ async function loadAccountRepairContextBranch(
   const vendorAccountId = parseEntityId("vendorAccount", input.vendorAccountId);
   const [[vendorRow], accountPage] = await Promise.all([
     q
-      .select({ name: vendor.name, website: vendor.website })
+      .select({ name: vendor.name, ...accountSiteColumns })
       .from(vendor)
       .where(and(eq(vendor.id, vendorId), notDeleted(vendor)))
       .limit(1),
@@ -1609,7 +1611,11 @@ async function loadAccountRepairContextBranch(
     },
     product: null,
     allowedOrigins: input.allowedOrigins,
-    initialUrl: verifiedInitialUrl,
+    initialUrl:
+      verifiedInitialUrl === vendorWebsite && vendorWebsite
+        ? ((await accountHistoryPage(db, { input, member }, vendorRow)) ??
+          vendorWebsite)
+        : verifiedInitialUrl,
     hasConnectedBrowser,
   };
 }

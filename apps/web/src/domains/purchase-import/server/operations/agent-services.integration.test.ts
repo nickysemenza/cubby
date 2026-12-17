@@ -56,6 +56,7 @@ import {
   run,
   runOperation,
   vendorAccount,
+  vendor as vendorTable,
 } from "~/server/db/schema";
 import { linkValues } from "~/server/generic/entity-links/repo/entity-links";
 import { requireActor } from "~/server/http/request-context";
@@ -759,11 +760,26 @@ describe("non-agent host service authority", () => {
     expect(await startWindow("refresh_all", "2024-01-02")).toMatchObject({
       isError: true,
     });
+    const historyUrl = "https://shop.example.com/me/purchases";
+    const bookmark = (ordersListUrl: string | null) =>
+      getDb(ctx.db)
+        .update(vendorTable)
+        .set({
+          agentHints: {
+            ordersListUrl,
+            pagination: null,
+            orderLinkPattern: null,
+            notes: [],
+          },
+        })
+        .where(eq(vendorTable.id, vendor.id));
+    await bookmark(historyUrl);
     const bounded = await invoke("run_read", {
       action: "repair_context",
       input: { runId: refresh.runId },
     });
     expect(bounded.structuredContent).toMatchObject({
+      initialUrl: historyUrl,
       hasConnectedBrowser: false,
       reconciliation: {
         mode: "refresh_all",
@@ -797,15 +813,109 @@ describe("non-agent host service authority", () => {
     if (!repair?.dispatchEventId) throw new Error("Expected active repair");
     const enqueue = async (
       url = "https://shop.example.com/orders",
-      kind: "read" | "reread" = "read",
+      kind: "read" | "reread" | "follow" = "read",
+      commandId = crypto.randomUUID(),
     ) =>
       enqueueBrowserCommand(ctx.db, repair.id, {
-        commandId: crypto.randomUUID(),
+        commandId,
         generation: repair.dispatchEventId!,
-        piTaskId: crypto.randomUUID(),
+        piTaskId: commandId,
         kind,
         url,
       });
+    const ticket = crypto.randomUUID();
+    expect(await enqueue(historyUrl, "read", ticket)).toMatchObject({
+      status: "queued",
+    });
+    expect(await enqueue(undefined, "read", ticket)).toMatchObject({
+      status: "refused",
+    });
+    expect(await enqueue(historyUrl, "reread")).toMatchObject({
+      status: "queued",
+    });
+    await bookmark(null);
+    expect(await claimNextBrowserCommand(ctx.db, grant)).toMatchObject({
+      command: null,
+    });
+    expect(await enqueue(historyUrl, "reread")).toMatchObject({
+      status: "refused",
+    });
+    await bookmark(historyUrl);
+    expect(await enqueue(historyUrl, "read", ticket)).toMatchObject({
+      status: "already_failed",
+      errorCode: "cancelled",
+    });
+    await bookmark(null);
+    const nextPage = historyUrl + "?page=2";
+    expect(await enqueue(nextPage, "follow")).toMatchObject({
+      status: "refused",
+    });
+    const [seen] = await getDb(ctx.db)
+      .update(browserAgentCommand)
+      .set({
+        status: "completed",
+        observation: {
+          url: historyUrl,
+          finalUrl: historyUrl,
+          origin: new URL(historyUrl).origin,
+          title: "Purchases",
+          kind: "order_list",
+          headings: [],
+          text: "",
+          tables: [],
+          identifiers: {},
+          links: [
+            { href: nextPage, ref: "1", label: "Earlier", kind: "other" },
+          ],
+          images: [],
+          challenge: { detected: false },
+          truncated: false,
+          observedAt: new Date().toISOString(),
+        },
+      })
+      .where(
+        and(
+          eq(browserAgentCommand.runId, repair.id),
+          eq(browserAgentCommand.kind, "read"),
+        ),
+      )
+      .returning({ id: browserAgentCommand.id });
+    expect(await enqueue(nextPage, "follow")).toMatchObject({
+      status: "queued",
+    });
+    expect(await enqueue(historyUrl, "reread")).toMatchObject({
+      status: "queued",
+    });
+    await getDb(ctx.db)
+      .update(browserAgentCommand)
+      .set({ status: "cancelled", observation: null })
+      .where(eq(browserAgentCommand.id, seen!.id));
+    expect(await claimNextBrowserCommand(ctx.db, grant)).toMatchObject({
+      command: null,
+    });
+    for (const unsafe of [
+      "https://foreign.example.com/orders",
+      "https://other.shop.example.com/orders",
+      "https://shop.example.com/orders?orderId=unrelated",
+      "https://shop.example.com/orders/%63ancel",
+      "https://shop.example.com/orders/%2562uy",
+      "https://shop.example.com/orders/edit-address",
+      "https://shop.example.com/orders/send_message",
+      "https://shop.example.com/me/purchases#secret",
+    ]) {
+      await bookmark(unsafe);
+      expect(await enqueue(unsafe)).toMatchObject({
+        status: "refused",
+      });
+      const context = await invoke("run_read", {
+        action: "repair_context",
+        input: { runId: refresh.runId },
+      });
+      expect(context.structuredContent).toMatchObject({
+        initialUrl: "https://shop.example.com/orders",
+      });
+    }
+    await bookmark(null);
     const inScope = purchases.find(
       (p) => p.shortcode === first.nextAfterPurchase,
     )!;
@@ -825,6 +935,14 @@ describe("non-agent host service authority", () => {
           updatedAt: new Date(1700000000000 + index * 1000),
         })),
       );
+    await bookmark(locator(newer[0]!));
+    const outside = await invoke("run_read", {
+      action: "repair_context",
+      input: { runId: refresh.runId },
+    });
+    expect(outside.structuredContent).toMatchObject({
+      initialUrl: "https://shop.example.com/orders",
+    });
     expect(await enqueue(locator(inScope))).toMatchObject({ status: "queued" });
     expect(await enqueue(locator(newer[0]!))).toMatchObject({
       status: "refused",

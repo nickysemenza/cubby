@@ -1,4 +1,7 @@
-import { decodedForms } from "@cubby/schemas/values/safe-page-url";
+import {
+  decodedForms,
+  unsafeLinkWord,
+} from "@cubby/schemas/values/safe-page-url";
 /**
  * Pages the extension leaves alone: non-https protocols, local/private hosts,
  * explicit auth endpoints (`/login`, `/oauth`, etc.) and any member-supplied
@@ -194,9 +197,6 @@ function sameStore(left: string, right: string): boolean {
   return a !== null && a === storeSite(right);
 }
 
-/** Path or query words that perform an action, sign in, or carry a secret. */
-const UNSAFE_LINK_WORD =
-  /(?:^|[^a-z])(?:cancel|delete|remove|logout|log-out|signout|sign-out|unsubscribe|reorder|buy|checkout|cart|return|refund|confirm|approve|verify|reset|token|auth|login|log-in|signin|sign-in|oauth|sso|magic)(?:s|ed|ing)?(?:[^a-z]|$)/iu;
 /** Query keys that carry a session, signature or contact detail. */
 const SECRET_QUERY_KEY =
   /^(?:token|sig|signature|auth|key|secret|password|session|email|code)$|token|signature|secret|password|session/iu;
@@ -231,8 +231,7 @@ export function safeOrderDetailUrl(
   if (
     !pathForms ||
     pathForms.some(
-      (form) =>
-        UNSAFE_LINK_WORD.test(form) || EMAIL.test(form) || form.includes("@"),
+      (form) => unsafeLinkWord(form) || EMAIL.test(form) || form.includes("@"),
     )
   )
     return false;
@@ -242,8 +241,7 @@ export function safeOrderDetailUrl(
   if (
     !searchForms ||
     searchForms.some(
-      (form) =>
-        UNSAFE_LINK_WORD.test(form) || EMAIL.test(form) || form.includes("@"),
+      (form) => unsafeLinkWord(form) || EMAIL.test(form) || form.includes("@"),
     )
   )
     return false;
@@ -259,13 +257,13 @@ export function safeOrderDetailUrl(
       keyForms.some(
         (form) =>
           SECRET_QUERY_KEY.test(form) ||
-          UNSAFE_LINK_WORD.test(form) ||
+          unsafeLinkWord(form) ||
           EMAIL.test(form) ||
           form.includes("@"),
       ) ||
       valForms.some(
         (form) =>
-          UNSAFE_LINK_WORD.test(form) || EMAIL.test(form) || form.includes("@"),
+          unsafeLinkWord(form) || EMAIL.test(form) || form.includes("@"),
       )
     )
       return false;
