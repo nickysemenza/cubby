@@ -7,7 +7,7 @@ import {
   expenseAllocationSeedsSql,
   type ExpenseAllocationRow,
   type ExpenseAllocationScope,
-} from "~/domains/household-contribution/server/repo/allocation";
+} from "~/domains/household-contribution/server/repo/allocation-seeds";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
 import {
