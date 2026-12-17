@@ -8,6 +8,7 @@ import type {
 } from "@earendil-works/pi-ai";
 
 import { createLogger } from "./log";
+import { loadWorkerTracing } from "./native-tracing";
 
 const log = createLogger("pi-observability");
 const encoder = new TextEncoder();
@@ -275,8 +276,24 @@ export async function tracePiCompletion(
   let failure: unknown;
   let failed = false;
 
+  const native = await loadWorkerTracing();
+  const activeSpan = native?.getActiveSpan?.();
+  const canLink =
+    Boolean(activeSpan?.isTraced) && typeof activeSpan?.addLink === "function";
+
   try {
-    response = await run();
+    response =
+      native && canLink
+        ? await native.startActiveSpan(
+            `invoke_agent ${options.agentName}`,
+            (anchor) => {
+              anchor.addLink?.({
+                context: { traceId, spanId: runSpanId, traceFlags: 1 },
+              });
+              return run();
+            },
+          )
+        : await run();
     return response;
   } catch (error) {
     failed = true;

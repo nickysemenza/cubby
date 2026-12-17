@@ -84,7 +84,7 @@ export const productionWorker = defineWorker({
     traces: {
       enabled: true,
       persist: true,
-      headSamplingRate: 0.01,
+      headSamplingRate: 0.05,
       destinations: ["grafana-traces"],
     },
     issues: {
