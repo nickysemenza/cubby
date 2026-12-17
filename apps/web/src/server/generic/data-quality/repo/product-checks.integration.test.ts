@@ -170,6 +170,49 @@ describe("stored Product quality", () => {
     expect(await gaps()).not.toContain("product_image");
   });
 
+  it("keeps an absence decision through unrelated edits and retires it after contradictory evidence", async () => {
+    const { item } = await seed();
+    await updateProduct(ctx.db, item.entityId, { model: null }, ctx.actor);
+    await refresh();
+    const check = "product_external_id";
+    await setDataException(
+      ctx.db,
+      {
+        entityId: item.id,
+        check,
+        reason: "not_issued",
+        note: "Synthetic manufacturer confirms this item has no identifier.",
+      },
+      ctx.actor,
+    );
+    const quality = async () =>
+      (
+        await loadDataQualities(ctx.db, "product", [item.entityId], "stored")
+      ).get(item.entityId)!;
+    await updateProduct(
+      ctx.db,
+      item.entityId,
+      { notes: "Storage instructions" },
+      ctx.actor,
+    );
+    await refresh();
+    expect((await quality()).exceptions).toContainEqual(
+      expect.objectContaining({ check, state: "active" }),
+    );
+    await updateProduct(ctx.db, item.entityId, { model: "EX-101" }, ctx.actor);
+    await refresh();
+    expect((await quality()).exceptions).toContainEqual(
+      expect.objectContaining({ check, state: "stale" }),
+    );
+    await updateProduct(ctx.db, item.entityId, { model: null }, ctx.actor);
+    await refresh();
+    const reopened = await quality();
+    expect(reopened.exceptions).toContainEqual(
+      expect.objectContaining({ check, state: "stale" }),
+    );
+    expect(reopened.gaps.map((gap) => gap.check)).toContain(check);
+  });
+
   it("parks a researched missing fact and reopens it only on that record's evidence", async () => {
     const { item, kit } = await seed();
     const checkedAt = async () => {

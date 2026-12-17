@@ -86,7 +86,7 @@ async function loadExceptions(
     );
 }
 
-/** Member waivers stay in force. Research outcomes apply until new evidence on the record. */
+/** Apply each receipt only while its evidence still holds. */
 export async function evaluateLiveQuality(
   db: ReaderDb,
   entry: StoredEntityChecks<ScoredEntity, ScoredTable>,

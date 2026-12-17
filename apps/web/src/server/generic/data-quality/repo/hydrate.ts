@@ -92,6 +92,11 @@ export const buildQualityBreakdown = (
       )
       .map((e) => e.check),
   );
+  const absent = new Set(
+    recorded
+      .filter((e) => e.state === "active" && e.reason === "not_issued")
+      .map((e) => e.check),
+  );
   const terms = qualityTerms(
     expectedChecks,
     [
@@ -128,7 +133,9 @@ export const buildQualityBreakdown = (
               ? "Defect"
               : "Missing data"
             : state === "excepted"
-              ? "Accepted exception"
+              ? absent.has(check)
+                ? "Confirmed absent"
+                : "Accepted exception"
               : "Satisfied",
       weightLabel: dataCheckAssessed[check] ? "Check" : "Diagnostic",
       description: dataCheckMessage[check],

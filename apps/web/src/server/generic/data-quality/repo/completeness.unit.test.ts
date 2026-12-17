@@ -71,6 +71,10 @@ describe("record completeness", () => {
     expect(
       breakdown.checks.find((c) => c.check === "product_brand")?.stateLabel,
     ).toBe("Waiting for evidence");
+    expect(
+      breakdown.checks.find((c) => c.check === "product_external_id")
+        ?.stateLabel,
+    ).toBe("Confirmed absent");
   });
   it("does not hide an unresolved diagnostic defect at full completeness", () => {
     expect(
