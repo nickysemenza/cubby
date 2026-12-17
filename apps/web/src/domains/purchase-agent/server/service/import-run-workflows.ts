@@ -39,7 +39,12 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
 1. Start by calling \`inspect_target_purchase\` to load the target context
    (\`targetKind\`, \`purchase\` / \`vendorAccount\` / \`product\`, gaps, known URLs,
    and allowed origins).
-   When reconciliation is set, work through every purchase page in scope.
+   Read every evidence page before advancing to the next order page. Use
+   Code Mode to project relevant fields when available. Otherwise repeat
+   \`inspect_target_purchase\` with the same \`afterPurchase\` and each returned
+   \`nextEvidence\` as \`evidenceCursor\`. If the evidence changes, restart that
+   page and discard stale fragments. When reconciliation is set, work
+   through every purchase page in scope.
    On the first account page, estimate the saved orders in scope by adding
    purchases.length and remainingPurchases. Report how many you verified,
    skipped or still need to check. Reading a page does not verify its orders.
@@ -63,7 +68,8 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
      links via \`browser_follow\` with \`pageRef\` and \`linkRef\`.
    - If \`challenge.detected\` is true or \`errorCode\` is \`login_required\` /
      \`captcha\`, call \`ask_member\` with \`kind: "sign_in"\` or \`"captcha"\` and
-     \`openUrl\`, then call \`browser_reread\` once the member resumes.
+     \`openUrl\`, including \`sourcePage\` for a saved link from a later page.
+     Call \`browser_reread\` once the member resumes.
    - If the target has no URL, call \`ask_member\` with \`kind: "missing_url"\`.
    - Keep observations focused (budget: 8 max; 1–5 is usually plenty).
 4. Before proposing ANY staged cover image (\`attach_product_cover\` or
@@ -87,7 +93,7 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
        in if needed).
      - Compare visible orders with \`vendorAccount.purchases\` and
        \`vendorAccount.knownOrderIds\` on every page. Both cover just one
-       page. Follow \`nextAfterPurchase\` through Code Mode. If history is
+       page. Pass \`nextAfterPurchase\` as \`afterPurchase\` without the prior evidence cursor. If history is
        incomplete, report the remaining work and never infer absence.
        - **Missing orders on the store website not in Cubby**: report each one
          as a \`finding\` with \`severity: "gap"\`, verified \`sourceUrl\` (the

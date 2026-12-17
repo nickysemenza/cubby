@@ -9,7 +9,10 @@ import {
   mailReadAgentText,
   mailResolveOut,
 } from "@cubby/schemas/mailbox-research";
-import { purchaseRepairContextMcpResult } from "@cubby/schemas/purchase-agent-services";
+import {
+  purchaseRepairContextMcpResult,
+  repairContextSelection,
+} from "@cubby/schemas/purchase-agent-services";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonObject, JsonValue } from "@earendil-works/pi-ai";
@@ -167,11 +170,15 @@ export async function loadPurchaseRepairMcpContext(
   runId: string,
   generation: () => Promise<string | undefined>,
   signal?: AbortSignal,
+  selection: z.input<typeof repairContextSelection> = {},
 ) {
   const result = await invoke(
     PURCHASE_REPAIR_READ_TOOL,
     await stampGeneration(
-      { action: PURCHASE_REPAIR_CONTEXT_ACTION, input: {} },
+      {
+        action: PURCHASE_REPAIR_CONTEXT_ACTION,
+        input: repairContextSelection.parse(selection),
+      },
       generation,
       runId,
     ),

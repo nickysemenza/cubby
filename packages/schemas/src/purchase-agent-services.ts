@@ -8,6 +8,7 @@
  * proposal is validated extraction data; it grants no additional write authority.
  */
 import { z } from "zod";
+import { purchaseShortcode } from "./identifiers";
 import { shipmentObservationInput } from "./shipment-evidence";
 import { aiCallCostFields } from "./ai-cost";
 import {
@@ -480,9 +481,14 @@ const purchaseRepairContextResult = z.object({
 
 const repairVendorAccount =
   purchaseRepairContextResult.shape.vendorAccount.unwrap();
-export const repairEvidenceCursor = z.object({
+const repairEvidenceCursor = z.object({
   revision: z.string().regex(/^[a-f0-9]{64}$/u),
   offset: z.int().positive(),
+});
+export const REPAIR_CONTEXT_MAX_BYTES = 192 * 1024;
+export const repairContextSelection = z.strictObject({
+  afterPurchase: purchaseShortcode.optional(),
+  evidenceCursor: repairEvidenceCursor.optional(),
 });
 export const purchaseRepairContextMcpResult =
   purchaseRepairContextResult.extend({

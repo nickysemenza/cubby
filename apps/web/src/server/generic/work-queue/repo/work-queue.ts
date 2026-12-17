@@ -1300,8 +1300,15 @@ export async function readWorkCausesWith(
   const input = workCauseQueueInput.parse(read.input);
   const scope = causeScope(input, read);
   const filters = causeFilters(composition, read, input);
-  const matching = composition.sources.filter((source) =>
-    admitCause(source, input, scope),
+  // A reason-only diagnostic cannot produce a record. Running it here
+  // can report an unrelated timeout as missing coverage for record checks.
+  // Keep the SQL fence too: mixed sources can still emit non-record rows.
+  const matching = composition.sources.filter(
+    (source) =>
+      (!read.recordsOnly ||
+        source.entity !== null ||
+        source.mixedRecordSource) &&
+      admitCause(source, input, scope),
   );
   const reasons = [
     ...new Map(

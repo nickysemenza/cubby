@@ -1,4 +1,7 @@
-import { purchaseRepairContextMcpResult } from "@cubby/schemas/purchase-agent-services";
+import {
+  purchaseRepairContextMcpResult,
+  REPAIR_CONTEXT_MAX_BYTES,
+} from "@cubby/schemas/purchase-agent-services";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import type { z } from "zod";
 
@@ -9,7 +12,9 @@ type Cursor = Context["nextEvidence"];
 const encoder = new TextEncoder();
 const bytes = (value: unknown) =>
   encoder.encode(JSON.stringify(value)).byteLength;
-const pageBytes = 192 * 1024;
+// The direct Pi tool renders one JSON line. Keep ordinary pages below
+// Pi's 50 KiB default, even when a script is unavailable.
+const pageBytes = 44 * 1024;
 
 // Keep the order index and navigation stable. Only the evidence collections
 // advance. Split long timelines at event boundaries, repeating parcel identity.
@@ -110,7 +115,13 @@ export async function repairContextPage(
     return context;
   const revision = await sha256Hex(encoded);
   const start = cursor?.offset ?? 0;
-  const { count } = sliceEvidence(context, 0, 0);
+  const { count, result: fixed } = sliceEvidence(context, 0, 0);
+  // Leave room for evidence even when a single order's repeated fields
+  // fill the ordinary page. Otherwise each URL costs an entire round trip.
+  const limit = Math.min(
+    REPAIR_CONTEXT_MAX_BYTES,
+    Math.max(pageBytes, bytes(fixed) + pageBytes / 2),
+  );
   if (cursor && (cursor.revision !== revision || start >= count))
     throw createAppError(
       "RUN_CONTROL_REFUSED",
@@ -124,13 +135,18 @@ export async function repairContextPage(
   let high = count;
   while (low < high) {
     const mid = Math.ceil((low + high) / 2);
-    if (bytes(page(mid)) <= pageBytes) low = mid;
+    if (bytes(page(mid)) <= limit) low = mid;
     else high = mid - 1;
   }
-  if (low === start)
+  if (low === start) {
+    // One unsplittable record or field may exceed the normal page size.
+    // Return only that row and the cursor under the tool's hard ceiling.
+    const single = page(Math.min(start + 1, count));
+    if (bytes(single) <= REPAIR_CONTEXT_MAX_BYTES) return single;
     throw createAppError(
       "RUN_CONTROL_REFUSED",
       "An individual record exceeds the evidence page limit.",
     );
+  }
   return page(low);
 }
