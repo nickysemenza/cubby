@@ -615,26 +615,28 @@ const rereadSchema = z.toJSONSchema(
   }),
 );
 
-const askMemberSchema = z.toJSONSchema(
-  z.object({
-    kind: browserInterventionKind.describe(
-      "Why you need the member: sign_in, captcha, missing_url, or clarification.",
+const askMemberInput = z.strictObject({
+  kind: browserInterventionKind.describe(
+    "Why you need the member: sign_in, captcha, missing_url, or clarification.",
+  ),
+  prompt: z
+    .string()
+    .trim()
+    .min(1)
+    .max(600)
+    .describe("Clear one-sentence instruction telling the member what to do."),
+  openUrl: z
+    .string()
+    .url()
+    .optional()
+    .describe("Optional HTTPS URL for a 1-click 'Open in Chrome' button."),
+  sourcePage: repairContextSelection
+    .optional()
+    .describe(
+      "When openUrl comes from a later saved page, supply the same afterPurchase and evidenceCursor used to read it.",
     ),
-    prompt: z
-      .string()
-      .trim()
-      .min(1)
-      .max(600)
-      .describe(
-        "Clear one-sentence instruction telling the member what to do.",
-      ),
-    openUrl: z
-      .string()
-      .url()
-      .optional()
-      .describe("Optional HTTPS URL for a 1-click 'Open in Chrome' button."),
-  }),
-);
+});
+const askMemberSchema = z.toJSONSchema(askMemberInput);
 
 const verifyStagedImageSchema = z.toJSONSchema(
   z.object({
@@ -932,13 +934,7 @@ export function browserRepairExtension(input: {
         parameters: askMemberSchema,
         replay: "safe",
         execute: async (rawArgs, api, context) => {
-          const parsed = z
-            .object({
-              kind: browserInterventionKind,
-              prompt: z.string().trim().min(1).max(600),
-              openUrl: z.string().url().optional(),
-            })
-            .parse(rawArgs);
+          const parsed = askMemberInput.parse(rawArgs);
 
           if (api.wake && api.checkpoint) {
             const checkpoint = z
@@ -1009,7 +1005,7 @@ export function browserRepairExtension(input: {
                 api.conversationId,
                 context,
               ),
-              loadContext(api, context),
+              loadContext(api, context, parsed.sourcePage),
             ]);
             const allowedUrls = new Set<string>();
             const addUrl = (raw: string | null | undefined) => {

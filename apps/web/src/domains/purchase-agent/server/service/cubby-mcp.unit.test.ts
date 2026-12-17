@@ -611,3 +611,48 @@ it("keeps the current Run and generation when inspecting the next evidence page"
     },
   ]);
 });
+
+it("rechecks a later saved listing before offering a member handoff", async () => {
+  const sourcePage = {
+    evidenceCursor: { revision: "a".repeat(64), offset: 13 },
+  };
+  const openUrl = "https://shop.example/item/abc";
+  const tool = browserRepairExtension({
+    services: () => {
+      throw Error("No browser needed");
+    },
+    generationFor: async () => "synthetic-generation",
+    loadContext: async (_api, _context, page) => ({
+      targetKind: "product",
+      mode: "investigate",
+      purchase: null,
+      vendorAccount: null,
+      product: {
+        shortcode: "PRD-1234",
+        name: "Kettle",
+        notes: null,
+        brand: null,
+        hasImage: false,
+        listingUrls: page?.evidenceCursor?.offset === 13 ? [openUrl] : [],
+        externalIds: [],
+      },
+      allowedOrigins: [],
+      initialUrl: null,
+      hasConnectedBrowser: false,
+    }),
+  }).tools?.find((t) => t.name === "ask_member");
+  if (!tool) throw Error("Missing member tool");
+  const memo = vi.fn().mockRejectedValue(new Error("Reached verified handoff"));
+  const api = fromPartial<ToolExecutionApi>({ snapshot: vi.fn(), memo });
+  const args = { kind: "sign_in", prompt: "Sign in", openUrl };
+  await tool.execute(args, api, BACKGROUND_CONTEXT);
+  await tool.execute(
+    { ...args, sourcePage, openUrl: openUrl + "/other" },
+    api,
+    BACKGROUND_CONTEXT,
+  );
+  expect(memo).not.toHaveBeenCalled();
+  await expect(
+    tool.execute({ ...args, sourcePage }, api, BACKGROUND_CONTEXT),
+  ).rejects.toThrow("Reached verified handoff");
+});
