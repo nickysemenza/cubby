@@ -156,8 +156,7 @@ export async function readEvidenceDocument(
     };
     // The signed-in account menu owns the stable profile link. Names and
     // customer links elsewhere in the document never establish identity.
-    const readAccountIds = () => {
-      if (!previousNamespace) return accountMarkers();
+    const previousAccountIds = () => {
       // On current Your Orders pages the signed-in navigation publishes
       // customerId in its own configuration instead of a public profile link.
       const profiles = new Set(
@@ -195,17 +194,24 @@ export async function readEvidenceDocument(
       }
       return ids;
     };
-    const accounts = readAccountIds();
-    const [account] = accounts;
-    if (!account || accounts.size !== 1)
-      return { kind: "refused", reason: "identity" };
+    // Match existing grants without changing their digest. A known host
+    // with no previous marker uses the same proof as any other origin.
+    // Ambiguous identities never fall through to a different proof.
+    const accountProof = () => {
+      if (previousNamespace) {
+        const ids = previousAccountIds();
+        if (ids.size > 1) return;
+        const [id] = ids;
+        if (id) return previousNamespace + ":" + id;
+      }
+      const paths = accountMarkers();
+      if (paths.size === 1) return JSON.stringify([expected.origin, ...paths]);
+    };
+    const proof = accountProof();
+    if (!proof) return { kind: "refused", reason: "identity" };
     const digest = await crypto.subtle.digest(
       "SHA-256",
-      new TextEncoder().encode(
-        previousNamespace
-          ? previousNamespace + ":" + account
-          : JSON.stringify([expected.origin, account]),
-      ),
+      new TextEncoder().encode(proof),
     );
     const identity = [...new Uint8Array(digest)]
       .map((byte) => byte.toString(16).padStart(2, "0"))
@@ -213,12 +219,10 @@ export async function readEvidenceDocument(
     if (location.href !== documentUrl)
       return { kind: "refused", reason: "redirect" };
     if (accessIssue()) return { kind: "refused", reason: "challenge" };
-    const current = readAccountIds();
     if (
       (target.kind === "missing_order" &&
         identity !== target.accountIdentityDigest) ||
-      current.size !== 1 ||
-      !current.has(account)
+      accountProof() !== proof
     )
       return { kind: "refused", reason: "identity" };
 
