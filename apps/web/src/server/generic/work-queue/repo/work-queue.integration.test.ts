@@ -201,6 +201,45 @@ describe("composed Work queue engine", () => {
     expect(unrelated.candidates).not.toHaveBeenCalled();
   });
 
+  it("skips reason-only diagnostics before record summaries and keeps mixed record sources", async () => {
+    const member = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic member",
+      userId: ctx.actor.userId,
+    });
+    const diagnostic = fakeSource("diagnostic", [
+      { key: "diagnostic", reasons: ["a"], shared: true },
+    ]);
+    const mixed = {
+      ...fakeSource(
+        "mixed",
+        [{ key: "mixed", recordId: "PRD-ABCDE", reasons: ["b"], shared: true }],
+        { entity: "product" },
+      ),
+      entity: null,
+      mixedRecordSource: true as const,
+    };
+    const read = (recordsOnly: boolean) =>
+      readWorkCausesWith(
+        ctx.db,
+        { sources: [diagnostic, mixed], deferrals: [] },
+        {
+          input: {},
+          memberPartyId: member.id,
+          memberOnly: true,
+          recordsOnly,
+          pageSummary: true,
+        },
+      );
+    const result = await read(true);
+    expect(result.causes.map((c) => c.source)).toEqual(["mixed"]);
+    expect(diagnostic.candidates).not.toHaveBeenCalled();
+    expect((await read(false)).causes.map((c) => c.source)).toContain(
+      "diagnostic",
+    );
+    expect(diagnostic.candidates).toHaveBeenCalledOnce();
+  });
+
   it("keeps private row IDs out of member Work items and cursors", async () => {
     const member = await insertWithShortcode(ctx.db, "ledgerParty", {
       kind: "member",
