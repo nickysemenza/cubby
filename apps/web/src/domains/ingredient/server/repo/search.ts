@@ -37,6 +37,7 @@ import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
 import { buildIngredientNutritionProduct } from "~/domains/ingredient/server/repo/nutrition-product";
+import { ingredientSnapshotOrLiveSql } from "~/domains/ingredient/server/repo/read-snapshot";
 import { ingredientSearch } from "~/domains/ingredient/server/repo/search-read-ingredient";
 import { currentProductConversionCoverageCondition } from "~/domains/product/server/repo/conversion-coverage";
 import { productScaffold } from "~/domains/product/server/repo/crud";
@@ -528,20 +529,42 @@ export const ingredientScaffold = listScaffold("ingredient", ingredient, {
   derived: {
     // Shared with global search so the sort key matches the displayed
     // `appearsInRecipes.length` exactly (live recipes/sections/usages only).
-    appearsInRecipes: sql.raw(
-      liveRecipeCountForIngredientSql('"Ingredient"."id"'),
+    appearsInRecipes: ingredientSnapshotOrLiveSql(
+      sql`"Ingredient"."id"`,
+      sql`irs."appearsInRecipesCount"`,
+      sql.raw(liveRecipeCountForIngredientSql('"Ingredient"."id"')),
     ),
-    product: sql.raw(
-      `(SELECT count(*) FROM "Product" p ` +
-        `WHERE p."ingredientId" = "Ingredient"."id" AND ${liveAliasSqlText("p")})`,
+    product: ingredientSnapshotOrLiveSql(
+      sql`"Ingredient"."id"`,
+      sql`irs."liveProductCount"`,
+      sql.raw(
+        `(SELECT count(*) FROM "Product" p ` +
+          `WHERE p."ingredientId" = "Ingredient"."id" AND ${liveAliasSqlText("p")})`,
+      ),
     ),
-    hasProduct: inArray(ingredient.id, ingredientIdsWithLiveProducts),
-    inRecipes: inArray(ingredient.id, ingredientIdsInLiveRecipes(false)),
-    ownRecipes: inArray(ingredient.id, ingredientIdsInLiveRecipes(true)),
-    mappingGap: and(
-      inArray(ingredient.id, ingredientIdsInLiveRecipes(false)),
-      notInArray(ingredient.id, ingredientIdsWithCompleteProducts),
-    )!,
+    hasProduct: ingredientSnapshotOrLiveSql(
+      sql`"Ingredient"."id"`,
+      sql`(irs."liveProductCount" > 0)`,
+      sql`${inArray(ingredient.id, ingredientIdsWithLiveProducts)}`,
+    ),
+    inRecipes: ingredientSnapshotOrLiveSql(
+      sql`"Ingredient"."id"`,
+      sql`(irs."appearsInRecipesCount" > 0)`,
+      sql`${inArray(ingredient.id, ingredientIdsInLiveRecipes(false))}`,
+    ),
+    ownRecipes: ingredientSnapshotOrLiveSql(
+      sql`"Ingredient"."id"`,
+      sql`(irs."ownRecipeCount" > 0)`,
+      sql`${inArray(ingredient.id, ingredientIdsInLiveRecipes(true))}`,
+    ),
+    mappingGap: ingredientSnapshotOrLiveSql(
+      sql`"Ingredient"."id"`,
+      sql`(irs."appearsInRecipesCount" > 0 AND NOT irs."hasCompleteProduct")`,
+      sql`${and(
+        inArray(ingredient.id, ingredientIdsInLiveRecipes(false)),
+        notInArray(ingredient.id, ingredientIdsWithCompleteProducts),
+      )!}`,
+    ),
   },
   read: {
     search: ingredientSearch,
@@ -558,14 +581,18 @@ export const ingredientScaffold = listScaffold("ingredient", ingredient, {
     columns: {
       // The derived `appearsInRecipes` is the count sorts and filters read;
       // the read key is the recipe refs themselves.
-      appearsInRecipes: sql<RecipeRef[]>`${sql.raw(
-        appearsInRecipesRefsForIngredientSql('"Ingredient"."id"'),
+      appearsInRecipes: sql<RecipeRef[]>`${ingredientSnapshotOrLiveSql(
+        sql`"Ingredient"."id"`,
+        sql`irs."appearsInRecipesRefs"`,
+        sql.raw(appearsInRecipesRefsForIngredientSql('"Ingredient"."id"')),
       )}`,
       // Distinct live NON-cookbook recipes — the number the
       // `ownRecipePresenceFilter` worklist selects on, so the card and the
       // filter can't report different populations.
-      ownRecipeCount: sql<number>`(${sql.raw(
-        ownRecipeCountForIngredientSql('"Ingredient"."id"'),
+      ownRecipeCount: sql<number>`(${ingredientSnapshotOrLiveSql(
+        sql`"Ingredient"."id"`,
+        sql`irs."ownRecipeCount"`,
+        sql.raw(ownRecipeCountForIngredientSql('"Ingredient"."id"')),
       )})::int`,
     },
     media: true,

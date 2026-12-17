@@ -10,7 +10,7 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { withMoneyLock } from "~/server/db/money-lock";
+import { withMoneyScope } from "~/server/db/money-lock";
 import {
   repositoryQueries,
   repositoryTransaction,
@@ -154,7 +154,7 @@ export async function reconcileShipment(
   },
 ): Promise<ReconcileShipmentResult> {
   const actor = options?.actor ?? systemActor();
-  return withMoneyLock(db, async (tx) => {
+  return withMoneyScope(db, [], async (tx) => {
     const q = repositoryQueries(tx);
     const observations = await q
       .select()

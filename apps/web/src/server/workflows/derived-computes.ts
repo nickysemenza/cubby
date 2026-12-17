@@ -11,6 +11,7 @@ import {
 import { sql } from "drizzle-orm";
 
 import { expenseDerivedComputes } from "~/domains/expense/server/repo/derived";
+import { ingredientReadSnapshotSink } from "~/domains/ingredient/server/repo/read-snapshot";
 import { inventoryDerivedComputes } from "~/domains/inventory/server/repo/derived";
 import { locationDerivedComputes } from "~/domains/location/server/repo/derived";
 import {
@@ -20,6 +21,7 @@ import {
   prepareMealRecipeDecisionTotals,
 } from "~/domains/meal/server/repo/decision-totals";
 import { productDerivedComputes } from "~/domains/product/server/repo/derived";
+import { productListFactsSink } from "~/domains/product/server/repo/list-facts";
 import {
   computeProductReadFacts,
   productFoodCompute,
@@ -29,7 +31,9 @@ import { purchaseReadSnapshotSink } from "~/domains/purchase/server/repo/purchas
 import { RecipeCostingService } from "~/domains/recipe/server/repo/recipe-costing";
 import { commitRecipeTotals } from "~/domains/recipe/server/repo/totals";
 import { shipmentDerivedComputes } from "~/domains/shipment/server/repo/event-summary";
+import { shipmentSellerSink } from "~/domains/shipment/server/repo/shipment-vendor";
 import { requestUsdaRelease } from "~/domains/usda-release/server/service/client";
+import { vendorReadSnapshotSink } from "~/domains/vendor/server/repo/read-snapshot";
 import { USDAClient } from "~/server/clients/usda";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -192,6 +196,9 @@ export const derivedComputes: DerivedComputes = {
   "product.readFacts": Object.assign(computeProductReadFacts, {
     preparationBatchSize: 100,
   }),
+  "product.listFacts": productListFactsSink,
+  "ingredient.readSnapshot": ingredientReadSnapshotSink,
+  "vendor.readSnapshot": vendorReadSnapshotSink,
   "product.food": Object.assign(
     productFoodCompute({
       findFoodsBatch: (lookups) =>
@@ -207,6 +214,7 @@ export const derivedComputes: DerivedComputes = {
   ...locationDerivedComputes,
   ...projectDerivedComputes,
   ...shipmentDerivedComputes,
+  "shipment.seller": shipmentSellerSink,
   ...qualityDerivedComputes,
   ...searchComputes,
   "recipe.totals": recipeTotalsSink,

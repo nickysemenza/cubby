@@ -22,11 +22,23 @@ import {
   type UserId,
 } from "@cubby/schemas/identifiers";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party-fields";
-import { and, asc, desc, eq, gte, inArray, lte, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  inArray,
+  lte,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 
 import type { ComputedDayState, DiaryDayInput } from "~/lib/coaching-algorithm";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   repositoryQueries,
   repositoryTransaction,
@@ -40,13 +52,16 @@ import {
   coachingHistoryBatch,
   coachingHistoryRecord,
   coachingProgram,
+  coachingReplayState,
   type CoachingCheckInRow,
+  type CoachingDailyStatePayload,
   type CoachingDailyStateRow,
   type CoachingDayReviewRow,
   type CoachingDiaryDayRow,
   type CoachingHistoryBatchRow,
   type CoachingHistoryRecordRow,
   type CoachingProgramRow,
+  type CoachingReplayStateRow,
 } from "~/server/db/tables/coaching";
 
 export type {
@@ -213,6 +228,26 @@ export interface CoachingRepository {
     states: readonly ComputedDayState[],
     revision: string | null,
   ): Promise<void>;
+  getReplayState?(
+    memberId: LedgerPartyId,
+  ): Promise<CoachingReplayStateRow | null>;
+  upsertReplayState?(
+    memberId: LedgerPartyId,
+    state: {
+      algorithmVersion: string;
+      lastComputedRevision: string | null;
+      computedThroughDate: string | null;
+      earliestDirtyDate: string | null;
+      /** Clear `earliestDirtyDate` only when it is >= `clearFrom`. */
+      clearFrom?: string | null;
+      /** Clear `earliestDirtyDate` only when no concurrent dirty write moved `updatedAt`. */
+      expectedUpdatedAt?: Date | null;
+    },
+  ): Promise<void>;
+  hasPendingCoachingInputs?(
+    memberId: LedgerPartyId,
+    now: Date,
+  ): Promise<boolean>;
 
   listDiaryDayCache(
     memberId: LedgerPartyId,
@@ -674,6 +709,7 @@ export function createPostgresCoachingRepository(
                 memberId,
                 date: s.date,
                 algorithmVersion: s.algorithmVersion,
+                revision,
                 scaleWeightKg: s.scaleWeightKg,
                 weightSource: s.weightSource,
                 trendWeightKg: s.trendWeightKg,
@@ -693,6 +729,18 @@ export function createPostgresCoachingRepository(
                 holdReason: s.holdReason,
                 confidence: s.confidence,
                 inputFingerprint: s.inputFingerprint,
+                payload: {
+                  needsReview: s.needsReview,
+                  reviewReason: s.reviewReason,
+                  eatenFoodCount: s.eatenFoodCount,
+                  plannedFoodCount: s.plannedFoodCount,
+                  skippedFoodCount: s.skippedFoodCount,
+                  expenditureStatus: s.expenditureStatus,
+                  lastExpenditureUpdateDate: s.lastExpenditureUpdateDate,
+                  updateBreakdown: s.updateBreakdown,
+                  wasInnovationClipped: s.wasInnovationClipped,
+                  benchmarks: s.benchmarks,
+                } satisfies CoachingDailyStatePayload,
                 computedAt: now,
               })),
             )
@@ -700,6 +748,7 @@ export function createPostgresCoachingRepository(
               target: [coachingDailyState.memberId, coachingDailyState.date],
               set: {
                 algorithmVersion: sql`excluded."algorithmVersion"`,
+                revision: sql`excluded."revision"`,
                 scaleWeightKg: sql`excluded."scaleWeightKg"`,
                 weightSource: sql`excluded."weightSource"`,
                 trendWeightKg: sql`excluded."trendWeightKg"`,
@@ -719,12 +768,86 @@ export function createPostgresCoachingRepository(
                 holdReason: sql`excluded."holdReason"`,
                 confidence: sql`excluded."confidence"`,
                 inputFingerprint: sql`excluded."inputFingerprint"`,
+                payload: sql`excluded."payload"`,
                 computedAt: now,
                 updatedAt: now,
               },
             });
         }
       });
+    },
+
+    async getReplayState(memberId) {
+      const [row] = await repositoryQueries(db)
+        .select()
+        .from(coachingReplayState)
+        .where(eq(coachingReplayState.memberId, memberId))
+        .limit(1);
+      return row ?? null;
+    },
+
+    async upsertReplayState(memberId, state) {
+      const now = new Date();
+      let conflictDirtyDate: SQL | string | null;
+      if (state.earliestDirtyDate !== null) {
+        conflictDirtyDate = sql`CASE WHEN ${coachingReplayState.earliestDirtyDate} IS NULL THEN ${state.earliestDirtyDate} ELSE LEAST(${coachingReplayState.earliestDirtyDate}, ${state.earliestDirtyDate}) END`;
+      } else {
+        const guards: SQL[] = [];
+        if (state.expectedUpdatedAt !== undefined) {
+          guards.push(
+            state.expectedUpdatedAt === null
+              ? sql`FALSE`
+              : sql`${coachingReplayState.updatedAt} = ${state.expectedUpdatedAt}`,
+          );
+        }
+        if (state.clearFrom) {
+          guards.push(
+            sql`(${coachingReplayState.earliestDirtyDate} IS NULL OR ${state.clearFrom} <= ${coachingReplayState.earliestDirtyDate})`,
+          );
+        }
+        conflictDirtyDate =
+          guards.length > 0
+            ? sql`CASE WHEN ${sql.join(guards, sql` AND `)} THEN NULL ELSE ${coachingReplayState.earliestDirtyDate} END`
+            : null;
+      }
+      await repositoryQueries(db)
+        .insert(coachingReplayState)
+        .values({
+          memberId,
+          algorithmVersion: state.algorithmVersion,
+          lastComputedRevision: state.lastComputedRevision,
+          computedThroughDate: state.computedThroughDate,
+          earliestDirtyDate: state.earliestDirtyDate,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: coachingReplayState.memberId,
+          set: {
+            algorithmVersion: state.algorithmVersion,
+            lastComputedRevision: state.lastComputedRevision,
+            computedThroughDate: state.computedThroughDate,
+            earliestDirtyDate: conflictDirtyDate,
+            updatedAt: sql`GREATEST(clock_timestamp(), ${coachingReplayState.updatedAt} + interval '1 microsecond')`,
+          },
+        });
+    },
+
+    async hasPendingCoachingInputs(memberId, now) {
+      const result = await repositoryQueries(db).execute<{ pending: boolean }>(
+        sql`SELECT (
+          EXISTS (
+            SELECT 1 FROM "DerivedDirtyTarget"
+            WHERE compute IN ('table:Meal', 'table:MealFoodEntry', 'table:MealRecipe')
+          )
+          OR EXISTS (
+            SELECT 1 FROM "CoachingDiaryDay"
+            WHERE "memberId" = ${memberId}
+              AND "settlesAt" IS NOT NULL
+              AND "settlesAt" <= ${now}
+          )
+        ) AS pending`,
+      );
+      return result.rows[0]?.pending === true;
     },
 
     async listDiaryDayCache(memberId, from, to) {
@@ -1092,4 +1215,158 @@ export function createPostgresCoachingRepository(
         );
     },
   };
+}
+
+/**
+ * Mark coaching replay dirty for members whose Meal/Diary inputs changed in a
+ * `derived.drain` batch, so `derived_catch_up` refreshes persisted `CoachingDailyState`
+ * off the request path. Non-diary `Product` edits (purchase imports, inventory, pricing)
+ * are ignored unless the product is referenced by a live `MealFoodEntry`.
+ */
+export async function markCoachingReplayDirtyForTables(
+  db: Database,
+  writes: readonly { table: string; ids: readonly string[] }[],
+  broadTables: readonly string[] = [],
+): Promise<boolean> {
+  const q = repositoryQueries(db);
+  let dirty = false;
+  let earliestDate: string | null = null;
+  let allMembers = false;
+  const affectedMemberIds = new Set<string>();
+
+  for (const write of writes) {
+    const isBroad = broadTables.includes(write.table);
+    if (write.table === "Meal") {
+      dirty = true;
+      allMembers = true;
+      if (!isBroad && write.ids.length > 0) {
+        const res = await q.execute<{ minDate: string | null }>(sql`
+          SELECT min(m.date)::text AS "minDate"
+          FROM "Meal" m
+          WHERE m.id = ANY(${uuidArrayParam(write.ids)})
+        `);
+        const d = res.rows[0]?.minDate ?? null;
+        if (d && (earliestDate === null || d < earliestDate)) earliestDate = d;
+        else if (!d) earliestDate = "0001-01-01";
+      } else {
+        earliestDate = "0001-01-01";
+      }
+    } else if (write.table === "MealFoodEntry") {
+      dirty = true;
+      if (!isBroad && write.ids.length > 0) {
+        const res = await q.execute<{
+          memberId: string;
+          minDate: string | null;
+        }>(sql`
+          SELECT mfe."ledgerPartyId"::text AS "memberId", min(m.date)::text AS "minDate"
+          FROM "MealFoodEntry" mfe
+          LEFT JOIN "Meal" m ON m.id = mfe."mealId"
+          WHERE mfe.id = ANY(${uuidArrayParam(write.ids)})
+          GROUP BY mfe."ledgerPartyId"
+        `);
+        if (res.rows.length === 0) {
+          allMembers = true;
+          earliestDate = "0001-01-01";
+        } else {
+          for (const row of res.rows) {
+            affectedMemberIds.add(row.memberId);
+            if (
+              row.minDate &&
+              (earliestDate === null || row.minDate < earliestDate)
+            )
+              earliestDate = row.minDate;
+          }
+        }
+      } else {
+        allMembers = true;
+        earliestDate = "0001-01-01";
+      }
+    } else if (write.table === "MealRecipe") {
+      dirty = true;
+      allMembers = true;
+      if (!isBroad && write.ids.length > 0) {
+        const res = await q.execute<{ minDate: string | null }>(sql`
+          SELECT min(m.date)::text AS "minDate"
+          FROM "MealRecipe" mr
+          JOIN "Meal" m ON m.id = mr."mealId"
+          WHERE mr.id = ANY(${uuidArrayParam(write.ids)})
+        `);
+        const d = res.rows[0]?.minDate ?? null;
+        if (d && (earliestDate === null || d < earliestDate)) earliestDate = d;
+        else if (!d) earliestDate = "0001-01-01";
+      } else {
+        earliestDate = "0001-01-01";
+      }
+    } else if (write.table === "Recipe") {
+      dirty = true;
+      allMembers = true;
+      earliestDate = "0001-01-01";
+    } else if (write.table === "Product") {
+      if (isBroad) {
+        dirty = true;
+        allMembers = true;
+        earliestDate = "0001-01-01";
+      } else if (write.ids.length > 0) {
+        const res = await q.execute<{
+          memberId: string;
+          minDate: string | null;
+        }>(sql`
+          SELECT mfe."ledgerPartyId"::text AS "memberId", min(m.date)::text AS "minDate"
+          FROM "MealFoodEntry" mfe
+          JOIN "Meal" m ON m.id = mfe."mealId" AND ${notDeleted("m")}
+          WHERE mfe."productId" = ANY(${uuidArrayParam(write.ids)})
+            AND ${notDeleted("mfe")}
+          GROUP BY mfe."ledgerPartyId"
+        `);
+        for (const row of res.rows) {
+          dirty = true;
+          affectedMemberIds.add(row.memberId);
+          if (
+            row.minDate &&
+            (earliestDate === null || row.minDate < earliestDate)
+          )
+            earliestDate = row.minDate;
+        }
+      }
+    }
+  }
+
+  if (!dirty) return false;
+  const dirtyDate = earliestDate ?? "0001-01-01";
+  const memberFilter =
+    !allMembers && affectedMemberIds.size > 0
+      ? sql`WHERE "memberId" = ANY(${uuidArrayParam([...affectedMemberIds])})`
+      : sql``;
+  await q.execute(sql`
+    UPDATE "CoachingReplayState"
+    SET "earliestDirtyDate" = CASE
+          WHEN "earliestDirtyDate" IS NULL THEN ${dirtyDate}
+          ELSE LEAST("earliestDirtyDate", ${dirtyDate})
+        END,
+        "updatedAt" = GREATEST(clock_timestamp(), "updatedAt" + interval '1 microsecond')
+    ${memberFilter}
+  `);
+  return true;
+}
+
+/** Members whose persisted `CoachingDailyState` has pending dirty days. */
+export async function listDirtyCoachingMembers(
+  db: Database,
+): Promise<ResolvedCoachingMember[]> {
+  const result = await repositoryQueries(db).execute<{
+    id: string;
+    shortcode: string;
+    name: string;
+  }>(sql`
+    SELECT lp.id::text AS id, lp.shortcode, lp.name
+    FROM "CoachingReplayState" crs
+    JOIN "LedgerParty" lp ON lp.id = crs."memberId" AND ${notDeleted("lp")}
+    WHERE crs."earliestDirtyDate" IS NOT NULL
+  `);
+  return result.rows.map((row) => ({
+    id: parseEntityId("ledgerParty", row.id),
+    shortcode: parseShortcodeFor("ledgerParty", row.shortcode),
+    name: row.name,
+    isOwner: true,
+  }));
 }

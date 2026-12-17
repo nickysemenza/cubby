@@ -323,6 +323,8 @@ function makeInMemoryCoachingRepo() {
           holdReason: s.holdReason,
           confidence: s.confidence,
           inputFingerprint: s.inputFingerprint,
+          revision: null,
+          payload: null,
           computedAt: now,
           createdAt: existing?.createdAt ?? now,
           updatedAt: now,

@@ -1,0 +1,611 @@
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { moneyToMinor } from "@cubby/schemas/values/money";
+import { sql } from "drizzle-orm";
+import { withTestDb } from "tooling/test/test-setup";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  compactEntityKindCounts,
+  getEntityCounts,
+} from "~/domains/dashboard/server/repo/dashboard";
+import {
+  backfillPendingHealthDays,
+  getHealthWeights,
+  readDailyHealthQuantity,
+} from "~/domains/health/server/repo/archive";
+import { refreshIngredientReadSnapshots } from "~/domains/ingredient/server/repo/read-snapshot";
+import { ingredientScaffold } from "~/domains/ingredient/server/repo/search";
+import { productScaffold } from "~/domains/product/server/repo/crud";
+import { refreshProductListFacts } from "~/domains/product/server/repo/list-facts";
+import { listEmailDecisions } from "~/domains/purchase-import/server/repo/email-decisions";
+import { refreshShipmentSellers } from "~/domains/shipment/server/repo/shipment-vendor";
+import { refreshVendorReadSnapshots } from "~/domains/vendor/server/repo/read-snapshot";
+import { vendorScaffold } from "~/domains/vendor/server/repo/vendor";
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { getDb } from "~/server/db/helpers/core";
+import {
+  decision,
+  emailClassificationObservation,
+  entityExternalId,
+  entityLink,
+  externalSource,
+  healthDay,
+  healthOrigin,
+  healthReading,
+  healthStream,
+  recipeSection,
+  recipeSectionIngredient,
+  runOperation,
+  searchDocument,
+} from "~/server/db/schema";
+import { findGroupedSearchHits } from "~/server/generic/search/service/search-grouping.service";
+import { findLexicalSearchCandidates } from "~/server/generic/search/service/search.service";
+
+describe("PR 3 non-money projections parity", () => {
+  const ctx = withTestDb();
+
+  it("keeps IngredientReadSnapshot, VendorReadSnapshot, ProductReadSnapshot listFacts, EntityKindCount, and Shipment seller in exact parity with live reads", async () => {
+    const db = ctx.db;
+    const q = getDb(db);
+
+    const brand = await insertWithShortcode(db, "vendor", {
+      name: "Synthetic Roaster",
+    });
+    const seller = await insertWithShortcode(db, "vendor", {
+      name: "Synthetic Grocer",
+    });
+    const category = await insertWithShortcode(db, "productCategory", {
+      name: "Synthetic Pantry",
+    });
+    const ing = await insertWithShortcode(db, "ingredient", {
+      name: "Synthetic Whole Beans",
+    });
+    const prod = await insertWithShortcode(db, "product", {
+      name: "Synthetic Roast 12oz",
+      brandId: brand.id,
+      categoryId: category.id,
+      ingredientId: ing.id,
+      expectedQuantity: 2,
+    });
+    const componentProd = await insertWithShortcode(db, "product", {
+      name: "Synthetic Filter Pack",
+    });
+    const loc = await insertWithShortcode(db, "location", {
+      name: "Synthetic Shelf",
+      type: "shelf",
+    });
+    await insertWithShortcode(db, "inventory", {
+      productId: prod.id,
+      locationId: loc.id,
+      amountValue: 2,
+      amountUnit: "each",
+    });
+    await q
+      .insert(externalSource)
+      .values({ slug: "gtin", label: "GTIN" })
+      .onConflictDoNothing();
+    await q.insert(entityExternalId).values({
+      entityId: prod.id,
+      entityKind: "product",
+      source: "gtin",
+      kind: "gtin_14",
+      externalId: "00012345678905",
+      isPrimary: true,
+    });
+    await q.insert(entityLink).values({
+      kind: "productComponent",
+      fromEntityId: prod.id,
+      fromKind: "product",
+      toEntityId: componentProd.id,
+      toKind: "product",
+      quantity: 1,
+    });
+
+    const pur = await insertWithShortcode(db, "purchase", {
+      vendorId: seller.id,
+      date: "2026-07-10",
+    });
+    await insertWithShortcode(db, "expense", {
+      name: "Synthetic Roast Line",
+      purchaseId: pur.id,
+      productId: prod.id,
+      cost: moneyToMinor(18.5),
+      lineKind: "principal",
+      costType: "materials",
+      productQuantity: 2,
+      date: "2026-07-10",
+    });
+
+    const rec = await insertWithShortcode(db, "recipe", {
+      name: "Synthetic Pour Over",
+      servings: 1,
+    });
+    const [sec] = await q
+      .insert(recipeSection)
+      .values({ recipeId: rec.id, name: "Main", sortOrder: 0 })
+      .returning();
+    await q.insert(recipeSectionIngredient).values({
+      recipeSectionId: sec!.id,
+      ingredientId: ing.id,
+      sortOrder: 0,
+      amounts: [{ value: 20, unit: "g" }],
+    });
+
+    const ship = await insertWithShortcode(db, "shipment", {
+      name: "Synthetic Parcel",
+      purchaseId: pur.id,
+      purpose: "incoming",
+    });
+    await q.execute(sql`
+      WITH cap AS (
+        INSERT INTO "ShipmentSourceCapture" ("sourceKey", source, checksum, "actorUserId")
+        VALUES (
+          'syn-parity-cap',
+          '{"kind":"tracking_page","url":"https://example.com/track","capturedAt":"2026-07-11T12:00:00Z"}'::jsonb,
+          'syn-parity-chk',
+          ${ctx.actor.userId}
+        )
+        RETURNING id
+      ),
+      pkg AS (
+        INSERT INTO "ShipmentSourcePackage" ("sourceKey", "packageKey", "shipmentId")
+        VALUES ('syn-parity-cap', 'pkg-1', ${ship.id})
+        RETURNING id
+      ),
+      obs AS (
+        INSERT INTO "ShipmentObservation" (
+          "shipmentId", "sourceCaptureId", "sourceKey", "sourcePackageId", "occurrenceKey", fingerprint, event, "firstSeenAt", "lastSeenAt"
+        )
+        SELECT
+          ${ship.id},
+          cap.id,
+          'syn-parity-cap',
+          pkg.id,
+          'syn-occ-1',
+          'syn-fp-1',
+          '{"status":"in_transit","time":{"kind":"date","value":"2026-07-11"},"timeBasis":"carrier_event"}'::jsonb,
+          now(),
+          now()
+        FROM cap, pkg
+      )
+      UPDATE "Shipment" SET "trackingNumber" = '1Z999AA10123456784' WHERE id = ${ship.id}
+    `);
+
+    // Live SQL reads (snapshots not materialized yet).
+    const ingLive = await ingredientScaffold.get(
+      db,
+      [parseShortcodeFor("ingredient", ing.shortcode)],
+      ["appearsInRecipes", "ownRecipeCount"],
+    );
+    const vendorLive = await vendorScaffold.get(
+      db,
+      [
+        parseShortcodeFor("vendor", brand.shortcode),
+        parseShortcodeFor("vendor", seller.shortcode),
+      ],
+      [
+        "brandSpend",
+        "brandCategoryCount",
+        "purchasedBrandProductCount",
+        "documentedPurchaseCount",
+        "missingItemizationCount",
+        "latestPurchaseDate",
+      ],
+    );
+    const prodLive = await productScaffold.get(
+      db,
+      [parseShortcodeFor("product", prod.shortcode)],
+      ["expenseCount", "componentCount"],
+    );
+
+    // Materialize snapshots and clear DerivedDirtyTarget so reads hit snapshot fast paths.
+    await refreshIngredientReadSnapshots(db, [ing.id]);
+    await refreshVendorReadSnapshots(db, [brand.id, seller.id]);
+    await refreshProductListFacts(db, [prod.id, componentProd.id]);
+    await refreshShipmentSellers(db, [ship.id]);
+    await q.execute(sql`DELETE FROM "DerivedDirtyTarget"`);
+
+    const ingSnap = await ingredientScaffold.get(
+      db,
+      [parseShortcodeFor("ingredient", ing.shortcode)],
+      ["appearsInRecipes", "ownRecipeCount"],
+    );
+    const vendorSnap = await vendorScaffold.get(
+      db,
+      [
+        parseShortcodeFor("vendor", brand.shortcode),
+        parseShortcodeFor("vendor", seller.shortcode),
+      ],
+      [
+        "brandSpend",
+        "brandCategoryCount",
+        "purchasedBrandProductCount",
+        "documentedPurchaseCount",
+        "missingItemizationCount",
+        "latestPurchaseDate",
+      ],
+    );
+    const prodSnap = await productScaffold.get(
+      db,
+      [parseShortcodeFor("product", prod.shortcode)],
+      ["expenseCount", "componentCount"],
+    );
+
+    expect(ingSnap.data).toEqual(ingLive.data);
+    expect(vendorSnap.data).toEqual(vendorLive.data);
+    expect(prodSnap.data).toEqual(prodLive.data);
+
+    // Verify Shipment resolvedSellerVendorId + ShipmentTrackingKey sync trigger.
+    const shipRes = await q.execute<{ resolvedSellerVendorId: string | null }>(
+      sql`SELECT "resolvedSellerVendorId" FROM "Shipment" WHERE id = ${ship.id}`,
+    );
+    expect(shipRes.rows[0]?.resolvedSellerVendorId).toBe(seller.id);
+
+    const keyRows = await q.execute<{ trackingKey: string }>(
+      sql`SELECT "trackingKey" FROM "ShipmentTrackingKey" WHERE "shipmentId" = ${ship.id}`,
+    );
+    expect(keyRows.rows).toHaveLength(1);
+
+    // Verify EntityKindCount (+ EntityKindCountDelta compaction) matches dashboard and list counts.
+    const countsBeforeCompact = await getEntityCounts(db);
+    expect(countsBeforeCompact.product).toBe(2);
+    expect(countsBeforeCompact.vendor).toBeGreaterThanOrEqual(2);
+    expect(countsBeforeCompact.ingredient).toBe(1);
+    expect(countsBeforeCompact.purchase).toBe(1);
+
+    const compacted = await compactEntityKindCounts(db);
+    expect(compacted).toBeGreaterThan(0);
+    const countsAfterCompact = await getEntityCounts(db);
+    expect(countsAfterCompact).toEqual(countsBeforeCompact);
+
+    const listPage = await productScaffold.read(db, {
+      filters: {},
+      sorts: [],
+      pagination: { pageIndex: 0, pageSize: 10 },
+      includeCount: true,
+    });
+    expect(listPage.count).toBe(2);
+    const countOnly = await productScaffold.read(db, {
+      filters: {},
+      sorts: [],
+      pagination: { pageIndex: 0, pageSize: 0 },
+      readIntent: "count",
+    });
+    expect(countOnly.count).toBe(2);
+  });
+
+  it("maintains HealthDay parity across range-scoped fallback and chunked background backfill", async () => {
+    const db = ctx.db;
+    const q = getDb(db);
+    const member = await insertWithShortcode(db, "ledgerParty", {
+      name: "Synthetic Athlete",
+      kind: "member",
+    });
+
+    // Seed a legacy bodyMass stream (`daysRolledUp = false`) with existing readings.
+    const [massStream] = await q
+      .insert(healthStream)
+      .values({
+        memberId: member.id,
+        type: "HKQuantityTypeIdentifierBodyMass",
+        daysRolledUp: false,
+      })
+      .returning();
+    const [massOrigin] = await q
+      .insert(healthOrigin)
+      .values({
+        streamId: massStream!.id,
+        hash: "syn-mass-origin",
+        source: "Synthetic Scale",
+        unit: "kg",
+        envelope: "{}",
+      })
+      .returning();
+    await q.insert(healthReading).values([
+      {
+        streamId: massStream!.id,
+        uuid: "77777777-7777-4777-8777-777777777701",
+        originId: massOrigin!.id,
+        start: new Date("2026-07-01T15:00:00.000Z"),
+        end: new Date("2026-07-01T15:00:00.000Z"),
+        value: 77.1,
+      },
+      {
+        streamId: massStream!.id,
+        uuid: "77777777-7777-4777-8777-777777777702",
+        originId: massOrigin!.id,
+        start: new Date("2026-07-02T15:00:00.000Z"),
+        end: new Date("2026-07-02T15:00:00.000Z"),
+        value: 76.8,
+      },
+    ]);
+
+    // Also seed a legacy cumulative stepCount stream (`daysRolledUp = false`).
+    const [stepStream] = await q
+      .insert(healthStream)
+      .values({
+        memberId: member.id,
+        type: "HKQuantityTypeIdentifierStepCount",
+        daysRolledUp: false,
+      })
+      .returning();
+    const [stepOrigin] = await q
+      .insert(healthOrigin)
+      .values({
+        streamId: stepStream!.id,
+        hash: "syn-step-origin",
+        source: "Synthetic Watch",
+        unit: "count",
+        envelope: "{}",
+      })
+      .returning();
+    await q.insert(healthReading).values([
+      {
+        streamId: stepStream!.id,
+        uuid: "77777777-7777-4777-8777-777777777711",
+        originId: stepOrigin!.id,
+        start: new Date("2026-07-02T16:00:00.000Z"),
+        end: new Date("2026-07-02T16:30:00.000Z"),
+        value: 2500,
+      },
+      {
+        streamId: stepStream!.id,
+        uuid: "77777777-7777-4777-8777-777777777712",
+        originId: stepOrigin!.id,
+        start: new Date("2026-07-02T18:00:00.000Z"),
+        end: new Date("2026-07-02T18:30:00.000Z"),
+        value: 3500,
+      },
+    ]);
+
+    // Before background backfill, reads use range-scoped HealthReading fallback and write zero HealthDay rows.
+    const fallbackWeights = await getHealthWeights(
+      db,
+      member.id,
+      "2026-07-01",
+      "2026-07-03",
+    );
+    expect(fallbackWeights.size).toBe(2);
+    expect(fallbackWeights.get("2026-07-01")).toBeCloseTo(77.1, 3);
+    expect(fallbackWeights.get("2026-07-02")).toBeCloseTo(76.8, 3);
+
+    const fallbackSteps = await readDailyHealthQuantity(
+      db,
+      member.id,
+      "HKQuantityTypeIdentifierStepCount",
+      "2026-07-01",
+      "2026-07-03",
+    );
+    expect(fallbackSteps.byDay.get("2026-07-02")).toBe(6000);
+    expect((await q.select().from(healthDay)).length).toBe(0);
+
+    // Run background backfill until all legacy streams are rolled up into HealthDay.
+    const firstPass = await backfillPendingHealthDays(db);
+    expect(firstPass).toEqual({ processedStreams: 1, more: true });
+    const secondPass = await backfillPendingHealthDays(db);
+    expect(secondPass).toEqual({ processedStreams: 1, more: false });
+    expect((await q.select().from(healthDay)).length).toBe(3);
+
+    // After backfill, reads serve directly from HealthDay with exact parity.
+    const rolledWeights = await getHealthWeights(
+      db,
+      member.id,
+      "2026-07-01",
+      "2026-07-03",
+    );
+    expect([...rolledWeights.entries()]).toEqual([
+      ...fallbackWeights.entries(),
+    ]);
+
+    const rolledSteps = await readDailyHealthQuantity(
+      db,
+      member.id,
+      "HKQuantityTypeIdentifierStepCount",
+      "2026-07-01",
+      "2026-07-03",
+    );
+    expect([...rolledSteps.byDay.entries()]).toEqual([
+      ...fallbackSteps.byDay.entries(),
+    ]);
+  });
+
+  it("pages and filters email decisions accurately via materialized member_reviews and late hydration", async () => {
+    const db = ctx.db;
+    const q = getDb(db);
+    const member = await insertWithShortcode(db, "ledgerParty", {
+      name: "Synthetic Reviewer",
+      kind: "member",
+    });
+    const mail = await insertWithShortcode(db, "email", {
+      ledgerPartyId: member.id,
+      mailboxId: "synthetic-inbox",
+      messageId: "synthetic-msg-decisions",
+      checksum: "chk-dec-1",
+      status: "completed",
+    });
+    const synRun = await insertWithShortcode(db, "run", {
+      purpose: "mail_import",
+      status: "completed",
+      actorName: "Synthetic Runner",
+      actorUserId: ctx.actor.userId,
+      actorEmail: "synthetic@example.com",
+      ledgerPartyId: member.id,
+      actorLedgerPartyShortcode: member.shortcode,
+      trigger: "manual",
+    });
+
+    const [obs1] = await q
+      .insert(emailClassificationObservation)
+      .values({
+        emailId: mail.id,
+        checksum: "chk-dec-1",
+        operation: "mailbox-triage",
+        classification: "related",
+        stage: "rule",
+        application: "applied",
+        createdAt: new Date("2026-07-10T10:00:00.000Z"),
+      })
+      .returning();
+    const [obs2] = await q
+      .insert(emailClassificationObservation)
+      .values({
+        emailId: mail.id,
+        checksum: "chk-dec-1",
+        operation: "mailbox-triage",
+        classification: "unrelated",
+        stage: "rule",
+        application: "applied",
+        createdAt: new Date("2026-07-10T11:00:00.000Z"),
+      })
+      .returning();
+
+    // Mark obs1 as wrong via a member review Decision.
+    await q.insert(decision).values({
+      channel: "assignment",
+      subject: `email:${mail.id}`,
+      slot: `review:${obs1!.id}:grade`,
+      field: `review:${obs1!.id}:grade`,
+      kind: "set",
+      actorKind: "member",
+      actorId: "synthetic-user",
+      value: {
+        family: "email_relevance",
+        subjectId: obs1!.id,
+        emailId: mail.id,
+        operationId: "grade",
+        verdict: "wrong",
+        authority: "member",
+        correction: {},
+        intent: "grade",
+        subject: {},
+      },
+      at: new Date("2026-07-10T12:00:00.000Z"),
+    });
+
+    const outcomeId = "99999999-9999-4999-8999-999999999999";
+    await q.insert(runOperation).values({
+      runId: synRun.id,
+      kind: "target_outcome",
+      state: "completed",
+      operationId: "synthetic-outcome-key",
+      inputFingerprint: "syn-input-fp-1",
+      result: {
+        target: {
+          entityKind: "email",
+          entityId: mail.id,
+        },
+        mailOutcome: {
+          id: outcomeId,
+          createdAt: "2026-07-10T11:30:00.000Z",
+          fingerprint: "fp-1",
+          checksum: "chk-dec-1",
+          judgment: { status: "skipped", reason: "synthetic" },
+        },
+      },
+    });
+
+    const all = await listEmailDecisions(db, {
+      reviewStatus: "all",
+      limit: 10,
+      offset: 0,
+    });
+    expect(all.totalCount).toBe(3);
+    expect(all.items.map((item) => item.id)).toEqual([
+      outcomeId,
+      obs2!.id,
+      obs1!.id,
+    ]);
+    expect(all.items[0]?.records).toEqual([
+      { entity: "email", id: mail.shortcode },
+    ]);
+
+    const wrongOnly = await listEmailDecisions(db, {
+      reviewStatus: "wrong",
+      limit: 10,
+      offset: 0,
+    });
+    expect(wrongOnly.totalCount).toBe(1);
+    expect(wrongOnly.items[0]?.id).toBe(obs1!.id);
+
+    const unreviewedOnly = await listEmailDecisions(db, {
+      reviewStatus: "unreviewed",
+      limit: 10,
+      offset: 0,
+    });
+    expect(unreviewedOnly.totalCount).toBe(2);
+  });
+
+  it("ranks prefix, FTS, and fuzzy SearchDocument hits via bounded UNION", async () => {
+    const db = ctx.db;
+    const q = getDb(db);
+    const p1 = await insertWithShortcode(db, "product", {
+      name: "Synthetic Espresso Blend",
+    });
+    const p2 = await insertWithShortcode(db, "product", {
+      name: "Daily Drip Pack",
+    });
+
+    await q.insert(searchDocument).values([
+      {
+        entityId: p1.id,
+        entityKind: "product",
+        title: "Synthetic Espresso Blend",
+        subtitle: null,
+        body: "Dark roast espresso beans",
+        normalizedText: "synthetic espresso blend dark roast espresso beans",
+        searchVector: sql`to_tsvector('english', 'Synthetic Espresso Blend Dark roast espresso beans')`,
+        aliases: ["espresso"],
+        keywords: ["coffee"],
+        sourceHash: "syn-hash-1",
+      },
+      {
+        entityId: p2.id,
+        entityKind: "product",
+        title: "Daily Drip Pack",
+        subtitle: null,
+        body: "Ground espresso roast for travel",
+        normalizedText: "daily drip pack ground espresso roast for travel",
+        searchVector: sql`to_tsvector('english', 'Daily Drip Pack Ground espresso roast for travel')`,
+        aliases: [],
+        keywords: [],
+        sourceHash: "syn-hash-2",
+      },
+    ]);
+
+    const hits = await findLexicalSearchCandidates(db, {
+      query: "espresso",
+      limit: 10,
+    });
+    expect(hits.map((h) => h.entityId)).toEqual([p1.id, p2.id]);
+    expect(hits[0]!.matchKind).toBe("exact");
+    expect(hits[1]!.matchKind).toBe("text");
+
+    // Prefix arm short-circuits when limit is already satisfied by prefix/alias matches.
+    const prefixOnly = await findLexicalSearchCandidates(db, {
+      query: "synthetic espresso",
+      limit: 1,
+    });
+    expect(prefixOnly.map((h) => h.entityId)).toEqual([p1.id]);
+
+    // Fuzzy trigram fallback still finds typo queries when direct arms have no hits.
+    const fuzzy = await findLexicalSearchCandidates(db, {
+      query: "synthetic espreso blend",
+      limit: 5,
+    });
+    expect(
+      fuzzy.some((h) => h.entityId === p1.id && h.matchKind === "fuzzy"),
+    ).toBe(true);
+
+    // Grouped lexical search also runs through single-pass bounded UNION arms.
+    const grouped = await findGroupedSearchHits(db, {
+      query: "espresso",
+      limit: 10,
+    });
+    expect(grouped.countsByKind.product).toBe(2);
+    expect(grouped.diagnostics.directCount).toBe(2);
+    expect(grouped.groups.map((g) => g.primary.id)).toEqual([
+      p1.shortcode,
+      p2.shortcode,
+    ]);
+  });
+});

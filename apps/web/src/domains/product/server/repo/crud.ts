@@ -109,6 +109,7 @@ import {
   type PendingOwner,
 } from "~/domains/product/server/repo/identity-guard";
 import { projectProductUnitPriceBatch } from "~/domains/product/server/repo/list-enrichment";
+import { productListFactsOrLiveSql } from "~/domains/product/server/repo/list-facts";
 import { buildNutritionDisplay } from "~/domains/product/server/repo/nutrition-display";
 import { originalProductReferencesSql } from "~/domains/product/server/repo/original-product-references";
 import { productSellerMembershipsSql } from "~/domains/product/server/repo/product-counterparties";
@@ -379,10 +380,14 @@ export const productScaffold = listScaffold<
     spendingEvidence: productSpendingEvidenceSql,
   },
   derived: {
-    location: sql.raw(
-      `(SELECT min(l."name") FROM "InventoryEntry" ie ` +
-        `JOIN "Location" l ON l."id" = ie."locationId" AND ${liveAliasSqlText("l")} ` +
-        `WHERE ie."productId" = "Product"."id" AND ${liveAliasSqlText("ie")})`,
+    location: productListFactsOrLiveSql(
+      sql`"Product"."id"`,
+      sql`prs."locationName"`,
+      sql.raw(
+        `(SELECT min(l."name") FROM "InventoryEntry" ie ` +
+          `JOIN "Location" l ON l."id" = ie."locationId" AND ${liveAliasSqlText("l")} ` +
+          `WHERE ie."productId" = "Product"."id" AND ${liveAliasSqlText("ie")})`,
+      ),
     ),
     brandId: productBrandNameSql(product.brandId),
     // Ranked once over categories: the path summary per Product was ~600 ms.
@@ -396,16 +401,28 @@ export const productScaffold = listScaffold<
     priced: sql`CASE WHEN ${serviceCategorySql(sql`${product.categoryId}`)} THEN false
       WHEN ${productReadPriceSql} IS NOT NULL THEN true END`,
     cost: productReadCostSql,
-    primaryGtin: sql.raw(
-      `(SELECT pei."externalId" FROM "EntityExternalId" pei ` +
-        `WHERE pei."entityId" = "Product"."id" AND (pei."source" = 'gtin' OR pei."kind" = 'gtin_14') AND ${liveAliasSqlText("pei")} ` +
-        `ORDER BY (pei."source" = 'gtin') DESC, pei."isPrimary" DESC, pei."createdAt", pei."id" LIMIT 1)`,
+    primaryGtin: productListFactsOrLiveSql(
+      sql`"Product"."id"`,
+      sql`prs."primaryGtin"`,
+      sql.raw(
+        `(SELECT pei."externalId" FROM "EntityExternalId" pei ` +
+          `WHERE pei."entityId" = "Product"."id" AND (pei."source" = 'gtin' OR pei."kind" = 'gtin_14') AND ${liveAliasSqlText("pei")} ` +
+          `ORDER BY (pei."source" = 'gtin') DESC, pei."isPrimary" DESC, pei."createdAt", pei."id" LIMIT 1)`,
+      ),
     ),
-    expenseTotal: productExpenseTotalFilterSql(product.id),
+    expenseTotal: productListFactsOrLiveSql(
+      sql`"Product"."id"`,
+      sql`(COALESCE(prs."expenseTotalCents", 0) / 100.0)::double precision`,
+      productExpenseTotalFilterSql(product.id),
+    ),
     // `expenses` is the COLUMN id; `expenseCount` is the row field. See the
     // note on the column in app/products/productlist.tsx for why the id is
     // the half that cannot move.
-    expenseCount: productExpenseCountFilterSql(product.id),
+    expenseCount: productListFactsOrLiveSql(
+      sql`"Product"."id"`,
+      sql`prs."expenseCount"`,
+      productExpenseCountFilterSql(product.id),
+    ),
     // Ledger sorts and filters read live Expense and Inventory rows, so a
     // member's own write moves the row at once.
     ledgerExpectedQuantity: {
@@ -421,15 +438,23 @@ export const productScaffold = listScaffold<
     quantityVariance: sql.raw(quantityVarianceSql('"Product"')),
     // Live stock/direct-Expense gates; null variance (incomparable
     // quantities) has no state.
-    quantityVarianceState: sql`CASE WHEN ${and(
-      productHasPlacement,
-      inArray(product.id, productIdsWithExpenses),
-    )} THEN CASE ${sql.raw(quantityVarianceSql('"Product"'))} = 0
+    quantityVarianceState: productListFactsOrLiveSql(
+      sql`"Product"."id"`,
+      sql`prs."quantityVarianceState"`,
+      sql`CASE WHEN ${and(
+        productHasPlacement,
+        inArray(product.id, productIdsWithExpenses),
+      )} THEN CASE ${sql.raw(quantityVarianceSql('"Product"'))} = 0
         WHEN true THEN ${productQuantityVarianceState.enum.matched}::text
         WHEN false THEN ${productQuantityVarianceState.enum.mismatched}::text END END`,
+    ),
     ...productWorkFactsSql('"Product"', productHasPlacement),
     // Same fragment the cell renders (relations.ts) and both filters use.
-    purchaseDate: productAcquisitionDateFilterSql(product.id),
+    purchaseDate: productListFactsOrLiveSql(
+      sql`"Product"."id"`,
+      sql`prs."latestPurchaseDate"::date`,
+      productAcquisitionDateFilterSql(product.id),
+    ),
     upcPresence: inArray(
       product.id,
       qb
@@ -520,11 +545,19 @@ export const productScaffold = listScaffold<
       brandId: product.brandId,
       price: product.price,
       cost: sql<null>`NULL`,
-      expenseCount: sql<number>`(${productExpenseCountFilterSql(product.id)})::int`,
+      expenseCount: sql<number>`(${productListFactsOrLiveSql(
+        sql`"Product"."id"`,
+        sql`prs."expenseCount"`,
+        productExpenseCountFilterSql(product.id),
+      )})::int`,
       // Same live-edge predicate as the kit filter and the detail hero.
-      componentCount: sql<number>`(SELECT count(*)::int FROM ${entityLink}
-        WHERE ${entityLink.fromEntityId} = ${product.id}
-          AND ${liveLinks("productComponent")})`,
+      componentCount: sql<number>`(${productListFactsOrLiveSql(
+        sql`"Product"."id"`,
+        sql`prs."componentCount"`,
+        sql`(SELECT count(*)::int FROM ${entityLink}
+          WHERE ${entityLink.fromEntityId} = ${product.id}
+            AND ${liveLinks("productComponent")})`,
+      )})::int`,
       classificationEvidence: productClassificationEvidenceSql(
         sql`${product.id}`,
       ),

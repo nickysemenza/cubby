@@ -166,6 +166,11 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "ownership",
     reason: "derived trends are private coaching state",
   },
+  "CoachingReplayState.memberId": {
+    classification: "ownership",
+    reason:
+      "replay dirty watermark belongs to one member's private coaching state",
+  },
   "CoachingDiaryDay.memberId": {
     classification: "ownership",
     reason: "cached Diary summaries are private coaching state",
@@ -242,6 +247,10 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
   "ShipmentItem.shipmentId": {
     classification: "ownership",
     reason: "parcel-level item membership owned by its Shipment",
+  },
+  "ShipmentTrackingKey.shipmentId": {
+    classification: "ownership",
+    reason: "normalized tracking-key lookup index owned by its Shipment",
   },
   "ShipmentItem.productId": {
     classification: "metadata",

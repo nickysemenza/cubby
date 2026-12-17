@@ -63,9 +63,11 @@ import { productImagePurpose } from "@cubby/schemas/image-summary";
 import type { LedgerSourceClaimNormalizedEvidence } from "@cubby/schemas/ledger-transfer-fields";
 import type { PurchaseDocumentKind } from "@cubby/schemas/purchase";
 import { purchaseDocumentKindValues } from "@cubby/schemas/purchase-fields";
-import type {
-  SearchableEntity,
-  SearchPlacementSummary,
+import {
+  embeddableEntities,
+  embeddableEntitySchema,
+  type SearchableEntity,
+  type SearchPlacementSummary,
 } from "@cubby/schemas/search";
 import {
   fuzzyExcludedEntityKinds,
@@ -165,7 +167,11 @@ import {
   entityRefFk,
 } from "~/server/db/schema-primitives";
 
-export { entityIdentity } from "~/server/db/entity-identity-schema";
+export {
+  entityIdentity,
+  entityKindCount,
+  entityKindCountDelta,
+} from "~/server/db/entity-identity-schema";
 // Entity tables + relations are generated from their declarations
 // (`packages/schemas/src/entity-definitions/*.entity.ts`, `storage`).
 export * from "~/server/generated/entity-table-definitions.gen";
@@ -283,9 +289,9 @@ export const searchDocument = pgTable(
         sql`${table.deletedAt} IS NULL AND ${table.entityKind} NOT IN (${sqlEnumList(searchableEntitySchema, fuzzyExcludedEntityKinds)})`,
       ),
     index("SearchDocument_embedding_pending_idx")
-      .on(table.updatedAt.desc())
+      .on(table.updatedAt.desc(), table.id)
       .where(
-        sql`${table.deletedAt} IS NULL AND (${table.embeddedTextHash} IS NULL OR (${table.embeddingTextHash} IS NOT NULL AND ${table.embeddedTextHash} <> ${table.embeddingTextHash}))`,
+        sql`${table.deletedAt} IS NULL AND ${table.entityKind} IN (${sqlEnumList(embeddableEntitySchema, embeddableEntities)}) AND (${table.embeddedTextHash} IS NULL OR (${table.embeddingTextHash} IS NOT NULL AND ${table.embeddedTextHash} <> ${table.embeddingTextHash}))`,
       ),
     index("SearchDocument_vector_cleanup_idx")
       .on(table.id)

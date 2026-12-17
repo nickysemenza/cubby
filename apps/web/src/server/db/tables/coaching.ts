@@ -14,6 +14,8 @@ import {
   type CheckInDecisionStatus,
   type CheckInProposalSnapshot,
   type CoachingConfidence,
+  type CoachingDayBenchmarksOut,
+  type CoachingExpenditureStatus,
   type CoachingGoalKind,
   type CoachingHistoryBatchCounts,
   type CoachingHistoryPayload,
@@ -21,10 +23,12 @@ import {
   type CoachingHoldReason,
   type CoachingMode,
   type CoachingSourcePrecedence,
+  type CoachingUpdateBreakdown,
   type CompletenessSource,
   type DayCalorieDistribution,
   type DayCompletenessKind,
   type DayCompletenessReview,
+  type DayReviewReason,
   type IntakeEvidenceSource,
   type ProteinTargetMode,
   type WeeklyMacroTargets,
@@ -276,6 +280,19 @@ export const coachingCheckIn = pgTable(
 
 export type CoachingCheckInRow = typeof coachingCheckIn.$inferSelect;
 
+export interface CoachingDailyStatePayload {
+  needsReview: boolean;
+  reviewReason: DayReviewReason | null;
+  eatenFoodCount: number;
+  plannedFoodCount: number;
+  skippedFoodCount: number;
+  expenditureStatus: CoachingExpenditureStatus;
+  lastExpenditureUpdateDate: string | null;
+  updateBreakdown: CoachingUpdateBreakdown | null;
+  wasInnovationClipped: boolean;
+  benchmarks: CoachingDayBenchmarksOut | null;
+}
+
 /**
  * Rebuildable causal daily state (trend weight, adaptive expenditure,
  * uncertainty, hold reason, and chosen evidence sources).
@@ -288,6 +305,7 @@ export const coachingDailyState = pgTable(
     memberId: uuid("memberId").notNull().$type<LedgerPartyId>(),
     date: text("date").notNull(),
     algorithmVersion: text("algorithmVersion").notNull(),
+    revision: text("revision"),
     scaleWeightKg: doublePrecision("scaleWeightKg"),
     weightSource: text("weightSource").$type<WeightEvidenceSource | null>(),
     trendWeightKg: doublePrecision("trendWeightKg"),
@@ -311,6 +329,8 @@ export const coachingDailyState = pgTable(
     holdReason: text("holdReason").$type<CoachingHoldReason | null>(),
     confidence: text("confidence").notNull().$type<CoachingConfidence>(),
     inputFingerprint: text("inputFingerprint").notNull(),
+    /** Rich display/review fields persisted so overview reads need no live replay. */
+    payload: jsonb("payload").$type<CoachingDailyStatePayload | null>(),
     computedAt: timestamp("computedAt", { mode: "date" })
       .notNull()
       .defaultNow(),
@@ -531,3 +551,38 @@ export const coachingDiaryDay = pgTable(
 );
 
 export type CoachingDiaryDayRow = typeof coachingDiaryDay.$inferSelect;
+
+/**
+ * Per-member coaching replay watermark and dirty-day tracker so `derived.drain`
+ * replays only from `earliestDirtyDate` forward (using the prior day's filter
+ * checkpoint) and `coaching.getOverview` reads persisted `CoachingDailyState`
+ * directly without recomputing on the request path.
+ */
+export const coachingReplayState = pgTable(
+  "CoachingReplayState",
+  {
+    memberId: uuid("memberId").primaryKey().$type<LedgerPartyId>(),
+    algorithmVersion: text("algorithmVersion").notNull(),
+    lastComputedRevision: text("lastComputedRevision"),
+    computedThroughDate: text("computedThroughDate"),
+    earliestDirtyDate: text("earliestDirtyDate"),
+    updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: [
+        "CoachingReplayState",
+        "memberId",
+        getTableName(ledgerParty),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.memberId],
+      foreignColumns: [ledgerParty.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+export type CoachingReplayStateRow = typeof coachingReplayState.$inferSelect;

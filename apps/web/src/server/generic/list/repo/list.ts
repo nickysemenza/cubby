@@ -2560,31 +2560,53 @@ export function listScaffold<
         storedMeta?.catch(() => undefined); // Hydration surfaces the rejection.
         prefetched = spec.prefetch?.(ids, projection, storedMeta);
       };
+      const useEntityKindCount =
+        includeCount &&
+        !("where" in spec) &&
+        !spec.count &&
+        scaffold.countsAllLiveRows(request.filters);
+      const readEntityKindCount = () =>
+        unwrapDb(db)
+          .execute<{ count: number }>(
+            sql`SELECT GREATEST(0, (
+              coalesce((SELECT "liveCount" FROM "EntityKindCount" WHERE kind = ${entity}), 0)
+              + coalesce((SELECT sum(delta)::int FROM "EntityKindCountDelta" WHERE kind = ${entity}), 0)
+            ))::int AS count`,
+          )
+          .then((res) => res.rows[0]?.count ?? 0);
       const readLoadedPage =
         loadIds && !spec.count
           ? () =>
               traceListPageWithCount(async (span) => {
-                // Uncounted pages select only a bounded id page. The lookahead id
-                // establishes continuation and never reaches hydration or bindings.
-                const ids = await unwrapDb(db)
-                  .select({
-                    id: sql<string>`${table.id}`,
-                    ...(includeCount
-                      ? { total: sql<number>`count(*) OVER ()::int` }
-                      : {}),
-                  })
-                  .from(source)
-                  .where(page.where)
-                  .orderBy(...page.orderBy)
-                  .limit(page.limit + (includeCount ? 0 : 1))
-                  .offset(page.offset);
+                // Uncounted pages and unfiltered pages using O(1) EntityKindCount
+                // select only a bounded id window so Postgres can short-circuit
+                // via the sort index instead of computing `count(*) OVER ()`.
+                const [ids, kindCount] = await Promise.all([
+                  unwrapDb(db)
+                    .select({
+                      id: sql<string>`${table.id}`,
+                      ...(includeCount && !useEntityKindCount
+                        ? { total: sql<number>`count(*) OVER ()::int` }
+                        : {}),
+                    })
+                    .from(source)
+                    .where(page.where)
+                    .orderBy(...page.orderBy)
+                    .limit(page.limit + (includeCount ? 0 : 1))
+                    .offset(page.offset),
+                  useEntityKindCount
+                    ? readEntityKindCount()
+                    : Promise.resolve(null),
+                ]);
                 // With a positive LIMIT, an empty first page proves the total is zero.
                 // Later empty pages need a count because OFFSET may hide matches.
                 const count = includeCount
-                  ? (ids[0]?.total ??
-                    (page.offset === 0 && page.limit > 0
-                      ? 0
-                      : await countWhere(db, table, where, source)))
+                  ? useEntityKindCount
+                    ? (kindCount ?? 0)
+                    : (ids[0]?.total ??
+                      (page.offset === 0 && page.limit > 0
+                        ? 0
+                        : await countWhere(db, table, where, source)))
                   : undefined;
                 const hasNextPage =
                   count === undefined
@@ -2715,7 +2737,9 @@ export function listScaffold<
                         rows: () => selectRows(page, projection),
                         count:
                           spec.count ??
-                          (() => countWhere(db, table, where, source)),
+                          (useEntityKindCount
+                            ? readEntityKindCount
+                            : () => countWhere(db, table, where, source)),
                       });
               const { data, count } = result;
               const hasNextPage =

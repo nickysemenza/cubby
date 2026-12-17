@@ -291,18 +291,37 @@ it("bounds both live and archived AI usage to the requested end day", async () =
 });
 
 it("normalizes mixed health units before choosing a daily source or averaging readings", async () => {
-  const { db } = captureSql((statement) =>
-    statement.includes("''::text")
+  let dayQueryCount = 0;
+  const { db } = captureSql((statement) => {
+    if (statement.includes('from "HealthStream"')) {
+      return [[`stream-${dayQueryCount + 1}`, true]];
+    }
+    dayQueryCount += 1;
+    return dayQueryCount === 1
       ? [
-          ["2026-01-05", "ms", "", 80, 2],
-          ["2026-01-05", "s", "", 0.1, 1],
+          [
+            "2026-01-05",
+            {
+              bySourceUnit: [
+                { source: "", unit: "ms", sum: 80, count: 2 },
+                { source: "", unit: "s", sum: 0.1, count: 1 },
+              ],
+            },
+          ],
         ]
       : [
-          ["2026-01-05", "kJ", "Watch", 418.4, 1],
-          ["2026-01-05", "kcal", "Watch", 20, 1],
-          ["2026-01-05", "kcal", "Phone", 110, 1],
-        ],
-  );
+          [
+            "2026-01-05",
+            {
+              bySourceUnit: [
+                { source: "Watch", unit: "kJ", sum: 418.4, count: 1 },
+                { source: "Watch", unit: "kcal", sum: 20, count: 1 },
+                { source: "Phone", unit: "kcal", sum: 110, count: 1 },
+              ],
+            },
+          ],
+        ];
+  });
   const member = "00000000-0000-4000-8000-000000000000" as Parameters<
     typeof readDailyHealthQuantity
   >[1];
