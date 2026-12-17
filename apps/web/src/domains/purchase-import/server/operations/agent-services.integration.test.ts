@@ -20,6 +20,7 @@ import { z } from "zod";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { createOrReuseAttachedImage } from "~/domains/image/server/repo/image";
 import {
   loadPurchaseRepairMcpContext,
   runMcpClient,
@@ -31,7 +32,10 @@ import {
   enqueueBrowserCommand,
   readBrowserCommand,
   startPurchaseRepairRun,
+  readBrowserRunStatusForGrant,
+  undoBrowserRepairProposal,
 } from "~/domains/retailer-capture/server/operations/browser-repair";
+import { coverReceipt } from "~/domains/retailer-capture/server/repo/cover-receipt";
 import {
   resolveBrowserInstance,
   revokeMemberGrant,
@@ -56,6 +60,8 @@ import {
   browserOrderLocator,
   browserProductEvidence,
   browserRepairProposal,
+  entityAttachment,
+  auditLog,
   entityExternalId,
   externalSource,
   product,
@@ -70,6 +76,7 @@ import {
 import { decision } from "~/server/db/tables/field-provenance";
 import { linkValues } from "~/server/generic/entity-links/repo/entity-links";
 import { requireActor } from "~/server/http/request-context";
+import { sha256CanonicalJson } from "~/server/lib/canonical-json";
 import { handleMcpRequest } from "~/server/mcp/server";
 import { mcpTestPrincipal } from "~/server/testing/mcp-test-utils";
 import { createTestRequestContext } from "~/server/testing/request-context";
@@ -1488,6 +1495,125 @@ describe("non-agent host service authority", () => {
       .where(eq(browserAgentCommand.runId, repair.id));
     expect(cancelled?.status).toBe("cancelled");
   });
+  it("undoes only the original untouched browser cover and audits its removal", async () => {
+    const { party, owned } = await services();
+    const db = getDb(ctx.db);
+    await db
+      .update(run)
+      .set({ purpose: "purchase_repair", status: "completed" })
+      .where(eq(run.id, owned.id));
+    const item = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic lamp",
+    });
+    const other = await insertWithShortcode(ctx.db, "product", {
+      name: "Other lamp",
+    });
+    const outcomes = [];
+    for (const actionId of [
+      "original",
+      "relabeled",
+      "reordered",
+      "reattached",
+    ]) {
+      const { row } = await createOrReuseAttachedImage(
+        ctx.db,
+        {
+          key: "test/" + actionId + ".jpg",
+          filename: "cover.jpg",
+          contentType: "image/jpeg",
+          size: 1024,
+        },
+        { entity: "product", id: item.id },
+      );
+      const owner = and(
+        eq(entityAttachment.entityId, item.id),
+        eq(entityAttachment.imageId, row.id),
+      );
+      await db.insert(entityAttachment).values({
+        entityKind: "product",
+        entityId: other.id,
+        imageId: row.id,
+        purpose: "item",
+      });
+      const undo = {
+        kind: "attach_product_cover" as const,
+        reversible: true,
+        ...(await coverReceipt(ctx.db, item.shortcode, row.shortcode)),
+        productShortcode: item.shortcode,
+      };
+      outcomes.push({
+        actionId,
+        kind: undo.kind,
+        status: "applied" as const,
+        detail: "Added",
+        undo,
+      });
+      if (actionId === "relabeled")
+        await db
+          .update(entityAttachment)
+          .set({ purpose: "label" })
+          .where(owner);
+      if (actionId === "reordered")
+        await db.update(entityAttachment).set({ sortOrder: 10 }).where(owner);
+      if (actionId === "reattached")
+        await db
+          .update(entityAttachment)
+          .set({ updatedAt: new Date(Date.now() + 5000) })
+          .where(owner);
+    }
+    const proposalId = crypto.randomUUID();
+    await db.insert(browserRepairProposal).values({
+      id: proposalId,
+      runId: owned.id,
+      productId: item.id,
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      generation: "test",
+      piTaskId: "test",
+      status: "applied",
+      proposal: { summary: "Gallery", findings: [], actions: [] },
+      proposalHash: "a".repeat(64),
+      applyResult: {
+        appliedCount: 4,
+        skippedCount: 0,
+        failedCount: 0,
+        outcomes,
+      },
+    });
+    const undo = () =>
+      undoBrowserRepairProposal(
+        ctx.db,
+        ctx.actor,
+        {
+          ...party,
+          shortcode: parseShortcodeFor("ledgerParty", party.shortcode),
+        },
+        owned.shortcode,
+        { proposalId },
+      );
+    expect(await undo()).toMatchObject({
+      undoneActionIds: ["original"],
+      failedCount: 3,
+    });
+    expect((await undo()).undoneCount).toBe(0);
+    const audits = await db
+      .select({ changes: auditLog.changes })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.runId, owned.id),
+          eq(auditLog.writeSource, "repair_undo"),
+        ),
+      );
+    expect(audits.filter((a) => a.changes?.["imageOrder"])).toHaveLength(1);
+    const live = await db
+      .select({ id: entityAttachment.entityId })
+      .from(entityAttachment)
+      .where(sql`${entityAttachment.deletedAt} is null`);
+    expect(live.filter((x) => x.id === item.id)).toHaveLength(3);
+    expect(live.filter((x) => x.id === other.id)).toHaveLength(4);
+  });
+
   it("joins repeated Capture starts and reuses only the latest fresh observation in scope", async () => {
     const { party, env } = await services();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
@@ -1560,6 +1686,26 @@ describe("non-agent host service authority", () => {
     const seeds = await commands();
     expect(seeds).toHaveLength(1);
     const seed = seeds[0]!;
+    const status = await withCfEnv(bindings, () =>
+      readBrowserRunStatusForGrant(
+        ctx.db,
+        {
+          grantId: instance.grant.id,
+          deviceLabel: instance.grant.deviceLabel,
+          member: instance.member,
+          memberName: instance.memberName,
+        },
+        first.runShortcode,
+      ),
+    );
+    expect(status?.steps).toMatchObject([
+      {
+        evidenceRef: await sha256CanonicalJson([
+          "browserAgentCommand",
+          seed.id,
+        ]),
+      },
+    ]);
     const read = (kind: "read" | "reread" = "read", sectionHint?: string) =>
       enqueueBrowserCommand(ctx.db, runId, {
         kind,

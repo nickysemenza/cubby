@@ -1139,6 +1139,7 @@ export async function linkBoundImageUpload(
   options: {
     documentKind?: PurchaseDocumentKind;
     actor?: ActorContext;
+    evidenceRef?: string;
     sourcePageUrl?: string | null;
   } = {},
 ): Promise<{
@@ -1150,7 +1151,11 @@ export async function linkBoundImageUpload(
     db,
     {
       ...bound.record,
-      sourcePageUrl: options.sourcePageUrl ?? bound.record.sourcePageUrl,
+      evidenceRef: options.evidenceRef,
+      sourcePageUrl:
+        options.sourcePageUrl === undefined
+          ? bound.record.sourcePageUrl
+          : options.sourcePageUrl,
     },
     entity,
     options.documentKind,

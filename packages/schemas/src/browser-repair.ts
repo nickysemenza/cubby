@@ -366,6 +366,10 @@ const browserRepairUndoRecord = z.object({
   /** Timestamp of created Product right after creation, so Undo only deletes untouched Products. */
   createdProductUpdatedAt: z.string().optional(),
   attachedImageShortcode: z.string().optional(),
+  attachmentRevision: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
   purchaseShortcode: z.string().optional(),
   vendorId: z.string().optional(),
   orderKey: z.string().optional(),

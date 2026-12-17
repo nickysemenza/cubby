@@ -37,6 +37,7 @@ import {
   insertAndReturn,
 } from "~/server/db/helpers/crud";
 import {
+  auditLog,
   entityAttachment,
   image,
   imageProcessingJob,
@@ -1081,6 +1082,50 @@ describe("image repository — purchase (charge) documents", () => {
         .from(entityAttachment)
         .where(eq(entityAttachment.imageId, photo.id)),
     ).toMatchObject([{ entityId: project.entityId }]);
+  });
+
+  it("keeps distinct cover evidence on the attachment audit without publishing browsing history", async () => {
+    const item = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic lamp" }),
+      ctx.actor,
+    );
+    const refs = ["a".repeat(64), "b".repeat(64)];
+    const expected = [];
+    for (const evidenceRef of refs) {
+      const params = {
+        key: "test/" + evidenceRef + ".jpg",
+        filename: "cover.jpg",
+        contentType: "image/jpeg",
+        size: 1024,
+        idempotencyKey: evidenceRef,
+        evidenceRef,
+      };
+      const attach = () =>
+        createOrReuseAttachedImage(
+          ctx.db,
+          params,
+          { entity: "product", id: item.entityId },
+          undefined,
+          ctx.actor,
+        );
+      const { row } = await attach();
+      expect(row.sourcePageUrl).toBeNull();
+      expect((await attach()).reused).toBe(true);
+      expected.push({
+        images: { from: [], to: [row.id] },
+        imageEvidence: { from: null, to: evidenceRef },
+      });
+    }
+    const entries = await getDb(ctx.db)
+      .select({ changes: auditLog.changes })
+      .from(auditLog)
+      .where(eq(auditLog.entityId, item.entityId));
+    const changes = entries.flatMap((e) =>
+      e.changes?.["images"] ? [e.changes] : [],
+    );
+    expect(changes).toHaveLength(2);
+    expect(changes).toEqual(expect.arrayContaining(expected));
   });
 
   it("serializes opposite singular replacements without deadlocking", async () => {
