@@ -8,12 +8,14 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { workQueueComposition } from "~/domains/work/server/service/work-queue-composition";
+import { householdDaysAgo } from "~/lib/household-date";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   dataExceptionRecord,
   device,
   deviceInstall,
+  expense,
   purchase,
   qualitySnapshot,
 } from "~/server/db/schema";
@@ -126,6 +128,95 @@ describe("Work quality coverage", () => {
       expect(page.coverage.incompleteSources).toEqual([]);
       expect(page.partialReason).toBeFalsy();
     }
+  });
+
+  it("keeps planned purchase gaps waiting until due under the original authority", async () => {
+    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic owner",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const other = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Other member",
+      kind: "member",
+    });
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic store",
+    });
+    const account = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: member.id,
+    });
+    const order = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      date: householdDaysAgo(-2),
+      itemizationExpectation: "required",
+    });
+    const composition = await workQueueComposition();
+    const rows = async (cause: string, party = member.id) =>
+      (
+        await readWorkCausesWith(ctx.db, composition, {
+          memberPartyId: party,
+          memberOnly: true,
+          recordsOnly: true,
+          input: { cause },
+        })
+      ).items;
+    await publishQualityFixtures(ctx.db, "purchase");
+    for (const source of ["quality:purchase", "quality-settlement:purchase"]) {
+      const wait = source + "///evidence_wait";
+      expect(await rows(wait)).toMatchObject([
+        {
+          id: order.shortcode,
+          executor: "external",
+          reason: expect.stringContaining("planned"),
+        },
+      ]);
+      expect(await rows(wait, other.id)).toEqual([]);
+      expect(await rows(source + "///agent_work")).toEqual([]);
+    }
+    expect(await rows("purchase-missing-items///member_hold")).toEqual([]);
+    await getDb(ctx.db)
+      .update(purchase)
+      .set({ date: householdDaysAgo(0) })
+      .where(eq(purchase.id, order.id));
+    await publishQualityFixtures(ctx.db, "purchase");
+    for (const source of ["quality:purchase", "quality-settlement:purchase"]) {
+      expect(await rows(source + "///evidence_wait")).toEqual([]);
+      expect(await rows(source + "///agent_work")).toMatchObject([
+        { id: order.shortcode },
+      ]);
+    }
+    const line = await insertFieldsFixture(ctx.db, "expense", {
+      name: "Synthetic plan",
+      purchaseId: order.id,
+      costType: "materials",
+      future: true,
+    });
+    await publishQualityFixtures(ctx.db, "purchase");
+    expect(await rows("quality:purchase///evidence_wait")).toMatchObject([
+      { id: order.shortcode },
+    ]);
+    expect(await rows("quality:purchase///agent_work")).toEqual([]);
+    const record = await readRecordWorkQueueWith(ctx.db, composition, {
+      id: order.shortcode,
+      memberPartyId: member.id,
+      memberOnly: true,
+    });
+    expect(record.items.map((item) => item.executor)).toEqual([
+      "external",
+      "external",
+    ]);
+    await getDb(ctx.db)
+      .update(expense)
+      .set({ future: false })
+      .where(eq(expense.id, line.id));
+    await publishQualityFixtures(ctx.db, "purchase");
+    expect(await rows("quality:purchase///evidence_wait")).toEqual([]);
+    expect(await rows("quality:purchase///agent_work")).toMatchObject([
+      { id: order.shortcode },
+    ]);
   });
 
   it("keeps Shop leads separate from complete orders and surfaces broken purchase links", async () => {
