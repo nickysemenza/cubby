@@ -470,17 +470,12 @@ export async function readEvidenceDocument(
     // Some detail views put the identity in the title and repeat it in
     // a facts table. Keep the adjacent event section, not the entire page.
     const readSeparateHistory = (): DomRead | undefined => {
-      const missing: DomRead = {
+      const missing = (disclosureIssue: string): DomRead => ({
         kind: "refused",
         reason: "unavailable",
         parcelIssue: "missing",
-      };
-      const titles = [
-        ...document.querySelectorAll<HTMLElement>("nav,header"),
-      ].filter(
-        (el) => show(el) && /tracking (?:id|number)\s*:/iu.test(el.innerText),
-      );
-      if (!titles.length) return;
+        disclosureIssue,
+      });
       const headings = [
         ...document.querySelectorAll<HTMLElement>("h1,h2,h3,h4,[role=heading]"),
       ].filter(show);
@@ -488,81 +483,103 @@ export async function readEvidenceDocument(
         /^(?:travel|tracking|shipment) history$/iu.test(h.innerText.trim()),
       );
       const history = histories[0];
-      const facts = history && headings[headings.indexOf(history) + 1];
+      if (!history) return;
+      if (histories.length !== 1) return missing("Multiple tracking histories");
+      const facts = headings[headings.indexOf(history) + 1];
       if (
-        !history ||
         !facts ||
         !/^(?:shipment|package) (?:facts|details)$/iu.test(
           facts.innerText.trim(),
         )
       )
         return;
-      const normalized = (value: string) =>
-        value.replace(/[\s-]/gu, "").toUpperCase();
-      const titleIds = titles.flatMap((title) =>
-        [...title.querySelectorAll<HTMLElement>("span,b,strong")]
-          .filter((el) => show(el) && !el.children.length)
-          .map((el) => normalized(el.innerText))
-          .filter((value) => /^(?:1Z[A-Z0-9]{16}|\d{12,34})$/u.test(value)),
+      // Locate sibling sections by their headings, regardless of wrapper depth.
+      // Flat layouts have a single event list between the two headings.
+      let branch: HTMLElement = history;
+      while (branch.parentElement && !branch.parentElement.contains(facts))
+        branch = branch.parentElement;
+      const flat = branch === history;
+      const nextVisible = (el: Element) => {
+        let next = el.nextElementSibling;
+        while (next && !show(next) && !next.textContent?.trim())
+          next = next.nextElementSibling;
+        return next;
+      };
+      const events = flat ? nextVisible(history) : branch;
+      const details = events && nextVisible(events);
+      if (
+        !(events instanceof HTMLElement) ||
+        !(details instanceof HTMLElement) ||
+        !details.contains(facts) ||
+        !show(events)
+      )
+        return missing("History and facts are separated");
+      const excluded =
+        "form,nav,aside,footer,header,input,textarea,[contenteditable],article,[role=region],[role=article]";
+      if (events.matches(excluded) || events.querySelector(excluded))
+        return missing("History includes another panel");
+      // Split inline text at element boundaries so a Copy button cannot
+      // become part of the identifier. Only the history is sent for review.
+      const walker = document.createTreeWalker(
+        document.body,
+        NodeFilter.SHOW_TEXT,
       );
-      if (
-        histories.length !== 1 ||
-        titles.length !== 1 ||
-        titleIds.length !== 1 ||
-        titleIds[0] !== id
-      )
-        return {
-          kind: "refused",
-          reason: "unavailable",
-          parcelIssue: "different",
-        };
-      let section = history.parentElement;
-      while (
-        section &&
-        !section.contains(facts) &&
-        section.parentElement &&
-        !section.parentElement.contains(facts)
-      )
-        section = section.parentElement;
-      const scope = section?.parentElement;
-      const next = section?.nextElementSibling;
-      if (
-        !section ||
-        !scope ||
-        scope === document.body ||
-        !next?.contains(facts) ||
-        section.querySelector(
-          "form,nav,aside,footer,header,input,textarea,[contenteditable]",
+      const before: string[] = [],
+        after: string[] = [];
+      const factsBlock = details === facts ? facts.parentElement : details;
+      const nextHeading = headings[headings.indexOf(facts) + 1];
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const text = node.textContent?.trim();
+        const el = node.parentElement;
+        if (
+          !text ||
+          !el ||
+          !show(el) ||
+          el.closest("script,style,noscript,textarea,[contenteditable]")
         )
-      )
-        return missing;
-      // A responsive facts grid can use a pair of blocks instead of cells.
-      // Count the outer label once even if the text is wrapped in spans.
-      const isLabel = (el: HTMLElement) =>
-        show(el) && /^tracking (?:number|id):?$/iu.test(el.innerText.trim());
-      const labels = [
-        ...next.querySelectorAll<HTMLElement>("td,th,[role=cell],div,span,dt"),
-      ].filter(
-        (el) => isLabel(el) && !(el.parentElement && isLabel(el.parentElement)),
-      );
-      const value = labels[0]?.nextElementSibling;
+          continue;
+        if (
+          history.compareDocumentPosition(node) &
+          Node.DOCUMENT_POSITION_PRECEDING
+        )
+          before.push(text);
+        else if (nextHeading?.contains(node)) break;
+        else if (
+          factsBlock?.contains(node) &&
+          facts.compareDocumentPosition(node) &
+            Node.DOCUMENT_POSITION_FOLLOWING &&
+          !el.closest("aside,footer,form,nav,article")
+        )
+          after.push(text);
+      }
+      const bound = (parts: string[]) => {
+        const text = parts.join("\n");
+        const labels = [
+          ...text.matchAll(/^tracking\s+(?:id|number)\b\s*:?\s*/gimu),
+        ];
+        const label = labels[0];
+        if (labels.length !== 1 || !label) return false;
+        const value = text.slice(label.index + label[0].length);
+        return (
+          value.match(exact)?.index === 0 &&
+          !/(?:1Z[A-Z0-9]{16}|\d{12,34})/iu.test(text.replace(exact, ""))
+        );
+      };
+      if (!bound(before)) return missing("Check the tracking ID above history");
+      if (!bound(after))
+        return missing("Check the tracking number in shipment facts");
+      const excerpt =
+        (flat ? history.innerText.trim() + "\n" : "") + events.innerText.trim();
       if (
-        labels.length !== 1 ||
-        !(value instanceof HTMLElement) ||
-        !show(value) ||
-        normalized(value.innerText) !== id
+        excerpt.length <= history.innerText.trim().length ||
+        excerpt.length + id.length + 1 > 6000 ||
+        /(?:1Z[A-Z0-9]{16}|\d{12,34})/iu.test(excerpt)
       )
-        return missing;
-      const events = section.innerText.trim();
-      if (
-        events.length <= history.innerText.trim().length ||
-        events.length + id.length + 1 > 6000
-      )
-        return missing;
+        return missing("History is incomplete or ambiguous");
       return {
         kind: "parcel_page",
         trackingNumber: id,
-        excerpt: id + "\n" + events,
+        excerpt: id + "\n" + excerpt,
       };
     };
     const separate = readSeparateHistory();

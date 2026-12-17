@@ -2509,7 +2509,8 @@ async function executeEvidenceClaim(
         switch (observation?.parcelIssue) {
           case "missing":
             return expanded
-              ? "No tracking number found after opening details"
+              ? (observation.disclosureIssue ??
+                  "No tracking number found after opening details")
               : disclosureIssue
                 ? "No tracking number found. " + disclosureIssue
                 : "No tracking number found";
