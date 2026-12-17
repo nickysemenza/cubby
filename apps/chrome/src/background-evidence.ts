@@ -537,34 +537,53 @@ export async function readEvidenceDocument(
         matches.every((link) => link.href === match.href),
       );
 
-    const nextLinks = [
-      ...main.querySelectorAll<HTMLAnchorElement>("a[href]"),
-    ].filter(
-      (link) =>
-        show(link) &&
-        !link.closest(
-          '[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"]',
-        ) &&
-        (link.relList.contains("next") ||
-          /^(?:next(?: page)?|older (?:orders|purchases)|[›»→❯>])$/iu.test(
-            (link.getAttribute("aria-label") || link.innerText).trim(),
-          )),
-    );
-    const next = nextLinks[0];
-    // A partial legacy view has no continuation contract. Enrolled indexes
-    // may continue only through the observed link checked by the runner.
-    if (amazon && !(target.history && next))
-      return { kind: "refused", reason: "unavailable" };
+    // A live cursor or an unfinished render cannot establish the end of
+    // history. Only pass a link to the runner, which checks the exact route.
     if (
-      nextLinks.some(
-        (link) =>
-          link.href !== next?.href ||
-          link.closest('form,[download],[role="button"]') ||
-          /\b(?:buy|cart|pay|cancel|return|refund|submit|send|message|edit|change|delete|checkout)\b/iu.test(
-            (link.getAttribute("aria-label") ?? "") + " " + link.innerText,
-          ),
-      )
+      main.matches('[aria-busy="true"]') ||
+      [...main.querySelectorAll('[aria-busy="true"]')].some(show)
     )
+      return { kind: "refused", reason: "unavailable" };
+    const nextLabel =
+      /^(?:next(?: page)?|older (?:orders|purchases)|(?:load|show|view) more(?: orders| purchases)?|[›»→❯>])$/iu;
+    let nextPageUrl: string | null = null;
+    for (const control of main.querySelectorAll(
+      'a,button,[role="button"],[role="link"],input[type="button"],input[type="submit"]',
+    )) {
+      if (
+        !show(control) ||
+        control.closest(
+          '[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"],:disabled',
+        )
+      )
+        continue;
+      const visible = (
+        control instanceof HTMLInputElement
+          ? control.value
+          : control instanceof HTMLElement
+            ? control.innerText
+            : (control.textContent ?? "")
+      ).trim();
+      const label = control.getAttribute("aria-label")?.trim() ?? "";
+      const link = control instanceof HTMLAnchorElement ? control : null;
+      if (
+        !link?.relList.contains("next") &&
+        !nextLabel.test(visible) &&
+        !nextLabel.test(label)
+      )
+        continue;
+      if (
+        !link?.hasAttribute("href") ||
+        link.closest('form,[download],[role="button"],[contenteditable]') ||
+        (nextPageUrl && nextPageUrl !== link.href) ||
+        /\b(?:buy|cart|pay|cancel|return|refund|submit|send|message|edit|change|delete|checkout)\b/iu.test(
+          label + " " + visible,
+        )
+      )
+        return { kind: "refused", reason: "unavailable" };
+      nextPageUrl = link.href;
+    }
+    if (amazon && !(target.history && nextPageUrl))
       return { kind: "refused", reason: "unavailable" };
     const explicitEmpty = [...main.querySelectorAll("p, h2, h3")].some(
       (element) =>
@@ -579,7 +598,7 @@ export async function readEvidenceDocument(
       kind: "order",
       identity,
       orderFound: false,
-      nextPageUrl: next?.href ?? null,
+      nextPageUrl,
     };
   }
 
