@@ -94,6 +94,11 @@ If the list is still loading or needs a button click to show more orders,
 Capture leaves the check unresolved. It never clicks that button.
 It never sends the sought order number as a search query.
 
+When the order number is part of a detail link’s path, Capture checks
+the number printed on the link or in a heading on the same card or table
+row. If the row gives conflicting numbers or competing detail links,
+Capture leaves that match unresolved. It does not open the detail link.
+
 **Pause checks** keeps the enrollment. To resume, open the saved history
 page with the original account and choose **Verify this account**.
 **Stop checking** removes the enrollment. A browser grant can hold up to

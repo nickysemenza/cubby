@@ -480,17 +480,110 @@ export async function readEvidenceDocument(
     )
       return { kind: "refused", reason: "unavailable" };
 
+    const detailLabel =
+      /^(?:(?:view|see|show|open)\s+)?(?:(?:order|purchase)\s+)?(?:details?|summary|receipt|invoice)(?:\s+again)?$/iu;
+    const printedNumber =
+      /^(order|purchase)\s+(?:(?:number|id)\s*:?\s+)?#?([a-z0-9][a-z0-9_.-]{0,63})$/iu;
+    const cardSelector =
+      'article,li,tr,[role="row"],[role="article"],[role="listitem"]';
+    const hidden = '[hidden],[inert],[aria-hidden="true"],[contenteditable]';
+    const mentionsTarget = (value: string) =>
+      value.split(/[^a-z0-9_.-]+/iu).includes(orderNumber);
+    const printedTextVisible = (node: HTMLElement) => {
+      const visible = (el: Element) =>
+        el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+      if (!visible(node)) return false;
+      const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+      for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+        const parent = text.parentElement;
+        if (
+          parent &&
+          parent !== node &&
+          text.textContent?.trim() &&
+          (parent.closest(hidden) || !visible(parent))
+        )
+          return false;
+      }
+      return true;
+    };
+    const excludedLink =
+      'form,[download],[aria-disabled="true"],[role="button"]';
+    // A printed row heading can corroborate a local path. Never pair a
+    // heading with links in a sibling or nested card.
+    const indexHistory = (history: Element) => {
+      const headings = new Map<Element, RegExpExecArray | null>();
+      let unresolvedTarget = false;
+      for (const heading of history.querySelectorAll<HTMLElement>(
+        'h1,h2,h3,h4,h5,h6,[role="heading"],th[scope="row"],[role="rowheader"]',
+      )) {
+        if (
+          !(heading instanceof HTMLElement) ||
+          !show(heading) ||
+          heading.closest(hidden)
+        )
+          continue;
+        const text = heading.innerText.trim();
+        if (mentionsTarget(text)) unresolvedTarget = true;
+        const printed = printedNumber.exec(text);
+        if (
+          !printed ||
+          (!text.includes("#") && !/[0-9]/u.test(printed[2] ?? "")) ||
+          !printedTextVisible(heading)
+        )
+          continue;
+        const card = heading.closest(cardSelector);
+        if (!card || !history.contains(card)) continue;
+        headings.set(card, headings.has(card) ? null : printed);
+      }
+      const links: HTMLAnchorElement[] = [];
+      // Index each card once. Several copies of the same link agree, while
+      // competing detail destinations make the heading ambiguous.
+      const destinations = new Map<Element, string>();
+      for (const link of history.querySelectorAll("a[href]")) {
+        if (
+          !(link instanceof HTMLAnchorElement) ||
+          !show(link) ||
+          link.closest(hidden)
+        )
+          continue;
+        if (link.closest(excludedLink) || !printedTextVisible(link)) continue;
+        const visible = link.innerText.trim();
+        const label = link.getAttribute("aria-label")?.trim() ?? "";
+        // Excluded and action links are neither order proof nor a reason to
+        // stop before the next verified history page.
+        if (
+          /\b(?:buy|pay|cart|cancel|return|refund|submit|send|message|edit|delete|checkout)\b/iu.test(
+            [visible, label, link.title].join(" "),
+          )
+        )
+          continue;
+        if (
+          mentionsTarget(link.href) ||
+          mentionsTarget(visible) ||
+          mentionsTarget(label)
+        )
+          unresolvedTarget = true;
+        links.push(link);
+        const card = link.closest(cardSelector);
+        if (!card || !headings.has(card)) continue;
+        if (
+          !detailLabel.test(visible) &&
+          !detailLabel.test(label) &&
+          !detailLabel.test(link.title.trim()) &&
+          !printedNumber.test(visible)
+        )
+          continue;
+        const previous = destinations.get(card);
+        if (previous && previous !== link.href) headings.set(card, null);
+        destinations.set(card, link.href);
+      }
+      return { headings, links, unresolvedTarget };
+    };
+    const { headings, links, unresolvedTarget } = indexHistory(main);
     // Local proof only. Never visit a link or transmit its parameters.
     // Match a single explicit order key. An action, duplicate alias or
     // redirect parameter cannot establish the order even on a known route.
     const detailReference = (link: HTMLAnchorElement) => {
-      if (
-        !show(link) ||
-        link.closest(
-          'form,[download],[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"],[role="button"],[contenteditable]',
-        )
-      )
-        return;
       const url = URL.parse(link.href);
       if (!url || url.username || url.password || url.hash || url.port) return;
       // Previously enrolled histories can display a detail reference on
@@ -503,16 +596,16 @@ export async function readEvidenceDocument(
       const visible = link.innerText.trim();
       const label = (link.getAttribute("aria-label") || visible).trim();
       if (
-        /\b(?:buy|pay|cart|cancel|return|refund|submit|send|message|edit|delete|checkout)\b/iu.test(
-          visible,
-        ) ||
         /(?:return|reorder|cancel|delete|refund|remove|checkout|redirect|paynow|buy|cart|login|signout)/iu.test(
           url.pathname,
         )
       )
         return;
-      // Some histories put the key in a path instead of a query. Require
-      // the same printed number and one unambiguous, local reference.
+      const card = link.closest(cardSelector);
+      const heading = card ? headings.get(card) : undefined;
+      if (heading === null) return;
+      // A path key needs independent, visible confirmation. A bare detail
+      // label counts only within the same uniquely labelled order card.
       const pathKey =
         /^\/(?:account\/)?(orders|purchases)\/([a-z0-9][a-z0-9_.-]{0,63})\/?$/iu.exec(
           url.pathname,
@@ -520,20 +613,24 @@ export async function readEvidenceDocument(
       if (pathKey && /[0-9]/u.test(pathKey[2] ?? "")) {
         if (url.search || url.origin !== expected.origin || visible !== label)
           return;
-        const printed =
-          /^(order|purchase)\s+#?([a-z0-9][a-z0-9_.-]{0,63})$/iu.exec(visible);
-        return printed &&
-          printed[1]?.toLowerCase() + "s" === pathKey[1]?.toLowerCase() &&
-          printed[2] === pathKey[2]
-          ? printed[2]
-          : undefined;
+        const printed = printedNumber.exec(visible);
+        const proof =
+          printed ?? (detailLabel.test(label) ? heading : undefined);
+        if (
+          !proof ||
+          proof[1]?.toLowerCase() + "s" !== pathKey[1]?.toLowerCase() ||
+          proof[2] !== pathKey[2]
+        )
+          return;
+        if (
+          heading &&
+          (heading[2] !== proof[2] ||
+            heading[1]?.toLowerCase() !== proof[1]?.toLowerCase())
+        )
+          return;
+        return proof[2];
       }
-      if (
-        !/^(?:(?:view|see|show|open)\s+)?(?:(?:order|purchase)\s+)?(?:details?|summary|receipt|invoice)(?:\s+again)?$/iu.test(
-          label,
-        ) ||
-        !/^\/[a-z0-9/_-]+$/iu.test(url.pathname)
-      )
+      if (!detailLabel.test(label) || !/^\/[a-z0-9/_-]+$/iu.test(url.pathname))
         return;
       let reference: string | undefined;
       for (const [key, value] of url.searchParams) {
@@ -546,11 +643,9 @@ export async function readEvidenceDocument(
           return;
         reference = value;
       }
-      return reference;
+      return heading && heading[2] !== reference ? undefined : reference;
     };
-    const orderLinks = [
-      ...main.querySelectorAll<HTMLAnchorElement>("a[href]"),
-    ].flatMap((link) => {
+    const orderLinks = links.flatMap((link) => {
       const reference = detailReference(link);
       return reference ? [{ reference, href: link.href }] : [];
     });
@@ -658,7 +753,7 @@ export async function readEvidenceDocument(
       }
       if (laterPage && !nextPageUrl)
         return { kind: "refused", reason: "unavailable" };
-      if (amazon && !(target.history && nextPageUrl))
+      if (unresolvedTarget || (amazon && !(target.history && nextPageUrl)))
         return { kind: "refused", reason: "unavailable" };
       const explicitEmpty = [...main.querySelectorAll("p, h2, h3")].some(
         (element) =>
