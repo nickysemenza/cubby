@@ -1357,12 +1357,12 @@ export async function findPurchasesForEmailViaShipment(
       ) AS tk(entry)
       JOIN "Shipment" s_tk
         ON shipment_tracking_key(s_tk."trackingNumber")
-           = shipment_tracking_key(NULLIF(BTRIM(tk.entry->>'number'), ''))
+           = shipment_tracking_key(tk.entry->>'number')
        AND ${notDeleted("s_tk")}
       WHERE e_tk.id = ANY(${uuidArrayParam(uniqueIds)})
         AND ${notDeleted("e_tk")}
-        AND NULLIF(BTRIM(tk.entry->>'number'), '') IS NOT NULL
-        AND NULLIF(BTRIM(s_tk."trackingNumber"), '') IS NOT NULL
+        AND NULLIF(shipment_tracking_key(tk.entry->>'number'), '') IS NOT NULL
+        AND NULLIF(shipment_tracking_key(s_tk."trackingNumber"), '') IS NOT NULL
     ),
     shipment_shop_orders AS (
       SELECT DISTINCT ob2."shipmentId", ssc2."shopOrderId"
@@ -1476,7 +1476,7 @@ export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
       ) AS tk(entry)
       JOIN "Shipment" s
         ON shipment_tracking_key(s."trackingNumber")
-           = shipment_tracking_key(NULLIF(BTRIM(tk.entry->>'number'), ''))
+           = shipment_tracking_key(tk.entry->>'number')
        AND ${notDeleted("s")}
        AND s."purchaseId" IS NOT NULL
       JOIN "Purchase" p ON p.id = s."purchaseId" AND ${notDeleted("p")}
@@ -1484,8 +1484,8 @@ export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
         ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
       WHERE ${notDeleted("e")}
         AND e.status = ${emailStatus.enum.unsettled}
-        AND NULLIF(BTRIM(tk.entry->>'number'), '') IS NOT NULL
-        AND NULLIF(BTRIM(s."trackingNumber"), '') IS NOT NULL
+        AND NULLIF(shipment_tracking_key(tk.entry->>'number'), '') IS NOT NULL
+        AND NULLIF(shipment_tracking_key(s."trackingNumber"), '') IS NOT NULL
         ${notLiveLinkedFilter}
         ${afterFilter}
         AND ${purchaseOwnerMatchesPartySql({

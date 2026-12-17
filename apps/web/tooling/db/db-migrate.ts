@@ -655,7 +655,23 @@ async function main(): Promise<void> {
       `[db-migrate] ${values.target} database is current${values.through === undefined ? "" : ` through ${values.through}`}`,
     );
   } finally {
-    await Promise.race([pool.end(), delay(5_000)]);
+    let endTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        pool.end(),
+        new Promise<never>((_resolve, reject) => {
+          endTimer = setTimeout(() => {
+            reject(new Error("Timed out closing migration pool."));
+          }, 5_000);
+          endTimer.unref();
+        }),
+      ]);
+    } catch {
+      // SILENT: force process exit only if an idle/diagnostic socket refuses to close.
+      process.exitCode = process.exitCode ?? 1;
+    } finally {
+      if (endTimer) clearTimeout(endTimer);
+    }
   }
 }
 
