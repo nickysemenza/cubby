@@ -221,6 +221,13 @@ from [Cubby Capture](../../apps/chrome/README.md), or start a Run and let Pi
 look for the photo. The store session stays in Chrome. Cubby hosts Pi and
 checks what the connected browser can read for that Run.
 
+Pi first checks saved evidence through `run_read.repair_context`. Each visible
+payment includes the signed amount allocated to this purchase, its kind,
+status, transaction date and posting date. A pending refund does not reduce
+posted spend. Missing payments may belong to another account, so this view
+cannot establish an unpaid balance. Check the basis of a delivery event
+before reporting that the parcel arrived.
+
 When several receipt lines already have authorized listings, Pi can pass up
 to five URLs to one `browser_read` call. Chrome reads them in order. Each
 distinct URL gets the same scope and budget checks as a single read. Pi

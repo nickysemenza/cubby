@@ -67,11 +67,23 @@ Keep household-derived fixtures in private storage, separate from public tests, 
 
 ### Real inference with simulated surroundings
 
-Run `pnpm --dir apps/web test:pi-browser:subscription` locally with an existing ChatGPT subscription. The [listing case](../../apps/web/tooling/ai/browser-investigation.live-eval.test.ts) exercises Pi Durable, the repair workflow and two read tools. In-memory records, a fictional seller and immediate page responses replace external systems. Only model inference leaves the fixture. The Codex CLI starts once per turn. No household input or paid fallback is accepted.
+Run `pnpm --dir apps/web test:pi-browser:subscription` locally with an existing ChatGPT subscription. The [investigation suite](../../apps/web/tooling/ai/browser-investigation.live-eval.test.ts) exercises Pi Durable, the repair workflow and two read tools. In-memory records, a fictional seller and immediate page responses replace external systems. Only model inference leaves the fixture. The Codex CLI starts once per turn. No household input or paid fallback is accepted.
 
 On 2026-12-17 the first attempt returned four correct weights and withheld a mismatched SKU, but requested that listing twice. After preserving complete short pages and aligning the fixture’s identifier field with the real contract, one rerun passed in 17.51 seconds. The model chose one context inspection and one grouped read for five distinct listings, then answered. This single result includes CLI overhead and excludes real browser latency. It does not prove a causal improvement or satisfy the live order gate.
 
 The next paired run moved the mismatch between the third and first products. Both passed with GPT-6.3 Astra at low effort through the existing ChatGPT subscription. The coordinator took 17.49 and 17.15 seconds respectively. Each case used three model turns, one context inspection, one grouped read, five distinct simulated page requests and no repeat requests. The model withheld the mismatched weight in both cases. This is local evidence for J3 and J5 only. Token and cost totals are unknown on this route.
+
+### Saved order evidence · 2026-12-17
+
+J1, J2, J5 and J9 · The same subscription harness now validates the fixture against the MCP response schema before starting inference. The listing pair passed again in 15.52 and 15.17 seconds. Three fictional orders tested whether Pi could use existing evidence without opening a browser. Each used two model turns, a single context inspection and zero page requests.
+
+| Visible allocations               | Shipment evidence | Required answer                           | Coordinator time |
+| --------------------------------- | ----------------- | ----------------------------------------- | ---------------- |
+| Pending charge and refund         | Stated delivery   | Zero visible postings, delivery confirmed | 9.45 s           |
+| Posted charge and refund          | Delivery estimate | Subtract the refund, delivery unconfirmed | 9.79 s           |
+| Posted charge with pending refund | Stated delivery   | Count the charge only, delivery confirmed | 9.47 s           |
+
+The mixed case ran separately. These are individual local timings including CLI startup. No settlement changed. The PostgreSQL transport test separately checks that a member sees transaction kind, status and posting date only for their own accounts. Real browser latency, independent financial readback and a matched computer-use baseline remain open.
 
 ## Evidence history
 
