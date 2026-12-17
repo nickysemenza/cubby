@@ -13,6 +13,70 @@ const digest = (origin: string) =>
 for (const [scenario, markup, valid] of [
   ["signed account", nav, true],
   [
+    "unresolved heading on a second identity",
+    nav +
+      nav
+        .replaceAll("customer-42", "customer-97")
+        .replace("<nav ", '<nav aria-labelledby="missing" '),
+    false,
+  ],
+  [
+    "SVG heading",
+    nav.replace(
+      'aria-label="My account">',
+      'aria-labelledby="menu-label"><svg id="menu-label" width="40" height="30"><text>My account</text></svg>',
+    ),
+    false,
+  ],
+  [
+    "visible account heading",
+    nav.replace(
+      'aria-label="My account">',
+      'aria-labelledby="menu-label"><h2 id="menu-label">Your account</h2>',
+    ),
+    true,
+  ],
+  [
+    "hidden account heading",
+    nav.replace(
+      'aria-label="My account">',
+      'aria-labelledby="menu-label"><h2 hidden id="menu-label">My account</h2>',
+    ),
+    false,
+  ],
+  [
+    "seller heading overrides account label",
+    nav
+      .replace("aria-label=", 'aria-labelledby="menu-label" aria-label=')
+      .replace(self, '<h2 id="menu-label">Seller</h2>' + self),
+    false,
+  ],
+  [
+    "ambiguous heading",
+    nav.replace(
+      'aria-label="My account">',
+      'aria-labelledby="menu-label"><h2 id="menu-label">My account</h2><h2 id="menu-label">Seller</h2>',
+    ),
+    false,
+  ],
+  [
+    "account label inside order",
+    nav.replace('aria-label="My account"', 'aria-labelledby="menu-label"') +
+      '<article id="menu-label">My account</article>',
+    false,
+  ],
+  [
+    "conflicting account header",
+    nav +
+      nav
+        .replace("customer-42", "customer-43")
+        .replace(
+          'aria-label="My account">',
+          'aria-labelledby="menu-label"><h2 id="menu-label">Your account</h2>',
+        ),
+    false,
+  ],
+  [
     "conflicting identities",
     nav + nav.replaceAll("customer-42", "customer-46"),
     false,

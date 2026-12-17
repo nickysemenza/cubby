@@ -1,5 +1,6 @@
 import {
   browserHistoryProfile,
+  BROWSER_EVIDENCE_APPROVAL_MS,
   type BrowserHistoryProfile,
 } from "@cubby/schemas/browser-repair";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
@@ -724,6 +725,43 @@ export async function orderProfile(grantId: string, site: "amazon" | "ebay") {
 
 type LegacySite = Parameters<typeof orderProfile>[1];
 const MAX_ORDER_HISTORY_PROFILES = 20;
+// Only opaque, scoped fingerprints of visible page links survive a restart.
+// Never persist the link, its query, or the sought order in this cache.
+export async function observedHistoryPages(): Promise<Record<string, number>> {
+  const { observedPages } = await chrome.storage.local.get("observedPages");
+  const now = Date.now();
+  return Object.fromEntries(
+    Object.entries(observedPages ?? {}).filter(
+      (entry): entry is [string, number] =>
+        typeof entry[1] === "number" &&
+        entry[1] > now &&
+        entry[1] <= now + BROWSER_EVIDENCE_APPROVAL_MS,
+    ),
+  );
+}
+
+export function rememberHistoryPage(
+  fingerprint: string,
+  alternatives: readonly string[],
+  grantId: string,
+) {
+  return writeInOrder(async () => {
+    if (!isActiveGrant(await readState(), null, grantId)) return false;
+    const pages = await observedHistoryPages();
+    // A retry after a dropped report may observe a different page selector.
+    for (const previous of alternatives) delete pages[previous];
+    pages[fingerprint] = Date.now() + BROWSER_EVIDENCE_APPROVAL_MS;
+    await chrome.storage.local.set({
+      observedPages: Object.fromEntries(
+        Object.entries(pages)
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 512),
+      ),
+    });
+    return true;
+  });
+}
+
 const orderHistoryKey = (grantId: string) => "orderHistoryProfiles:" + grantId;
 
 export async function orderHistoryProfiles(
