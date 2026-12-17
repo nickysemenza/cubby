@@ -71,12 +71,14 @@ export const labelImageItems = (
 
 /** Recipe, then section, then the written line, so a repeated recipe keeps a stable order. */
 const compareUsages = (a: UsageForItems, b: UsageForItems) =>
+  (b.lastCookedAt ?? "").localeCompare(a.lastCookedAt ?? "") ||
   a.recipe.name.localeCompare(b.recipe.name) ||
   a.recipe.id.localeCompare(b.recipe.id) ||
   (a.sectionName ?? "").localeCompare(b.sectionName ?? "") ||
   (a.rawLine ?? "").localeCompare(b.rawLine ?? "");
 
 export type UsageForItems = {
+  lastCookedAt?: string | null;
   /** The recipe line's row id, the handle a re-parse of that one line needs. */
   id: string;
   recipe: { id: string; name: string };
@@ -104,6 +106,7 @@ export const recipeUsageItems = (
     title: usage.recipe.name,
     lines: [
       [
+        usage.lastCookedAt ? "Cooked " + usage.lastCookedAt : null,
         usage.sectionName,
         usage.amounts.map(formatAmount).join(", ") || null,
         usage.modifier,

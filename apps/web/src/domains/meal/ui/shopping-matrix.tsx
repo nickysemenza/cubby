@@ -1,4 +1,4 @@
-import { needRowLabel } from "@cubby/schemas/availability";
+import { needRowLabel, type StockRange } from "@cubby/schemas/availability";
 import type { UnexpandedSubRecipe } from "@cubby/schemas/meal";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
@@ -25,12 +25,15 @@ import {
   shortClass,
   shortText,
   statusClass,
+  stockRangeText,
 } from "./meal-format";
 import {
   isOptionalPurchase,
+  isPartlyStocked,
   type ShoppingLineColumn,
   type ShoppingMealGroup,
   type ShoppingRow,
+  unmetAcross,
   visibleContributions,
 } from "./shopping-model";
 
@@ -135,6 +138,8 @@ export function ShoppingMatrix({
         uppers: Map<string, number>;
         /** Sub-recipe chains the cell's value came through, if any. */
         via: Map<string, string[]>;
+        /** What the line goes without, where stock covers only part of the row. */
+        unmet: Map<string, StockRange>;
         max: number;
       }
     >();
@@ -169,7 +174,17 @@ export function ShoppingMatrix({
         }
       }
       for (const v of values.values()) if (v != null && v > max) max = v;
-      byRow.set(row.key, { values, uppers, via, max });
+      const unmet = new Map<string, StockRange>();
+      if (row.item.membership === "buy" && isPartlyStocked(row.item)) {
+        const contributions = visibleContributions(row.item, excluded);
+        for (const key of values.keys()) {
+          const short = unmetAcross(
+            contributions.filter((c) => String(c.lineIndex) === key),
+          );
+          if (short && short.most > 0) unmet.set(key, short);
+        }
+      }
+      byRow.set(row.key, { values, uppers, via, unmet, max });
     }
     return byRow;
   }, [rows, excluded]);
@@ -320,7 +335,8 @@ export function ShoppingMatrix({
           const value = cell?.values.get(column.key);
           if (value == null)
             return cell?.values.has(column.key) ? "Quantity unresolved" : null;
-          const display = (
+          const unmet = cell?.unmet.get(column.key);
+          const quantity = (
             <QuantityDisplay
               value={value}
               upperValue={cell?.uppers.get(column.key)}
@@ -330,6 +346,16 @@ export function ShoppingMatrix({
               showSecondary={false}
               className="text-xs"
             />
+          );
+          const display = unmet ? (
+            <>
+              {quantity}
+              <span className="block text-2xs font-medium tabular-nums">
+                {stockRangeText(unmet, row.item, preference)} short
+              </span>
+            </>
+          ) : (
+            quantity
           );
           // Marked when the value arrived entirely through a sub-recipe — the
           // chain itself is in the cell's title.

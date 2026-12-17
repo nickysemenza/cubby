@@ -213,7 +213,7 @@ private struct HealthSeriesChartSection: View {
     @State private var loadedRange: HealthDayRange?
     @State private var loading = false
     @State private var failed = false
-    @State private var selectedDate: Date?
+    @State private var selection = MarkSelection()
 
     private struct ChartPoint: Identifiable, Equatable {
         let id: String
@@ -239,10 +239,20 @@ private struct HealthSeriesChartSection: View {
     }
 
     private var selectedPoint: ChartPoint? {
-        guard let selectedDate, !points.isEmpty else { return nil }
-        return points.min {
-            abs($0.date.timeIntervalSince(selectedDate)) < abs($1.date.timeIntervalSince(selectedDate))
+        selection.active.flatMap { id in points.first { $0.id == id } }
+    }
+
+    private func nearestPoint(to date: Date) -> ChartPoint? {
+        points.min {
+            abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date))
         }
+    }
+
+    private func spoken(_ id: String?) -> String {
+        guard let point = points.first(where: { $0.id == id }) ?? points.last else { return "No data" }
+        let value = HealthPresentation.formatValue(point.rawValue, unit: series?.unit)
+        let day = DatePresentation.format(point.date, as: .dateShort)
+        return id == nil ? "Latest \(value), \(day)" : "\(day), \(value)"
     }
 
     private var yDomain: ClosedRange<Double> {
@@ -313,7 +323,7 @@ private struct HealthSeriesChartSection: View {
         }
         .padding(.vertical, CubbyTokens.Space.xs)
         .task(id: "\(member)|\(type)|\(range.rawValue)") {
-            selectedDate = nil
+            selection.release()
             if loadedRange != range {
                 series = nil
             }
@@ -422,7 +432,19 @@ private struct HealthSeriesChartSection: View {
             }
         }
         .chartYScale(domain: yDomain)
-        .chartXSelection(value: $selectedDate)
+        // The shared reading grammar: a pointer or drag previews, a tap locks, arrows step.
+        .chartOverlay { proxy in
+            GeometryReader { geometry in
+                Color.clear.markReading(
+                    $selection, ids: points.map(\.id),
+                    label: "\(title), \(range.accessibilityTitle) trend", spoken: spoken,
+                    locate: { location, _ in
+                        let origin = proxy.plotFrame.map { geometry[$0].minX } ?? 0
+                        return proxy.value(atX: location.x - origin, as: Date.self)
+                            .flatMap(nearestPoint)?.id
+                    })
+            }
+        }
         .chartXAxis {
             AxisMarks(values: .automatic(desiredCount: dynamicTypeSize.isAccessibilitySize ? 3 : 4)) {
                 value in

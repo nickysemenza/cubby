@@ -1,4 +1,3 @@
-import type { DataQuality } from "@cubby/schemas/data-quality";
 import { dataQuality, scoredEntities } from "@cubby/schemas/data-quality";
 import type { Entity } from "@cubby/schemas/entity";
 import {
@@ -8,6 +7,7 @@ import {
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
 import pluralize from "pluralize";
+import type { ReactElement } from "react";
 import { z } from "zod";
 
 import { WhyValue } from "~/entity/fields/explanation/why-value";
@@ -26,7 +26,24 @@ import {
 import { FieldValueMark } from "~/ui/machinery/value-mark";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 
+import type { GlanceQuality } from "./quality-glance";
 import { segmentsFromQuality } from "./quality-segments";
+
+function QualityTip({
+  enabled,
+  content,
+  children,
+}: {
+  enabled: boolean;
+  content: string;
+  children: ReactElement;
+}) {
+  return enabled ? (
+    <LazyTooltip content={content}>{children}</LazyTooltip>
+  ) : (
+    children
+  );
+}
 
 /**
  * Quality reads as a compact icon in dense cells and cards (with a gap count
@@ -37,14 +54,14 @@ export function DataQualityValue({
   quality,
   scored = true,
   compact,
+  tooltip = true,
 }: {
-  quality?: Pick<DataQuality, "status" | "missing"> &
-    Partial<
-      Pick<DataQuality, "score" | "passed" | "exempt" | "gaps" | "exceptions">
-    >;
+  quality?: GlanceQuality;
   scored?: boolean;
   /** Force compact icon-only presentation outside a table cell (e.g. shelf cards). */
   compact?: boolean;
+  /** Off when the host shows its own peek; the spoken label stays. */
+  tooltip?: boolean;
 }) {
   const dense = useDenseCell(compact);
   if (!quality)
@@ -95,7 +112,7 @@ export function DataQualityValue({
           ? VerifiedIcon
           : SuccessIcon;
     return (
-      <LazyTooltip content={description}>
+      <QualityTip enabled={tooltip} content={description}>
         <span
           data-quality-status={quality.status}
           className={cn(
@@ -135,13 +152,13 @@ export function DataQualityValue({
           ) : null}
           <span className="sr-only">{description}</span>
         </span>
-      </LazyTooltip>
+      </QualityTip>
     );
   }
   if (quality.status === "not_assessed") {
     if (dense) {
       return (
-        <LazyTooltip content={`${label} · Not assessed yet`}>
+        <QualityTip enabled={tooltip} content={`${label} · Not assessed yet`}>
           <span
             data-quality-status={quality.status}
             className="inline-flex items-center text-muted-foreground/60"
@@ -149,7 +166,7 @@ export function DataQualityValue({
             <NotStartedIcon aria-hidden className="size-3.5 shrink-0" />
             <span className="sr-only">{label}</span>
           </span>
-        </LazyTooltip>
+        </QualityTip>
       );
     }
     return (
@@ -169,7 +186,7 @@ export function DataQualityValue({
     const tone = isExcepted ? "text-muted-foreground" : "text-positive/85";
     if (dense) {
       return (
-        <LazyTooltip content={label}>
+        <QualityTip enabled={tooltip} content={label}>
           <span
             data-quality-status={quality.status}
             className={cn("inline-flex items-center", tone)}
@@ -177,7 +194,7 @@ export function DataQualityValue({
             <Icon aria-hidden className="size-3.5 shrink-0" />
             <span className="sr-only">{label}</span>
           </span>
-        </LazyTooltip>
+        </QualityTip>
       );
     }
     return (
@@ -195,7 +212,7 @@ export function DataQualityValue({
   const Icon = isDefect ? FailureIcon : ErrorIcon;
   const detailText = `${label} · ${countLabel(quality.missing, isDefect ? "issue" : "gap")}`;
   return (
-    <LazyTooltip content={detailText}>
+    <QualityTip enabled={tooltip} content={detailText}>
       <span
         data-quality-status={quality.status}
         className={cn(
@@ -212,7 +229,7 @@ export function DataQualityValue({
         )}
         <span className="sr-only">, {label}</span>
       </span>
-    </LazyTooltip>
+    </QualityTip>
   );
 }
 

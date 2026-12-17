@@ -243,9 +243,7 @@ function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
             <span className="min-w-0">
               <Value item={item} labelId={labelId} />
             </span>
-            <span aria-hidden className="mb-1 shrink-0">
-              {item.spark}
-            </span>
+            <span className="mb-1 min-w-0">{item.spark}</span>
           </span>
         ) : (
           <Value item={item} labelId={labelId} />

@@ -3,6 +3,7 @@ import type {
   ProductCategoryShortcode,
   SpendingCategoryShortcode,
   ExpenseShortcode,
+  PurchaseShortcode,
 } from "@cubby/schemas/identifiers";
 import { productCategoryShortcode } from "@cubby/schemas/identifiers";
 import {
@@ -14,11 +15,15 @@ import type {
   SpendingClassificationReviewInput,
   SpendingClassificationReviewPreview,
 } from "@cubby/schemas/spending-classification-review";
-import { useQueryClient } from "@tanstack/react-query";
-import { useMutation } from "@tanstack/react-query";
+import { spendingClassificationReviewResult } from "@cubby/schemas/spending-classification-review";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useMutationState } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { entityDetailFor } from "~/entity/entity-detail";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import { useInspectorDraft } from "~/entity/fields/explanation/inspector-draft";
 import { useEntityMetadata } from "~/entity/metadata";
 import { buildRecordComboboxItem } from "~/entity/picker/combobox-builders";
 import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
@@ -34,6 +39,8 @@ import type { PickerOption } from "~/ui/forms/picker-option";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Stack } from "~/ui/surfaces/stack";
 
 const MAPPING_MODE_OPTIONS: readonly PickerOption[] = [
   { value: "inherit", label: "Use ancestor mapping" },
@@ -73,11 +80,172 @@ function SpendingProfilePicker({
   );
 }
 
+type ImpactRecord = NonNullable<
+  SpendingClassificationReviewPreview["records"]
+>[number];
+
+function ImpactRows({ rows }: { rows: ImpactRecord[] }) {
+  const [count, setCount] = useState(10);
+  const names = (items: ImpactRecord["before"]) =>
+    items.map((name) => name ?? "Uncategorized").join(", ") || "No allocation";
+  return (
+    <div className="divide-y divide-border text-xs">
+      {rows.slice(0, count).map((row) => (
+        <div
+          key={row.expenseId}
+          className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-center gap-2 py-1.5"
+        >
+          <div className="min-w-0">
+            <EntityRefLink
+              entity="expense"
+              id={row.expenseId}
+              name={row.name}
+            />
+          </div>
+          <span className="break-words">
+            {row.outcome === "changed" ? (
+              <>
+                <span className="text-muted-foreground">
+                  {names(row.before)}
+                </span>{" "}
+                → {names(row.after)}
+              </>
+            ) : (
+              names(row.after)
+            )}
+          </span>
+        </div>
+      ))}
+      {count < rows.length && (
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => setCount((n) => n + 25)}
+        >
+          Show more · {rows.length - count} left
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function ImpactRecords({
+  review,
+}: {
+  review: SpendingClassificationReviewPreview;
+}) {
+  if (!review.records?.length) return null;
+  const changed = review.records.filter((row) => row.outcome === "changed");
+  const preserved = review.records.filter((row) => row.outcome === "preserved");
+  const assigned = review.records.filter((row) => row.outcome === "assignment");
+  return (
+    <div className="space-y-2 text-sm">
+      {review.recordCounts &&
+        Object.values(review.recordCounts).some((n) => n > 100) && (
+          <Description>
+            Showing the latest 100 per group. All {review.recordCounts.changed}{" "}
+            changes, {review.recordCounts.assignment} assignments and{" "}
+            {review.recordCounts.preserved} preserved overrides are included in
+            the totals.
+          </Description>
+        )}
+      {changed.length > 0 && <ImpactRows rows={changed} />}
+      {assigned.length > 0 && (
+        <Disclosure
+          keepFolded
+          summary={<>Selected · same allocation ({assigned.length})</>}
+        >
+          <ImpactRows rows={assigned} />
+        </Disclosure>
+      )}
+      {preserved.length > 0 && (
+        <Disclosure
+          keepFolded
+          summary={
+            <>
+              Preserved overrides (
+              {review.recordCounts?.preserved ?? preserved.length})
+            </>
+          }
+        >
+          <ImpactRows rows={preserved} />
+        </Disclosure>
+      )}
+    </div>
+  );
+}
+
+function reviewScope(request: SpendingClassificationReviewInput) {
+  switch (request.action) {
+    case "purchase":
+      return request.purchaseId;
+    case "expenses":
+      return request.expenseIds.toSorted().join(",");
+    case "vendor":
+      return request.vendorId;
+    case "productCategory":
+      return request.productCategoryId;
+    case "products":
+      return request.productIds.toSorted().join(",");
+    case "spendingCategoryMerge":
+      return request.keepId;
+  }
+}
+
+// Saving can remount the record while invalidating its reads. Keep the
+// server's inverse with the successful mutation and scope it to this editor.
+function useReviewReceipt(request: SpendingClassificationReviewInput) {
+  const scope = reviewScope(request);
+  const receipts = useMutationState({
+    filters: {
+      mutationKey: spendingClassification.apply.mutationOptions().mutationKey,
+      exact: true,
+      status: "success",
+    },
+    select: (mutation) => {
+      const result = spendingClassificationReviewResult.safeParse(
+        mutation.state.data,
+      );
+      if (!result.success || reviewScope(result.data.impact.request) !== scope)
+        return null;
+      return {
+        reversed: mutation.meta?.classificationUndo === true,
+        undo: result.data.undo,
+      };
+    },
+  }).filter((receipt) => receipt !== null);
+  const latest = receipts.at(-1);
+  return latest && !latest.reversed ? latest.undo : undefined;
+}
+
+function reviewSummary(
+  request: SpendingClassificationReviewInput,
+  canReset: boolean,
+) {
+  return request.action === "purchase"
+    ? request.spendingCategoryId
+      ? "Set this purchase default. Explicit line categories stay in place."
+      : canReset
+        ? "Clear this purchase default or choose a replacement. Explicit line categories stay in place."
+        : "Choose a default for this purchase. Explicit line categories stay in place."
+    : request.action === "expenses"
+      ? request.spendingCategoryId
+        ? "Set this spending category on the selected expenses. Recorded amounts stay unchanged."
+        : !canReset
+          ? "Choose a spending category to preview the change."
+          : "Clear the selected assignments and use eligible defaults. Recorded amounts stay unchanged."
+      : request.action === "spendingCategoryMerge"
+        ? "Every Expense, Purchase, transaction, merchant default, and Item category mapping in the merged categories moves to the kept category, including past spending."
+        : "Defaults update past and future Expenses. Explicit Expense categories stay in place.";
+}
+
 function ClassificationReview({
+  canReset = false,
   initial,
   initialCategory,
   initialParent,
 }: {
+  canReset?: boolean;
   initial: SpendingClassificationReviewInput;
   initialCategory?: ComboboxItem<SpendingCategoryShortcode> | null;
   initialParent?: ComboboxItem<ProductCategoryShortcode> | null;
@@ -86,8 +254,8 @@ function ClassificationReview({
   const profileId = useId();
   const [request, setRequest] = useState(initial);
   const [parent, setParent] = useState(initialParent ?? null);
-  const [category, setCategory] =
-    useState<ComboboxItem<SpendingCategoryShortcode> | null>(() => {
+  const startingCategory =
+    (): ComboboxItem<SpendingCategoryShortcode> | null => {
       if (initialCategory !== undefined) return initialCategory;
       const id =
         initial.action === "products" ||
@@ -97,7 +265,9 @@ function ClassificationReview({
             ? initial.defaultSpendingCategoryId
             : initial.spendingCategoryId;
       return id ? { id, name: id } : null;
-    });
+    };
+  const [category, setCategory] = useState(startingCategory);
+  const [dirty, setDirty] = useState(false);
   const [review, setReview] =
     useState<SpendingClassificationReviewPreview | null>(null);
   const preview = useMutation({
@@ -105,21 +275,27 @@ function ClassificationReview({
       spendingClassification.preview.call({ request: input }),
   });
   const apply = useMutation(spendingClassification.apply.mutationOptions());
-  const busy = preview.isPending || apply.isPending;
+  const undoOptions = spendingClassification.apply.mutationOptions();
+  const undo = useMutation({
+    ...undoOptions,
+    meta: { ...undoOptions.meta, classificationUndo: true },
+  });
+  const inverse = useReviewReceipt(initial);
+  const busy = preview.isPending || apply.isPending || undo.isPending;
+  const pendingReview = !apply.isSuccess && (dirty || review !== null);
+  useInspectorDraft(busy || pendingReview);
   const setDraft = (next: SpendingClassificationReviewInput) => {
+    setDirty(true);
     setRequest(next);
     setReview(null);
     apply.reset();
+    undo.reset();
+    preview.reset();
   };
   return (
     <div className="max-w-2xl space-y-4">
       <p className="text-sm text-muted-foreground">
-        {request.action === "expenses"
-          ? "Remove the selected lines' saved spending categories and resolve them again from item detail and eligible defaults. Recorded money stays unchanged."
-          : request.action === "spendingCategoryMerge"
-            ? "Every Expense, Purchase, transaction, merchant default, and Item category mapping in the merged categories moves to the kept category, including past spending."
-            : "Defaults update past and future Expenses. Explicit Expense categories stay in place."}{" "}
-        Review the change before applying it.
+        {reviewSummary(request, canReset)} Review the change before applying it.
       </p>
       {request.action === "productCategory" && (
         <div className="space-y-1 text-sm">
@@ -201,7 +377,6 @@ function ClassificationReview({
         </div>
       )}
       {request.action !== "products" &&
-        request.action !== "expenses" &&
         request.action !== "spendingCategoryMerge" &&
         (request.action !== "productCategory" ||
           request.spendingCategoryMode === "mapped") && (
@@ -225,14 +400,36 @@ function ClassificationReview({
         variant="outline"
         disabled={
           busy ||
+          ((request.action === "expenses" || request.action === "purchase") &&
+            !canReset &&
+            !request.spendingCategoryId) ||
           (request.action === "productCategory" &&
             request.spendingCategoryMode === "mapped" &&
             request.spendingCategoryId === null)
         }
-        onClick={() => preview.mutate(request, { onSuccess: setReview })}
+        onClick={() => {
+          setReview(null);
+          apply.reset();
+          undo.reset();
+          preview.mutate(request, { onSuccess: setReview });
+        }}
       >
         Preview historical impact
       </Button>
+      {pendingReview && (
+        <Button
+          variant="ghost"
+          disabled={busy}
+          onClick={() => {
+            setDraft(initial);
+            setDirty(false);
+            setCategory(startingCategory());
+            setParent(initialParent ?? null);
+          }}
+        >
+          Cancel
+        </Button>
+      )}
       {preview.error && <ErrorDisplay error={preview.error} />}
       {review && (
         <div className="space-y-3 border-t pt-4" aria-live="polite">
@@ -254,6 +451,7 @@ function ClassificationReview({
             {review.unpricedExpenseCount > 0 &&
               `${review.unpricedExpenseCount} unpriced Expenses are excluded from dollar totals.`}
           </p>
+          <ImpactRecords key={review.fingerprint} review={review} />
           <Description size="xs">
             All history, including planned. Expense totals stay the same.
           </Description>
@@ -319,11 +517,29 @@ function ClassificationReview({
               })
             }
           >
-            {apply.isSuccess ? "Applied" : "Apply reviewed change"}
+            {undo.isSuccess
+              ? "Undone"
+              : apply.isSuccess
+                ? "Saved"
+                : "Save reviewed change"}
           </Button>
           {apply.error && <ErrorDisplay error={apply.error} live="alert" />}
         </div>
       )}
+      {inverse && (!review || apply.isSuccess) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2 text-xs">
+          <span>Last saved category change</span>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy || undo.isError}
+            onClick={() => undo.mutate(inverse)}
+          >
+            Undo
+          </Button>
+        </div>
+      )}
+      {undo.error && <ErrorDisplay error={undo.error} live="alert" />}
     </div>
   );
 }
@@ -373,14 +589,55 @@ export function ProductCategoryClassification({
   );
 }
 
-/** Reset only the member-selected lines; uncertain saved intent stays intact. */
+export function PurchaseDefaultReview({
+  purchaseId,
+}: {
+  purchaseId: PurchaseShortcode;
+}) {
+  const query = useQuery(entityDetailFor("purchase").queryOptions(purchaseId));
+  if (query.isError) return <ErrorDisplay error={query.error} />;
+  const record = query.data;
+  if (!record)
+    return (
+      <Description>
+        {query.isPending ? "Loading purchase…" : "Purchase unavailable"}
+      </Description>
+    );
+  const field = record.fields.spendingCategoryId;
+  const controls = field.current.controls;
+  return (
+    <Stack gap="xs">
+      <EntityRefLink entity="purchase" id={purchaseId} />
+      {controls.kind === "editable" &&
+      (record.spendingCategoryOrigin === "manual" ||
+        record.spendingCategoryOrigin === "legacy") ? (
+        <ClassificationReview
+          key={purchaseId}
+          canReset={
+            field.current.assignment?.kind === "value" &&
+            controls.reset.kind === "available"
+          }
+          initial={{ action: "purchase", purchaseId, spendingCategoryId: null }}
+        />
+      ) : (
+        <Description>
+          This default comes from the purchase source. Edit the expense instead.
+        </Description>
+      )}
+    </Stack>
+  );
+}
+
 export function ExpenseItemDetailReview({
+  canReset,
   expenseIds,
 }: {
+  canReset: boolean;
   expenseIds: ExpenseShortcode[];
 }) {
   return (
     <ClassificationReview
+      canReset={canReset}
       initial={{ action: "expenses", expenseIds, spendingCategoryId: null }}
     />
   );

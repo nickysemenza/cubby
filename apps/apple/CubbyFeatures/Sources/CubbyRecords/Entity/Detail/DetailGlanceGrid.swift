@@ -1,4 +1,3 @@
-import Charts
 import CubbyAppCore
 import CubbyAppServices
 import CubbyDesignSystem
@@ -231,7 +230,9 @@ private struct GlanceFieldCell: View {
     let subject: EntityRef
 
     private var reference: RecordReference? {
-        EntityFieldValue.reference(in: row.raw, field: field).map { RecordReference($0) }
+        EntityFieldValue.reference(in: row.raw, field: field).map {
+            RecordReference($0, relationship: label)
+        }
     }
 
     private var text: String? {
@@ -304,7 +305,8 @@ private struct GlanceRecordsCell: View {
                     GlanceFigure(figure: "None", muted: true)
                 } else if page.totalCount == 1, let only = others.first {
                     let ref = RecordReference(
-                        entity: only.target.entityKind, id: only.target.entityId, title: only.target.label)
+                        entity: only.target.entityKind, id: only.target.entityId, title: only.target.label,
+                        relationship: label)
                     link(ref.route) { GlanceFigure(figure: ref.label, linked: true) }
                         .modifier(RecordReferenceMenu(ref: ref))
                 } else {
@@ -369,79 +371,5 @@ private struct GlanceRecordsCell: View {
             Diagnostics.report(error, context: "detail.summary.records")
             failure = error.userMessage
         }
-    }
-}
-
-/// A chart cell: twelve months of Expense spend as its total over a bare twelve-bar spark. The
-/// figure carries the meaning; the spark is shape only and hidden from accessibility.
-private struct GlanceSpendCell: View {
-    let label: String
-    let source: EntityRef
-    let viewKey: String
-    @Environment(AppModel.self) private var appModel
-    @State private var points: MonthlyExpenseSpendOutput?
-    @State private var failure: String?
-
-    var body: some View {
-        GlanceCell(label: label) {
-            if let points {
-                GlanceFigure(figure: ValueFormat.currency(Double(points.reduce(0) { $0 + $1.cents }) / 100))
-                MonthlySpendSpark(points: points)
-            } else if let failure {
-                InlineLoadFailure(message: failure) { await load() }
-            } else {
-                LoadingIndicator(label: "Loading \(label)")
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .task(id: "\(source.stableKey)|\(viewKey)") { await load() }
-        // A1: monthly Expense spend changes only when an Expense or the record itself does.
-        .task(id: appModel.entityMutationRevision) {
-            guard points != nil || failure != nil, appModel.entityMutationRevision > 0,
-                !appModel.entityMutationKeys.isDisjoint(with: [source.entity, .expense])
-            else { return }
-            await load()
-        }
-    }
-
-    private func load() async {
-        do {
-            let next = try await appModel.client.monthlyExpenseSpend(
-                .init(
-                    source: EntityGraphRootInput(entityKind: source.entity, entityId: source.id),
-                    viewKey: viewKey))
-            try Task.checkCancellation()
-            points = next
-            failure = nil
-        } catch {
-            guard !Task.isCancelled else { return }
-            Diagnostics.report(error, context: "detail.summary.chart")
-            failure = error.userMessage
-        }
-    }
-}
-
-/// Signed monthly bars around zero without axes, sized for one glance cell.
-private struct MonthlySpendSpark: View {
-    let points: MonthlyExpenseSpendOutput
-    @ScaledMetric(relativeTo: .caption) private var height: CGFloat = 18
-
-    var body: some View {
-        Chart(points, id: \.month) { point in
-            BarMark(
-                x: .value("Month", point.month),
-                yStart: .value("Zero", min(0, point.cents)),
-                yEnd: .value("Spend", max(0, point.cents))
-            )
-            .foregroundStyle(
-                point.cents < 0
-                    ? CubbyTokens.graphiteSecondary.opacity(0.55) : CubbyTokens.interaction)
-        }
-        .chartXAxis(.hidden)
-        .chartYAxis(.hidden)
-        .chartLegend(.hidden)
-        .frame(height: height)
-        .frame(maxWidth: 140, alignment: .leading)
-        .accessibilityHidden(true)
     }
 }

@@ -1,7 +1,10 @@
 import {
   AVAILABILITY_STATUS_LABELS,
   type IngredientAvailabilityStatus,
+  type StockRange,
+  type UnallocatedReason,
 } from "@cubby/schemas/availability";
+import type { ShoppingListItem } from "@cubby/schemas/meal";
 import {
   MEAL_TYPE_LABELS,
   type MealType,
@@ -144,6 +147,28 @@ export const shortClass = (row: ShoppingRow): string => {
   if (row.shortfall == null) return "text-warning-ink";
   return row.shortfall > 0 ? "text-foreground" : "text-muted-foreground";
 };
+
+/** A stock figure in its row's display unit, with both ends when it is a range. */
+export const stockRangeText = (
+  range: StockRange,
+  item: Pick<ShoppingListItem, "basisUnit" | "presentation">,
+  preference: UnitSystemPreference = "auto",
+): string =>
+  resolveQuantityDisplay(
+    range.least,
+    item.basisUnit,
+    item.presentation,
+    preference,
+    range.most > range.least ? range.most : null,
+  ).primary;
+
+export const UNALLOCATED_LABELS = {
+  missingAmount: "No amount given",
+  optional: "Optional, no stock held",
+  unmeasured: "To taste",
+  incompatibleNeeds: "Units can't be added",
+  incomparableStock: "Stock in other units",
+} as const satisfies Record<UnallocatedReason, string>;
 
 export const statusLabel = (status: IngredientAvailabilityStatus): string =>
   AVAILABILITY_STATUS_LABELS[status];

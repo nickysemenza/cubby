@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   expenseShortcode,
   productShortcode,
+  purchaseShortcode,
   productCategoryShortcode,
   spendingCategoryShortcode,
   vendorShortcode,
@@ -38,6 +39,13 @@ export const spendingClassificationReviewInput = z
         defaultSpendingCategoryId: spendingCategoryShortcode
           .nullable()
           .default(null),
+      })
+      .strict(),
+    z
+      .object({
+        action: z.literal("purchase"),
+        purchaseId: purchaseShortcode,
+        spendingCategoryId: spendingCategoryShortcode.nullable(),
       })
       .strict(),
     z
@@ -111,6 +119,25 @@ export const spendingClassificationReviewPreview = z.object({
   unpricedExpenseCount: z.number().int().nonnegative(),
   beforeUncategorizedExpenseCount: z.number().int().nonnegative(),
   afterUncategorizedExpenseCount: z.number().int().nonnegative(),
+  /** Up to 100 most recent records per outcome. Counts cover the whole review. */
+  recordCounts: z
+    .object({
+      changed: z.number().int().nonnegative(),
+      assignment: z.number().int().nonnegative(),
+      preserved: z.number().int().nonnegative(),
+    })
+    .optional(),
+  records: z
+    .array(
+      z.object({
+        expenseId: expenseShortcode,
+        name: z.string().nullable(),
+        outcome: z.enum(["changed", "preserved", "assignment"]),
+        before: z.array(z.string().nullable()),
+        after: z.array(z.string().nullable()),
+      }),
+    )
+    .optional(),
   categoryDeltas: z.array(
     z.object({
       spendingCategoryId: spendingCategoryShortcode.nullable(),
@@ -133,6 +160,7 @@ export const spendingClassificationReviewResult = z.object({
   applied: z.literal(true),
   updatedRecords: z.number().int().nonnegative(),
   impact: spendingClassificationReviewPreview,
+  undo: spendingClassificationReviewApplyInput.optional(),
 });
 
 export type SpendingClassificationReviewInput = z.infer<

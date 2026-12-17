@@ -31,7 +31,7 @@ import { entityReport } from "~/integrations/tanstack-query/generated/domains/en
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCount, formatCurrency } from "~/lib/number-format";
 import { ChartRows } from "~/ui/data-ink/chart-card";
-import { SparkBars } from "~/ui/data-ink/spark-bars";
+import { PeriodBars } from "~/ui/data-ink/spark-bars";
 import { StateMark, StageGlyph, StateBadge } from "~/ui/domain/state-badge";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import {
@@ -403,7 +403,16 @@ function SpendFigure({
     );
   if (months.length === 0) return null;
   if (part === "spark")
-    return <SparkBars values={months.map((month) => month.cents)} />;
+    return (
+      <PeriodBars
+        label={slot.title}
+        points={months.map(({ month, cents }) => ({
+          period: month,
+          value: cents,
+          description: month + " · " + formatCurrency(cents / 100),
+        }))}
+      />
+    );
   return (
     <Popover>
       <PopoverTrigger
@@ -482,9 +491,7 @@ function GlanceFigure({ item, hero }: { item: GlanceStat; hero: boolean }) {
       >
         <span className="min-w-0">{item.value}</span>
         {item.spark ? (
-          <span aria-hidden="true" className="shrink-0 self-center">
-            {item.spark}
-          </span>
+          <span className="min-w-0 self-center">{item.spark}</span>
         ) : null}
         {item.context ? (
           <span className="font-sans text-xs font-normal tracking-normal text-muted-foreground">
@@ -509,9 +516,7 @@ function GlanceRow({ item }: { item: GlanceStat }) {
       <dd className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 font-mono text-base font-normal text-foreground tabular-nums">
         <span className="min-w-0">{item.value}</span>
         {item.spark ? (
-          <span aria-hidden="true" className="shrink-0 self-center">
-            {item.spark}
-          </span>
+          <span className="min-w-0 self-center">{item.spark}</span>
         ) : null}
         {item.context ? (
           <span className="font-sans text-xs text-muted-foreground">

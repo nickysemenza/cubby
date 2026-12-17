@@ -4,7 +4,8 @@ import Foundation
 import SwiftUI
 
 /// Layer 4 — DataInk specimens (`CompactEntityRow`, `ProgressMeter`, `StockBurnBar`,
-/// `MonogramTile`, `DateDisplay`, `Thumb`, `WrappingFactsLayout`).
+/// `SegmentedScoreBar`, `AllocationBar`, `PeriodSeriesChart`, `MonogramTile`, `DateDisplay`, `Thumb`,
+/// `WrappingFactsLayout`).
 enum KitchenSinkDataInkSection {
     static let entries: [DesignSystemCatalogEntry] = [
         .rendered(
@@ -62,6 +63,30 @@ enum KitchenSinkDataInkSection {
             files: ["DataInk/WrappingFactsLayout.swift"],
             summary: "Custom SwiftUI Layout packing fact chips across lines without horizontal scrolling."
         ) { WrappingFactsLayoutSpecimen(config: $0) },
+        .rendered(
+            "segmentedScoreBar",
+            layer: .dataInk,
+            title: "SegmentedScoreBar",
+            files: ["DataInk/SegmentedScoreBar.swift", "DataInk/MarkSelection.swift"],
+            summary:
+                "A score's checks as one strip: solid passed, hollow missing, solid defect, hatched exempt; read by pointer, tap, drag, keys or VoiceOver."
+        ) { SegmentedScoreBarSpecimen(config: $0) },
+        .rendered(
+            "allocationBar",
+            layer: .dataInk,
+            title: "AllocationBar & RankedBarRow",
+            files: ["DataInk/AllocationBar.swift"],
+            summary:
+                "Parts of one whole against an optional marker, and ranked rows drawn from one shared signed zero."
+        ) { AllocationBarSpecimen(config: $0) },
+        .rendered(
+            "periodSeriesChart",
+            layer: .dataInk,
+            title: "PeriodSeriesChart & PeriodReadout",
+            files: ["DataInk/PeriodSeriesChart.swift"],
+            summary:
+                "Signed bars or an observed line over named periods; gaps break the line, a lock keeps the reading."
+        ) { PeriodSeriesChartSpecimen(config: $0) },
     ]
 }
 
@@ -375,6 +400,94 @@ private struct WrappingFactsLayoutSpecimen: View {
                         in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
                     )
             }
+        }
+    }
+}
+
+private struct SegmentedScoreBarSpecimen: View {
+    let config: KitchenSinkConfig
+    @State private var selection = MarkSelection()
+
+    private var segments: [ScoreSegment] {
+        [
+            ScoreSegment(id: "name", label: "Name", state: .pass),
+            ScoreSegment(id: "brand", label: "Brand", state: .pass),
+            ScoreSegment(id: "image", label: "Image", state: .gap),
+            ScoreSegment(id: "price", label: "Price", state: config.worstCase ? .defect : .pass),
+            ScoreSegment(id: "nutrition", label: "Nutrition", state: .exempt),
+        ]
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            SegmentedScoreBar(segments: segments, label: "Example checks", selection: $selection)
+            Text(segments.first { $0.id == selection.active }?.title ?? "Read a segment")
+                .font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
+            Text("Row strip").cubbyEyebrow()
+            SegmentedScoreBar(segments: segments, label: "Example row checks").frame(width: 64)
+        }
+    }
+}
+
+private struct AllocationBarSpecimen: View {
+    let config: KitchenSinkConfig
+    @State private var selection = MarkSelection()
+
+    private let parts = [
+        SummarySplitSegment("Materials", value: 60, valueText: "$60.00", tone: .category(0)),
+        SummarySplitSegment("Labour", value: 30, valueText: "$30.00", tone: .category(1)),
+        SummarySplitSegment("Fees", value: 0.5, valueText: "$0.50", tone: .category(2)),
+    ]
+
+    var body: some View {
+        let ranked = [
+            ("Materials", 60.0, "$60.00"), ("Labour", 30.0, "$30.00"), ("Refund", -12.0, "−$12.00"),
+        ]
+        let domain = RankedBarRow.domain(ranked.map(\.1))
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            AllocationBar(
+                segments: parts, label: "Example spend", marker: config.worstCase ? 70 : 120,
+                selection: $selection)
+            ForEach(ranked, id: \.0) { label, value, text in
+                RankedBarRow(
+                    bar: RankedBar(
+                        id: label, label: label, value: value, valueText: text,
+                        color: value < 0 ? CubbyTokens.graphiteSecondary : CubbyTokens.interaction),
+                    domain: domain)
+            }
+        }
+    }
+}
+
+private struct PeriodSeriesChartSpecimen: View {
+    let config: KitchenSinkConfig
+    @State private var selection = MarkSelection()
+
+    /// Two readings of the same months, so locking one shows the other at the same month.
+    private func points(_ values: [Double?]) -> [PeriodPoint] {
+        let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun"]
+        return zip(months, values).map { month, value in
+            PeriodPoint(
+                id: month, label: month, value: value,
+                valueText: value.map { ValueFormat.currency($0) } ?? "No data")
+        }
+    }
+
+    var body: some View {
+        let spend = points([20, 45, 0, config.worstCase ? -18 : 12, 60, 33])
+        let observed = points([4, 6, nil, 5, 9, 7])
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            PeriodSeriesChart(
+                points: spend, mark: .bar, label: "Example spend", selection: $selection,
+                reference: PeriodSeries.average(spend).map {
+                    PeriodReference(label: "Average", value: $0, valueText: ValueFormat.currency($0))
+                },
+                height: 72)
+            PeriodReadout(points: spend, selection: selection, resting: "Dashed line is the average")
+            PeriodSeriesChart(
+                points: observed, mark: .line, label: "Example price", selection: $selection, height: 40)
+            PeriodReadout(
+                points: observed, selection: selection, resting: "The line breaks where data is missing")
         }
     }
 }

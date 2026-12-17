@@ -20,7 +20,7 @@ package struct EntityFieldControl: View {
     private var placement: Placement = .standalone
     @State private var picking = false
     @State private var newToken = ""
-    @State private var explaining = false
+    @State private var explaining: InspectionTrail?
     @State private var editingRange = false
     @State private var selectionResolution = RecordSelectionResolver()
     @Environment(AppModel.self) private var appModel
@@ -197,7 +197,7 @@ package struct EntityFieldControl: View {
                             )
                         }
                         if explains {
-                            Button("Why this value") { explaining = true }
+                            Button("Why this value") { explain() }
                                 .accessibilityIdentifier(
                                     "editor.\(model.descriptor.key.rawValue).\(key).explain")
                         }
@@ -206,17 +206,18 @@ package struct EntityFieldControl: View {
             }
             .font(.caption)
             .foregroundStyle(.secondary)
-            .sheet(isPresented: $explaining) {
-                if let id = model.recordID {
-                    NavigationStack {
-                        WhyThisValueView(
-                            field: field, subject: EntityRef(entity: model.descriptor.key, id: id),
-                            allowsActions: false
-                        ) { explaining = false }
-                    }
-                }
+            .sheet(item: $explaining) { trail in
+                FieldInspectorPanel(trail: trail) { explaining = nil }
             }
         }
+    }
+
+    private func explain() {
+        guard let id = model.recordID else { return }
+        explaining = InspectionTrail(
+            FieldInspection(
+                field: field, subject: EntityRef(entity: model.descriptor.key, id: id),
+                allowsActions: false))
     }
 
     /// A staged Use inherited shows only the server's ready preview; otherwise it is updating.

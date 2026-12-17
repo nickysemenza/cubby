@@ -81,7 +81,7 @@ function Track({
     role: "progressbar",
     "aria-label": title,
     "aria-valuemin": 0,
-    "aria-valuenow": value.done,
+    "aria-valuenow": total===null?undefined:value.done,
     "aria-valuemax": total ?? undefined,
     "aria-valuetext": total === null ? `${title}, total unknown` : title,
   } as const;
@@ -134,6 +134,7 @@ function Track({
         <span
           key={state}
           className={cn("h-full min-w-0 basis-0", drawClass(state, paused))}
+          title={count+" "+state+" of "+total}
           style={{ flexGrow: count }}
         />
       ))}

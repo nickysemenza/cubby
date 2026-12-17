@@ -20,6 +20,7 @@ import {
   type InspectorLevel,
   InspectorStack,
   MinimizeButton,
+  PinButton,
   useInspectorLevel,
 } from "~/ui/surfaces/floating-inspector";
 
@@ -166,6 +167,7 @@ function SidePanelFrame({
             </div>
             <div className="flex shrink-0 items-center gap-0.5">
               {actions}
+              {isRoot && level.pin ? <PinButton pin={level.pin} /> : null}
               {minimize ? <MinimizeButton onClick={minimize} /> : null}
               {close ? (
                 <Button

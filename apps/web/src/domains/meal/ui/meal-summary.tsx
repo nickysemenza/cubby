@@ -63,10 +63,12 @@ import { MealPreparationOverlays } from "./meal-preparation/preparation-overlays
 import { PreparedDishes } from "./meal-preparation/prepared-dishes";
 import { RecipeFoodDialog } from "./meal-preparation/recipe-food-dialog";
 import { useMealPreparationController } from "./meal-preparation/use-meal-preparation-controller";
+import { mealAllocationStart } from "./meal-search";
 import { ShoppingMatrix } from "./shopping-matrix";
 import {
   buildShoppingColumns,
   buildShoppingRows,
+  mealShoppingItems,
   partitionShoppingRows,
   shoppingCostInputs,
 } from "./shopping-model";
@@ -168,7 +170,7 @@ function MealMatrixMode({ meal }: { meal: MealDetail }) {
   const [have, setHave] = useState<ReadonlySet<string>>(new Set());
   const shoppingQuery = useQuery(
     mealOperations.getShoppingList.queryOptions({
-      from: meal.date,
+      from: mealAllocationStart(meal.date),
       to: meal.date,
       excludedMealIds: [],
     }),
@@ -184,9 +186,7 @@ function MealMatrixMode({ meal }: { meal: MealDetail }) {
 
   const matrixModel = useMemo(() => {
     if (!shoppingQuery.data) return null;
-    const mealItems = shoppingQuery.data.items.filter((item) =>
-      item.perMeal.some((c) => c.mealId === mealId),
-    );
+    const mealItems = mealShoppingItems(shoppingQuery.data.items, mealId);
     if (mealItems.length === 0) return null;
     const allRows = buildShoppingRows(mealItems, have);
     const { buyRows, coveredRows } = partitionShoppingRows(allRows);

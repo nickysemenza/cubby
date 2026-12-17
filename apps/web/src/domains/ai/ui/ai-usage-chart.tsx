@@ -15,7 +15,7 @@ import {
 import { formatCalendarDay } from "~/lib/date-format";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { formatAiCost } from "~/lib/number-format";
-import { EChart } from "~/ui/data-ink/echarts";
+import { PeriodChart } from "~/ui/data-ink/period-chart";
 import { Visualization } from "~/ui/data-ink/visualization";
 import { Picker } from "~/ui/forms/picker";
 import { BreakdownIcon } from "~/ui/icons/breakdown.gen";
@@ -339,12 +339,40 @@ export function AiUsageChart({
       ) : (
         <>
           <div style={{ height: CHART_HEIGHT }}>
-            <EChart
+            <PeriodChart
               option={option}
-              interactive={selectable}
-              onClick={(event) => {
-                if (event.seriesId) select(event.seriesId);
+              periods={data.map((datum) => datum.day)}
+              describe={(index) => {
+                const datum = data[index];
+                return datum
+                  ? formatAiCost(
+                      keys.reduce(
+                        (sum, key) => sum + Number(datum[key] ?? 0),
+                        0,
+                      ),
+                    ) +
+                      " " +
+                      measure
+                  : "No data";
               }}
+              source={(_, series) =>
+                selectable &&
+                series &&
+                series !== OTHER &&
+                keys.includes(series) ? (
+                  <button
+                    type="button"
+                    className="text-link hover:underline pointer-coarse:min-h-11"
+                    onClick={() => select(series)}
+                  >
+                    {selection?.dimension === dimension &&
+                    selection.value === series
+                      ? "Clear"
+                      : "Filter"}{" "}
+                    {label(series)}
+                  </button>
+                ) : null
+              }
               ariaLabel={`Daily ${measure} AI cost${
                 selectable
                   ? ` by ${usageChartDimensions[dimension].toLowerCase()}`

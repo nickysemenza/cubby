@@ -27,6 +27,7 @@ enum DetailSlotRegistry {
                         FoodHistoryButton(subject: .product(.init(productId: ProductCode(row.id))))
                     }
                     ProductNutritionDetailSlot(row: row)
+                    RelatedRecipes(row: row).id(row.id)
                 })
         case .productUnitMappings:
             return AnyView(ProductUnitMappingsDetailSlot(row: row))
@@ -42,6 +43,7 @@ enum DetailSlotRegistry {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                     FoodHistoryButton(subject: .ingredient(.init(ingredientId: row.id)))
                     IngredientNutritionProductSlot(row: row)
+                    RelatedRecipes(row: row).id(row.id)
                 })
         case .cookbookToc:
             return AnyView(
@@ -197,6 +199,7 @@ private struct ProductJourneySummaryView: View {
                             : "Ownership is uncertain: recorded movements do not establish the current quantity."
             )
             .font(.subheadline)
+            if !isService { ReceiptPriceHistory(productID: product.id).id(product.id) }
             if !isService && product.ownershipEvidence.state != .exited {
                 Label(
                     ownPhotos == 0 ? "Add an item photo" : "\(ownPhotos) own photos",

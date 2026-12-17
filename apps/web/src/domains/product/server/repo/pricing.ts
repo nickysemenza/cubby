@@ -7,6 +7,7 @@ import {
   type ProductId,
   productId,
 } from "@cubby/schemas/identifiers";
+import { productPaidPrice } from "@cubby/schemas/product";
 import { isServiceProductCategory } from "@cubby/schemas/product-category-fields";
 import { productPriceFacts } from "@cubby/schemas/product-fields";
 import type { RawProductOutput } from "@cubby/schemas/product-raw-read";
@@ -183,6 +184,33 @@ const PRINCIPAL_PRODUCT_FACTS = `NOT ${serviceProductSqlText('kpe."productId"')}
 const ACTUAL_PRINCIPAL_PRODUCT_LINES = `${liveAliasSqlText("kpe")} AND ${PRINCIPAL_PRODUCT_FACTS}`;
 const PRICING_OWN_PREDICATES = `${ACTUAL_PRINCIPAL_PRODUCT_LINES}
      AND kpe."costMinor" > 0`;
+
+/** Bound receipt history per product, not across the entire list. Preserve
+ * each line so repeated purchases on one date remain inspectable. */
+export async function loadProductPaidPrices(
+  db: Database | DrizzleTransaction,
+  ids: readonly ProductId[],
+) {
+  if (!ids.length) return [];
+  return projectionRows(
+    await unwrapDb(db).execute(sql`
+      SELECT p.shortcode AS "productId", paid.*
+      FROM "Product" p
+      CROSS JOIN LATERAL (
+        SELECT kpe.shortcode AS "expenseId", kpe.name AS "expenseName", coalesce(po.date, kpe.date)::text AS date,
+               kpe."costMinor"::float8 AS "costMinor", kpe."productQuantity" AS quantity
+        FROM "Expense" kpe
+        LEFT JOIN "Purchase" po ON po.id = kpe."purchaseId" AND ${sql.raw(liveAliasSqlText("po"))}
+        WHERE kpe."productId" = p.id AND ${sql.raw(ACTUAL_PRINCIPAL_PRODUCT_LINES)}
+          AND coalesce(po.date, kpe.date) IS NOT NULL AND kpe."costMinor" >= 0 AND kpe."productQuantity" > 0
+        ORDER BY coalesce(po.date, kpe.date) DESC, kpe.id DESC
+        LIMIT 24
+      ) paid
+      WHERE p.id = ANY(${uuidArrayParam(ids)}) AND ${sql.raw(liveAliasSqlText("p"))}
+    `),
+    productPaidPrice,
+  );
+}
 
 const inventoryPaidLine = z.object({
   id: expenseId,

@@ -834,9 +834,11 @@ export function ReceiptLedger({
         {lines.map((line) => (
           <div
             key={line.id}
-            className="flex min-w-0 items-baseline justify-between gap-4 py-1.5"
+            className="grid min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,3fr)] items-baseline gap-x-2 py-1 text-[0.8125rem] leading-5 pointer-coarse:py-1.5"
           >
-            <dt className="min-w-0 text-foreground">{line.label}</dt>
+            <dt className="min-w-0 wrap-anywhere text-muted-foreground">
+              {line.label}
+            </dt>
             <dd className="min-w-0 text-right font-mono [overflow-wrap:anywhere] text-foreground tabular-nums">
               {line.value}
             </dd>

@@ -1,4 +1,4 @@
-import { needRowLabel } from "@cubby/schemas/availability";
+import { type MatchingStock, needRowLabel } from "@cubby/schemas/availability";
 import type { MealRecipeId } from "@cubby/schemas/identifiers";
 import type {
   ShoppingListContribution,
@@ -42,14 +42,22 @@ import {
   shortText,
   statusClass,
   statusLabel,
+  stockRangeText,
 } from "./meal-format";
+import {
+  stockNotes,
+  StockProduct,
+  StockQuantity,
+  UnmetQuantity,
+} from "./shopping-allocation";
 import {
   buildDecisionUpdateForSubRecipeOnHand,
   findSubRecipeDecisionNodesForContribution,
   isOptionalPurchase,
+  keyedContributions,
+  rowStockUse,
   shoppingCostInputs,
   type ShoppingRow,
-  visibleContributions,
 } from "./shopping-model";
 
 type ShoppingIngredientTreeRow =
@@ -66,6 +74,13 @@ type ShoppingIngredientTreeRow =
       id: string;
       kind: "ingredient";
       row: ShoppingRow;
+      subRows: ShoppingIngredientTreeRow[];
+    }
+  | {
+      id: string;
+      kind: "stock";
+      parent: ShoppingRow;
+      stock: MatchingStock;
       subRows: ShoppingIngredientTreeRow[];
     }
   | {
@@ -87,6 +102,9 @@ const search = {
     if (row.kind === "ingredient") {
       return `${needRowLabel(row.row.item)} ${row.row.item.categoryName ?? ""}`;
     }
+    if (row.kind === "stock") {
+      return `${row.parent.item.name} ${row.stock.name ?? ""}`;
+    }
     return `${row.parent.item.name} ${row.contribution.recipeName} ${row.contribution.mealName ?? ""}`;
   },
   placeholder: "Search ingredients",
@@ -95,9 +113,11 @@ const search = {
 const UNCATEGORIZED_LABEL = "Other";
 
 /**
- * Shared recursive `(Category ->) Ingredient -> (Meal · Recipe · via Sub-recipe)`
- * tree table. Uses the unified `RTable` + `TreeNodeCell` pattern, auto-hides
- * empty columns (`Have` when no stock is recorded, redundant `Status` when all
+ * Shared recursive `(Category ->) Ingredient -> (Stock, Meal · Recipe · via Sub-recipe)`
+ * tree table. An ingredient's children read as a ledger: the products on the
+ * shelf, then each meal's turn at them in order (have, used, left, short).
+ * Uses the unified `RTable` + `TreeNodeCell` pattern, auto-hides empty columns
+ * (`Have`, `Used` and `Left` when no stock is recorded, redundant `Status` when all
  * rows are standard buys), and shows package-aware `Buy`, multi-unit `Need`,
  * and dual `Est. cost`.
  */
@@ -125,18 +145,28 @@ export function ShoppingTable({
 }) {
   const treeRows = useMemo<ShoppingIngredientTreeRow[]>(() => {
     const ingredientNodes: ShoppingIngredientTreeRow[] = rows.map((row) => {
-      const contributions = visibleContributions(row.item, excluded);
       return {
         id: row.key,
         kind: "ingredient",
         row,
-        subRows: contributions.map((contribution, index) => ({
-          id: `${row.key}::${contribution.lineIndex}:${contribution.via.map((v) => v.recipeId).join("/")}:${index}`,
-          kind: "contribution",
-          parent: row,
-          contribution,
-          subRows: [],
-        })),
+        subRows: [
+          ...(row.item.stock ?? []).map((stock): ShoppingIngredientTreeRow => ({
+            id: `${row.key}::stock:${stock.productId}`,
+            kind: "stock",
+            parent: row,
+            stock,
+            subRows: [],
+          })),
+          ...keyedContributions(row, excluded).map(
+            ({ id, contribution }): ShoppingIngredientTreeRow => ({
+              id,
+              kind: "contribution",
+              parent: row,
+              contribution,
+              subRows: [],
+            }),
+          ),
+        ],
       };
     });
 
@@ -192,7 +222,10 @@ export function ShoppingTable({
   }, [groupByCategory, categoryIdsKey]);
 
   const hasAnyRecordedStock = useMemo(
-    () => rows.some((r) => r.item.haveValue != null && r.item.haveValue > 0),
+    () =>
+      rows.some(
+        (r) => (r.item.haveValue ?? 0) > 0 || (r.item.stock?.length ?? 0) > 0,
+      ),
     [rows],
   );
 
@@ -211,6 +244,7 @@ export function ShoppingTable({
           helper.accessor(
             (item) => {
               if (item.kind === "category") return item.categoryName;
+              if (item.kind === "stock") return item.stock.name;
               return item.kind === "ingredient"
                 ? item.row.item.name
                 : item.contribution.recipeName;
@@ -283,8 +317,8 @@ export function ShoppingTable({
                         ) : null
                       }
                       childCount={
-                        item.subRows.length > 1
-                          ? item.subRows.length
+                        row.item.perMeal.length > 1
+                          ? row.item.perMeal.length
                           : undefined
                       }
                     >
@@ -317,6 +351,19 @@ export function ShoppingTable({
                           </span>
                         ) : null}
                       </div>
+                    </TreeNodeCell>
+                  );
+                }
+
+                if (item.kind === "stock") {
+                  return (
+                    <TreeNodeCell
+                      depth={info.row.depth}
+                      canExpand={false}
+                      isExpanded={false}
+                      onToggle={() => {}}
+                    >
+                      <StockProduct stock={item.stock} />
                     </TreeNodeCell>
                   );
                 }
@@ -370,17 +417,17 @@ export function ShoppingTable({
                       ) : null
                     }
                   >
-                    <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
+                    <span className="flex min-w-0 items-center gap-x-1.5 text-xs whitespace-nowrap">
                       <EntityRefLink
                         entity="meal"
                         id={c.mealId}
                         name={c.mealName || "Meal"}
                         qualifier={formatCalendarDay(c.date, "weekdayNumeric")}
                         bare
-                        className="text-muted-foreground"
+                        className="min-w-0 truncate text-muted-foreground"
                       />
                       <span className="text-muted-foreground">·</span>
-                      <span>
+                      <span className="flex min-w-0 items-center">
                         {c.scale !== 1 ? (
                           <span className="mr-1 font-mono text-2xs text-primary tabular-nums">
                             {c.scale}×
@@ -391,7 +438,7 @@ export function ShoppingTable({
                           id={c.recipeId}
                           name={c.recipeName}
                           bare
-                          className="font-medium"
+                          className="min-w-0 truncate font-medium"
                         />
                       </span>
                       {via ? (
@@ -432,7 +479,31 @@ export function ShoppingTable({
               }),
               cell: ({ row: { original: item } }) => {
                 if (item.kind === "category") return null;
-                if (item.kind === "contribution") return <NoneValue />;
+                if (item.kind === "stock") {
+                  const { incomparable } = stockNotes(
+                    item.stock,
+                    item.parent.item,
+                    preference,
+                  );
+                  return incomparable ? (
+                    <span
+                      title={`${incomparable}: its unit does not convert to this need`}
+                      className="block truncate text-2xs text-muted-foreground"
+                    >
+                      {incomparable}
+                    </span>
+                  ) : null;
+                }
+                if (item.kind === "contribution") {
+                  return (
+                    <UnmetQuantity
+                      row={item.parent}
+                      contribution={item.contribution}
+                      preference={preference}
+                      onToggleCheck={onToggleCheck}
+                    />
+                  );
+                }
                 const row = item.row;
                 if (
                   row.item.membership === "buy" &&
@@ -473,7 +544,8 @@ export function ShoppingTable({
         add(
           helper.accessor(
             (item) => {
-              if (item.kind === "category") return null;
+              if (item.kind === "category" || item.kind === "stock")
+                return null;
               return item.kind === "ingredient"
                 ? item.row.need
                 : item.contribution.needValue;
@@ -488,6 +560,21 @@ export function ShoppingTable({
               }),
               cell: ({ row: { original: item } }) => {
                 if (item.kind === "category") return null;
+                if (item.kind === "stock") {
+                  const { held } = stockNotes(
+                    item.stock,
+                    item.parent.item,
+                    preference,
+                  );
+                  return held ? (
+                    <span
+                      title={`${held} for another line of this list`}
+                      className="block truncate text-2xs text-muted-foreground"
+                    >
+                      {held}
+                    </span>
+                  ) : null;
+                }
                 if (item.kind === "ingredient") {
                   const row = item.row;
                   if (
@@ -513,15 +600,39 @@ export function ShoppingTable({
                 }
                 const c = item.contribution;
                 if (c.needValue != null) {
+                  // Zest and juice come off one lime: say what this line adds
+                  // when an earlier one already takes the rest.
+                  const need = stockRangeText(
+                    {
+                      least: c.needValue,
+                      most: c.needUpperValue ?? c.needValue,
+                    },
+                    item.parent.item,
+                    preference,
+                  );
+                  const adds = c.allocation
+                    ? stockRangeText(
+                        c.allocation.demand,
+                        item.parent.item,
+                        preference,
+                      )
+                    : need;
                   return (
-                    <QuantityDisplay
-                      value={c.needValue}
-                      upperValue={c.needUpperValue}
-                      basisUnit={item.parent.item.basisUnit}
-                      presentation={item.parent.item.presentation}
-                      preference={preference}
-                      className="text-xs text-muted-foreground"
-                    />
+                    <span className="inline-flex flex-wrap items-baseline justify-end gap-x-1">
+                      <QuantityDisplay
+                        value={c.needValue}
+                        upperValue={c.needUpperValue}
+                        basisUnit={item.parent.item.basisUnit}
+                        presentation={item.parent.item.presentation}
+                        preference={preference}
+                        className="text-xs text-muted-foreground"
+                      />
+                      {adds === need ? null : (
+                        <span className="text-2xs text-muted-foreground">
+                          adds {adds}
+                        </span>
+                      )}
+                    </span>
                   );
                 }
                 return (
@@ -550,7 +661,22 @@ export function ShoppingTable({
                   numeric: true,
                 }),
                 cell: ({ row: { original: item } }) => {
-                  if (item.kind !== "ingredient") return null;
+                  if (item.kind === "category") return null;
+                  if (item.kind !== "ingredient") {
+                    const opening =
+                      item.kind === "stock"
+                        ? item.stock.quantities?.opening
+                        : item.contribution.allocation?.opening;
+                    return opening ? (
+                      <StockQuantity
+                        range={opening}
+                        item={item.parent.item}
+                        preference={preference}
+                      />
+                    ) : (
+                      <NoneValue />
+                    );
+                  }
                   if (item.row.item.haveValue == null) return <NoneValue />;
                   return (
                     <QuantityDisplay
@@ -566,6 +692,49 @@ export function ShoppingTable({
               },
             ),
           );
+        }
+
+        if (hasAnyRecordedStock) {
+          const turnOf = (item: ShoppingIngredientTreeRow) => {
+            if (item.kind === "ingredient") return rowStockUse(item.row.item);
+            if (item.kind === "stock") return item.stock.quantities;
+            return item.kind === "contribution"
+              ? item.contribution.allocation
+              : null;
+          };
+          for (const [id, header] of [
+            ["used", "Used"],
+            ["left", "Left"],
+          ] as const) {
+            add(
+              helper.accessor((item) => turnOf(item)?.[id].most ?? null, {
+                id,
+                header,
+                size: 104,
+                minSize: 80,
+                meta: attachCubbyColumnMeta<ShoppingIngredientTreeRow>({
+                  numeric: true,
+                }),
+                cell: ({ row: { original: item } }) => {
+                  if (item.kind === "category") return null;
+                  const range = turnOf(item)?.[id];
+                  return range ? (
+                    <StockQuantity
+                      range={range}
+                      item={
+                        item.kind === "ingredient"
+                          ? item.row.item
+                          : item.parent.item
+                      }
+                      preference={preference}
+                    />
+                  ) : (
+                    <NoneValue />
+                  );
+                },
+              }),
+            );
+          }
         }
 
         if (hasAnyCost) {

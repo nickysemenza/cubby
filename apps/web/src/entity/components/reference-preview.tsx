@@ -1,17 +1,14 @@
 import { useState, type ReactNode } from "react";
 
 import type { ReferenceItem } from "~/entity/entity-references";
+import {
+  type LinkedRecord,
+  LinkedRecordProvider,
+} from "~/entity/preview/linked-record-context";
 import { ChipCluster } from "~/ui/domain/chip-cluster";
 import { Button } from "~/ui/primitives/button";
 
-/** A declaration bounds dense multi-reference cells without hiding the remaining records. */
-export function ReferencePreview({
-  items,
-  limit,
-  renderItem,
-  singleLine = false,
-  trailing,
-}: {
+interface ReferencePreviewProps {
   items: readonly ReferenceItem[];
   limit: number | null;
   renderItem: (item: ReferenceItem) => ReactNode;
@@ -22,7 +19,30 @@ export function ReferencePreview({
   singleLine?: boolean;
   /** Rendered after the chips, on the same line (e.g. a "View all" link). */
   trailing?: ReactNode;
+}
+
+/** A declaration bounds dense multi-reference cells without hiding the remaining records. */
+export function ReferencePreview({
+  linked,
+  ...preview
+}: ReferencePreviewProps & {
+  /** What these records are to the one showing them; leads their previews. */
+  linked?: LinkedRecord;
 }) {
+  return (
+    <LinkedRecordProvider value={linked ?? null}>
+      <ReferenceItems {...preview} />
+    </LinkedRecordProvider>
+  );
+}
+
+function ReferenceItems({
+  items,
+  limit,
+  renderItem,
+  singleLine = false,
+  trailing,
+}: ReferencePreviewProps) {
   const [expanded, setExpanded] = useState(false);
   const visible = expanded || limit === null ? items : items.slice(0, limit);
   if (singleLine)

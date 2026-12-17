@@ -121,6 +121,8 @@
         // sources and lint rules never reach the bundle. Keep colocated web
         // tests in scope because Tailwind scans the app for class names.
         "!{projectRoot}/tests/**/*",
+        // Native test drivers are excluded from Tailwind in src/styles.css.
+        "!{projectRoot}/tooling/native/**/*",
         "{workspaceRoot}/tools/**",
         "!{workspaceRoot}/tools/oxlint/**",
         "{workspaceRoot}/packages/**",

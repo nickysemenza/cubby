@@ -30,6 +30,7 @@ import {
   isAssumedTapWater,
   isOptionalPurchase,
   shoppingItemKey,
+  mealShoppingItems,
   type ShoppingRow,
 } from "./shopping-model";
 
@@ -492,7 +493,7 @@ export function buildMealDetailTree({
   shopping?: ShoppingListOut;
   checked?: ReadonlySet<string>;
 }): MealTreeRow[] {
-  const items = shopping?.items ?? [];
+  const items = mealShoppingItems(shopping?.items ?? [], mealId);
   const allDecisions = (shopping?.decisionNodes ?? []).filter(
     (node) => node.mealId === mealId,
   );

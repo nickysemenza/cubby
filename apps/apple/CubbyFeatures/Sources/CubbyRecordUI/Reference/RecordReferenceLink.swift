@@ -134,11 +134,15 @@ struct RecordReferenceLabel: View {
     }
 }
 
-/// Open / Copy link / Copy shortcode / Share for any reference, with the iOS peek preview.
+/// Open / Copy link / Copy shortcode / Share for any reference, with its preview: the long-press
+/// peek on iOS, a Preview item on Mac.
 package struct RecordReferenceMenu: ViewModifier {
     let ref: RecordReference
     var openAction: (() -> Void)? = nil
     @Environment(AppModel.self) private var appModel
+    #if os(macOS)
+        @State private var previewing = false
+    #endif
 
     package init(ref: RecordReference, openAction: (() -> Void)? = nil) {
         self.ref = ref
@@ -153,7 +157,12 @@ package struct RecordReferenceMenu: ViewModifier {
                 RecordPeek(ref: ref).environment(appModel)
             }
         #else
-            content.contextMenu { RecordReferenceMenuItems(ref: ref, openAction: openAction) }
+            content
+                .contextMenu {
+                    if ref.opens { Button("Preview") { previewing = true } }
+                    RecordReferenceMenuItems(ref: ref, openAction: openAction)
+                }
+                .popover(isPresented: $previewing) { RecordPeek(ref: ref).environment(appModel) }
         #endif
     }
 }

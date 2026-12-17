@@ -76,7 +76,7 @@ import { validateLiveInheritedPolicies } from "~/domains/expense/server/repo/inh
 import { loadImageAnalysisSummaries } from "~/domains/image/server/repo/image-analysis-summary";
 import { productHasDisplayableImageSql } from "~/domains/image/server/repo/image-displayability";
 import { hydrateImageReadProjection } from "~/domains/image/server/repo/image-read-projection";
-import { getRecipeUsagesForIngredient } from "~/domains/ingredient/server/repo/recipe-usages";
+import { loadIngredientRecipeUsages } from "~/domains/ingredient/server/repo/recipe-usages";
 import { productOwnerFilterSql } from "~/domains/inventory/server/repo/ownership";
 import { loadStoredInventoryValuations } from "~/domains/inventory/server/repo/valuation";
 import { parseLocationType } from "~/domains/location/server/repo/parse-type";
@@ -877,24 +877,15 @@ export const productScaffold = listScaffold<
       const recipeUsages = bind.batch(async (page) => {
         const linked = await ingredients.load(page);
         const database = readerDatabase(page.db);
-        const usages = new Map<
-          ProductId,
-          Awaited<
-            ReturnType<typeof getRecipeUsagesForIngredient>
-          >["recipeUsages"]
-        >();
-        for (const row of page.rows) {
-          const live = row.ingredientId
-            ? linked.get(row.ingredientId)
-            : undefined;
-          usages.set(
+        const byIngredient = await loadIngredientRecipeUsages(database, [
+          ...new Set([...linked.values()].map((row) => row.id)),
+        ]);
+        const usages = new Map(
+          page.rows.map((row) => [
             row.id,
-            live
-              ? (await getRecipeUsagesForIngredient(database, live.id))
-                  .recipeUsages
-              : [],
-          );
-        }
+            row.ingredientId ? (byIngredient.get(row.ingredientId) ?? []) : [],
+          ]),
+        );
         return usages;
       });
       return [

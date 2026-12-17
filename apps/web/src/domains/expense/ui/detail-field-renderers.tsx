@@ -1,9 +1,13 @@
 import { fieldDecisionOf, fieldValueOf } from "@cubby/schemas/field-envelope";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { ExpenseItemDetailReview } from "~/domains/finance/ui/spending-classification-review";
+import {
+  ExpenseItemDetailReview,
+  PurchaseDefaultReview,
+} from "~/domains/finance/ui/spending-classification-review";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { renderDetailFieldValue } from "~/entity/display/entity-display";
+import { entityDetailFor } from "~/entity/entity-detail";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { useEntityMetadata } from "~/entity/metadata";
 import { formatCurrency } from "~/lib/number-format";
@@ -61,6 +65,56 @@ export function ExpenseProjectField({ expense }: { expense: ExpenseOut }) {
   );
 }
 
+export function ExpenseCategoryReview({ id }: { id: string }) {
+  const query = useQuery(entityDetailFor("expense").queryOptions(id));
+  if (query.isError)
+    return (
+      <Description>
+        Could not load the expense.{" "}
+        <button
+          type="button"
+          className="text-link"
+          onClick={() => void query.refetch()}
+        >
+          Retry
+        </button>
+      </Description>
+    );
+  if (!query.data)
+    return (
+      <Description>
+        {query.isPending ? "Loading expense…" : "Expense unavailable"}
+      </Description>
+    );
+  return <CategoryScope expense={query.data} />;
+}
+
+function CategoryScope({ expense }: { expense: ExpenseOut }) {
+  const { controls, assignment } = expense.fields.spendingCategoryId.current;
+  const purchaseId = fieldValueOf(expense.fields.purchaseId);
+  if (
+    controls.kind !== "editable" ||
+    fieldValueOf(expense.fields.lineKind) !== "principal"
+  )
+    return <Description>This line cannot be edited here.</Description>;
+  return (
+    <Stack gap="sm">
+      <ExpenseItemDetailReview
+        key={expense.id}
+        expenseIds={[expense.id]}
+        canReset={
+          assignment?.kind === "value" && controls.reset.kind === "available"
+        }
+      />
+      {purchaseId && (
+        <Disclosure keepFolded summary="Review the purchase default">
+          <PurchaseDefaultReview key={purchaseId} purchaseId={purchaseId} />
+        </Disclosure>
+      )}
+    </Stack>
+  );
+}
+
 export function ExpenseCategoryField({ expense }: { expense: ExpenseOut }) {
   const queryClient = useQueryClient();
   const metadata = useEntityMetadata("expense");
@@ -68,22 +122,16 @@ export function ExpenseCategoryField({ expense }: { expense: ExpenseOut }) {
     (field) => field.key === "spendingCategoryId",
   );
   if (!categoryField) return null;
-  const saved = expense.fields.spendingCategoryId.current.assignment;
+  const { controls } = expense.fields.spendingCategoryId.current;
   const canUseDetail =
-    saved?.kind === "value" &&
-    saved.value !== null &&
+    controls.kind === "editable" &&
     fieldValueOf(expense.fields.lineKind) === "principal";
   return (
     <Stack gap="xs">
       {renderDetailFieldValue(queryClient, "expense", expense, categoryField)}
       {canUseDetail && (
-        <Disclosure summary="Use item detail">
-          <Description>
-            Review removing this line's saved spending category. Product,
-            purchase and merchant rules will resolve it again; recorded money
-            stays unchanged.
-          </Description>
-          <ExpenseItemDetailReview expenseIds={[expense.id]} />
+        <Disclosure summary="Review spending category">
+          <CategoryScope expense={expense} />
         </Disclosure>
       )}
     </Stack>

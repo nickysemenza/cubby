@@ -15,9 +15,9 @@ import {
 } from "~/lib/chart-theme";
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
-import { EChart } from "~/ui/data-ink/echarts";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { MiddleTruncate } from "~/ui/data-ink/middle-truncate";
+import { PeriodChart } from "~/ui/data-ink/period-chart";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import {
   createCubbyColumnCollection,
@@ -349,9 +349,23 @@ function NeonTimeline({
       title="Neon wakes (24h, Pacific)"
       caption="Daytime wakes vs. quiet-hours (23:00–07:00 PT) interactive and routine wakes."
     >
-      <div className="h-44 w-full">
-        <EChart
+      <div className="h-56 w-full">
+        <PeriodChart
           option={option}
+          periods={chartData.map((d) => d.hour)}
+          describe={(index) => {
+            const datum = chartData[index];
+            return datum
+              ? datum.label +
+                  " PT · " +
+                  datum.daytime +
+                  " daytime · " +
+                  datum.quietInteractive +
+                  " interactive · " +
+                  datum.quietRoutine +
+                  " routine"
+              : "No data";
+          }}
           ariaLabel="Neon database wakes over the last 24 hours by Pacific hour"
         />
       </div>

@@ -7,6 +7,7 @@ import {
 import type { FieldExplanationOutput } from "@cubby/schemas/field-explanation";
 import { lazy, Suspense, useId, useMemo, useState } from "react";
 
+import { useInspectorDraft } from "~/entity/fields/explanation/inspector-draft";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { dataQuality } from "~/integrations/tanstack-query/generated/domains/dataQuality.gen";
 import { formatInstant } from "~/lib/date-format";
@@ -42,6 +43,7 @@ export function ExceptionControls({
 }) {
   const fieldId = useId();
   const [accepting, setAccepting] = useState(false);
+  useInspectorDraft(accepting);
   const [reason, setReason] = useState(check.exceptionReasons[0]?.reason);
   const [note, setNote] = useState("");
   const reasonOptions = useMemo<PickerOption[]>(

@@ -93,6 +93,18 @@ describe("reviewed spending classification", () => {
       productCategoryId: parseShortcodeFor("productCategory", target.shortcode),
     };
     const preview = await previewSpendingClassificationReview(ctx.db, request);
+    expect(preview.records).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          expenseId: line.shortcode,
+          outcome: "changed",
+        }),
+        expect.objectContaining({
+          expenseId: override.shortcode,
+          outcome: "preserved",
+        }),
+      ]),
+    );
     expect(preview.changedExpenseCount).toBe(1);
     expect(
       (
@@ -504,17 +516,23 @@ describe("reviewed spending classification", () => {
         request,
       );
       expect(preview.changedExpenseCount).toBe(1);
-      await expect(
-        applySpendingClassificationReview(context(), {
-          request,
-          fingerprint: preview.fingerprint,
-        }),
-      ).resolves.toMatchObject({ applied: true, updatedRecords: 1 });
+      const saved = await applySpendingClassificationReview(context(), {
+        request,
+        fingerprint: preview.fingerprint,
+      });
+      expect(saved).toMatchObject({ applied: true, updatedRecords: 1 });
       const resolved = await unwrapDb(ctx.db).execute(
         sql`SELECT ${effectiveExpenseSpendingCategorySql("e")} AS category FROM "Expense" e WHERE e.id=${expense.id}`,
         "objects",
       );
       expect(resolved[0]?.category).toBe(category.id);
+      if (!saved.undo) throw new Error("Missing policy inverse");
+      await applySpendingClassificationReview(context(), saved.undo);
+      const restored = await unwrapDb(ctx.db).execute(
+        sql`SELECT ${effectiveExpenseSpendingCategorySql("e")} AS category FROM "Expense" e WHERE e.id=${expense.id}`,
+        "objects",
+      );
+      expect(restored[0]?.category).toBeNull();
       // A completed review cannot authorize a later unrelated request.
       await expect(unreviewed()).rejects.toThrow(
         /spendingClassification.preview/,
@@ -589,6 +607,165 @@ describe("reviewed spending classification", () => {
         fingerprint: preview.fingerprint,
       }),
     ).rejects.toThrow(/changed/i);
+  });
+
+  it("repairs a deleted vendor default without offering an invalid inverse", async () => {
+    const retired = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "Retired policy",
+    });
+    const category = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "Updated policy",
+    });
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Fixture workshop",
+      defaultSpendingCategoryId: retired.id,
+      spendingProfile: "restaurant",
+    });
+    await unwrapDb(ctx.db).execute(
+      sql`UPDATE "SpendingCategory" SET "deletedAt"=now() WHERE id=${retired.id}::uuid`,
+    );
+    const request = {
+      action: "vendor" as const,
+      vendorId: parseShortcodeFor("vendor", vendor.shortcode),
+      spendingProfile: "restaurant" as const,
+      defaultSpendingCategoryId: parseShortcodeFor(
+        "spendingCategory",
+        category.shortcode,
+      ),
+    };
+    const review = await previewSpendingClassificationReview(ctx.db, request);
+    const saved = await applySpendingClassificationReview(context(), {
+      request,
+      fingerprint: review.fingerprint,
+    });
+    expect(saved.applied).toBe(true);
+    expect(saved.undo).toBeUndefined();
+  });
+
+  it.each(["manual", "legacy"] as const)(
+    "reviews a %s purchase default without replacing a line override",
+    async (origin) => {
+      const category = await insertWithShortcode(ctx.db, "spendingCategory", {
+        name: "Fixture materials",
+      });
+      const explicit = await insertWithShortcode(ctx.db, "spendingCategory", {
+        name: "Fixture project",
+      });
+      const purchase = await insertWithShortcode(ctx.db, "purchase", {
+        date: "2026-09-01",
+        vendorId: await findOrCreateVendor(ctx.db, "Synthetic vendor"),
+        spendingCategoryOrigin: origin,
+      });
+      const line = (spendingCategoryId: typeof category.id | null) =>
+        insertWithShortcode(ctx.db, "expense", {
+          lineKind: "principal",
+          name: "Fixture part",
+          purchaseId: purchase.id,
+          spendingCategoryId,
+          date: "2026-09-01",
+          cost: 500n,
+          costType: "materials",
+          trade: "other",
+        });
+      const first = await line(null);
+      const second = await line(explicit.id);
+      const request = {
+        action: "purchase" as const,
+        purchaseId: parseShortcodeFor("purchase", purchase.shortcode),
+        spendingCategoryId: parseShortcodeFor(
+          "spendingCategory",
+          category.shortcode,
+        ),
+      };
+      const review = await previewSpendingClassificationReview(ctx.db, request);
+      expect(review.recordCounts).toEqual({
+        changed: 1,
+        assignment: 0,
+        preserved: 1,
+      });
+      expect(review.records).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            expenseId: first.shortcode,
+            outcome: "changed",
+          }),
+          expect.objectContaining({
+            expenseId: second.shortcode,
+            outcome: "preserved",
+          }),
+        ]),
+      );
+      const read = () =>
+        unwrapDb(ctx.db).execute(
+          sql`SELECT ${effectiveExpenseSpendingCategorySql("e")} AS category FROM "Expense" e WHERE e.id=${first.id}`,
+          "objects",
+        );
+      expect((await read())[0]?.category).toBeNull();
+      const saved = await applySpendingClassificationReview(context(), {
+        request,
+        fingerprint: review.fingerprint,
+      });
+      expect((await read())[0]?.category).toBe(category.id);
+      expect(Boolean(saved.undo)).toBe(origin === "manual");
+      if (origin === "legacy") {
+        // Clearing this assignment would leave a manual origin behind.
+        return;
+      }
+      if (!saved.undo) throw new Error("Missing purchase inverse");
+      await applySpendingClassificationReview(context(), saved.undo);
+      expect((await read())[0]?.category).toBeNull();
+    },
+  );
+
+  it("restores inheritance and refuses stale undo after an affected edit", async () => {
+    const category = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "Fixture gifts",
+    });
+    const expense = await insertWithShortcode(ctx.db, "expense", {
+      lineKind: "principal",
+      name: "Fixture purchase",
+      cost: 1234n,
+      date: "2026-09-01",
+      costType: "materials",
+      trade: "other",
+    });
+    const request = {
+      action: "expenses" as const,
+      expenseIds: [parseShortcodeFor("expense", expense.shortcode)],
+      spendingCategoryId: parseShortcodeFor(
+        "spendingCategory",
+        category.shortcode,
+      ),
+    };
+    const preview = await previewSpendingClassificationReview(ctx.db, request);
+    const saved = await applySpendingClassificationReview(context(), {
+      request,
+      fingerprint: preview.fingerprint,
+    });
+    if (!saved.undo) throw new Error("Missing inverse");
+    await applySpendingClassificationReview(context(), saved.undo);
+    const read = () =>
+      unwrapDb(ctx.db).execute(
+        sql`SELECT "spendingCategoryId" FROM "Expense" WHERE id=${expense.id}`,
+        "objects",
+      );
+    expect((await read())[0]?.spendingCategoryId).toBeNull();
+    const fresh = await previewSpendingClassificationReview(ctx.db, request);
+    const reapplied = await applySpendingClassificationReview(context(), {
+      request,
+      fingerprint: fresh.fingerprint,
+    });
+    if (!reapplied.undo) throw new Error("Missing inverse");
+    await updatePurchaseEventWhere(
+      ctx.db,
+      "expense",
+      { cost: 1500n },
+      sql`id=${expense.id}`,
+    );
+    await expect(
+      applySpendingClassificationReview(context(), reapplied.undo),
+    ).rejects.toThrow(/changed/i);
+    expect((await read())[0]?.spendingCategoryId).toBe(category.id);
   });
 
   it("previews exact money without writes and rejects changed history before apply", async () => {

@@ -1,6 +1,8 @@
 import { productDetailOut as productWithFoodOut } from "@cubby/schemas/entities/product";
 import { productShortcode } from "@cubby/schemas/identifiers";
 import {
+  productPaidPrice,
+  productPaidPriceInput,
   productBulkCandidatesInput,
   productBulkCandidatesOut,
   productExternalIdCollisionInput,
@@ -207,6 +209,13 @@ export const productContract = defineContract(
           ["product", "component"],
         ],
       },
+    }),
+    paidPrices: query({
+      native: { method: "productPaidPrices" },
+      note: "Recent dated acquisitions for product price comparisons. Each point links to its expense.",
+      input: productPaidPriceInput,
+      output: z.array(productPaidPrice),
+      cache: { tags: [["product"], ["purchase"], ["expense"]] },
     }),
     kitComponentRows: query({
       ...productWorkflowSchemas.kitComponentRows,

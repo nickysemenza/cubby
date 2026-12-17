@@ -574,9 +574,10 @@ export function BulkEditDialogBody({
             if (!field) return { current: "—", next: "—", unchanged: true };
             const nextValue =
               modes[key] === "clear" ? null : form.getValues(key);
+            const label = dirtyKeys.length > 1 ? field.label + " · " : "";
             return {
-              current: formatBulkEditValue(entity, field, item[key]),
-              next: formatBulkEditValue(entity, field, nextValue),
+              current: label + formatBulkEditValue(entity, field, item[key]),
+              next: label + formatBulkEditValue(entity, field, nextValue),
               unchanged: isSameValue(item[key], nextValue),
             };
           });

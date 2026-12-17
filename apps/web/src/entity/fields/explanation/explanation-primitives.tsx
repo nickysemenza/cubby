@@ -1,4 +1,5 @@
 import { auditEntitySchema } from "@cubby/schemas/audit";
+import { dataCheck } from "@cubby/schemas/data-quality";
 import { entitySchema, type Entity } from "@cubby/schemas/entity";
 import { explanationFactLabel } from "@cubby/schemas/field-envelope-presentation";
 import type { fieldExplanationSource } from "@cubby/schemas/field-explanation";
@@ -7,6 +8,7 @@ import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { CheckOutcome } from "~/entity/display/check-outcome";
 import { ResolvedListValue } from "~/entity/display/resolved-list-value";
 import { isBrowserRoutedEntity } from "~/entity/entity-identity";
 import { formatCurrency } from "~/lib/number-format";
@@ -62,6 +64,15 @@ export function ReadableExplanationValue({
 }) {
   if (value === null) return <NoneValue />;
   const textValue = z.string().safeParse(value);
+  if (
+    property &&
+    (value === "pass" ||
+      value === "gap" ||
+      value === "not_applicable" ||
+      value === "excepted") &&
+    dataCheck.safeParse(property).success
+  )
+    return <CheckOutcome state={value} />;
   if (textValue.success && property === "externalId")
     return <span className="break-words">{textValue.data}</span>;
   const reference = textValue.success ? parseShortcode(textValue.data) : null;
@@ -272,21 +283,34 @@ function ReadableExplanationRecord({
   }
   return (
     <div className="@container">
-      <dl className="grid gap-x-3 gap-y-1.5 text-xs @min-[18rem]:grid-cols-[minmax(6.5rem,auto)_minmax(0,1fr)]">
-        {Object.entries(record.data).map(([key, item]) => (
-          <div key={key} className="contents">
-            <dt className="text-muted-foreground @min-[18rem]:whitespace-nowrap">
-              {explanationFactLabel(key) ?? humanizeSnakeOrCamel(key)}
-            </dt>
-            <dd className="min-w-0">
-              <ReadableExplanationValue
-                value={item}
-                depth={depth + 1}
-                property={key}
-              />
-            </dd>
-          </div>
-        ))}
+      <dl className="grid gap-x-5 gap-y-1.5 text-xs @min-[36rem]:grid-cols-2">
+        {Object.entries(record.data).map(([key, item]) => {
+          const wide =
+            (item !== null && typeof item === "object") ||
+            (typeof item === "string" &&
+              (item.length > 32 || item.includes("\n")));
+          return (
+            <div
+              key={key}
+              className={
+                wide
+                  ? "col-span-full grid min-w-0 gap-1"
+                  : "grid min-w-0 grid-cols-[36%_minmax(0,1fr)] items-baseline gap-x-2 @max-[15rem]:grid-cols-1"
+              }
+            >
+              <dt className="[overflow-wrap:anywhere] text-muted-foreground">
+                {explanationFactLabel(key) ?? humanizeSnakeOrCamel(key)}
+              </dt>
+              <dd className="min-w-0 [overflow-wrap:anywhere]">
+                <ReadableExplanationValue
+                  value={item}
+                  depth={depth + 1}
+                  property={key}
+                />
+              </dd>
+            </div>
+          );
+        })}
       </dl>
     </div>
   );

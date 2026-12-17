@@ -19,6 +19,7 @@ import {
 import { uniqueBy } from "./base-entity";
 import {
   aggregatedNeedOut,
+  contributionAllocation,
   decisionNodeOptionOut,
   decisionSourceSchema,
   needViaOut,
@@ -414,6 +415,7 @@ export const shoppingListContribution = z.object({
   amount: amount.nullable(),
   lineIndex: z.number().int().nonnegative(),
   via: z.array(needViaOut),
+  ...contributionAllocation,
 });
 export type ShoppingListContribution = z.infer<typeof shoppingListContribution>;
 
@@ -469,6 +471,7 @@ export const shoppingListItem = aggregatedNeedOut
   .omit({ sources: true })
   .extend({
     membership: z.enum(["buy", "usuallyOnHand", "covered"]),
+    /** In meal order, the order stock is allocated in. */
     perMeal: z.array(shoppingListContribution),
   });
 export type ShoppingListItem = z.infer<typeof shoppingListItem>;

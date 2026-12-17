@@ -90,3 +90,12 @@ export const getDefaultShoppingRange = (
     to: shiftPlainDate(weekStart, 6),
   };
 };
+
+/** Allocate current stock to upcoming plans only. Past dates retain their historical week. */
+export function mealAllocationStart(
+  date: string,
+  today = householdLocalDate(),
+) {
+  if (date >= today) return today;
+  return getDefaultShoppingRange(parsePlainDate(date)).from;
+}

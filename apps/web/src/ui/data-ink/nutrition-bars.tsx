@@ -3,8 +3,9 @@ import {
   type MeasureEstimate,
   type NutritionEstimate,
 } from "@cubby/schemas/nutrition";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 
+import { formatCount } from "~/lib/number-format";
 import { aggregateEstimates, scaleNutrition } from "~/lib/nutrition-estimates";
 import { estimateStatusText, formatEstimate } from "~/lib/nutrition-format";
 import type { IngredientDataItem } from "~/lib/recipe-costing";
@@ -80,7 +81,9 @@ export default function NutritionBars({
   basisLabel: string;
   factor?: number;
 }) {
+  const [selected, setSelected] = useState<string | null>(null);
   const {
+    remainingRows,
     calorieRows,
     geometryKcal,
     macroTotals,
@@ -137,6 +140,7 @@ export default function NutritionBars({
       (nutrition != null && estimateUsesKnownGeometry(nutrition.kcal));
 
     return {
+      remainingRows,
       calorieRows,
       geometryKcal,
       macroTotals,
@@ -156,6 +160,9 @@ export default function NutritionBars({
     );
   }
 
+  const active = calorieRows.find((row) => row.key === selected);
+  const select = (key: string) =>
+    setSelected((current) => (current === key ? null : key));
   const calorieTotal = nutrition.kcal;
   const macroUsesKnownGeometry = macroTotals.some(
     (macro) =>
@@ -183,9 +190,7 @@ export default function NutritionBars({
 
         {geometryKcal > 0 ? (
           <>
-            <div
-              // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- A <fieldset> implies form controls; this groups read-only meters.
-              role="group"
+            <fieldset
               className="mt-2 flex h-7 overflow-hidden rounded-well border border-border bg-card"
               aria-label="Known calorie contributions by ingredient"
             >
@@ -196,18 +201,22 @@ export default function NutritionBars({
                 const label = `${row.name}: ${formatKcal(row.estimate)}`;
                 const share = Math.round((amount / geometryKcal) * 100);
                 return (
-                  <div
+                  <button
+                    type="button"
                     key={row.key}
-                    // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- A native <meter> cannot be a flex segment with a series fill across browsers.
-                    role="meter"
-                    aria-label={label}
-                    aria-valuenow={share}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuetext={`${share}% of known calories`}
-                    title={label}
-                    className="h-full border-r border-card last:border-r-0"
+                    aria-label={label + ", " + share + "% of known calories"}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape" && active) {
+                        event.stopPropagation();
+                        setSelected(null);
+                      }
+                    }}
+                    aria-pressed={selected === row.key}
+                    onClick={() => select(row.key)}
+                    title={label + " · " + share + "%"}
+                    className="h-full cursor-pointer border-r border-card last:border-r-0 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset motion-safe:transition-opacity"
                     style={{
+                      opacity: active && active.key !== row.key ? 0.5 : 1,
                       width: `${(amount / geometryKcal) * 100}%`,
                       backgroundColor:
                         SEGMENT_COLORS[index % SEGMENT_COLORS.length],
@@ -215,12 +224,21 @@ export default function NutritionBars({
                   />
                 );
               })}
-            </div>
+            </fieldset>
             <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
               {calorieRows.map((row, index) => (
-                <span
+                <button
+                  type="button"
+                  aria-pressed={row.key === selected}
+                  onClick={() => select(row.key)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape" && active) {
+                      event.stopPropagation();
+                      setSelected(null);
+                    }
+                  }}
                   key={row.key}
-                  className="inline-flex items-center gap-2 font-sans text-2xs text-muted-foreground"
+                  className="inline-flex min-h-7 items-center gap-2 font-sans text-xs text-muted-foreground hover:underline aria-pressed:text-foreground aria-pressed:underline pointer-coarse:min-h-11"
                 >
                   <span
                     aria-hidden="true"
@@ -231,9 +249,26 @@ export default function NutritionBars({
                     }}
                   />
                   {row.name} · {formatKcal(row.estimate)}
-                </span>
+                </button>
               ))}
             </div>
+            {active && hasKnownEstimate(active.estimate) && (
+              <output className="mt-1 block border-t border-border pt-2 text-xs tabular-nums">
+                {active.name} · {formatKcal(active.estimate)} ·{" "}
+                {Math.round((active.estimate.lower / geometryKcal) * 100)}% of{" "}
+                {formatCount(geometryKcal, 1)} known kcal
+                {active.key === "other" &&
+                  remainingRows.map((row) => (
+                    <span
+                      className="mt-1 flex justify-between gap-2"
+                      key={row.key}
+                    >
+                      {row.name}
+                      <span>{formatKcal(row.estimate)}</span>
+                    </span>
+                  ))}
+              </output>
+            )}
             {usesKnownGeometry && (
               <p className="mt-2 font-sans text-2xs text-muted-foreground">
                 Bar widths use known subtotals and lower range bounds; labels
@@ -293,9 +328,9 @@ export default function NutritionBars({
                   className="h-3.5 overflow-hidden rounded-well border border-border bg-card"
                 >
                   <div
-                    className="h-full"
+                    className="h-full origin-left motion-safe:transition-transform motion-safe:duration-150 rtl:origin-right"
                     style={{
-                      width: `${macroShare}%`,
+                      transform: `scaleX(${macroShare / 100})`,
                       backgroundColor: macro.color,
                     }}
                   />

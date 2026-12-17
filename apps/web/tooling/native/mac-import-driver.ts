@@ -69,7 +69,7 @@ export class MacImportDriver {
   }
 
   private presentationAction(
-    action: "press" | "scroll",
+    action: "press" | "scroll" | "scrollRight",
     containerID: string,
     value: string,
   ): boolean {
@@ -128,19 +128,22 @@ export class MacImportDriver {
       const entry = import.meta.resolve("agent-device");
       // The pinned SDK owns its Swift-source fingerprint and helper build/cache.
       // This metadata-only call avoids opening or relaunching an app session.
-      const helper = z
-        .object({
-          t: z.object({
-            resolveFrontmostMacOsApp: z
-              .instanceof(Function)
-              .transform(
-                (resolve) => async (): Promise<MacAppIdentity> =>
-                  macAppIdentity.parse(await resolve()),
-              ),
-          }),
-        })
-        .parse(await import(new URL("helper.js", entry).href));
-      await helper.t.resolveFrontmostMacOsApp();
+      // Bundling changes the export key between SDK revisions.
+      const module = await import(new URL("helper.js", entry).href);
+      const resolver = z.object({
+        resolveFrontmostMacOsApp: z
+          .instanceof(Function)
+          .transform(
+            (resolve) => async (): Promise<MacAppIdentity> =>
+              macAppIdentity.parse(await resolve(process.env)),
+          ),
+      });
+      const helper = Object.values(module)
+        .map((value) => resolver.safeParse(value))
+        .find((result) => result.success);
+      if (!helper)
+        throw new Error("The agent-device SDK has no Mac app resolver");
+      await helper.data.resolveFrontmostMacOsApp();
     }
     return createHash("sha256").update(readFileSync(this.helper)).digest("hex");
   }
@@ -151,7 +154,9 @@ export class MacImportDriver {
     try {
       output = execFileSync(this.helper, args, {
         encoding: "utf8",
-        timeout: 10000,
+        // A full SwiftUI table and its popover can take over ten seconds
+        // to enumerate under load. Keep the shorter input deadline.
+        timeout: args[0] === "snapshot" ? 30000 : 10000,
         maxBuffer: 4 * 1024 * 1024,
       });
     } catch (error) {
@@ -277,7 +282,13 @@ export class MacImportDriver {
       );
     }
     this.nodes = data.nodes;
-    if (data.nodes.some((node) => role(node) === "popover")) {
+    if (
+      data.nodes.some(
+        (node) =>
+          role(node) === "popover" ||
+          node.identifier === "browse.product.table",
+      )
+    ) {
       const supplemental = z
         .array(nodeSchema)
         .parse(
@@ -326,8 +337,12 @@ export class MacImportDriver {
         const key = part[1],
           value = part[2] ?? part[3];
         switch (key) {
+          case "within":
+            return (
+              this.ancestor(node, (entry) => entry.identifier === value) != null
+            );
           case "id":
-            return node.identifier === value;
+            return (node.identifier ?? "") === value;
           case "text":
           case "label":
             return node.label === value || node.value === value;
@@ -344,11 +359,13 @@ export class MacImportDriver {
     );
   }
 
-  private buttonContainer(node: Node): string | undefined {
+  private ancestor(
+    node: Node,
+    matches: (entry: Node) => boolean,
+  ): Node | undefined {
     let current: Node | undefined = node;
     for (let depth = 0; current && depth < 32; depth++) {
-      if (["window", "popover"].includes(role(current)) && current.identifier)
-        return current.identifier;
+      if (matches(current)) return current;
       const parentIndex: Node["parentIndex"] = current.parentIndex;
       current =
         parentIndex == null
@@ -385,7 +402,13 @@ export class MacImportDriver {
       throw new Error(
         `Expected one finite actionable native target: ${selector} (${matches.length})`,
       );
-    const buttonScope = containerID ?? this.buttonContainer(node);
+    const buttonScope =
+      containerID ??
+      this.ancestor(
+        node,
+        (entry) =>
+          ["window", "popover"].includes(role(entry)) && !!entry.identifier,
+      )?.identifier;
     if (
       buttonScope &&
       role(node) === "button" &&
@@ -513,15 +536,21 @@ export class MacImportDriver {
     );
   }
 
-  async wait(selector: string, present = true): Promise<void> {
+  async wait(
+    expected: string | readonly [string, ...string[]],
+    present = true,
+  ): Promise<void> {
+    const selectors = typeof expected === "string" ? [expected] : expected;
     const started = Date.now();
-    const args = [present ? "wait" : "wait-absent", selector];
+    const args = [present ? "wait" : "wait-absent", ...selectors];
     let output = "";
     try {
       await pollUntil(
         () => {
           output = this.observe();
-          return this.matching(selector).length > 0 === present
+          return selectors.every(
+            (selector) => this.matching(selector).length > 0 === present,
+          )
             ? true
             : undefined;
         },
@@ -535,13 +564,16 @@ export class MacImportDriver {
   }
 
   async scrollTo(
-    selector: string,
+    expected: string | readonly [string, ...string[]],
     containerID: string,
-    direction: "up" | "down" = "down",
+    direction: "up" | "down" | "right" = "down",
   ): Promise<void> {
+    const selectors = typeof expected === "string" ? [expected] : expected;
     const started = Date.now();
     let output = "";
-    while (Date.now() - started < 30000) {
+    let step = direction === "right" ? 0.09 : direction === "up" ? -0.26 : 0.26;
+    let scrolls = 0;
+    while (true) {
       output = this.observe();
       const container = this.matching(`id=${containerID}`)[0]?.rect;
       const windows = this.nodes
@@ -549,43 +581,60 @@ export class MacImportDriver {
         .flatMap((node) => (node.rect ? [node.rect] : []));
       if (
         container &&
-        this.matching(selector).some((node) => {
-          const rect = node.rect;
-          return windows.some(
-            (window) =>
-              rect &&
-              rect.width > 0 &&
-              rect.height > 0 &&
-              rect.x >= Math.max(container.x, window.x) &&
-              rect.y >= Math.max(container.y, window.y) &&
-              rect.x + rect.width <=
-                Math.min(
-                  container.x + container.width,
-                  window.x + window.width,
-                ) &&
-              rect.y + rect.height <=
-                Math.min(
-                  container.y + container.height,
-                  window.y + window.height,
-                ),
-          );
-        })
+        selectors.every((selector) =>
+          this.matching(selector).some((node) => {
+            const rect = node.rect;
+            return windows.some(
+              (window) =>
+                rect &&
+                rect.width > 0 &&
+                rect.height > 0 &&
+                rect.x >= Math.max(container.x, window.x) &&
+                rect.y >= Math.max(container.y, window.y) &&
+                rect.x + rect.width <=
+                  Math.min(
+                    container.x + container.width,
+                    window.x + window.width,
+                  ) &&
+                rect.y + rect.height <=
+                  Math.min(
+                    container.y + container.height,
+                    window.y + window.height,
+                  ),
+            );
+          }),
+        )
       ) {
-        this.record(["visible", selector, containerID], 0, output, started);
+        this.record(["visible", ...selectors, containerID], 0, output, started);
         return;
       }
+      // A Mac under load can spend several seconds taking one snapshot.
+      // Bound scrolls as well as time, and observe each result before failing.
+      if (
+        scrolls >= 12 ||
+        (Date.now() - started >= 30000 && (!container || scrolls >= 5))
+      )
+        break;
       if (container) {
+        const first = this.matching(selectors[0]!)[0]?.rect;
+        if (direction !== "right" && first && first.height > 0) {
+          // A long outline may move by more than a viewport. Reverse and
+          // halve the step if the requested row crossed the visible area.
+          const above = first.y < container.y;
+          if (above !== step < 0) step *= -0.5;
+        }
         this.presentationAction(
-          "scroll",
-          containerID,
-          direction === "down" ? "0.15" : "-0.15",
+          direction === "right" ? "scrollRight" : "scroll",
+          direction === "right" ? "browse.product.table" : containerID,
+          String(step),
         );
+        scrolls++;
       }
       await setTimeout(250);
     }
-    this.record(["visible", selector, containerID], 1, output, started);
+    this.record(["visible", ...selectors, containerID], 1, output, started);
     throw new Error(
-      `Native element did not become visible: ${selector} in ${containerID}`,
+      `Native element did not become visible: ${selectors.join(", ")} in ${containerID}`,
     );
   }
   screenshot(name: string): void {

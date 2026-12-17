@@ -2,6 +2,7 @@ import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
 import CubbyRecordUI
+import CubbyRecordWorkflows
 import SwiftUI
 
 /// The Mac table's `.inspector`: the selected record's `DataQualityInspectorRail`. It reads the
@@ -16,27 +17,41 @@ struct EntityInspectorRail: View {
     @Environment(AppModel.self) private var appModel
     @State private var quality: DetailQualityModel?
     @State private var loading = false
+    @State private var opened: InspectionTrail?
 
-    private var qualityValue: JSONValue? { row.raw.recordValue(DetailQualityModel.fieldKey) }
-    private var score: Double? { qualityValue?["score"]?.doubleValue }
-    private var statusLabel: String? {
-        qualityValue?["status"]?.stringValue.map(FieldEnvelopePresentation.dataQualityLabel)
+    /// The explained breakdown names every check; the row's own counts stand in until it loads.
+    private var score: QualityScore? { quality?.score ?? QualityScore(row: row.raw) }
+
+    private var explain: (() -> Void)? {
+        guard let field = descriptor.field(DetailQualityModel.fieldKey), field.explanation != nil else {
+            return nil
+        }
+        return {
+            opened = InspectionTrail(
+                FieldInspection(
+                    field: field, subject: EntityRef(entity: descriptor.key, id: row.id), surface: "list",
+                    displayed: FieldEnvelope.of(row.raw, field: field)))
+        }
     }
 
     var body: some View {
         DataQualityInspectorRail(
-            score: score,
-            statusLabel: statusLabel,
+            score: score?.score,
+            statusLabel: score?.statusLabel,
             gaps: (quality?.failing ?? []).map {
                 InspectorGap(id: $0.id, label: $0.label, detail: $0.detail)
             },
+            segments: score?.segments ?? [],
+            tally: [score?.fraction, score?.exemptText].compactMap { $0 }.joined(separator: " · "),
             provenance: provenance,
             isLoading: loading,
             error: quality?.error,
+            onExplain: explain,
             onOpenDossier: onOpenDossier
         ) {
             header
         }
+        .popover(item: $opened) { FieldInspectorPanel(trail: $0) { opened = nil } }
         .task(id: row) { await load() }
     }
 

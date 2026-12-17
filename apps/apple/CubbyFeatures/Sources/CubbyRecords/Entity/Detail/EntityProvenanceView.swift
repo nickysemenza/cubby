@@ -53,11 +53,6 @@ struct EntityProvenanceSection: View {
     }
 }
 
-private struct WhyFieldSheetTarget: Identifiable {
-    let field: FieldDescriptor
-    var id: String { field.key }
-}
-
 /// Option A (Concentric Influence Rings hero) + Option C (Layer-Peel X-Ray) inspector,
 /// integrated with `SourceStackView`, `WhyThisValueView`, and `DisplayImageChainView`.
 struct EntityProvenanceView: View {
@@ -65,7 +60,8 @@ struct EntityProvenanceView: View {
     @Bindable var model: EntityProvenanceModel
 
     @State private var expandedFactID: String?
-    @State private var whyTarget: WhyFieldSheetTarget?
+    @State private var whyTarget: InspectionTrail?
+    @Environment(InspectorDock.self) private var dock: InspectorDock?
     @State private var showingImageChain = false
 
     var body: some View {
@@ -115,13 +111,8 @@ struct EntityProvenanceView: View {
                 }
             }
         }
-        .sheet(item: $whyTarget) { target in
-            NavigationStack {
-                WhyThisValueView(field: target.field, subject: model.subject) {
-                    whyTarget = nil
-                }
-                .navigationDestination(for: Route.self) { RouteDestinationView(route: $0) }
-            }
+        .sheet(item: $whyTarget) { trail in
+            FieldInspectorPanel(trail: trail) { whyTarget = nil }
         }
         .sheet(isPresented: $showingImageChain) {
             NavigationStack {
@@ -139,7 +130,8 @@ struct EntityProvenanceView: View {
             return
         }
         if let field = descriptor.field(fieldKey), field.explanation != nil {
-            whyTarget = WhyFieldSheetTarget(field: field)
+            whyTarget = InspectionTrail.open(
+                FieldInspection(field: field, subject: model.subject), dock: dock)
         }
     }
 

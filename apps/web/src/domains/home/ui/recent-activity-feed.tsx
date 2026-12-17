@@ -104,7 +104,7 @@ function ChangesByDay({
     return result;
   }, [activity.data]);
 
-  if (activity.isError)
+  if (activity.isError && days.length === 0)
     return (
       <ErrorDisplay
         error={activity.error}
@@ -138,6 +138,21 @@ function ChangesByDay({
       )}
     >
       <div className="@container pt-0.5">
+        {activity.isError && (
+          <ErrorDisplay
+            error={activity.error}
+            title={
+              activity.isFetchNextPageError
+                ? "older activity"
+                : "refreshing activity · showing previous results"
+            }
+            onRetry={() =>
+              void (activity.isFetchNextPageError
+                ? activity.fetchNextPage({ cancelRefetch: false })
+                : activity.refetch())
+            }
+          />
+        )}
         <dl className={`${GUTTER} gap-y-2`}>
           {days.map(({ day, groups }) => (
             <Fragment key={day}>
@@ -157,7 +172,7 @@ function ChangesByDay({
             </Fragment>
           ))}
         </dl>
-        {activity.hasNextPage ? (
+        {activity.hasNextPage && !activity.isFetchNextPageError ? (
           <div className={`${GUTTER} pt-2`}>
             <button
               type="button"

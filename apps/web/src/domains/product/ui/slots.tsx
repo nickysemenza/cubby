@@ -176,11 +176,20 @@ export const ProductCookbooks: DetailSlotComponent<"product"> = ({
 export const ProductRecipeAppearances: DetailSlotComponent<"product"> = ({
   record: product,
 }) => (
-  <EntityReportSlot
-    slot="product.recipe-appearances"
-    id={product.id}
-    record={product}
-  />
+  <Stack gap="sm">
+    {product.ingredient && (
+      <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+        Recipes using{" "}
+        <EntityRefLink entity="ingredient" data={product.ingredient} />. The
+        exact product may vary.
+      </div>
+    )}
+    <EntityReportSlot
+      slot="product.recipe-appearances"
+      id={product.id}
+      record={product}
+    />
+  </Stack>
 );
 
 /** Package labels are retained as evidence but deliberately excluded from item covers. */

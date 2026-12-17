@@ -1,4 +1,8 @@
-import { dataQuality } from "@cubby/schemas/data-quality";
+import {
+  dataCheck,
+  dataCheckLabel,
+  dataQuality,
+} from "@cubby/schemas/data-quality";
 import { entityRefKey, entitySchema, type Entity } from "@cubby/schemas/entity";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import {
@@ -48,6 +52,11 @@ import { dataQualityStatusLabel } from "~/lib/data-quality-options";
 import { dataTypeColor, UsdaDataTypeDot } from "~/lib/usda-data-type";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 
+import {
+  LinkedRecordLead,
+  LinkedRecordProvider,
+  useLinkedRecord,
+} from "../preview/linked-record-context";
 import {
   type BodyBlock,
   ManifestCard,
@@ -220,45 +229,47 @@ function PreviewRelatedRecords({
                 </span>
               )}
             </div>
-            <div className="flex flex-col gap-1">
-              {items.map((node) => {
-                const trailing = nodeTrailingMeta(node.metadata);
-                return (
-                  <div
-                    key={entityRefKey(node.entityKind, node.entityId)}
-                    className="flex min-w-0 items-center gap-1.5 rounded-sm border border-border/60 bg-well/40 px-2 py-1 text-xs"
-                  >
-                    <EntityIdentityMark
-                      entity={node.entityKind}
-                      id={node.entityId}
-                      name={node.label}
-                      displayImage={node.image ?? null}
-                      size="inline"
-                    />
-                    <span className="min-w-0 flex-1 truncate">
-                      <EntityRefLink
+            <LinkedRecordProvider value={{ relationship: branch.label }}>
+              <div className="flex flex-col divide-y divide-border border-y border-border">
+                {items.map((node) => {
+                  const trailing = nodeTrailingMeta(node.metadata);
+                  return (
+                    <div
+                      key={entityRefKey(node.entityKind, node.entityId)}
+                      className="flex min-w-0 items-center gap-1.5 py-1 text-xs"
+                    >
+                      <EntityIdentityMark
                         entity={node.entityKind}
                         id={node.entityId}
                         name={node.label}
                         displayImage={node.image ?? null}
-                        bare
-                        className="truncate font-medium"
+                        size="inline"
                       />
-                    </span>
-                    {trailing && (
-                      <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
-                        {trailing}
+                      <span className="min-w-0 flex-1 truncate">
+                        <EntityRefLink
+                          entity={node.entityKind}
+                          id={node.entityId}
+                          name={node.label}
+                          displayImage={node.image ?? null}
+                          bare
+                          className="truncate font-medium"
+                        />
                       </span>
-                    )}
-                  </div>
-                );
-              })}
-              {remaining > 0 && (
-                <span className="px-0.5 font-mono text-2xs text-muted-foreground">
-                  +{remaining} more
-                </span>
-              )}
-            </div>
+                      {trailing && (
+                        <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+                          {trailing}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+                {remaining > 0 && (
+                  <span className="py-1 font-mono text-2xs text-muted-foreground">
+                    +{remaining} more
+                  </span>
+                )}
+              </div>
+            </LinkedRecordProvider>
           </div>
         );
       })}
@@ -336,8 +347,11 @@ function manifestPreviewCard<E extends ManifestPreviewEntity>(
     body.push({
       kind: "quality",
       statusLabel: dataQualityStatusLabel(quality.status),
-      gapCount: quality.gaps.length,
-      dense: density === "compact",
+      score: quality.score ?? null,
+      gaps: quality.gaps.map((gap) => {
+        const check = dataCheck.safeParse(gap.check);
+        return check.success ? dataCheckLabel[check.data] : gap.check;
+      }),
     });
   }
   const target = entitySchema.safeParse(breadcrumb?.entity).data;
@@ -509,7 +523,31 @@ function ManifestPreviewContent<E extends ManifestPreviewEntity>({
   );
 }
 
-export function EntityPreviewContent({
+/**
+ * A record's preview. Reached through a link, it leads with that relationship;
+ * links inside it start their own.
+ */
+export function EntityPreviewContent(
+  props: {
+    entity: HoverPreviewEntity;
+    id: string;
+  } & CompactPreviewPresentation,
+) {
+  const linked = useLinkedRecord();
+  if (!linked) return <RecordPreview {...props} />;
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      <div className="border-b border-border pb-1.5">
+        <LinkedRecordLead id={props.id} linked={linked} />
+      </div>
+      <LinkedRecordProvider value={null}>
+        <RecordPreview {...props} />
+      </LinkedRecordProvider>
+    </div>
+  );
+}
+
+function RecordPreview({
   entity,
   id,
   density = "compact",

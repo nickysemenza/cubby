@@ -53,6 +53,7 @@ import {
   readDisplayReferenceField,
   type ReferenceItem,
 } from "../entity-references";
+import { ValueSource } from "../fields/explanation/value-source";
 import {
   fieldResolutionFor,
   resolutionPolicyFor,
@@ -814,6 +815,28 @@ function renderFieldValue<TRecord extends object>(
         limit={field.display.referencePreviewLimit}
         singleLine={singleLine}
         trailing={singleLine ? unclassified || browse : undefined}
+        linked={{
+          relationship: field.label,
+          facts: (id) => {
+            const envelope = fieldResolutionFor(record, field.key);
+            const amount = reference.items.find(
+              (item) => item.id === id,
+            )?.amount;
+            return [
+              ...(envelope && fieldDecisionOf(envelope)?.provenance
+                ? [
+                    {
+                      label: "Source",
+                      value: <ValueSource envelope={envelope} plain />,
+                    },
+                  ]
+                : []),
+              ...(amount !== undefined
+                ? [{ label: "Share", value: allocationAmount(amount) }]
+                : []),
+            ];
+          },
+        }}
         renderItem={(item) => {
           const link = referenceLink(reference.entity, item, singleLine);
           return surface === "detail" ? (

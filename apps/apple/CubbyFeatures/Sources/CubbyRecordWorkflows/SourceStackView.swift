@@ -67,7 +67,13 @@ package struct SourceStackView<Content: View>: View {
                 Text(level.title).font(emphasis)
                     .foregroundStyle(level.status == .deciding ? .primary : .secondary)
             }
-            statusCaption(level.status)
+            switch level.status {
+            case .deciding, .skipped:
+                // The filled node alone does not say which source won.
+                Text(level.status.label).font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
+            case .blocked, .unsupported:
+                statusCaption(level.status)
+            }
         }
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -122,6 +128,9 @@ struct SourceStackImageStrip: View {
         let ownerLabel: String?
         let observedAt: String?
         let captureDeviceLabel: String?
+        /// The household's own decisions about this image ("Pinned", "Hidden").
+        let marks: [String]
+        let caption: String?
 
         init(
             id: String,
@@ -134,7 +143,9 @@ struct SourceStackImageStrip: View {
             ownerID: String? = nil,
             ownerLabel: String? = nil,
             observedAt: String? = nil,
-            captureDeviceLabel: String? = nil
+            captureDeviceLabel: String? = nil,
+            marks: [String] = [],
+            caption: String? = nil
         ) {
             self.id = id
             self.url = url
@@ -147,6 +158,8 @@ struct SourceStackImageStrip: View {
             self.ownerLabel = ownerLabel
             self.observedAt = observedAt
             self.captureDeviceLabel = captureDeviceLabel
+            self.marks = marks
+            self.caption = caption
         }
     }
 
@@ -190,10 +203,10 @@ struct SourceStackImageStrip: View {
                             image.ownerLabel ?? (image.isBorrowed ? "Borrowed" : "Own"),
                             PhotoAttachment.shortDate(from: image.observedAt),
                         ].compactMap { $0 }.joined(separator: " · ")
-                        let secondaryLine = [
-                            "Original",
-                            image.captureDeviceLabel,
-                        ].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · ")
+                        let secondaryLine =
+                            (image.marks
+                            + ["Original", image.captureDeviceLabel].compactMap { $0 })
+                            .filter { !$0.isEmpty }.joined(separator: " · ")
                         Button {
                             selectedImageID = Selection(id: image.id)
                         } label: {
@@ -220,7 +233,12 @@ struct SourceStackImageStrip: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(image.chosen ? "Chosen cover" : "\(label) image")
+                        .accessibilityLabel(
+                            ([image.chosen ? "Chosen cover" : "\(label) image"] + image.marks
+                                + [image.caption ?? "", primaryLine])
+                                .filter { !$0.isEmpty }.joined(separator: ", ")
+                        )
+                        .help(image.caption ?? primaryLine)
                         .accessibilityHint("Opens photo preview")
                     }
                 }

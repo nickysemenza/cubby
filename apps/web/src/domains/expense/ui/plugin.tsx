@@ -57,6 +57,11 @@ export const plugin = defineEntityWebPlugin("expense")({
       named(import("./section-actions"), "ReceiveExpenseAction"),
     ),
   },
+  reviewEditors: {
+    spendingCategoryId: lazy(() =>
+      named(import("./detail-field-renderers"), "ExpenseCategoryReview"),
+    ),
+  },
   detailFieldRenderers: {
     "expense-spending-category": implemented((expense) => ({
       value: (

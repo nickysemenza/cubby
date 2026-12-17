@@ -77,6 +77,7 @@ import type {
 import { householdLocalDate } from "~/lib/household-date";
 import { countsAsActualIntake } from "~/lib/meal-intake";
 import {
+  inStockOrder,
   shoppingMembership,
   shoppingPurchaseCostInputs,
 } from "~/lib/meal-shopping-rules";
@@ -266,10 +267,16 @@ const selectShoppingRequirements = (
   const publicLines: PlannedLine[] = [];
   const lineMeta: (Omit<
     ShoppingListContribution,
-    "needValue" | "lineIndex" | "via" | "amount"
+    | "needValue"
+    | "needUpperValue"
+    | "lineIndex"
+    | "via"
+    | "amount"
+    | "allocation"
+    | "unallocatedReason"
   > & { currentDecisions: RecipeDecisions })[] = [];
-  const cookedMeals = meals.filter((m) =>
-    contributesToShoppingList(m.mealKind),
+  const cookedMeals = inStockOrder(
+    meals.filter((m) => contributesToShoppingList(m.mealKind)),
   );
   const omittedMeals = meals
     .filter((m) => !contributesToShoppingList(m.mealKind))
@@ -324,6 +331,7 @@ const presentShoppingRequirements = ({
         needUpperValue: n.needUpperValue ?? null,
         shortfallUpper: n.shortfallUpper ?? null,
         satisfiedByOptionIndex: n.satisfiedByOptionIndex ?? null,
+        stock: n.stock ?? [],
         membership,
         estimatedCost: membership === "usuallyOnHand" ? null : n.estimatedCost,
         checkoutCost: membership === "usuallyOnHand" ? null : n.checkoutCost,
@@ -339,6 +347,8 @@ const presentShoppingRequirements = ({
               amount: s.amount,
               lineIndex: s.lineIndex,
               via: s.via,
+              allocation: s.allocation ?? null,
+              unallocatedReason: s.unallocatedReason ?? null,
             },
           ];
         }),

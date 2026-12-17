@@ -5,7 +5,7 @@ import type {
   UnexpandedSubRecipe,
 } from "@cubby/schemas/meal";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 import { z } from "zod";
 
@@ -21,6 +21,10 @@ import {
   partitionShoppingRows,
   SHOPPING_CHECKED_STORAGE_KEY,
   shoppingCostInputs,
+  shoppingItemKey,
+  shoppingTick,
+  tickCovers,
+  type ShoppingTick,
   type ShoppingRow,
 } from "./shopping-model";
 import { useInvalidateMeals } from "./use-meal-mutations";
@@ -30,9 +34,20 @@ const NO_GAPS: UnexpandedSubRecipe[] = [];
 const NO_DECISION_NODES: ShoppingListDecisionNode[] = [];
 const NO_ROWS: ShoppingRow[] = [];
 /** Stable empty default — a fresh `[]` here would churn every memo downstream. */
-const NO_CHECKED: string[] = [];
+const NO_CHECKED: ShoppingTick[] = [];
 const NO_EXCLUDED: readonly string[] = [];
-const checkedKeysSchema = z.array(z.string());
+const checkedKeysSchema = z.array(
+  z.union([
+    z.string(),
+    z.object({
+      key: z.string(),
+      unit: z.string().nullable(),
+      amount: z.number().nonnegative().nullable(),
+    }),
+  ]),
+);
+const tickKey = (tick: ShoppingTick) =>
+  typeof tick === "string" ? tick : tick.key;
 
 /**
  * The shopping list's read for a range and its excluded meals. The route
@@ -82,14 +97,35 @@ export function useShoppingList(
     checkedKeysSchema,
     NO_CHECKED,
   );
-  const checked = useMemo(() => new Set(checkedKeys), [checkedKeys]);
+  const { data } = useQuery({ ...read.options, enabled: false });
+  const items = useMemo(
+    () => new Map(data?.items.map((item) => [shoppingItemKey(item), item])),
+    [data],
+  );
+  const checked = useMemo(
+    () =>
+      new Set(
+        checkedKeys.flatMap((tick) => {
+          const key = tickKey(tick);
+          const item = items.get(key);
+          return item && tickCovers(tick, item) ? [key] : [];
+        }),
+      ),
+    [checkedKeys, items],
+  );
 
   const toggleChecked = useCallback(
-    (key: string) =>
-      setCheckedKeys((prev) =>
-        prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
-      ),
-    [setCheckedKeys],
+    (key: string) => {
+      const item = items.get(key);
+      if (!item) return;
+      setCheckedKeys((prev) => {
+        const rest = prev.filter((tick) => tickKey(tick) !== key);
+        return prev.some((tick) => tickCovers(tick, item))
+          ? rest
+          : [...rest, shoppingTick(item)];
+      });
+    },
+    [items, setCheckedKeys],
   );
   const toggleExcluded = useCallback(
     (mealId: string) => onExcludedChange?.(toggleInSet(excludedKeys, mealId)),

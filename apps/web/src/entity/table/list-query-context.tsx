@@ -1,6 +1,6 @@
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { useQueryClient } from "@tanstack/react-query";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { createContext, type ReactNode, useContext, useMemo } from "react";
 
 import type { ListFacet } from "~/contracts/entity-list.contract";
@@ -68,7 +68,6 @@ export function useFilterFacets(
       facetIds: ids.length > 0 ? ids : ["-"],
     }),
     enabled: query !== null && ids.length > 0,
-    placeholderData: keepPreviousData,
   });
   return useMemo(
     () =>

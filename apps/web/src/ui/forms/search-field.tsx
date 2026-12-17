@@ -117,3 +117,32 @@ export function SearchField({
     </div>
   );
 }
+
+/** Counts describe the complete local collection, never a server page. */
+export function CountedSearch({
+  value,
+  onChange,
+  label,
+  shown,
+  total,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  label: string;
+  shown: number;
+  total: number;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <SearchField
+        className="flex-1"
+        label={label}
+        value={value}
+        onChange={onChange}
+      />
+      <output className="text-xs text-muted-foreground tabular-nums">
+        {shown} of {total}
+      </output>
+    </div>
+  );
+}

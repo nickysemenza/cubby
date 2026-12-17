@@ -1,33 +1,30 @@
 import {
-  dataCheck,
-  dataCheckPresentation,
+  dataQuality,
   scoredEntities,
   dataQualityGap,
   dataQualityException,
 } from "@cubby/schemas/data-quality";
 import type { Entity } from "@cubby/schemas/entity";
 import { fieldDecisionOf, fieldValueOf } from "@cubby/schemas/field-envelope";
-import type { ReadableFieldEnvelope } from "@cubby/schemas/field-envelope";
 import {
   fieldExplanationInput,
   type FieldExplanationOutput,
 } from "@cubby/schemas/field-explanation";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { cn } from "cn";
+import { useCallback, useRef, useState, type ReactNode } from "react";
 import { z } from "zod";
 
-import {
-  contributionOf,
-  segmentsFromBreakdown,
-} from "~/entity/display/quality-segments";
+import { QualityGlance } from "~/entity/display/quality-glance";
+import type { ExplainedCheck } from "~/entity/display/quality-segments";
+import { entityLabel } from "~/entity/entity-identity";
 import { ExceptionControls } from "~/entity/fields/field-explanation-exception";
 import { useEntityMetadata } from "~/entity/metadata";
 import { useListQuery } from "~/entity/table/list-query-context";
 import { entityRipple } from "~/integrations/tanstack-query/cache-tags";
 import { fieldExplanation } from "~/integrations/tanstack-query/generated/domains/fieldExplanation.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
-import { dataQualityStatusLabel } from "~/lib/data-quality-options";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { CELL_RAIL_BUTTON_CLASS } from "~/ui/data-ink/table/cell-frame";
 import { Facts } from "~/ui/domain/facts";
@@ -38,19 +35,11 @@ import {
   ProvenanceGlyph,
   provenanceKindOf,
 } from "~/ui/machinery/provenance-glyph";
-import {
-  ContributionLedger,
-  ContributionRow,
-  formatPoints,
-  pointsPerCheck,
-  SegmentedScoreBar,
-} from "~/ui/machinery/score-contribution";
 import { SourceStack } from "~/ui/machinery/source-stack";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
-import JsonRenderer from "~/ui/primitives/json-renderer";
 import {
   Popover,
   PopoverContent,
@@ -63,7 +52,12 @@ import {
   DisclosureRoot,
   DisclosureTrigger,
 } from "~/ui/surfaces/disclosure";
+import {
+  FloatingInspectorLayout,
+  useInspectorPin,
+} from "~/ui/surfaces/floating-inspector";
 import { usePanelDrill } from "~/ui/surfaces/panel-drill";
+import { SidePanel } from "~/ui/surfaces/side-panel";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { FieldChain } from "./decision-chain";
@@ -74,7 +68,14 @@ import {
   type ExplanationSource,
   type ExplanationValue,
 } from "./explanation-primitives";
+import {
+  type FieldInspectorTarget,
+  useFieldInspectorHost,
+  useOnlyFieldInspector,
+} from "./field-inspector-context";
 import { ImageChain } from "./image-chain";
+import { QualityCalculation } from "./quality-calculation";
+import { RawEvidence } from "./raw-evidence";
 import { ResolutionEvidence } from "./resolution-evidence";
 
 const explanationSourceKey = (source: ExplanationSource): string =>
@@ -128,6 +129,32 @@ function visibleSources(data: FieldExplanationOutput) {
 }
 
 const explanationRecord = z.record(z.string(), z.json());
+
+function EvidenceList({ data }: { data: FieldExplanationOutput }) {
+  const sources = visibleSources(data);
+  const body = (
+    <>
+      <ExplanationSources data={data} sources={sources.slice(0, 6)} />
+      {sources.length > 6 && (
+        <Disclosure
+          summary={`Show ${sources.length - 6} more evidence entries`}
+        >
+          <ExplanationSources data={data} sources={sources.slice(6)} />
+        </Disclosure>
+      )}
+    </>
+  );
+  return data.qualityBreakdown ? (
+    <Disclosure summary="Published evidence" keepFolded>
+      {body}
+    </Disclosure>
+  ) : (
+    <section className="grid gap-2 border-t border-border pt-3">
+      <h3 className={sectionLabelClassName}>Evidence</h3>
+      {body}
+    </section>
+  );
+}
 
 function ExplanationSources({
   data,
@@ -243,10 +270,6 @@ function UnassessedQualityExplanation({
   );
 }
 
-type ExplainedCheck = NonNullable<
-  FieldExplanationOutput["qualityBreakdown"]
->["checks"][number];
-
 function QualityCheckRow({
   evidence,
   check,
@@ -344,275 +367,141 @@ function PropertyQualityChecks({
   );
 }
 
-function QualityCalculation({
-  entity,
-  anchorFor,
+type WhyValueProps = Omit<FieldInspectorTarget, "surface"> & {
+  surface?: FieldInspectorTarget["surface"];
+  trigger?: ReactNode;
+  /** A list value that opens its own explanation keeps the cell's frame. */
+  triggerClassName?: string;
+};
+
+const inspectorLabel = (label: string) => `How ${label} is determined`;
+
+const isUnassessedQuality = (entity: Entity, field: string) =>
+  field === "dataQuality" && !z.enum(scoredEntities).safeParse(entity).success;
+
+/** A modal surface owns its focus, so its explanations stay popovers in it. */
+const insideOverlay = (element: Element | null | undefined) =>
+  Boolean(
+    element?.closest(
+      "[role=dialog], [role=alertdialog], dialog, [data-slot=popover-content]",
+    ),
+  );
+
+/**
+ * The one field inspector. Lists host it beside their rows, so J/K and a row
+ * click keep the field and change the record; elsewhere the value that opened
+ * it does. Pinning docks this same panel, with its path and drafts.
+ */
+export function FieldInspectorPanel({
+  target,
+  name,
+  notice,
   onClose,
-  focusCheck,
-  breakdown,
-  entityId,
-  currentControls,
+  onPrev,
+  onNext,
 }: {
-  entity: Entity;
-  anchorFor?: WhyValueProps["anchorFor"];
-  onClose?: () => void;
-  focusCheck?: string;
-  breakdown: NonNullable<FieldExplanationOutput["qualityBreakdown"]>;
-  entityId: string;
-  currentControls?: readonly ExplainedCheck[];
+  target: FieldInspectorTarget;
+  /** The surface's copy of the record's name. */
+  name?: string | null;
+  notice?: ReactNode;
+  onClose: () => void;
+  onPrev?: () => void;
+  onNext?: () => void;
 }) {
-  const [filter, setFilter] = useState<"all" | ExplainedCheck["state"]>("all");
-  const { score, passed, missing, exempt, checks } = breakdown;
-  const counted = passed + missing;
-  const rank = (check: ExplainedCheck) =>
-    check.check === focusCheck
-      ? -1
-      : check.state === "gap"
-        ? check.kind === "defect"
-          ? 0
-          : 1
-        : check.state === "excepted"
-          ? 2
-          : 3;
-  const assessed = checks
-    .filter((check) => check.weight > 0)
-    .toSorted((a, b) => rank(a) - rank(b));
-  const diagnostics = checks.filter((check) => check.weight === 0);
-  const filters = [
-    ["all", "All", assessed.length],
-    ["gap", "Missing", missing],
-    ["satisfied", "Present", passed],
-    ["excepted", "Exempt", exempt],
-  ] as const;
-  const visible = assessed.filter(
-    (check) => filter === "all" || check.state === filter,
-  );
-  const metadata = useEntityMetadata(entity);
-  const evidence = (check: ExplainedCheck) => {
-    const parsed = dataCheck.safeParse(check.check);
-    if (!parsed.success) return null;
-    const placement = dataCheckPresentation[parsed.data].placement;
-    const source =
-      placement && "field" in placement
-        ? metadata.fields.fields.find((field) => field.key === placement.field)
-        : undefined;
-    const anchor = anchorFor?.(check.check);
-    return (
-      <span className="inline-flex flex-wrap items-center gap-1 text-muted-foreground">
-        {source?.label ??
-          (placement && "section" in placement
-            ? placement.section
-            : check.facet)}
-        {source?.explanation && source.key !== "dataQuality" && (
-          <WhyValue
-            entity={entity}
-            id={entityId}
-            label={source.label}
-            field={source.key}
-            surface="detail"
-          />
-        )}
-        {anchor && check.state === "gap" && (
-          <a
-            className="text-link hover:underline"
-            href={`#${anchor}`}
-            onClick={onClose}
-          >
-            Fix
-          </a>
-        )}
-      </span>
-    );
-  };
-  const [picked, setPicked] = useState<string | null>(focusCheck ?? null);
-  const [open, setOpen] = useState<ReadonlySet<string>>(
-    () => new Set(focusCheck ? [focusCheck] : []),
-  );
-  const toggle = (key: string) =>
-    setOpen((current) => {
-      const next = new Set(current);
-      if (!next.delete(key)) next.add(key);
-      return next;
-    });
-  const pick = (key: string) => {
-    setPicked((current) => (current === key ? null : key));
-    setFilter("all");
-    setOpen((current) => new Set([...current, key]));
-  };
-  const row = (check: ExplainedCheck) => {
-    const controls =
-      currentControls === undefined ||
-      currentControls.some((current) => current.check === check.check);
-    return (
-      <ContributionRow
-        key={check.check}
-        rowKey={check.check}
-        label={<span data-quality-check={check.check}>{check.label}</span>}
-        sublabel={check.weight > 0 ? undefined : check.weightLabel}
-        value={
-          <Badge
-            variant={
-              check.state === "gap"
-                ? check.kind === "defect"
-                  ? "destructive"
-                  : "warning"
-                : check.state === "excepted"
-                  ? "secondary"
-                  : "positive"
-            }
-          >
-            {check.stateLabel}
-          </Badge>
-        }
-        chain={evidence(check)}
-        contribution={contributionOf(check, breakdown)}
-        highlighted={picked === check.check}
-        expanded={open.has(check.check)}
-        onToggle={() => toggle(check.check)}
-      >
-        {check.state === "gap" ? (
-          <p className="leading-5 text-muted-foreground">{check.description}</p>
-        ) : null}
-        {controls ? (
-          <ExceptionControls
-            entityId={entityId}
-            check={
-              currentControls?.find(
-                (current) => current.check === check.check,
-              ) ?? check
-            }
-            counts={breakdown}
-          />
-        ) : null}
-      </ContributionRow>
-    );
-  };
+  const { entity, id, field, label } = target;
   return (
-    <section className="grid gap-2 border-t border-border pt-2">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 className={sectionLabelClassName}>Score calculation</h3>
-        <Badge
-          variant={
-            breakdown.status === "complete"
-              ? "positive"
-              : breakdown.status === "defect"
-                ? "destructive"
-                : breakdown.status === "needs_data"
-                  ? "warning"
-                  : "secondary"
-          }
-        >
-          {dataQualityStatusLabel(breakdown.status)}
-        </Badge>
-      </div>
-      <div
-        aria-live="polite"
-        className="flex items-baseline gap-2 tabular-nums"
-      >
-        <strong className="font-mono text-2xl font-normal">
-          {score === null
-            ? exempt
-              ? "All exempt"
-              : "Not assessed"
-            : `${score}/100`}
-        </strong>
-        {counted > 0 && (
-          <span>
-            {passed} of {counted} passed
-          </span>
-        )}
-        {counted > 0 && (
-          <span className="text-xs text-muted-foreground">
-            {formatPoints(pointsPerCheck(counted))} pts each
-          </span>
-        )}
-      </div>
-      {counted > 0 || exempt > 0 ? (
-        <SegmentedScoreBar
-          segments={segmentsFromBreakdown(breakdown)}
-          label="Score by check"
-          activeKey={picked}
-          onSegmentClick={pick}
-        />
+    <SidePanel
+      label={inspectorLabel(label)}
+      title={label}
+      // An unnamed link would read the whole record just to title the panel.
+      eyebrow={
+        name ? (
+          <ExplanationEntityLink entity={entity} id={id} name={name} />
+        ) : (
+          entityLabel(entity)
+        )
+      }
+      code={id}
+      onClose={onClose}
+      onPrev={onPrev}
+      onNext={onNext}
+    >
+      {notice ? (
+        <output className="block border-b border-border bg-warning-surface px-4 py-2 text-xs text-warning-ink">
+          {notice}
+        </output>
       ) : null}
-      <p className="text-xs text-muted-foreground">
-        {exempt > 0 && `${exempt} exempt · excluded from both counts. `}
-        {missing > 0
-          ? `Resolve ${missing} more to reach 100.`
-          : breakdown.summary}
-      </p>
-      <fieldset className="flex flex-wrap gap-1" aria-label="Filter checks">
-        {filters.map(([state, label, count]) => (
-          <Button
-            key={state}
-            size="xs"
-            variant={filter === state ? "default" : "outline"}
-            aria-pressed={filter === state}
-            onClick={() => setFilter(state)}
-          >
-            {label} {count}
-          </Button>
-        ))}
-      </fieldset>
-      {visible.length > 0 ? (
-        <ContributionLedger label="Score contributions">
-          {visible.map(row)}
-        </ContributionLedger>
+      {isUnassessedQuality(entity, field) ? (
+        <UnassessedQualityExplanation entity={entity} id={id} />
       ) : (
-        <p className="text-xs text-muted-foreground">No checks in this view.</p>
+        <WhyValueContents
+          key={`${entity}:${id}:${field}`}
+          {...target}
+          onClose={onClose}
+          chrome="panel"
+        />
       )}
-      {diagnostics.length > 0 && (
-        <div className="grid gap-1">
-          <h3 className={sectionLabelClassName}>
-            Outside the score · {diagnostics.length} diagnostic checks
-          </h3>
-          <ContributionLedger label="Diagnostic checks">
-            {diagnostics.map(row)}
-          </ContributionLedger>
-        </div>
-      )}
-    </section>
+    </SidePanel>
   );
 }
 
-type WhyValueProps = {
-  scope?: z.infer<typeof fieldExplanationInput>["scope"];
-  entity: Entity;
-  id: string;
-  field: string;
-  label: string;
-  surface?: "list" | "detail" | "summary";
-  resolution?: ReadableFieldEnvelope | null;
-  onSet?: () => void;
-  pendingSuggestion?: ReactNode;
-  qualityChecks?: readonly Pick<ExplainedCheck, "check">[];
-  trigger?: ReactNode;
-  anchorFor?: (key: string) => string | undefined;
-  focusCheck?: string;
-};
+/** Docks to the page's own content when no list hosts the inspector. */
+const pageContent = () => document.querySelector("main");
+
+function LocalFieldInspector({
+  target,
+  open,
+  opener,
+  onClose,
+}: {
+  target: FieldInspectorTarget;
+  open: boolean;
+  opener: () => Element | null;
+  onClose: () => void;
+}) {
+  const pin = useInspectorPin();
+  useOnlyFieldInspector(open, onClose);
+  return (
+    <FloatingInspectorLayout
+      title={target.label}
+      pin={pin}
+      wide={target.field === "dataQuality"}
+      container={pageContent}
+      selection={() => opener()?.getBoundingClientRect() ?? null}
+      onClose={onClose}
+      panel={
+        open ? <FieldInspectorPanel target={target} onClose={onClose} /> : null
+      }
+    />
+  );
+}
 
 export function WhyValue({
-  entity,
-  id,
-  field,
-  label,
-  surface = "detail",
-  scope,
-  onSet,
-  resolution,
   trigger,
-  anchorFor,
-  focusCheck,
+  triggerClassName,
+  surface = "detail",
+  ...subject
 }: WhyValueProps) {
+  const target: FieldInspectorTarget = { ...subject, surface };
+  const { entity, id, field, label, resolution } = target;
   const [open, setOpen] = useState(false);
+  const [inspecting, setInspecting] = useState(false);
+  // Mounted from the first open, so closing can animate and return focus.
+  const [inspected, setInspected] = useState(false);
+  const opener = useRef<Element | null>(null);
+  const closeInspector = useCallback(() => setInspecting(false), []);
+  const host = useFieldInspectorHost();
+  const active = host?.target;
+  const expanded =
+    open ||
+    inspecting ||
+    (active?.entity === entity && active.id === id && active.field === field);
   const panelDrill = usePanelDrill();
   // Off the list, a value with a known decision opens from its inline
   // provenance glyph (↳ / ✦ / ◆ / ⚠) rather than an info icon.
   const glyph = surface === "list" ? null : provenanceKindOf(resolution);
   const triggerLabel = `How ${label.toLowerCase()} is determined`;
-  const isUnassessedQuality =
-    field === "dataQuality" &&
-    !z.enum(scoredEntities).safeParse(entity).success;
+  const unassessed = isUnassessedQuality(entity, field);
 
   // Inside a SidePanel or PeekPopover, drill cleanly in-place instead of
   // stacking a second floating popover on top of the current surface.
@@ -620,23 +509,11 @@ export function WhyValue({
     const openDrill = () =>
       panelDrill.push({
         key: `why:${entity}:${id}:${field}`,
-        title: `How ${label} is determined`,
-        content: isUnassessedQuality ? (
+        title: inspectorLabel(label),
+        content: unassessed ? (
           <UnassessedQualityExplanation entity={entity} id={id} />
         ) : (
-          <WhyValueContents
-            entity={entity}
-            id={id}
-            field={field}
-            label={label}
-            surface={surface}
-            scope={scope}
-            onSet={onSet}
-            resolution={resolution}
-            anchorFor={anchorFor}
-            focusCheck={focusCheck}
-            inDrill
-          />
+          <WhyValueContents {...target} chrome="drill" />
         ),
       });
     if (trigger)
@@ -671,75 +548,164 @@ export function WhyValue({
   }
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      {trigger ? (
-        <PopoverTrigger
-          render={
-            <Button size="xs" variant="ghost" aria-label={triggerLabel} />
+    <>
+      <Popover
+        open={open}
+        onOpenChange={(next, details) => {
+          const element = details.trigger;
+          if (!next || !element || panelDrill || insideOverlay(element)) {
+            setOpen(next);
+            return;
           }
-        >
-          {trigger}
-        </PopoverTrigger>
-      ) : glyph ? (
-        <PopoverTrigger
-          render={
-            // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- Named by its children: the chip's visible word ("Stale", "AI") leads, so speech users can say what they see, then an sr-only tail.
-            <button
-              type="button"
-              className="relative z-[1] inline-flex rounded-chip outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-ring"
-            />
+          if (host) {
+            host.open(target, element);
+            return;
           }
-        >
-          <ProvenanceGlyph kind={glyph} />
-          <span className="sr-only">
-            : how {label.toLowerCase()} is determined
-          </span>
-        </PopoverTrigger>
-      ) : (
-        <PopoverTrigger
-          render={
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              mobileSize="touch"
-              className={
-                surface === "list"
-                  ? CELL_RAIL_BUTTON_CLASS
-                  : "relative z-[1] text-muted-foreground"
-              }
-              aria-label={triggerLabel}
-            />
-          }
-        >
-          <InfoIcon className={surface === "list" ? "size-3" : "size-3.5"} />
-        </PopoverTrigger>
-      )}
-      <PopoverContent
-        className={
-          field === "dataQuality"
-            ? "max-h-[min(42rem,85dvh,var(--available-height))] w-[min(38rem,calc(100vw-1rem))] overflow-y-auto overscroll-contain rounded-sheet border-hairline-strong p-0 shadow-overlay"
-            : "max-h-[min(42rem,85dvh,var(--available-height))] w-[min(25rem,calc(100vw-1rem))] overflow-y-auto overscroll-contain rounded-sheet border-hairline-strong p-0 shadow-overlay"
-        }
+          opener.current = element;
+          setInspected(true);
+          setInspecting((current) => !current);
+        }}
       >
-        {open && isUnassessedQuality ? (
-          <UnassessedQualityExplanation entity={entity} id={id} />
-        ) : open ? (
-          <WhyValueContents
-            entity={entity}
-            id={id}
-            field={field}
-            label={label}
-            surface={surface}
-            scope={scope}
-            onSet={onSet}
-            resolution={resolution}
-            focusCheck={focusCheck}
-            anchorFor={anchorFor}
-            onClose={() => setOpen(false)}
-          />
-        ) : null}
-      </PopoverContent>
-    </Popover>
+        {trigger && triggerClassName ? (
+          <PopoverTrigger
+            aria-expanded={expanded}
+            render={
+              // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- Named by its children: the value it shows, then an sr-only tail.
+              <button type="button" className={triggerClassName} />
+            }
+          >
+            {trigger}
+            <span className="sr-only">
+              , how {label.toLowerCase()} is determined
+            </span>
+          </PopoverTrigger>
+        ) : trigger ? (
+          <PopoverTrigger
+            aria-expanded={expanded}
+            render={
+              <Button size="xs" variant="ghost" aria-label={triggerLabel} />
+            }
+          >
+            {trigger}
+          </PopoverTrigger>
+        ) : glyph ? (
+          <PopoverTrigger
+            aria-expanded={expanded}
+            render={
+              // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- Named by its children: the chip's visible word ("Stale", "AI") leads, so speech users can say what they see, then an sr-only tail.
+              <button
+                type="button"
+                className="relative z-[1] inline-flex rounded-chip outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-ring"
+              />
+            }
+          >
+            <ProvenanceGlyph kind={glyph} />
+            <span className="sr-only">
+              : how {label.toLowerCase()} is determined
+            </span>
+          </PopoverTrigger>
+        ) : (
+          <PopoverTrigger
+            aria-expanded={expanded}
+            render={
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                mobileSize="touch"
+                className={
+                  surface === "list"
+                    ? CELL_RAIL_BUTTON_CLASS
+                    : "relative z-[1] text-muted-foreground"
+                }
+                aria-label={triggerLabel}
+              />
+            }
+          >
+            <InfoIcon className={surface === "list" ? "size-3" : "size-3.5"} />
+          </PopoverTrigger>
+        )}
+        <PopoverContent
+          className={cn(
+            "max-h-[min(42rem,85dvh,var(--available-height))] overflow-y-auto overscroll-contain rounded-sheet border-hairline-strong p-0 shadow-overlay",
+            field === "dataQuality"
+              ? "w-[min(38rem,calc(100vw-1rem))]"
+              : "w-[min(25rem,calc(100vw-1rem))]",
+          )}
+        >
+          {open && unassessed ? (
+            <UnassessedQualityExplanation entity={entity} id={id} />
+          ) : open ? (
+            <WhyValueContents {...target} onClose={() => setOpen(false)} />
+          ) : null}
+        </PopoverContent>
+      </Popover>
+      {inspected ? (
+        <LocalFieldInspector
+          target={target}
+          open={inspecting}
+          opener={() => opener.current}
+          onClose={closeInspector}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function ExplanationHeader({
+  label,
+  drill,
+  glyph,
+  onClose,
+}: {
+  label: string;
+  drill: boolean;
+  glyph: ReturnType<typeof provenanceKindOf>;
+  onClose?: () => void;
+}) {
+  const Title = drill ? "h3" : PopoverTitle;
+  return (
+    <div className="flex min-w-0 items-center gap-2 border-b border-border bg-muted/35 px-3.5 py-2.5">
+      <Title className="min-w-0 flex-1 text-sm font-semibold text-foreground-strong">
+        {inspectorLabel(label)}
+      </Title>
+      {glyph ? <ProvenanceGlyph kind={glyph} /> : null}
+      {onClose ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Close"
+          onClick={onClose}
+        >
+          <CloseIcon />
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+function Interpretation({ data }: { data: FieldExplanationOutput }) {
+  const { interpretation } = data;
+  if (!interpretation) return null;
+  return (
+    <div className="grid gap-1 text-xs leading-5">
+      {!data.resolutionEvidence ? (
+        <p className="font-medium">{interpretation.result}</p>
+      ) : null}
+      <p>{interpretation.summary}</p>
+      {!data.qualityBreakdown ? (
+        <>
+          {interpretation.caveats.map((caveat) => (
+            <p key={caveat} className="text-muted-foreground">
+              {caveat}
+            </p>
+          ))}
+          {interpretation.nextSteps.map((step) => (
+            <p key={step}>{step}</p>
+          ))}
+        </>
+      ) : null}
+    </div>
   );
 }
 
@@ -757,9 +723,14 @@ export function WhyValueContents({
   pendingSuggestion,
   scope,
   resolution,
-  inDrill = false,
+  chrome = "popover",
   onClose,
-}: WhyValueProps & { inDrill?: boolean; onClose?: () => void }) {
+}: Omit<WhyValueProps, "trigger" | "triggerClassName"> & {
+  qualityChecks?: readonly Pick<ExplainedCheck, "check">[];
+  /** A panel names the field in its own header; a drill level has crumbs. */
+  chrome?: "popover" | "drill" | "panel";
+  onClose?: () => void;
+}) {
   const queryClient = useQueryClient();
   const refresh = useMutation({
     mutationFn: async () => {
@@ -824,46 +795,44 @@ export function WhyValueContents({
           (published) => published.check === check.check,
         ),
     ) ?? [];
-  const glyph = provenanceKindOf(result.data?.envelope ?? resolution);
+  const scored = field === "dataQuality";
+  const rowQuality =
+    scored && resolution
+      ? dataQuality.safeParse(fieldValueOf(resolution)).data
+      : undefined;
+  const chain = (
+    <FieldChain
+      entity={entity}
+      id={id}
+      field={field}
+      envelope={result.data?.envelope ?? resolution ?? null}
+      data={result.data}
+      pending={pendingSuggestion}
+      onSet={onSet}
+    />
+  );
   // Long rule identifiers must wrap inside the viewport-bounded popover.
   return (
     <div className="flex flex-col">
-      <div className="flex min-w-0 items-center gap-2 border-b border-border bg-muted/35 px-3.5 py-2.5">
-        {inDrill ? (
-          <h3 className="min-w-0 flex-1 text-sm font-semibold text-foreground-strong">
-            How {label} is determined
-          </h3>
-        ) : (
-          <PopoverTitle className="min-w-0 flex-1 text-sm font-semibold text-foreground-strong">
-            How {label} is determined
-          </PopoverTitle>
-        )}
-        {glyph ? <ProvenanceGlyph kind={glyph} /> : null}
-        {onClose ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Close"
-            onClick={onClose}
-          >
-            <CloseIcon />
-          </Button>
-        ) : null}
-      </div>
+      {chrome === "panel" ? null : (
+        <ExplanationHeader
+          label={label}
+          drill={chrome === "drill"}
+          glyph={provenanceKindOf(result.data?.envelope ?? resolution)}
+          onClose={onClose}
+        />
+      )}
       <div className="grid grid-cols-[minmax(0,1fr)] gap-3 p-3.5">
         {/* One chain at every load state: the row's envelope fills the deciding
           level before the explanation arrives; suggestion review stays
-          available while it loads or fails. */}
-        <FieldChain
-          entity={entity}
-          id={id}
-          field={field}
-          envelope={result.data?.envelope ?? resolution ?? null}
-          data={result.data}
-          pending={pendingSuggestion}
-          onSet={onSet}
-        />
+          available while it loads or fails. A score leads with its checks. */}
+        {scored ? (
+          result.data?.qualityBreakdown ? null : rowQuality ? (
+            <QualityGlance entity={entity} quality={rowQuality} />
+          ) : null
+        ) : (
+          chain
+        )}
         {result.isPending ? (
           <p className="text-xs text-muted-foreground">Loading evidence…</p>
         ) : result.isError && result.data === undefined ? (
@@ -916,28 +885,7 @@ export function WhyValueContents({
                 </Button>
               </div>
             ) : null}
-            {result.data.interpretation ? (
-              <div className="grid gap-1 text-xs leading-5">
-                {!result.data.resolutionEvidence ? (
-                  <p className="font-medium">
-                    {result.data.interpretation.result}
-                  </p>
-                ) : null}
-                <p>{result.data.interpretation.summary}</p>
-                {!result.data.qualityBreakdown ? (
-                  <>
-                    {result.data.interpretation.caveats.map((caveat) => (
-                      <p key={caveat} className="text-muted-foreground">
-                        {caveat}
-                      </p>
-                    ))}
-                    {result.data.interpretation.nextSteps.map((step) => (
-                      <p key={step}>{step}</p>
-                    ))}
-                  </>
-                ) : null}
-              </div>
-            ) : null}
+            <Interpretation data={result.data} />
             {result.data.envelope.result.kind === "cached" &&
             result.data.resolutionEvidence ? (
               <p className="text-xs font-medium">Current resolution evidence</p>
@@ -963,6 +911,11 @@ export function WhyValueContents({
                 breakdown={result.data.qualityBreakdown}
                 entityId={id}
                 currentControls={result.data.currentQualityControls}
+                currentValues={result.data.currentQualityValues}
+                envelope={result.data.envelope}
+                evaluatedAt={result.data.evaluatedAt}
+                revision={result.data.rule.revision}
+                renderFieldWhy={(props) => <WhyValue {...props} />}
               />
             ) : null}
             {currentQualityControls.length > 0 ? (
@@ -986,23 +939,7 @@ export function WhyValueContents({
               />
             ) : null}
             {visibleSources(result.data).length > 0 ? (
-              <section className="grid gap-2 border-t border-border pt-3">
-                <h3 className={sectionLabelClassName}>Evidence</h3>
-                <ExplanationSources
-                  data={result.data}
-                  sources={visibleSources(result.data).slice(0, 6)}
-                />
-                {visibleSources(result.data).length > 6 ? (
-                  <Disclosure
-                    summary={`Show ${visibleSources(result.data).length - 6} more evidence entries`}
-                  >
-                    <ExplanationSources
-                      data={result.data}
-                      sources={visibleSources(result.data).slice(6)}
-                    />
-                  </Disclosure>
-                ) : null}
-              </section>
+              <EvidenceList data={result.data} />
             ) : null}
             {result.data.truncated ? (
               <p className="text-xs leading-5 text-muted-foreground">
@@ -1010,7 +947,9 @@ export function WhyValueContents({
                 list.
               </p>
             ) : null}
-            <ExplanationTechnicalDetails data={result.data} />
+            <ExplanationTechnicalDetails data={result.data}>
+              {scored ? chain : null}
+            </ExplanationTechnicalDetails>
           </>
         )}
       </div>
@@ -1018,20 +957,12 @@ export function WhyValueContents({
   );
 }
 
-function RawExplanationEvidence({ data }: { data: FieldExplanationOutput }) {
-  return (
-    <Disclosure trace summary="Raw evidence and check identifiers">
-      <div className="max-h-64 max-w-full overflow-auto text-xs">
-        <JsonRenderer input={data} />
-      </div>
-    </Disclosure>
-  );
-}
-
 export function ExplanationTechnicalDetails({
   data,
+  children,
 }: {
   data: FieldExplanationOutput;
+  children?: ReactNode;
 }) {
   return (
     // Parts, not `Disclosure`: the trigger keeps this popover's section-label
@@ -1042,6 +973,7 @@ export function ExplanationTechnicalDetails({
       </h3>
       <DisclosureBody className="grid gap-2 pt-2">
         <p className="text-xs leading-5">{data.rule.description}</p>
+        {children}
         <Facts
           layout="inline"
           className="text-xs"
@@ -1074,7 +1006,7 @@ export function ExplanationTechnicalDetails({
             ))}
           </>
         ) : null}
-        <RawExplanationEvidence data={data} />
+        <RawEvidence input={data} />
       </DisclosureBody>
     </DisclosureRoot>
   );

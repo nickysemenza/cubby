@@ -1,7 +1,7 @@
 import { cn } from "cn";
 import { uniq } from "es-toolkit";
 import pluralize from "pluralize";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import {
   ActionChip,
@@ -96,7 +96,21 @@ export function BulkActionDialog<T extends { id: string }>({
     rendered: renderItem(item),
     effect: effect?.(item),
   }));
-  const unchangedCount = rows.filter((row) => row.effect?.unchanged).length;
+  const [showUnchanged, setShowUnchanged] = useState(false);
+  const unchanged = rows.filter(
+    (row) => row.effect?.unchanged && !row.effect.blocked,
+  );
+  const unchangedCount = unchanged.length;
+  const visibleRows =
+    unchangedCount > 0
+      ? [
+          ...rows.filter((row) => row.effect?.blocked),
+          ...rows.filter(
+            (row) => !row.effect?.blocked && !row.effect?.unchanged,
+          ),
+          ...(showUnchanged ? unchanged : []),
+        ]
+      : rows;
   const blockedReasons = uniq(
     rows.flatMap((row) => (row.effect?.blocked ? [row.effect.blocked] : [])),
   );
@@ -132,7 +146,7 @@ export function BulkActionDialog<T extends { id: string }>({
             effect ? "max-h-48" : "max-h-32",
           )}
         >
-          {rows.map(({ item, rendered, effect: itemEffect }) => (
+          {visibleRows.map(({ item, rendered, effect: itemEffect }) => (
             <li
               key={item.id}
               className={cn("min-w-0", itemEffect?.unchanged && "opacity-60")}
@@ -186,6 +200,16 @@ export function BulkActionDialog<T extends { id: string }>({
             </li>
           ))}
         </ul>
+        {unchangedCount > 0 && (
+          <button
+            type="button"
+            className="text-xs text-link hover:underline pointer-coarse:min-h-11"
+            aria-expanded={showUnchanged}
+            onClick={() => setShowUnchanged((value) => !value)}
+          >
+            {showUnchanged ? "Hide" : "Show"} unchanged ({unchangedCount})
+          </button>
+        )}
       </div>
 
       {children}

@@ -10,7 +10,7 @@ export {
   fieldExplanationSource,
   type FieldDecisionStep,
 } from "./field-explanation-evidence";
-import { fieldEnvelope } from "./field-envelope";
+import { fieldEnvelope, fieldSource } from "./field-envelope";
 import {
   dataExceptionReason,
   dataQualityStatus,
@@ -95,6 +95,23 @@ export const qualityBreakdown = z.object({
   ),
 });
 
+/**
+ * What a check's field reads now. A published score may predate it, so this
+ * never stands in for the evidence that produced the score.
+ */
+const qualityCheckValue = z.object({
+  check: z.string(),
+  field: z.string(),
+  label: z.string(),
+  value: z.json(),
+  /** Null when the read carries no provenance for this field. */
+  envelope: fieldEnvelope(z.json(), z.json()).nullable(),
+  /** Named records when the field is a reference. */
+  references: z.array(fieldSource),
+  /** `value` was shortened; the envelope keeps the full read. */
+  truncated: z.boolean(),
+});
+
 /** A display image's precedence chain: one level per terminal owner + rule, in order. */
 export const imageChainExplanation = z.object({
   coverMode: entityImageCoverMode.optional(),
@@ -153,6 +170,8 @@ export const fieldExplanationOutput = z.object({
   qualityBreakdown: qualityBreakdown.optional(),
   /** Current member decisions and available controls, separate from published score evidence. */
   currentQualityControls: qualityBreakdown.shape.checks.optional(),
+  /** Current values of the fields the checks read, separate from published score evidence. */
+  currentQualityValues: z.array(qualityCheckValue).optional(),
   imageChain: imageChainExplanation.optional(),
   /** Who set a suggested field's value, and Cubby's guess when it has one. */
   origin: fieldOrigin.optional(),
@@ -196,6 +215,7 @@ export const fieldExplanationOutput = z.object({
   ),
 });
 
+export type QualityCheckValue = z.infer<typeof qualityCheckValue>;
 export type FieldExplanationOutput = z.infer<typeof fieldExplanationOutput>;
 
 export {

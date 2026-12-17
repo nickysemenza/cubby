@@ -346,6 +346,7 @@ function ShoppingListContent({
             <ShoppingCard
               key={r.key}
               row={r}
+              excluded={excluded}
               preference={preference}
               onToggleCheck={() => onToggleCheck(r.key)}
             />

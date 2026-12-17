@@ -38,7 +38,7 @@ export const ingredientContract = defineContract(
         "Reverse lookup: every recipe that uses an ingredient, with each line's `lineId` for nutrition.patch_line.",
       input: schemas.ingredientIdInput,
       output: schemas.ingredientRecipeUsagesOut,
-      cache: { tags: [["ingredient", "recipeUsages"], ["recipe"]] },
+      cache: { tags: [["ingredient", "recipeUsages"], ["recipe"], ["meal"]] },
     }),
     resolveOrCreate: mutation({
       note: "entity.resolve with entity ingredient",

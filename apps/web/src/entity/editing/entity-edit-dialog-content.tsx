@@ -196,7 +196,20 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   const anchored = anchor !== undefined;
   const title = presentation.title({ context, record });
   const [discarding, setDiscarding] = useState(false);
-  const dirty = Object.keys(session.form.formState.dirtyFields).length > 0;
+  const changedFields = Object.keys(session.form.formState.dirtyFields);
+  const dirty = changedFields.length > 0;
+  const changedLabels =
+    dirty && request.operation === "update"
+      ? entityMetadata(queryClient, request.entity)
+          .fields.fields.filter((field) => changedFields.includes(field.key))
+          .map((field) => field.label)
+      : [];
+  const changes =
+    changedLabels.length > 0 ? (
+      <span className="text-xs text-muted-foreground tabular-nums">
+        Unsaved · {changedLabels.join(", ")}
+      </span>
+    ) : undefined;
   const guard = useNavigationGuard(open && dirty && !pending && !anchored);
   const requestOpenChange = (next: boolean) => {
     if (!next && pending) return;
@@ -365,6 +378,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
               ? "2xl"
               : (presentation.size ?? (intentFields.length > 6 ? "lg" : "md"))
         }
+        summary={changes}
         bodyMode="form"
         pending={pending}
         primary={{

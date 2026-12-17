@@ -15,12 +15,14 @@ import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import {
+  inStockOrder,
   shoppingMembership,
   shoppingPurchaseCostInputs,
 } from "~/lib/meal-shopping-rules";
 import { computeDualCost } from "~/lib/quantity-presentation";
 
 import { shortText } from "./meal-format";
+import { mealAllocationStart } from "./meal-search";
 import {
   activeDecisionNodeOption,
   buildDecisionUpdateForExcluded,
@@ -30,12 +32,19 @@ import {
   buildShoppingRows,
   findSubRecipeDecisionNodesForContribution,
   groupShoppingDecisionNodes,
+  hasShortfallAction,
   isAssumedTapWater,
   isDecisionNodeOptionActive,
+  isPartlyStocked,
   partitionShoppingRows,
+  rowStockUse,
   shoppingCostInputs,
   shoppingRowsToText,
   siblingSubRecipeLinePaths,
+  unmetAcross,
+  mealShoppingItems,
+  shoppingTick,
+  tickCovers,
 } from "./shopping-model";
 
 const NONE: ReadonlySet<string> = new Set();
@@ -101,6 +110,120 @@ const item = (over: ItemOverrides = {}): ShoppingListItem => {
   }
   return shoppingListItem.parse(input);
 };
+
+describe("stock by meal", () => {
+  const exact = (value: number) => ({ least: value, most: value });
+  const turn = (opening: number, demand: number) => {
+    const used = Math.min(opening, demand);
+    return contribution({
+      needValue: demand,
+      allocation: {
+        demand: exact(demand),
+        opening: exact(opening),
+        used: exact(used),
+        left: exact(opening - used),
+        unmet: exact(demand - used),
+      },
+    });
+  };
+  const flour = (over: ItemOverrides = {}) =>
+    item({
+      needValue: 400,
+      haveValue: 300,
+      shortfall: 100,
+      status: "short",
+      covered: false,
+      stock: [
+        {
+          productId: testShortcode("product", "PRD-1"),
+          name: "Synthetic flour",
+          quantities: {
+            onHand: 350,
+            reserved: exact(50),
+            opening: exact(300),
+            used: exact(300),
+            left: exact(0),
+          },
+          incomparable: [],
+        },
+      ],
+      perMeal: [turn(300, 200), turn(100, 200)],
+      ...over,
+    });
+
+  it("keeps earlier meals' stock draws and reopens a larger shortfall", () => {
+    const first = testShortcode("meal", "first");
+    const last = testShortcode("meal", "last");
+    const shared = flour({
+      perMeal: [
+        { ...turn(300, 200), mealId: first },
+        { ...turn(100, 200), mealId: last },
+      ],
+    });
+    expect(mealShoppingItems([shared], first)[0]).toMatchObject({
+      haveValue: 300,
+      needValue: 200,
+      shortfall: 0,
+      membership: "covered",
+    });
+    expect(mealShoppingItems([shared], last)[0]).toMatchObject({
+      haveValue: 100,
+      needValue: 200,
+      shortfall: 100,
+      membership: "buy",
+    });
+    const tick = shoppingTick(shared);
+    expect(tickCovers(tick, { ...shared, shortfall: 90 })).toBe(true);
+    expect(tickCovers(tick, { ...shared, shortfallUpper: 110 })).toBe(false);
+    expect(tickCovers(tick, { ...shared, basisUnit: "oz" })).toBe(false);
+  });
+
+  it("serves meals by day, then slot, then the order they were read in", () => {
+    const meal = (
+      id: string,
+      date: string,
+      mealType: "breakfast" | "dinner" | null,
+    ) => ({ id, date, mealType });
+    const read = [
+      meal("late", "2026-06-16", "breakfast"),
+      meal("unslotted", "2026-06-15", null),
+      meal("dinner-a", "2026-06-15", "dinner"),
+      meal("breakfast", "2026-06-15", "breakfast"),
+      meal("dinner-b", "2026-06-15", "dinner"),
+    ];
+    expect(inStockOrder(read).map((m) => m.id)).toEqual([
+      "breakfast",
+      "dinner-a",
+      "dinner-b",
+      "unslotted",
+      "late",
+    ]);
+  });
+
+  it("reads a row's use from its turns and names the meal that goes short", () => {
+    const row = buildShoppingRows([flour()], NONE)[0]!;
+    expect(rowStockUse(row.item)).toEqual({ used: exact(300), left: exact(0) });
+    expect(isPartlyStocked(row.item)).toBe(true);
+    expect(unmetAcross(row.item.perMeal)).toEqual(exact(100));
+    expect(row.item.perMeal.map((c) => hasShortfallAction(row, c))).toEqual([
+      false,
+      true,
+    ]);
+    expect(
+      rowStockUse(item({ stock: [], perMeal: [turn(0, 100)] })),
+    ).toBeNull();
+  });
+
+  it("offers no purchase for a shortfall the pantry is assumed to cover", () => {
+    const row = buildShoppingRows(
+      [flour({ membership: "usuallyOnHand", usuallyOnHand: true })],
+      NONE,
+    )[0]!;
+    expect(row.item.perMeal.some((c) => hasShortfallAction(row, c))).toBe(
+      false,
+    );
+  });
+});
 
 describe("ranged and separate rows", () => {
   const pack = {
@@ -793,4 +916,10 @@ describe("shopping membership and totals", () => {
       totalCount: 1,
     });
   });
+});
+
+it("allocates today's stock to future plans across Sunday, excluding earlier days", () => {
+  expect(mealAllocationStart("2026-03-11", "2026-03-10")).toBe("2026-03-10");
+  expect(mealAllocationStart("2026-03-15", "2026-03-10")).toBe("2026-03-10");
+  expect(mealAllocationStart("2026-03-07", "2026-03-10")).toBe("2026-03-01");
 });

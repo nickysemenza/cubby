@@ -3,8 +3,9 @@ import CubbyDesignSystem
 import CubbyKit
 import SwiftUI
 
-/// The long-press preview of a referenced record: its cover or mark, its name, and its kind. It
-/// reads the one row lazily when shown, and draws what the reference already carries until then.
+/// The preview of a referenced record: how it relates to what is on screen, then its cover, name,
+/// state, declared summary facts and data quality. It reads the one row lazily when shown, and
+/// draws what the reference already carries until then.
 struct RecordPeek: View {
     let ref: RecordReference
     @Environment(AppModel.self) private var appModel
@@ -14,6 +15,80 @@ struct RecordPeek: View {
     private var descriptor: EntityDescriptor { EntityCatalog[ref.entity] }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            if let relation { relation }
+            identity
+            if let row { facts(row) }
+        }
+        .padding(CubbyTokens.Space.md)
+        .frame(minWidth: 280, idealWidth: 320, alignment: .topLeading)
+        .task(id: ref) { await load() }
+    }
+
+    /// "Vendor · $9.36": the link's own meaning comes before anything about the record itself.
+    private var relation: Text? {
+        let parts = [ref.relationship, ref.fact, ref.shownQualifier].compactMap { $0 }
+            .filter { !$0.isEmpty }
+        guard !parts.isEmpty else { return nil }
+        return Text(parts.joined(separator: " · "))
+            .font(.caption.weight(.medium).monospacedDigit())
+            .foregroundStyle(CubbyTokens.graphiteSecondary)
+    }
+
+    private struct PeekFact: Identifiable {
+        let id: String
+        let label: String
+        let value: String
+    }
+
+    /// The record's declared single-field summary cells, in declared order.
+    private func summary(_ row: EntityRow) -> [PeekFact] {
+        Array(
+            descriptor.presentation.summarySlots.compactMap { slot -> PeekFact? in
+                guard case .fields(let keys) = slot.kind, keys.count == 1,
+                    let field = descriptor.field(keys[0]),
+                    field.displayApplicabilityRefusal(in: row.raw) == nil,
+                    let value = EntityFieldValue.text(in: row.raw, field: field, surface: "detail")
+                else { return nil }
+                return PeekFact(id: field.key, label: slot.title, value: value)
+            }.prefix(4))
+    }
+
+    @ViewBuilder private func facts(_ row: EntityRow) -> some View {
+        let summary = summary(row)
+        let quality = QualityScore(row: row.raw)
+        if !summary.isEmpty || quality != nil {
+            Rectangle().fill(CubbyTokens.hairline).frame(height: CubbyTokens.hairlineWidth)
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                ForEach(summary) { fact in
+                    LabeledContent(fact.label) {
+                        Text(fact.value).monospacedDigit().foregroundStyle(CubbyTokens.foreground)
+                            .multilineTextAlignment(.trailing)
+                    }
+                }
+                if let quality {
+                    LabeledContent("Quality") {
+                        HStack(spacing: CubbyTokens.Space.xs) {
+                            if !quality.segments.isEmpty {
+                                SegmentedScoreBar(segments: quality.segments, label: "Quality checks")
+                                    .frame(width: 64)
+                            }
+                            Text(
+                                [quality.figure, quality.statusLabel].compactMap { $0 }.joined(
+                                    separator: " · ")
+                            )
+                            .monospacedDigit().foregroundStyle(CubbyTokens.foreground)
+                        }
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(quality.spoken)
+                }
+            }
+            .font(.caption)
+        }
+    }
+
+    private var identity: some View {
         HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
             Thumb(
                 url: row?.imageURL ?? ref.imageURL, size: 72,
@@ -29,12 +104,16 @@ struct RecordPeek: View {
                     Text(descriptor.singular)
                 }
                 .font(.caption).foregroundStyle(.secondary)
+                if let state = row.flatMap({ descriptor.recordState(in: $0.raw) }) {
+                    StatusPill(state: state)
+                }
                 if row == nil && !failed { LoadingIndicator(label: "Loading") }
+                if failed {
+                    Text("Couldn’t load more about this record.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
-        .padding(CubbyTokens.Space.md)
-        .frame(minWidth: 280, idealWidth: 320, alignment: .topLeading)
-        .task(id: ref) { await load() }
     }
 
     private var title: String {

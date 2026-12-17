@@ -66,6 +66,7 @@ import { implementOperationDomain } from "~/server/operation-runtime/operation-d
 import { loadEntityProvenanceGraph } from "./entity-provenance-graph";
 import { interpretFieldValue } from "./field-explanation-interpretation";
 import { explainImageChain } from "./image-chain-explanation";
+import { qualityCheckValues } from "./quality-check-values";
 
 const jsonValue = z.json();
 const jsonRecord = z.record(z.string(), jsonValue);
@@ -637,6 +638,26 @@ async function loadCurrentQualityControls(
   ).checks;
 }
 
+/** A list row may omit fields its checks read, so values come from the detail read. */
+async function loadCurrentQualityValues(
+  context: EntityKernelContext,
+  input: ExplainFieldInput,
+  projection: JsonRecord,
+) {
+  const detail =
+    input.surface === "detail" && !input.scope
+      ? projection
+      : await loadProjection(
+          context,
+          input.entityKind,
+          input.entityId,
+          "detail",
+        );
+  return qualityCheckValues(input.entityKind, detail, (value) =>
+    boundEvidenceValue(value, { remaining: MAX_EVIDENCE_NODES }),
+  );
+}
+
 /** Resolve the publication owner inside the explanation's existing MVCC snapshot. */
 async function loadPublishedExplanationFacts({
   db,
@@ -714,6 +735,7 @@ async function loadExplanationSnapshot(
       resetPreview: null,
       qualityBreakdown: undefined,
       currentQualityControls: undefined,
+      currentQualityValues: undefined,
     };
   }
   return withFieldExplanationSnapshot(context.db, async (snapshotDb) => {
@@ -828,6 +850,10 @@ async function loadExplanationSnapshot(
       projection,
       resetPreview,
       currentQualityControls,
+      currentQualityValues:
+        fieldKey === "dataQuality"
+          ? await loadCurrentQualityValues(snapshotContext, input, projection)
+          : undefined,
       qualityBreakdown:
         !publicationOnly &&
         fieldKey === "dataQuality" &&
@@ -950,6 +976,7 @@ function explainPublication({
   explanation,
   label,
   currentQualityControls,
+  currentQualityValues,
 }: {
   input: ExplainFieldInput;
   envelope: z.output<typeof fieldExplanationOutput>["envelope"];
@@ -960,6 +987,9 @@ function explainPublication({
   currentQualityControls: z.output<
     typeof fieldExplanationOutput
   >["currentQualityControls"];
+  currentQualityValues: z.output<
+    typeof fieldExplanationOutput
+  >["currentQualityValues"];
 }) {
   const subject = { entityKind: input.entityKind, entityId: input.entityId };
   const displayed = input.displayedResult;
@@ -1075,6 +1105,7 @@ function explainPublication({
     sources: matches ? bounded.sources : [],
     qualityBreakdown: matches ? qualityBreakdown : undefined,
     currentQualityControls: matches ? currentQualityControls : undefined,
+    currentQualityValues: matches ? currentQualityValues : undefined,
     resolutionEvidence: null,
     truncated: matches && bounded.truncated,
     actions: explanationActions(subject, null),
@@ -1189,6 +1220,7 @@ export async function explainField(
       explanation,
       label: field.label,
       currentQualityControls: snapshot.currentQualityControls,
+      currentQualityValues: snapshot.currentQualityValues,
       publishedFacts: sourceProjection.storedResult,
       publishedEvidence:
         "storedEvidence" in sourceProjection
@@ -1271,6 +1303,7 @@ export async function explainField(
     },
     sources: linkedSources,
     qualityBreakdown: snapshot.qualityBreakdown,
+    currentQualityValues: snapshot.currentQualityValues,
     resolutionEvidence: snapshot.resolutionEvidence,
     truncated: [
       finalSources.truncated,

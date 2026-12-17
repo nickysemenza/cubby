@@ -176,7 +176,7 @@ struct NutritionInsightsView: View {
         .accessibilityIdentifier("nutrition.insights.nutrient")
         averageLine("Daily average", trend.average, prominent: true)
         // A new period or nutrient starts with no day selected.
-        NutrientTrendChart(trend: trend, dates: insights.dates)
+        NutrientTrendChart(trend: trend, dates: insights.dates, onSelectDay: onSelectDay)
             .id("\(insights.span)|\(insights.anchor)|\(nutrient.manualKey)")
         if insights.span == .month {
             SheetCardDivider(inset: 0)

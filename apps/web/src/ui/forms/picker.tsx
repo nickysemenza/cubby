@@ -893,6 +893,97 @@ function PickerRosterStatus({
   );
 }
 
+/** Compare the same evidence as the result rows without selecting either record.
+ * Keep the current record in view even when it no longer matches the query. */
+function PickerComparison({
+  items,
+  current,
+  highlighted,
+}: {
+  items: readonly ComboboxItem[];
+  current: ComboboxItem | undefined;
+  highlighted: string | undefined;
+}) {
+  const [expanded, setExpanded] = React.useState(false);
+  const [pinned, setPinned] = React.useState<ComboboxItem>();
+  const valid = (item: ComboboxItem) =>
+    !item.presentation?.meta && !item.pending && !item.unavailable;
+  const base =
+    pinned ?? (current && valid(current) ? current : items.find(valid));
+  if (!base) return null;
+  const candidate =
+    items.find(
+      (item) => item.id === highlighted && item.id !== base.id && valid(item),
+    ) ?? items.find((item) => item.id !== base.id && valid(item));
+  if (!candidate && !pinned) return null;
+  return (
+    <div className="max-h-48 shrink-0 overflow-y-auto border-b border-border text-xs">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}
+        className="cursor-pointer px-2.5 py-1.5 font-medium text-link"
+      >
+        Compare records
+      </button>
+      {expanded && (
+        <>
+          <div className="grid grid-cols-2 divide-x divide-border bg-muted/40">
+            {(candidate ? [base, candidate] : [base]).map((item, index) => (
+              <div
+                key={item.id}
+                className="grid min-w-0 content-start gap-1 px-2.5 py-2 [overflow-wrap:anywhere]"
+              >
+                <span className="text-muted-foreground">
+                  {current?.id === item.id
+                    ? "Current"
+                    : index === 0
+                      ? "Reference"
+                      : "Candidate"}
+                </span>
+                <div className="flex items-start gap-1.5">
+                  <PickerVisual item={item} />
+                  <strong className="min-w-0 font-medium">{item.name}</strong>
+                </div>
+                {item.secondary && <span>{item.secondary}</span>}
+                {item.detail && (
+                  <span className="text-muted-foreground">{item.detail}</span>
+                )}
+                {item.presentation?.status?.text}
+                {item.presentation?.trailing?.map((chip) => (
+                  <span
+                    key={chip.spoken ?? chip.text}
+                    className="font-mono tabular-nums"
+                  >
+                    {chip.spoken ?? chip.text}
+                  </span>
+                ))}
+                {item.presentation?.disabledReason && (
+                  <span className="text-urgency">
+                    {item.presentation.disabledReason}
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+            <span className="text-muted-foreground">
+              Highlight a result to compare.
+            </span>
+            <button
+              type="button"
+              className="shrink-0 text-link"
+              onClick={() => setPinned(pinned ? undefined : candidate)}
+            >
+              {pinned ? "Reset pair" : "Pin candidate"}
+            </button>
+          </div>
+        </>
+      )}{" "}
+    </div>
+  );
+}
+
 /** The popup owns result status and the create transition; the input owns focus. */
 function SearchPickerPopup<TId extends string>({
   anchorRef,
@@ -902,6 +993,8 @@ function SearchPickerPopup<TId extends string>({
   open,
   query,
   selectedId,
+  current,
+  highlighted,
   renderItem,
   clearable,
   hasValue,
@@ -932,6 +1025,8 @@ function SearchPickerPopup<TId extends string>({
   open: boolean;
   query: string;
   selectedId?: TId;
+  current?: ComboboxItem<TId>;
+  highlighted?: TId;
   renderItem?: (item: ComboboxItem<TId>) => React.ReactNode;
   clearable?: boolean;
   hasValue: boolean;
@@ -1006,6 +1101,13 @@ function SearchPickerPopup<TId extends string>({
             <div className="flex shrink-0 flex-col gap-1.5 border-b border-border px-1.5 py-1.5">
               {header}
             </div>
+          ) : null}
+          {records && open && !multiple && !error && !isLoading ? (
+            <PickerComparison
+              items={orderedItems}
+              current={current}
+              highlighted={highlighted}
+            />
           ) : null}
           {clearable && hasValue ? (
             <button
@@ -1443,6 +1545,8 @@ function SearchPicker<TId extends string>({
       open={open}
       query={query}
       selectedId={values[0]?.id}
+      current={single}
+      highlighted={highlighted}
       renderItem={renderItem}
       clearable={clearable}
       hasValue={values.length > 0}

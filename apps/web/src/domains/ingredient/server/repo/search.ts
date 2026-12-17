@@ -31,7 +31,6 @@ import {
   or,
   sql,
 } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { QueryBuilder } from "drizzle-orm/pg-core";
 import { groupBy } from "es-toolkit";
 import { z } from "zod";
@@ -46,7 +45,6 @@ import { buildNutritionDisplay } from "~/domains/product/server/repo/nutrition-d
 import { onHandUnitsSql } from "~/domains/product/server/repo/quantity-ledger";
 import {
   appearsInRecipesRefsForIngredientSql,
-  computeRecipeUsages,
   liveRecipeCountForIngredientSql,
   ownRecipeCountForIngredientSql,
 } from "~/domains/recipe/server/repo/helpers";
@@ -60,9 +58,6 @@ import { servingBasisUnit } from "~/lib/unit-mapping-utils";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { recipeSourceRelations } from "~/server/db/helpers/relations";
-import { getRelationalDb } from "~/server/db/relational";
 import {
   ingredient,
   product,
@@ -81,6 +76,7 @@ import { liveAliasSqlText } from "~/server/lib/live-row";
 import { nameOrAliasSql } from "~/server/lib/name-alias-match";
 
 import { buildIngredientWhere } from "./internal-types";
+import { loadIngredientRecipeUsages } from "./recipe-usages";
 
 /** Load costing ingredients through the declared read without recipe bodies. */
 export const getIngredientsByIDsLean = async (
@@ -484,41 +480,6 @@ const loadIngredientProducts = async <S extends z.ZodObject>(
 };
 
 /** Each ingredient's live recipe-line usages, by ingredient id. */
-const loadIngredientRecipeUsages = async (
-  db: Database | DrizzleTransaction,
-  ids: readonly string[],
-) => {
-  const rows = await getRelationalDb(db).query.recipeSectionIngredient.findMany(
-    {
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              inArray(
-                recipeSectionIngredient.ingredientId,
-                ids.map((id) => parseEntityId("ingredient", id)),
-              ),
-              notDeleted(recipeSectionIngredient),
-            ),
-          ),
-      },
-      with: {
-        recipeSection: {
-          with: { recipe: { with: recipeSourceRelations } },
-        },
-      },
-    },
-  );
-  const byIngredient = groupBy(rows, (row): string => row.ingredientId ?? "");
-  return new Map(
-    ids.map((id) => [
-      id,
-      computeRecipeUsages(byIngredient[id] ?? []).recipeUsages,
-    ]),
-  );
-};
-
 /** The recipe a recipe-as-ingredient row stands for, while it is live. */
 /**
  * The Ingredient read, stated once: list pages, selected projections and the

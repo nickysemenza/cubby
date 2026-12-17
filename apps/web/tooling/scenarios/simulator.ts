@@ -31,6 +31,7 @@ export async function seedSimulatorScenario(
   userId: string,
   name = SIM_PRODUCT_NAME,
   price: number | null = null,
+  siblings: readonly string[] = [],
 ): Promise<string> {
   const db = buildScenarioDatabase(pool);
   await seedBaseWorld(resolveDatabaseRuntime(db).client);
@@ -38,13 +39,16 @@ export async function seedSimulatorScenario(
   const brand = await createEntity(context, "vendor", {
     name: "Synthetic Works",
   });
-  const product = await createEntity(context, "product", {
-    name,
-    price,
-    brandId: brand.id,
-    model: null,
-    categoryId: taxonomyShortcode("household"),
-  });
+  const makeProduct = (name: string) =>
+    createEntity(context, "product", {
+      name,
+      price,
+      brandId: brand.id,
+      model: null,
+      categoryId: taxonomyShortcode("household"),
+    });
+  const product = await makeProduct(name);
+  for (const sibling of siblings) await makeProduct(sibling);
   await drainDerivedRefreshFrontier(db);
   return product.id;
 }
@@ -53,12 +57,14 @@ export async function seedSimulatorScenario(
 export async function seedSimulatorProductClarity(
   pool: Pool,
   userId: string,
+  siblings: readonly string[] = [],
 ): Promise<{ productId: string; purchaseId: string }> {
   const productId = await seedSimulatorScenario(
     pool,
     userId,
     SIM_PRODUCT_NAME,
     40,
+    siblings,
   );
   const db = buildScenarioDatabase(pool);
   const context = buildKernelContext(db, testUserId(userId));

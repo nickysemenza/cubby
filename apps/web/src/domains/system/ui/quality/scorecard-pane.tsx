@@ -6,7 +6,7 @@ import RTable from "~/entity/table/table";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
-import { SparkBars } from "~/ui/data-ink/spark-bars";
+import { PeriodBars } from "~/ui/data-ink/spark-bars";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import {
   createCubbyColumnCollection,
@@ -332,8 +332,19 @@ function BurnDownStrip({
           tone: (last?.totalOpen ?? totals.open) > 0 ? "warning" : "positive",
           spark:
             ordered.length > 2 ? (
-              <SparkBars
-                values={ordered.slice(0, -1).map((cohort) => cohort.totalOpen)}
+              <PeriodBars
+                label="Open checks under legacy rules"
+                points={ordered
+                  .slice(0, -1)
+                  .map(({ cohortDate, totalOpen }) => ({
+                    period: cohortDate,
+                    value: totalOpen,
+                    description:
+                      day(cohortDate) +
+                      " · " +
+                      formatCount(totalOpen) +
+                      " open",
+                  }))}
               />
             ) : undefined,
           context:

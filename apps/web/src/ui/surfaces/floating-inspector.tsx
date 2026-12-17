@@ -19,7 +19,9 @@ import { createPortal } from "react-dom";
 import { useMediaQuery } from "~/lib/hooks/use-media-query";
 import { CloseIcon } from "~/ui/icons/close.gen";
 import { DecrementIcon } from "~/ui/icons/decrement.gen";
+import { PinIcon } from "~/ui/icons/pin.gen";
 import { SidebarIcon } from "~/ui/icons/sidebar.gen";
+import { UnpinIcon } from "~/ui/icons/unpin.gen";
 import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
 import {
@@ -130,6 +132,8 @@ export function InspectorResizeHandle() {
     /** 1 when the grip is on the card's start side, -1 after an edge-jump. */
     sign: number;
     card: HTMLElement | null;
+    /** The card's own width, put back when the press never moved. */
+    resting: string;
     latest?: number;
   } | null>(null);
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -144,6 +148,7 @@ export function InspectorResizeHandle() {
       width: card?.getBoundingClientRect().width ?? DEFAULT_WIDTH_PX,
       sign: gripSign(card),
       card,
+      resting: card?.style.getPropertyValue(SIDE_PANEL_WIDTH_VAR) ?? "",
     };
   };
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -162,7 +167,7 @@ export function InspectorResizeHandle() {
     drag.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId))
       event.currentTarget.releasePointerCapture(event.pointerId);
-    start?.card?.style.removeProperty(SIDE_PANEL_WIDTH_VAR);
+    start?.card?.style.setProperty(SIDE_PANEL_WIDTH_VAR, start.resting);
     if (start?.latest !== undefined) setWidth(start.latest);
   };
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -238,6 +243,38 @@ export interface InspectorLevel {
   setRoot: (root: InspectorRoot | null) => void;
   close?: () => void;
   minimize?: () => void;
+  /** Present when the card can move between its opener and the docked edge. */
+  pin?: InspectorPin;
+}
+
+export interface InspectorPin {
+  pinned: boolean;
+  onChange: (pinned: boolean) => void;
+}
+
+const pinListeners = new Set<() => void>();
+let pinnedInspector = false;
+
+/** One choice for the tab: the next inspector opens where the last one sat. */
+export function useInspectorPin(): InspectorPin {
+  const pinned = useSyncExternalStore(
+    (listener) => {
+      pinListeners.add(listener);
+      return () => pinListeners.delete(listener);
+    },
+    () => pinnedInspector,
+    () => false,
+  );
+  return useMemo(
+    () => ({
+      pinned,
+      onChange: (next) => {
+        pinnedInspector = next;
+        for (const listener of pinListeners) listener();
+      },
+    }),
+    [pinned],
+  );
 }
 
 const InspectorLevelContext = createContext<InspectorLevel | null>(null);
@@ -275,6 +312,7 @@ export function InspectorStack({
   onMinimize,
   floating,
   keysEnabled,
+  pin,
   onRootChange,
 }: {
   root: ReactNode;
@@ -286,6 +324,7 @@ export function InspectorStack({
   onMinimize?: () => void;
   floating: boolean;
   keysEnabled: boolean;
+  pin?: InspectorPin;
   onRootChange?: (root: InspectorRoot | null) => void;
 }) {
   const drill = usePanelDrillState();
@@ -353,6 +392,7 @@ export function InspectorStack({
     setRoot,
     close: onClose,
     minimize: onMinimize,
+    pin,
   });
   const crumbs =
     depth > 1
@@ -380,6 +420,7 @@ export function InspectorStack({
             crumbs={crumbs}
             trailing={
               <>
+                {pin ? <PinButton pin={pin} /> : null}
                 {onMinimize ? <MinimizeButton onClick={onMinimize} /> : null}
                 {onClose ? <CloseButton onClick={onClose} /> : null}
               </>
@@ -411,6 +452,22 @@ export function InspectorStack({
         ))}
       </div>
     </PanelDrillProvider>
+  );
+}
+
+export function PinButton({ pin }: { pin: InspectorPin }) {
+  const label = pin.pinned ? "Unpin panel" : "Pin panel";
+  return (
+    <Button
+      variant="ghost"
+      size="icon-xs"
+      aria-label={label}
+      aria-pressed={pin.pinned}
+      title={label}
+      onClick={() => pin.onChange(!pin.pinned)}
+    >
+      {pin.pinned ? <UnpinIcon /> : <PinIcon />}
+    </Button>
   );
 }
 
@@ -458,8 +515,19 @@ export function useInFloatingInspectorHost(): boolean {
 
 /** The card's inset from the viewport's end and bottom edges. */
 const GAP_PX = 16;
+/** Between an unpinned card and the element it explains. */
+const ANCHOR_GAP_PX = 6;
+/** Below this much room under the selection, the side with more room wins. */
+const ANCHOR_ROOM_PX = 400;
 const EXIT_MS = 100;
 const CONTENT_INSET = "calc(var(--side-panel-width) + 2rem)";
+const cardStyle: CSSProperties = { top: GAP_PX };
+// SAFETY: React CSSProperties omits custom properties; the card and its
+// resize grip read this one as a CSS length.
+const wideCardStyle = {
+  ...cardStyle,
+  [SIDE_PANEL_WIDTH_VAR]: "38rem",
+} as CSSProperties;
 const TOAST_INSET_VAR = "--floating-inspector-toast-inset";
 const SHEET_INSET_VAR = "--floating-inspector-sheet-inset";
 
@@ -492,7 +560,10 @@ function useExitingPanel(panel: ReactNode) {
 function useReturnFocus(
   open: boolean,
   surfaces: () => readonly (HTMLElement | null)[],
+  preferred?: () => HTMLElement | null,
 ) {
+  const readPreferred = useRef(preferred);
+  readPreferred.current = preferred;
   const opener = useRef<HTMLElement | null>(null);
   const read = useRef(surfaces);
   read.current = surfaces;
@@ -521,11 +592,41 @@ function useReturnFocus(
       document.removeEventListener("focusin", onFocusIn);
       const now = document.activeElement;
       const stranded = now === null || now === document.body || inside(now);
-      const target = opener.current;
+      const target = readPreferred.current?.() ?? opener.current;
       if (stranded && target?.isConnected)
         target.focus({ preventScroll: true });
     };
   }, [open]);
+}
+
+/** Rest an unpinned card under its selection, or above when that has more room. */
+function placeAtSelection(card: HTMLElement, target: DOMRect) {
+  const viewport = document.documentElement.clientWidth;
+  const height = window.innerHeight;
+  const tallest = height - 2 * GAP_PX;
+  const top = Math.max(GAP_PX, target.bottom + ANCHOR_GAP_PX);
+  const bottom = Math.max(GAP_PX, height - target.top + ANCHOR_GAP_PX);
+  const roomBelow = height - GAP_PX - top;
+  const roomAbove = height - GAP_PX - bottom;
+  const below = roomBelow >= ANCHOR_ROOM_PX || roomBelow >= roomAbove;
+  const left = Math.max(
+    GAP_PX,
+    Math.min(target.left, viewport - GAP_PX - card.offsetWidth),
+  );
+  card.style.top = below ? `${Math.round(top)}px` : "auto";
+  card.style.bottom = below ? "auto" : `${Math.round(bottom)}px`;
+  card.style.left = `${Math.round(left)}px`;
+  card.style.right = "auto";
+  card.style.maxHeight = `${Math.round(Math.min(tallest, below ? roomBelow : roomAbove))}px`;
+  card.style.translate = "";
+  card.style.transformOrigin = below ? "left top" : "left bottom";
+  card.dataset.edge = "start";
+}
+
+/** Back to the stylesheet's docked edge; `place` sets the top and edge-jump. */
+function clearAnchoredPlacement(card: HTMLElement) {
+  for (const property of ["bottom", "left", "right", "max-height"])
+    card.style.removeProperty(property);
 }
 
 /**
@@ -539,12 +640,19 @@ function useReturnFocus(
  * and back, Esc steps back one level and then closes, and focus returns to
  * the opener. Hosts read `--floating-inspector-inset` for trailing scroll
  * room so the card never hides the last columns, a columns menu or a pager.
+ *
+ * With `pin`, an unpinned card rests beside its selection and takes focus;
+ * pinning docks that same card, so its path, scroll and drafts carry over.
  */
 export function FloatingInspectorLayout({
   panel,
   title,
   onClose,
   selection,
+  pin,
+  wide = false,
+  container,
+  returnFocus,
   className,
   children,
 }: {
@@ -561,10 +669,19 @@ export function FloatingInspectorLayout({
    * row, cell, chip or control last clicked or focused in the content.
    */
   selection?: () => DOMRect | null;
+  /** Lets the member choose between the selection and the docked edge. */
+  pin?: InspectorPin;
+  /** Gives an unpinned card room for a table until the member resizes it. */
+  wide?: boolean;
+  /** Aligns a docked card when the layout wraps no content of its own. */
+  container?: () => HTMLElement | null;
+  /** Where focus goes on close when the opener may have unmounted. */
+  returnFocus?: () => HTMLElement | null;
   className?: string;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   const floats = useInspectorFloats();
+  const { width: chosenWidth } = useInspectorWidth();
   const { open, content, closing } = useExitingPanel(panel);
   const [minimized, setMinimized] = useState(false);
   if (!content && minimized) setMinimized(false);
@@ -595,15 +712,17 @@ export function FloatingInspectorLayout({
   const label = rootLabel ?? title;
   const showCard = floats && content !== null;
   const cardVisible = showCard && open && !minimized;
+  const anchored = pin?.pinned === false;
+  const docked = cardVisible && !anchored;
 
   const toggleMinimized = useCallback(() => {
     setMinimized((previous) => !previous);
   }, []);
-  useReturnFocus(open, () => [
-    cardRef.current,
-    pillRef.current,
-    sheetRef.current,
-  ]);
+  useReturnFocus(
+    open,
+    () => [cardRef.current, pillRef.current, sheetRef.current],
+    returnFocus,
+  );
 
   // Minimising moves focus to the pill; restoring moves it back into the card.
   const focusAfterToggle = useRef(false);
@@ -623,22 +742,46 @@ export function FloatingInspectorLayout({
     target?.focus({ preventScroll: true });
   }, [minimized]);
 
+  // A pinnable card opens on an explicit click or Enter, so focus follows it.
+  const takesFocus = pin !== undefined && cardVisible;
+  useEffect(() => {
+    const card = cardRef.current;
+    if (!takesFocus || !card || card.contains(document.activeElement)) return;
+    card
+      .querySelector<HTMLElement>("[data-inspector-stack]")
+      ?.focus({ preventScroll: true });
+  }, [takesFocus]);
+
   // Place the card: top at the content's top, edge-jump off the selection.
+  const containerOverride = useRef(container);
+  containerOverride.current = container;
+  const lastTarget = useRef<DOMRect | null>(null);
+  if (!content) lastTarget.current = null;
   const place = useCallback(() => {
     const card = cardRef.current;
-    const container = containerRef.current;
+    const container =
+      containerOverride.current?.() ?? containerRef.current ?? document.body;
     const root = document.documentElement;
-    if (!card || !container || card.hidden) {
+    if (!card || card.hidden) {
       root.style.removeProperty(TOAST_INSET_VAR);
       return;
     }
+    const read = selectionRef.current?.() ?? null;
+    if (read && read.width + read.height > 0) lastTarget.current = read;
+    // A virtualized row can unmount under its card; the card holds its place.
+    if (anchored && lastTarget.current) {
+      root.style.removeProperty(TOAST_INSET_VAR);
+      placeAtSelection(card, lastTarget.current);
+      return;
+    }
+    clearAnchoredPlacement(card);
     const box = container.getBoundingClientRect();
     const top = Math.max(GAP_PX, Math.round(box.top));
     card.style.top = `${top}px`;
     const width = card.offsetWidth;
     const viewport = root.clientWidth;
     const restLeft = viewport - GAP_PX - width;
-    const target = selectionRef.current?.() ?? null;
+    const target = read;
     let shift = 0;
     if (target && target.width + target.height > 0) {
       const x = target.left + target.width / 2;
@@ -661,7 +804,7 @@ export function FloatingInspectorLayout({
       TOAST_INSET_VAR,
       shift ? "0px" : `${width + GAP_PX}px`,
     );
-  }, []);
+  }, [anchored]);
 
   // Every render may carry a new selection (a click, J/K): place again.
   useLayoutEffect(() => {
@@ -711,6 +854,7 @@ export function FloatingInspectorLayout({
       onMinimize={floats ? minimize : undefined}
       floating
       keysEnabled={open}
+      pin={floats ? pin : undefined}
       onRootChange={onRootChange}
     />
   ) : null;
@@ -720,22 +864,24 @@ export function FloatingInspectorLayout({
   const insetStyle = {
     "--floating-inspector-inset": CONTENT_INSET,
   } as CSSProperties;
-  const hostStyle = cardVisible ? insetStyle : undefined;
+  const hostStyle = docked ? insetStyle : undefined;
 
   return (
     <>
-      <div
-        ref={containerRef}
-        data-floating-inspector-host=""
-        className={cn("min-w-0", className)}
-        style={hostStyle}
-        onPointerDownCapture={noteAnchor}
-        onFocusCapture={noteAnchor}
-      >
-        <FloatingInspectorHostContext value>
-          {children}
-        </FloatingInspectorHostContext>
-      </div>
+      {children === undefined ? null : (
+        <div
+          ref={containerRef}
+          data-floating-inspector-host=""
+          className={cn("min-w-0", className)}
+          style={hostStyle}
+          onPointerDownCapture={noteAnchor}
+          onFocusCapture={noteAnchor}
+        >
+          <FloatingInspectorHostContext value>
+            {children}
+          </FloatingInspectorHostContext>
+        </div>
+      )}
       {showCard
         ? createPortal(
             <>
@@ -743,11 +889,16 @@ export function FloatingInspectorLayout({
                 ref={cardRef}
                 aria-label={label}
                 data-floating-inspector=""
+                data-pinned={pin ? pin.pinned : undefined}
                 data-closing={closing ? "" : undefined}
                 hidden={minimized}
                 inert={closing}
                 className="floating-inspector fixed end-4 bottom-4 z-40 flex w-(--side-panel-width) max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-sheet border border-hairline-strong bg-sheet text-sm text-foreground shadow-overlay print:hidden"
-                style={{ top: GAP_PX }}
+                style={
+                  anchored && wide && chosenWidth === null
+                    ? wideCardStyle
+                    : cardStyle
+                }
               >
                 <InspectorResizeHandle />
                 {stack}

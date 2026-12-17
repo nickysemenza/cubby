@@ -185,6 +185,7 @@ export const mealContract = defineContract(
       cache: { tags: [["meal", "getPreparations"], ["recipe"]] },
     }),
     getShoppingList: query({
+      native: { method: "mealShoppingList" },
       description:
         "Use this when the user asks what to buy or what they are short on for planned meals in a date range. It compares aggregate recipe needs with recorded inventory. Usually-on-hand ingredients are assumed available, listed separately, and excluded from shopping estimates; assumptions never represent recorded stock. Quantity issues and blocked sub-recipes disclose incomplete information. Do not invoke it to add arbitrary manual household shopping items.",
       input: schemas.shoppingListInput,

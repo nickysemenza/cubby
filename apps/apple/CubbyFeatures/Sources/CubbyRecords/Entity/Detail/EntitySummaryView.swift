@@ -83,12 +83,11 @@ struct EntitySummaryView: View {
     }
 
     /// Each loaded, non-empty relation as a counted row (`Recipes 12`), in declared order.
-    private var connectedRows: [SummaryBreakdownRow] {
-        relationSections.enumerated().compactMap { index, section in
+    private var connectedRows: [SummaryConnections.Row] {
+        relationSections.compactMap { section in
             guard let total = section.list.meta?.totalCount, total > 0 else { return nil }
-            return SummaryBreakdownRow(
-                id: section.id, label: section.title, value: Double(total),
-                valueText: ValueFormat.count(total), tone: .category(index))
+            return .init(
+                id: section.id, label: section.title, count: total, entity: section.target.key)
         }
     }
 
@@ -177,6 +176,50 @@ private struct SummaryRecordMasthead: View {
     }
 }
 
+/// What a record connects to, as aligned counts. Counts of different kinds share no whole, so
+/// they are never drawn as parts of one bar.
+private struct SummaryConnections: View {
+    struct Row: Identifiable, Hashable {
+        let id: String
+        let label: String
+        let count: Int
+        let entity: EntityKey
+    }
+
+    let title: String
+    let rows: [Row]
+    let open: () -> Void
+
+    var body: some View {
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                SummaryBlockHeader(title)
+                VStack(spacing: 0) {
+                    ForEach(rows) { row in
+                        Button(action: open) {
+                            HStack(spacing: CubbyTokens.Space.sm) {
+                                DomainMark(row.entity, style: .symbol, size: 11, hued: true)
+                                Text(row.label).font(.subheadline)
+                                    .foregroundStyle(CubbyTokens.interaction)
+                                Spacer(minLength: CubbyTokens.Space.sm)
+                                Text(ValueFormat.count(row.count)).font(.cubbyData)
+                                    .foregroundStyle(CubbyTokens.foreground)
+                            }
+                            .frame(minHeight: CubbyTokens.hitTarget)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityHint("Opens Relations")
+                        SheetCardDivider(inset: 0)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
 /// The seven manifest-driven layouts, each an ordering of the same honest blocks so that a
 /// record with sparse data collapses to what it has rather than empty frames.
 private struct GenericSummaryLayout: View {
@@ -184,7 +227,7 @@ private struct GenericSummaryLayout: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
     let facts: EntitySummaryFacts
-    let connected: [SummaryBreakdownRow]
+    let connected: [SummaryConnections.Row]
     let openFullRecord: (String?) -> Void
     let onPhoto: (SummaryPhoto) -> Void
 
@@ -247,7 +290,7 @@ private struct GenericSummaryLayout: View {
                 }
             }
         case .connected(let title):
-            StackedBreakdownView(title: title, rows: connected) { _ in
+            SummaryConnections(title: title, rows: connected) {
                 openFullRecord(DetailBandID.relations)
             }
         case .reports:
@@ -313,7 +356,7 @@ private struct GenericSummaryLayout: View {
                     guard let id = item["id"]?.stringValue ?? item.stringValue else { return nil }
                     return RecordReference(
                         entity: target.entity, id: id, title: item["name"]?.stringValue,
-                        emoji: item["emoji"]?.stringValue)
+                        emoji: item["emoji"]?.stringValue, relationship: line.label)
                 }
                 VStack(alignment: .trailing, spacing: 0) {
                     ForEach(links, id: \.id) { link in
@@ -322,8 +365,10 @@ private struct GenericSummaryLayout: View {
                     }
                 }
             } else if let field, let reference = EntityFieldValue.reference(in: row.raw, field: field) {
-                RecordReferenceLink(ref: RecordReference(reference), alignment: .trailing)
-                    .frame(minHeight: CubbyTokens.touchTarget)
+                RecordReferenceLink(
+                    ref: RecordReference(reference, relationship: line.label), alignment: .trailing
+                )
+                .frame(minHeight: CubbyTokens.touchTarget)
             } else if let field,
                 let option = EntityFieldValue.option(in: row.raw, field: field, surface: "detail"),
                 let pill = StatusPill(text: line.amount, option: option)

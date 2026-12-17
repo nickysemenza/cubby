@@ -354,7 +354,13 @@ export const getMealsByDateRange = async (
         condition,
       ),
     )
-    .orderBy(asc(meal.date), asc(meal.sortOrder), asc(meal.createdAt));
+    // Copied meals share one transaction timestamp, so the id settles ties.
+    .orderBy(
+      asc(meal.date),
+      asc(meal.sortOrder),
+      asc(meal.createdAt),
+      asc(meal.id),
+    );
   const read = await mealScaffold.getByIds(
     db,
     rows.map((row) => row.id),

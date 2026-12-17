@@ -19,7 +19,9 @@ struct DetailNeedsRow: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
     var quality: DetailQualityModel?
+    @Environment(InspectorDock.self) private var dock: InspectorDock?
     @State private var expanded = false
+    @State private var opened: InspectionTrail?
 
     private var needs: [DetailDisplayRow] { descriptor.declaredNeeds(in: row.raw) }
     private var failing: [DetailQualityModel.Check] { quality?.failing ?? [] }
@@ -46,10 +48,27 @@ struct DetailNeedsRow: View {
             DisclosureGroup(isExpanded: $expanded) {
                 items
             } label: {
+                // A list flattens a disclosure group into separate rows. Anchor
+                // the presentation to the persistent label, not the group.
                 label
+                    #if os(iOS)
+                        .sheet(item: $opened) { FieldInspectorPanel(trail: $0) { opened = nil } }
+                    #else
+                        .popover(item: $opened) { FieldInspectorPanel(trail: $0) { opened = nil } }
+                    #endif
             }
             .accessibilityIdentifier("detail.needs")
         }
+    }
+
+    /// The quality breakdown opened on this check, where it can be explained or exempted.
+    private func open(_ check: DetailQualityModel.Check) {
+        guard let field = descriptor.field(DetailQualityModel.fieldKey) else { return }
+        let inspection = FieldInspection(
+            field: field, subject: EntityRef(entity: descriptor.key, id: row.id),
+            displayed: FieldEnvelope.of(row.raw, field: field))
+        inspection.pick(check: check.id)
+        opened = InspectionTrail.open(inspection, dock: dock)
     }
 
     /// "Needs you" with its citron live count.
@@ -92,15 +111,26 @@ struct DetailNeedsRow: View {
             }
         }
         ForEach(failing) { check in
-            VStack(alignment: .leading, spacing: 2) {
-                Label(check.label, icon: .warning)
-                    .font(.subheadline)
-                Text(check.detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            Button {
+                open(check)
+            } label: {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label(check.label, icon: .warning)
+                            .font(.subheadline)
+                        Text(check.detail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: CubbyTokens.Space.sm)
+                    Image(.info).foregroundStyle(.secondary).accessibilityHidden(true)
+                }
+                .frame(minHeight: CubbyTokens.hitTarget)
+                .contentShape(Rectangle())
             }
-            .accessibilityElement(children: .combine)
+            .buttonStyle(.plain)
+            .accessibilityHint("Shows this check in the quality breakdown")
         }
         ForEach(errors, id: \.self) { error in
             Text(error)
@@ -122,13 +152,15 @@ struct DetailNeedsRow: View {
     }
 }
 
-/// The foot under Properties: the record's quality score and, once its breakdown is read, how
-/// many checks it is scored on. Opens the check list (Why this value for `dataQuality`).
+/// The foot under Properties: the record's quality score, its checks as one proportional strip
+/// and, once its breakdown is read, how many checks it is scored on. Opens the check list (Why
+/// this value for `dataQuality`).
 struct DetailQualityFoot: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
     var quality: DetailQualityModel?
-    @State private var showingChecks = false
+    @Environment(InspectorDock.self) private var dock: InspectorDock?
+    @State private var opened: InspectionTrail?
 
     private var field: FieldDescriptor? { descriptor.field(DetailQualityModel.fieldKey) }
     private var subject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
@@ -161,27 +193,29 @@ struct DetailQualityFoot: View {
     var body: some View {
         if let field, let label = Self.label(row: row, checkCount: quality?.checkCount) {
             Button {
-                showingChecks = true
+                opened = InspectionTrail.open(FieldInspection(field: field, subject: subject), dock: dock)
             } label: {
-                HStack {
-                    Text(label).monospacedDigit()
-                    Spacer(minLength: CubbyTokens.Space.sm)
-                    Image(.info).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    HStack {
+                        Text(label).monospacedDigit()
+                        Spacer(minLength: CubbyTokens.Space.sm)
+                        Image(.info).accessibilityHidden(true)
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    if let segments = (quality?.score ?? QualityScore(row: row.raw))?.segments,
+                        !segments.isEmpty
+                    {
+                        SegmentedScoreBar(segments: segments, label: "Quality checks")
+                    }
                 }
-                .font(.footnote)
-                .foregroundStyle(.secondary)
                 .frame(minHeight: CubbyTokens.touchTarget)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityHint("Shows the quality checks")
             .accessibilityIdentifier("detail.quality")
-            .popover(isPresented: $showingChecks) {
-                NavigationStack {
-                    WhyThisValueView(field: field, subject: subject) { showingChecks = false }
-                        .navigationDestination(for: Route.self) { RouteDestinationView(route: $0) }
-                }
-            }
+            .popover(item: $opened) { FieldInspectorPanel(trail: $0) { opened = nil } }
         }
     }
 }
