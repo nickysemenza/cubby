@@ -19,7 +19,7 @@ import { requestDerivedRefresh } from "~/server/generic/derived/repo/write-captu
 describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
   const ctx = withTestDb();
 
-  it("scopes private Runs without per-purpose disclosure, sanitizes SQL/token diagnostics, maps paused_auth honestly, and gates quiet-hours projection freshness", async () => {
+  it("scopes private Runs without per-purpose disclosure, preserves raw failure text for the owner, maps paused_auth honestly, and gates quiet-hours projection freshness", async () => {
     const db = getDb(ctx.db);
     const otherUserId = testUserId("synthetic-op3-member-b");
     await db.insert(user).values({
@@ -42,6 +42,8 @@ describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
       userId: otherUserId,
     });
 
+    const rawSqlError =
+      'Import step failed: Failed query: select * from "SyntheticRow" where id = $1 params: synth-123\nCaused by: error: statement timeout (57014)';
     const sqlDumpRun = await insertWithShortcode(ctx.db, "run", {
       status: "failed",
       purpose: "mail_import",
@@ -54,10 +56,10 @@ describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
       actorLedgerPartyName: "Synthetic Member A",
       actorLedgerPartyKind: "member",
       failureCode: "agent_transient",
-      dispatchError:
-        'Import step failed: Failed query: select * from "SecretRow" where token = $1 params: super-secret-param-999, Bearer sk-live-secret-abcdef123456\nCaused by: error: statement timeout (57014)',
+      dispatchError: rawSqlError,
     });
 
+    const rawAuthError = "Upstream session expired: HTTP 401 reauth required";
     const authPausedRun = await insertWithShortcode(ctx.db, "run", {
       status: "paused_auth",
       purpose: "account_sync",
@@ -69,8 +71,7 @@ describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
       actorLedgerPartyShortcode: memberA.shortcode,
       actorLedgerPartyName: "Synthetic Member A",
       actorLedgerPartyKind: "member",
-      dispatchError:
-        'Upstream rejected Authorization: Bearer sk-live-raw-999 with {"api_key":"json-secret-888","password":"alpha beta,gamma","token":"tok-777"} and secret="trailing-escape\\',
+      dispatchError: rawAuthError,
     });
 
     await requestDerivedRefresh(ctx.db, {
@@ -118,7 +119,7 @@ describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
     expect(freshnessDay.recompute?.sweepsKnown).toBe(false);
     expect(freshnessDay.recompute?.waitingSweeps).toBe(0);
 
-    // Member A sees their own failed & auth-paused Runs with truthful reasons and sanitized errors.
+    // Member A sees their own failed & auth-paused Runs with truthful reasons and verbatim raw errors.
     expect(diagA.otherMemberStuckWork).toBe(false);
     expect(diagA.groups.find((g) => g.kind === "mail_import")?.reason).toBe(
       "run_failed",
@@ -132,24 +133,14 @@ describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
     );
     expect(sqlFailure).toBeDefined();
     expect(sqlFailure?.failureClass).toBe("agent_transient");
-    expect(sqlFailure?.error).not.toContain("SecretRow");
-    expect(sqlFailure?.error).not.toContain("super-secret-param-999");
-    expect(sqlFailure?.error).not.toContain("sk-live-secret");
+    expect(sqlFailure?.error).toBe(rawSqlError);
 
     const authFailure = diagA.failures.find(
       (f) => f.record?.id === authPausedRun.shortcode,
     );
     expect(authFailure?.reason).toBe("auth_required");
     expect(authFailure?.failureClass).toBe("auth_required");
-    // Non-SQL error still scrubs Authorization Bearer tokens and quoted JSON credential fields (including spaces/commas).
-    expect(authFailure?.error).not.toContain("sk-live-raw-999");
-    expect(authFailure?.error).not.toContain("json-secret-888");
-    expect(authFailure?.error).not.toContain("tok-777");
-    expect(authFailure?.error).not.toContain("alpha");
-    expect(authFailure?.error).not.toContain("beta");
-    expect(authFailure?.error).not.toContain("gamma");
-    expect(authFailure?.error).not.toContain("trailing-escape");
-    expect(authFailure?.error).toContain("[redacted]");
+    expect(authFailure?.error).toBe(rawAuthError);
 
     // Household status does NOT disclose private auth_required / unknown_outcome reasons.
     expect(

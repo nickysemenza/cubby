@@ -16,7 +16,6 @@ import { sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 
 import { workRunVisibleTo } from "~/domains/run/server/repo/work-owners";
-import { sanitizeRunErrorText } from "~/domains/run/server/run-phrases";
 import {
   LIVE_DIAGNOSTIC_ROW_CAP,
   LIVE_DIAGNOSTIC_BUDGET_MS,
@@ -61,17 +60,9 @@ const ERROR_TEXT_MAX_CHARS = 16 * 1024;
 const isoText = (expression: SQL): SQL =>
   sql`to_char(${expression}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
-const SECRET_TOKEN_PATTERN =
-  /["']?authorization["']?\s*[:=]\s*(?:"(?:[^"\\]|\\(?:.|$))*(?:"|$)|'(?:[^'\\]|\\(?:.|$))*(?:'|$)|(?:(?:Bearer|Basic|Token)\s+)?[^\s,;'"&}]+)|\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}|["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|token|secret|password)["']?\s*[:=]\s*(?:"(?:[^"\\]|\\(?:.|$))*(?:"|$)|'(?:[^'\\]|\\(?:.|$))*(?:'|$)|[^\s,;'"&}]+)/giu;
-
-/** Strip SQL/params dumps and inline credentials before capping diagnostic length. */
-const errorText = (raw: string | null | undefined) => {
-  if (!raw) return null;
-  const sanitized = sanitizeRunErrorText(raw)
-    .replace(SECRET_TOKEN_PATTERN, "[redacted]")
-    .trim();
-  return sanitized ? sanitized.slice(0, ERROR_TEXT_MAX_CHARS) : null;
-};
+/** Return the stored diagnostic text verbatim up to the response cap. */
+const errorText = (raw: string | null | undefined) =>
+  raw ? raw.slice(0, ERROR_TEXT_MAX_CHARS) : null;
 
 function runFailureReason(
   status: string,
