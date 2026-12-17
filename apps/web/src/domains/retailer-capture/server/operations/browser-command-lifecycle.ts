@@ -29,7 +29,6 @@ import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import {
   and,
   asc,
-  desc,
   eq,
   gt,
   inArray,
@@ -48,7 +47,6 @@ import {
   browserAgentCommand,
   browserCompanionGrant,
   browserOrderLocator,
-  browserProductEvidence,
 } from "~/server/db/browser-companion-schema";
 import {
   databaseForTransaction,
@@ -58,7 +56,6 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
-  entityExternalId,
   purchase,
   run as runTable,
   vendor,
@@ -71,6 +68,7 @@ import {
   isAllowedBrowserHost,
 } from "../policy/browser-policy";
 import { type CaptureMember, withGrantFence } from "../repo/grants";
+import { repairProductSources } from "../repo/product-evidence";
 import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
 import { readMemberSettings } from "../repo/settings";
 import type { ActiveGrant } from "./capture-endpoint";
@@ -209,7 +207,7 @@ async function commandStillAllowed(
   const bound = await orderBinding(db, target, url);
   if (bound === false) return false;
   if (kind !== "follow") {
-    if (bound || (await collectAuthorizedStartUrls(db, target)).has(url))
+    if (bound || (await collectAuthorizedStartUrls(db, target, url)).has(url))
       return true;
     if (kind === "read") return false;
   }
@@ -238,6 +236,7 @@ async function commandStillAllowed(
 async function collectAuthorizedStartUrls(
   db: Database,
   loaded: BrowserTarget,
+  requestedUrl: string,
 ): Promise<Set<string>> {
   const urls = new Set<string>();
   const add = (raw: string | null | undefined) => {
@@ -266,31 +265,14 @@ async function collectAuthorizedStartUrls(
 
   if (loaded.input.targetKind === "product") {
     const productId = parseEntityId("product", loaded.input.productId);
-    const extRows = await q
-      .select({ url: entityExternalId.url })
-      .from(entityExternalId)
-      .where(
-        and(
-          eq(entityExternalId.entityId, productId),
-          eq(entityExternalId.entityKind, "product"),
-          notDeleted(entityExternalId),
-        ),
-      )
-      .limit(15);
-    for (const ext of extRows) add(ext.url);
-
-    const evRows = await q
-      .select({ url: browserProductEvidence.url })
-      .from(browserProductEvidence)
-      .where(
-        and(
-          eq(browserProductEvidence.ledgerPartyId, loaded.member.ledgerPartyId),
-          eq(browserProductEvidence.productId, productId),
-        ),
-      )
-      .orderBy(desc(browserProductEvidence.observedAt))
-      .limit(15);
-    for (const ev of evRows) add(ev.url);
+    const [external, observed] = await repairProductSources(
+      db,
+      loaded.member.ledgerPartyId,
+      productId,
+      requestedUrl,
+    );
+    for (const row of external) add(row.url);
+    for (const row of observed) add(row.url);
     return urls;
   }
 
@@ -302,9 +284,10 @@ async function collectAuthorizedStartUrls(
       and(
         eq(browserOrderLocator.ledgerPartyId, loaded.member.ledgerPartyId),
         eq(browserOrderLocator.purchaseId, purchaseId),
+        eq(browserOrderLocator.detailUrl, requestedUrl),
       ),
     )
-    .limit(10);
+    .limit(1);
   for (const loc of locators) add(loc.detailUrl);
 
   const [purchaseRow] = await q

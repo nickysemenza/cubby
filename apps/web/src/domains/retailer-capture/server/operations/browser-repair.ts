@@ -142,7 +142,6 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   entityAttachment,
-  entityExternalId,
   expense,
   image as imageTable,
   ledgerParty,
@@ -173,7 +172,10 @@ import {
   upsertOrderLocatorForRepair,
   type OrderLocatorUpsertResult,
 } from "../repo/order-memory";
-import { recordProductEvidence } from "../repo/product-evidence";
+import {
+  recordProductEvidence,
+  repairProductSources,
+} from "../repo/product-evidence";
 import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
 import {
   repairItems,
@@ -743,33 +745,7 @@ export async function startPurchaseRepairRun(
     const publicResearch = validateResearch(input, options?.targetGrantId);
     const [extRows, evRows] = publicResearch
       ? [[], []]
-      : await Promise.all([
-          q
-            .select({ url: entityExternalId.url })
-            .from(entityExternalId)
-            .where(
-              and(
-                eq(entityExternalId.entityId, productRow.id),
-                eq(entityExternalId.entityKind, "product"),
-                notDeleted(entityExternalId),
-              ),
-            )
-            .limit(10),
-          q
-            .select({
-              url: browserProductEvidence.url,
-              vendorId: browserProductEvidence.vendorId,
-            })
-            .from(browserProductEvidence)
-            .where(
-              and(
-                eq(browserProductEvidence.ledgerPartyId, party.id),
-                eq(browserProductEvidence.productId, productRow.id),
-              ),
-            )
-            .orderBy(desc(browserProductEvidence.observedAt))
-            .limit(10),
-        ]);
+      : await repairProductSources(db, party.id, productRow.id);
     const initialParsed =
       parseVerifiedBrowserUrl(input.url) ??
       extRows
@@ -781,8 +757,10 @@ export async function startPurchaseRepairRun(
       null;
     const allowedOrigins = collectOrigins([
       initialParsed?.hostname,
-      ...extRows.map((r) => parseVerifiedBrowserUrl(r.url)?.hostname),
+      // Reserve the first visit, then prefer recent sightings from this
+      // member before filling remaining slots with catalog origins.
       ...evRows.map((r) => parseVerifiedBrowserUrl(r.url)?.hostname),
+      ...extRows.map((r) => parseVerifiedBrowserUrl(r.url)?.hostname),
     ]);
     runVendorId = evRows[0]?.vendorId ?? productRow.brandId ?? null;
     runNotes = publicResearch
@@ -1326,7 +1304,7 @@ async function loadProductRepairContextBranch(
   if (!prodRow) {
     throw createAppError("PRODUCT_NOT_FOUND", "Target Product was not found.");
   }
-  const [[brandRow], extRows, evRows] = await Promise.all([
+  const [[brandRow], [extRows, evRows]] = await Promise.all([
     prodRow.brandId
       ? q
           .select({ name: vendor.name })
@@ -1334,32 +1312,7 @@ async function loadProductRepairContextBranch(
           .where(and(eq(vendor.id, prodRow.brandId), notDeleted(vendor)))
           .limit(1)
       : Promise.resolve([]),
-    q
-      .select({
-        provider: entityExternalId.source,
-        externalId: entityExternalId.externalId,
-        url: entityExternalId.url,
-      })
-      .from(entityExternalId)
-      .where(
-        and(
-          eq(entityExternalId.entityId, productId),
-          eq(entityExternalId.entityKind, "product"),
-          notDeleted(entityExternalId),
-        ),
-      )
-      .limit(15),
-    q
-      .select({ url: browserProductEvidence.url })
-      .from(browserProductEvidence)
-      .where(
-        and(
-          eq(browserProductEvidence.ledgerPartyId, member.ledgerPartyId),
-          eq(browserProductEvidence.productId, productId),
-        ),
-      )
-      .orderBy(desc(browserProductEvidence.observedAt))
-      .limit(15),
+    repairProductSources(db, member.ledgerPartyId, productId),
   ]);
   const listingUrls = [
     ...new Set(

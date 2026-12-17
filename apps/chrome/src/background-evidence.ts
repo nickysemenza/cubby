@@ -156,8 +156,7 @@ export async function readEvidenceDocument(
     };
     // The signed-in account menu owns the stable profile link. Names and
     // customer links elsewhere in the document never establish identity.
-    const readAccountIds = () => {
-      if (!previousNamespace) return accountMarkers();
+    const previousAccountIds = () => {
       // On current Your Orders pages the signed-in navigation publishes
       // customerId in its own configuration instead of a public profile link.
       const profiles = new Set(
@@ -195,17 +194,24 @@ export async function readEvidenceDocument(
       }
       return ids;
     };
-    const accounts = readAccountIds();
-    const [account] = accounts;
-    if (!account || accounts.size !== 1)
-      return { kind: "refused", reason: "identity" };
+    // Match existing grants without changing their digest. A known host
+    // with no previous marker uses the same proof as any other origin.
+    // Ambiguous identities never fall through to a different proof.
+    const accountProof = () => {
+      if (previousNamespace) {
+        const ids = previousAccountIds();
+        if (ids.size > 1) return;
+        const [id] = ids;
+        if (id) return previousNamespace + ":" + id;
+      }
+      const paths = accountMarkers();
+      if (paths.size === 1) return JSON.stringify([expected.origin, ...paths]);
+    };
+    const proof = accountProof();
+    if (!proof) return { kind: "refused", reason: "identity" };
     const digest = await crypto.subtle.digest(
       "SHA-256",
-      new TextEncoder().encode(
-        previousNamespace
-          ? previousNamespace + ":" + account
-          : JSON.stringify([expected.origin, account]),
-      ),
+      new TextEncoder().encode(proof),
     );
     const identity = [...new Uint8Array(digest)]
       .map((byte) => byte.toString(16).padStart(2, "0"))
@@ -213,12 +219,10 @@ export async function readEvidenceDocument(
     if (location.href !== documentUrl)
       return { kind: "refused", reason: "redirect" };
     if (accessIssue()) return { kind: "refused", reason: "challenge" };
-    const current = readAccountIds();
     if (
       (target.kind === "missing_order" &&
         identity !== target.accountIdentityDigest) ||
-      current.size !== 1 ||
-      !current.has(account)
+      accountProof() !== proof
     )
       return { kind: "refused", reason: "identity" };
 
@@ -438,9 +442,12 @@ export async function readEvidenceDocument(
     );
     if (
       !main ||
-      ![...main.querySelectorAll("h1,h2")].some(
+      ![...main.querySelectorAll('h1,h2,[role="heading"]')].some(
         (heading) =>
           show(heading) &&
+          !heading.closest(
+            '[hidden],[inert],[aria-hidden="true"],[contenteditable]',
+          ) &&
           /^(?:(?:my|your) )?(?:purchase history|order history|orders|purchases)$/iu.test(
             heading.textContent?.trim() ?? "",
           ),
@@ -474,13 +481,33 @@ export async function readEvidenceDocument(
         /\b(?:buy|pay|cart|cancel|return|refund|submit|send|message|edit|delete|checkout)\b/iu.test(
           visible,
         ) ||
-        !/^(?:(?:view|see|show|open)\s+)?(?:(?:order|purchase)\s+)?(?:details?|summary|receipt|invoice)(?:\s+again)?$/iu.test(
-          label,
-        ) ||
-        !/^\/[a-z0-9/_-]+$/iu.test(url.pathname) ||
         /(?:return|reorder|cancel|delete|refund|remove|checkout|redirect|paynow|buy|cart|login|signout)/iu.test(
           url.pathname,
         )
+      )
+        return;
+      // Some histories put the key in a path instead of a query. Require
+      // the same printed number and one unambiguous, local reference.
+      const pathKey =
+        /^\/(?:account\/)?(orders|purchases)\/([a-z0-9][a-z0-9_.-]{0,63})\/?$/iu.exec(
+          url.pathname,
+        );
+      if (pathKey && /[0-9]/u.test(pathKey[2] ?? "")) {
+        if (url.search || url.origin !== expected.origin || visible !== label)
+          return;
+        const printed =
+          /^(order|purchase)\s+#?([a-z0-9][a-z0-9_.-]{0,63})$/iu.exec(visible);
+        return printed &&
+          printed[1]?.toLowerCase() + "s" === pathKey[1]?.toLowerCase() &&
+          printed[2] === pathKey[2]
+          ? printed[2]
+          : undefined;
+      }
+      if (
+        !/^(?:(?:view|see|show|open)\s+)?(?:(?:order|purchase)\s+)?(?:details?|summary|receipt|invoice)(?:\s+again)?$/iu.test(
+          label,
+        ) ||
+        !/^\/[a-z0-9/_-]+$/iu.test(url.pathname)
       )
         return;
       let reference: string | undefined;
@@ -510,8 +537,6 @@ export async function readEvidenceDocument(
         matches.every((link) => link.href === match.href),
       );
 
-    // A partial history view without continuation cannot prove absence.
-    if (amazon) return { kind: "refused", reason: "unavailable" };
     const nextLinks = [
       ...main.querySelectorAll<HTMLAnchorElement>("a[href]"),
     ].filter(
@@ -526,6 +551,10 @@ export async function readEvidenceDocument(
           )),
     );
     const next = nextLinks[0];
+    // A partial legacy view has no continuation contract. Enrolled indexes
+    // may continue only through the observed link checked by the runner.
+    if (amazon && !(target.history && next))
+      return { kind: "refused", reason: "unavailable" };
     if (
       nextLinks.some(
         (link) =>

@@ -534,6 +534,7 @@ export async function readRecordWorkQueueWith(
 type CauseRead = WorkQueueRead & {
   input: WorkCauseQueueInput;
   recordsOnly?: boolean;
+  pageSummary?: boolean;
   excludeUnlinkedAgentWork?: boolean;
 };
 type CauseInput = z.output<typeof workCauseQueueInput>;
@@ -985,6 +986,53 @@ const readFingerprint = (input: CauseInput, read: CauseRead) => {
     .digest("base64url");
 };
 
+const summaryCursor = jsonCursor(
+  z.object({ scope: z.string(), index: z.int().positive() }),
+  {
+    prefix: "sources.",
+    invalid: "Invalid Work summary cursor.",
+  },
+);
+
+// Each set-based batch costs one statement. Other sources can run separate
+// diagnostics or savepoints. Resume between batches, even on empty pages.
+function summaryBatches(
+  sources: WorkSource[],
+  input: CauseInput,
+  read: CauseRead,
+) {
+  const ordered = [...sources].sort(
+    (a, b) => summaryOrder(a) - summaryOrder(b) || a.id.localeCompare(b.id),
+  );
+  const setBased = ordered.filter((s) => s.setBased);
+  const batches: WorkSource[][] = [];
+  for (let i = 0; i < setBased.length; i += 8)
+    batches.push(setBased.slice(i, i + 8));
+  for (const source of ordered) if (!source.setBased) batches.push([source]);
+  if (!read.pageSummary) return { batches, nextCursor: null };
+  const scope = createHash("sha256")
+    .update(
+      JSON.stringify([
+        readFingerprint(input, read),
+        batches.map((batch) => batch.map((s) => s.id)),
+      ]),
+    )
+    .digest("base64url");
+  const after = input.cursor ? summaryCursor.decode(input.cursor) : null;
+  if (after && (after.scope !== scope || after.index >= batches.length))
+    throw new Error(
+      "This cursor belongs to another Work summary. Restart the checks.",
+    );
+  const start = after?.index ?? 0;
+  // Finish one group of declarative sources or at most three standalone reads.
+  const end = start + (batches[start]?.[0]?.setBased ? 1 : 3);
+  return {
+    batches: batches.slice(start, end),
+    nextCursor:
+      end < batches.length ? summaryCursor.encode({ scope, index: end }) : null,
+  };
+}
+
 async function readCauseSummary(
   db: Database,
   composition: WorkQueueComposition,
@@ -993,9 +1041,7 @@ async function readCauseSummary(
   input: CauseInput,
   read: CauseRead,
 ): Promise<SummaryPage> {
-  const ordered = [...sources].sort(
-    (a, b) => summaryOrder(a) - summaryOrder(b) || a.id.localeCompare(b.id),
-  );
+  const { batches, nextCursor } = summaryBatches(sources, input, read);
   const causes: CountedCause[] = [];
   const incompleteSources: NonNullable<WorkCoverage["incompleteSources"]> = [];
   const readBatch = async (batch: readonly WorkSource[]) => {
@@ -1031,16 +1077,7 @@ async function readCauseSummary(
       );
     }
   };
-  // Legacy preparation may use a savepoint on a transaction-bound caller.
-  // The declarative sources plan one bounded statement instead of one per domain.
-  const setBased = ordered.filter((source) => source.setBased);
-  const batchSize = 8;
-  for (let start = 0; start < setBased.length; start += batchSize) {
-    await readBatch(setBased.slice(start, start + batchSize));
-  }
-  for (const source of ordered) {
-    if (!source.setBased) await readBatch([source]);
-  }
+  for (const batch of batches) await readBatch(batch);
   const incompleteProjectIds = await composition
     .incompleteProjectIds?.()
     .catch((error: unknown) => {
@@ -1061,9 +1098,9 @@ async function readCauseSummary(
       incompleteProjectIds,
       incompleteDiagnosticSources,
     },
-    nextCursor: null,
+    nextCursor,
     ...(partial ? { partialReason: "incomplete_sources" as const } : {}),
-    ...(!partial
+    ...(!partial && !nextCursor && !input.cursor
       ? {
           totalCount: causes.reduce(
             (sum, cause) => sum + (cause.count ?? 0),

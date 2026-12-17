@@ -84,3 +84,71 @@ for (const [scenario, markup, valid] of [
     ).toEqual({ kind: "refused", reason: "identity" });
   });
 }
+
+for (const origin of ["https://www.amazon.com", "https://www.ebay.com"]) {
+  test(
+    "origin-bound account proof survives a navigation redesign at " + origin,
+    async ({ page }) => {
+      const url = origin + "/orders";
+      await page.route("**/*", (route) =>
+        route.fulfill({
+          contentType: "text/html",
+          body:
+            nav +
+            '<main><h1>Orders</h1><a href="/orders/SO-4567">Order #SO-4567</a></main>',
+        }),
+      );
+      await page.goto(url);
+      const read = (target: object) =>
+        page.evaluate(
+          `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},${JSON.stringify(target)})`,
+        );
+      const identity = await digest(origin);
+      expect(await read({ kind: "enroll_order" })).toEqual({
+        kind: "profile",
+        identity,
+      });
+      const target = {
+        kind: "missing_order",
+        orderNumber: "SO-4567",
+        page: 1,
+        accountIdentityDigest: identity,
+        history: { origin, key: await sha256Hex(url) },
+        vendorAccount: "VACCT-2ABC",
+      };
+      expect(await read(target)).toMatchObject({
+        kind: "order",
+        identity,
+        orderFound: true,
+      });
+      await page.locator("nav").evaluate((el) => {
+        el.setAttribute("data-account-id", "customer-43");
+        el.querySelector("a")!.href = "/members/customer-43";
+      });
+      expect(await read(target)).toEqual({
+        kind: "refused",
+        reason: "identity",
+      });
+    },
+  );
+}
+
+test("a generic profile cannot resolve conflicting previous identities", async ({
+  page,
+}) => {
+  const url = "https://www.ebay.com/orders";
+  await page.route("**/*", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body:
+        nav +
+        '<nav id="gh-ug"><a href="/usr/buyer-a">Profile</a><a href="/usr/buyer-b">Profile</a></nav>',
+    }),
+  );
+  await page.goto(url);
+  expect(
+    await page.evaluate(
+      `(${readEvidenceDocument.toString()})("${url}",{kind:"enroll_order"})`,
+    ),
+  ).toEqual({ kind: "refused", reason: "identity" });
+});

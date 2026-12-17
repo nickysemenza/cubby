@@ -138,9 +138,11 @@ describe("incomplete transaction imports", () => {
     ]);
     expect(await work(other)).toEqual([]);
     const causes = async () =>
-      (await readMemberWorkCauses(ctx.db, owner.id, {})).causes.filter(
-        (cause) => cause.source === "statement-posted",
-      );
+      (
+        await readMemberWorkCauses(ctx.db, owner.id, {
+          reason: ["statement-posted", "statement-history-conflict"],
+        })
+      ).causes.filter((cause) => cause.source === "statement-posted");
     expect(await causes()).toMatchObject([{ count: 1 }]);
     await recordSourceTransactionRecords(
       ctx.db,

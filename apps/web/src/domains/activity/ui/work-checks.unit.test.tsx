@@ -123,3 +123,59 @@ it("shows incomplete coverage when a group with an unknown count returns no rows
     screen.queryByText("No open records returned for this check."),
   ).toBeNull();
 });
+
+it("follows empty summary pages and preserves earlier coverage warnings", async () => {
+  harness = createBrowserTestHarness();
+  const calls: unknown[] = [];
+  restore = overrideOperationDispatch(async (operation, input) => {
+    if (operation !== "workQueue.causes")
+      throw new Error("Unexpected operation");
+    const next =
+      input && typeof input === "object" && "cursor" in input && input.cursor;
+    calls.push(next);
+    return {
+      ok: true,
+      data: {
+        coverage: {},
+        reasons: [],
+        items: [],
+        causes: next ? [cause] : [],
+        nextCursor: next ? null : "next-source",
+        ...(!next && { partialReason: "incomplete_sources" as const }),
+      },
+    };
+  });
+  render(<WorkChecks />, { wrapper: harness.wrapper });
+  fireEvent.click(screen.getByRole("button", { name: /show open checks/i }));
+  expect(await screen.findByText(cause.label)).toBeTruthy();
+  expect(screen.getByText(/some checks are unavailable/i)).toBeTruthy();
+  expect(screen.queryByText(/no open checks/i)).toBeNull();
+  expect(calls).toHaveLength(2);
+});
+
+it("restarts a summary when the source cursor expires", async () => {
+  harness = createBrowserTestHarness();
+  let first = 0;
+  restore = overrideOperationDispatch(async (operation, input) => {
+    if (operation !== "workQueue.causes")
+      throw new Error("Unexpected operation");
+    if (input && typeof input === "object" && "cursor" in input && input.cursor)
+      throw new Error("Invalid Work summary cursor");
+    first++;
+    return {
+      ok: true,
+      data: {
+        coverage: {},
+        reasons: [],
+        items: [],
+        causes: first === 1 ? [] : [cause],
+        nextCursor: first === 1 ? "expired" : null,
+      },
+    };
+  });
+  render(<WorkChecks />, { wrapper: harness.wrapper });
+  fireEvent.click(screen.getByRole("button", { name: /show open checks/i }));
+  fireEvent.click(await screen.findByRole("button", { name: /try again/i }));
+  expect(await screen.findByText(cause.label)).toBeVisible();
+  expect(first).toBe(2);
+});

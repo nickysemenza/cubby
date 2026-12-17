@@ -32,6 +32,7 @@ import {
   startPurchaseRepairRun,
 } from "~/domains/retailer-capture/server/operations/browser-repair";
 import { resolveBrowserInstance } from "~/domains/retailer-capture/server/repo/grants";
+import { repairProductSources } from "~/domains/retailer-capture/server/repo/product-evidence";
 import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { summarizesRun } from "~/server/ai/fields/analysis";
@@ -48,6 +49,7 @@ import {
   aiUsage,
   browserAgentCommand,
   browserOrderLocator,
+  browserProductEvidence,
   browserRepairProposal,
   entityExternalId,
   externalSource,
@@ -403,6 +405,66 @@ describe("non-agent host service authority", () => {
     const id = await start(first.shortcode);
     expect(await start(first.shortcode)).toBe(id);
     expect(await start(second.shortcode)).not.toBe(id);
+  });
+
+  it("checks an older product URL directly without granting another member's link", async () => {
+    const { owned, party } = await services();
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const db = getDb(ctx.db);
+    const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Other synthetic buyer",
+    });
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic seller",
+      website: "https://shop.example.com/",
+    });
+    const target = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic listing",
+    });
+    const generation = crypto.randomUUID();
+    await db
+      .update(run)
+      .set({
+        purpose: "purchase_repair",
+        dispatchEventId: generation,
+        input: {
+          kind: "purchase_repair",
+          targetKind: "product",
+          mode: "investigate",
+          productId: target.id,
+          productName: target.name,
+          productShortcode: target.shortcode,
+          vendorId: vendor.id,
+          initialUrl: null,
+          allowedOrigins: ["shop.example.com"],
+        },
+      })
+      .where(eq(run.id, owned.id));
+    const url = (index: number) => "https://shop.example.com/listings/" + index;
+    await db.insert(browserProductEvidence).values(
+      Array.from({ length: 17 }, (_, i) => ({
+        ledgerPartyId: i === 16 ? other.id : party.id,
+        productId: target.id,
+        vendorId: vendor.id,
+        url: url(i),
+        observedAt: new Date(1700000000000 + i * 1000),
+      })),
+    );
+    const read = (index: number) =>
+      enqueueBrowserCommand(ctx.db, owned.id, {
+        commandId: crypto.randomUUID(),
+        generation,
+        piTaskId: crypto.randomUUID(),
+        kind: "read",
+        url: url(index),
+      });
+    expect(await read(16)).toMatchObject({ status: "refused" });
+    expect(await read(0)).toMatchObject({ status: "queued" });
+    await db
+      .delete(browserProductEvidence)
+      .where(eq(browserProductEvidence.url, url(0)));
+    expect(await read(0)).toMatchObject({ status: "refused" });
   });
 
   it("drops account context when a repair target changes owners", async () => {
@@ -985,6 +1047,43 @@ describe("non-agent host service authority", () => {
     const target = await insertWithShortcode(ctx.db, "product", {
       name: "Synthetic private repair",
     });
+    const db = getDb(ctx.db);
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic seller",
+    });
+    await db
+      .insert(externalSource)
+      .values({ slug: GTIN_SOURCE, label: "GTIN" })
+      .onConflictDoNothing();
+    await db.insert(entityExternalId).values(
+      Array.from(
+        { length: 12 },
+        (_, n): typeof entityExternalId.$inferInsert => ({
+          entityKind: "product",
+          entityId: target.id,
+          source: GTIN_SOURCE,
+          kind: GTIN_KIND,
+          externalId: String(10000000000000 + n),
+          isPrimary: n === 0,
+          url: "https://catalog" + n + ".example.com/item",
+        }),
+      ),
+    );
+    await db.insert(browserProductEvidence).values({
+      ledgerPartyId: party.id,
+      productId: target.id,
+      vendorId: vendor.id,
+      url: "https://observed.example.com/item",
+    });
+    const wanted = "https://catalog3.example.com/item";
+    const [matching, seen] = await repairProductSources(
+      ctx.db,
+      party.id,
+      target.id,
+      wanted,
+    );
+    expect(matching.map((row) => row.url)).toEqual([wanted]);
+    expect(seen).toEqual([]);
     const queue = vi.fn(async (_event: { kind: string }) => {});
     const bindings = {
       ...env,
@@ -1006,6 +1105,13 @@ describe("non-agent host service authority", () => {
         ),
       );
     const first = await start();
+    const [started] = await db
+      .select({ input: run.input })
+      .from(run)
+      .where(eq(run.id, parseEntityId("run", first.runId)));
+    expect(started?.input).toMatchObject({
+      allowedOrigins: expect.arrayContaining(["observed.example.com"]),
+    });
     expect(first.created).toBe(true);
     const joined = await withCfEnv(bindings, () =>
       memberClient()("run", {

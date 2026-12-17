@@ -5,10 +5,10 @@ import {
   dataExceptionReasonLabel,
 } from "@cubby/schemas/data-quality";
 import type { WorkCauseQueueOutput } from "@cubby/schemas/work-queue";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { groupBy } from "es-toolkit";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { z } from "zod";
 
 import { ReconcileWorkRecord } from "~/domains/browser-companion/ui/chrome-actions";
@@ -46,11 +46,34 @@ export function WorkChecks() {
   );
 }
 
+function useCheckSummary(reason?: string[]) {
+  const summary = useInfiniteQuery(
+    workQueue.causes.infiniteQueryOptions(reason ? { reason } : {}, {
+      pageParamSchema: z.string().nullable(),
+      initialPageParam: null,
+      page: (input, cursor) => ({ ...input, cursor: cursor ?? undefined }),
+      getNextPageParam: (last) => last.nextCursor ?? undefined,
+    }),
+  );
+  const { hasNextPage, isFetching, isError, fetchNextPage } = summary;
+  useEffect(() => {
+    if (hasNextPage && !isFetching && !isError) void fetchNextPage();
+  }, [
+    hasNextPage,
+    isFetching,
+    isError,
+    fetchNextPage,
+    summary.data?.pages.length,
+  ]);
+  return summary;
+}
+
 function CheckGroups() {
   const { status } = useChromeBridgeStatus();
-  const summary = useQuery(workQueue.causes.queryOptions({}));
+  const summary = useCheckSummary();
+  const { hasNextPage, isError } = summary;
   const [selected, setSelected] = useState<string>();
-  if (summary.isError)
+  if (summary.isError && !summary.data)
     return (
       <ErrorDisplay
         error={summary.error}
@@ -59,10 +82,13 @@ function CheckGroups() {
       />
     );
   if (!summary.data) return <output>Checking records…</output>;
-  const groups = summary.data.causes.filter((cause) => cause.count !== 0);
+  const groups = summary.data.pages
+    .flatMap((page) => page.causes)
+    .filter((cause) => cause.count !== 0);
   return (
     <>
-      {summary.data.partialReason ? (
+      {hasNextPage && !isError && <output>Checking more records…</output>}
+      {isError || summary.data.pages.some((page) => page.partialReason) ? (
         <output className="text-sm text-muted-foreground">
           Some checks are unavailable.{" "}
           <button
@@ -74,6 +100,7 @@ function CheckGroups() {
           </button>
         </output>
       ) : (
+        !hasNextPage &&
         groups.length === 0 && (
           <p className="text-sm text-muted-foreground">
             No open checks reported.
@@ -110,11 +137,10 @@ function CheckGroups() {
 }
 
 export function RecentShipmentChecks() {
-  const summary = useQuery(
-    workQueue.causes.queryOptions({
-      reason: ["shipment-order-gap", "shipment-product-photo"],
-    }),
-  );
+  const summary = useCheckSummary([
+    "shipment-order-gap",
+    "shipment-product-photo",
+  ]);
   if (summary.isError)
     return (
       <ErrorDisplay
@@ -123,7 +149,9 @@ export function RecentShipmentChecks() {
         onRetry={() => void summary.refetch()}
       />
     );
-  const groups = summary.data?.causes.filter((group) => group.count !== 0);
+  const groups = summary.data?.pages
+    .flatMap((page) => page.causes)
+    .filter((group) => group.count !== 0);
   if (!groups?.length) return null;
   return (
     <section

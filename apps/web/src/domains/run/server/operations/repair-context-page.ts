@@ -42,6 +42,11 @@ function sliceEvidence(context: Context, start: number, end: number) {
   const single = context.purchase;
   const result = {
     ...context,
+    product: context.product && {
+      ...context.product,
+      listingUrls: take(context.product.listingUrls),
+      externalIds: take(context.product.externalIds),
+    },
     vendorAccount: account && {
       ...account,
       purchases: account.purchases.map(order),
@@ -111,12 +116,15 @@ export async function repairContextPage(
       "RUN_CONTROL_REFUSED",
       "The evidence changed. Restart this purchase page.",
     );
+  const page = (end: number) => ({
+    ...sliceEvidence(context, start, end).result,
+    ...(end < count && { nextEvidence: { revision, offset: end } }),
+  });
   let low = start;
   let high = count;
   while (low < high) {
     const mid = Math.ceil((low + high) / 2);
-    if (bytes(sliceEvidence(context, start, mid).result) <= pageBytes)
-      low = mid;
+    if (bytes(page(mid)) <= pageBytes) low = mid;
     else high = mid - 1;
   }
   if (low === start)
@@ -124,8 +132,5 @@ export async function repairContextPage(
       "RUN_CONTROL_REFUSED",
       "An individual record exceeds the evidence page limit.",
     );
-  return {
-    ...sliceEvidence(context, start, low).result,
-    ...(low < count && { nextEvidence: { revision, offset: low } }),
-  };
+  return page(low);
 }
