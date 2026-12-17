@@ -51,7 +51,7 @@ describe("Work causes MCP", () => {
 
     const read = (
       input: {
-        reason: string;
+        reason?: string;
         cause?: string;
         cursor?: string;
         pageSize?: number;
@@ -75,11 +75,38 @@ describe("Work causes MCP", () => {
         },
       );
     const output = workQueueContract.ops.causes.output;
+    // A summary can have no record rows at all and still need a next page.
+    const overview = output.parse((await read({})).structuredContent);
+    expect(overview.nextCursor).toBeTruthy();
+    expect(overview.totalCount).toBeUndefined();
+    const allKeys = new Set<string>();
+    let part = overview;
+    for (let n = 0; n < 60; n++) {
+      for (const group of part.causes) {
+        expect(allKeys.has(group.key)).toBe(false);
+        allKeys.add(group.key);
+      }
+      if (!part.nextCursor) break;
+      part = output.parse(
+        (await read({ cursor: part.nextCursor })).structuredContent,
+      );
+      expect(part.totalCount).toBeUndefined();
+    }
+    expect(part.nextCursor).toBeNull();
+    expect(
+      (
+        await read(
+          { cursor: overview.nextCursor! },
+          buildActorContext(otherUserId, "mcp"),
+        )
+      ).isError,
+    ).toBe(true);
     const filter = { reason: "vendoraccount_display_image" };
     const summary = output.parse((await read(filter)).structuredContent);
     expect(summary.causes).toHaveLength(1);
     const [group] = summary.causes;
     if (!group) throw new Error("Work cause missing");
+    expect(allKeys.has(group.key)).toBe(true);
     expect(group).toMatchObject({
       count: 2,
       types: [{ entity: "vendorAccount", count: 2 }],
