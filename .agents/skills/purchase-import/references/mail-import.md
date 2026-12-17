@@ -36,7 +36,9 @@ recovery when Code Mode is unavailable.
    their package evidence before resolving them.
    Check `known.pendingQuestion` first. For `purchase_link`, skip extraction,
    prepare and escalation. Use `purchase_import.mail_resolve` to link a proven
-   target or preserve the unresolved member_decision with `disposition.question`
+   target. A pending question is not an answer. Retry the link when the sole
+   order on direct mail now has an accepted receipt at the same seller and
+   member account. Preserve explicit member choices. Otherwise keep the member_decision with `disposition.question`
    set to `purchase_link` and the same `disposition.waitingOn`. Explain the
    evidence gap. Otherwise follow `importTool` when extracting.
 2. The claim's `read` is the Email's first `mcp__cubby__purchase_import_read` `mail_read`

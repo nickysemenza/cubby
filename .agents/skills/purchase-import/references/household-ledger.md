@@ -31,7 +31,10 @@ payment rail (a payment app, a bank) is the Financial Account of its transaction
 2. **Orders first.** Import each order with an Email or order page through
    `purchase_import.email_import` or `purchase_import.prepare`. When Luna marks an order
    unresolved because the Email was unreadable, prepare it from the receipt or
-   order page as a `vendor_export` source.
+   order page as a `vendor_export` source. When you read the member’s signed-in
+   order page, include `purchaser` with `kind: "authenticated_account"`, the
+   seller URL and a quote naming the order. The Vendor Account supplies the
+   purchaser even before mail or payment arrives.
 3. **Statement-only spend.** Venue food, a driver paid by bank transfer, and
    similar charges get a Purchase per vendor with one line per charge.
 4. **Credits.** Book each incoming repayment with `finance.book_transaction` as

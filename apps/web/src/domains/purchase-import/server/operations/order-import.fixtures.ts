@@ -367,6 +367,7 @@ export type MemberImportOrder = Pick<
   | "vendorId"
   | "vendor"
   | "targetPurchaseId"
+  | "purchaser"
   | "distinctFromPurchases"
   | "source"
 > &
@@ -405,6 +406,7 @@ export async function prepareMemberImport(
         vendorId: order.vendorId,
         vendor: order.vendor,
         targetPurchaseId: order.targetPurchaseId,
+        purchaser: order.purchaser,
         distinctFromPurchases: order.distinctFromPurchases,
         source: order.source,
         evidenceChecksum: order.source.checksum,

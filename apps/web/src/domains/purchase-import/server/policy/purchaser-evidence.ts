@@ -22,6 +22,7 @@ import type {
   HouseholdMailMember,
   MailOwnerContext,
 } from "~/domains/purchase-import/server/repo/mail-owner-types";
+import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { FREE_MAIL_DOMAINS, senderDomain } from "~/lib/vendor/domains";
 import type { mailAttributionChoices } from "~/server/ai/policy/prompts/mail";
 
@@ -70,9 +71,6 @@ export type PurchaserEvidenceInput = {
   orderId: string | null;
 };
 
-const compact = (value: string) =>
-  value.toLowerCase().replace(/[^a-z0-9]/gu, "");
-
 /** P3 fails when another household member is addressed too. */
 function addressesOtherMember(
   mail: NonNullable<PurchaserEvidenceInput["mail"]>,
@@ -101,8 +99,11 @@ function householdSender(
 
 /** Whether `text` names the order id; an id-less order is never named. */
 const namesOrder = (orderId: string | null, text: string) => {
-  const id = orderId ? compact(orderId) : "";
-  return id.length > 0 && compact(text).includes(id);
+  const id = orderId ? normalizeOrderKey(orderId) : "";
+  return (
+    id.length > 0 &&
+    text.split(/\r?\n/u).some((line) => normalizeOrderKey(line) === id)
+  );
 };
 
 /**

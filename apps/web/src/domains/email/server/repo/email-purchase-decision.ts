@@ -10,6 +10,7 @@ import {
   type EmailId,
   type LedgerPartyId,
   type PurchaseId,
+  type VendorId,
 } from "@cubby/schemas/identifiers";
 import type { MailResolveInput } from "@cubby/schemas/mailbox-research";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
@@ -42,6 +43,7 @@ import {
   mailOutcomeOfEmailSql,
   storedMailOutcome,
 } from "~/domains/purchase-money/server/repo/mail-outcome";
+import { findVendorOrderOwner } from "~/domains/purchase-money/server/repo/order-identity";
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
 import { mapConcurrently } from "~/lib/concurrency-limiter";
 import type { Database } from "~/server/db";
@@ -345,14 +347,7 @@ export async function reopenAmbiguousAgentLink(
       "Only a session-created Agent link over a retained same-checksum ambiguity can be reopened.",
     );
   }
-  if (
-    (await readEmailAcceptedSourceOrders(db, input.mail.emailId)).length ||
-    (await readEmailFinancialAssociations(db, input.mail.emailId)).length
-  )
-    throw createAppError(
-      "MAIL_REQUEST_REFUSED",
-      "An accepted import or financial association must be reviewed by its owning workflow.",
-    );
+  await assertNoAcceptedAssociations(db, input.mail.emailId);
   const outcome = `outcome:${input.mail.rawChecksum}`;
   const memberJudgments = await repositoryQueries(db)
     .selectDistinctOn([decision.slot], {
@@ -413,12 +408,27 @@ export async function reopenAmbiguousAgentLink(
   return true;
 }
 
+async function assertNoAcceptedAssociations(db: Database, emailId: EmailId) {
+  if (
+    (await readEmailAcceptedSourceOrders(db, emailId)).length ||
+    (await readEmailFinancialAssociations(db, emailId)).length
+  )
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "An accepted import or financial association must be reviewed by its owning workflow.",
+    );
+}
+
 export async function assertPurchaseLinkQuestion(
   db: Database,
   input: {
     mail: MailLinkEvidence;
     purchaseIds: readonly string[];
     memberSessionReceipt: boolean;
+    verifyOrderEvidence?: (
+      vendorId: VendorId,
+      orderId: string,
+    ) => Promise<boolean>;
     history: MailOutcomeHistory;
   },
 ) {
@@ -429,11 +439,45 @@ export async function assertPurchaseLinkQuestion(
     );
   const wait = purchaseLinkWait(input.history, input.mail.rawChecksum);
   if (!wait) return;
-  if (!wait.validPrevious)
+  // The question already names the sole retained order and verified seller.
+  // A later signed receipt can answer it without an earlier agent link.
+  if (!wait.validPrevious) {
+    const held = wait.judgment.waitingOn;
+    if (
+      input.verifyOrderEvidence &&
+      input.purchaseIds.length === 1 &&
+      held?.kind === "order" &&
+      held.vendorId &&
+      input.history[0]?.producer?.kind !== "member"
+    ) {
+      const owner = await findVendorOrderOwner(db, {
+        vendorId: held.vendorId,
+        orderId: held.orderId,
+      });
+      if (
+        owner.kind === "one" &&
+        owner.purchase.id === input.purchaseIds[0] &&
+        (await input.verifyOrderEvidence(held.vendorId, held.orderId))
+      ) {
+        const decisions = emailLinkDecisionsReadForEmail(
+          sql`${input.mail.emailId}::uuid`,
+        );
+        const [existing] = await repositoryQueries(db)
+          .select({ id: decisions.id })
+          .from(decisions)
+          .where(eq(decisions.active, true))
+          .limit(1);
+        if (!existing) {
+          await assertNoAcceptedAssociations(db, input.mail.emailId);
+          return;
+        }
+      }
+    }
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       "The current Purchase-link wait has no same-original identity research and Agent link receipt; a Member must review it.",
     );
+  }
   const waitingOn = wait.judgment.waitingOn;
   if (waitingOn?.kind === "order" && waitingOn.vendorId) {
     const exact = await readExactOrderLinkCandidates(

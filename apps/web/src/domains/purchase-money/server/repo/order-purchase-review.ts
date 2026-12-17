@@ -1124,6 +1124,8 @@ export async function lockOrderLinkTargets(
       shortcode: purchase.shortcode,
       orderId: purchase.orderId,
       vendorId: purchase.vendorId,
+      date: purchase.date,
+      vendorMember: sql<LedgerPartyId | null>`CASE WHEN ${vendorAccount.vendorId} = ${purchase.vendorId} THEN ${vendorAccount.ledgerPartyId} END`,
       accountPartyId: sql<LedgerPartyId | null>`coalesce(${purchase.purchaserOverrideId}, ${vendorAccount.ledgerPartyId})`,
     })
     .from(purchase)
