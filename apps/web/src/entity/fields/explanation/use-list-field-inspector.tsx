@@ -210,8 +210,9 @@ export function useListFieldInspector({
       />
     </InspectorDraftProvider>
   ) : null;
+  const host = useMemo(() => ({ open, target }), [open, target]);
   return {
-    open,
+    host,
     retarget,
     /** The inspector's props: the field, or else the list's own preview. */
     over: (preview: ListPreview) => {

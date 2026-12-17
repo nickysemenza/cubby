@@ -152,6 +152,10 @@ type EntityWebPluginBody<E extends Entity> = {
   >;
   readonly editorMedia?: EntityEditorMediaHook;
   readonly editorFields?: ComponentType<EntityEditorFieldsProps>;
+  /** Inline editors using the same reviewed operation as the detail field. */
+  readonly reviewEditors?: Readonly<
+    Record<string, ComponentType<{ id: string }>>
+  >;
   readonly unitMappingsColumn?: typeof createUnitMappingsColumn;
   readonly createFromTerm?: CreateFromTermHandler;
   readonly entityActions?: readonly EntityActionDefinition[];
@@ -206,6 +210,10 @@ export interface AnyEntityWebPlugin {
   >;
   readonly editorMedia?: EntityEditorMediaHook;
   readonly editorFields?: ComponentType<EntityEditorFieldsProps>;
+  /** Inline editors using the same reviewed operation as the detail field. */
+  readonly reviewEditors?: Readonly<
+    Record<string, ComponentType<{ id: string }>>
+  >;
   readonly unitMappingsColumn?: typeof createUnitMappingsColumn;
   readonly createFromTerm?: CreateFromTermHandler;
   readonly entityActions?: readonly EntityActionDefinition[];

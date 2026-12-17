@@ -114,6 +114,7 @@ export type ExpenseSpendingCategoryResolutionDraft = {
     spendingProfile?: VendorSpendingProfile;
     defaultSpendingCategoryId?: SpendingCategoryId | null;
   }[];
+  purchase?: { id: PurchaseId; spendingCategoryId: SpendingCategoryId | null };
   expenses?: readonly {
     id: ExpenseId;
     spendingCategoryId: SpendingCategoryId | null;
@@ -207,8 +208,18 @@ const purchaseCategoryInputSql = (
   purchase: string,
   category: string,
   draft?: ExpenseSpendingCategoryResolutionDraft,
-): SQL =>
-  sql`${column(category, "id")}=${redirectedCategory(column(purchase, "spendingCategoryId"), draft)} AND ${column(purchase, "spendingCategoryOrigin")} <> ${sourceOrigin} AND ${column(category, "deletedAt")} IS NULL`;
+): SQL => {
+  const stored = redirectedCategory(
+    column(purchase, "spendingCategoryId"),
+    draft,
+  );
+  const eligible = sql`${column(purchase, "spendingCategoryOrigin")} <> ${sourceOrigin}`;
+  const proposed = draft?.purchase;
+  const value = proposed
+    ? sql`CASE WHEN ${column(purchase, "id")}=${proposed.id}::uuid THEN ${proposed.spendingCategoryId}::uuid ELSE ${stored} END`
+    : stored;
+  return sql`${column(category, "id")}=${value} AND ${eligible} AND ${column(category, "deletedAt")} IS NULL`;
+};
 
 /** The input category of the joined Purchase `purchase`, or null. */
 export const purchaseDefaultSpendingCategorySql = (

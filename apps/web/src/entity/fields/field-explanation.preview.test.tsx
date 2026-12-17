@@ -423,7 +423,7 @@ function SyntheticList({ rows }: { rows: readonly InspectedRow[] }) {
   });
   const { content, ...layout } = shown;
   return (
-    <FieldInspectorProvider value={inspector.open}>
+    <FieldInspectorProvider value={inspector.host}>
       <FloatingInspectorLayout {...layout} panel={content}>
         {rows.map((row) => (
           <div key={row.id} data-testid={row.id}>
@@ -476,7 +476,7 @@ it("keeps the field across list records, and an unsaved form holds its record", 
     />,
     { wrapper: harness.wrapper },
   );
-  const [trigger] = screen.getAllByRole("button", {
+  const [trigger, nextTrigger] = screen.getAllByRole("button", {
     name: "How quality is determined",
   });
   await userEvent.hover(trigger!);
@@ -484,7 +484,10 @@ it("keeps the field across list records, and an unsaved form holds its record", 
   await userEvent.click(trigger!);
   await screen.findByRole("button", { name: "Exempt…" });
 
+  expect(trigger).toHaveAttribute("aria-expanded", "true");
   await userEvent.click(screen.getByRole("button", { name: "Select second" }));
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+  expect(nextTrigger).toHaveAttribute("aria-expanded", "true");
   await waitFor(() => expect(requested).toEqual([productId, other]));
   expect(screen.getByTestId("second")).toHaveTextContent("current");
   expect(screen.getAllByRole("complementary")).toHaveLength(1);

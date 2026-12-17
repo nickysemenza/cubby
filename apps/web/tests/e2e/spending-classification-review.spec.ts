@@ -199,7 +199,7 @@ test("reviews historical item classification and preserves explicit purpose", as
   // rather than sending the effective category as an explicit saved value.
   await page.getByRole("button", { name: "Preview historical impact" }).click();
   await expect(
-    page.getByRole("button", { name: "Apply reviewed change" }),
+    page.getByRole("button", { name: "Save reviewed change" }),
   ).toBeVisible();
   await chooseOption(
     page,
@@ -216,7 +216,7 @@ test("reviews historical item classification and preserves explicit purpose", as
   );
   await page.getByRole("button", { name: "Preview historical impact" }).click();
   await expect(
-    page.getByRole("button", { name: "Apply reviewed change" }),
+    page.getByRole("button", { name: "Save reviewed change" }),
   ).toBeVisible();
   expect((await read()).fields.spendingCategoryId).toMatchObject({
     current: { assignment: { kind: "inherit" } },
@@ -225,7 +225,7 @@ test("reviews historical item classification and preserves explicit purpose", as
     },
   });
   await patch(expense, { cost: 61 });
-  await page.getByRole("button", { name: "Apply reviewed change" }).click();
+  await page.getByRole("button", { name: "Save reviewed change" }).click();
   await expect(
     page.getByText(/changed after preview; review a fresh preview/).first(),
   ).toBeVisible();
@@ -237,12 +237,12 @@ test("reviews historical item classification and preserves explicit purpose", as
   });
   await page.getByRole("button", { name: "Preview historical impact" }).click();
   await expect(
-    page.getByRole("button", { name: "Apply reviewed change" }),
+    page.getByRole("button", { name: "Save reviewed change" }),
   ).toBeVisible();
 
-  await page.getByRole("button", { name: "Apply reviewed change" }).click();
+  await page.getByRole("button", { name: "Save reviewed change" }).click();
   await expect(
-    page.getByRole("button", { name: "Applied", exact: true }),
+    page.getByRole("button", { name: "Saved", exact: true }),
   ).toBeVisible();
   expect(await read()).toMatchObject({
     cost: 61,
@@ -288,7 +288,7 @@ test("reviews historical item classification and preserves explicit purpose", as
     .getByRole("button", { name: "Preview historical impact", exact: true })
     .click();
   await expect(
-    page.getByRole("button", { name: "Apply reviewed change", exact: true }),
+    page.getByRole("button", { name: "Save reviewed change", exact: true }),
   ).toBeVisible();
   expect(await read(explicitExpense)).toMatchObject({
     cost: 25,
@@ -299,7 +299,7 @@ test("reviews historical item classification and preserves explicit purpose", as
     },
   });
   await page
-    .getByRole("button", { name: "Apply reviewed change", exact: true })
+    .getByRole("button", { name: "Save reviewed change", exact: true })
     .click();
   await expect
     .poll(async () => read(explicitExpense))
@@ -310,6 +310,37 @@ test("reviews historical item classification and preserves explicit purpose", as
           current: { assignment: { kind: "inherit" } },
           result: { decision: { outcome: { kind: "value", value: clothing } } },
         },
+      },
+    });
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(
+    page.getByRole("link", {
+      name: "Show all expenses with spending category " + giftsName,
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect
+    .poll(async () => read(explicitExpense))
+    .toMatchObject({
+      cost: 25,
+      fields: {
+        spendingCategoryId: {
+          current: { assignment: { kind: "value", value: gifts } },
+        },
+      },
+    });
+  await page
+    .getByRole("button", { name: "Preview historical impact", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "Save reviewed change", exact: true })
+    .click();
+  await expect
+    .poll(async () => read(explicitExpense))
+    .toMatchObject({
+      cost: 25,
+      fields: {
+        spendingCategoryId: { current: { assignment: { kind: "inherit" } } },
       },
     });
   expect(await read()).toMatchObject({

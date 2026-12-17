@@ -503,7 +503,7 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
           : undefined;
   });
   return (
-    <FieldInspectorProvider value={fieldInspector.open}>
+    <FieldInspectorProvider value={fieldInspector.host}>
       <Stack gap="sm">
         {actions?.(list)}
         <ListWorkbench
@@ -857,7 +857,7 @@ function ServerListBody({
             />
           )}
           {renderedView === "table" && (
-            <FieldInspectorProvider value={fieldInspector.open}>
+            <FieldInspectorProvider value={fieldInspector.host}>
               <ListWorkbench
                 model={workbench}
                 ariaLabel={`${entities[entity].pluralLabel} table`}
@@ -880,7 +880,7 @@ function ServerListBody({
             </FieldInspectorProvider>
           )}
           {(renderedView === "shelf" || renderedView === "contact-sheet") && (
-            <FieldInspectorProvider value={fieldInspector.open}>
+            <FieldInspectorProvider value={fieldInspector.host}>
               <FloatingInspectorLayout
                 selection={currentCardBox}
                 {...cardInspector}

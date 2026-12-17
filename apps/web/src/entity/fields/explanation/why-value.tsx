@@ -465,6 +465,11 @@ export function WhyValue({
   const opener = useRef<Element | null>(null);
   const closeInspector = useCallback(() => setInspecting(false), []);
   const host = useFieldInspectorHost();
+  const active = host?.target;
+  const expanded =
+    open ||
+    inspecting ||
+    (active?.entity === entity && active.id === id && active.field === field);
   const panelDrill = usePanelDrill();
   // Off the list, a value with a known decision opens from its inline
   // provenance glyph (↳ / ✦ / ◆ / ⚠) rather than an info icon.
@@ -527,7 +532,7 @@ export function WhyValue({
             return;
           }
           if (host) {
-            host(target, element);
+            host.open(target, element);
             return;
           }
           opener.current = element;
@@ -537,7 +542,7 @@ export function WhyValue({
       >
         {trigger && triggerClassName ? (
           <PopoverTrigger
-            aria-expanded={open || inspecting}
+            aria-expanded={expanded}
             render={
               // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- Named by its children: the value it shows, then an sr-only tail.
               <button type="button" className={triggerClassName} />
@@ -550,7 +555,7 @@ export function WhyValue({
           </PopoverTrigger>
         ) : trigger ? (
           <PopoverTrigger
-            aria-expanded={open || inspecting}
+            aria-expanded={expanded}
             render={
               <Button size="xs" variant="ghost" aria-label={triggerLabel} />
             }
@@ -559,7 +564,7 @@ export function WhyValue({
           </PopoverTrigger>
         ) : glyph ? (
           <PopoverTrigger
-            aria-expanded={open || inspecting}
+            aria-expanded={expanded}
             render={
               // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- Named by its children: the chip's visible word ("Stale", "AI") leads, so speech users can say what they see, then an sr-only tail.
               <button
@@ -575,7 +580,7 @@ export function WhyValue({
           </PopoverTrigger>
         ) : (
           <PopoverTrigger
-            aria-expanded={open || inspecting}
+            aria-expanded={expanded}
             render={
               <Button
                 size="icon-xs"

@@ -8,7 +8,7 @@ import type {
 } from "@cubby/schemas/field-explanation";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
-import { useState, type ReactNode } from "react";
+import { Suspense, useState, type ReactNode } from "react";
 
 import {
   contributionOf,
@@ -17,6 +17,7 @@ import {
 } from "~/entity/display/quality-segments";
 import { ExceptionControls } from "~/entity/fields/field-explanation-exception";
 import { useEntityMetadata } from "~/entity/metadata";
+import { useEntityWebPlugin } from "~/entity/plugin-registry";
 import { dataQualityStatusLabel } from "~/lib/data-quality-options";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import {
@@ -153,6 +154,7 @@ export function QualityCalculation({
 }) {
   const [filter, setFilter] = useState<"all" | ExplainedCheck["state"]>("all");
   const metadata = useEntityMetadata(entity);
+  const plugin = useEntityWebPlugin(entity);
   const { score, passed, missing, exempt, checks } = breakdown;
   const counted = passed + missing;
   const rank = (check: ExplainedCheck) =>
@@ -191,6 +193,10 @@ export function QualityCalculation({
   };
   const row = (check: ExplainedCheck) => {
     const read = currentValues?.find((value) => value.check === check.check);
+    const Review =
+      read?.envelope?.current.controls.kind === "editable"
+        ? plugin?.reviewEditors?.[read.field]
+        : undefined;
     const parsed = dataCheck.safeParse(check.check);
     const placement = parsed.success
       ? dataCheckPresentation[parsed.data].placement
@@ -280,6 +286,13 @@ export function QualityCalculation({
             />
           ) : null}
         </div>
+        {Review && (
+          <Disclosure keepFolded summary={"Edit " + read?.label.toLowerCase()}>
+            <Suspense fallback="Loading editor…">
+              <Review key={entityId} id={entityId} />
+            </Suspense>
+          </Disclosure>
+        )}
       </ContributionRow>
     );
   };

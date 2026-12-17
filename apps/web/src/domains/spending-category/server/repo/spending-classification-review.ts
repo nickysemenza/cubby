@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 
-import { parseShortcodeFor, type ExpenseId } from "@cubby/schemas/identifiers";
+import {
+  parseShortcodeFor,
+  type ExpenseId,
+  expenseShortcode,
+  spendingCategoryShortcode,
+} from "@cubby/schemas/identifiers";
 import { impliedProductFeature } from "@cubby/schemas/product";
 import {
   spendingClassificationReviewApplyInput,
@@ -224,6 +229,18 @@ async function draftFor(
   const spendingCategoryId = request.spendingCategoryId
     ? await resolveOrThrow(db, "spendingCategory", request.spendingCategoryId)
     : null;
+  if (request.action === "purchase") {
+    const id = await resolveOrThrow(db, "purchase", request.purchaseId);
+    const [row] = await unwrapDb(db).execute(
+      sql`SELECT "spendingCategoryOrigin" AS origin FROM "Purchase" WHERE id=${id}::uuid AND ${notDeleted("Purchase")}`,
+      "objects",
+    );
+    if (row?.origin !== "manual")
+      return constraintViolation(
+        "Only a manually managed purchase default can be changed here. The original source stays intact.",
+      );
+    return { purchase: { id, spendingCategoryId } };
+  }
   const ids = await resolveAllOrThrow(db, "expense", request.expenseIds);
   return { expenses: ids.map((id) => ({ id, spendingCategoryId })) };
 }
@@ -310,6 +327,16 @@ async function affectedExpenseIds(
 ): Promise<ExpenseId[]> {
   const ids = (rows: readonly { id: string }[] = []) =>
     rows.map((row) => row.id);
+  if (draft.purchase) {
+    const result = await unwrapDb(db).execute<{ id: ExpenseId }>(
+      sql`SELECT e.id FROM "Expense" e WHERE e."purchaseId"=${draft.purchase.id}::uuid AND ${notDeleted("e")} ORDER BY e.id`,
+    );
+    if (!result.rows.length)
+      return constraintViolation(
+        "This purchase has no live expenses to review.",
+      );
+    return result.rows.map((row) => row.id);
+  }
   const reach = chainReachSql(
     "expense",
     "spendingCategoryId",
@@ -377,6 +404,131 @@ async function householdAllocations(db: Database, scope: readonly ExpenseId[]) {
     totals,
     scoped: parseExpenseJointAllocationRows(row.scoped),
   };
+}
+
+function categoriesByExpense(rows: ExpenseJointAllocationRow[]) {
+  const categories = new Map<string, Set<string | null>>();
+  for (const row of rows) {
+    const names = categories.get(row.expenseId) ?? new Set<string | null>();
+    names.add(row.spendingCategoryName);
+    categories.set(row.expenseId, names);
+  }
+  return categories;
+}
+
+// Classify the already computed scope, including shared adjustments. The
+// presence of an explicit assignment is independent of the effective value.
+async function recordImpact(
+  db: Database,
+  scope: readonly ExpenseId[],
+  changed: Set<string>,
+  draft: ExpenseSpendingCategoryResolutionDraft,
+  before: ExpenseJointAllocationRow[],
+  after: ExpenseJointAllocationRow[],
+) {
+  if (!scope.length) return [];
+  const selected = new Set(draft.expenses?.map((row) => row.id));
+  const result = await unwrapDb(db).execute<{
+    id: ExpenseId;
+    name: string | null;
+    shortcode: string;
+    assigned: boolean;
+  }>(sql`
+    SELECT id, shortcode, name, "spendingCategoryId" IS NOT NULL AS assigned
+    FROM "Expense" WHERE id = ANY(${uuidArrayParam(scope)}) AND ${notDeleted("Expense")}
+    ORDER BY date DESC NULLS LAST, shortcode`);
+  const prior = categoriesByExpense(before);
+  const next = categoriesByExpense(after);
+  return result.rows.flatMap((row) => {
+    const outcome = changed.has(row.id)
+      ? "changed"
+      : selected.has(row.id)
+        ? "assignment"
+        : row.assigned
+          ? "preserved"
+          : null;
+    return outcome
+      ? [
+          {
+            expenseId: expenseShortcode.parse(row.shortcode),
+            name: row.name,
+            outcome,
+            before: [...(prior.get(row.id) ?? [])],
+            after: [...(next.get(row.id) ?? [])],
+          },
+        ]
+      : [];
+  });
+}
+
+// A single inverse is exact only for a common stored assignment. Never
+// restore an inherited value by turning it into an explicit override.
+async function classificationInverse(
+  db: Database,
+  request: SpendingClassificationReviewInput,
+) {
+  if (request.action === "purchase") {
+    const [previous] = await unwrapDb(db).execute(
+      sql`SELECT p."spendingCategoryId" AS id,c.shortcode FROM "Purchase" p
+      LEFT JOIN "SpendingCategory" c ON p."spendingCategoryId"=c.id AND ${notDeleted("c")}
+      WHERE p.shortcode=${request.purchaseId} AND ${notDeleted("p")}`,
+      "objects",
+    );
+    if (!previous || (previous.id !== null && !previous.shortcode)) return null;
+    const spendingCategoryId = spendingCategoryShortcode
+      .nullable()
+      .parse(previous.shortcode);
+    return spendingCategoryId === request.spendingCategoryId
+      ? null
+      : { ...request, spendingCategoryId };
+  }
+  if (request.action === "vendor" || request.action === "productCategory") {
+    // A hierarchy move can change more than the mapping. Only offer undo
+    // when the original policy alone completely describes the inverse.
+    if (request.action === "productCategory" && request.parentId !== undefined)
+      return null;
+    const [row] = await unwrapDb(db).execute(
+      request.action === "vendor"
+        ? sql`
+      SELECT v."spendingProfile", c.shortcode AS "defaultSpendingCategoryId"
+      FROM "Vendor" v LEFT JOIN "SpendingCategory" c ON v."defaultSpendingCategoryId"=c.id
+      WHERE v.shortcode=${request.vendorId} AND ${notDeleted("v")}`
+        : sql`
+      SELECT p."spendingCategoryMode", c.shortcode AS "spendingCategoryId"
+      FROM "ProductCategory" p LEFT JOIN "SpendingCategory" c ON p."spendingCategoryId"=c.id
+      WHERE p.shortcode=${request.productCategoryId} AND ${notDeleted("p")}`,
+      "objects",
+    );
+    if (!row) return null;
+    const previous = spendingClassificationReviewInput.safeParse({
+      ...request,
+      ...row,
+    });
+    return previous.success &&
+      JSON.stringify(previous.data) !== JSON.stringify(request)
+      ? previous.data
+      : null;
+  }
+  if (request.action !== "expenses") return null;
+  const ids = await resolveAllOrThrow(db, "expense", request.expenseIds);
+  const result = await unwrapDb(db).execute(
+    sql`
+    SELECT DISTINCT e."spendingCategoryId" AS id,c.shortcode FROM "Expense" e
+    LEFT JOIN "SpendingCategory" c ON c.id=e."spendingCategoryId" AND ${notDeleted("c")}
+    WHERE e.id = ANY(${uuidArrayParam(ids)}) AND ${notDeleted("e")}`,
+    "objects",
+  );
+  const old = result[0];
+  if (
+    result.length !== 1 ||
+    !old ||
+    (old.id !== null && old.shortcode === null)
+  )
+    return null;
+  const previous = spendingCategoryShortcode.nullable().parse(old.shortcode);
+  return previous === request.spendingCategoryId
+    ? null
+    : { ...request, spendingCategoryId: previous };
 }
 
 const scopedFactsRow = z.object({
@@ -492,6 +644,7 @@ async function buildPreview(
     ),
     expenseCount: household.expenseCount,
     changedExpenseCount: changed.size,
+    records: await recordImpact(db, scope, changed, draft, before, after),
     unpricedExpenseCount: adjusted(household.unpricedCount, unpriced),
     beforeUncategorizedExpenseCount: household.uncategorizedCount,
     afterUncategorizedExpenseCount: adjusted(
@@ -571,6 +724,13 @@ export async function applyReviewedSpendingClassificationPolicy(
       ctx.actorContext,
     );
     await recordChange(ctx.db, { kind: "source", categories: ["vendor"] });
+  } else if (request.action === "purchase") {
+    await executeEntity(ctx, {
+      action: "update",
+      entity: "purchase",
+      id: request.purchaseId,
+      data: { spendingCategoryId: request.spendingCategoryId },
+    });
   } else if (request.action === "spendingCategoryMerge") {
     await executeEntity(ctx, {
       action: "merge",
@@ -605,6 +765,7 @@ export async function applySpendingClassificationReview(
     if (mergedCategories.length)
       await lockLiveSpendingCategories(db, mergedCategories);
     const impact = await buildPreview(db, input.request);
+    const inverse = await classificationInverse(db, input.request);
     if (impact.fingerprint !== input.fingerprint)
       constraintViolation(
         "Spending classification or history changed after preview; review a fresh preview before applying.",
@@ -640,6 +801,10 @@ export async function applySpendingClassificationReview(
       await validateProductPolicy(db, {
         vendorId: await resolveOrThrow(db, "vendor", request.vendorId),
       });
+    else if (request.action === "purchase")
+      await validateProductPolicy(db, {
+        purchaseId: await resolveOrThrow(db, "purchase", request.purchaseId),
+      });
     else if (request.action === "spendingCategoryMerge")
       await validateProductPolicy(db, {
         inherited: {
@@ -651,8 +816,15 @@ export async function applySpendingClassificationReview(
       await validateProductPolicy(db, {
         expenseIds: await resolveAllOrThrow(db, "expense", request.expenseIds),
       });
+    const undo = inverse
+      ? {
+          request: inverse,
+          fingerprint: (await buildPreview(db, inverse)).fingerprint,
+        }
+      : undefined;
     return {
       applied: true as const,
+      undo,
       updatedRecords:
         request.action === "expenses"
           ? request.expenseIds.length

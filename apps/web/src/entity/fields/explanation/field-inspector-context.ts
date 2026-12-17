@@ -25,7 +25,10 @@ export type OpenFieldInspector = (
 ) => void;
 
 /** A list's own inspector: its cells unmount as rows scroll and lose focus. */
-const FieldInspectorContext = createContext<OpenFieldInspector | null>(null);
+const FieldInspectorContext = createContext<{
+  open: OpenFieldInspector;
+  target?: FieldInspectorTarget;
+} | null>(null);
 export const FieldInspectorProvider = FieldInspectorContext.Provider;
 export const useFieldInspectorHost = () => useContext(FieldInspectorContext);
 
