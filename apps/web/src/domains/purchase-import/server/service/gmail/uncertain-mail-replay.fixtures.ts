@@ -8,7 +8,7 @@ const families = [
       "Your order LAMP-958 was accepted. One linen floor lamp will ship on Friday.",
       "Thanks for ordering the 2-liter kettle. Confirmation CA-405.",
       "We have received order QX-608 and reserved your pair of rain boots.",
-      "Order BX-710 is confirmed for the blue bicycle lock.",
+      "Order BX-710 is confirmed for the blue bicycle lock. Shipping is on hold until Friday.",
       "Your order HX-929 for a sewing kit is being packed.",
       "Order confirmed: two travel mugs, confirmation TM-774.",
       "This confirms your purchase of a paperback cookbook, receipt CB-251.",
@@ -76,7 +76,7 @@ const families = [
     "unrelated",
     [
       "Save $10 on orders over $75. Complete checkout to place an order.",
-      "Spring preview: lamps from $18. Visit the showroom to see the new colors.",
+      "Sales Order Q-81. Balance due $96. We will hold both lamps until Friday for you to inspect before deciding whether to buy.",
       "Add one throw pillow to your cart and get another half price.",
       "Compare garden club plans. Join today for a $25 introductory rate.",
       "We left your items in your cart. Place your order before midnight to save.",
