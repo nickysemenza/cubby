@@ -425,6 +425,18 @@ describe("USPS Informed Delivery digests", () => {
       notificationDay: "2026-03-20",
     });
 
+  it("reads older postal digests without counting outbound parcels", () => {
+    const notices = carrierNotices({
+      sender: "USPSInformeddelivery@usps.gov",
+      subject: "Informed Delivery Daily Digest",
+      text: ["PACKAGES", "Expected Today", today, "Outbound", outbound].join(
+        "\n",
+      ),
+      notificationDay: "2026-03-20",
+    });
+    expect(notices.map((notice) => notice.trackingNumber)).toEqual([today]);
+  });
+
   it("settles every package of a multi-package digest by its section", () => {
     const notices = digest(
       [

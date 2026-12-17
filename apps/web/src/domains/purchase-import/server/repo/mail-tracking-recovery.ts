@@ -357,7 +357,7 @@ export async function refreshStaleShipmentSnapshots(
 
 /** Carrier-direct feed senders: USPS Informed Delivery and tracking, UPS, FedEx, DHL. */
 const CARRIER_FEED_SENDER =
-  "@([a-z0-9-]+\\.)*(informeddelivery\\.usps\\.com|tracking\\.usps\\.com|ups\\.com|fedex\\.com|dhl\\.com)$";
+  "^uspsinformeddelivery@usps\\.gov$|@([a-z0-9-]+\\.)*(informeddelivery\\.usps\\.com|tracking\\.usps\\.com|ups\\.com|fedex\\.com|dhl\\.com)$";
 
 const DEFAULT_FEED_DAYS = 14;
 
