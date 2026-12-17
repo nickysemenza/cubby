@@ -130,6 +130,7 @@ export const shopAccount = {
 export function defaultConfig(): MockConfig {
   return {
     version: 2,
+    labelReview: true,
     grant: {
       id: "00000000-0000-4000-8000-000000000001",
       deviceLabel: "Test Chrome",

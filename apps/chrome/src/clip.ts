@@ -451,6 +451,9 @@ async function clipPayload(
     ...(bundle.tables.length ? { tables: bundle.tables.slice(0, 20) } : {}),
     // Parsed with JSON.parse in the page, so every entry is plain JSON.
     ...(jsonLd.length ? { jsonLd } : {}),
+    ...(bundle.labelEvidenceComplete && jsonLd.length && !order
+      ? { labelEvidenceComplete: true as const }
+      : {}),
     ...(recipeHtml ? { recipeHtml } : {}),
     ...(stagedMediaKeys.length ? { stagedMediaKeys } : {}),
     ...targetFields(targets),
@@ -603,6 +606,8 @@ async function sendClip(
     ) {
       return failure("refused", "The Cubby connection changed.");
     }
+    if (!preState.config?.config.labelReview)
+      delete payload.labelEvidenceComplete;
     const { ok, body, revoked } = await cubby<ClipResponse>(
       connection,
       "clip",

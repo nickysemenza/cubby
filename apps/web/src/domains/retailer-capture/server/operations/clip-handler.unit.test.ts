@@ -2051,6 +2051,39 @@ describe("round 2 containment", () => {
       expect(p.classifyOrderRefund).not.toHaveBeenCalled();
     });
 
+    it("offers a saved product label on a popup clip and skips passive revisits", async () => {
+      const reviewProductLabel = vi.fn(async () => true);
+      const p = ports({
+        findProduct: vi.fn(async () => ({
+          shortcode: "PRD-ABCDE",
+          name: "Example flakes",
+        })),
+        reviewProductLabel,
+      });
+      const details = input({
+        destination: "product",
+        pageUrl: "https://shop.example.test/products/flakes",
+        title: "Example flakes",
+        labelEvidenceComplete: true,
+        jsonLd: [
+          {
+            "@type": "Product",
+            name: "Example flakes",
+            gtin12: "012345678905",
+          },
+        ],
+      });
+      await expect(run({ ...details, trigger: "passive" }, p)).rejects.toThrow(
+        /Only order pages/,
+      );
+      expect(reviewProductLabel).not.toHaveBeenCalled();
+      await run(details, p);
+      expect(reviewProductLabel).toHaveBeenCalledWith(
+        "PRD-ABCDE",
+        details.jsonLd,
+      );
+    });
+
     it("honors forceCreate so Save as new creates a new Product instead of updating a match", async () => {
       const p = ports({
         findProduct: vi.fn(async () => ({

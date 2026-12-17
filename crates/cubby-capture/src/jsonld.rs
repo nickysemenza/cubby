@@ -63,6 +63,7 @@ const PRODUCT_OWN: &[&str] = &[
     "productGroupID",
     "releaseDate",
     "nutrition",
+    "ingredients",
 ];
 const ORDER: &[&str] = &[
     "@type",
@@ -631,6 +632,18 @@ mod tests {
     use serde_json::json;
 
     const BASE: Option<&str> = Some("https://shop.example/orders/1");
+
+    #[test]
+    fn keeps_package_label_and_drops_customer_fields() {
+        let mut listing = json!({
+            "@type":"Product", "name":"Example flakes", "gtin12":"012345678905",
+            "ingredients":"Oats, salt", "weight":"350 g",
+            "nutrition":{"servingSize":"35 g", "calories":"120 kcal"}
+        });
+        let expected = listing.clone();
+        listing["customer"] = json!("private");
+        assert_eq!(scrub_json_ld(&[listing], BASE), vec![expected]);
+    }
 
     #[test]
     fn keeps_order_facts_and_drops_people() {

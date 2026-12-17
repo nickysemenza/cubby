@@ -115,6 +115,7 @@ export type PageBundle = {
   compactText: string;
   tables: BundleTable[];
   jsonLd: unknown[];
+  labelEvidenceComplete?: boolean;
   openGraph: Record<string, string>;
   recipeHtml?: string;
   headings?: string[];
@@ -321,8 +322,17 @@ export function compactPageBundle(limits: {
    * URL field that is not a web URL is dropped, and any other string is
    * bounded in length. Undefined drops it.
    */
+  let labelEvidenceComplete = true;
   const scrubLdString = (value: string, field: string) => {
     const trimmed = value.trim();
+    if (
+      field === "ingredients" &&
+      (trimmed.length > 500 ||
+        /[@:/\\<>]|\d{6}|\b(?:account|email|phone|token|address|password|customer|shipping|billing)\b/iu.test(
+          trimmed,
+        ))
+    )
+      return undefined;
     // A URL field's value is always a URL, relative ones included.
     const urlField = LD_URL_FIELD.test(field);
     if (!urlField && !/^(?:https?:)?\/\//iu.test(trimmed))
@@ -347,6 +357,8 @@ export function compactPageBundle(limits: {
   const scrubLd = (node: unknown, field = "", depth = 0): unknown => {
     // `field` is "" at the top of a script and for the entries of a
     // top-level array.
+    if (depth > 10 || (Array.isArray(node) && node.length > 200))
+      labelEvidenceComplete = false;
     if (depth > 10) return undefined;
     if (typeof node === "string") return scrubLdString(node, field);
     if (typeof node === "number" || typeof node === "boolean" || node === null)
@@ -474,7 +486,10 @@ export function compactPageBundle(limits: {
       'script[type="application/ld+json"]',
     )) {
       const text = script.textContent ?? "";
-      if (text.length > jsonBudget || jsonLd.length >= 10) continue;
+      if (text.length > jsonBudget || jsonLd.length >= 10) {
+        labelEvidenceComplete = false;
+        continue;
+      }
       try {
         const parsed = scrubLd(JSON.parse(text) as unknown);
         if (parsed === undefined) continue;
@@ -482,6 +497,7 @@ export function compactPageBundle(limits: {
         jsonBudget -= text.length;
         collectTypes(parsed);
       } catch {
+        labelEvidenceComplete = false;
         // Malformed JSON-LD is skipped.
       }
     }
@@ -3192,6 +3208,7 @@ export function compactPageBundle(limits: {
     compactText: wantText ? readText() : "",
     tables: mode === "evidence" ? readTables() : [],
     jsonLd,
+    labelEvidenceComplete,
     openGraph,
     ...(mode === "evidence" && recipeHtml ? { recipeHtml } : {}),
     headings,

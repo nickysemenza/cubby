@@ -7,6 +7,7 @@ import { addRecipeToMeal } from "~/domains/meal/server/repo/crud";
 import { markNeedsYouAnswered } from "~/domains/needs-you/server/repo/needs-you";
 import { readNeedsYouQuestions } from "~/domains/needs-you/server/repo/read-needs-you";
 import { loadStoredNutritionProducts } from "~/domains/product/server/repo/nutrition-facts";
+import { stageCapturedLabel } from "~/domains/retailer-capture/server/repo/captured-label";
 import { shiftPlainDate } from "~/lib/household-date";
 import { createIntakeClock } from "~/lib/meal-intake";
 import { makeProduct } from "~/lib/recipe-costing.fixtures";
@@ -343,6 +344,67 @@ describe("nutrition repair review", () => {
     );
     expect((await another("Frozen Blackberries")).fdc_id).toBeNull();
     expect((await another("Blackberries 6 oz", 654321)).fdc_id).toBe(654321);
+  });
+  it("stages a single captured label for deliberate review only on the exact barcode", async () => {
+    const ing = await createIngredientFixture(
+      ctx.db,
+      { name: "Example cereal" },
+      ctx.actor,
+    );
+    const item = await createProductFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Example flakes",
+        ingredientId: ing.id,
+        barcode: "012345678905",
+      }),
+      ctx.actor,
+    );
+    const listing = {
+      "@type": "Product",
+      name: "Example flakes",
+      gtin12: "012345678905",
+      weight: "350 g",
+      ingredients: "Oats, salt",
+      nutrition: { servingSize: "35 g", calories: "120 kcal" },
+    };
+    expect(
+      await stageCapturedLabel(ctx.db, item.id, [
+        { ...listing, gtin12: "036000291452" },
+      ]),
+    ).toBe(false);
+    expect(await stageCapturedLabel(ctx.db, item.id, [listing])).toBe(true);
+    expect(await stageCapturedLabel(ctx.db, item.id, [listing])).toBe(false);
+    const list = await readNeedsYouQuestions(ctx.db, {
+      clusterKey: "nutrition-repair:" + ing.id,
+    });
+    expect(list.items).toHaveLength(1);
+    const questionId = list.items[0]!.id;
+    const preview = await previewNutritionRepair(ctx.db, { questionId });
+    expect(preview.products[0]).toMatchObject({
+      deliberateSelection: true,
+      change: {
+        source: expect.stringContaining("Oats, salt"),
+        label: { servingGrams: 35, nutrients: { kcal: 120 } },
+      },
+    });
+    await expect(
+      approveNutritionRepair(ctx.db, ctx.actor, {
+        questionId,
+        revision: preview.revision,
+      }),
+    ).rejects.toThrow(/changed/);
+    const selected = [item.id];
+    const checked = await previewNutritionRepair(ctx.db, {
+      questionId,
+      selected,
+    });
+    await approveNutritionRepair(ctx.db, ctx.actor, {
+      questionId,
+      selected,
+      revision: checked.revision,
+    });
+    expect(await stageCapturedLabel(ctx.db, item.id, [listing])).toBe(false);
   });
   it("uses a matching barcode serving and refuses a different code", async () => {
     const ing = await createIngredientFixture(

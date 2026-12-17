@@ -222,6 +222,10 @@ export type ClipPorts = {
     asin: string | null;
     sourceUrl: string;
   }): Promise<{ shortcode: string; name: string }>;
+  reviewProductLabel?(
+    shortcode: string,
+    jsonLd: readonly unknown[],
+  ): Promise<boolean>;
   recordProductEvidence?(input: {
     vendorId: VendorId;
     productShortcode: string;
@@ -1627,6 +1631,16 @@ function assertAutoProductHasEvidence(
   );
 }
 
+async function reviewClipLabel(
+  ports: ClipPorts,
+  input: BrowserClipInput,
+  code?: string,
+) {
+  if (code && input.labelEvidenceComplete && input.jsonLd?.length)
+    return ports.reviewProductLabel?.(code, input.jsonLd);
+  return false;
+}
+
 async function clipProduct(
   { ports }: ClipContext,
   input: BrowserClipInput,
@@ -1731,6 +1745,7 @@ async function clipProduct(
       sku,
     });
   }
+  const review = await reviewClipLabel(ports, input, existing?.shortcode);
   return {
     stage: existing ? "updated" : "created",
     entity: {
@@ -1738,7 +1753,9 @@ async function clipProduct(
       shortcode: productRef.shortcode,
       title: productRef.name,
     },
-    preview: { summary },
+    preview: {
+      summary: review ? summary + " · Check nutrition in Work" : summary,
+    },
     attachedMedia: await attachSelectedCover(
       ports,
       "product",
