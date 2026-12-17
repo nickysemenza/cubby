@@ -96,6 +96,23 @@ describe("fitMailRead minimum response", () => {
   const agentBytes = (value: { originalAttachment?: undefined } & object) =>
     new TextEncoder().encode(mailReadAgentText(value)).length;
 
+  it("keeps an identical sender preheader on a claim without admitting the mailbox snippet", () => {
+    const lead = "Your purchase SYN-1001";
+    const content = {
+      ...mailReadContent(
+        { snippet: lead, bodyText: lead + " ships soon", bodyHtml: null },
+        {},
+      ),
+      preheader: lead,
+    };
+    expect(fitMailRead({ content }).content.preheader).toBeNull();
+    expect(fitMailRead({ content }, true).content).toMatchObject({
+      snippet: null,
+      preheader: lead,
+      bodyText: lead + " ships soon",
+    });
+  });
+
   it("shortens the text body and reports it", () => {
     const text = "Synthetic line item $1.00\n".repeat(6_000);
     const content = mailReadContent(

@@ -332,10 +332,23 @@ export function fitMailRead<
   T extends Pick<MailReadOut, "content"> & {
     originalAttachment?: MailAttachmentOriginal;
   },
->(original: T): T {
+>(original: T, preservePreheader = false): T {
   const full = withoutRepeatedLeads(original);
   const fits = (candidate: T) =>
     agentBytes(candidate) <= MAIL_READ_RESPONSE_MAX_BYTES;
+  // A sender-written lead can independently carry the same order ID as
+  // the body. Preserve it for claims only when doing so costs no evidence.
+  if (
+    preservePreheader &&
+    original.content.preheader &&
+    !full.content.preheader
+  ) {
+    const kept = {
+      ...full,
+      content: { ...full.content, preheader: original.content.preheader },
+    };
+    if (fits(kept)) return kept;
+  }
   if (fits(full)) return full;
   // Images and structured data go first; line evidence lives in the body.
   const { images, structuredData } = full.content;

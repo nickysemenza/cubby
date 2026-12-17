@@ -181,7 +181,9 @@ The purchase import service owns the admission, settlement, retry and coverage c
 ### Replay synthetic mail locally
 
 Run `pnpm --dir apps/web test:pi-mail` from the repository root. To try
-only the itemized receipt, append `-t "replays case 2"`. Use
+the indexed receipt, append `-t "replays case 2"`. Case 5 checks a receipt
+whose ID Pi cites from a sender-written preheader and the visible body. A mailbox
+snippet can repeat the body and cannot supply this proof. Use
 `-t "parcel lifecycle"` for an order-only notice followed by a tracked
 delivery and a duplicate. Both commands accept the same filters. The build uses
 the local cache. Each case starts Cubby in workerd with a disposable

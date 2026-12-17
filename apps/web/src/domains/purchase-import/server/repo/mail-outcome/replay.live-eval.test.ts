@@ -249,6 +249,24 @@ const syntheticOwnOrder = {
     ],
   },
 };
+// No order keyword precedes the ID. The sender supplies the same token in
+// the hidden preview and visible receipt. Keep the indexed order case too.
+const citedIdQuote = "Your purchase · SYN-1001";
+const citedText = syntheticOwnOrder.bodyText.replace(
+  "Order SYN-1001",
+  citedIdQuote,
+);
+const citedOrder = {
+  ...syntheticOwnOrder,
+  subject: "Synthetic Shop purchase confirmation",
+  bodyText: citedText,
+  bodyHtml:
+    '<div style="display:none">Your purchase SYN-1001 is confirmed</div>' +
+    citedText
+      .split("\n")
+      .map((line) => `<p>${line}</p>`)
+      .join(""),
+};
 const syntheticAttemptLimit = {
   ...syntheticInquiry,
   subject: "Synthetic malformed extraction limit",
@@ -342,7 +360,7 @@ const synthetic = [
   },
   syntheticOwnOrder,
   ...(scripted ? [syntheticAttemptLimit] : []),
-  ...(scripted || subscription ? [parcelCase] : []),
+  ...(scripted || subscription ? [parcelCase, citedOrder] : []),
 ];
 async function readInput() {
   if (!inputUrl) return synthetic;
@@ -501,7 +519,7 @@ describe("isolated Mail coordinator replay", () => {
   });
   for (const [index, sample] of cases.entries())
     it(
-      `replays case ${index + 1}${!inputUrl && sample.subject === parcelCase.subject ? " parcel lifecycle" : ""}`,
+      `replays case ${index + 1}${!inputUrl && sample.subject === parcelCase.subject ? " parcel lifecycle" : !inputUrl && sample.subject === citedOrder.subject ? " cited order" : ""}`,
       async () => {
         attempted.add(index);
         const caseStartedAt = Date.now();
@@ -701,6 +719,53 @@ describe("isolated Mail coordinator replay", () => {
                       : null;
                   }),
                 );
+                if (
+                  !inputUrl &&
+                  sample.subject === citedOrder.subject &&
+                  status === "completed"
+                ) {
+                  const db = getDb(ctx.db);
+                  const claims = await db
+                    .select({ result: runOperation.result })
+                    .from(runOperation)
+                    .where(
+                      and(
+                        eq(runOperation.runId, runId),
+                        eq(runOperation.kind, "claim_next_work"),
+                      ),
+                    );
+                  // The cited order must reach the writer without an indexed key.
+                  const citation = z.object({
+                    kind: z.literal("email"),
+                    orderIdProof: z.literal("preheader_and_body"),
+                    known: z.object({
+                      orderIds: z.array(z.string()).length(0),
+                    }),
+                  });
+                  if (
+                    !claims.some(
+                      (row) => citation.safeParse(row.result).success,
+                    )
+                  )
+                    throw new Error(
+                      "Expected citation proof with an empty order index",
+                    );
+                  const orders = await db
+                    .select({
+                      orderId: purchase.orderId,
+                      vendorId: purchase.vendorId,
+                    })
+                    .from(purchase)
+                    .where(notDeleted(purchase));
+                  if (
+                    orders.length !== 1 ||
+                    orders[0]?.orderId !== "SYN-1001" ||
+                    orders[0].vendorId !== vendor.id
+                  )
+                    throw new Error(
+                      "The cited ID and sender Vendor must persist on exactly one Purchase",
+                    );
+                }
                 if (parcelTarget && status === "completed") {
                   const db = getDb(ctx.db);
                   const orders = await db.select().from(purchase);
@@ -912,13 +977,23 @@ describe("isolated Mail coordinator replay", () => {
                               messageId: from("claim", "email.messageId"),
                               checksum: from("claim", "read.checksum"),
                             },
-                            vendor: { name: "Synthetic Shop" },
+                            ...(sample.subject === citedOrder.subject
+                              ? {
+                                  vendorId: from(
+                                    "claim",
+                                    "known.senderVendor.id",
+                                  ),
+                                }
+                              : { vendor: { name: "Synthetic Shop" } }),
                             extraction: {
                               status: "ready",
                               candidate: {
                                 orderId: "SYN-1001",
                                 sourceReferences: {
-                                  orderId: "Order SYN-1001",
+                                  orderId:
+                                    sample.subject === citedOrder.subject
+                                      ? citedIdQuote
+                                      : "Order SYN-1001",
                                   orderedAt: "placed September 20, 2026",
                                   printedGrandTotal: "Order total: $22.89",
                                   lines: [

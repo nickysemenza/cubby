@@ -20,7 +20,7 @@ Move from processing individual records to completing household outcomes. When a
 
 ### One toolset for Pi and every agent
 
-Give Pi the outcome. Let it interpret unfamiliar evidence through shared MCP tools. Domains own permissions, proof, writes and undo. Aim for seconds. Fetch independent facts together, reuse verified work and resume only what changed. Show the source, the actor and the next trigger for every wait.
+Give Pi the outcome. Pi interprets unfamiliar evidence and cites the original. A keyword index helps find evidence. A miss leaves the question open. Every caller uses the same MCP tools, and the domain writer verifies permissions and proof, records the change and owns undo. Aim for seconds. Fetch independent facts together, reuse verified work and resume only what changed. Show the source, the actor and the next trigger for every wait.
 
 ### It just works automatically
 
