@@ -92,6 +92,7 @@ import {
 } from "../policy/shipments";
 import { findPurchaseForShopOrderViaEmails } from "../repo/shop-order-emails";
 import { attachShopParcelItems } from "../repo/shop-parcel-items";
+import { loadVariantOwners } from "../repo/variant-owners";
 
 type SellerVendor = {
   id: string;
@@ -553,11 +554,12 @@ async function healUnlinkedShopLines(
   candidate: NonNullable<MappedShopOrder["candidate"]>,
 ) {
   const q = getDb(tx);
-  const unlinked = await q
+  const principalExpenses = await q
     .select({
       id: expense.id,
       shortcode: expense.shortcode,
       name: expense.name,
+      productId: expense.productId,
       cost: expense.cost,
     })
     .from(expense)
@@ -566,25 +568,29 @@ async function healUnlinkedShopLines(
         notDeleted(expense),
         eq(expense.purchaseId, purchaseId),
         eq(expense.lineKind, expenseLineKindSchema.enum.principal),
-        isNull(expense.productId),
       ),
     );
-  if (!unlinked.length) return;
+  if (!principalExpenses.some((row) => !row.productId)) return;
   const indexedLines = candidate.lines.filter(
-    (line) => line.lineKind === "principal" && Boolean(line.sku),
+    (line) => line.lineKind === "principal",
   );
   if (!indexedLines.length) return;
 
   const paired: Array<{
-    expenseRow: (typeof unlinked)[number];
+    expenseRow: (typeof principalExpenses)[number];
     line: (typeof indexedLines)[number];
   }> = [];
 
   // Require both a known cost and a strictly unique 1-to-1 `(normalizedTitle, minorCost)` match.
-  const remainingExpenses = unlinked.filter((row) => row.cost !== null);
+  const remainingExpenses = principalExpenses.filter(
+    (row) => row.cost !== null,
+  );
   const remainingLines = indexedLines.filter((entry) => entry.amount !== null);
   if (remainingExpenses.length && remainingLines.length) {
-    const expenseGroups = new Map<string, (typeof unlinked)[number][]>();
+    const expenseGroups = new Map<
+      string,
+      (typeof principalExpenses)[number][]
+    >();
     for (const row of remainingExpenses) {
       const key = `${normalizeLineTitle(row.name)}\u0000${row.cost}`;
       const bucket = expenseGroups.get(key);
@@ -600,7 +606,12 @@ async function healUnlinkedShopLines(
     }
     for (const [key, expBucket] of expenseGroups) {
       const lineBucket = lineGroups.get(key);
-      if (expBucket.length === 1 && lineBucket?.length === 1) {
+      if (
+        expBucket.length === 1 &&
+        lineBucket?.length === 1 &&
+        !expBucket[0]!.productId &&
+        lineBucket[0]!.sku
+      ) {
         paired.push({
           expenseRow: expBucket[0]!,
           line: lineBucket[0]!,
@@ -610,6 +621,10 @@ async function healUnlinkedShopLines(
   }
   if (!paired.length) return;
 
+  const owners = await loadVariantOwners(
+    tx,
+    paired.map(({ line }) => line.sku!),
+  );
   const candidatesByLine = await prepareProductCandidates(
     tx,
     vendorId,
@@ -617,17 +632,26 @@ async function healUnlinkedShopLines(
   );
   let createdSource = false;
   for (const { expenseRow, line } of paired) {
+    if (!line.sku) continue;
+    const owner = owners.get(line.sku);
+    if (owner === null) continue;
     const candidates = candidatesByLine.get(line) ?? [];
     const exact = candidates.filter((hit) => hit.exactIdentifierMatch);
     const strong = candidates.filter(
       (hit) => hit.exactNameMatch || Boolean(hit.matchReason),
     );
-    let productCode =
-      exact.length === 1
+    if (
+      exact.length > 1 ||
+      (owner && exact.some((hit) => hit.productId !== owner.shortcode))
+    )
+      continue;
+    let productCode = owner
+      ? parseShortcodeFor("product", owner.shortcode)
+      : exact.length === 1
         ? parseShortcodeFor("product", exact[0]!.productId)
         : null;
     if (!productCode) {
-      if (exact.length > 1 || strong.length > 0 || !line.sku) continue;
+      if (strong.length > 0) continue;
       const created = await createProductRecord(
         tx,
         {
@@ -645,19 +669,21 @@ async function healUnlinkedShopLines(
         await ensureExternalSources(tx, ["shopify"]);
         createdSource = true;
       }
-      await q
-        .insert(entityExternalId)
-        .values({
-          entityId: created.entityId,
-          entityKind: "product",
-          source: "shopify",
-          kind: "item_number",
-          externalId: line.sku,
-          url: line.productUrl ?? null,
-          isPrimary: true,
-        })
-        .onConflictDoNothing();
+      await q.insert(entityExternalId).values({
+        entityId: created.entityId,
+        entityKind: "product",
+        source: "shopify",
+        kind: "item_number",
+        externalId: line.sku,
+        url: line.productUrl ?? null,
+        isPrimary: true,
+      });
       productCode = parseShortcodeFor("product", created.output.id);
+      owners.set(line.sku, {
+        id: created.entityId,
+        shortcode: created.output.id,
+        name: line.title,
+      });
     }
     await updateExpense(
       tx,

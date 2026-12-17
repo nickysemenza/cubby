@@ -23,7 +23,6 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
-  entityExternalId,
   expense,
   product,
   shipment,
@@ -36,9 +35,11 @@ import { defineRepository } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
 import { listScaffold } from "~/server/generic/list/repo/list";
 
+import { shopLineVariant } from "../../variant";
 import { shopAmount } from "../policy/amount";
 import { scrubRecord } from "../policy/scrub";
 import { loadEmailsByShopOrderIds } from "./shop-order-emails";
+import { loadVariantOwners } from "./variant-owners";
 
 const storedAmount = z.tuple([z.string().nullable(), z.string().nullable()]);
 const amountColumn = (column: typeof shopOrder.total) =>
@@ -47,24 +48,22 @@ const amountColumn = (column: typeof shopOrder.total) =>
     return minor === null ? null : shopAmount(BigInt(minor), currency);
   });
 
-const variantItemsSchema = z.array(
-  z.object({ item: z.object({ id: z.string().nullish() }).nullish() }),
-);
-
-const extractVariantIds = (rawPayload: unknown): string[] => {
-  const record = z.record(z.string(), z.json()).safeParse(rawPayload).data;
-  if (!record) return [];
-  return [
-    ...new Set(
-      (variantItemsSchema.safeParse(record.line_items).data ?? []).flatMap(
-        (entry) =>
-          entry.item?.id?.startsWith("gid://shopify/ProductVariant/")
-            ? [entry.item.id]
-            : [],
-      ),
-    ),
-  ];
-};
+const variantItem = z.object({
+  id: z.union([z.string(), z.number()]).nullish(),
+  variant_id: z.union([z.string(), z.number()]).nullish(),
+  item: z.object({ id: z.union([z.string(), z.number()]).nullish() }).nullish(),
+});
+function extractVariantIds(raw: unknown) {
+  const entries =
+    z.object({ line_items: z.array(z.unknown()) }).safeParse(raw).data
+      ?.line_items ?? [];
+  const ids = new Set<string>();
+  for (const entry of entries) {
+    const variant = shopLineVariant(variantItem.safeParse(entry).data);
+    if (variant) ids.add(variant);
+  }
+  return [...ids];
+}
 
 const loadShopOrderProducts = async (
   db: Database | DrizzleTransaction,
@@ -100,35 +99,8 @@ const loadShopOrderProducts = async (
 
   const [byPurchase, variantHits] = await Promise.all([
     loadProductsByPurchaseIds(db, purchaseIds),
-    allVariantIds.size > 0
-      ? q
-          .select({
-            variantId: entityExternalId.externalId,
-            shortcode: product.shortcode,
-            name: product.name,
-          })
-          .from(entityExternalId)
-          .innerJoin(product, eq(product.id, entityExternalId.entityId))
-          .where(
-            and(
-              eq(entityExternalId.entityKind, "product"),
-              inArray(entityExternalId.externalId, [...allVariantIds]),
-              notDeleted(entityExternalId),
-              notDeleted(product),
-            ),
-          )
-      : Promise.resolve([]),
+    loadVariantOwners(db, [...allVariantIds]),
   ]);
-
-  const byVariant = new Map<string, ProductPill>();
-  for (const hit of variantHits) {
-    if (!byVariant.has(hit.variantId)) {
-      byVariant.set(hit.variantId, {
-        id: parseShortcodeFor("product", hit.shortcode),
-        name: hit.name,
-      });
-    }
-  }
 
   for (const row of rows) {
     const merged: ProductPill[] = [];
@@ -144,8 +116,12 @@ const loadShopOrderProducts = async (
       }
     }
     for (const variantId of variantIdsByOrder.get(row.id) ?? []) {
-      const pill = byVariant.get(variantId);
-      if (pill) append(pill);
+      const hit = variantHits.get(variantId);
+      if (hit)
+        append({
+          id: parseShortcodeFor("product", hit.shortcode),
+          name: hit.name,
+        });
     }
     out.set(row.id, merged);
   }
@@ -283,16 +259,7 @@ export async function readShopOrderRawPayload(
     throw createAppError("SHOP_ORDER_NOT_FOUND", `Shop order ${id} not found.`);
   const record =
     z.record(z.string(), z.json()).safeParse(row.rawPayload).data ?? {};
-  const variantIds = [
-    ...new Set(
-      (variantItemsSchema.safeParse(record.line_items).data ?? []).flatMap(
-        (entry) =>
-          entry.item?.id?.startsWith("gid://shopify/ProductVariant/")
-            ? [entry.item.id]
-            : [],
-      ),
-    ),
-  ];
+  const variantIds = extractVariantIds(record);
   const [linked, linkedExpenses, variantHits] = await Promise.all([
     q
       .selectDistinct({
@@ -337,24 +304,7 @@ export async function readShopOrderRawPayload(
           )
           .orderBy(asc(expense.createdAt), asc(expense.id))
       : Promise.resolve([]),
-    variantIds.length > 0
-      ? q
-          .select({
-            variantId: entityExternalId.externalId,
-            productShortcode: product.shortcode,
-            productName: product.name,
-          })
-          .from(entityExternalId)
-          .innerJoin(product, eq(product.id, entityExternalId.entityId))
-          .where(
-            and(
-              eq(entityExternalId.entityKind, "product"),
-              inArray(entityExternalId.externalId, variantIds),
-              notDeleted(entityExternalId),
-              notDeleted(product),
-            ),
-          )
-      : Promise.resolve([]),
+    loadVariantOwners(db, variantIds),
   ]);
   return {
     rawPayload: scrubRecord(record),
@@ -370,10 +320,20 @@ export async function readShopOrderRawPayload(
         : null,
       productName: entry.productName ?? null,
     })),
-    variantProducts: variantHits.map((entry) => ({
-      variantId: entry.variantId,
-      productId: parseShortcodeFor("product", entry.productShortcode),
-      productName: entry.productName,
-    })),
+    conflictingVariantIds: variantIds.filter(
+      (id) => variantHits.get(id) === null,
+    ),
+    variantProducts: variantIds.flatMap((variantId) => {
+      const hit = variantHits.get(variantId);
+      return hit
+        ? [
+            {
+              variantId,
+              productId: parseShortcodeFor("product", hit.shortcode),
+              productName: hit.name,
+            },
+          ]
+        : [];
+    }),
   };
 }

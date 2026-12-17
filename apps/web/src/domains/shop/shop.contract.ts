@@ -94,6 +94,7 @@ export const shopContract = defineContract(
             productName: z.string().nullable(),
           }),
         ),
+        conflictingVariantIds: z.array(z.string()),
         variantProducts: z.array(
           z.object({
             variantId: z.string(),

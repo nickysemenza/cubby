@@ -18,17 +18,26 @@ import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+import {
+  shopLineVariant,
+  shopLineExpenses,
+  shopFulfillmentLinks,
+  trackingKey,
+} from "../variant";
+
 const totalEntry = z.object({ type: z.string(), amount: z.number() });
+const shopId = z.union([z.string(), z.int().nonnegative().transform(String)]);
 const lineItemRefSchema = z.object({
-  id: z.string(),
+  id: shopId,
   quantity: z.number().nullish(),
 });
 const lineItemSchema = z.object({
-  id: z.string().nullish(),
+  variant_id: z.union([z.string(), z.number()]).nullish(),
+  id: shopId.nullish(),
   status: z.string().nullish(),
   item: z
     .object({
-      id: z.string().nullish(),
+      id: shopId.nullish(),
       title: z.string().nullish(),
       price: z.number().nullish(),
       image_url: z.string().nullish(),
@@ -43,7 +52,7 @@ const lineItemSchema = z.object({
   totals: z.array(totalEntry).nullish(),
 });
 const fulfillmentEventSchema = z.object({
-  id: z.string().nullish(),
+  id: shopId.nullish(),
   type: z.string().nullish(),
   status: z.string().nullish(),
   carrier: z.string().nullish(),
@@ -54,18 +63,28 @@ const fulfillmentEventSchema = z.object({
   line_items: z.array(lineItemRefSchema).nullish(),
 });
 const expectationSchema = z.object({
-  id: z.string().nullish(),
+  id: shopId.nullish(),
   description: z.string().nullish(),
   estimated_fulfillment_time: z.string().nullish(),
   line_items: z.array(lineItemRefSchema).nullish(),
 });
+const rows = <T,>(schema: z.ZodType<T>) =>
+  z
+    .array(z.unknown())
+    .transform((entries) =>
+      entries.flatMap((entry) => {
+        const parsed = schema.safeParse(entry);
+        return parsed.success ? [parsed.data] : [];
+      }),
+    )
+    .nullish();
 const payloadViewSchema = z.object({
   currency: z.string().nullish(),
-  line_items: z.array(lineItemSchema).nullish(),
+  line_items: rows(lineItemSchema),
   fulfillment: z
     .object({
-      events: z.array(fulfillmentEventSchema).nullish(),
-      expectations: z.array(expectationSchema).nullish(),
+      events: rows(fulfillmentEventSchema),
+      expectations: rows(expectationSchema),
     })
     .nullish(),
 });
@@ -84,9 +103,6 @@ const safeExternalUrl = (value: string | null | undefined) => {
   const parsed = new URL(value);
   return parsed.protocol === "https:" ? parsed.href : null;
 };
-
-const trackingKey = (value: string | null | undefined) =>
-  value ? value.replace(/\s+/gu, "").toUpperCase() : null;
 
 const formatShopMoney = (
   minor: number,
@@ -145,40 +161,15 @@ export function ShopOrderPayload({
   const productByVariant = new Map(
     variantProducts.map((entry) => [entry.variantId, entry] as const),
   );
-  const availableExpenses = [...expenses];
-  const claimExpense = (title: string, productId: string | null) => {
-    const normalized = title.trim().toLowerCase();
-    const index = availableExpenses.findIndex(
-      (entry) =>
-        (productId !== null && entry.productId === productId) ||
-        entry.name.trim().toLowerCase() === normalized,
-    );
-    if (index === -1) return null;
-    return availableExpenses.splice(index, 1)[0] ?? null;
-  };
-
-  const lineItemById = new Map(
-    lineItems.flatMap((entry, index) =>
-      entry.id
-        ? [[entry.id, entry.item?.title || `Item ${index + 1}`] as const]
-        : [],
-    ),
+  const conflicts = new Set(query.data.conflictingVariantIds);
+  const lineExpenses = shopLineExpenses(
+    lineItems,
+    productByVariant,
+    expenses,
+    conflicts,
   );
-  const shipmentByTracking = new Map(
-    shipments.flatMap((entry) => {
-      const key = trackingKey(entry.trackingNumber);
-      return key ? [[key, entry.id] as const] : [];
-    }),
-  );
-  const shipmentForItemId = new Map<string, string>();
-  for (const event of events) {
-    const key = trackingKey(event.tracking_number);
-    const code = key ? shipmentByTracking.get(key) : undefined;
-    if (!code) continue;
-    for (const ref of event.line_items ?? [])
-      shipmentForItemId.set(ref.id, code);
-  }
-
+  const { lineItemById, shipmentByTracking, shipmentForItemId } =
+    shopFulfillmentLinks(lineItems, shipments, events);
   return (
     <Stack gap="md">
       {lineItems.length > 0 && (
@@ -197,19 +188,14 @@ export function ShopOrderPayload({
                 (entry.item?.price != null && qtyTotal != null
                   ? entry.item.price * qtyTotal
                   : (entry.item?.price ?? null));
-              const variantId = entry.item?.id?.startsWith("gid://")
-                ? entry.item.id
-                : null;
+              const variantId = shopLineVariant(entry);
               const variantProduct = variantId
                 ? productByVariant.get(variantId)
                 : undefined;
-              const matchedExpense = claimExpense(
-                title,
-                variantProduct?.productId ?? null,
-              );
+              const matchedExpense = lineExpenses[index];
               const productId =
                 matchedExpense?.productId ?? variantProduct?.productId ?? null;
-              const shipmentCode = entry.id
+              const shipmentCodes = entry.id
                 ? shipmentForItemId.get(entry.id)
                 : undefined;
               return (
@@ -250,8 +236,12 @@ export function ShopOrderPayload({
                           id={matchedExpense.id}
                         />
                       )}
-                      {shipmentCode && (
-                        <EntityRefLink entity="shipment" id={shipmentCode} />
+                      {Array.from(shipmentCodes ?? [], (code) => (
+                        <EntityRefLink key={code} entity="shipment" id={code} />
+                      ))}
+                      {(variantId === false ||
+                        (variantId && conflicts.has(variantId))) && (
+                        <span>Conflicting variant</span>
                       )}
                       {variantId && (
                         <span className="font-mono text-[11px]">

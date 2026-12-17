@@ -1,6 +1,7 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { expect, it } from "vite-plus/test";
 
+import { shopLineExpenses, shopFulfillmentLinks } from "../../variant";
 import { mapShopOrder } from "./order";
 import { shopOrderFixture } from "./order.fixtures";
 import { shopShipmentCaptures } from "./shipments";
@@ -167,4 +168,70 @@ it("keeps each tracked package and dates an undated snapshot by receipt in Los A
     },
   ]);
   expect(JSON.stringify(captures)).not.toContain("example-secret");
+});
+
+it("uses the same variant in an order, its replay key and its Expense display", async () => {
+  const raw = shopOrderFixture(),
+    line = raw.line_items[0]!;
+  const variant = line.item.id;
+  expect(
+    (
+      await mapShopOrder({
+        ...raw,
+        line_items: [{ ...line, id: "", variant_id: "" }],
+      })
+    ).candidate?.lines[0]?.sku,
+  ).toBe(variant);
+  const alternate = {
+    ...line,
+    item: { ...line.item, id: "gid://shopify/Product/42" },
+    variant_id: variant,
+  };
+  const mapped = await mapShopOrder({ ...raw, line_items: [alternate] });
+  expect(mapped.candidate?.lines[0]?.sku).toBe(variant);
+  expect(mapped.row.financialChecksum).toBe(
+    (await mapShopOrder(raw)).row.financialChecksum,
+  );
+  const conflict = { ...line, variant_id: variant + "3" };
+  expect(
+    (await mapShopOrder({ ...raw, line_items: [conflict] })).candidate,
+  ).toBeNull();
+  const products = new Map([[variant, { productId: "correct" }]]);
+  const wrong = { name: line.item.title, productId: "wrong" };
+  const right = { name: "Renamed expense", productId: "correct" };
+  expect(shopLineExpenses([alternate], products, [wrong, right])).toEqual([
+    right,
+  ]);
+  expect(shopLineExpenses([line, line], products, [right])).toEqual([
+    null,
+    null,
+  ]);
+  expect(shopLineExpenses([line], products, [right, { ...right }])).toEqual([
+    null,
+  ]);
+  expect(shopLineExpenses([conflict], products, [wrong])).toEqual([null]);
+  expect(
+    shopLineExpenses([line], new Map(), [wrong], new Set([variant])),
+  ).toEqual([null]);
+  const unbound = { name: line.item.title, productId: null };
+  expect(shopLineExpenses([line], new Map(), [unbound])).toEqual([unbound]);
+});
+
+it("shows split parcels once each without guessing reused tracking numbers or duplicate lines", () => {
+  const lines = [{ id: "1" }, { id: "2" }, { id: "2" }];
+  const links = shopFulfillmentLinks(
+    lines,
+    ["A", "B", "C", "C"].map((trackingNumber, index) => ({
+      id: String(index),
+      trackingNumber,
+    })),
+    ["A", "A", "B", "C"].map((tracking_number) => ({
+      tracking_number,
+      line_items: lines,
+    })),
+  );
+  expect(links.shipmentForItemId).toEqual(
+    new Map([["1", new Set(["0", "1"])]]),
+  );
+  expect(links.shipmentByTracking.get("C")).toBeNull();
 });
