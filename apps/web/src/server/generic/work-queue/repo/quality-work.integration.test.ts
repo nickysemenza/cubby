@@ -9,7 +9,12 @@ import { describe, expect, it } from "vite-plus/test";
 import { workQueueComposition } from "~/domains/work/server/service/work-queue-composition";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
-import { purchase, qualitySnapshot } from "~/server/db/schema";
+import {
+  device,
+  deviceInstall,
+  purchase,
+  qualitySnapshot,
+} from "~/server/db/schema";
 import { qualityDerivedComputes } from "~/server/generic/data-quality/repo/derived";
 import { catchUpDerivedPage } from "~/server/generic/derived/service/catch-up";
 import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
@@ -134,6 +139,64 @@ describe("Work quality coverage", () => {
       "shop_order_purchase",
     );
     expect(await count()).toMatchObject([{ count: 2 }]);
+  });
+
+  it("waits for a device version from its owner and fences retired hosts", async () => {
+    const owner = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic owner",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const other = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Other member",
+      kind: "member",
+    });
+    const host = await insertFieldsFixture(ctx.db, "device", {
+      name: "Synthetic phone",
+      platform: "ios",
+      ledgerPartyId: owner.id,
+    });
+    const install = await insertFieldsFixture(ctx.db, "deviceInstall", {
+      deviceId: host.id,
+      installationId: crypto.randomUUID(),
+    });
+    const composition = await workQueueComposition();
+    const current = async (member: typeof owner | null) =>
+      (
+        await readRecordWorkQueueWith(ctx.db, composition, {
+          memberPartyId: member?.id ?? null,
+          memberOnly: !!member,
+          id: install.shortcode,
+        })
+      ).items.filter((item) => item.key.startsWith("quality:deviceInstall:"));
+    await publishQualityFixtures(ctx.db, "deviceInstall");
+    expect(await current(owner)).toMatchObject([
+      { executor: "external", reasonKeys: ["device_install_version"] },
+    ]);
+    expect(await current(other)).toEqual([]);
+    await getDb(ctx.db)
+      .update(deviceInstall)
+      .set({ appVersion: "1.2.3" })
+      .where(eq(deviceInstall.id, install.id));
+    expect(await current(owner)).toEqual([]);
+    await getDb(ctx.db)
+      .update(device)
+      .set({ deletedAt: new Date() })
+      .where(eq(device.id, host.id));
+    expect(await current(null)).toMatchObject([
+      { reasonKeys: ["device_install_device"] },
+    ]);
+    await drainFixtureDerivedWrites(ctx.db);
+    expect(await current(owner)).toEqual([]);
+    expect(await current(null)).toMatchObject([
+      { reasonKeys: ["device_install_device"] },
+    ]);
+    const result = await readWorkCausesWith(ctx.db, composition, {
+      memberPartyId: null,
+      memberOnly: false,
+      input: { reason: "device_install_device" },
+    });
+    expect(result.causes).toMatchObject([{ count: 1 }]);
   });
 
   it("matches live gaps across pages, treating an old publication as unavailable", async () => {

@@ -12,6 +12,7 @@ import { and, getTableColumns, sql, type SQL } from "drizzle-orm";
 import { workAcceptedOrderOwners } from "~/domains/purchase/server/repo/work-owners";
 import { vendorAccountLabelSql } from "~/server/db/computed/vendor-account-label";
 import { textArrayParam } from "~/server/db/helpers/array-param";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { waitingQualityReasons } from "~/server/generic/data-quality/repo/exception-reasons";
 import { liveQualityRow } from "~/server/generic/data-quality/repo/registry";
@@ -59,11 +60,17 @@ const visibility = {
   shipment: "purchase",
   ledgerParty: "self",
   device: "owner",
+  deviceInstall: "install",
   shopOrder: "owner",
   ledgerTransfer: "parties",
 } as const satisfies Record<
   ScoredEntity,
-  "shared" | "self" | "owner" | "parties" | keyof typeof workRecordOwners
+  | "shared"
+  | "install"
+  | "self"
+  | "owner"
+  | "parties"
+  | keyof typeof workRecordOwners
 >;
 
 function qualityRouting(entity: ScoredEntity, id: SQL) {
@@ -71,6 +78,10 @@ function qualityRouting(entity: ScoredEntity, id: SQL) {
   if (authority === "shared")
     return { shared: true, owners: sql`ARRAY[]::uuid[]` };
   if (authority === "self") return { owners: sql`ARRAY[${id}]` };
+  if (authority === "install")
+    return {
+      owners: sql`ARRAY[(SELECT d."ledgerPartyId" FROM "Device" d WHERE d.id="DeviceInstall"."deviceId" AND ${notDeleted("d")})]`,
+    };
   if (authority === "owner")
     return {
       owners:
@@ -164,7 +175,7 @@ export function qualityWorkSources(
     const source: WorkSource = {
       ...common,
       id: "quality:" + entity,
-      executor: "agent",
+      executor: entity === "deviceInstall" ? "external" : "agent",
       inputLabel: label + " quality checks",
       reasons: checks.map((check) => ({
         key: check,

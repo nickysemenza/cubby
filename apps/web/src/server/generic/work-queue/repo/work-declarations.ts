@@ -188,7 +188,6 @@ export function qualityPublicationRead(
   admittedChecks: readonly DataCheck[] = checks,
 ) {
   const publication = alias(qualitySnapshot, `work_${entity}_quality`);
-  const own = new Set<DataCheck>(dataChecksByEntity[entity].options);
   const table = storedEntryFor(entity).table;
   const computed = scope.record
     ? []
@@ -234,12 +233,9 @@ export function qualityPublicationRead(
       reason: checks.map((check) => dataCheckMessage[check]).join(" "),
       reasonKeys: checks,
     },
+    // Record detail has live evidence even while the publication is behind.
     admission: admittedChecks.length
-      ? or(
-          ...admittedChecks.map((check) =>
-            own.has(check) ? ownGap(check) : relatedGapCondition(entity, check),
-          ),
-        )
+      ? or(...admittedChecks.map(failed))
       : undefined,
   };
 }
