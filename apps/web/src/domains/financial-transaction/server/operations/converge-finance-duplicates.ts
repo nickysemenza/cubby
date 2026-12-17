@@ -345,45 +345,56 @@ export async function convergeFinanceDuplicatesPage(
     if (attempted >= maxMerges || (stopAtMs !== null && Date.now() >= stopAtMs))
       break;
     attempted += 1;
-    const applied = await withMoneyLock(db, async (tx) => {
-      const group = (await splitOrderPayments(tx)).find(
-        (row) => row.id === proposed.id,
-      );
-      if (!group) return false;
-      for (const donor of group.donors) {
-        await retireMatchingBankLumpBeforeFold(tx, group.id, donor.id, actor, {
-          matchTotalMinor: donor.amount,
-        });
-      }
-      const remaining = await repositoryQueries(tx)
-        .select({ id: expense.id })
-        .from(expense)
-        .where(
-          and(
-            inArray(
-              expense.purchaseId,
-              group.donors.map((row) => row.id),
+    try {
+      const applied = await withMoneyLock(db, async (tx) => {
+        const group = (await splitOrderPayments(tx, proposed.id)).find(
+          (row) => row.id === proposed.id,
+        );
+        if (!group) return false;
+        for (const donor of group.donors) {
+          await retireMatchingBankLumpBeforeFold(
+            tx,
+            group.id,
+            donor.id,
+            actor,
+            {
+              matchTotalMinor: donor.amount,
+            },
+          );
+        }
+        const remaining = await repositoryQueries(tx)
+          .select({ id: expense.id })
+          .from(expense)
+          .where(
+            and(
+              inArray(
+                expense.purchaseId,
+                group.donors.map((row) => row.id),
+              ),
+              notDeleted(expense),
             ),
-            notDeleted(expense),
-          ),
-        )
-        .limit(1);
-      if (remaining.length)
-        throw new Error("Split payment still has a live bank expense.");
-      await mergePurchases(
-        tx,
-        {
-          keepId: parseShortcodeFor("purchase", group.shortcode),
-          mergeIds: group.donors.map((row) =>
-            parseShortcodeFor("purchase", row.shortcode),
-          ),
-        },
-        actor,
-      );
-      return true;
-    });
-    if (applied) merged += 1;
-    else skipped += 1;
+          )
+          .limit(1);
+        if (remaining.length)
+          throw new Error("Split payment still has a live bank expense.");
+        await mergePurchases(
+          tx,
+          {
+            keepId: parseShortcodeFor("purchase", group.shortcode),
+            mergeIds: group.donors.map((row) =>
+              parseShortcodeFor("purchase", row.shortcode),
+            ),
+          },
+          actor,
+        );
+        return true;
+      });
+      if (applied) merged += 1;
+      else skipped += 1;
+    } catch {
+      // SILENT: a conflicting fold rolls back the entire group. Continue with unrelated bookings.
+      skipped += 1;
+    }
   }
   const [distinctPairs, transactions, purchases] = await Promise.all([
     loadDistinctFinancePairs(db),

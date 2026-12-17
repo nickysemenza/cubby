@@ -8,7 +8,7 @@ import {
   financialTransactionProofTier,
   financialTransactionStatus,
 } from "@cubby/schemas/financial-transaction-fields";
-import { parseEntityId } from "@cubby/schemas/identifiers";
+import { parseEntityId, type PurchaseId } from "@cubby/schemas/identifiers";
 import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
 import { sql } from "drizzle-orm";
 
@@ -73,7 +73,7 @@ export function completeSplitPayments(rows: Leg[]) {
   });
 }
 
-export async function splitOrderPayments(db: Database) {
+export async function splitOrderPayments(db: Database, recheck?: PurchaseId) {
   const aliases = { purchase: "p", account: "fa", transaction: "ft" };
   const query = repositoryQueries(db);
   const rows = await query.execute<Leg>(sql`
@@ -83,7 +83,9 @@ export async function splitOrderPayments(db: Database) {
       JOIN "Expense" e ON e."purchaseId" = p.id AND ${notDeleted("e")}
       WHERE ${notDeleted("p")} AND p."orderId" IS NOT NULL AND p."sourceCurrency" IS NULL
         AND p."lifecycleDisposition" = ${purchaseLifecycleDisposition.enum.active}
-        AND NOT EXISTS (SELECT FROM "FinancialTransactionAllocation" a WHERE a."purchaseId" = p.id AND ${notDeleted("a")})
+        ${recheck ? sql`AND p."vendorId" = (SELECT "vendorId" FROM "Purchase" WHERE id = ${recheck})` : sql``}
+        AND coalesce((SELECT sum(a."amountMinor") FROM "FinancialTransactionAllocation" a
+          WHERE a."purchaseId" = p.id AND ${notDeleted("a")}),0) < p."statedTotalMinor"
       GROUP BY p.id
       HAVING sum(e."costMinor") = p."statedTotalMinor"
         AND bool_and(e."costMinor" IS NOT NULL AND e."costMinor" > 0 AND NOT e.future
@@ -105,6 +107,8 @@ export async function splitOrderPayments(db: Database) {
       g.amount::text AS amount, g.items,
       (g.confirmed AND b."lifecycleDisposition" = ${purchaseLifecycleDisposition.enum.active}
         AND b."statedTotalMinor" IS NULL AND b."sourceCurrency" IS NULL
+        AND NOT EXISTS (SELECT FROM "FinancialTransactionAllocation" a WHERE a."purchaseId" = p.id AND ${notDeleted("a")})
+        AND (b."purchaserOverrideId" IS NULL OR p."purchaserOverrideId" IS NULL OR b."purchaserOverrideId"=p."purchaserOverrideId")
         AND b."vendorAccountId" IS NULL AND (b."purchaserOverrideId" IS NULL OR b."purchaserOverrideId" =
           (SELECT member FROM (${purchaseMembersSql(purchaseRowSql(sql`p`))}) buyer))
         AND (b."itemizationExpectation" IS NULL OR p."itemizationExpectation" IS NULL OR b."itemizationExpectation"=p."itemizationExpectation")
