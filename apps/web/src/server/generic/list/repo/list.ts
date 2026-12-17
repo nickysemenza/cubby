@@ -5,7 +5,7 @@
  * dates, lexical search, the generated sort roster and paging.
  */
 import { scoredEntities } from "@cubby/schemas/data-quality";
-import type { Entity } from "@cubby/schemas/entity";
+import { entitySchema, type Entity } from "@cubby/schemas/entity";
 import { PHASE_GROUPING_KEY } from "@cubby/schemas/entity-definitions/definition-constants";
 import {
   buildFiltersFromManifest,
@@ -97,6 +97,7 @@ import {
   repositoryQueries,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { createAppError } from "~/server/errors/app-error";
 import { parseInput } from "~/server/errors/parse-input";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
@@ -2565,13 +2566,15 @@ export function listScaffold<
         !("where" in spec) &&
         !spec.count &&
         scaffold.countsAllLiveRows(request.filters);
+      const entityKindSql = sqlEnumConstant(entitySchema, entity);
+      const entityKindCountSql = sql<number>`GREATEST(0, (
+        coalesce((SELECT "liveCount" FROM "EntityKindCount" WHERE kind = ${entityKindSql}), 0)
+        + coalesce((SELECT sum(delta)::int FROM "EntityKindCountDelta" WHERE kind = ${entityKindSql}), 0)
+      ))::int`;
       const readEntityKindCount = () =>
         unwrapDb(db)
           .execute<{ count: number }>(
-            sql`SELECT GREATEST(0, (
-              coalesce((SELECT "liveCount" FROM "EntityKindCount" WHERE kind = ${entity}), 0)
-              + coalesce((SELECT sum(delta)::int FROM "EntityKindCountDelta" WHERE kind = ${entity}), 0)
-            ))::int AS count`,
+            sql`SELECT ${entityKindCountSql} AS count`,
           )
           .then((res) => res.rows[0]?.count ?? 0);
       const readLoadedPage =
@@ -2581,31 +2584,32 @@ export function listScaffold<
                 // Uncounted pages and unfiltered pages using O(1) EntityKindCount
                 // select only a bounded id window so Postgres can short-circuit
                 // via the sort index instead of computing `count(*) OVER ()`.
-                const [ids, kindCount] = await Promise.all([
-                  unwrapDb(db)
-                    .select({
-                      id: sql<string>`${table.id}`,
-                      ...(includeCount && !useEntityKindCount
-                        ? { total: sql<number>`count(*) OVER ()::int` }
-                        : {}),
-                    })
-                    .from(source)
-                    .where(page.where)
-                    .orderBy(...page.orderBy)
-                    .limit(page.limit + (includeCount ? 0 : 1))
-                    .offset(page.offset),
-                  useEntityKindCount
-                    ? readEntityKindCount()
-                    : Promise.resolve(null),
-                ]);
+                // Embedding `entityKindCountSql` as an uncorrelated scalar
+                // InitPlan keeps the page read to a single SQL statement.
+                const ids = await unwrapDb(db)
+                  .select({
+                    id: sql<string>`${table.id}`,
+                    ...(includeCount
+                      ? {
+                          total: useEntityKindCount
+                            ? entityKindCountSql
+                            : sql<number>`count(*) OVER ()::int`,
+                        }
+                      : {}),
+                  })
+                  .from(source)
+                  .where(page.where)
+                  .orderBy(...page.orderBy)
+                  .limit(page.limit + (includeCount ? 0 : 1))
+                  .offset(page.offset);
                 // With a positive LIMIT, an empty first page proves the total is zero.
                 // Later empty pages need a count because OFFSET may hide matches.
                 const count = includeCount
-                  ? useEntityKindCount
-                    ? (kindCount ?? 0)
-                    : (ids[0]?.total ??
-                      (page.offset === 0 && page.limit > 0
-                        ? 0
+                  ? (ids[0]?.total ??
+                    (page.offset === 0 && page.limit > 0
+                      ? 0
+                      : useEntityKindCount
+                        ? await readEntityKindCount()
                         : await countWhere(db, table, where, source)))
                   : undefined;
                 const hasNextPage =
