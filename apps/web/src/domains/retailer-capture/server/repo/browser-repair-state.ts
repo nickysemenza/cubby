@@ -194,19 +194,20 @@ export async function overlayLiveBrowserRepairState(
             completedAt && completedAt >= createdAt && task !== "seed"
               ? completedAt.getTime() - createdAt.getTime()
               : undefined;
+          const pickupMs =
+            elapsedMs !== undefined &&
+            typeof pickup === "number" &&
+            Number.isSafeInteger(pickup) &&
+            pickup >= 0 &&
+            pickup <= elapsedMs
+              ? pickup
+              : undefined;
           return {
             pageRef: await browserPageReference(id),
             deviceLabel: browser ? await browserDisplayLabel(browser) : null,
             ...command,
-            elapsedMs,
-            pickupMs:
-              elapsedMs !== undefined &&
-              typeof pickup === "number" &&
-              Number.isSafeInteger(pickup) &&
-              pickup >= 0 &&
-              pickup <= elapsedMs
-                ? pickup
-                : undefined,
+            ...(elapsedMs !== undefined ? { elapsedMs } : {}),
+            ...(pickupMs !== undefined ? { pickupMs } : {}),
             source:
               task === "seed"
                 ? "Capture"
@@ -219,6 +220,6 @@ export async function overlayLiveBrowserRepairState(
     ),
     ...(availableStagedImages ? { stagedImages: availableStagedImages } : {}),
     ...(screenshots.length > 0 ? { screenshots } : {}),
-    latestProposal,
+    ...(latestProposal !== undefined ? { latestProposal } : {}),
   };
 }
