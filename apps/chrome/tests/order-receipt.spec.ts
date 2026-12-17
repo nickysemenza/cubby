@@ -350,7 +350,40 @@ test("reads an order path only with an independently printed matching number", a
     ),
   ).toMatchObject({ kind: "refused" });
   const other = '<a href="/orders/PO-4444">Order #PO-4444</a>';
+  expect(
+    await observe(
+      other + '<a class="pagination__next" href="?page=2">&rsaquo;</a>',
+    ),
+  ).toMatchObject({ nextPageUrl: url + "?page=2" });
+  const numbered = (controls: string) =>
+    other +
+    '<nav aria-label="Order pages"><span aria-current="page">1</span>' +
+    controls +
+    "</nav>";
+  expect(
+    await observe(numbered('<a href="?page=2">2</a><a href="?page=3">3</a>')),
+  ).toMatchObject({
+    kind: "order",
+    orderFound: false,
+    nextPageUrl: url + "?page=2",
+  });
+  for (const controls of [
+    "<button>2</button>",
+    '<a href="?page=3">3</a>',
+    '<a href="?page=2" aria-label="Cancel order">2</a>',
+    '<a href="?page=2">2</a><a href="?page=4">Next</a>',
+    '<a href="?page=2" aria-label="Page 3">2</a>',
+  ])
+    expect(await observe(numbered(controls)), controls).toMatchObject({
+      kind: "refused",
+      reason: "unavailable",
+    });
   for (const pending of [
+    '<button aria-label="Go to next page"></button>',
+    '<button title="Next page">…</button>',
+    '<nav aria-label="Pagination"><a href="?page=2">2</a></nav>',
+    '<nav><span aria-current="page">3</span></nav>',
+    '<nav><span aria-current="page">3</span><a href="?page=2">2</a></nav>',
     "<button>Load more orders</button>",
     '<div role="button" aria-label="Next page">›</div>',
     '<button aria-label="Older purchases">More</button>',
