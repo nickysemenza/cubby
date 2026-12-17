@@ -1,5 +1,8 @@
 import { emailStructuredSignals } from "@cubby/schemas/email-fields";
+import { shopOrderSource } from "@cubby/schemas/shop-fields";
 import { sql, type SQL } from "drizzle-orm";
+
+import { textArrayParam } from "~/server/db/helpers/query";
 
 // Require a current deterministic feed signal as well as the notification
 // mailbox. A carrier's domain also sends account, billing and merchant mail.
@@ -15,7 +18,7 @@ const feedSenders = [
 ] as const;
 
 function exactShipmentTrackingSql(number: SQL) {
-  return sql`upper(regexp_replace(${number}, '[^A-Za-z0-9]', '', 'g'))`;
+  return sql`shipment_tracking_key(${number})`;
 }
 
 const carrierParcelSource =
@@ -42,7 +45,7 @@ export function carrierNotificationSql(message: SQL, tracking: SQL) {
   // the end of the subject. Require the complete number, never a suffix.
   return sql`coalesce((
     ${address} = 'auto-reply@usps.com'
-    AND substring(${message}.subject from '^USPS® Expected Delivery (?:on|by) .+ ([0-9]{20,38})$') = ${tracking}
+    AND shipment_tracking_key(substring(${message}.subject from '^USPS® Expected Delivery (?:on|by) .+ ([0-9]{20,38})$')) = shipment_tracking_key(${tracking})
   ) OR (
     ${message}."mailKeysChecksum" = ${message}.checksum
     AND (${senderMatches})
@@ -54,4 +57,16 @@ export function carrierNotificationSql(message: SQL, tracking: SQL) {
       WHERE parcel->>'source' = ${carrierParcelSource}
         AND ${exactShipmentTrackingSql(sql`parcel->>'trackingNumber'`)} = ${exactShipmentTrackingSql(tracking)}
     )), false)`;
+}
+
+// A standalone Shop shipment has no checkout. A carrier alert parsed by Shop
+// as an email order must also lack merchant order, payment and item evidence.
+export function shopTrackingOnlySql(row: SQL) {
+  return sql<boolean>`(${row}."linkedPurchaseId" IS NULL
+    AND ${row}."shopifyOrderId" IS NULL AND ${row}."totalMinor" IS NULL
+    AND ${row}."paymentStatus" IS NULL
+    AND NOT (${row}."rawPayload" ?| ARRAY['order_number', 'merchant_order_id', 'checkout_id', 'totals', 'external_order_url'])
+    AND coalesce(${row}."rawPayload"->'line_items', '[]'::jsonb) = '[]'::jsonb
+    AND (${row}.source = ${shopOrderSource.enum.shipment} OR
+      (${row}.source = ${shopOrderSource.enum.email} AND upper(trim(${row}."sellerName")) = ANY(${textArrayParam(["UPS", "FEDEX", "USPS", "DHL"])}))))`;
 }

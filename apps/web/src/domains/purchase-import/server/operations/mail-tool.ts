@@ -81,6 +81,7 @@ import {
 import { readPurchaserGroup } from "~/domains/purchase-import/server/repo/purchaser-evidence";
 import { learnAcceptedSender } from "~/domains/purchase-import/server/repo/sender-attribution";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
+import { otherMemberPurchaseSql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import {
   assertMailFinancialEvidenceCurrent,
   type PreparedMailFinancialEvent,
@@ -1601,6 +1602,7 @@ async function assertRetainedCarrierShipment(
   db: Database,
   mail: RetainedMail,
   shipmentCode: string,
+  automatic: boolean,
 ) {
   const message = await mailboxRow(db, mail);
   if (!message || message.status === "completed")
@@ -1692,7 +1694,9 @@ async function assertRetainedCarrierShipment(
               WHERE rival.id <> ${shipment.id} AND NOT rival.carrier_conflict
             )`
           : undefined,
-        isNull(shipment.purchaseId),
+        automatic
+          ? sql`(${shipment.purchaseId} IS NULL OR ${otherMemberPurchaseSql(shipment.purchaseId, mail.ledgerPartyId)})`
+          : isNull(shipment.purchaseId),
         isNull(shipmentObservation.supersededById),
         eq(shipmentSourceCapture.emailId, message.id),
         eq(shipmentSourceCapture.checksum, mail.rawChecksum),
@@ -1702,7 +1706,7 @@ async function assertRetainedCarrierShipment(
   if (!captured)
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
-      "This original has no current observation on that unlinked Shipment.",
+      "This original has no current observation on that eligible Shipment.",
     );
 }
 
@@ -2369,7 +2373,12 @@ export async function resolveMail(
       };
     }
     if (disposition.kind === "shipment") {
-      await assertRetainedCarrierShipment(tdb, mail, disposition.shipmentId);
+      await assertRetainedCarrierShipment(
+        tdb,
+        mail,
+        disposition.shipmentId,
+        rule !== undefined,
+      );
       await settleMail(
         tdb,
         {

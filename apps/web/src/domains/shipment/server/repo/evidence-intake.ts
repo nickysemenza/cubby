@@ -42,10 +42,14 @@ import {
   propagateShipmentPurchaseToShopOrders,
   purchaseOwnerMatchesParty,
   resolveShipmentPurchaseFromSources,
+  shipmentPurchaseSources,
 } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { closePacketReview } from "~/domains/run/server/repo/import-review-gaps";
 import { runPurposePolicy } from "~/domains/run/server/repo/purpose-policy";
-import { carrierNotificationSql } from "~/domains/shipment/server/policy/carrier-notification";
+import {
+  carrierNotificationSql,
+  shopTrackingOnlySql,
+} from "~/domains/shipment/server/policy/carrier-notification";
 import {
   buildCaptureSearchText,
   extractEmailCaptureEvidence,
@@ -335,6 +339,23 @@ async function shipmentSourceOwners(db: Database, shipmentId: string) {
       sources.flatMap((source) => (source.ownerId ? [source.ownerId] : [])),
     ),
   ];
+}
+
+/** Interactive decisions still respect merchant and checkout account ownership. */
+export async function assertMemberShipmentAssociation(
+  db: Database,
+  row: ShipmentRow,
+  purchaseId: PurchaseId | null,
+) {
+  if (!purchaseId) return;
+  for (const source of await shipmentPurchaseSources(db, row)) {
+    if (
+      source.carrierOnly &&
+      (row.purpose === "incoming" || row.purpose === "unknown")
+    )
+      continue;
+    await assertPurchaseSourceOwner(db, purchaseId, source.ownerId);
+  }
 }
 
 export async function assertShipmentAssociation(
@@ -716,6 +737,7 @@ export async function retainSourceCapture(
       .select({
         id: shopOrder.id,
         owner: shopOrder.ledgerPartyId,
+        trackingOnly: shopTrackingOnlySql(sql`"ShopOrder"`),
         payload: shopOrder.rawPayload,
         capturedAt: shopOrder.lastSyncedAt,
         purchaseCode: purchase.shortcode,
@@ -758,7 +780,7 @@ export async function retainSourceCapture(
       );
     assertNotFuture("capturedAt", source.capturedAt);
     shopOrderId = row.id;
-    ownerId = row.owner;
+    ownerId = row.trackingOnly ? null : row.owner;
     sourceKey = `shop_order:${source.shopOrderId}`;
     checksum = await canonicalDigest({
       number: source.trackingNumber,
@@ -2116,7 +2138,8 @@ async function admitAndWriteShipment(
     number &&
     number.length >= 8 &&
     /\d/u.test(number) &&
-    normalizeTrackingNumber(row.trackingNumber) === number &&
+    trackingIdentityNumber(row.trackingNumber) ===
+      trackingIdentityNumber(number) &&
     !packet.shipmentId &&
     !packet.distinctPackageEvidence &&
     extraTrackingNumbers.length === 0 &&

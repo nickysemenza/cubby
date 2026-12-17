@@ -1,6 +1,8 @@
 import { sql, type SQL } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 
+import { notDeleted } from "~/server/db/helpers/predicates";
+
 export type PurchaseOwnerMatchMode = "allowUnowned" | "requireKnownOwner";
 
 /**
@@ -24,4 +26,21 @@ export function purchaseOwnerMatchesPartySql(input: {
     return sql`(${effectiveOwner} = ${input.partyId})`;
   }
   return sql`(${effectiveOwner} IS NULL OR ${effectiveOwner} = ${input.partyId})`;
+}
+
+/** A delivery notice may settle on a parcel without claiming another buyer's order. */
+export function otherMemberPurchaseSql(
+  purchaseId: SQL | AnyPgColumn,
+  partyId: string,
+) {
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM "Purchase" held
+    LEFT JOIN "VendorAccount" account ON account.id = held."vendorAccountId" AND ${notDeleted("account")}
+    WHERE held.id = ${purchaseId} AND ${notDeleted("held")}
+      AND NOT ${purchaseOwnerMatchesPartySql({
+        purchaserOverrideId: sql`held."purchaserOverrideId"`,
+        accountPartyId: sql`account."ledgerPartyId"`,
+        partyId: sql`${partyId}::uuid`,
+      })}
+  )`;
 }

@@ -49,6 +49,7 @@ import {
   readMailRunSources,
   researchingMailSource,
 } from "~/domains/purchase-import/server/repo/mail-run-membership";
+import { otherMemberPurchaseSql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/repo/order-identity";
 import {
   bookUnconfirmedOrder,
@@ -142,7 +143,7 @@ type KnownForEmail = {
 /**
  * Records every package a carrier notice states in one evidence write and
  * settles the Email: linked to the Purchases those exact Shipments already
- * hold when every one is held, otherwise completed on an unlinked Shipment
+ * hold when all are owner-compatible, otherwise completed on a Shipment
  * it captured (each parcel's capture still names this Email). False hands it
  * to the coordinator when the writer holds a package back.
  */
@@ -180,6 +181,10 @@ async function settleCarrierNotices(
     .select({
       shipmentCode: shipmentTable.shortcode,
       purchaseCode: purchaseTable.shortcode,
+      anotherBuyer: otherMemberPurchaseSql(
+        shipmentTable.purchaseId,
+        source.email.ledgerPartyId,
+      ),
     })
     .from(shipmentTable)
     .leftJoin(purchaseTable, eq(purchaseTable.id, shipmentTable.purchaseId))
@@ -189,7 +194,9 @@ async function settleCarrierNotices(
       held.flatMap((row) => (row.purchaseCode ? [row.purchaseCode] : [])),
     ),
   ];
-  const unlinked = held.find((row) => !row.purchaseCode)?.shipmentCode;
+  const parcelOnly = held.find(
+    (row) => !row.purchaseCode || row.anotherBuyer,
+  )?.shipmentCode;
   const delivered = notices.every(
     (notice) => notice.kind === "delivered" && notice.timeBasis !== "estimate",
   );
@@ -198,7 +205,7 @@ async function settleCarrierNotices(
     {
       ...ref,
       disposition:
-        !unlinked && purchaseCodes.length
+        !parcelOnly && purchaseCodes.length
           ? {
               kind: "linked",
               purchaseIds: purchaseCodes.map((code) =>
@@ -210,7 +217,7 @@ async function settleCarrierNotices(
               kind: "shipment",
               shipmentId: parseShortcodeFor(
                 "shipment",
-                unlinked ?? shipmentCodes[0]!,
+                parcelOnly ?? shipmentCodes[0]!,
               ),
             },
     },

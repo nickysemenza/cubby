@@ -90,6 +90,7 @@ import {
 import {
   assertPurchaseSourceOwner,
   assertShipmentAssociation,
+  assertMemberShipmentAssociation,
   canonical,
   canonicalDigest,
   carrierReference,
@@ -837,7 +838,9 @@ export async function associateShipment(
         );
       await check([row.id, purchaseId, ...verified]);
     }
-    await assertShipmentAssociation(tdb, row.id, purchaseId);
+    if (actor.runId || actor.channel === "system")
+      await assertShipmentAssociation(tdb, row.id, purchaseId);
+    else await assertMemberShipmentAssociation(tdb, row, purchaseId);
     if (input.parcelItem) {
       const changed = await associateParcelItem(
         tdb,
@@ -935,8 +938,8 @@ export async function mergeShipment(
           "The merged Shipment's Purchase is no longer live.",
         );
     }
-    await assertShipmentAssociation(tdb, source.id, purchaseId);
-    await assertShipmentAssociation(tdb, target.id, purchaseId);
+    await assertMemberShipmentAssociation(tdb, source, purchaseId);
+    await assertMemberShipmentAssociation(tdb, target, purchaseId);
     const refs = [
       ...target.extraTrackingNumbers,
       ...source.extraTrackingNumbers,
