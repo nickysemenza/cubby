@@ -313,6 +313,49 @@ describe("canonical field reads", () => {
     expect(read.value).toBe("LPY-REMOVED");
   });
 
+  it.each(["inherit", "none"] as const)(
+    "keeps an empty Project site list in %s mode",
+    (mode) => {
+      const sites = z.array(z.string());
+      const schema = withFieldEnvelopes(
+        z.object({ id: z.string(), locations: sites }),
+        { locations: sites },
+      );
+      const value = mode === "inherit" ? ["Front porch"] : [];
+      const row = publicFieldEnvelopeRow(
+        schema,
+        "project",
+        {
+          id: "PRJ-EXAMPLE",
+          locations: value,
+          fieldResolutions: {
+            locations: {
+              mode,
+              storedValue: [],
+              value,
+              fallbackValue: ["Front porch"],
+              source: "Parent project",
+              sourceEntity: null,
+              matchesFallback: false,
+              canReset: mode === "none",
+            },
+          },
+        },
+        { raw: { locations: [] }, stored: new Map() },
+      );
+      expect(row.fields.locations.current.assignment).toEqual({ kind: mode });
+      expect(row.fields.locations.result).toMatchObject({
+        kind: "live",
+        decision: {
+          outcome:
+            mode === "inherit"
+              ? { kind: "value", value }
+              : { kind: "empty", reason: "explicit_none" },
+        },
+      });
+    },
+  );
+
   it("preserves explicit None from stored mode facts omitted by hydration", () => {
     const row = publicFieldEnvelopeRow(
       assigneeRead,

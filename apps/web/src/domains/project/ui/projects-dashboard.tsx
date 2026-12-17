@@ -9,6 +9,7 @@ import { cn } from "cn";
 import { lazy, type MouseEvent, Suspense, useCallback, useMemo } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { ProjectSiteList } from "~/entity/components/project-sites";
 import { RecordMark } from "~/entity/components/record-mark";
 import { entities, entityDetailParams } from "~/entity/entities";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
@@ -654,16 +655,9 @@ function ProjectCard({
         {effectiveProjectKind && (
           <Badge variant="secondary">{capitalize(effectiveProjectKind)}</Badge>
         )}
-        {(effectiveProjectLocations ?? []).map((loc) => (
-          <Badge
-            key={loc}
-            variant="outline"
-            // Free-form location names — opt out of the mono-uppercase stamp.
-            className="font-sans tracking-normal normal-case"
-          >
-            {loc}
-          </Badge>
-        ))}
+        {effectiveProjectLocations?.length ? (
+          <ProjectSiteList names={effectiveProjectLocations} />
+        ) : null}
         <FieldValueMark envelope={project.fields.rollup}>
           {hasEstimate && (
             <Badge variant="outline">

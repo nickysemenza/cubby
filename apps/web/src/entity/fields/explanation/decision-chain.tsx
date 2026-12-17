@@ -18,6 +18,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { z } from "zod";
 
+import { ProjectSiteList } from "~/entity/components/project-sites";
 import {
   FieldResolutionEntityActions,
   resolutionPolicyFor,
@@ -48,6 +49,13 @@ export function DecisionValue({
   field?: string;
   value: unknown;
 }) {
+  if (
+    entity === "project" &&
+    field === "locations" &&
+    Array.isArray(value) &&
+    value.length
+  )
+    return <ProjectSiteList names={value} />;
   return entity && field ? (
     <EntityDecisionValue entity={entity} field={field} value={value} />
   ) : (
@@ -137,6 +145,7 @@ function OwnLevel({
   data,
   deciding,
   onSet,
+  readOnly,
 }: {
   entity: Entity;
   id: string;
@@ -145,6 +154,7 @@ function OwnLevel({
   data?: FieldExplanationOutput;
   deciding: boolean;
   onSet?: () => void;
+  readOnly?: boolean;
 }) {
   const queryClient = useQueryClient();
   const { assignment, controls } = envelope.current;
@@ -184,19 +194,21 @@ function OwnLevel({
           }
         />
       ) : null}
-      <div className="flex flex-wrap gap-2">
-        {onSet && controls.kind === "editable" ? (
-          <Button variant="link" size="xs" onClick={onSet}>
-            Set value…
-          </Button>
-        ) : null}
-        <FieldResolutionEntityActions
-          entity={entity}
-          id={id}
-          field={field}
-          resolution={envelope}
-        />
-      </div>
+      {!readOnly && (
+        <div className="flex flex-wrap gap-2">
+          {onSet && controls.kind === "editable" ? (
+            <Button variant="link" size="xs" onClick={onSet}>
+              Set value…
+            </Button>
+          ) : null}
+          <FieldResolutionEntityActions
+            entity={entity}
+            id={id}
+            field={field}
+            resolution={envelope}
+          />
+        </div>
+      )}
       {resetPreview ? (
         <p className="flex flex-wrap gap-1 text-muted-foreground">
           <span>{FIELD_RESET_LABEL}:</span>
@@ -225,6 +237,7 @@ export function FieldChain({
   data,
   pending,
   onSet,
+  readOnly,
 }: {
   entity: Entity;
   id: string;
@@ -235,6 +248,7 @@ export function FieldChain({
   data?: FieldExplanationOutput;
   pending?: ReactNode;
   onSet?: () => void;
+  readOnly?: boolean;
 }) {
   const session = authClient.useSession();
   const deciding = decidingLevel(envelope);
@@ -270,6 +284,7 @@ export function FieldChain({
           envelope={envelope}
           data={data}
           deciding={deciding === "own"}
+          readOnly={readOnly}
           onSet={onSet}
         />
       ) : null,

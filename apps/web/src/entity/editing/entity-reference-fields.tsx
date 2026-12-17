@@ -77,7 +77,7 @@ export function VendorNameField({
 
 /**
  * A multi-reference field (`blockedByIds`, `candidateProductIds`): the full
- * id set, edited as chips plus the target's search picker.
+ * id set, edited as member rows with the target’s scoped search picker.
  */
 export function EntityMultiSelectField({
   field,

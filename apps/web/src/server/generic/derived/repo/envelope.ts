@@ -97,23 +97,30 @@ function currentAssignment({
     : resolution
       ? resolution.storedValue
       : row[key];
+  // An inherited collection can have a non-null storage sentinel (Project
+  // sites use []). A failed reference lookup, by contrast, keeps its saved ID.
+  const emptyCollection =
+    Array.isArray(storedValue) &&
+    storedValue.length === 0 &&
+    Array.isArray(field?.resolution?.reset[key]);
   const nonePatch = field?.resolution?.none;
   const explicitNone =
-    nonePatch != null &&
-    Object.keys(nonePatch).length > 0 &&
-    Object.entries(nonePatch).every(
-      ([name, value]) =>
-        JSON.stringify(
-          Object.hasOwn(assignments, name) ? assignments[name] : row[name],
-        ) === JSON.stringify(value),
-    );
+    (emptyCollection && resolution?.mode === "none") ||
+    (nonePatch != null &&
+      Object.keys(nonePatch).length > 0 &&
+      Object.entries(nonePatch).every(
+        ([name, value]) =>
+          JSON.stringify(
+            Object.hasOwn(assignments, name) ? assignments[name] : row[name],
+          ) === JSON.stringify(value),
+      ));
   const savedAssignment = computed
     ? null
     : (currentAssignments[key] ??
       (explicitNone
         ? ({ kind: "none" } as const)
         : (resolution?.mode === "inherit" &&
-              !Object.hasOwn(assignments, key)) ||
+              (emptyCollection || !Object.hasOwn(assignments, key))) ||
             storedValue === null ||
             storedValue === undefined
           ? ({ kind: "inherit" } as const)

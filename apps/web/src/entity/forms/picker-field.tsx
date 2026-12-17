@@ -1,4 +1,5 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { cn } from "cn";
 import { type ReactNode, useId, useMemo, useState } from "react";
 import {
   Controller,
@@ -7,10 +8,13 @@ import {
   type Path,
   type PathValue,
   type UseFormReturn,
+  useController,
   useWatch,
 } from "react-hook-form";
 import { z } from "zod";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { entityLabel } from "~/entity/entities";
 import type { EntitySearchScope } from "~/entity/picker/entity-search-hooks";
 import { Picker } from "~/entity/picker/picker";
 import { useSelectedPickerItems } from "~/entity/picker/selected-items";
@@ -29,6 +33,7 @@ import {
 } from "~/entity/suggestions/use-auto-field-suggestion";
 import type { ComboboxItem, PickerEntity } from "~/ui/forms/combobox-types";
 import type { PickerOption } from "~/ui/forms/picker-option";
+import { Button } from "~/ui/primitives/button";
 
 import { FormFieldGroup } from "../../ui/forms/form-field-group";
 
@@ -60,7 +65,7 @@ interface PickerFieldBase<TFieldValues extends FieldValues> {
  *   empty is `null`.
  * - `name`: a vendor's name, saved verbatim from the roster or typed as new;
  *   empty is `""`. The server resolves names through `findOrCreateVendor`.
- * - `ids`: a set of shortcodes, shown as removable chips; empty is `[]`.
+ * - `ids`: a set of shortcodes, shown as linked record rows; empty is `[]`.
  */
 export type PickerFieldProps<TFieldValues extends FieldValues> =
   PickerFieldBase<TFieldValues> &
@@ -523,52 +528,149 @@ function VendorNamePickerField<TFieldValues extends FieldValues>({
 
 const idList = z.array(z.string()).catch([]);
 
-/**
- * A multi-reference field whose stored value is the full id set
- * (`blockedByIds`, `candidateProductIds`): one multiple picker whose chips
- * resolve every id to its record — including ids outside the current
- * candidate scope.
- */
+/** The form owns the active ids. Keep removed rows in their original positions
+ * for Undo until the draft is replaced or the field unmounts. */
 function MultiPickerField<TFieldValues extends FieldValues>({
   form,
   name,
   entity,
   label,
+  hideLabel,
+  placeholder,
+  description,
   disabled,
   search,
 }: PickerFieldBase<TFieldValues> & {
   entity: PickerEntity;
   search: EntitySearchResult<string>;
 }) {
+  const { field, fieldState, formState } = useController({
+    control: form.control,
+    name,
+  });
+  const ids = idList.parse(field.value);
+  const defaultValues = formState.defaultValues;
+  const [draft, setDraft] = useState<{
+    ids: string[];
+    order: string[];
+    defaultValues: typeof defaultValues;
+    lastAdded?: ComboboxItem;
+  }>();
+  const currentDraft =
+    draft &&
+    draft.defaultValues === defaultValues &&
+    draft.ids.length === ids.length &&
+    draft.ids.every((id, index) => ids[index] === id)
+      ? draft
+      : undefined;
+  if (draft && !currentDraft) setDraft(undefined);
+
+  const active = new Set(ids);
+  const order = currentDraft?.order ?? [...active];
+  const lastAdded = currentDraft?.lastAdded;
+  const known = lastAdded ? [lastAdded, ...search.items] : search.items;
+  const members = useSelectedPickerItems(entity, order, known);
+  const noun = entityLabel(entity).toLowerCase();
+
+  function update(next: string[], nextOrder: string[], added = lastAdded) {
+    setDraft({ ids: next, order: nextOrder, defaultValues, lastAdded: added });
+    field.onChange(next);
+    field.onBlur();
+  }
+
   return (
-    <Controller
-      control={form.control}
-      name={name}
-      render={({ field, fieldState }) => (
-        <FormFieldGroup
-          htmlFor={String(name)}
-          label={label}
-          invalid={fieldState.invalid}
-          error={fieldState.error}
-        >
+    <FormFieldGroup
+      htmlFor={String(name)}
+      label={label}
+      hideLabel={hideLabel}
+      description={description}
+      invalid={fieldState.invalid}
+      error={fieldState.error}
+    >
+      {({ controlId, describedBy, invalid }) => (
+        <div className="flex w-full min-w-0 flex-col gap-2">
+          {order.length > 0 && (
+            <ul className="divide-y divide-border border-b border-border">
+              {order.map((id, index) => {
+                const member = members[index];
+                const removed = !active.has(id);
+                const title =
+                  member?.name && member.name !== id ? member.name : null;
+                const action = removed ? "Undo" : "Remove";
+                const context =
+                  member?.presentation?.status?.text ?? member?.secondary;
+                return (
+                  <li
+                    key={id}
+                    className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 py-1"
+                  >
+                    <div className="min-w-0">
+                      {member?.unavailable ? (
+                        <span className="text-sm text-muted-foreground">
+                          {title} · {index + 1} {member.detail}
+                        </span>
+                      ) : title ? (
+                        <EntityRefLink
+                          entity={entity}
+                          id={member?.id ?? id}
+                          name={title}
+                          className={cn(
+                            "min-h-11 min-w-11 sm:pointer-fine:min-h-0 sm:pointer-fine:min-w-0",
+                            removed && "[&_[data-entity-pill]]:line-through",
+                          )}
+                        />
+                      ) : (
+                        <span className="text-sm text-muted-foreground">
+                          {member?.pending ? "Loading…" : `Unknown ${noun}`}
+                        </span>
+                      )}
+                      {context && (
+                        <p className="text-xs wrap-break-word text-muted-foreground">
+                          {context}
+                        </p>
+                      )}
+                    </div>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="min-h-11 min-w-16 sm:pointer-fine:min-h-0"
+                      aria-label={`${action} ${title ?? noun}`}
+                      disabled={disabled}
+                      onClick={() => {
+                        const next = order.filter((memberId) =>
+                          memberId === id ? removed : active.has(memberId),
+                        );
+                        update(next, order);
+                      }}
+                    >
+                      {action}
+                    </Button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
           <Picker
-            multiple
-            inputId={String(name)}
+            inputId={controlId}
             inputRef={field.ref}
+            aria-describedby={describedBy}
+            aria-invalid={invalid}
             entity={entity}
             label={label}
-            items={search.items}
-            values={idList.parse(field.value).map((id) => ({ id, name: id }))}
-            setValues={(items) =>
-              field.onChange(
-                // SAFETY: `name` is a caller-owned Path whose value is the
-                // selected id list.
-                items.map((item) => item.id) as PathValue<
-                  TFieldValues,
-                  Path<TFieldValues>
-                >,
-              )
-            }
+            placeholder={placeholder}
+            items={search.items.filter((item) => !active.has(item.id))}
+            value={null}
+            setValue={(item) => {
+              if (!item || active.has(item.id)) return;
+              const nextOrder = order.includes(item.id)
+                ? order
+                : [...order, item.id];
+              const next = nextOrder.filter(
+                (id) => id === item.id || active.has(id),
+              );
+              update(next, nextOrder, item);
+            }}
             hasNextPage={search.hasNextPage}
             isFetchingNextPage={search.isFetchingNextPage}
             onLoadMore={search.onLoadMore}
@@ -582,8 +684,8 @@ function MultiPickerField<TFieldValues extends FieldValues>({
             }}
             disabled={disabled}
           />
-        </FormFieldGroup>
+        </div>
       )}
-    />
+    </FormFieldGroup>
   );
 }

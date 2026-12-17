@@ -1,9 +1,3 @@
-import type {
-  ExpenseId,
-  LedgerPartyId,
-  PurchaseId,
-} from "@cubby/schemas/identifiers";
-
 import { inventorySchemaBindings } from "~/entity/generated/entity-schema-bindings.inventory.gen";
 import type { Database } from "~/server/db";
 import type {
@@ -30,35 +24,11 @@ const ledgerPartyShortcodes = bindShortcodeResolver("ledgerParty");
 const expenseShortcodes = bindShortcodeResolver("expense");
 const purchaseShortcodes = bindShortcodeResolver("purchase");
 
-const resolveOptionalOwner = async (
+const resolveOptional = async <T>(
   db: Database,
-  shortcode: string | null | undefined,
-): Promise<LedgerPartyId | null | undefined> =>
-  shortcode === undefined
-    ? undefined
-    : shortcode === null
-      ? null
-      : await ledgerPartyShortcodes.one(db, shortcode);
-
-const resolveOptionalExpense = async (
-  db: Database,
-  shortcode: string | null | undefined,
-): Promise<ExpenseId | null | undefined> =>
-  shortcode === undefined
-    ? undefined
-    : shortcode === null
-      ? null
-      : await expenseShortcodes.one(db, shortcode);
-
-const resolveOptionalPurchase = async (
-  db: Database,
-  shortcode: string | null | undefined,
-): Promise<PurchaseId | null | undefined> =>
-  shortcode === undefined
-    ? undefined
-    : shortcode === null
-      ? null
-      : await purchaseShortcodes.one(db, shortcode);
+  resolve: (db: Database, code: string) => Promise<T>,
+  code: string | null | undefined,
+) => (code === undefined || code === null ? code : resolve(db, code));
 
 type CreateInput = Parameters<
   NonNullable<EntityRepository<"inventory">["create"]>
@@ -76,9 +46,9 @@ const resolveCreate = async (ctx: EntityKernelContext, data: CreateInput) => {
   ] = await Promise.all([
     productShortcodes.one(ctx.db, data.productId),
     locationShortcodes.one(ctx.db, data.locationId),
-    resolveOptionalOwner(ctx.db, data.ownerLedgerPartyId),
-    resolveOptionalExpense(ctx.db, data.sourceExpenseId),
-    resolveOptionalPurchase(ctx.db, data.sourcePurchaseId),
+    resolveOptional(ctx.db, ledgerPartyShortcodes.one, data.ownerLedgerPartyId),
+    resolveOptional(ctx.db, expenseShortcodes.one, data.sourceExpenseId),
+    resolveOptional(ctx.db, purchaseShortcodes.one, data.sourcePurchaseId),
   ]);
   const duplicate = await checkUniqueProductDuplicate(
     ctx.db,
@@ -111,9 +81,9 @@ const resolveUpdate = async (ctx: EntityKernelContext, data: UpdateInput) => {
     data.locationId
       ? locationShortcodes.one(ctx.db, data.locationId)
       : undefined,
-    resolveOptionalOwner(ctx.db, data.ownerLedgerPartyId),
-    resolveOptionalExpense(ctx.db, data.sourceExpenseId),
-    resolveOptionalPurchase(ctx.db, data.sourcePurchaseId),
+    resolveOptional(ctx.db, ledgerPartyShortcodes.one, data.ownerLedgerPartyId),
+    resolveOptional(ctx.db, expenseShortcodes.one, data.sourceExpenseId),
+    resolveOptional(ctx.db, purchaseShortcodes.one, data.sourcePurchaseId),
   ]);
   return {
     ...data,

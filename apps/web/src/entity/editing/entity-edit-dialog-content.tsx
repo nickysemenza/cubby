@@ -16,10 +16,12 @@ import { readRecordField } from "~/entity/entity-references";
 import { entityMetadata } from "~/entity/metadata";
 import { suggestTargetsFor } from "~/entity/suggestions/suggestion-targets";
 import type { UnparsedError } from "~/lib/error-utils";
+import { useNavigationGuard } from "~/lib/hooks/use-navigation-guard";
 import { toastMutationWarnings } from "~/lib/recompute-summary";
 import { FormWrapper } from "~/ui/forms/form-utils";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { Popover, PopoverContent } from "~/ui/primitives/popover";
+import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
 import { Overlay } from "~/ui/surfaces/overlay";
 
 import {
@@ -193,8 +195,15 @@ export function EntityEditDialogContent<E extends EditableEntity>({
 
   const anchored = anchor !== undefined;
   const title = presentation.title({ context, record });
+  const [discarding, setDiscarding] = useState(false);
+  const dirty = Object.keys(session.form.formState.dirtyFields).length > 0;
+  const guard = useNavigationGuard(open && dirty && !pending && !anchored);
   const requestOpenChange = (next: boolean) => {
     if (!next && pending) return;
+    if (!next && dirty && !anchored) {
+      setDiscarding(true);
+      return;
+    }
     if (!next) session.reset();
     onOpenChange(next);
   };
@@ -338,33 +347,52 @@ export function EntityEditDialogContent<E extends EditableEntity>({
       </Popover>
     );
   return (
-    <Overlay
-      open={open}
-      onOpenChange={requestOpenChange}
-      title={title}
-      description={dialogDescription(
-        request.operation === "update"
-          ? recordIdentityLine(queryClient, request.entity, record)
-          : "",
-        presentation.description({ context, record }),
-      )}
-      size={
-        request.fieldScope
-          ? "md"
-          : spread
-            ? "2xl"
-            : (presentation.size ?? (intentFields.length > 6 ? "lg" : "md"))
-      }
-      bodyMode="form"
-      pending={pending}
-      primary={{
-        label: presentation.submitLabel ?? "Create",
-        pendingLabel: request.operation === "create" ? "Creating…" : "Saving…",
-        form: formId,
-      }}
-      onCancel={close}
-    >
-      {form}
-    </Overlay>
+    <>
+      <Overlay
+        open={open}
+        onOpenChange={requestOpenChange}
+        title={title}
+        description={dialogDescription(
+          request.operation === "update"
+            ? recordIdentityLine(queryClient, request.entity, record)
+            : "",
+          presentation.description({ context, record }),
+        )}
+        size={
+          request.fieldScope
+            ? "md"
+            : spread
+              ? "2xl"
+              : (presentation.size ?? (intentFields.length > 6 ? "lg" : "md"))
+        }
+        bodyMode="form"
+        pending={pending}
+        primary={{
+          label: presentation.submitLabel ?? "Create",
+          pendingLabel:
+            request.operation === "create" ? "Creating…" : "Saving…",
+          form: formId,
+        }}
+        onCancel={() => requestOpenChange(false)}
+      >
+        {form}
+      </Overlay>
+      <ConfirmDialog
+        title="Discard unsaved edits?"
+        description="Your changes will be lost."
+        irreversible
+        action="Discard edits"
+        cancel="Keep editing"
+        open={(discarding || guard.held) && open}
+        onOpenChange={(next) => {
+          setDiscarding(next);
+          if (!next && guard.held) guard.stay();
+        }}
+        onConfirm={() => {
+          if (guard.held) guard.leave();
+          else close();
+        }}
+      />
+    </>
   );
 }

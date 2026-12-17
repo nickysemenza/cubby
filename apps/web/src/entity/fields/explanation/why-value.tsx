@@ -1028,7 +1028,7 @@ function RawExplanationEvidence({ data }: { data: FieldExplanationOutput }) {
   );
 }
 
-function ExplanationTechnicalDetails({
+export function ExplanationTechnicalDetails({
   data,
 }: {
   data: FieldExplanationOutput;

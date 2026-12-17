@@ -15,7 +15,6 @@ import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-
 
 import {
   createVendor,
-  deleteVendors,
   mergeVendors,
   previewVendorMerge,
   updateVendor,
@@ -27,7 +26,6 @@ export const vendorRepository = defineRepository("vendor", {
   scaffold: vendorScaffold,
   create: asActor(createVendor.read),
   update: asActor(updateVendor.read),
-  delete: (ctx, ids) => deleteVendors(ctx.db, ids, ctx.actorContext),
   merge: {
     input: mergeVendorsInput,
     output: z.object({

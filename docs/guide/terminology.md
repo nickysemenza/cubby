@@ -241,8 +241,9 @@ The household project tracker is a self-contained module:
 
 - **Project** — groups Tasks and Expenses. `projectDependency` links are
   blocked-by edges between projects ("blocking" is the reverse read).
-  `project.locations` is deliberately a free-form `text[]` of house/site names —
-  **not** an FK to the `Location` entity (that tree is physical storage).
+  **Sites** (`project.locations`) stores free-form names in a `text[]`. The web
+  editor displays a Location shortcode as a linked pill with its icon and name.
+  The stored text stays intact and has no foreign key to the physical storage tree.
   Images attach through `EntityAttachment` rows to the shared `Image` entity.
   Spend/progress rollups (`spent`, task counts) are SQL aggregates, never
   denormalized.

@@ -42,6 +42,7 @@ test("Product identifier edits preserve additions and apply explicit identity ac
     name: "External IDs",
     exact: true,
   });
+  const named = (code: string) => `${source} · Catalog number ${code}`;
   const save = async () => {
     await dialog.getByRole("button", { name: "Save changes" }).click();
     await expect(dialog).toBeHidden();
@@ -51,7 +52,7 @@ test("Product identifier edits preserve additions and apply explicit identity ac
   await expect(dialog).toBeVisible();
   expect(pageErrors).toEqual([]);
   await dialog
-    .getByRole("button", { name: "Add external ID", exact: true })
+    .getByRole("button", { name: "Add store or maker ID", exact: true })
     .click();
   await dialog
     .getByRole("textbox", { name: "Source", exact: true })
@@ -64,19 +65,20 @@ test("Product identifier edits preserve additions and apply explicit identity ac
     .click();
   // One-character catalog codes keep this editor journey independent of AI hints.
   await dialog
-    .getByRole("textbox", { name: "External id", exact: true })
+    .getByRole("textbox", { name: "Identifier", exact: true })
     .fill("B");
+  await dialog.getByRole("button", { name: "Add ID", exact: true }).click();
   // One draft can add a secondary, select it as primary and replace the saved
   // identifier. SQL owns the intermediate add-preserves-primary state.
   await dialog
-    .getByRole("button", { name: "Make External IDs 2 primary", exact: true })
+    .getByRole("button", { name: `Make ${named("B")} primary`, exact: true })
     .click();
   await dialog
-    .getByRole("button", { name: "Replace External IDs 1", exact: true })
+    .getByRole("button", { name: `Replace ${named("A")}`, exact: true })
     .click();
   await dialog
-    .getByRole("textbox", { name: "External id", exact: true })
-    .first()
+    .getByRole("group", { name: `Replacement for ${named("A")}`, exact: true })
+    .getByRole("textbox", { name: "Identifier", exact: true })
     .fill("C");
   await save();
   expect(await stored()).toEqual([
@@ -85,15 +87,69 @@ test("Product identifier edits preserve additions and apply explicit identity ac
   ]);
 
   await edit.click();
-  // A combined Add/Replace need not preserve saved-row order.
   await identifiers
-    .locator("div")
-    .filter({ has: page.getByText("C", { exact: true }) })
-    .filter({
-      has: page.getByRole("button", { name: /^Remove External IDs \d+$/ }),
-    })
-    .getByRole("button", { name: /^Remove External IDs \d+$/ })
+    .getByRole("button", { name: `Remove ${named("C")}`, exact: true })
     .click();
   await save();
   expect(await stored()).toEqual([{ code: "B", primary: true }]);
+});
+
+test("Project site pills preserve linked locations and deliberate None across edits", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 844 });
+  const location = await createEntityFixture(page, "location", {
+    name: "East greenhouse",
+    type: "room",
+  });
+  const parent = await createEntityFixture(page, "project", {
+    name: "Garden",
+    locations: [location.id],
+    locationsMode: "explicit",
+  });
+  const child = await createEntityFixture(page, "project", {
+    name: "Irrigation",
+    parentProjectId: parent.id,
+    locations: [],
+    locationsMode: "inherit",
+  });
+  await gotoAuthenticatedPage(page, `/projects/${child.id}`);
+  const dialog = page.getByRole("dialog", { name: "Edit Project" });
+  const sites = dialog.getByRole("group", { name: "Sites", exact: true });
+  const button = (name: string) =>
+    sites.getByRole("button", { name, exact: true });
+  const open = async () => {
+    await openWholeRecordEditor(page);
+    await expect(dialog).toBeVisible();
+    const defaults = dialog.getByText("Defaults", { exact: true }).first();
+    await expect(defaults).toBeVisible();
+    if (!(await sites.isVisible())) await defaults.click();
+    await expect(sites).toBeVisible();
+  };
+  const save = async () => {
+    await dialog.getByRole("button", { name: "Save changes" }).click();
+    await expect(dialog).toBeHidden();
+    await page.reload();
+    await open();
+  };
+  await open();
+  await button("Change here").click();
+  await expect(button("Remove East greenhouse")).toBeVisible();
+  await expect(sites).not.toContainText(location.id);
+  await sites.getByPlaceholder("Add a site name").fill("Upper bench");
+  await save();
+  await expect(button("Remove Upper bench")).toBeVisible();
+  await expect(
+    sites.getByRole("link", { name: "East greenhouse" }).first(),
+  ).toHaveAttribute("href", `/locations/${location.id}`);
+  await button("Set to none").click();
+  await save();
+  const input = sites.getByPlaceholder("Add a site name");
+  await input.fill("Temporary");
+  await input.press("Enter");
+  await button("Remove Temporary").click();
+  await expect(sites).toContainText("None, even if the parent has sites");
+  await button("Use parent sites").click();
+  await save();
+  await expect(button("Change here")).toBeVisible();
 });

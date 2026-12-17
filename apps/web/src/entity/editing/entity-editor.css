@@ -225,7 +225,8 @@
   }
 
   /* Prose uses the assist column too. */
-  .entity-editor [data-control="textarea"] {
+  .entity-editor
+    :is([data-control="textarea"], [data-control="entity-multi-select"]) {
     --control: 2 / -1;
   }
 
@@ -244,5 +245,21 @@
       border-top: 0;
       padding-top: 0;
     }
+  }
+}
+
+.entity-editor [data-slot="editor-field"] > [data-slot="field-source"] {
+  grid-column: var(--body);
+  overflow-wrap: anywhere;
+}
+.entity-editor [data-slot="field-source"] button {
+  white-space: normal;
+  height: auto;
+  min-height: var(--ledger-label-height);
+}
+
+@media (pointer: coarse) {
+  .entity-editor [data-slot="field-source"] button {
+    min-height: 2.75rem;
   }
 }

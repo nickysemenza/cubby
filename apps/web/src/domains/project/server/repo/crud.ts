@@ -56,7 +56,6 @@ import { replaceDependencyEdges } from "~/server/generic/entity-links/repo/depen
  * same transaction as the column update, and `delete` guards against
  * orphaning live tasks/expenses before hard-deleting the dependency edges.
  */
-import { policyDelete } from "~/server/generic/removal/repo/dispositions";
 import {
   resolveAllOrThrow,
   resolveOrThrow,
@@ -431,10 +430,6 @@ const fetchLiveProjectTasks = (dbc: ProjectQueryClient, ids: ProjectId[]) =>
       ),
     );
 
-/**
- * Live expenses under `ids`. Used by `deleteProjects`' PROJECT_HAS_EXPENSES
- * guard.
- */
 const fetchLiveProjectExpenses = (dbc: ProjectQueryClient, ids: ProjectId[]) =>
   dbc
     .select({ projectId: effectiveExpenseProjectSql() })
@@ -469,12 +464,6 @@ const refuseEffectiveMembers =
       message: (count, names) =>
         `Cannot delete ${count} project(s): ${names} still have ${noun}. Delete or reassign them first.`,
     });
-
-/**
- * Returns the R2 keys of images the cascade reaped, for the caller to drop
- * after this commit — an object delete has no rollback.
- */
-export const deleteProjects = policyDelete("project");
 
 export const refuseProjectTaskMembership = refuseEffectiveMembers(
   fetchLiveProjectTasks,

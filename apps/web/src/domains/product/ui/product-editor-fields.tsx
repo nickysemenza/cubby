@@ -1,13 +1,7 @@
-import {
-  externalIdInput,
-  identifierKindPresentation,
-  externalIdKind,
-} from "@cubby/schemas/external-id";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { partitionEntityFiles } from "@cubby/schemas/image";
 import type { UsdaFoodListRow } from "@cubby/schemas/usda";
 import { type NutrientKey, TIER1_NUTRIENTS } from "@cubby/schemas/usda-food";
-import { useQueryClient } from "@tanstack/react-query";
 import { useId, useMemo, useRef, useState } from "react";
 import {
   type FieldValues,
@@ -16,15 +10,11 @@ import {
 } from "react-hook-form";
 import { z } from "zod";
 
-import { ExternalIdKindSuggestion } from "~/domains/product/ui/external-id-kind-suggestion";
 import { IdentifyProductButton } from "~/domains/product/ui/identify-product-with-ai";
-import { ProductExternalIds } from "~/entity/components/product-external-ids";
 import { collectionEditSchema } from "~/entity/editing/collection-edit";
 import { useDisplaysFieldError } from "~/entity/editing/displayed-errors";
 import type { SpecializedIntentRendererProps } from "~/entity/editing/entity-primitive-fields";
 import { mergeOwnedIds } from "~/entity/editing/shared-id-field";
-import { structuredSchemaFor } from "~/entity/editing/structured-schema";
-import { StructuredValueField } from "~/entity/editing/structured-value-field";
 import type { EntityEditRecord } from "~/entity/editing/types";
 import { PendingDocumentUpload } from "~/entity/entity-media/pending-document-upload";
 import type { PendingImage } from "~/entity/entity-media/pending-image-upload";
@@ -32,8 +22,6 @@ import { useEntityOptions } from "~/entity/hooks/use-entity-options";
 import { useProductCategories } from "~/entity/hooks/use-product-categories";
 import { UsdaFoodSearchField } from "~/entity/picker/with-usda-food-search";
 import { basisValueOf } from "~/entity/suggestions/field-suggestion";
-import { upc as upcLookup } from "~/integrations/tanstack-query/generated/domains/upc.gen";
-import { barcodeForLookup } from "~/lib/barcode";
 import { redundantTokens } from "~/lib/redundant-tokens";
 import { Image } from "~/ui/domain/image";
 import { ChipsInput } from "~/ui/forms/chips-input";
@@ -51,10 +39,12 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { PrefillFromUrl } from "./prefill-from-url";
+import { applyBarcodeLookup } from "./product-barcode-lookup";
 import {
   attachedImageWithContentType,
   asPendingImage,
 } from "./product-editor-media";
+import { ProductIdentifierEditor } from "./product-identifier-editor";
 import { useProductBrandIngress } from "./use-product-brand-ingress";
 
 /** The label of the Brand currently selected in the form's `brandId`, so
@@ -145,109 +135,44 @@ export function ProductTagsField({
   );
 }
 
-/** The identifier adapter supplies row vocabulary and the existing kind suggestion to the generic editor. */
+/** Barcodes and store/maker codes over the one `externalIds` draft. */
 export function ProductExternalIdsField({
   form,
   field,
-  entity,
   mode,
 }: SpecializedIntentRendererProps) {
   const productName = useWatch({ control: form.control, name: "name" });
   const brandName = useSelectedBrandName(form);
-  const queryClient = useQueryClient();
-  const schema = structuredSchemaFor(queryClient, entity, field.key);
-  const collection = "collection" in field ? field.collection : undefined;
-  if (
-    !schema ||
-    !collection ||
-    collection.key === "value" ||
-    !("primary" in collection) ||
-    !collection.primary
-  )
-    throw new Error("Identifier controls need declared collection metadata.");
-  const labeled =
-    "array" in schema.node && "object" in schema.node.array.item.node
-      ? {
-          ...schema,
-          node: {
-            array: {
-              ...schema.node.array,
-              item: {
-                ...schema.node.array.item,
-                node: {
-                  object: {
-                    ...schema.node.array.item.node.object,
-                    fields: schema.node.array.item.node.object.fields.map(
-                      (child) =>
-                        child.key === "kind" && "enum" in child.schema.node
-                          ? {
-                              ...child,
-                              schema: {
-                                ...child.schema,
-                                node: {
-                                  enum: {
-                                    options: child.schema.node.enum.options.map(
-                                      (option) => ({
-                                        ...option,
-                                        label:
-                                          identifierKindPresentation[
-                                            externalIdKind.parse(option.value)
-                                          ].label,
-                                      }),
-                                    ),
-                                  },
-                                },
-                              },
-                            }
-                          : child,
-                    ),
-                  },
-                },
-              },
-            },
-          },
-        }
-      : schema;
   return (
-    <StructuredValueField
+    <ProductIdentifierEditor
       form={form}
       name={field.key}
-      label={field.label}
-      schema={labeled}
       creating={mode === "create"}
-      collection={{ key: collection.key, primary: collection.primary }}
-      newRow={(row) => ({ ...row, kind: "" })}
-      rowSummary={(row) => {
-        const parsed = externalIdInput.safeParse(row);
-        return parsed.success ? (
-          <ProductExternalIds identifiers={[parsed.data]} />
-        ) : (
-          Object.values(row)
-            .filter((value) => typeof value === "string")
-            .join(" · ")
-        );
-      }}
-      rowHelper={(path) => (
-        <ExternalIdKindSuggestion
-          form={form}
-          kindPath={`${path}.kind`}
-          sourcePath={`${path}.source`}
-          externalIdPath={`${path}.externalId`}
-          urlPath={`${path}.url`}
-          productName={basisValueOf(productName)}
-          brandName={brandName}
-        />
-      )}
+      productName={basisValueOf(productName)}
+      brandName={brandName}
     />
   );
 }
 
+/**
+ * The scalar primary barcode, for an intent without the identifier collection
+ * (`quickDetails`). Where that draft is loaded, its Barcodes group is the only
+ * barcode control.
+ */
+export function ProductBarcodeField(props: SpecializedIntentRendererProps) {
+  const collection = useWatch({
+    control: props.form.control,
+    name: "externalIds",
+  });
+  return collectionEditSchema.safeParse(collection).success ? (
+    <span hidden data-barcode-in-identifiers />
+  ) : (
+    <ScalarBarcodeField {...props} />
+  );
+}
+
 /** Provider lookup fills identity and price, resolving its Brand claim to a Vendor reference. */
-export function ProductBarcodeField({
-  form,
-  field,
-  mode,
-}: SpecializedIntentRendererProps) {
+function ScalarBarcodeField({ form, field }: SpecializedIntentRendererProps) {
   const brands = useProductBrandIngress();
   const [lookupImageUrl, setLookupImageUrl] = useState<string | null>(null);
   const [isLookingUp, setIsLookingUp] = useState(false);
@@ -256,29 +181,20 @@ export function ProductBarcodeField({
     .nullable()
     .catch(null)
     .parse(useWatch({ control: form.control, name: field.key }));
-  const collection = useWatch({ control: form.control, name: "externalIds" });
-  if (mode === "edit" && collectionEditSchema.safeParse(collection).success)
-    return null;
 
   const handleLookup = async () => {
     if (!upcValue) return;
     setIsLookingUp(true);
     try {
-      const result = await upcLookup.lookup.call({
-        upc: barcodeForLookup(upcValue),
+      const answer = await applyBarcodeLookup({
+        form,
+        brands,
+        barcode: upcValue,
+        keepExisting: false,
       });
-      if (result) {
-        if (result.name)
-          form.setValue("name", result.name, { shouldDirty: true });
-        const brandId = await brands.resolve(
-          result.brand ?? result.manufacturer,
-        );
-        if (brandId) form.setValue("brandId", brandId, { shouldDirty: true });
-        if (result.priceDollars) {
-          form.setValue("price", result.priceDollars, { shouldDirty: true });
-        }
-        if (result.imageUrl) setLookupImageUrl(result.imageUrl);
-      }
+      if (answer?.result.imageUrl) setLookupImageUrl(answer.result.imageUrl);
+      if (answer?.brandError)
+        showErrorToast(new Error(answer.brandError), "Brand was not filled");
     } catch (err) {
       showErrorToast(err, "UPC lookup failed");
     } finally {

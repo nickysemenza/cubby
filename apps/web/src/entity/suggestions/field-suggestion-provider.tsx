@@ -39,6 +39,7 @@ import {
   type FieldSuggestionSource,
   FIELD_SUGGEST_DEBOUNCE_MS,
   financeSuggestionEntityId,
+  savedRecordShortcode,
   isBasisSufficient,
   useEntitySuggestionsQuery,
 } from "./field-suggestion";
@@ -58,6 +59,9 @@ export interface FieldSuggestionContextValue {
   readonly editorScope?: string;
   readonly suggestions: Record<string, FieldSuggestion | null>;
   readonly isFetching: boolean;
+  /** Saved evidence stays inspectable even when draft dependencies change. */
+  readonly recordId?: string;
+  readonly savedResolutions: FieldResolutions;
   readonly resolutionFor: (field: string) => ReadableFieldEnvelope | null;
   readonly outcomeFor: (field: string) => FieldSuggestionOutcome | null;
   /** The field's own current value, as `useEntitySuggestionsQuery` would see
@@ -552,6 +556,9 @@ export function FieldSuggestionProvider({
       editorScope: scopeKey ?? persistedEntityId,
       suggestions: settled ? suggestions : {},
       isFetching: isFetching || !settled,
+      recordId:
+        mode === "edit" ? savedRecordShortcode(entity, record) : undefined,
+      savedResolutions: recordResolutions,
       resolutionFor: (field) => liveResolutions[field] ?? null,
       // A mark never claims "agrees"/"leaning" against a basis it wasn't
       // asked about — gated the same way `suggestions` is above.
@@ -584,6 +591,8 @@ export function FieldSuggestionProvider({
       currentValuesByField,
       isFetching,
       liveResolutions,
+      recordResolutions,
+      record,
       alternativeTargets,
       markAutoFilled,
       clearAutoFilled,

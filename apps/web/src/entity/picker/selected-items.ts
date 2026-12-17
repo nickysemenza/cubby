@@ -70,6 +70,7 @@ export function useSelectedPickerItems(
     if (result?.data === null) {
       return {
         id,
+        unavailable: true,
         name: `Missing ${entityLabel(entity).toLowerCase()}`,
         presentation: held?.presentation,
       };
@@ -85,6 +86,7 @@ export function useSelectedPickerItems(
       return (
         heldName ?? {
           id,
+          unavailable: true,
           name: `Couldn't load ${entityLabel(entity).toLowerCase()}`,
           detail: result.error.message,
         }

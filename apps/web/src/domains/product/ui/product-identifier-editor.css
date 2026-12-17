@@ -1,0 +1,5 @@
+/* The identifier editor owns the barcode wherever its draft is loaded, so the
+   scalar field's whole row (label, source note) steps aside. */
+fieldset[data-slot="editor-field"]:has(> [data-barcode-in-identifiers]) {
+  display: none;
+}
