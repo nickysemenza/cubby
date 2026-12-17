@@ -475,6 +475,66 @@ describe("nutrition repair review", () => {
     expect((await another("Frozen Blackberries")).fdc_id).toBeNull();
     expect((await another("Blackberries 6 oz", 654321)).fdc_id).toBe(654321);
   });
+  it("keeps exact listing reviews for sibling packages together without replacing an open variant", async () => {
+    const ing = await createIngredientFixture(
+      ctx.db,
+      { name: "Example cereal" },
+      ctx.actor,
+    );
+    const item = await createProductFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Example flakes",
+        ingredientId: ing.id,
+        barcode: "012345678905",
+      }),
+      ctx.actor,
+    );
+    const listing = {
+      "@type": "Product",
+      name: "Example flakes",
+      gtin12: "012345678905",
+      weight: "350 g",
+      ingredients: "Oats, salt",
+      nutrition: { servingSize: "35 g", calories: "120 kcal" },
+    };
+    const other = await createProductFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Example other flakes",
+        ingredientId: ing.id,
+        barcode: "036000291452",
+      }),
+      ctx.actor,
+    );
+    expect(await stageCapturedLabel(ctx.db, item.id, [listing])).toBe(true);
+    expect(
+      await stageCapturedLabel(ctx.db, item.id, [
+        {
+          ...listing,
+          nutrition: { servingSize: "35 g", calories: "150 kcal" },
+        },
+      ]),
+    ).toBe(false);
+    expect(
+      await stageCapturedLabel(ctx.db, other.id, [
+        { ...listing, name: "Example other flakes", gtin12: "036000291452" },
+      ]),
+    ).toBe(true);
+    const list = await readNeedsYouQuestions(ctx.db, {
+      clusterKey: "nutrition-repair:" + ing.id,
+    });
+    expect(list.items).toHaveLength(1);
+    const preview = await previewNutritionRepair(ctx.db, {
+      questionId: list.items[0]!.id,
+    });
+    expect(preview.products).toHaveLength(2);
+    for (const p of preview.products)
+      expect(p).toMatchObject({
+        deliberateSelection: true,
+        change: { label: { nutrients: { kcal: 120 } } },
+      });
+  });
   it("stages a single captured label for deliberate review only on the exact barcode", async () => {
     const ing = await createIngredientFixture(
       ctx.db,
