@@ -76,6 +76,11 @@ const explanation = mock(fieldExplanationOutput, {
         index === 0
           ? {
               amount: -159.84,
+              checks: {
+                expense_cost: "pass",
+                expense_label: "gap",
+                expense_quantity: "not_applicable",
+              },
               source: { id: vendorId, name: "Synthetic evidence supplier" },
               url: evidenceUrl,
               date: "2022-03-11T12:00:00Z",
@@ -136,12 +141,17 @@ it("loads on demand, retries a failed read and expands bounded evidence without 
     expect(screen.getByText("Score calculation")).toBeVisible(),
   );
   expect(screen.queryByText("Synthetic evidence 8")).not.toBeInTheDocument();
-  await userEvent.click(screen.getByText("Show 2 more evidence entries"));
+  await userEvent.click(screen.getByText("Published evidence"));
+  await userEvent.click(
+    await screen.findByText("Show 2 more evidence entries"),
+  );
   // The body fades in, so visibility settles a frame after it mounts.
   await waitFor(() =>
     expect(screen.getByText("Synthetic evidence 8")).toBeVisible(),
   );
   const panel = screen.getByRole("dialog");
+  for (const outcome of ["Passed", "Gap", "Not applicable"])
+    expect(panel).toHaveTextContent(outcome);
   expect(panel).toHaveTextContent("not an exhaustive list");
   expect(panel).toHaveTextContent("-$159.84");
   expect(
@@ -377,7 +387,7 @@ it("pins the open inspector in place, with its nested path and unsaved draft", a
   // Gaps lead, and each passing check shows its value and where it came from.
   const rows = await waitFor(() => {
     const found = [...panel.querySelectorAll("[data-contribution-row]")];
-    expect(found).toHaveLength(4);
+    expect(found).toHaveLength(3);
     return found;
   });
   expect(rows[0]).toHaveTextContent("Brand");
@@ -389,6 +399,17 @@ it("pins the open inspector in place, with its nested path and unsaved draft", a
     expect(ui.getByText(/Outside score · 1 diagnostic/)).toBeVisible(),
   );
 
+  const diagnostic = ui.getByRole("button", {
+    name: /Outside score · 1 diagnostic/,
+  });
+  expect(diagnostic).toHaveAttribute("aria-expanded", "false");
+  await userEvent.click(diagnostic);
+  await waitFor(() =>
+    expect(panel.querySelectorAll("[data-contribution-row]")).toHaveLength(4),
+  );
+  await waitFor(() =>
+    expect(ui.getByRole("button", { name: "Unit mapping" })).toBeVisible(),
+  );
   await userEvent.click(ui.getAllByRole("button", { name: "Exempt…" })[0]!);
   await userEvent.type(ui.getByLabelText("Note"), "Synthetic unsaved note");
   const anchored = panel.getBoundingClientRect();

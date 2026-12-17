@@ -19,7 +19,11 @@ export function CellMagnitudeBar({
     <CellBar
       value={Math.abs(value)}
       maximum={maximum}
-      label={`Bar compares absolute magnitude across loaded rows; maximum ${maximum}. Signed value shown in text.`}
+      label={
+        maximum > 0
+          ? `${Math.round((100 * Math.abs(value)) / maximum)}% of the largest magnitude in loaded rows (${maximum}).`
+          : "All loaded magnitudes are zero."
+      }
     >
       {children}
     </CellBar>
@@ -48,8 +52,8 @@ export function CellBar({
       {fraction !== null && (
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute bottom-[calc((var(--table-cell-leading)_-_var(--table-row-height))/2_+_1px)] left-0 h-[3px] bg-foreground/15"
-          style={{ width: `${fraction * 100}%` }}
+          className="pointer-events-none absolute inset-x-0 bottom-[calc((var(--table-cell-leading)_-_var(--table-row-height))/2_+_1px)] h-[3px] origin-left rounded-sm bg-chart-1/45 motion-safe:transition-transform motion-safe:duration-150 rtl:origin-right"
+          style={{ transform: `scaleX(${fraction})` }}
         />
       )}
       <span className="relative block">{children}</span>

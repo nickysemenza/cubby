@@ -130,6 +130,32 @@ function visibleSources(data: FieldExplanationOutput) {
 
 const explanationRecord = z.record(z.string(), z.json());
 
+function EvidenceList({ data }: { data: FieldExplanationOutput }) {
+  const sources = visibleSources(data);
+  const body = (
+    <>
+      <ExplanationSources data={data} sources={sources.slice(0, 6)} />
+      {sources.length > 6 && (
+        <Disclosure
+          summary={`Show ${sources.length - 6} more evidence entries`}
+        >
+          <ExplanationSources data={data} sources={sources.slice(6)} />
+        </Disclosure>
+      )}
+    </>
+  );
+  return data.qualityBreakdown ? (
+    <Disclosure summary="Published evidence" keepFolded>
+      {body}
+    </Disclosure>
+  ) : (
+    <section className="grid gap-2 border-t border-border pt-3">
+      <h3 className={sectionLabelClassName}>Evidence</h3>
+      {body}
+    </section>
+  );
+}
+
 function ExplanationSources({
   data,
   sources,
@@ -913,23 +939,7 @@ export function WhyValueContents({
               />
             ) : null}
             {visibleSources(result.data).length > 0 ? (
-              <section className="grid gap-2 border-t border-border pt-3">
-                <h3 className={sectionLabelClassName}>Evidence</h3>
-                <ExplanationSources
-                  data={result.data}
-                  sources={visibleSources(result.data).slice(0, 6)}
-                />
-                {visibleSources(result.data).length > 6 ? (
-                  <Disclosure
-                    summary={`Show ${visibleSources(result.data).length - 6} more evidence entries`}
-                  >
-                    <ExplanationSources
-                      data={result.data}
-                      sources={visibleSources(result.data).slice(6)}
-                    />
-                  </Disclosure>
-                ) : null}
-              </section>
+              <EvidenceList data={result.data} />
             ) : null}
             {result.data.truncated ? (
               <p className="text-xs leading-5 text-muted-foreground">

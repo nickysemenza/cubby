@@ -2,6 +2,7 @@ import {
   dataCheck,
   type DataCheck,
   dataCheckLabel,
+  dataCheckAssessed,
   dataCheckPresentation,
   dataChecksByEntity,
   type DataQuality,
@@ -23,6 +24,7 @@ import {
   SegmentedScoreBar,
 } from "~/ui/machinery/score-contribution";
 
+import { CheckOutcome } from "./check-outcome";
 import { segmentsFromQuality } from "./quality-segments";
 
 export type GlanceQuality = Pick<DataQuality, "status" | "missing"> &
@@ -81,7 +83,7 @@ export function QualityGlance({
   const counted = passed + missing;
   const flagged = new Map<
     DataCheck,
-    { label: string; state: string; tone: string }
+    { label: string; state: "Missing" | "Defect" | "Exempt" }
   >();
   for (const gap of gaps) {
     const check = dataCheck.safeParse(gap.check);
@@ -89,7 +91,6 @@ export function QualityGlance({
     flagged.set(check.data, {
       label: dataCheckLabel[check.data],
       state: gap.kind === "defect" ? "Defect" : "Missing",
-      tone: gap.kind === "defect" ? "text-destructive" : "text-warning-ink",
     });
   }
   for (const exception of exceptions) {
@@ -98,14 +99,18 @@ export function QualityGlance({
     flagged.set(check.data, {
       label: dataCheckLabel[check.data],
       state: "Exempt",
-      tone: "text-muted-foreground",
     });
   }
-  const shown = [...flagged].slice(0, MAX_ROWS).map(([check, row]) => ({
-    check,
-    ...row,
-    fact: rowFact(queryClient, entity, record, check),
-  }));
+  const shown = [...flagged]
+    .sort(
+      ([a], [b]) => Number(dataCheckAssessed[b]) - Number(dataCheckAssessed[a]),
+    )
+    .slice(0, MAX_ROWS)
+    .map(([check, row]) => ({
+      check,
+      ...row,
+      fact: rowFact(queryClient, entity, record, check),
+    }));
   const scored = scoredEntity.safeParse(entity);
   const seenFields = new Set(shown.map((row) => row.fact?.label));
   const others = scored.success
@@ -152,14 +157,24 @@ export function QualityGlance({
       />
       {shown.length > 0 ? (
         <dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] divide-y divide-border border-y border-border">
-          {shown.map(({ check, label, state, tone, fact }) => (
+          {shown.map(({ check, label, state, fact }) => (
             <div
               key={check}
               className="col-span-2 grid grid-cols-subgrid gap-x-3 py-1"
             >
               <dt className="truncate text-foreground">{label}</dt>
               <dd className="min-w-0">
-                <span className={tone}>{state}</span>
+                <CheckOutcome
+                  state={state === "Exempt" ? "excepted" : "gap"}
+                  label={state}
+                  defect={state === "Defect"}
+                />
+                {!dataCheckAssessed[check] && (
+                  <span className="text-muted-foreground">
+                    {" "}
+                    · Outside score
+                  </span>
+                )}
                 {fact?.text ? (
                   <span className="text-foreground"> · {fact.text}</span>
                 ) : null}

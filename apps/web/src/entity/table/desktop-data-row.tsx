@@ -246,7 +246,12 @@ function renderDesktopCell<TItem extends RowData>(
     const value = markedValue(resolution ?? undefined, content);
     // The image column's cover already opens the display-image chain; a second
     // ⓘ rail over a row-height thumbnail covered it and the hover preview.
-    const hasExplanation = explanation && identity && !column.isImageCell;
+    // A quality score already owns its explanation trigger.
+    const hasExplanation =
+      explanation &&
+      identity &&
+      !column.isImageCell &&
+      cell.column.id !== "dataQuality";
     const why =
       rowActive && hasExplanation ? (
         <WhyValue

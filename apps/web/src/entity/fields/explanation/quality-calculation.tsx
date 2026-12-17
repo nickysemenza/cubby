@@ -10,6 +10,7 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
 import { Suspense, useState, type ReactNode } from "react";
 
+import { CheckOutcome } from "~/entity/display/check-outcome";
 import {
   contributionOf,
   type ExplainedCheck,
@@ -44,13 +45,6 @@ const LEDGER_HEADINGS = ["Check", "Current value", "Source", "Points"] as const;
 
 /** Rows share the panel's hairlines instead of sitting in their own box. */
 const FLUSH_LEDGER = "rounded-none border-x-0 bg-transparent";
-
-const stateTone = (check: ExplainedCheck) =>
-  check.state === "gap"
-    ? check.kind === "defect"
-      ? "text-destructive"
-      : "text-warning-ink"
-    : "text-muted-foreground";
 
 /** Structured values summarize in the row; the open row shows them in full. */
 const isStructured = (value: QualityCheckValue["value"]) =>
@@ -216,10 +210,13 @@ export function QualityCalculation({
         label={<span data-quality-check={check.check}>{check.label}</span>}
         sublabel={check.weight > 0 ? undefined : check.weightLabel}
         value={
-          <span className="grid gap-0.5">
-            {check.state === "satisfied" && read ? null : (
-              <span className={stateTone(check)}>{check.stateLabel}</span>
-            )}
+          <span className="flex items-center gap-1.5">
+            <CheckOutcome
+              state={check.state}
+              label={check.stateLabel}
+              defect={check.kind === "defect"}
+              iconOnly={check.state === "satisfied" && !!read}
+            />
             {read && (check.state === "satisfied" || read.value !== null) ? (
               <CheckValueSummary entity={entity} read={read} />
             ) : null}
@@ -382,10 +379,7 @@ export function QualityCalculation({
       </div>
       {diagnostics.length > 0 ? (
         <Disclosure
-          defaultOpen={
-            openDiagnostics.length > 0 ||
-            diagnostics.some((check) => check.check === focusCheck)
-          }
+          defaultOpen={diagnostics.some((check) => check.check === focusCheck)}
           summary={`Outside score · ${countLabel(diagnostics.length, "diagnostic")}${openDiagnostics.length > 0 ? ` · ${openDiagnostics.length} open` : ""}`}
         >
           <ContributionLedger

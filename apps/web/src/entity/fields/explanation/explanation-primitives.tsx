@@ -1,4 +1,5 @@
 import { auditEntitySchema } from "@cubby/schemas/audit";
+import { dataCheck } from "@cubby/schemas/data-quality";
 import { entitySchema, type Entity } from "@cubby/schemas/entity";
 import { explanationFactLabel } from "@cubby/schemas/field-envelope-presentation";
 import type { fieldExplanationSource } from "@cubby/schemas/field-explanation";
@@ -7,6 +8,7 @@ import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { CheckOutcome } from "~/entity/display/check-outcome";
 import { ResolvedListValue } from "~/entity/display/resolved-list-value";
 import { isBrowserRoutedEntity } from "~/entity/entity-identity";
 import { formatCurrency } from "~/lib/number-format";
@@ -62,6 +64,15 @@ export function ReadableExplanationValue({
 }) {
   if (value === null) return <NoneValue />;
   const textValue = z.string().safeParse(value);
+  if (
+    property &&
+    (value === "pass" ||
+      value === "gap" ||
+      value === "not_applicable" ||
+      value === "excepted") &&
+    dataCheck.safeParse(property).success
+  )
+    return <CheckOutcome state={value} />;
   if (textValue.success && property === "externalId")
     return <span className="break-words">{textValue.data}</span>;
   const reference = textValue.success ? parseShortcode(textValue.data) : null;
