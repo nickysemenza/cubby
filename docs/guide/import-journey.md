@@ -117,7 +117,60 @@ returns.
 
 The purchase import service owns the admission, settlement, retry and coverage contracts.
 
-**Cubby Capture (Chrome MV3)** brings signed-in retailer pages into the same pipeline without sharing store passwords with the server. On any approved store (or whenever a member clicks Save in the popup), the extension reads the DOM, classifies and fingerprints the order via shared Rust/WASM (`crates/cubby-capture`), stages product thumbnails to R2, and posts to `/api/capture/clip`. Order captures write `SourceOrderObservation` and converge on the same `Purchase` as Gmail and bank imports; product captures enrich existing `Product` records with photos, titles, and identifiers; and recipe or PDF clips route straight into recipes and documents.
+## Chrome Capture and Pi
+
+Suppose a receipt is missing a product photo. A member can save the order page
+from [Cubby Capture](../../apps/chrome/README.md), or start a Run and let Pi
+look for the photo. The store session stays in Chrome. Cubby hosts Pi and
+checks what the connected browser can read for that Run.
+
+```mermaid
+sequenceDiagram
+  participant Store as Store tab
+  participant Ext as Chrome Capture
+  participant API as Cubby Worker
+  participant Pi as Hosted Pi
+
+  Note over Store,Pi: Save a receipt
+  Ext->>Store: Read order details
+  Store-->>Ext: Items, totals and photos
+  Ext->>API: Send clip and staged photo keys
+  API->>API: Match order to Purchase
+  API-->>Ext: Return status and record link
+
+  Note over Store,Pi: Investigate an existing Purchase
+  API->>Pi: Start Run with purchase context
+  loop Each page Pi needs
+    Pi->>API: Queue a browser read
+    Ext->>API: Poll for work
+    API-->>Ext: Return an eligible command
+    Ext->>Store: Read approved page
+    Store-->>Ext: Page contents
+    Ext->>API: Post sanitized observation
+    API-->>Pi: Resume Run with result
+  end
+  Pi->>API: Cite evidence and propose changes
+  API->>API: Check Run mode and each action
+```
+
+**Save a receipt.** The popup, passive capture on approved stores and order
+sync all use `/api/capture/clip`. Capture uses shared Rust/WASM
+(`crates/cubby-capture`) to classify and fingerprint the receipt, then stages
+thumbnails in R2. Cubby records a `SourceOrderObservation` and reconciles it
+with mail and payment evidence [below](#evidence-intake). This path works
+without a Pi investigation. Product clips enrich photos, titles and
+identifiers. Recipe and PDF clips go to recipes and documents.
+
+**Investigate a Purchase.** Capture polls `/api/capture/commands/next` and
+posts each result to `/api/capture/commands/{id}/result`. If the store asks
+for sign-in, the member handles it in Chrome. In **Investigate** mode the
+Run keeps the findings. In **Investigate & repair**, Cubby can apply a
+verified missing cover with Undo while holding ambiguous changes, overwrites
+and financial edits for approval.
+
+**Background checks** can use the same poll. An authorized order lookup can
+return a receipt preview, and a carrier check can send tracking text for Pi
+to interpret. Both report to the Run. Neither creates a Purchase.
 
 ## Evidence intake
 
